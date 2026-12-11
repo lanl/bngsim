@@ -81,6 +81,39 @@ class NetworkModel {
     // Deep copy for parallel workers (each worker gets its own model instance)
     NetworkModel clone() const;
 
+    // ─── Held copy (issue #2051, phase 3.4 of #1781) ────────────────────────
+    // A copy whose functions and derived parameters read a branch vector in
+    // place of their comparisons and kinks. bngsim._held writes the texts.
+    struct HeldSpec {
+        // The branch slots, appended to the parameters as internal parameters,
+        // each 0 until set_branch_values() writes it.
+        std::vector<std::string> branches;
+        // (function name, held text): the text is the function's declared
+        // and evaluated text both.
+        std::vector<std::pair<std::string, std::string>> functions;
+        // (derived parameter name, held text).
+        std::vector<std::pair<std::string, std::string>> parameters;
+    };
+    // clone(), with the branch slots added and the texts replaced. The copy
+    // carries no analytic functional Jacobian and no pole guards, since both
+    // were found from the texts it replaces. Throws where a name is taken or
+    // unknown, or a text does not compile.
+    NetworkModel held_copy(const HeldSpec &spec) const;
+    // The branch slots' values, in HeldSpec::branches order. Writing them
+    // re-derives the derived parameters, which may read them; nothing else
+    // moves. Empty on a model that is no held copy.
+    void set_branch_values(const std::vector<double> &values);
+    std::vector<double> branch_values() const;
+
+    // ─── Probes (issue #2051) ────────────────────────────────────────────────
+    // Expressions read at a state, in this model's names: the live branches a
+    // held copy starts from are read on a clone of the model it holds. Replaces
+    // the probes set before; clone() carries them.
+    void set_probes(const std::vector<std::string> &texts);
+    // Each probe at (t, conc), the observables and functions evaluated there
+    // as compute_derivs() evaluates them, leaving the model as it was.
+    std::vector<double> evaluate_probes(double t, const double *conc);
+
     // ─── Parameter access ────────────────────────────────────────────────────
     // Writes the parameter, re-evaluates every expression-valued parameter that
     // reads it, and re-resolves every species initial condition that names one
@@ -1204,6 +1237,9 @@ class NetworkModel {
 
   private:
     std::unique_ptr<Impl> impl_;
+
+    // clone(), and held_copy() where `held` is given (issue #2051).
+    NetworkModel clone_(const HeldSpec *held) const;
 
     // The dual evaluation (model_dual.cpp): built on first use, and again when
     // the model's expressions change; `seed_param` is a parameter index or -1.

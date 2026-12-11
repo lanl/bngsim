@@ -35,6 +35,10 @@ namespace bngsim {
 // Safety contract: after ModelBuilder::build() populates this struct and
 // wraps it in shared_ptr<const>, no code path modifies it. All const refs
 // returned by NetworkModel accessors point into this struct.
+//
+// A held copy (issue #2051) has parameters its source has not, so it has its
+// own: held_shared_data() in model.cpp copies every field build() fills. A
+// field added here is copied there too.
 struct SharedModelData {
     std::vector<Reaction> reactions;
     std::vector<StoichEntry> stoichiometry;
@@ -560,6 +564,13 @@ struct NetworkModel::Impl {
 
     // User-visible diagnostics produced while loading a model.
     std::vector<std::string> load_warnings;
+
+    // Issue #2051: a held copy's branch slots, as 0-based indices into
+    // `parameters` (held_copy() appends them), and the expression ids of the
+    // probes set_probes() compiled. clone() carries both, the probes compiled
+    // again into the clone's evaluator from the preprocessed-string cache.
+    std::vector<int> branch_params;
+    std::vector<int> probe_ids;
 
     // Functional analytical Jacobian (GH #76). Per-instance because its
     // ExprTk derivative-expression ids are local to `evaluator`. Populated

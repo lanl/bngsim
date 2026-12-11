@@ -3104,6 +3104,52 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Assemble the dense analytical Jacobian at (t, conc), flat "
             "column-major. Test/diagnostic hook for the FD cross-check. GH #76.")
 
+        // Issue #2051: a held copy, whose switches read a branch vector b in
+        // place of a live comparison, and the probes that read the live one.
+        // Private: bngsim._held builds both.
+        .def(
+            "_held_copy",
+            [](const bngsim::NetworkModel &self, const std::vector<std::string> &branches,
+               const std::vector<std::pair<std::string, std::string>> &functions,
+               const std::vector<std::pair<std::string, std::string>> &parameters) {
+                bngsim::NetworkModel::HeldSpec spec;
+                spec.branches = branches;
+                spec.functions = functions;
+                spec.parameters = parameters;
+                return self.held_copy(spec);
+            },
+            py::arg("branches"), py::arg("functions"), py::arg("parameters"),
+            "A copy whose named functions and derived parameters compute the given "
+            "texts, with one internal parameter per name in branches, each 0 until "
+            "set (issue #2051).")
+        .def(
+            "_set_branch_values",
+            [](bngsim::NetworkModel &self, const std::vector<double> &values) {
+                self.set_branch_values(values);
+            },
+            py::arg("values"), "Set the branch slots of a held copy, in their order.")
+        .def_property_readonly(
+            "_branch_values",
+            [](const bngsim::NetworkModel &self) { return self.branch_values(); },
+            "The branch slots of a held copy, in their order (empty on any other model).")
+        .def(
+            "_set_probes",
+            [](bngsim::NetworkModel &self, const std::vector<std::string> &texts) {
+                self.set_probes(texts);
+            },
+            py::arg("texts"), "Compile texts for _evaluate_probes, in place of any before.")
+        .def(
+            "_evaluate_probes",
+            [](bngsim::NetworkModel &self, double t, const std::vector<double> &conc) {
+                int ns = self.n_species();
+                if (static_cast<int>(conc.size()) != ns)
+                    throw py::value_error("_evaluate_probes: expected " + std::to_string(ns) +
+                                          " species values, got " + std::to_string(conc.size()));
+                return self.evaluate_probes(t, conc.data());
+            },
+            py::arg("t"), py::arg("conc"),
+            "The probes' values at (t, conc), leaving the model as it was.")
+
         // Test hooks (issue #1278): what the read-ahead refreshes to read the
         // event triggers, and its values against a whole evaluation at a state.
         .def(

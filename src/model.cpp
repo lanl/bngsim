@@ -83,7 +83,82 @@ void NetworkModel::set_load_warnings_(std::vector<std::string> warnings) {
 
 // ─── Clone ───────────────────────────────────────────────────────────────────
 
-NetworkModel NetworkModel::clone() const {
+// Issue #2051 — the shared data of a held copy, which has parameters its source
+// has not. Every field build() fills is copied. The ones found lazily (the
+// Jacobian's coloring, the LU fill estimate, the conservation laws) are left
+// for the copy to find again on first use: their once_flags cannot be copied,
+// and reading them here could race their first use on another thread. A field
+// added to SharedModelData is copied here too.
+static std::shared_ptr<const SharedModelData>
+held_shared_data(const SharedModelData &sd, const std::vector<std::string> &branches,
+                 int n_params) {
+    auto out = std::make_shared<SharedModelData>();
+    out->reactions = sd.reactions;
+    out->stoichiometry = sd.stoichiometry;
+    out->param_name_to_idx = sd.param_name_to_idx;
+    out->observable_name_to_idx = sd.observable_name_to_idx;
+    out->function_name_to_idx = sd.function_name_to_idx;
+    out->species_name_to_idx = sd.species_name_to_idx;
+    out->var_param_bindings = sd.var_param_bindings;
+    out->function_scc_starts = sd.function_scc_starts;
+    out->derived_param_order = sd.derived_param_order;
+    out->species_ic_param_refs = sd.species_ic_param_refs;
+    out->net_file_dir = sd.net_file_dir;
+    out->jac_sparsity.n = sd.jac_sparsity.n;
+    out->jac_sparsity.nnz = sd.jac_sparsity.nnz;
+    out->jac_sparsity.col_ptrs = sd.jac_sparsity.col_ptrs;
+    out->jac_sparsity.row_indices = sd.jac_sparsity.row_indices;
+    out->jac_sparsity.density = sd.jac_sparsity.density;
+    out->function_species_reads = sd.function_species_reads;
+    out->analytical_jac = sd.analytical_jac;
+    out->conservation_laws_enabled = sd.conservation_laws_enabled;
+    for (std::size_t k = 0; k < branches.size(); ++k)
+        out->param_name_to_idx[branches[k]] = n_params + static_cast<int>(k);
+    return out;
+}
+
+// Issue #2051 — whether `text` reads the identifier `name`: not as a part of a
+// longer one.
+static bool reads_identifier(const std::string &text, const std::string &name) {
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '.';
+    };
+    for (std::size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
+        const std::size_t end = at + name.size();
+        if ((at == 0 || !word(text[at - 1])) && (end == text.size() || !word(text[end])))
+            return true;
+    }
+    return false;
+}
+
+NetworkModel NetworkModel::clone() const { return clone_(nullptr); }
+
+NetworkModel NetworkModel::held_copy(const HeldSpec &spec) const {
+    // Each slot's name is new and each text's owner is one the model has, so
+    // a held copy is never half made.
+    const auto &sd = *impl_->shared;
+    std::set<std::string> seen;
+    for (const auto &name : spec.branches) {
+        if (name.empty() || !seen.insert(name).second || sd.param_name_to_idx.count(name) != 0 ||
+            sd.observable_name_to_idx.count(name) != 0 ||
+            sd.function_name_to_idx.count(name) != 0 || sd.species_name_to_idx.count(name) != 0)
+            throw std::invalid_argument("held_copy: the branch slot name '" + name +
+                                        "' is empty, repeated or taken");
+    }
+    for (const auto &[name, text] : spec.functions) {
+        if (sd.function_name_to_idx.count(name) == 0)
+            throw std::invalid_argument("held_copy: no function '" + name + "'");
+    }
+    for (const auto &[name, text] : spec.parameters) {
+        auto it = sd.param_name_to_idx.find(name);
+        if (it == sd.param_name_to_idx.end() || impl_->parameters[it->second].expression.empty() ||
+            impl_->parameters[it->second].evaluator_id < 0)
+            throw std::invalid_argument("held_copy: no derived parameter '" + name + "'");
+    }
+    return clone_(&spec);
+}
+
+NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
     // Deep copy. The clone's evaluator shares NOTHING with this one (issue
     // #257): clone_empty() hands back an evaluator with its own parser, symbol
     // table and expression list, and the loop below rebuilds it from the
@@ -127,8 +202,13 @@ NetworkModel NetworkModel::clone() const {
 
     NetworkModel copy;
 
-    // Share immutable data (single pointer copy — zero-cost for 58K reactions)
-    copy.impl_->shared = impl_->shared;
+    // Share immutable data (single pointer copy — zero-cost for 58K reactions).
+    // A held copy has parameters this model has not, so its own (issue #2051).
+    if (held == nullptr)
+        copy.impl_->shared = impl_->shared;
+    else
+        copy.impl_->shared = held_shared_data(*impl_->shared, held->branches,
+                                              static_cast<int>(impl_->parameters.size()));
 
     // Deep-copy mutable per-instance data
     copy.impl_->species = impl_->species;
@@ -136,12 +216,31 @@ NetworkModel NetworkModel::clone() const {
     copy.impl_->volume_laws_at = impl_->volume_laws_at;
     copy.impl_->observables = impl_->observables;
     copy.impl_->parameters = impl_->parameters;
+    // Issue #2051: a held copy's branch slots, internal parameters at the end,
+    // so no index of the model's own moves. A clone of a held copy keeps them.
+    if (held == nullptr) {
+        copy.impl_->branch_params = impl_->branch_params;
+    } else {
+        for (const auto &name : held->branches) {
+            Parameter p;
+            p.index = static_cast<int>(copy.impl_->parameters.size()) + 1;
+            p.name = name;
+            p.value = 0.0;
+            p.is_expression = false;
+            p.is_internal = true;
+            copy.impl_->branch_params.push_back(static_cast<int>(copy.impl_->parameters.size()));
+            copy.impl_->parameters.push_back(std::move(p));
+        }
+    }
     copy.impl_->functions = impl_->functions;
     copy.impl_->has_functions = impl_->has_functions;
     copy.impl_->current_time = impl_->current_time;
-    // Issue #1339: indices, no evaluator ids, so copied as they are.
-    copy.impl_->pole_guards = impl_->pole_guards;
-    copy.impl_->pole_guards_version = impl_->pole_guards_version;
+    // Issue #1339: indices, no evaluator ids, so copied as they are. A held copy
+    // has texts of its own, whose quotients are listed again from them.
+    if (held == nullptr) {
+        copy.impl_->pole_guards = impl_->pole_guards;
+        copy.impl_->pole_guards_version = impl_->pole_guards_version;
+    }
 
     // Carry-over sensitivity state (GH #210): a clone is a faithful snapshot of
     // the live species/current_time state copied just above, so it must carry
@@ -242,8 +341,23 @@ NetworkModel NetworkModel::clone() const {
     // same: after build() an evaluator is only ever dropped, never attached, so
     // every parameter recompiled here is in `derived_param_order`, and
     // refresh_derived_params() applies the same is_expression guard.
+    //
+    // Issue #2051 — a held copy compiles its own text in place of a derived
+    // parameter's, after the branch slots it reads are bound above.
+    std::unordered_map<std::string, const std::string *> held_params, held_functions;
+    if (held != nullptr) {
+        for (const auto &[name, text] : held->parameters)
+            held_params[name] = &text;
+        for (const auto &[name, text] : held->functions)
+            held_functions[name] = &text;
+    }
     for (auto &p : copy.impl_->parameters) {
         if (!p.expression.empty() && p.evaluator_id >= 0) {
+            if (auto it = held_params.find(p.name); it != held_params.end()) {
+                p.expression = *it->second;
+                p.evaluator_id = copy.impl_->evaluator->compile(p.expression);
+                continue;
+            }
             const auto &cached = impl_->evaluator->preprocessed_expr(p.evaluator_id);
             p.evaluator_id = copy.impl_->evaluator->compile_preprocessed(cached);
         }
@@ -253,7 +367,16 @@ NetworkModel NetworkModel::clone() const {
     // Re-create table functions in the copy (deep copy with fresh bindings)
     // (A copy of each table, so whether the model reads it comes along;
     // register_table_function_ binds its index to the copy's slot.)
+    //
+    // Issue #2051 — a held copy leaves out a table that is the whole body of a
+    // function whose held text no longer reads it: that function's value is
+    // its text now, in the interpreter and in generated C alike, which would
+    // otherwise call the table by the function's name. A text that still
+    // reads a table left out fails to compile, so nothing reads it silently.
     for (const auto &tf_ptr : impl_->table_functions) {
+        if (auto it = held_functions.find(tf_ptr->name());
+            it != held_functions.end() && !reads_identifier(*it->second, "tfun_" + tf_ptr->name()))
+            continue;
         auto new_tf = std::make_unique<TableFunction>(*tf_ptr);
         copy.register_table_function_(*new_tf);
         copy.impl_->table_functions.push_back(std::move(new_tf));
@@ -263,6 +386,15 @@ NetworkModel NetworkModel::clone() const {
     // (AFTER table functions are registered, since function expressions
     // may reference table function names)
     for (auto &func : copy.impl_->functions) {
+        // Issue #2051: a held copy's text is the function's declared text and
+        // its evaluated one both; the GH #333 guard is put on it again from
+        // Python, as on any model the loader builds.
+        if (auto it = held_functions.find(func.name); it != held_functions.end()) {
+            func.expression = *it->second;
+            func.eval_expression.clear();
+            func.evaluator_id = copy.impl_->evaluator->compile(func.expression);
+            continue;
+        }
         if (func.evaluator_id >= 0) {
             const auto &cached = impl_->evaluator->preprocessed_expr(func.evaluator_id);
             func.evaluator_id = copy.impl_->evaluator->compile_preprocessed(cached);
@@ -274,7 +406,10 @@ NetworkModel NetworkModel::clone() const {
     // entries, coefficients, populated flag) is instance-independent and copied
     // verbatim; only the ExprTk ids are local to each evaluator. Same
     // preprocessed-string contract as functions/events above.
-    copy.impl_->functional_jac = impl_->functional_jac;
+    // A held copy has none: its terms were found from the texts it replaces,
+    // and are found again from its own (issue #2051).
+    if (held == nullptr)
+        copy.impl_->functional_jac = impl_->functional_jac;
     for (auto &st : copy.impl_->functional_jac.species_terms) {
         if (st.deriv_eval_id >= 0) {
             const auto &cached = impl_->evaluator->preprocessed_expr(st.deriv_eval_id);
@@ -293,7 +428,8 @@ NetworkModel NetworkModel::clone() const {
     }
     // The last attach's verdict (issue #534) is plain data: the clone reports
     // the same decline its parent does, as Model.clone() carries the status.
-    copy.impl_->functional_jac_decline = impl_->functional_jac_decline;
+    if (held == nullptr)
+        copy.impl_->functional_jac_decline = impl_->functional_jac_decline;
 
     // Deep-copy events and re-compile their expressions in the new evaluator.
     // Each event carries indices into the evaluator's expression table for
@@ -361,7 +497,81 @@ NetworkModel NetworkModel::clone() const {
     }
     copy.impl_->load_warnings = impl_->load_warnings;
 
+    // The probes (issue #2051), same contract as the triggers above. A held
+    // copy reads its own: the source's are in texts it does not hold.
+    if (held == nullptr) {
+        copy.impl_->probe_ids = impl_->probe_ids;
+        for (auto &idx : copy.impl_->probe_ids) {
+            const auto &cached = impl_->evaluator->preprocessed_expr(idx);
+            idx = copy.impl_->evaluator->compile_preprocessed(cached);
+        }
+    }
+
     return copy;
+}
+
+// ─── Branch slots and probes (issue #2051) ────────────────────────────────────
+
+void NetworkModel::set_branch_values(const std::vector<double> &values) {
+    if (values.size() != impl_->branch_params.size())
+        throw std::invalid_argument("set_branch_values: expected " +
+                                    std::to_string(impl_->branch_params.size()) +
+                                    " branch values, got " + std::to_string(values.size()));
+    for (std::size_t k = 0; k < values.size(); ++k)
+        impl_->parameters[static_cast<std::size_t>(impl_->branch_params[k])].value = values[k];
+    // A derived parameter may read a branch (a switch on parameters alone).
+    refresh_derived_params();
+}
+
+std::vector<double> NetworkModel::branch_values() const {
+    std::vector<double> out;
+    out.reserve(impl_->branch_params.size());
+    for (int idx : impl_->branch_params)
+        out.push_back(impl_->parameters[static_cast<std::size_t>(idx)].value);
+    return out;
+}
+
+void NetworkModel::set_probes(const std::vector<std::string> &texts) {
+    // Compile every text before keeping any, so a text that does not compile
+    // leaves the probes as they were. compile() only appends, so the probes
+    // replaced keep their dead slots, as set_function_eval_expression()'s do.
+    std::vector<int> ids;
+    ids.reserve(texts.size());
+    for (const auto &text : texts) {
+        try {
+            ids.push_back(impl_->evaluator->compile(text));
+        } catch (const std::exception &e) {
+            throw std::runtime_error("set_probes: '" + text + "' did not compile: " + e.what());
+        }
+    }
+    impl_->probe_ids = std::move(ids);
+}
+
+std::vector<double> NetworkModel::evaluate_probes(double t, const double *conc) {
+    // As the _eval_rhs hook reads a state: compute_derivs() evaluates the
+    // observables and functions at (t, conc), and the model is put back as it
+    // was after.
+    const auto ns = impl_->species.size();
+    std::vector<double> y(conc, conc + ns), dydt(ns, 0.0), y_model(ns);
+    for (std::size_t i = 0; i < ns; ++i)
+        y_model[i] = impl_->species[i].concentration;
+    const double t_model = impl_->current_time;
+    if (std::string why = rateof_ring_refusal(); !why.empty())
+        throw std::runtime_error(why);
+    compute_derivs(t, y.data(), dydt.data());
+    // compute_derivs() skips the observables on a model with no functions,
+    // whose probes may still read them, and the functions only event
+    // assignments read (issue #1186), whose switches a probe may read.
+    update_observables(y.data());
+    evaluate_functions(t);
+    std::vector<double> out;
+    out.reserve(impl_->probe_ids.size());
+    for (int id : impl_->probe_ids)
+        out.push_back(impl_->evaluator->evaluate(id));
+    set_current_time(t_model);
+    update_observables(y_model.data());
+    evaluate_functions(t_model);
+    return out;
 }
 
 // ─── Parameter access ────────────────────────────────────────────────────────

@@ -171,6 +171,22 @@ class NetworkModel:
         """
         Evaluate dy/dt at (t, conc), leaving the model as it was. Test/diagnostic hook.
         """
+    def _evaluate_probes(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> list[float]:
+        """
+        The probes' values at (t, conc), leaving the model as it was.
+        """
+    def _held_copy(self, branches: collections.abc.Sequence[str], functions: collections.abc.Sequence[tuple[str, str]], parameters: collections.abc.Sequence[tuple[str, str]]) -> NetworkModel:
+        """
+        A copy whose named functions and derived parameters compute the given texts, with one internal parameter per name in branches, each 0 until set (issue #2051).
+        """
+    def _set_branch_values(self, values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        Set the branch slots of a held copy, in their order.
+        """
+    def _set_probes(self, texts: collections.abc.Sequence[str]) -> None:
+        """
+        Compile texts for _evaluate_probes, in place of any before.
+        """
     def _state_switch_residual_program(self, condition_src: str) -> tuple[str, str]:
         """
         Testing hook (issue #1669): (residual_source, program) for a condition that state_switch_residual resolves, where program is what was compiled for the residual with its repeated subexpressions computed once, '' where it was compiled as written; ('', '') where the condition is no state switch.
@@ -406,6 +422,11 @@ class NetworkModel:
     def stoichiometry(self) -> dict:
         """
         The StoichEntry list as three parallel arrays — species_index and reaction_index (int64, 1-BASED, as the C++ struct holds them) and coefficient (float64, the NET coefficient: products positive, reactants negative, one entry per (species, reaction) pair). Issue #523.
+        """
+    @property
+    def _branch_values(self) -> list[float]:
+        """
+        The branch slots of a held copy, in their order (empty on any other model).
         """
     @property
     def advanced_since_baseline(self) -> bool:

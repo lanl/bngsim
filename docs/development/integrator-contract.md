@@ -77,8 +77,10 @@ lists.
   passes.
 - **Branch**: which side of the surface is in force. The right-hand side is
   `f(t, x, p; b)` for the vector b of every switch's branch. A `floor` switch's
-  branch is an integer, `floor(u)`, and a `u % m` switch's is `floor(u/m)`; each
-  steps by one at each crossing.
+  branch is an integer, `floor(u)`, and a `u % m` switch's is `trunc(u/m)`, the
+  quotient ExprTk's `%` (C's `fmod`) leaves; each steps by one at each crossing.
+  `u % m` is continuous at `u = 0`, so it has no surface there: `trunc(u/m)` is
+  0 on both sides. (Until #2051 this read `floor(u/m)`, which steps at 0.)
   `f⁻` and `f⁺` are the flows just before and just after a crossing.
 - **Crossing**: an instant at which a branch changes. It is **located** when a
   scheduled stop or the root finder has found it.
@@ -1187,6 +1189,16 @@ on the surface itself (a log, or a division by what vanishes there) cannot be
 helped this way, and is refused by name, a `SimulationError` with the code
 `solver.branch_not_finite`. A mark the pass misses fails as a
 non-finite value, which the engine reports by name, never as a silent wrong.
+
+Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
+([held branches](held-branches.md)). A projection moves each quantity the
+residual reads by its share of the residual's gradient, and needs the residual
+affine in them; one that is not is refused when the copy is built. The surface
+is reached only to rounding, so an operation the pass marks on the side held has
+its argument held at the edge of its domain there (`sqrt` of a residual an ulp
+below 0 reads `sqrt(0)`). A branch the pass marks past its surface only, but
+which is not finite at the surface either (`(X - c)^p` with a parameter `p < 0`),
+is refused by name too, once it is read there.
 
 (a) needs new machinery to locate a crossing no step can reach, the kind #1781
 removes; `noEvent`'s form of (b) gives up G1 for those switches; (c) refuses
