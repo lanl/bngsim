@@ -745,6 +745,18 @@ def test_a_row_on_a_crossing_reports_either_side_in_a_species_an_assignment_give
         assert np.isnan(np.asarray(r._sensitivities)[:, y, :]).all()
 
 
+def test_a_switch_only_an_assignment_reads_is_found_on_its_row(tmp_path):
+    # X made at a constant rate: the switch is in Y's assignment alone, which
+    # no rate law reads.
+    text = SIDE_SBML.replace("<ci>c</ci><ci>Y</ci>", "<ci>c</ci><ci>kdeg</ci>")
+    assert text != SIDE_SBML
+    path = tmp_path / "side_out.xml"
+    path.write_text(text)
+    base = D.Base(D.Job("side_out", path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10))
+    v = H.check_held(base)
+    assert (v.status, v.extra["rows_on_crossings"]) == ("pass", 1), v.note
+
+
 def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse, tmp_path):
     held, _ = D.run(side.job, switches="held")
     assert [tuple(c) for c in np.argwhere(H.on_crossings(side.job, held))] == [(ON_ROW, 1)]
