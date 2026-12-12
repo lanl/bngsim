@@ -19,12 +19,29 @@
 //   CV_TOO_CLOSE) never reaches the caller. A row within the solver's roundoff
 //   of the start or of a restart is owed the same way (#1646).
 // * The comment from PR #2302 on #2052: a right-hand side that is not finite
-//   on the branches just set is refused by name, never handed to the solver.
+//   on the branches just set is refused by name, never handed to the solver,
+//   the columns' as well as the state's.
+// * G5, with the columns: at an instant they jump by crossing::batch_jump,
+//   s⁺ = s⁻ + (f⁻ − f⁺)·τ, reading the flows on either side and the plan's τ
+//   alone. A column no flip moves (τ = 0) does not jump. A row on the instant
+//   reports the jumped columns (D1 (a)), the run's last row included.
+// * D12, with the columns: where a column moves the members of a tie apart
+//   (their τ differ in it), they do not cross together under it. They are
+//   jumped one at a time, through the flows between them, in both orders a
+//   column can move them in: the τ ascending (the parameter raised) and
+//   descending (lowered). Where the two agree to within their rounding, the
+//   tie has a derivative and the column takes it; where they differ, the
+//   order decides the result and the column is refused, owed.
 
 #include "held_engine.hpp"
 
+#include "crossing_record.hpp"
+
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -76,6 +93,200 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
     return merged;
 }
 
+// The τ of flip `fl` in column `j`: 0 where the plan gives none.
+double tau_of(const HeldFlip &fl, int j) {
+    return fl.tau.empty() ? 0.0 : fl.tau[static_cast<std::size_t>(j)];
+}
+
+// The columns' jump at one instant (G5, G7 step 6, D12). It reads the flows
+// on either side, and on the branch sets between them for a tie a column
+// moves apart, which it sets on the model and takes back.
+class Jump {
+  public:
+    Jump(Integrator &integ, Host &host, const HeldInstant &in)
+        : integ_(integ), host_(host), in_(in), n_(static_cast<std::size_t>(integ.size())),
+          nc_(integ.columns()) {}
+
+    // Whether any column jumps here: an in-RHS flip that a column moves.
+    bool any() const {
+        if (nc_ == 0)
+            return false;
+        for (const HeldFlip &fl : in_.flips) {
+            if (fl.tau.empty())
+                continue;
+            if (fl.tau.size() != static_cast<std::size_t>(nc_))
+                throw std::invalid_argument("run_held: a flip at t = " + std::to_string(in_.t) +
+                                            " has " + std::to_string(fl.tau.size()) +
+                                            " tau entries for " + std::to_string(nc_) + " columns");
+            if (!fl.in_rhs)
+                continue;
+            for (double v : fl.tau)
+                if (v != 0.0) // NaN too: refused below
+                    return true;
+        }
+        return false;
+    }
+
+    // The columns and the flows before the instant, with the slots it flips
+    // as they stand: read before the flip.
+    void before(double t, const double *x) {
+        s_before_.assign(integ_.sensitivities(), integ_.sensitivities() + n_ * nc_);
+        f_before_.assign(n_, 0.0);
+        integ_.flows(t, x, f_before_.data());
+        old_.clear();
+        for (const HeldFlip &fl : in_.flips)
+            old_.push_back(host_.branch(fl.slot));
+    }
+
+    // The columns just after the instant, from the flows after it on every
+    // new branch (`f_after`, at the state `x`). Refuses the columns that have
+    // no derivative here.
+    std::vector<double> after(double t, const double *x, const std::vector<double> &f_after) {
+        std::vector<double> s = s_before_;
+        std::vector<int> at_a_tie;
+        std::vector<int> no_tau;
+        for (int j = 0; j < nc_; ++j) {
+            // The in-RHS flips grouped by their τ in this column, ascending.
+            std::map<double, std::vector<std::size_t>> groups;
+            bool finite = true;
+            bool moved = false;
+            for (std::size_t k = 0; k < in_.flips.size(); ++k) {
+                const HeldFlip &fl = in_.flips[k];
+                if (!fl.in_rhs)
+                    continue;
+                const double tau = tau_of(fl, j);
+                finite = finite && std::isfinite(tau);
+                moved = moved || tau != 0.0;
+                if (std::isfinite(tau))
+                    groups[tau].push_back(k);
+            }
+            if (!finite) {
+                no_tau.push_back(j);
+                continue;
+            }
+            if (!moved)
+                continue; // s⁺ = s⁻: no flip here moves in this column
+            const double *sj = s_before_.data() + static_cast<std::size_t>(j) * n_;
+            std::vector<double> got;
+            if (groups.size() == 1) {
+                got = step(sj, f_before_, f_after, groups.begin()->first);
+            } else if (!both_orders(t, x, sj, groups, f_after, got)) {
+                at_a_tie.push_back(j);
+                continue;
+            }
+            std::copy(got.begin(), got.end(), s.begin() + static_cast<std::ptrdiff_t>(j * n_));
+        }
+        if (!at_a_tie.empty() || !no_tau.empty())
+            host_.refuse_columns(t, at_a_tie, no_tau);
+        return s;
+    }
+
+  private:
+    // One column's jump over one group: s + (f_a − f_b)·τ.
+    std::vector<double> step(const double *s, const std::vector<double> &f_a,
+                             const std::vector<double> &f_b, double tau) const {
+        crossing::Batch b;
+        b.n = n_;
+        b.np = 1;
+        b.s_before.assign(s, s + n_);
+        b.f_before = f_a;
+        b.f_after = f_b;
+        b.tau = {tau};
+        return crossing::batch_jump(b);
+    }
+
+    // The flows with the flips of `on` at their new values and the rest at
+    // their old ones; false where they are not finite.
+    bool flows_on(double t, const double *x, const std::vector<std::size_t> &on,
+                  std::vector<double> &f) {
+        auto hit = partial_.find(on);
+        if (hit == partial_.end()) {
+            std::vector<HeldFlip> set(in_.flips.begin(), in_.flips.end());
+            for (std::size_t k = 0; k < set.size(); ++k)
+                set[k].value = old_[k];
+            for (std::size_t k : on)
+                set[k].value = in_.flips[k].value;
+            host_.flip(set);
+            integ_.parameters_changed();
+            std::vector<double> got(n_, 0.0);
+            integ_.flows(t, x, got.data());
+            host_.flip(in_.flips);
+            integ_.parameters_changed();
+            hit = partial_.emplace(on, std::move(got)).first;
+        }
+        f = hit->second;
+        return std::all_of(f.begin(), f.end(), [](double v) { return std::isfinite(v); });
+    }
+
+    // A tie the column moves apart, its groups in τ order: jumped one group at
+    // a time in both orders. True, with the ascending order's columns in
+    // `got`, where the two agree to within their rounding.
+    bool both_orders(double t, const double *x, const double *s,
+                     const std::map<double, std::vector<std::size_t>> &groups,
+                     const std::vector<double> &f_after, std::vector<double> &got) {
+        std::vector<std::pair<double, const std::vector<std::size_t> *>> order;
+        for (const auto &[tau, members] : groups)
+            order.emplace_back(tau, &members);
+        std::vector<double> scale(n_, 0.0);
+        std::vector<std::size_t> terms(n_, 0);
+        auto count = [&](const std::vector<double> &f, double tau) {
+            for (std::size_t i = 0; i < n_; ++i) {
+                const double term = std::fabs(f[i] * tau);
+                if (term != 0.0) {
+                    scale[i] += term;
+                    ++terms[i];
+                }
+            }
+        };
+        auto compose = [&](bool ascending, std::vector<double> &out) {
+            out.assign(s, s + n_);
+            std::vector<double> f_prev = f_before_;
+            std::vector<std::size_t> on;
+            const std::size_t m = order.size();
+            for (std::size_t g = 0; g < m; ++g) {
+                const auto &[tau, members] = order[ascending ? g : m - 1 - g];
+                on.insert(on.end(), members->begin(), members->end());
+                std::sort(on.begin(), on.end());
+                std::vector<double> f_next;
+                if (g + 1 == m) {
+                    f_next = f_after;
+                } else if (!flows_on(t, x, on, f_next)) {
+                    return false;
+                }
+                count(f_prev, tau);
+                count(f_next, tau);
+                out = step(out.data(), f_prev, f_next, tau);
+                f_prev = std::move(f_next);
+            }
+            return true;
+        };
+        std::vector<double> up;
+        std::vector<double> down;
+        if (!compose(true, up) || !compose(false, down))
+            return false;
+        for (std::size_t i = 0; i < n_; ++i) {
+            crossing::Sum diff;
+            diff.value = up[i] - down[i];
+            diff.scale = scale[i] + 2.0 * std::fabs(s[i]);
+            diff.terms = terms[i] + (s[i] != 0.0 ? 2 : 0);
+            if (!crossing::zero_to_within_rounding(diff))
+                return false;
+        }
+        got = std::move(up);
+        return true;
+    }
+
+    Integrator &integ_;
+    Host &host_;
+    const HeldInstant &in_;
+    std::size_t n_;
+    int nc_;
+    std::vector<double> s_before_;
+    std::vector<double> f_before_;
+    std::vector<double> old_;
+    std::map<std::vector<std::size_t>, std::vector<double>> partial_;
+};
+
 } // namespace
 
 void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out) {
@@ -84,21 +295,32 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const double t0 = t_out.front();
     const std::vector<Stop> stops = stops_of(plan, t0);
     const int n = integ.size();
+    const int nc = integ.columns();
     std::vector<double> f(static_cast<std::size_t>(n));
+    std::vector<double> fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+
+    // The right-hand side on branches just set, the columns' with it where
+    // the integrator gives theirs, checked before the integrator is handed
+    // them (D8).
+    auto check_flows = [&](double t, const double *s) {
+        const bool cols = integ.flows(t, integ.state(), f.data(), nc > 0 ? s : nullptr,
+                                      nc > 0 ? fs.data() : nullptr) &&
+                          nc > 0;
+        host.require_finite(t, integ.state(), f.data(), cols ? fs.data() : nullptr);
+    };
 
     // The branches the run starts on are the side after the start (D1 (a));
     // a model with none is today's, whose start the solver reads first.
-    if (!plan.branches.empty()) {
-        integ.flows(t0, integ.state(), f.data());
-        host.require_finite(t0, integ.state(), f.data());
-    }
-    host.row(0, t0, integ.state());
+    if (!plan.branches.empty())
+        check_flows(t0, integ.sensitivities());
+    host.row(0, t0, integ.state(), integ.sensitivities());
 
     // An instant on the run's last row sets the row's branches (D1 (a)), and
     // nothing is integrated after it: its flows are not handed to the
-    // integrator, so they are neither checked (D8) nor restarted from. A model
-    // written only up to the run's end (an SBML piecewise with no otherwise,
-    // BIOMD0000000527) runs to that end, as on today's engine.
+    // integrator, so they are neither checked (D8) nor restarted from, unless
+    // a column jumps there, whose jump reads them. A model written only up to
+    // the run's end (an SBML piecewise with no otherwise, BIOMD0000000527)
+    // runs to that end, as on today's engine.
     const double t_last = t_out.back();
     std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
@@ -121,18 +343,33 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             // (#1286): the fall after the peak is taken from a first step.
             const bool steps_on = s.t < t_last;
             bool restart = s.pulse;
+            std::vector<double> s_after;
             if (s.instant != nullptr && !s.instant->flips.empty()) {
-                host.flip(s.instant->flips);
+                const std::vector<HeldFlip> &flips = s.instant->flips;
+                Jump jump(integ, host, *s.instant);
+                const bool jumps = jump.any();
+                if (jumps)
+                    jump.before(s.t, integ.state());
+                host.flip(flips);
                 integ.parameters_changed();
-                if (steps_on && std::any_of(s.instant->flips.begin(), s.instant->flips.end(),
-                                            [](const HeldFlip &fl) { return fl.in_rhs; })) {
+                const bool rhs = std::any_of(flips.begin(), flips.end(),
+                                             [](const HeldFlip &fl) { return fl.in_rhs; });
+                if ((steps_on && rhs) || jumps) {
                     integ.flows(s.t, integ.state(), f.data());
-                    host.require_finite(s.t, integ.state(), f.data());
+                    host.require_finite(s.t, integ.state(), f.data(), nullptr);
                     restart = true;
                 }
+                if (jumps)
+                    s_after = jump.after(s.t, integ.state(), f);
+                if (steps_on && rhs && nc > 0)
+                    check_flows(s.t, jumps ? s_after.data() : integ.sensitivities());
             }
-            if (restart)
-                integ.restart(s.t, integ.state());
+            if (restart) {
+                if (nc > 0 && s_after.empty())
+                    s_after.assign(integ.sensitivities(),
+                                   integ.sensitivities() + static_cast<std::size_t>(n) * nc);
+                integ.restart(s.t, integ.state(), nc > 0 ? s_after.data() : nullptr);
+            }
         }
         if (tout == integ.time()) {
             // A row on the time the run stands at: a restart's row (D1 (a)),
@@ -144,7 +381,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 k < stops.size() ? stops[k].t : std::numeric_limits<double>::infinity();
             integ.advance(tout, stop);
         }
-        host.row(i, tout, integ.state());
+        host.row(i, tout, integ.state(), integ.sensitivities());
     }
 }
 

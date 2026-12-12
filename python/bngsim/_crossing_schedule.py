@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import cast
 
@@ -46,6 +46,7 @@ from bngsim._expr_tree import (
     fold,
     parse,
     to_exprtk,
+    walk,
 )
 from bngsim._switch_table import (
     Clock,
@@ -372,6 +373,10 @@ class ScheduledCrossing:
     clock_derivs: Mapping[int, float]
     total_derivs: Mapping[str, float]
     clocks: frozenset[int]
+    # The parameters asked for whose columns this time has no derivative in:
+    # its one-sided derivatives differ there (`_tie_columns`). Worked out
+    # only where `sens_params` are given.
+    kinks: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -5183,6 +5188,46 @@ def _merge_total_derivs(
     return total
 
 
+def _tie_columns(
+    ev: _ExprTkEval, nodes: Sequence[Node | None], wanted: frozenset[str] | None
+) -> frozenset[str]:
+    """The columns of ``wanted`` that a crossing's time has no derivative in
+    because parameters tie there: a comparison of parameters that picks the
+    crossing's closed form (its guard) or the branch of its derivative (an
+    ``if`` or a ``sgn`` in a dT/dp tree) holds with its two sides equal, as
+    evaluated. The time's one-sided derivatives differ there: ``max(c, e)``
+    at c = e is c on one side and e on the other, and a double root splits
+    into two crossings or none. The columns are those of the parameters the
+    comparison reads, followed through the derived parameters that read them
+    (contract D12). Two parameters a double apart do not tie (D2 (a)).
+    Empty where no column is asked for."""
+    if not wanted:
+        return frozenset()
+    names: set[str] = set()
+    for root in nodes:
+        if root is None:
+            continue
+        for n in walk(root):
+            sides: tuple[Node, ...]
+            if isinstance(n, Compare):
+                sides = (n.left, n.right)
+            elif isinstance(n, Func) and n.name in ("sgn", "sign") and len(n.args) == 1:
+                sides = (n.args[0],)
+            else:
+                continue
+            read = _sym_names(n)
+            if not read or any(isinstance(x, Time) for x in walk(n)):
+                continue
+            got = [ev.scalar(side) for side in sides]
+            if not all(math.isfinite(v) for v in got):
+                continue
+            if (got[0] == got[1]) if len(got) == 2 else got[0] == 0.0:
+                names |= read
+    if not names:
+        return frozenset()
+    return frozenset(_expand_param_names(names, ev.sched.derived_params) & wanted)
+
+
 def _eval_deriv_map(
     ev: _ExprTkEval,
     dmap: Mapping[str, Node],
@@ -5254,6 +5299,7 @@ def _eval_switch(
                 clock_derivs=MappingProxyType(cd),
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
+                kinks=_tie_columns(ev, (term.guard, *term.derivs.values()), wanted_params),
             )
         )
 
@@ -5286,6 +5332,11 @@ def _eval_switch(
         ocper = _eval_clock_deriv_map(ev, fam.period_clock_derivs)
         all_p = set(doff) | set(dper)
         all_c = set(ocoff) | set(ocper)
+        fam_kinks = _tie_columns(
+            ev,
+            (fam.guard, *fam.offset_derivs.values(), *fam.period_derivs.values()),
+            wanted_params,
+        )
 
         ks = list(range(k_lo, k_hi + 1))
         times = [off + k * per for k in ks]
@@ -5318,6 +5369,7 @@ def _eval_switch(
                     clock_derivs=MappingProxyType(cd),
                     total_derivs=MappingProxyType(tot),
                     clocks=sw.clocks,
+                    kinks=fam_kinks,
                 )
             )
 
@@ -5369,6 +5421,17 @@ def _eval_switch(
         csh = _eval_clock_deriv_map(ev, tf.shift_clock_derivs)
         all_p = set(da) | set(dw) | set(dphi) | set(dsh)
         all_c = set(ca) | set(cw) | set(cphi) | set(csh)
+        tf_kinks = _tie_columns(
+            ev,
+            (
+                tf.guard,
+                *tf.amp_derivs.values(),
+                *tf.omega_derivs.values(),
+                *tf.phi_derivs.values(),
+                *tf.shift_derivs.values(),
+            ),
+            wanted_params,
+        )
 
         for n in range(n_lo, n_hi + 1):
             lvl = (n + 0.5) if tf.half_integers else float(n)
@@ -5413,6 +5476,14 @@ def _eval_switch(
                         if v != 0.0:
                             cd[c] = v
                     tot = _merge_total_derivs(d, cd, ic_vals)
+                    kinks = tf_kinks
+                    if is_touch:
+                        # The level touches the wave's crest: a column that
+                        # moves the crest across it makes two crossings or
+                        # none, and has no derivative here.
+                        kinks = kinks | frozenset(
+                            p for p in all_p if (-dsh.get(p, 0.0) - s * da.get(p, 0.0)) != 0.0
+                        )
                     out.append(
                         ScheduledCrossing(
                             time=tc,
@@ -5426,6 +5497,7 @@ def _eval_switch(
                             clock_derivs=MappingProxyType(cd),
                             total_derivs=MappingProxyType(tot),
                             clocks=sw.clocks,
+                            kinks=kinks,
                         )
                     )
 
@@ -5464,6 +5536,11 @@ def _eval_switch(
         cip = _eval_clock_deriv_map(ev, nf.inner_period_clock_derivs)
         all_p = set(dio) | set(dip)
         all_c = set(cio) | set(cip)
+        nf_kinks = _tie_columns(
+            ev,
+            (nf.guard, *nf.inner_offset_derivs.values(), *nf.inner_period_derivs.values()),
+            wanted_params,
+        )
 
         def _outer_val(
             m_int: int, _oo: float = oo, _op: float = op, _oc: bool = nf.outer_ceil
@@ -5521,6 +5598,7 @@ def _eval_switch(
                     clock_derivs=MappingProxyType(cd),
                     total_derivs=MappingProxyType(tot),
                     clocks=sw.clocks,
+                    kinks=nf_kinks,
                 )
             )
 
@@ -5562,6 +5640,17 @@ def _eval_switch(
         cip = _eval_clock_deriv_map(ev, spf.inner_period_clock_derivs)
         all_p = set(doo) | set(dop) | set(dio) | set(dip)
         all_c = set(coo) | set(cop) | set(cio) | set(cip)
+        spf_kinks = _tie_columns(
+            ev,
+            (
+                spf.guard,
+                *spf.outer_offset_derivs.values(),
+                *spf.outer_period_derivs.values(),
+                *spf.inner_offset_derivs.values(),
+                *spf.inner_period_derivs.values(),
+            ),
+            wanted_params,
+        )
 
         # Range of j such that tau = io + j*ip lies in [0, op) (or (op, 0] if op < 0).
         tau_lo, tau_hi = (0.0, op) if op > 0.0 else (op, 0.0)
@@ -5654,6 +5743,7 @@ def _eval_switch(
                     clock_derivs=MappingProxyType(cd),
                     total_derivs=MappingProxyType(tot),
                     clocks=sw.clocks,
+                    kinks=spf_kinks,
                 )
             )
 
@@ -5814,6 +5904,7 @@ def _eval_numerical_bracket(
         return [], None
 
     out: list[ScheduledCrossing] = []
+    nb_kinks = _tie_columns(ev, (nb.guard,), wanted_params)
     for pt, pole in pole_crossings:
         if nb.time_guard is not None and not ev.guard(nb.time_guard, t=pt, shift=t_ref):
             continue
@@ -5833,6 +5924,7 @@ def _eval_numerical_bracket(
                 clock_derivs=MappingProxyType(cdp),
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
+                kinks=nb_kinks | _tie_columns(ev, tuple(pole.derivs.values()), wanted_params),
             )
         )
     for t_star, is_touch in roots:
@@ -5842,6 +5934,7 @@ def _eval_numerical_bracket(
         dg_dt_val = ev.scalar(nb.dg_dt, t=u_star, shift=shift)
         d: dict[str, float] = {}
         cd: dict[int, float] = {}
+        kinks = nb_kinks
         if math.isfinite(dg_dt_val) and dg_dt_val != 0.0:
             for p, node in nb.dg_dp.items():
                 if wanted_params is not None and p not in wanted_params:
@@ -5853,6 +5946,14 @@ def _eval_numerical_bracket(
                 gx = ev.scalar(node, t=u_star, shift=shift)
                 if gx != 0.0:
                     cd[c] = -gx / dg_dt_val
+        elif wanted_params:
+            # The residual is flat in time here (a touch): a column that
+            # moves it makes two crossings or none, and has no derivative.
+            kinks = kinks | frozenset(
+                p
+                for p, node in nb.dg_dp.items()
+                if p in wanted_params and ev.scalar(node, t=u_star, shift=shift) != 0.0
+            )
         tot = _merge_total_derivs(d, cd, ic_vals)
         out.append(
             ScheduledCrossing(
@@ -5867,6 +5968,7 @@ def _eval_numerical_bracket(
                 clock_derivs=MappingProxyType(cd),
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
+                kinks=kinks,
             )
         )
     return out, None
@@ -5922,9 +6024,19 @@ def _dedup_switch_crossings(items: list[ScheduledCrossing]) -> list[ScheduledCro
     out = [items[0]]
     for item in items[1:]:
         if item.time == out[-1].time and item.switch_id == out[-1].switch_id:
+            prev = out[-1]
             # Prefer a non-touch crossing over a touch if both land on the same bit.
-            if out[-1].touch and not item.touch:
-                out[-1] = item
+            keep = item if prev.touch and not item.touch else prev
+            # Where the two move the instant apart, which of them it follows
+            # depends on the side a column moves it to: it has no derivative
+            # in those columns.
+            apart = {
+                p
+                for p in prev.total_derivs.keys() | item.total_derivs.keys()
+                if prev.total_derivs.get(p, 0.0) != item.total_derivs.get(p, 0.0)
+            }
+            kinks = prev.kinks | item.kinks | apart
+            out[-1] = keep if kinks == keep.kinks else replace(keep, kinks=frozenset(kinks))
             continue
         out.append(item)
     return out

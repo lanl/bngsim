@@ -8,6 +8,7 @@
 #include "bngsim/c_locale_numbers.hpp"
 #include "bngsim/expression.hpp"
 #include "bngsim/platform_compat.hpp" // POSIX getpid() shim for Windows (GH #150)
+#include "bngsim/refusals.hpp"
 #include "bngsim/result.hpp"
 #include "bngsim/types.hpp"
 #include "bngsim/wallclock.hpp"
@@ -799,7 +800,70 @@ struct NfsimSimulator::Impl {
     // bngsim defaults -bscb ON (correctness for BLBR-style models). NFsim CLI
     // defaults it off; bngsim deliberately differs.
     bool block_same_complex_binding = true;
-    int traversal_limit = -1; // -1 = ReactionClass::NO_LIMIT (auto)
+    int traversal_limit = -1;               // negative: the limit NFsim's command line sets
+    bool traversal_limit_unchecked = false; // set_traversal_limit_unchecked()
+    // That limit for this model, worked out by the first create_system():
+    // std::nullopt is none. whole_complex_traversal says it is none because a
+    // pattern can match molecules any distance apart in a complex, not because
+    // the model has no pattern to take a limit from.
+    bool automatic_traversal_limit_known = false;
+    std::optional<int> automatic_traversal_limit;
+    bool whole_complex_traversal = false;
+
+    // Throw TraversalLimitRefused if the limit set is one the model refuses: below
+    // NFsim's own, or any where NFsim looks at whole complexes. After a firing,
+    // NFsim looks for the matches it may have changed only within limit - 1 bonds
+    // of the molecules it changed (breadthFirstSearch counts those as depth 1).
+    void refuse_traversal_limit() const {
+        if (traversal_limit < 0 || traversal_limit_unchecked || !automatic_traversal_limit_known) {
+            return;
+        }
+        const std::string limit = "traversal_limit=" + std::to_string(traversal_limit);
+        if (whole_complex_traversal) {
+            throw TraversalLimitRefused(
+                limit + " would cut short NFsim's look at whole complexes, which this model "
+                        "needs: a rule or a Molecules observable has a pattern that joins "
+                        "molecules with '.' and no bond (such as A().B()), which can match "
+                        "molecules any distance apart in a complex. Under a limit, NFsim leaves "
+                        "the matches past it out of date after a firing, and the counts come out "
+                        "wrong with no error. Leave traversal_limit out: NFsim then sets no "
+                        "limit, as its command line does without -utl.",
+                traversal_limit, std::nullopt);
+        }
+        if (automatic_traversal_limit && traversal_limit < *automatic_traversal_limit) {
+            const std::string automatic = std::to_string(*automatic_traversal_limit);
+            throw TraversalLimitRefused(
+                limit + " is below the limit NFsim sets for this model, " + automatic +
+                    ": one more than the molecules in its largest pattern. After a firing, "
+                    "NFsim looks for the matches it may have changed only within the "
+                    "limit less one bonds of the molecules it changed, so a smaller limit "
+                    "leaves some out of date, and the counts come out wrong with no error. "
+                    "Leave traversal_limit out, as NFsim's command line does without -utl, "
+                    "or pass " +
+                    automatic + " or more.",
+                traversal_limit, automatic_traversal_limit);
+        }
+    }
+
+    // Load the model to learn NFsim's own traversal limit, when no run or
+    // session has. Neither the System it loads nor the seed counts it rounds are
+    // kept: rounded_seed_amounts() reports the last run() or initialize(), and is
+    // empty before the first. A refusal of the limit set is left to the caller,
+    // since the limits are known by the time create_system() makes it.
+    void load_for_traversal_limit() {
+        if (automatic_traversal_limit_known) {
+            return;
+        }
+        auto rounded = rounded_seeds;
+        try {
+            std::unique_ptr<::NFcore::System> system(create_system());
+        } catch (const TraversalLimitRefused &) {
+        } catch (...) {
+            rounded_seeds = std::move(rounded);
+            throw;
+        }
+        rounded_seeds = std::move(rounded);
+    }
 
     // Parameter overrides: applied via setParameter() before each run
     std::unordered_map<std::string, double> param_overrides;
@@ -894,8 +958,9 @@ struct NfsimSimulator::Impl {
             resolved = resolved_overrides();
         }
         StreamSuppressor suppress;
-        // initializeFromXML may modify suggestedTraversalLimit; seeding it
-        // with -1 (NO_LIMIT) matches NFsim CLI defaults.
+        // initializeFromXML raises suggestedTraversalLimit to one more than the
+        // molecules in each pattern it reads. NFsim's command line seeds it with
+        // NO_LIMIT (-3); either seed left as it is means the model has no pattern.
         int suggestedTraversalLimit = -1;
         std::filesystem::path xml_file = std::filesystem::absolute(xml_path);
 
@@ -1004,9 +1069,33 @@ struct NfsimSimulator::Impl {
         if (!system) {
             throw failed("");
         }
-        // -utl semantics: explicit user value overrides NFsim's auto-suggested
-        // limit. Negative traversal_limit means "use the auto-suggested limit".
-        const int utl = (traversal_limit < 0) ? suggestedTraversalLimit : traversal_limit;
+        // The limit NFsim's command line sets when -utl is not given: one more
+        // than the molecules in the largest pattern, or none where a rule or a
+        // Molecules observable has a pattern that joins molecules with '.' and
+        // no bond (A().B()), which can match molecules any distance apart in a
+        // complex, or a rule moves a whole complex (MoveConnected). Past a
+        // limit, the matches a firing changes are left out of date. This took
+        // the pattern size alone, so a model with such a pattern ran with a
+        // limit far too small and came out wrong with no error: A(s~P) about 9
+        // where the network gives 60 with A and B six bonds apart, and
+        // rm_tlbr_rings binding several times the ligand an exact SSA does.
+        // A suggestion still at its seed of -1 means the model has no pattern.
+        // The System is owned from here, so a refused limit does not leak it.
+        std::unique_ptr<::NFcore::System> owner(system);
+        whole_complex_traversal = system->needsWholeComplexTraversal();
+        if (!whole_complex_traversal && suggestedTraversalLimit > 0) {
+            automatic_traversal_limit = suggestedTraversalLimit;
+        } else {
+            automatic_traversal_limit.reset();
+        }
+        automatic_traversal_limit_known = true;
+        refuse_traversal_limit();
+        // An explicit limit, set_traversal_limit(N >= 0), is NFsim's -utl N.
+        // NO_LIMIT is copied first: value_or() binds a reference to it, and
+        // NFsim declares it in its class without defining it anywhere.
+        const int no_limit = ::NFcore::ReactionClass::NO_LIMIT;
+        const int utl =
+            traversal_limit >= 0 ? traversal_limit : automatic_traversal_limit.value_or(no_limit);
         system->setUniversalTraversalLimit(utl);
         system->setNFsimV1143Compatibility(nfsim_v1143_compat);
         // NFsim's System constructors leave its three debugging flags
@@ -1017,7 +1106,7 @@ struct NfsimSimulator::Impl {
         system->setTrackConnected(false);
         system->setPrintConnected(false);
         system->setRxnNumberTrack(false);
-        return system;
+        return owner.release();
     }
 
     // Prepare system for simulation (shared setup)
@@ -1269,7 +1358,25 @@ void NfsimSimulator::set_block_same_complex_binding(bool enabled) {
     impl_->block_same_complex_binding = enabled;
 }
 
-void NfsimSimulator::set_traversal_limit(int limit) { impl_->traversal_limit = limit; }
+void NfsimSimulator::set_traversal_limit(int limit) {
+    impl_->traversal_limit = limit;
+    impl_->traversal_limit_unchecked = false;
+}
+
+void NfsimSimulator::set_traversal_limit_unchecked(int limit) {
+    impl_->traversal_limit = limit;
+    impl_->traversal_limit_unchecked = true;
+}
+
+std::optional<int> NfsimSimulator::automatic_traversal_limit() {
+    impl_->load_for_traversal_limit();
+    return impl_->automatic_traversal_limit;
+}
+
+void NfsimSimulator::check_traversal_limit() {
+    impl_->load_for_traversal_limit();
+    impl_->refuse_traversal_limit();
+}
 
 const std::string &NfsimSimulator::xml_path() const { return impl_->xml_path; }
 

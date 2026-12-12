@@ -8,19 +8,22 @@ plan from the crossing schedule (``bngsim._crossing_schedule``, issue #2050):
 the value of every slot just after the start, and the instants in the run
 where a slot changes, each with the value it takes just after the instant
 (contract G7 step 2). The loop stops on each instant exactly, sets the slots
-and restarts there.
+and restarts there. In a run with forward-sensitivity columns each flip the
+right-hand side reads carries its τ, how its crossing time moves with each
+column, from the schedule's exact derivative trees, and the loop jumps the
+columns there (contract G5).
 
 What it takes is switches on the time and on parameters, in functions and
-derived parameters. Everything else is refused by name, each with a code of
-its own, before the run: a switch on a counter clock (``held.clock_switch``,
-#2054), on the state (``held.state_switch``, #2055), on the time where the
-schedule cannot place its crossings and a root would have to find them
-(``held.time_root``, #2055), an event (``held.event``, #2056), and what the
-engine does not take yet (``held.not_supported``). The engine never steps over
+derived parameters, in plain runs and with columns. Everything else is refused
+by name, each with a code of its own, before the run: a switch on a counter
+clock (``held.clock_switch``, #2054), on the state (``held.state_switch``,
+#2055), on the time where the schedule cannot place its crossings and a root
+would have to find them (``held.time_root``, #2055), an event (``held.event``,
+#2056), and what the engine does not take yet (``held.not_supported``). The engine never steps over
 a switch and never hands a run to today's engine.
 
-The plan reads no SymPy: the schedule is evaluated in ExprTk, and each slot's
-value is its probe read on the model as loaded. See
+The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
+and each slot's value is its probe read on the model as loaded. See
 ``docs/development/held-engine.md``.
 """
 
@@ -32,7 +35,7 @@ import math
 import re
 import time
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
@@ -112,10 +115,7 @@ class HeldEngine:
         method: str,
         *,
         jacobian: str = "auto",
-        sensitivity_params: Sequence[str] | None = None,
-        sensitivity_ic: Sequence[str] | None = None,
     ) -> None:
-        from ._crossing_schedule import crossing_schedule
         from ._held import HeldCopyError, held_model
 
         if method != "ode":
@@ -124,12 +124,6 @@ class HeldEngine:
                 f"switches='held' runs the ODE engine only, and this Simulator's method is "
                 f"{method!r}. Leave switches out, or pass method='ode'.",
                 method=method,
-            )
-        if sensitivity_params or sensitivity_ic:
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not compute forward sensitivities yet. Leave switches "
-                "out for a sensitivity run.",
             )
         if jacobian == "jax":
             raise _refuse(
@@ -196,22 +190,12 @@ class HeldEngine:
                     switch=s.id,
                     owner=s.owner,
                 )
-        schedule = crossing_schedule(model, table=table)
-        for sw in schedule.switches:
-            if sw.form == "root_on_t":
-                raise _refuse(
-                    "held.time_root",
-                    f"switches='held' cannot place the crossings of switch {sw.switch_id} "
-                    f"({sw.construct} in {sw.where} {sw.owner!r}) on the time ahead of the run "
-                    f"({sw.reason or 'no closed form'}); a root would have to find them, "
-                    f"which the engine does not do yet. Leave switches out.",
-                    switch=sw.switch_id,
-                    owner=sw.owner,
-                )
-
         self.source = model
         self.held = held
-        self.schedule = schedule
+        self.schedule = _schedule_of(model, table)
+        # Which derived parameters follow their expressions on the model the
+        # schedule was worked out from: its dT/dp trees chain through those.
+        self._schedule_for = _attachment(model._core)
         self.slots = held.slots
         self._slot_of = {s.switch: k for k, s in enumerate(held.slots)}
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
@@ -225,27 +209,39 @@ class HeldEngine:
         self,
         t_start: float,
         t_end: float,
-        state: Sequence[float],
+        state: Iterable[float],
         check: Callable[[], None] = lambda: None,
+        *,
+        columns: Sequence[str] = (),
+        n_ic: int = 0,
     ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
         :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
         is worked out, so the run's ``timeout=`` covers it: it raises
-        :class:`SimulationTimeout` once the run's budget is spent."""
+        :class:`SimulationTimeout` once the run's budget is spent.
+
+        A sensitivity run names its parameter columns in ``columns``, and has
+        ``n_ic`` initial-value columns after them. Each flip of a switch the
+        right-hand side reads then carries its crossing's τ = ∂t*/∂p per
+        column, from the schedule's exact derivative trees (contract G5): the
+        jump of the columns there is ``(f⁻ - f⁺)·τ``."""
         from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
 
         out = HeldPlan()
         n = len(self.slots)
+        self._refresh_schedule()
         if n == 0 and not self.schedule.pulses:
             return out
         live = self.held._live
         y = [float(v) for v in state]
+        columns = list(columns)
         ev = self.schedule.evaluate(
             live,
             t_start,
             t_end,
             t_ref=t_start,
             state=y,
+            sens_params=columns,
             include_non_rhs=True,
             include_triggers=False,
             include_touches=True,
@@ -259,10 +255,20 @@ class HeldEngine:
         # Each slot's own crossings: it holds one value between two of them.
         times: list[list[float]] = [[] for _ in range(n)]
         touch: list[dict[float, bool]] = [{} for _ in range(n)]
+        # The τ of each slot's jumps, by instant: one tuple a crossing there,
+        # NaN in a column the crossing time has no derivative in (a tie of
+        # parameters, or a touch the column moves). A bend gives no jump
+        # (G5), and takes none.
+        taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
         for c in ev.crossings:
             k = self._slot_of.get(c.switch_id)
             if k is None:
                 continue
+            if columns and c.kind == "jump":
+                derivs = c.total_derivs
+                taus[k].setdefault(float(c.time), []).append(
+                    tuple(math.nan if p in c.kinks else float(derivs.get(p, 0.0)) for p in columns)
+                )
             if not times[k] or times[k][-1] != c.time:
                 times[k].append(float(c.time))
                 touch[k][float(c.time)] = bool(c.touch)
@@ -298,17 +304,37 @@ class HeldEngine:
                 values.append(self._value_on(k, a, b, crossing, j, values, touch[k], probe))
             start.append(values[0])
             for j, t in enumerate(ts):
-                if not _same(values[j + 1], values[j]):
+                if not _same(values[j + 1], values[j]) or (
+                    touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
+                ):
+                    # A touch keeps the slot's value, but a column that moves
+                    # it opens or shuts the window between two crossings
+                    # (G5): the slot is set again there, to the value it has,
+                    # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start
         instants = []
         check()
         for t in sorted(changes):
-            instants.append(
-                HeldInstant(t, [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in changes[t]])
-            )
+            flips = []
+            for k, v in changes[t]:
+                in_rhs = bool(self._in_rhs[k])
+                tau = _tau(taus[k].get(t), n_ic) if in_rhs else []
+                flips.append(HeldFlip(k, v, in_rhs, tau))
+            instants.append(HeldInstant(t, flips))
         out.instants = instants
         return out
+
+    def _refresh_schedule(self) -> None:
+        """Work the schedule out again where a derived parameter has been set
+        on the model given, or derived again, since it was (issue #188): its
+        dT/dp trees chain through the derived parameters that follow their
+        expressions, and none through one a ``set_param`` has pinned, as the
+        sensitivity code does (issue #708)."""
+        now = _attachment(self.source._core)
+        if now != self._schedule_for:
+            self.schedule = _schedule_of(self.source, self.held.table)
+            self._schedule_for = now
 
     def _value_on(self, k, a, b, crossing, j, values, touches, probe) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
@@ -417,16 +443,35 @@ class HeldEngine:
 
     def sync_in(self) -> None:
         """Carry what was set on the model given since the last run into the
-        held copy: its parameters, its state, its clock and its flags.
-
-        A derived parameter given a value on the model given is no longer
-        derived there while the value differs from its expression's (an
-        override, issue #188), and the held copy is given the same value, so
-        it stays put when what it was derived from moves. One that is derived
-        again (written back to its expression's value) is written so here too,
-        once the parameters it reads are carried, which lifts the override."""
+        held copy: its parameters (:meth:`_carry_params`), and where it stands
+        (its state, its clock, the initial conditions a
+        ``save_concentrations`` set, and the flags and dx/dθ seeds that go
+        with them)."""
         src, dst = self.source._core, self.model._core
-        params = [
+        self._carry_params()
+        dst.copy_run_state_from(src)
+        self.model._last_run_end = self.source._last_run_end
+        self.model._conc_set = _copied(self.source._conc_set)
+        self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+
+    def _carry_params(self) -> None:
+        """The model given's parameter values, and which of its derived
+        parameters follow their expressions, on the held copy and on the
+        model its probes read.
+
+        A derived parameter given a value is no longer derived while the
+        value differs from its expression's (an override, issue #188), and
+        derived again once written back to it: a write decides by the
+        expression's value at the time. On the held copy that value can read
+        a branch slot, where the expression holds a switch on parameters
+        alone (``kd = if(on > 0.5, 3*k, k)``), and the slot's side reads the
+        parameters being written. So the slots are set to the sides the model
+        given takes and what still differs is written again, until both
+        models hold what the model given holds, or a pass changes nothing: a
+        slot left on the other side would pin ``kd`` at the value carried
+        over it, and drop its column's chain rule."""
+        src = self.source._core
+        want = [
             (name, bool(derived), float(v))
             for name, internal, derived, v in zip(
                 src.param_names,
@@ -437,37 +482,67 @@ class HeldEngine:
             )
             if not internal
         ]
-        derived_here = dict(zip(dst.param_names, dst.param_is_expression, strict=True))
-        # The parameters set here, then those given a value since, once what
-        # they are derived from is carried, then those derived again.
-        for here in (False, True):
-            for name, derived, v in params:
-                if (
-                    not derived
-                    and bool(derived_here[name]) == here
-                    and not _same(float(dst.get_param(name)), v)
-                ):
-                    self.held.set_param(name, v)
-        for name, derived, v in params:
-            if derived and not _same(float(dst.get_param(name)), v):
+        # The parameters set, then the derived ones, so that a derived
+        # parameter is written once what it reads is.
+        want.sort(key=lambda w: w[1])
+        cores = (self.model._core, self.held._live)
+
+        def held() -> list[dict[str, tuple[bool, float]]]:
+            return [
+                {
+                    n: (bool(d), float(v))
+                    for n, d, v in zip(
+                        c.param_names, c.param_is_expression, c.get_param_values(), strict=True
+                    )
+                }
+                for c in cores
+            ]
+
+        def same(a, b) -> bool:
+            return all(
+                x.keys() == y.keys()
+                and all(x[n][0] == y[n][0] and _same(x[n][1], y[n][1]) for n in x)
+                for x, y in zip(a, b, strict=True)
+            )
+
+        before = None
+        for _ in range(len(want) + 2):
+            self._fill_slots()
+            now = held()
+            if before is not None and same(now, before):
+                return
+            stale = [
+                (name, v)
+                for name, derived, v in want
+                if any(h[name][0] != derived or not _same(h[name][1], v) for h in now)
+            ]
+            if not stale:
+                return
+            for name, v in stale:
                 self.held.set_param(name, v)
-        _copy_state(src, dst)
-        self.model._last_run_end = self.source._last_run_end
-        self.model._conc_set = _copied(self.source._conc_set)
-        self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+            before = now
+
+    def _fill_slots(self) -> None:
+        """Set every slot to the side today's comparison gives where the
+        model given stands. A run sets its own at its start (the plan's
+        branches); these are for the derived parameters that read a slot."""
+        if self.slots:
+            src = self.source._core
+            self.held.fill(float(src.current_time), [float(v) for v in src.get_state()])
 
     def sync_out(self) -> None:
         """Leave the model given where the run left the held copy."""
-        _copy_state(self.model._core, self.source._core)
+        self.source._core.copy_run_state_from(self.model._core)
         self.source._last_run_end = self.model._last_run_end
         self.source._conc_set = _copied(self.model._conc_set)
         self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
 
     # ── The run ───────────────────────────────────────────────────────────────
 
-    def run_core(self, sim, times, opts):
+    def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), n_ic: int = 0):
         """``sim.run_held`` over ``times`` by this run's plan, in place of
-        ``sim.run``."""
+        ``sim.run``. A sensitivity run names its columns as :meth:`plan`
+        takes them."""
         if opts.steady_state:
             raise _refuse(
                 "held.not_supported",
@@ -485,7 +560,9 @@ class HeldEngine:
                 raise _timed_out(limit, spent)
 
         state = self.model._core.get_state()
-        plan = self.plan(float(times.t_start), float(times.t_end), state, check)
+        plan = self.plan(
+            float(times.t_start), float(times.t_end), state, check, columns=columns, n_ic=n_ic
+        )
         check()
         planned = time.monotonic() - began
         if limit > 0.0:
@@ -527,6 +604,58 @@ class HeldEngine:
         return out
 
 
+def _schedule_of(model: Model, table):
+    """The crossing schedule of ``model``, whose switch table is ``table``.
+    Refuses a switch whose crossings it cannot place on the time ahead of a
+    run."""
+    from ._crossing_schedule import crossing_schedule
+
+    schedule = crossing_schedule(model, table=table)
+    for sw in schedule.switches:
+        if sw.form == "root_on_t":
+            raise _refuse(
+                "held.time_root",
+                f"switches='held' cannot place the crossings of switch {sw.switch_id} "
+                f"({sw.construct} in {sw.where} {sw.owner!r}) on the time ahead of the run "
+                f"({sw.reason or 'no closed form'}); a root would have to find them, "
+                f"which the engine does not do yet. Leave switches out.",
+                switch=sw.switch_id,
+                owner=sw.owner,
+            )
+    return schedule
+
+
+def _attachment(core) -> tuple[bool, ...]:
+    """Which of ``core``'s parameters follow their expressions, as it is now."""
+    return tuple(bool(x) for x in core.param_is_expression)
+
+
+def _tau(found: Sequence[tuple[float, ...]] | None, n_ic: int) -> list[float]:
+    """A flip's τ from the τ of the jumps found at its instant, one tuple a
+    crossing, with ``n_ic`` initial-value columns after them, which move no
+    crossing of the time: empty where no column moves it.
+
+    Two of a switch's surfaces can cross at one instant, its value changing
+    once there. A column that moves them alike moves the instant by that τ.
+    One that moves them apart sets the instant at whichever crosses first, a
+    minimum or a maximum of the two, which has no derivative there: its τ is
+    NaN, and the run refuses the column there (contract D12)."""
+    if not found:
+        return []
+    first, rest = found[0], found[1:]
+    tau = [
+        a if all(_same(a, other[j]) for other in rest) else math.nan for j, a in enumerate(first)
+    ]
+    if all(v == 0.0 for v in tau):
+        return []
+    return tau + [0.0] * n_ic
+
+
+def _no_tau(found: Sequence[tuple[float, ...]] | None) -> bool:
+    """Whether a column has no τ at a crossing found: NaN in its tuple."""
+    return any(math.isnan(v) for tau in found or () for v in tau)
+
+
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:
     """The timeout of a held run that spent ``spent`` seconds of ``limit``,
     in the words today's engine gives it."""
@@ -539,17 +668,6 @@ def _timed_out(limit: float, spent: float) -> SimulationTimeout:
 
 def _copied(value):
     return None if value is None else copy.copy(value)
-
-
-def _copy_state(src, dst) -> None:
-    """``src``'s species, clock and carry-over flags onto ``dst``."""
-    state = src.get_state()
-    if list(dst.get_state()) != list(state):
-        dst.set_state(state)
-    dst.current_time = float(src.current_time)
-    dst.ic_state_dirty = bool(src.ic_state_dirty)
-    dst.advanced_since_baseline = bool(src.advanced_since_baseline)
-    dst.ssa_counts_stored = bool(src.ssa_counts_stored)
 
 
 def _carry(source: Model, held: Model) -> None:

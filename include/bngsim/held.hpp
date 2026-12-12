@@ -18,10 +18,18 @@ namespace bngsim {
 // switch holds on just after the instant (contract G2, G7 step 2). `in_rhs`
 // says the system reads the switch: the run restarts there. A switch only an
 // output reads flips with no restart.
+//
+// `tau` is ∂t*/∂p of the crossing, one entry per column of a run with
+// forward-sensitivity columns, in the run's order (its parameters, then its
+// initial values): the schedule's exact dT/dp, 0 for an initial value, which
+// moves no time switch, and 0 where the flip only bends the right-hand side,
+// whose columns do not jump (contract G5). Empty where no column moves the
+// crossing, and in a run with no columns.
 struct HeldFlip {
     int slot = -1;
     double value = 0.0;
     bool in_rhs = true;
+    std::vector<double> tau;
 };
 
 // Everything that happens at one instant (contract G7): its time and its

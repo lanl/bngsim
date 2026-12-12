@@ -1,0 +1,38 @@
+# A rule whose pattern joins two molecules with '.' and no bond, on molecules
+# six bonds apart (RuleWorld/nfsim 8d64624's issue107_far_dot). B flips on its
+# own; A is phosphorylated while B is in t~0. NFsim's command line runs it with
+# no traversal limit, since the pattern can match molecules any distance apart
+# in a complex. Under a limit, B's flips never reach A's match: on bngsim main
+# (b6d211ec), which took the pattern-size limit, A(s~P) at t = 10 was 9.3 (mean
+# of seeds 1-10), where the network gives 60.0; so was every traversal_limit up
+# to 6, and 7 or more gave 60.5.
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+ kf 1
+ kp 1
+ kdp 1
+end parameters
+begin molecule types
+ A(c,s~U~P)
+ C(l,r)
+ B(c,t~0~1)
+end molecule types
+begin seed species
+ A(c!1,s~U).C(l!1,r!2).C(l!2,r!3).C(l!3,r!4).C(l!4,r!5).C(l!5,r!6).B(c!6,t~0) 200
+end seed species
+begin observables
+ Molecules AP A(s~P)
+ Molecules Bt1 B(t~1)
+end observables
+begin reaction rules
+ flipB: B(t~0) -> B(t~1) kf
+ unflipB: B(t~1) -> B(t~0) kf
+ phosA: A(s~U).B(t~0) -> A(s~P).B(t~0) kp
+ dephosA: A(s~P) -> A(s~U) kdp
+end reaction rules
+end model
+begin actions
+generate_network({overwrite=>1})
+writeXML()
+end actions

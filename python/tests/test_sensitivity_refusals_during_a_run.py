@@ -367,7 +367,9 @@ UNTYPED = {"' was found triggered at t=": "GH #205/#910, a fire found and not lo
 # 30 with #1828's: a counter crossing inside the run whose time rounds onto the
 # start of a run on the clock it was given, refused only where it moves a
 # requested column.
-REFUSED_FOR_PARAMETERS = 30
+# 31 with #2052's: the held engine's columns at an instant, refused where the
+# order of a tie changes them or a crossing time has no derivative.
+REFUSED_FOR_PARAMETERS = 31
 
 _KEPT = re.compile(r"(\w+) = msg\.str\(\);")
 

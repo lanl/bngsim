@@ -1049,8 +1049,25 @@ class Simulator:
 
     traversal_limit : int, optional
         Only used for ``method="nf"`` / ``"nf_reject"`` / ``"nfsim"``.
-        NFsim ``-utl N``: universal traversal limit. ``None`` (default)
-        lets NFsim auto-compute a suggested limit from the XML.
+        NFsim ``-utl N``: after a firing, NFsim looks for the matches the firing
+        may have changed only within ``N - 1`` bonds of the molecules it changed.
+        ``None`` (the default) is the limit NFsim's command line sets without
+        ``-utl``: one more than the molecules in the model's largest pattern,
+        or no limit where a rule or a ``Molecules`` observable has a pattern
+        that joins molecules with ``.`` and no bond (``A().B()``), which can
+        match molecules any distance apart in a complex. A smaller limit
+        leaves the matches past it out of date, and the counts come out wrong
+        with no error: on a ring-forming model with the rule
+        ``L(r).R(l) -> L(r!1).R(l!1)``, ``-utl 5`` bound several times the
+        ligand an exact SSA does. So a value below that limit raises
+        :class:`~bngsim.UsageError`, as does any value where NFsim sets no
+        limit for such a pattern, and any value below 1. The check loads the
+        model, so the constructor raises it, or the first run where the model does
+        not load as it stands. A larger value runs, only slower. With no
+        limit, a model that forms large complexes runs slower too (the
+        ring-forming model above about 25 times); ``method="rm"`` may run it
+        faster. bngsim never takes ``-utl`` from a BNGL action's ``param=>``,
+        where models written for older NFsim often pass it.
 
     codegen : bool, optional
         For ``method="ode"``: when true, use a compiled C RHS, generated from
@@ -1240,9 +1257,11 @@ class Simulator:
         switch's branch between the instants where the switch flips, stops on
         each instant exactly, sets the branch that holds just after it, and
         restarts there. It takes switches on the time and on parameters, in
-        functions and derived parameters, for plain runs; a model or a call it
-        does not take yet (events, switches on the state or on a counter
-        clock, sensitivities, batches) is refused by name, a
+        functions and derived parameters, for plain runs and runs with
+        forward-sensitivity columns, which jump at each instant by how its
+        time moves with each parameter; a model or a call it does not take
+        yet (events, switches on the state or on a counter clock, batches) is
+        refused by name, a
         :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
@@ -1694,6 +1713,7 @@ class Simulator:
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
+                set_nfsim_traversal_limit,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
 
@@ -1718,7 +1738,7 @@ class Simulator:
             # on both sides).
             self._sim.set_block_same_complex_binding(bool(block_same_complex_binding))
             if traversal_limit is not None:
-                self._sim.set_traversal_limit(int(traversal_limit))
+                set_nfsim_traversal_limit(self._sim, traversal_limit)
         elif dispatch == "rulemonkey":
             from bngsim._bngsim_core import HAS_RULEMONKEY
 
@@ -14354,11 +14374,7 @@ class HeldSimulator(Simulator):
             _require_model(model)
         _, dispatch = normalize_method(method)
         self._held = _held_engine.HeldEngine(
-            model,
-            dispatch,
-            jacobian=kwargs.get("jacobian", "auto"),
-            sensitivity_params=kwargs.get("sensitivity_params"),
-            sensitivity_ic=kwargs.get("sensitivity_ic"),
+            model, dispatch, jacobian=kwargs.get("jacobian", "auto")
         )
         super().__init__(self._held.model, method, switches=switches, **kwargs)
 
@@ -14371,7 +14387,13 @@ class HeldSimulator(Simulator):
         return self._held.source
 
     def _core_run(self, sim, times, opts):
-        return self._held.run_core(sim, times, opts)
+        return self._held.run_core(
+            sim,
+            times,
+            opts,
+            columns=list(self._sensitivity_params or ()),
+            n_ic=len(self._sensitivity_ic or ()),
+        )
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
@@ -14380,6 +14402,43 @@ class HeldSimulator(Simulator):
 
     def _apply_state_switch_roots(self, opts, model, covered=None) -> None:
         return None
+
+    # And the plan's flips carry the columns' jumps, each τ from the schedule's
+    # exact derivative trees (contract G5): today's engine's switch times and
+    # state-switch jumps for its columns are not the held engine's, and the
+    # held copy's laws read no condition its difference quotient could read
+    # across, nor any crossing nothing places.
+    def _apply_switch_time_sens(
+        self, opts, core, t_start, t_end, param_names=None, _rebuilt: bool = False, model=None
+    ) -> None:
+        return None
+
+    def _apply_state_switch_sens(
+        self, opts, core, model=None, covered=None, t_start: float = 0.0
+    ) -> None:
+        return None
+
+    def _raise_if_uncompensated_crossing_sensitivities(self, **kwargs: Any) -> None:
+        return None
+
+    def _raise_if_param_on_a_kink(self, param_names, core=None, **kwargs: Any) -> None:
+        # Asked of the model given: the held copy reads a kink of its laws
+        # through a branch slot, which no parameter is on.
+        super()._raise_if_param_on_a_kink(
+            param_names, self._held.source._core if core is None else core, **kwargs
+        )
+
+    def _apply_ic_param_sens_seed(
+        self, opts, model: Model, param_names: Sequence[str] | None = None
+    ) -> dict[str, dict[str, float]]:
+        # The seeds are the model given's: its saved baseline, the species set
+        # off their initial conditions and its declare_ic_sensitivity rows are
+        # read there. The held copy holds its parameters in the same order,
+        # with its branch slots after them. The model given is first left
+        # where the held copy stands: start="initial" has reset the copy
+        # alone, and a seed read off the model given's earlier end is 0.
+        self._held.sync_out()
+        return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
 
 def _not_on_the_held_engine(name: str):

@@ -355,7 +355,10 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   NFsim flags an action passes through `param=>` (such as `-utl 5`) are not given
   to the legacy run, as they are not to bngsim; NFsim 2 sets its own traversal limit
   one past the largest pattern, which is what NFsim 1.14.3's `blbr_rings_posner1995`
-  needed `-utl 5` for.
+  needed `-utl 5` for, and none where a rule or Molecules observable joins molecules
+  with '.' and no bond (`L(r).R(l)`). bngsim sets the same limits. A smaller one gives
+  wrong counts with no error: `-utl 5` on RuleMonkey's `rm_tlbr_rings` binds several
+  times the ligand an exact SSA does (richardposner/RuleMonkey#189).
   A model where legacy NFsim is still the outlier against an independent oracle
   (BNG2.pl's network, RuleMonkey, an analytic answer) is listed in `NF_KNOWN_REF`
   with the fault and the evidence, and renders KNOWN REF. None is listed against

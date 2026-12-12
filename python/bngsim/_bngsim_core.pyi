@@ -46,13 +46,19 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
         ...
     @property
     def slot(self) -> int:
         ...
     @slot.setter
     def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def tau(self) -> list[float]:
+        ...
+    @tau.setter
+    def tau(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def value(self) -> float:
@@ -314,6 +320,10 @@ class NetworkModel:
     def conservation_law_members(self) -> list[list[int]]:
         """
         For each conservation law, the 0-based indices of the species it holds: those whose coefficient, over the species' volume, is not rounding beside the law's largest. Issue #758.
+        """
+    def copy_run_state_from(self, src: NetworkModel) -> None:
+        """
+        Stand where src stands, as clone() copies it: the species, the clock, the initial-condition baseline save_concentrations() set, and the flags and dx/dθ seeds that go with them. For a model and its held copy, which hold the same species in the same order (issue #2052).
         """
     def dual_lead_evaluations(self) -> int:
         """
@@ -762,6 +772,10 @@ class NfsimSimulator:
         """
         Create an NFsim simulator from a BNG XML file path
         """
+    def _set_traversal_limit_unchecked(self, limit: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        For tests: set_traversal_limit(limit) with no refusal, to show what a refused limit does to a run. set_traversal_limit() restores the check.
+        """
     def add_molecules(self, molecule_type_name: str, count: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Add count molecules of named type in default (unbound) state
@@ -769,6 +783,14 @@ class NfsimSimulator:
     def add_species(self, pattern: str, count: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Add count exact single-molecule BNGL species instances
+        """
+    def automatic_traversal_limit(self) -> int | None:
+        """
+        The traversal limit NFsim's command line sets for this model without -utl: one more than the molecules in its largest pattern, or None (no limit) where a rule or Molecules observable joins molecules with '.' and no bond, a rule moves a whole complex, or the model has no pattern. Loads the XML the first time unless a run or session has.
+        """
+    def check_traversal_limit(self) -> None:
+        """
+        Raise UsageError if a load of the model refuses the limit set_traversal_limit() set: a limit below automatic_traversal_limit(), or any where NFsim looks at whole complexes. Loads the XML as automatic_traversal_limit() does.
         """
     def clear_param_overrides(self) -> None:
         """
@@ -872,7 +894,7 @@ class NfsimSimulator:
         """
     def set_traversal_limit(self, limit: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Set the universal traversal limit (NFsim CLI -utl N). Negative = auto.
+        Set the universal traversal limit (NFsim CLI -utl N). Negative = the limit NFsim's command line sets without -utl (automatic_traversal_limit()).
         """
     def simulate(self, t_start: typing.SupportsFloat | typing.SupportsIndex, t_end: typing.SupportsFloat | typing.SupportsIndex, n_points: typing.SupportsInt | typing.SupportsIndex, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, relative_time: bool = False, sample_times: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> ResultCore:
         """
