@@ -295,8 +295,8 @@ Current carry topics:
   written negative after load is kept, and its negative propensity lowers the
   total every other rule is drawn from (1000 C() -> 0 at kc = 1 left 430 at
   t = 1 beside a rule at k = -1, where 1000/e is 368). A rate law that is a
-  function is already refused when it is negative. Keep it until upstream
-  refuses a negative rate constant
+  function is already refused when it is negative. Reported as
+  RuleWorld/nfsim#181; drop it when upstream refuses a negative rate constant
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`

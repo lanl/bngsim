@@ -400,7 +400,8 @@ CARRY_QUEUE = (
             "and keeps one written negative after load, whose negative propensity lowers the total "
             "every other rule is drawn from. A rate law that is a function is already refused when "
             "it is negative. One made not a number after load is stored, as before, for the host "
-            "to report after the step."
+            "to report after the step. Reported as RuleWorld/nfsim#181; drop it when upstream "
+            "refuses a negative rate constant."
         ),
         "commits": [
             {
