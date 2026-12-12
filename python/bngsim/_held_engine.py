@@ -255,8 +255,10 @@ class HeldEngine:
         # Each slot's own crossings: it holds one value between two of them.
         times: list[list[float]] = [[] for _ in range(n)]
         touch: list[dict[float, bool]] = [{} for _ in range(n)]
-        # The τ of each slot's jumps, by instant: one tuple a crossing there.
-        # A bend gives no jump (G5), and takes none.
+        # The τ of each slot's jumps, by instant: one tuple a crossing there,
+        # NaN in a column the crossing time has no derivative in (a tie of
+        # parameters, or a touch the column moves). A bend gives no jump
+        # (G5), and takes none.
         taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
         for c in ev.crossings:
             k = self._slot_of.get(c.switch_id)
@@ -265,7 +267,7 @@ class HeldEngine:
             if columns and c.kind == "jump":
                 derivs = c.total_derivs
                 taus[k].setdefault(float(c.time), []).append(
-                    tuple(float(derivs.get(p, 0.0)) for p in columns)
+                    tuple(math.nan if p in c.kinks else float(derivs.get(p, 0.0)) for p in columns)
                 )
             if not times[k] or times[k][-1] != c.time:
                 times[k].append(float(c.time))
@@ -302,7 +304,13 @@ class HeldEngine:
                 values.append(self._value_on(k, a, b, crossing, j, values, touch[k], probe))
             start.append(values[0])
             for j, t in enumerate(ts):
-                if not _same(values[j + 1], values[j]):
+                if not _same(values[j + 1], values[j]) or (
+                    touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
+                ):
+                    # A touch keeps the slot's value, but a column that moves
+                    # it opens or shuts the window between two crossings
+                    # (G5): the slot is set again there, to the value it has,
+                    # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start
         instants = []
@@ -595,6 +603,11 @@ def _tau(found: Sequence[tuple[float, ...]] | None, n_ic: int) -> list[float]:
     if all(v == 0.0 for v in tau):
         return []
     return tau + [0.0] * n_ic
+
+
+def _no_tau(found: Sequence[tuple[float, ...]] | None) -> bool:
+    """Whether a column has no τ at a crossing found: NaN in its tuple."""
+    return any(math.isnan(v) for tau in found or () for v in tau)
 
 
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:

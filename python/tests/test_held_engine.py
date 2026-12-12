@@ -789,6 +789,75 @@ def test_two_switches_at_one_instant_whose_order_matters_refuse_the_columns_movi
     )
 
 
+@pytest.mark.parametrize(
+    "law, params",
+    [
+        ("if(time()>max(c,e),k1,0)", ""),
+        ("if(min(time()-c,time()-e)>0,k1,0)", ""),
+        ("if(time()>max(d,e),k1,0)", "    5 d c*1\n"),
+    ],
+    ids=["max", "min", "derived"],
+)
+def test_a_switch_time_at_a_tie_of_its_parameters_has_no_column_there(tmp_path, law, params):
+    """D12: the onset max(c, e) is c on one side of c = e and e on the other,
+    so at c = e it has no derivative in either, nor in c through a derived
+    d = c. Today's engine refuses these models' columns outright. Here those
+    two are refused at the instant, by code, and k1's is owed. With e a
+    double above c the onset is e, and its columns are one-sided and exact
+    (D2 (a)): dZ/dc = 0, dZ/de = -k1 from e on."""
+    model = _load(tmp_path, _net(law, params="    4 e 1.5\n" + params))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("c", "e", "k1")).run(**ROWS, **EXACT)
+    assert err.value.code == "sens.refused_for_parameters"
+    assert (
+        "at t = 1.5 for the columns of c and e: the time a switch crosses there has no "
+        "derivative with respect to them" in str(err.value)
+    )
+    model.reset()
+    res = _columns(model, ("k1",)).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities)[:, 1, 0], np.maximum(t - 1.5, 0.0), rtol=0, atol=1e-12
+    )
+    model.reset()
+    later = math.nextafter(1.5, 2.0)
+    model.set_param("e", later)
+    res = _columns(model, ("c", "e")).run(**ROWS, **EXACT)
+    on = _after(np.asarray(res.time), later)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    np.testing.assert_allclose(S, np.column_stack([0.0 * on, -2.0 * on]), rtol=0, atol=1e-12)
+
+
+def test_a_double_root_has_no_column_in_the_parameters_that_split_it(tmp_path):
+    """(t - c)(t - e) > 0 is off between c and e, so Z = k1·(t - |e - c|)
+    past both, which has no derivative in c or e at c = e. There the roots
+    meet in a touch the switch keeps its value through, and those columns
+    are refused at it. At c = 1 and e = 2, dZ/dc = k1 from 1 on and dZ/de =
+    -k1 from 2 on."""
+    model = _load(tmp_path, _net("if((time()-c)*(time()-e)>0,k1,0)", params="    4 e 1.5\n"))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("c", "e", "k1")).run(**ROWS, **EXACT)
+    assert (
+        "at t = 1.5 for the columns of c and e: the time a switch crosses there has no "
+        "derivative with respect to them" in str(err.value)
+    )
+    model.reset()
+    model.set_param("c", 1.0)
+    model.set_param("e", 2.0)
+    res = _columns(model, ("c", "e")).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    np.testing.assert_allclose(
+        S, np.column_stack([2.0 * _after(t, 1.0), -2.0 * _after(t, 2.0)]), rtol=0, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        np.asarray(res.species)[:, 1],
+        2.0 * (np.minimum(t, 1.0) + np.maximum(t - 2.0, 0.0)),
+        rtol=0,
+        atol=1e-11,
+    )
+
+
 def test_columns_at_two_instants_a_double_apart_are_two_jumps(tmp_path):
     """D2 (a): the product of switches at c and at the next double after it
     turns on at c2 alone: dZ/dc = 0 and dZ/dc2 = -k1 from c2 on, with a row on
@@ -987,8 +1056,7 @@ def test_a_flip_whose_tau_does_not_fit_the_columns_is_refused(tmp_path, monkeypa
 
 
 def test_a_flip_whose_tau_is_not_finite_refuses_that_column(tmp_path, monkeypatch):
-    """A crossing time with no finite derivative in a column (τ NaN, as the
-    plan gives where two crossings of one slot at one instant disagree) has
+    """A crossing time with no derivative in a column (τ NaN in the plan) has
     no jump to give: that column is refused by code, naming it, and the
     others are not."""
     from bngsim._held_engine import HeldEngine
@@ -1010,8 +1078,8 @@ def test_a_flip_whose_tau_is_not_finite_refuses_that_column(tmp_path, monkeypatc
         _columns(model, ("c", "k1")).run(**ROWS)
     assert err.value.code == "sens.refused_for_parameters"
     assert (
-        "at t = 1.5 for the column of c: the time a switch crosses there has no finite "
-        "derivative with respect to it. The other columns may be run without this one."
+        "at t = 1.5 for the column of c: the time a switch crosses there has no derivative "
+        "with respect to it. The other columns may be run without this one."
     ) in str(err.value)
 
 

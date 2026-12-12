@@ -210,9 +210,22 @@ on a table's step (`table_kink_switch_time`) is the same case: the gate and the
 table's step cross together at tau = 3, and dY/dtau differs on either side, so
 tau's column is refused there.
 
-A crossing time with no finite derivative is refused the same way. One slot
-whose surfaces cross at one instant with different τ (`time() > c || time() >
-e` at c = e) gets NaN there, which the run refuses for those columns.
+A crossing time with no derivative in a column is refused the same way, with
+τ NaN in the plan. The schedule says where (`ScheduledCrossing.kinks`): where
+a comparison of parameters that picks the crossing's closed form, or the branch
+of its dT/dp, holds with its two sides equal. `time() > max(c, e)` at c = e
+turns on at c on one side and at e on the other, and `(time() − c)·(time() −
+e) > 0` at c = e has a double root, two crossings on one side and none on the
+other. The columns of the parameters the comparison reads, followed through the
+derived parameters that read them, are refused there; a double apart, there is
+no tie, and the columns are the side's (D2 (a)). A touch that a column moves
+(a crest that meets its level, a residual flat in time where it reaches 0) is
+the same: the switch keeps its value through it, but the column opens or shuts
+a window there, so the slot is set again at the touch, to the value it has,
+with that column's τ NaN. Two crossings of one switch at one instant whose τ
+differ are folded into one by the schedule, with those columns NaN. Today's
+engine refuses all of these models' columns, having no analytic sensitivity
+right-hand side for `max`, `min` or a product of crossings.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
@@ -229,10 +242,13 @@ with `carry_sensitivities=True` continues the first.
 today's columns to the bit. A model with time switches gives columns within the
 run's tolerance of today's: the two engines step differently around each
 crossing. Today's engine refuses the columns of some models the held engine
-runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), and
+runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), a
+crossing time piecewise in its parameters (`max(c, e)`, a product of
+crossings), whose columns the held engine refuses only at a tie, and
 initial-value columns of models whose tables or `wrap` it has no analytic
 sensitivity right-hand side for. The held engine's columns there agree with
-central differences of plain runs.
+central differences of plain runs, or with the closed forms the tests hold
+them to.
 
 ## The integrator interface
 

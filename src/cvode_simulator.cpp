@@ -20862,7 +20862,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                 msg << "; and of ";
         }
         if (!no_tau.empty()) {
-            msg << names(no_tau) << ": the time a switch crosses there has no finite derivative "
+            msg << names(no_tau) << ": the time a switch crosses there has no derivative "
                 << "with respect to " << (no_tau.size() > 1 ? "them" : "it");
         }
         msg << ". The other columns may be run without "
