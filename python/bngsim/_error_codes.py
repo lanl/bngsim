@@ -269,6 +269,43 @@ _CODES = (
         "Read the message for what does.",
     ),
     ErrorCode(
+        "held.event",
+        "NotSupportedError",
+        "``switches='held'`` was asked of a model with events, which the held engine "
+        "does not run yet.",
+        "Leave ``switches`` out, to run the model on today's engine.",
+    ),
+    ErrorCode(
+        "held.clock_switch",
+        "NotSupportedError",
+        "``switches='held'`` was asked of a model with a switch on a counter clock, a "
+        "species that keeps time, which the held engine does not take yet.",
+        "Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.",
+    ),
+    ErrorCode(
+        "held.state_switch",
+        "NotSupportedError",
+        "``switches='held'`` was asked of a model with a switch on the state, which the "
+        "held engine does not take yet.",
+        "Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.",
+    ),
+    ErrorCode(
+        "held.time_root",
+        "NotSupportedError",
+        "``switches='held'`` was asked of a model with a switch on the time whose "
+        "crossings cannot be placed ahead of the run, so that a root would have to find "
+        "them, which the held engine does not do yet.",
+        "Leave ``switches`` out. ``details['switch']`` names the switch.",
+    ),
+    ErrorCode(
+        "held.not_supported",
+        "NotSupportedError",
+        "``switches='held'`` was asked of a model, a call or an option the held engine "
+        "does not take yet: another method than ODE, sensitivities, a batch or a "
+        "steady state, among others.",
+        "Read the message, or leave ``switches`` out.",
+    ),
+    ErrorCode(
         "usage.span_out_of_reach",
         "UsageError",
         "An ODE run CVODE cannot step through: a grid of three or more output points "
@@ -407,7 +444,8 @@ _CODES = (
         "SimulationError",
         "A rate law's branch was held past the surface where its switch flips, and that "
         "branch is not finite on the surface (a log or a negative power of what reaches "
-        "0 there), so it was refused by name.",
+        "0 there), so it was refused by name; or the held engine set a branch at an "
+        "instant where the right-hand side is not finite on it (``switches='held'``).",
         "Read the message: it names the switch, the side held and the operation that is "
         "not finite. Write the rate law so the branch is finite on its surface, or keep "
         "the state off that surface.",

@@ -12,9 +12,9 @@ between crossings; this is the model that guarantee integrates. The
 interpreter and generated C read the copy's texts, and so do its analytic
 Jacobian and its sensitivity right-hand side, so every evaluation reads `b`.
 
-**No engine sets `b` yet.** Today's engine keeps its own model, its own texts
-and its own generated C: nothing a run does changes. Phase 3.5 (#2052) moves
-`b` at located crossings.
+Today's engine keeps its own model, its own texts and its own generated C.
+The [held engine](held-engine.md), `Simulator(model, switches="held")` (#2052),
+runs the held copy and moves `b` at the crossings the schedule places.
 
 ```python
 from pathlib import Path

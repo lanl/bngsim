@@ -858,6 +858,7 @@ set(BNGSIM_SOURCES
     src/net_file_loader.cpp
     src/table_function.cpp
     src/cvode_simulator.cpp
+    src/held_engine.cpp
     src/ssa_simulator.cpp
     src/result.cpp
     src/bngsim_api.cpp

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "bngsim/held.hpp"
 #include "bngsim/model.hpp"
 #include "bngsim/result.hpp"
 #include "bngsim/types.hpp"
@@ -34,6 +35,15 @@ class CvodeSimulator {
 
     // Run simulation, return results
     Result run(const TimeSpec &times, const SolverOptions &opts = {});
+
+    // A run on the held engine (issue #2052): the model is a held copy
+    // (NetworkModel::held_copy), integrated between the instants of `plan`,
+    // where its branch slots flip and the run restarts. Its own loop
+    // (src/held_engine.cpp), not a mode of run(); see
+    // docs/development/held-engine.md. Refuses what it does not take yet: an
+    // event, a root, a crossing stop, a sensitivity, a stop condition, a
+    // steady-state stop and the JAX Jacobian.
+    Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan);
 
     // Solver configuration
     void set_tolerances(double rtol, double atol);

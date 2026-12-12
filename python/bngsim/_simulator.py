@@ -39,7 +39,7 @@ from typing import Any, Literal, NamedTuple, NoReturn
 
 import numpy as np
 
-from bngsim import _codegen_toolchain, _foreign_names, _notices, _record
+from bngsim import _codegen_toolchain, _foreign_names, _held_engine, _notices, _record
 from bngsim._atol import AUTO as _ATOL_AUTO
 from bngsim._atol import TRACKING as _ATOL_TRACKING
 from bngsim._atol import (
@@ -1232,6 +1232,22 @@ class Simulator:
         the analytical Jacobian and raises with ``jacobian="fd"``. f(y) ≡ 0
         makes such a model a steady state that solves immediately, as it did
         before #128.
+    switches : {"live", "held"}, optional
+        Only used for ``method="ode"``. Default ``"live"``, today's engine,
+        which reads each switch (an ``if()`` or a ``floor()`` on the time, say)
+        where the solver evaluates it. ``"held"`` runs the held engine (issue
+        #2052, phase 3.5 of the integrator refactor #1781): it holds each
+        switch's branch between the instants where the switch flips, stops on
+        each instant exactly, sets the branch that holds just after it, and
+        restarts there. It takes switches on the time and on parameters, in
+        functions and derived parameters, for plain runs; a model or a call it
+        does not take yet (events, switches on the state or on a counter
+        clock, sensitivities, batches) is refused by name, a
+        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
+        run on today's engine instead. The Simulator runs a held copy of
+        ``model``: what is set on ``model`` is carried into the copy at each
+        :meth:`run`, and ``model`` is left where the run ended.
+        ``docs/development/held-engine.md`` says what it owes.
 
     Examples
     --------
@@ -1270,6 +1286,10 @@ class Simulator:
         "dynstoc",
         "ds",
     }
+
+    #: The engine this class runs, as ``switches=`` names it; each run's
+    #: record keeps it, so a rerun is made on the same engine (issue #2052).
+    _SWITCHES = "live"
 
     __slots__ = (
         "_reaction_stats",
@@ -1386,6 +1406,12 @@ class Simulator:
         "_branch_scan_cache",
     )
 
+    def __new__(cls, *args: Any, switches: str = "live", **kwargs: Any) -> Simulator:
+        # Issue #2052: switches="held" is a Simulator on the held engine.
+        if cls is Simulator and switches == "held":
+            cls = HeldSimulator
+        return super().__new__(cls)
+
     def __init__(
         self,
         model: Model,
@@ -1408,11 +1434,22 @@ class Simulator:
         sensitivity_method: str = "staggered",
         strict_ssa: bool = True,
         reaction_stats: bool = False,
+        switches: str = "live",
     ) -> None:
         if not isinstance(model, Model):
             # Simulator(path) failed inside this constructor, with "'str' object has
             # no attribute '_want_output_sens'" (issue #1700).
             _require_model(model)
+        # Issue #2052: the engine for the model's switches. "held" builds a
+        # HeldSimulator (__new__), whose __init__ comes here with the held copy.
+        if switches not in _held_engine.SWITCHES:
+            raise UsageError(
+                f"switches must be one of {_held_engine.SWITCHES}, got {switches!r}",
+                code="usage.invalid_argument",
+                details={"argument": "switches", "value": repr(switches)},
+            )
+        if switches == "held" and not isinstance(self, HeldSimulator):  # pragma: no cover
+            raise TypeError("Simulator(switches='held') is built by Simulator.__new__")
         # bngsim.examples.path() hands out a Path, which the network-free cores
         # refused with a raw pybind11 TypeError (issue #1924).
         xml_path = _xml_path_arg(xml_path)
@@ -4951,6 +4988,7 @@ class Simulator:
             reaction_stats=self._reaction_stats,
             attachment=_record.attachment(self._model if model is None else model),
             record=record,
+            switches=self._SWITCHES,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -6400,6 +6438,11 @@ class Simulator:
                 raise type(e)(said, code=e.code, details=e.details, remedies=e.remedies) from e
             raise type(e)(said) from e
 
+    def _core_run(self, sim, times, opts):
+        """One attempt of an ODE run on the core: ``sim.run``. The held engine
+        (issue #2052) runs its plan here instead (:class:`HeldSimulator`)."""
+        return sim.run(times, opts)
+
     def _ode_attempts(self, times, opts, restore, sim=None, core=None):
         """The attempts :meth:`_run_ode_with_jacobian_fallback` makes, with
         ``restore`` putting the model back between them.
@@ -6435,7 +6478,7 @@ class Simulator:
             getattr(core, "analytical_jacobian_complete", False)
         )
         if not eligible:
-            return sim.run(times, opts)
+            return self._core_run(sim, times, opts)
         if own and self._ode_jacobian_fell_back:
             # This step continues the run that fell back: go straight to FD, as
             # that run would have gone on, with no wasted attempt.
@@ -6448,13 +6491,13 @@ class Simulator:
                 "Jacobian and was retried with the finite-difference one; this step "
                 "used the finite-difference Jacobian from the start.",
             )
-            return sim.run(times, opts)
+            return self._core_run(sim, times, opts)
         # The retry below may replace this attempt, so SUNDIALS' own [ERROR]
         # line for it is not printed (issue #2276): a failure the retry does not
         # take is raised with CVODE's report, and one it takes is logged by it.
         opts.quiet_solver_errors = True
         try:
-            return sim.run(times, opts)
+            return self._core_run(sim, times, opts)
         except RuntimeError as e:
             # Only a CVODE failure is the Jacobian's to rescue. Anything else is
             # bngsim refusing the model or the run, such as an invalid event delay
@@ -6492,7 +6535,7 @@ class Simulator:
             restore()
             opts.jacobian = "fd"
             opts.quiet_solver_errors = False  # the retry's failure is the run's
-            result = sim.run(times, opts)
+            result = self._core_run(sim, times, opts)
             # Only once FD has actually succeeded: a model that fails on both
             # (genuinely unintegrable) keeps surfacing its error every run. And
             # only of this Simulator's own run, which a run_until step continues;
@@ -14295,6 +14338,91 @@ class Simulator:
         return f"Simulator(method='{self._method}', model={self._model!r})"
 
 
+class HeldSimulator(Simulator):
+    """A :class:`Simulator` on the held engine (issue #2052), as
+    ``Simulator(model, switches="held")`` builds it.
+
+    It runs the held copy of ``model`` (:class:`bngsim._held_engine.HeldEngine`):
+    each :meth:`run` carries what was set on ``model`` into the copy first,
+    runs the copy's plan on the held engine's loop in place of today's, and
+    leaves ``model`` where the run ended. What the engine does not take yet is
+    refused by name, never run on today's engine."""
+
+    _SWITCHES = "held"
+    __slots__ = ("_held",)
+
+    def __init__(self, model: Model, method: str = "ode", *, switches: str = "held", **kwargs):
+        if not isinstance(model, Model):
+            _require_model(model)
+        _, dispatch = normalize_method(method)
+        self._held = _held_engine.HeldEngine(
+            model,
+            dispatch,
+            jacobian=kwargs.get("jacobian", "auto"),
+            sensitivity_params=kwargs.get("sensitivity_params"),
+            sensitivity_ic=kwargs.get("sensitivity_ic"),
+        )
+        super().__init__(self._held.model, method, switches=switches, **kwargs)
+
+    run = _held_engine.synced(Simulator.run)
+
+    @property
+    def model(self) -> Model:
+        """The model being simulated: the one given, which each run carries
+        into the held copy and leaves where it ended."""
+        return self._held.source
+
+    def _core_run(self, sim, times, opts):
+        return self._held.run_core(sim, times, opts)
+
+    # The plan places the stops: today's engine's stops and roots for its
+    # switches are not the held engine's.
+    def _apply_crossing_stops(self, opts, t_start, t_end, model=None, sensitivities=None):
+        return ()
+
+    def _apply_state_switch_roots(self, opts, model, covered=None) -> None:
+        return None
+
+
+def _not_on_the_held_engine(name: str):
+    def refuse(self, *args: Any, **kwargs: Any) -> NoReturn:
+        raise NotSupportedError(
+            f"Simulator.{name}() does not run on the held engine yet (switches='held'). "
+            f"Call run(), or build the Simulator without switches='held'.",
+            code="held.not_supported",
+            details={"call": name},
+        )
+
+    refuse.__name__ = refuse.__qualname__ = name
+    refuse.__doc__ = f"Refused on the held engine: see :meth:`Simulator.{name}`."
+    return refuse
+
+
+for _name in (
+    "auto_atol",
+    "run_batch",
+    "run_replicates",
+    "parameter_scan",
+    "bifurcate",
+    "compute_all_sensitivities",
+    "steady_state",
+    "steady_state_batch",
+    "steady_states",
+    "add_stop_condition",
+    "run_until",
+    "intervene",
+    "save_concentrations",
+    "restore_concentrations",
+    "snapshot",
+    "restore",
+    "get_state",
+    "set_state",
+    "set_time",
+):
+    setattr(HeldSimulator, _name, _not_on_the_held_engine(_name))
+del _name
+
+
 def _by_name(model: Any, names: Any, kind: str) -> Any:
     """*names* with each SBML display name of one element replaced by its
     name (:meth:`Model._names_by_name`, issue #1970); unchanged for a stand-in
@@ -16291,3 +16419,10 @@ for _method, _signature in _SIGNATURES.items():
     getattr(Simulator, _method).__signature__ = _signature
 del _method, _signature
 _foreign_names.install(Simulator, "Simulator")
+# Issue #2052: Simulator.__new__ takes any arguments, to pick the held engine's
+# class for switches="held"; what Simulator(...) shows of itself is __init__'s.
+_init_signature = inspect.signature(Simulator.__init__)
+Simulator.__signature__ = _init_signature.replace(  # type: ignore[attr-defined]
+    parameters=list(_init_signature.parameters.values())[1:]
+)
+del _init_signature

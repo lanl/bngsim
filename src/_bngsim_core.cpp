@@ -3971,6 +3971,30 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // ─── CvodeSimulator ──────────────────────────────────────────────────────
     //
     // GIL is released during sim.run() for parallel-friendly execution.
+    // ─── The held engine's plan (issue #2052) ───────────────────────────────
+    py::class_<bngsim::HeldFlip>(m, "HeldFlip")
+        .def(py::init<>())
+        .def(py::init([](int slot, double value, bool in_rhs) {
+                 return bngsim::HeldFlip{slot, value, in_rhs};
+             }),
+             py::arg("slot"), py::arg("value"), py::arg("in_rhs") = true)
+        .def_readwrite("slot", &bngsim::HeldFlip::slot)
+        .def_readwrite("value", &bngsim::HeldFlip::value)
+        .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs);
+    py::class_<bngsim::HeldInstant>(m, "HeldInstant")
+        .def(py::init<>())
+        .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips) {
+                 return bngsim::HeldInstant{t, std::move(flips)};
+             }),
+             py::arg("t"), py::arg("flips"))
+        .def_readwrite("t", &bngsim::HeldInstant::t)
+        .def_readwrite("flips", &bngsim::HeldInstant::flips);
+    py::class_<bngsim::HeldPlan>(m, "HeldPlan")
+        .def(py::init<>())
+        .def_readwrite("branches", &bngsim::HeldPlan::branches)
+        .def_readwrite("instants", &bngsim::HeldPlan::instants)
+        .def_readwrite("stops", &bngsim::HeldPlan::stops);
+
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),
              py::keep_alive<1, 2>(), // simulator keeps model alive
@@ -3989,6 +4013,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
             },
             py::arg("times"), py::arg("opts") = bngsim::SolverOptions{},
             "Run ODE simulation (releases GIL)")
+        // Issue #2052: a run on the held engine, of a held copy, by its plan.
+        .def(
+            "run_held",
+            [](bngsim::CvodeSimulator &self, const bngsim::TimeSpec &times,
+               const bngsim::SolverOptions &opts, const bngsim::HeldPlan &plan) {
+                bngsim::Result result;
+                {
+                    py::gil_scoped_release release;
+                    result = self.run_held(times, opts, plan);
+                }
+                return result;
+            },
+            py::arg("times"), py::arg("opts"), py::arg("plan"),
+            "Run a held copy on the held engine by its plan (releases GIL)")
         .def("set_tolerances",
              py::overload_cast<double, double>(&bngsim::CvodeSimulator::set_tolerances),
              py::arg("rtol"), py::arg("atol"))

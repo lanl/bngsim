@@ -381,6 +381,10 @@ def _simulator_options(
         solver = backend.get("linear_solver_requested")
         opts["force_dense_linear_solver"] = solver == "dense"
         opts["force_sparse_linear_solver"] = solver == "sparse"
+    if method == "ode" and run.get("switches") == "held":
+        # The engine that made the run (issue #2052): a held run is made
+        # again on the held engine, never on today's.
+        opts["switches"] = "held"
     if method == "ode" and (run.get("sensitivity_params") or run.get("sensitivity_ic")):
         opts["sensitivity_params"] = list(run["sensitivity_params"]) or None
         opts["sensitivity_ic"] = list(run["sensitivity_ic"]) or None
