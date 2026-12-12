@@ -46,13 +46,19 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
         ...
     @property
     def slot(self) -> int:
         ...
     @slot.setter
     def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def tau(self) -> list[float]:
+        ...
+    @tau.setter
+    def tau(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def value(self) -> float:
@@ -314,6 +320,10 @@ class NetworkModel:
     def conservation_law_members(self) -> list[list[int]]:
         """
         For each conservation law, the 0-based indices of the species it holds: those whose coefficient, over the species' volume, is not rounding beside the law's largest. Issue #758.
+        """
+    def copy_run_state_from(self, src: NetworkModel) -> None:
+        """
+        Stand where src stands, as clone() copies it: the species, the clock, the initial-condition baseline save_concentrations() set, and the flags and dx/dθ seeds that go with them. For a model and its held copy, which hold the same species in the same order (issue #2052).
         """
     def dual_lead_evaluations(self) -> int:
         """

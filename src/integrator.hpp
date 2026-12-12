@@ -2,7 +2,7 @@
 //
 // Issue #2052, phase 3.5 of the integrator refactor (#1781). The held loop
 // (held_engine.cpp) is written against this interface and nothing else of the
-// solver, so that CVODES (today, CvodesIntegrator in cvode_simulator.cpp) and
+// solver, so that CVODES (today, the integrators in cvode_simulator.cpp) and
 // IDAS (issue #2032) can both sit under it. docs/development/held-engine.md
 // writes the whole interface down, the parts later phases add included.
 //
@@ -10,14 +10,18 @@
 //
 // * Settings: the tolerances, the step limits, the linear solver and the
 //   Jacobian are the integrator's own, given when it is built and fixed for
-//   the run. The loop sets none of them.
+//   the run. The loop sets none of them. So are the columns' tolerances, and
+//   the times the integrator refreshes them at.
 // * Counters: the integrator keeps its steps and evaluations across its
 //   restarts, and whoever built it records them in the run's result.
+// * Columns: a run with forward-sensitivity columns integrates them with the
+//   state. They restart with it, and the loop jumps them at each instant by
+//   crossing::batch_jump (contract G5, G7). They are column-major: column j of
+//   the n-by-columns() block is [j*n, (j+1)*n), as the crossing record holds
+//   them.
 // * Roots: not in this interface yet. A state switch (#2055) needs them: a
 //   root function over the state, and advance() returning at a root as it
 //   returns at a stop. The page above says how they will enter.
-// * Columns: not in this interface yet. The forward-sensitivity columns
-//   restart with the state, and jump by crossing::batch_jump there.
 
 #pragma once
 
@@ -30,6 +34,9 @@ class Integrator {
     // The number of state variables.
     virtual int size() const = 0;
 
+    // The number of forward-sensitivity columns: 0 in a plain run.
+    virtual int columns() const = 0;
+
     // The time state() stands at: the last time advance() reached or
     // restart() put the integrator at.
     virtual double time() const = 0;
@@ -38,15 +45,21 @@ class Integrator {
     // read it, and pass it back to restart().
     virtual double *state() = 0;
 
+    // The columns at time(), size() by columns(); null in a plain run. Read
+    // where they are asked for: the pointer is good until the next call of
+    // advance(), restart() or this.
+    virtual const double *sensitivities() = 0;
+
     // Advances toward `tout`, never past `stop` (+inf: no stop), and returns
     // with time() at min(tout, stop) exactly and state() there. A stop is hit
     // exactly: the time returned is the double `stop`, whatever step the
     // solver would otherwise take (contract G2).
     virtual void advance(double tout, double stop) = 0;
 
-    // Restarts at (t, x), dropping the history: the next advance() takes a
-    // first step from t (contract G4). `x` may be state().
-    virtual void restart(double t, const double *x) = 0;
+    // Restarts at (t, x) with the columns `s` (null in a plain run), dropping
+    // the history: the next advance() takes a first step from t (contract
+    // G4). `x` may be state().
+    virtual void restart(double t, const double *x, const double *s) = 0;
 
     // Whether `t` is too close to where the integrator last restarted for it
     // to take a step there: no step taken since, and t within the solver's
@@ -54,8 +67,14 @@ class Integrator {
     // the integrator stands, with no step (contract D2 (a), #1646).
     virtual bool too_close(double t) const = 0;
 
-    // The right-hand side at (t, x), on the branches the model holds now.
-    virtual void flows(double t, const double *x, double *f) = 0;
+    // The right-hand side at (t, x), on the branches the model holds now, and,
+    // given columns `s`, theirs into `fs`, where the integrator can evaluate it
+    // outside a step: true where it wrote `fs`. One that differences the flow
+    // inside its own steps (CVODES' difference quotient) has none to give.
+    virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
+
+    // The right-hand side alone.
+    void flows(double t, const double *x, double *f) { flows(t, x, f, nullptr, nullptr); }
 
     // The model's parameters changed (a branch slot was set): the
     // integrator reads them again before its next evaluation.
