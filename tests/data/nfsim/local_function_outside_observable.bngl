@@ -1,6 +1,7 @@
 # bngsim GH #1062 fixture (RuleWorld/nfsim#104): fA(x) reads AC through its
 # argument and the Molecules observable MAB outside it. NFsim leaves the MAB
-# term stale on molecules off the firing complex, so bngsim refuses it.
+# term stale on molecules off the firing complex, and bngsim refused it, until
+# the refresh to upstream 1c45c85 brought the fix in (GH #519).
 begin model
 begin parameters
   k 0.001

@@ -1,0 +1,38 @@
+# bngsim GH #519 fixture: a local function that reads a total no rule
+# changes, beside a global rate law that reads a count every event changes.
+# fA(x) reads Atot = A() outside its argument, so NFsim keeps its value on
+# each A and evaluates it again on all 10000 of them when a count it reads
+# changes. A firing takes the molecules it changes out of every observable
+# and counts them back, and ruleworld/nfsim#104's fix walked every A at each
+# one: a run to t = 1 took 24.3 s, where it takes 0.02 s now that the walk
+# waits for a count fA reads (not MAB, which only gU reads) to move
+# (bngsim/carry-local-function-refresh-trigger). Written with BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 1e-05
+  kr 0.1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+end molecule types
+begin seed species
+  A(b,c) 10000
+  B(a) 10000
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c)
+  Molecules Atot A()
+  Molecules MAB A(b!1).B(a!1)
+end observables
+begin functions
+  fA(x) = k*(1+AC(x))*(Atot/5000)
+  gU() = kr*(1+0.00001*MAB)
+end functions
+begin reaction rules
+  %x:A(b) + B(a) -> A(b!1).B(a!1) fA(x)
+  A(b!1).B(a!1) -> A(b) + B(a) gU()
+end reaction rules
+end model
+writeXML()

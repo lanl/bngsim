@@ -1,0 +1,24 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k            1e-4  # Constant
+    2 kon          10  # Constant
+end parameters
+begin functions
+    1 __R2_local1() ((k*(1+0))*(1+(1000*Dimer)))
+end functions
+begin species
+    1 S(a) 2
+    2 A(c) 10
+    3 C(s~0) 500
+    4 S(a!1).S(a!1) 0
+    5 C(s~1) 0
+end species
+begin reactions
+    1 1,1 4 0.5*kon #_R1
+    2 3 5 __R2_local1 #_R2
+end reactions
+begin groups
+    1 Dimer                4
+    2 AC                   2
+    3 C1                   5
+end groups

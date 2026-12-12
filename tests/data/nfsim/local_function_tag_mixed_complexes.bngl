@@ -1,0 +1,39 @@
+# bngsim GH #1062 fixture: fC(x) is tagged on C and counts the A's in C's
+# complex; C binds A slowly, so complexes with and without an A mix while the
+# global MAB term rises as A.B forms.
+begin model
+begin parameters
+  k 0.01
+  kb 0.001
+  kr 0.1
+  kca 0.0005
+  kcd 0.05
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a,s~0~1)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+  C(a,s~0) 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules MAB A(b!1).B(a!1)
+  Molecules CA C(a!1).A(c!1)
+  Molecules C1 C(s~1)
+  Molecules Aloc A()
+end observables
+begin functions
+  fC(x) = k*(1+2*Aloc(x))*(1+0.01*MAB)
+end functions
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) kb
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+  C(a) + A(c) <-> C(a!1).A(c!1) kca, kcd
+  %x:C(s~0) -> C(s~1) fC(x)
+end reaction rules
+end model
+writeXML()

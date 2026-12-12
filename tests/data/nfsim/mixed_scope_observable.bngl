@@ -2,8 +2,8 @@
 # f(x) = k*(Aon + Aon(x)). The network reads the bare Aon as the system-wide
 # count and changes 537 A's by t = 1 (Aon 1037.2). RuleMonkey reads both at the
 # tagged molecule, where Aon is 0, so the rule never fired (Aon 500.0), with
-# only a RuleMonkeyWarning. bngsim refuses it on method='rm'. NFsim refuses a
-# function with an argument that reads an observable outside it.
+# only a RuleMonkeyWarning. bngsim refuses it on method='rm'. NFsim runs it as
+# the network does (GH #519).
 # Written with BioNetGen 2.9.5.
 begin model
 begin parameters

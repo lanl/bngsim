@@ -1,0 +1,390 @@
+From ba634971358787a570ac62702d88904b451c44a4 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 23:42:04 -0700
+Subject: [PATCH 20/22] bngsim: refresh local functions only when a count they
+ read changes
+
+ruleworld/nfsim#104's fix marks the cached values of local functions
+that read a global observable stale whenever any observable changes, and
+the refresh then evaluates each such function again on every molecule
+that holds it. A firing takes each molecule it changes out of every
+observable and counts it in again, so every firing paid for that walk,
+even where no count a function reads moved. With
+fA(x) = k*(1+AC(x))*(Atot/5000), where Atot = A() is a total no rule
+changes, and 10000 A and B, a run to t = 10 took 125 s, where it took
+0.06 s before the refresh.
+
+An observable now records whether a local function reads it outside its
+argument, or reads it through a composite rate law that the refresh
+covers (the global functions and the table counter beside the local
+ones), and only a change to such a count marks the local functions
+stale. A count only a global function reads would still have walked
+them at every event: with a rule at kr*(1+0.00001*MAB) beside the model
+above, a run to t = 1 took 24.3 s, where it takes 0.02 s without it.
+
+The refresh keeps those counts as they were at the last refresh and
+walks only if one has moved, or if one changed after a value that reads
+such a count was taken. That value is a local function's (evaluateOn,
+and getValue at molecule scope, which evaluates afresh) or a rate a
+composite computes with a global function that reads a count. Two ways
+the counts end where they were with values left behind:
+
+- an edit that adds molecules one at a time, each evaluated as it is
+  counted, and then removes as many;
+- a firing that consumes a fixed species: the products go back into
+  their reactions, their rates taken with the fixed count one low, before
+  the count is put back. With $X(a) 50, g() = 1+10*(50-Xtot) and a rule
+  at fC(x)*g(), C1 came to 68.9 at t = 100 where the network gives 17.9.
+
+Setup evaluates every local function and forgets the counts, so the
+next refresh takes them again: a snapshot restore recounts observables
+without noting a change, and the counts kept from before it could make a
+later change look like none (a Species observable Dimer back at 0 after
+a restore, read as 1 + 1000*Dimer, left C1 at 0.2 where it is 314).
+---
+ src/NFcore/NFcore.hh                 | 40 ++++++++++++++++++++++++
+ src/NFcore/observable.cpp            | 13 ++++++--
+ src/NFcore/observable.hh             |  9 ++++++
+ src/NFcore/system.cpp                | 46 +++++++++++++++++++++++++---
+ src/NFfunction/NFfunction.hh         | 16 ++++++++++
+ src/NFfunction/compositeFunction.cpp | 10 ++++++
+ src/NFfunction/function.cpp          | 11 +++++++
+ src/NFfunction/localFunction.cpp     |  5 +++
+ 8 files changed, 143 insertions(+), 7 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index a9ae953..8977cc5 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -709,6 +709,37 @@ namespace NFcore
+ 			/* bngsim: a local function marked after it was added
+ 			 * (LocalFunction::markDependsOnGlobalObservable). */
+ 			void noteGlobalDependentLocalFunction() { hasGlobalDependentLocalFunctions = true; }
++			/* bngsim: a count some function reads changed
++			 * (Observable::updateDependentReactions). A value a local function
++			 * took before the change, since the last refresh, was taken at a
++			 * count that is no longer current, even where the count ends where
++			 * the refresh saw it (an edit that adds molecules and removes as
++			 * many), so the refresh has to walk. */
++			void noteFunctionReadCountChanged() {
++				if (!hasGlobalDependentLocalFunctions) return;
++				globalLocalFunctionsDirty = true;
++				if (globalLocalFunctionEvaluatedSinceRefresh) globalLocalFunctionsMustWalk = true;
++			}
++			/* bngsim: a value was taken that reads a count outside a local
++			 * function's argument: a local function's (LocalFunction::evaluateOn,
++			 * and getValue at molecule scope), or a rate a composite computes
++			 * from such a function and a global one that reads a count
++			 * (CompositeFunction::evaluateOn). A firing takes rates before it
++			 * puts a fixed species back at its count, so such a rate can be
++			 * one off a count the refresh then finds unchanged. */
++			void noteGlobalLocalFunctionEvaluated() { globalLocalFunctionEvaluatedSinceRefresh = true; }
++			/* bngsim: forget the counts the refresh compares against. Setup has
++			 * just evaluated every local function, and a snapshot restore,
++			 * which calls it, recounts observables without noting a change, so
++			 * the next refresh walks and takes the counts again. */
++			void resetGlobalLocalFunctionRefresh() {
++				refreshReadObservables.clear();
++				refreshReadCounts.clear();
++				refreshCountsTaken = false;
++				globalLocalFunctionsDirty = false;
++				globalLocalFunctionsMustWalk = false;
++				globalLocalFunctionEvaluatedSinceRefresh = false;
++			}
+ 
+ 
+ 			void addObservableForOutput(Observable *o);
+@@ -1085,6 +1116,15 @@ namespace NFcore
+ 			vector <LocalFunction *> localFunctions;      /*!< container of all local functions available to the system */
+ 			bool hasGlobalDependentLocalFunctions = false;
+ 			bool globalLocalFunctionsDirty = false;
++			/* bngsim: the counts local functions read (Observable::isReadByLocalFunction),
++			 * as they were at the last refresh of the local functions, and
++			 * whether a value was taken since then that a later change to one
++			 * of them left behind (noteFunctionReadCountChanged). */
++			vector <Observable *> refreshReadObservables;
++			vector <int> refreshReadCounts;
++			bool refreshCountsTaken = false;
++			bool globalLocalFunctionEvaluatedSinceRefresh = false;
++			bool globalLocalFunctionsMustWalk = false;
+ 			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
+ 
+ 			vector <CompositeFunction *> compositeFunctions;
+diff --git a/src/NFcore/observable.cpp b/src/NFcore/observable.cpp
+index e3d0617..157fb5c 100644
+--- a/src/NFcore/observable.cpp
++++ b/src/NFcore/observable.cpp
+@@ -20,6 +20,7 @@ Observable::Observable(string name)
+ 	this->count=0;
+ 	this->type=Observable::NO_TYPE;
+ 	this->system=0;
++	this->readByLocalFunction=false;
+ }
+ 
+ Observable::~Observable()
+@@ -97,8 +98,11 @@ void Observable::straightSubtract(int n_matches)
+ 
+ void Observable::updateDependentReactions()
+ {
+-	if (system != 0)
+-		system->markGlobalLocalFunctionsDirty();
++	// bngsim: only a count a local function reads, outside its argument or
++	// through a composite rate law, can change the value it keeps
++	// (System::refreshDirtyGlobalLocalFunctions).
++	if (system != 0 && readByLocalFunction)
++		system->noteFunctionReadCountChanged();
+ 	System *s = n_dependentRxns > 0
+ 			? templateMolecules[0]->getMoleculeType()->getSystem() : 0;
+ 	for (int r=0; r<n_dependentRxns; r++)
+@@ -125,9 +129,11 @@ void Observable::getTemplateMoleculeList(int &n_templates, TemplateMolecule **&t
+ // AS-2021
+ void Observable::addReferenceToGlobalFunction(GlobalFunction *f) {
+ 	f->addCounterPointer(&count);
++	f->setCounterObservable(this);  // bngsim
+ }
+ void Observable::addReferenceToCompositeFunction(CompositeFunction *f) {
+ 	f->addCounterPointer(&count);
++	f->setCounterObservable(this);  // bngsim
+ }
+ // AS-2021
+ void Observable::addReferenceToMyself(mu::Parser *p)
+@@ -136,6 +142,9 @@ void Observable::addReferenceToMyself(mu::Parser *p)
+ }
+ void Observable::addReferenceToMyself(string referenceName, mu::Parser *p)
+ {
++	// bngsim: only a local function's parser reads a count under another name:
++	// its own observables, through the argument, and one it reads outside it.
++	readByLocalFunction=true;
+ 	p->DefineVar(referenceName,&count);
+ }
+ void Observable::addDependentRxn(ReactionClass *r)
+diff --git a/src/NFcore/observable.hh b/src/NFcore/observable.hh
+index bce13d4..2815c8e 100644
+--- a/src/NFcore/observable.hh
++++ b/src/NFcore/observable.hh
+@@ -94,6 +94,11 @@ namespace NFcore
+ 			void straightSubtract( int n_matches );
+ 
+ 			int getCount() const { return (int)count; };
++			/* bngsim: whether a local function reads this count outside its
++			 * argument, or through a composite rate law that reads it beside a
++			 * global function or table (System::refreshDirtyGlobalLocalFunctions). */
++			bool isReadByLocalFunction() const { return readByLocalFunction; }
++			void markReadByLocalFunction() { readByLocalFunction = true; }
+ 			string getName() const { return obsName; };
+ 			int getType() const { return type; };
+ 
+@@ -151,6 +156,10 @@ namespace NFcore
+ 			int type;
+ 			double count;
+ 			System *system;
++			/* bngsim: only a change to such a count can change a local
++			 * function's cached value. A count only a global function reads
++			 * changes no local function's value unless a composite reads both. */
++			bool readByLocalFunction;
+ 
+ 
+ 			int n_templates;
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index 200425c..bfbb174 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -870,6 +870,7 @@ void System::prepareForSimulation()
+ 	//this->selector = new LogClassSelector(allReactions);
+ 
+ 	this->evaluateAllLocalFunctions();
++	this->resetGlobalLocalFunctionRefresh();  // bngsim
+ 
+   	recompute_A_tot();
+ 
+@@ -2556,15 +2557,50 @@ void System::addLocalFunction(LocalFunction *lf) {
+ 
+ 
+ void System::refreshDirtyGlobalLocalFunctions() {
+-	if (!globalLocalFunctionsDirty) return;
++	if (!globalLocalFunctionsDirty) {
++		// bngsim: no count a function reads changed since the last refresh,
++		// so every value taken since then was taken at the counts there are.
++		globalLocalFunctionEvaluatedSinceRefresh = false;
++		return;
++	}
+ 	// Clear first: evaluateOn() may update DOR propensities, which must not
+ 	// re-enter this refresh.
+ 	globalLocalFunctionsDirty = false;
+-	for (unsigned int i = 0; i < localFunctions.size(); i++) {
+-		LocalFunction *lf = localFunctions.at(i);
+-		if (lf != 0 && lf->dependsOnGlobalObservable())
+-			lf->refreshTypeIIValues();
++	// bngsim: a firing takes each molecule it changes out of every observable
++	// and counts it in again before it evaluates any function, so every firing
++	// marks the functions stale, even where no count a function reads ends
++	// where it began. Walk them only if such a count moved since the last
++	// refresh, or changed after a value was taken (noteFunctionReadCountChanged).
++	// Walking at every firing, a local function that read Atot = A(), a total
++	// no rule changes, outside its argument took 125 s with 10000 A and B,
++	// where it took 0.06 s before the refresh (ruleworld/nfsim#104).
++	bool walk = globalLocalFunctionsMustWalk || !refreshCountsTaken;
++	globalLocalFunctionsMustWalk = false;
++	if (!refreshCountsTaken) {
++		for (unsigned int i = 0; i < obsToOutput.size(); i++) {
++			if (obsToOutput.at(i)->isReadByLocalFunction()) {
++				refreshReadObservables.push_back(obsToOutput.at(i));
++				refreshReadCounts.push_back(obsToOutput.at(i)->getCount());
++			}
++		}
++		refreshCountsTaken = true;
++	} else {
++		for (unsigned int i = 0; i < refreshReadObservables.size(); i++) {
++			const int c = refreshReadObservables.at(i)->getCount();
++			if (c != refreshReadCounts.at(i)) {
++				refreshReadCounts.at(i) = c;
++				walk = true;
++			}
++		}
++	}
++	if (walk) {
++		for (unsigned int i = 0; i < localFunctions.size(); i++) {
++			LocalFunction *lf = localFunctions.at(i);
++			if (lf != 0 && lf->dependsOnGlobalObservable())
++				lf->refreshTypeIIValues();
++		}
+ 	}
++	globalLocalFunctionEvaluatedSinceRefresh = false;
+ }
+ 
+ 
+diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
+index 9b4e4d2..4b74a60 100644
+--- a/src/NFfunction/NFfunction.hh
++++ b/src/NFfunction/NFfunction.hh
+@@ -205,6 +205,13 @@ namespace NFcore {
+ 			void setInterpolationMethod(const string& method);
+ 			void setCtrName(const string& name);
+ 			void addCounterPointer(double *count);
++			/* bngsim: the observable a table is counted by
++			 * (Observable::addReferenceToGlobalFunction). */
++			void setCounterObservable(Observable *o) { ctrObservable = o; }
++			/* bngsim: flag the observables this function reads, and the one its
++			 * table is counted by, as read by a local function, for a composite
++			 * rate law that reads both (CompositeFunction::addTypeIMoleculeDependency). */
++			void markObservablesReadByLocalFunction(System *s);
+ 			void setCounterFromTime(System *s);
+ 			void setCounterFromParameter(System *s, string paramName);
+ 			void addSystemPointer(System *s);
+@@ -240,6 +247,7 @@ namespace NFcore {
+ 			int currInd;
+ 			int dataLen;
+ 			double *counter;
++			Observable *ctrObservable = nullptr;  // bngsim
+ 			vector <vector <double> > data;
+ 			string filePath;
+ 			string counterParamName;
+@@ -447,6 +455,9 @@ namespace NFcore {
+ 				void enableInlineDependency(const vector<double> &xs, const vector<double> &ys, const string& method="linear");
+ 				void setInterpolationMethod(const string& method);
+ 				void setCtrName(const string& name);
++				/* bngsim: the observable a table is counted by
++				 * (Observable::addReferenceToCompositeFunction). */
++				void setCounterObservable(Observable *o) { ctrObservable = o; }
+ 				void addCounterPointer(double *count);
+ 				void addFunctionPointer(GlobalFunction *f);
+ 				void setCounterFromTime(System *s);
+@@ -507,6 +518,11 @@ namespace NFcore {
+ 				int currInd;
+ 				int dataLen;
+ 				double *counter;
++				Observable *ctrObservable = nullptr;  // bngsim
++				/* bngsim: set where this rate reads a count beside its local
++				 * functions (addTypeIMoleculeDependency): evaluateOn then notes
++				 * the value it takes (System::noteGlobalLocalFunctionEvaluated). */
++				System *notesEvaluationTo = nullptr;
+ 				vector <vector <double> > data;
+ 				string filePath;
+ 				string counterParamName;
+diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
+index 897961e..552e4f8 100644
+--- a/src/NFfunction/compositeFunction.cpp
++++ b/src/NFfunction/compositeFunction.cpp
+@@ -471,6 +471,13 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
+ 		for(int i=0; i<n_lfs; i++)
+ 			lfs[i]->markDependsOnGlobalObservable();
+ 		mt->getSystem()->noteGlobalDependentLocalFunction();
++		notesEvaluationTo = mt->getSystem();
++		// bngsim: and the counts that change them, so a change to one walks
++		// those local functions (System::refreshDirtyGlobalLocalFunctions).
++		for(int f=0; f<n_gfs; f++)
++			gfs[f]->markObservablesReadByLocalFunction(mt->getSystem());
++		if(ctrObservable) ctrObservable->markReadByLocalFunction();
++		if(ctrType=="Function" && funcPtr) funcPtr->markObservablesReadByLocalFunction(mt->getSystem());
+ 	}
+ 	// enable complex-scoped evaluation for each local function that is read
+ 	// with species scope.  refLfScopes[r] is the index of the argument that
+@@ -485,6 +492,9 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
+ 
+ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curReactantCounts, int n_reactants) {
+ 
++	// bngsim: the global functions are read afresh here
++	if (notesEvaluationTo) notesEvaluationTo->noteGlobalLocalFunctionEvaluated();
++
+ 	//1 evaluate all global functions
+ 	for(int f=0; f<n_gfs; f++) {
+ 		// AS-2021
+diff --git a/src/NFfunction/function.cpp b/src/NFfunction/function.cpp
+index f942631..643bdd5 100644
+--- a/src/NFfunction/function.cpp
++++ b/src/NFfunction/function.cpp
+@@ -402,3 +402,14 @@ void StateCounter::add(Molecule *m) {
+ 		value+=m->getComponentState(stateIndex);
+ 	}
+ }
++
++
++// bngsim: see NFfunction.hh.
++void GlobalFunction::markObservablesReadByLocalFunction(System *s) {
++	for (unsigned int vr = 0; vr < n_varRefs; vr++) {
++		if (varRefTypes[vr] != "Observable") continue;
++		Observable *obs = s->getObservableByName(varRefNames[vr]);
++		if (obs) obs->markReadByLocalFunction();
++	}
++	if (ctrObservable) ctrObservable->markReadByLocalFunction();
++}
+diff --git a/src/NFfunction/localFunction.cpp b/src/NFfunction/localFunction.cpp
+index 8beebfb..f89f52f 100644
+--- a/src/NFfunction/localFunction.cpp
++++ b/src/NFfunction/localFunction.cpp
+@@ -275,6 +275,8 @@ double LocalFunction::getValue(Molecule *m, int scope)
+ 		//Recalculate the function
+ 		double newValue = FuncFactory::Eval(p);
+ 		//cout<<"*"<<this->name<<" "<<newValue<<"\n";
++		// bngsim: a value taken afresh, as evaluateOn takes one
++		if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();
+ 		return newValue;
+ 
+ 
+@@ -295,6 +297,7 @@ double LocalFunction::getValue(Molecule *m, int scope)
+ //if we can have multiple arguments, this must be extended to have an
+ //array of molecules (as in a composite function evaluation)
+ double LocalFunction::evaluateOn(Molecule *m, int scope) {
++	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
+ 
+ 	//cout<<"evaluating local function: "<<this->nicename<<endl;
+ 	//this->printDetails(m->getMoleculeType()->getSystem());
+@@ -363,6 +366,7 @@ double LocalFunction::evaluateOn(Molecule *m, int scope) {
+ }
+ 
+ double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members) {
++	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
+ 	if(!isEverEvaluatedOnSpeciesScope) {
+ 		return this->evaluateOn(m, LocalFunction::MOLECULE);
+ 	}
+@@ -418,6 +422,7 @@ double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members)
+ 
+ //This version accepts a complex and evaluates the LocalFunction with SPECIES scope.
+ double LocalFunction::evaluateOn(Complex *c) {
++	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
+ 
+ 	if (!isEverEvaluatedOnSpeciesScope) {
+ 		// If this is a molecule-scoped function, we still might want to update
+-- 
+2.53.0
+

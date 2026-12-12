@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture: a local function whose value is negative only at a
+# count the system never holds. fC(x) reads Xtot, the count of $X(a), at
+# 2*(Xtot-49.5): 1 at Xtot = 50, which BioNetGen's network holds, and -1 at
+# 49. Setup puts each C in its reactions before it counts the X's (Xtot = 0
+# there), and a firing of the second rule puts C back before it tops X back
+# up, and NFsim took those values again only afterwards. The first check of a
+# negative rate refused this model at setup; NFsim checks once the counts are
+# settled (bngsim/carry-negative-local-rate). Written with BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 0.01
+  k2 0.002
+end parameters
+begin molecule types
+  X(a)
+  A(c)
+  C(s~0~1)
+end molecule types
+begin seed species
+  $X(a) 50
+  A(c) 10
+  C(s~0) 200
+end seed species
+begin observables
+  Molecules Xtot X()
+  Molecules AC A(c)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))*(Xtot-49.5)*2
+end functions
+begin reaction rules
+  C%x(s~0) -> C(s~1) fC(x)
+  X(a) + C(s~1) -> C(s~0) k2
+end reaction rules
+end model
+writeXML()
