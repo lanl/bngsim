@@ -734,51 +734,49 @@ def test_a_row_on_a_crossing_reports_either_side_in_a_species_an_assignment_give
     assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 0.0)
     v = H.check_held(side)
     assert v.status == "pass", v.note
-    assert v.extra["rows_on_crossings_species"] == 1
+    assert v.extra["rows_on_crossings"] == 1
     assert "1 row exactly on a crossing" in v.note
     sens = H.check_held_sens(side)
     assert sens.status == "pass", sens.note
     assert sens.extra["rows_on_crossings"] == 1
+    # Y's columns, through the switch, are finite on neither engine.
+    for switches in ("live", "held"):
+        r, _ = D.run(side.job, switches=switches, sensitivity_params=["on", "kdeg"])
+        assert np.isnan(np.asarray(r._sensitivities)[:, y, :]).all()
 
 
-def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse):
-    held, _ = D.run(side.job, switches="held", sensitivity_params=["on", "kdeg"])
-    state, cols = H.on_crossings(side.job, held, ["on", "kdeg"])
-    assert [tuple(c) for c in np.argwhere(state)] == [(ON_ROW, 1)]
-    # Y's columns, and X's column of on alone: kdeg does not move the crossing.
-    assert [tuple(c) for c in np.argwhere(cols)] == [
-        (ON_ROW, 0, 0),
-        (ON_ROW, 1, 0),
-        (ON_ROW, 1, 1),
-    ]
-    # The pulse's crossings at on = 3 and on + D = 7, rows 6 and 14: on moves
-    # both, D the second alone, k0 neither; no species there is an assignment's.
-    held, _ = D.run(pulse.job, switches="held", sensitivity_params=["on", "D", "k0"])
-    state, cols = H.on_crossings(pulse.job, held, ["on", "D", "k0"])
-    assert not state.any()
-    assert sorted({(r, j) for r, _, j in np.argwhere(cols)}) == [(6, 0), (14, 0), (14, 1)]
-    assert cols[[6, 14]].all(axis=1).tolist() == [[True, False, False], [True, True, False]]
-    assert H.on_crossings(pulse.job, held)[1] is None
+def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse, tmp_path):
+    held, _ = D.run(side.job, switches="held")
+    assert [tuple(c) for c in np.argwhere(H.on_crossings(side.job, held))] == [(ON_ROW, 1)]
+    # With no row on the crossing, none.
+    off = D.Job("side", side.job.path, 0.0, 10.0, 20, rtol=1e-8, atol=1e-10)
+    held, _ = D.run(off, switches="held")
+    assert not H.on_crossings(off, held).any()
+    # The pulse's crossings, at rows 6 and 14, move only species the
+    # integrator carries.
+    held, _ = D.run(pulse.job, switches="held")
+    assert not H.on_crossings(pulse.job, held).any()
 
 
+@pytest.mark.parametrize("sens", [False, True])
 @pytest.mark.parametrize(
     ("species", "row", "status"),
     [("Y", ON_ROW, "pass"), ("Y", ON_ROW - 1, "diff"), ("X", ON_ROW, "diff")],
 )
 def test_on_a_crossing_s_row_a_species_the_integrator_carries_is_judged(
-    side, monkeypatch, species, row, status
+    side, monkeypatch, sens, species, row, status
 ):
-    _move_cell(monkeypatch, sens=False, share=1e-2, row=row, species=species)
-    v = H.check_held(side)
+    _move_cell(monkeypatch, sens=sens, share=1e-2, row=row, species=species)
+    v = (H.check_held_sens if sens else H.check_held)(side)
     assert v.status == status, v.note
 
 
-@pytest.mark.parametrize(
-    ("col", "row", "status"), [("on", 6, "pass"), ("on", 5, "diff"), ("k0", 6, "diff")]
-)
-def test_on_a_crossing_s_row_a_column_it_does_not_move_is_judged(
-    pulse, monkeypatch, col, row, status
+@pytest.mark.parametrize(("col", "row"), [("on", 6), ("on", 14), ("D", 14), ("k0", 6), ("on", 5)])
+def test_on_a_crossing_s_row_each_column_of_a_species_the_integrator_carries_is_judged(
+    pulse, monkeypatch, col, row
 ):
+    # Today's engine reports the side after a time crossing in these columns
+    # too (contract G6), so a held engine that lost the jump there differs.
     _move_cell(monkeypatch, sens=True, share=1e-2, row=row, species="X()", col=col)
     v = H.check_held_sens(pulse)
-    assert v.status == status, v.note
+    assert v.status == "diff", v.note

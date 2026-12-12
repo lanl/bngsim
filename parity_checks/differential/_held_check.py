@@ -62,16 +62,18 @@ nothing to be judged against: SKIP, said why.
 A row exactly on a crossing
 ---------------------------
 On a row exactly on a crossing of the run's window, the held engine reports
-the side after it, and today's engine the side the condition gives there
-(contract D1 (a), G6): the two can both be right and differ. What can differ
-there is what jumps there: a species the integrator does not carry
-(``species_is_fixed``: an assignment's, which can read the switch), and the
-columns the crossing moves (G5), with every column of such a species. Those
-cells of such a row are not judged, and the row's note counts the rows. A
-species the integrator carries is continuous across a time crossing (the held
-engine takes no event), so it is judged on every row: MODEL1708310001's
-crossings fall on every row of its grid, and its wrong tumour size is still a
-difference.
+the side after it (contract D1 (a)). So does today's engine at a time
+crossing, for what it integrates: the species the integrator carries, and
+their columns (G6). A species an assignment gives (``species_is_fixed``),
+which can read the switch, today's engine reports on the side the condition
+gives there: BIOMD0000000268's ``b_ser`` on its run's last row, t = 10, where
+its switch ``daytime <= 10`` crosses. There the two engines can both be right
+and differ, so such a species is not judged on such a row, and the row's note
+counts the rows. Its columns are judged on every row: where its assignment
+reads a switch, neither engine gives it finite columns (no output sensitivity
+is derived through the switch), so the two agree there. Everything else is
+judged on every row: MODEL1708310001's crossings fall on every row of its
+grid, and its wrong tumour size is still a difference.
 """
 
 from __future__ import annotations
@@ -144,63 +146,47 @@ def check_held(base: D.Base) -> D.Verdict:
     }
     if _same_bits(x, base.x):
         return D.Verdict("pass", 0.0, "today's run to the bit", {**extra, "bits": True})
-    either, _ = on_crossings(base.job, result)
+    either = on_crossings(base.job, result)
     v = base.compare(_judged(x, base.x, either))
     v.extra = {**v.extra, **extra, "bits": False}
     _say_rows(v, either)
     return v
 
 
-def on_crossings(
-    job: D.Job, result, params: list[str] | None = None
-) -> tuple[np.ndarray, np.ndarray | None]:
-    """The cells of ``result`` that a row exactly on a crossing may report on
-    either side (the module docstring): a mask of its species,
-    ``(n_times, n_species)``, and with ``params``, of its columns,
-    ``(n_times, n_species, n_params)``. The crossings are the held engine's
-    schedule's over the run's window."""
+def on_crossings(job: D.Job, result) -> np.ndarray:
+    """The species of ``result`` that a row exactly on a crossing may report
+    on either side (the module docstring), ``(n_times, n_species)``: a
+    species an assignment gives, on a row on a crossing of the held engine's
+    schedule over the run's window."""
     import bngsim
 
     times = np.asarray(result.time, dtype=float)
     names = list(result.species_names)
-    state = np.zeros((len(times), len(names)), dtype=bool)
-    cols = np.zeros((*state.shape, len(params)), dtype=bool) if params else None
+    either = np.zeros((len(times), len(names)), dtype=bool)
     model = D.load(job.path)
+    fixed = {
+        n for n, f in zip(model.species_names, model._core.species_is_fixed, strict=True) if f
+    }
+    jumps = np.array([n in fixed for n in names], dtype=bool)
+    if not jumps.any():
+        return either
     sim = bngsim.Simulator(model, method="ode", **{**job.sim, "switches": "held"})
     held = sim._held
     if not held.slots:
-        return state, cols
+        return either
     ev = held.schedule.evaluate(
         held.held._live,
         job.t_start,
         job.t_end,
         t_ref=job.t_start,
         state=list(held.model.get_state()),
-        sens_params=list(params or ()) or None,
         include_non_rhs=True,
         include_triggers=False,
         include_touches=True,
     )
-    fixed = {
-        n for n, f in zip(model.species_names, model._core.species_is_fixed, strict=True) if f
-    }
-    jumps = np.array([n in fixed for n in names], dtype=bool)
     for c in ev.crossings:
-        rows = times == float(c.time)
-        if not rows.any():
-            continue
-        state[rows] |= jumps
-        if cols is not None:
-            derivs = dict(c.total_derivs)
-            moved = np.array(
-                [
-                    p in c.kinks or not np.isfinite(derivs.get(p, 0.0)) or derivs.get(p, 0.0) != 0
-                    for p in params
-                ],
-                dtype=bool,
-            )
-            cols[rows] |= jumps[:, None] | moved[None, :]
-    return state, cols
+        either[times == float(c.time)] |= jumps
+    return either
 
 
 def _judged(x, ref, either: np.ndarray | None) -> np.ndarray:
@@ -215,15 +201,15 @@ def _rows(n: int) -> str:
     return f"{n} row" if n == 1 else f"{n} rows"
 
 
-def _say_rows(v: D.Verdict, either: np.ndarray, what: str = "species") -> None:
-    """Count, in ``v``'s note and extra, the rows on a crossing whose
-    ``what`` were not judged in the cells that may take either side."""
-    n = int(either.reshape(len(either), -1).any(axis=1).sum()) if either.size else 0
+def _say_rows(v: D.Verdict, either: np.ndarray) -> None:
+    """Count, in ``v``'s note and extra, the rows on a crossing with cells
+    not judged (:func:`on_crossings`)."""
+    n = int(either.any(axis=1).sum()) if either.size else 0
     if n:
-        v.extra = {**(v.extra or {}), f"rows_on_crossings_{what}": n}
+        v.extra = {**(v.extra or {}), "rows_on_crossings": n}
         v.note += (
-            f"; {_rows(n)} exactly on a crossing, where the {what} that jump there may "
-            f"read either side (contract D1 (a)), not judged in those"
+            f"; {_rows(n)} exactly on a crossing, where a species an assignment gives may "
+            f"read either side (contract D1 (a)), not judged there"
         )
 
 
@@ -401,10 +387,9 @@ def check_held_sens(base: D.Base) -> D.Verdict:
     if _same_bits(S, S_ref) and _same_bits(held.species, live.species):
         return D.Verdict("pass", 0.0, "today's columns to the bit", {**extra, "bits": True})
     extra["bits"] = False
-    either, either_cols = on_crossings(job, held, params)
+    either = on_crossings(job, held)
     state = base.compare(_judged(held.species, base.x, either), "the state: ")
     _say_rows(state, either)
-    S = _judged(S, S_ref, either_cols)
     floors, refused, label = column_floors(live, base.atols, job.rtol)
     try:
         tight = D.run(
@@ -447,13 +432,8 @@ def check_held_sens(base: D.Base) -> D.Verdict:
         cols_note += (
             f"; {n_unjudged} of {len(no_ref)} not converged at the run's tolerance, not judged"
         )
-    n_rows = int(either_cols.any(axis=(1, 2)).sum()) if either_cols is not None else 0
-    if n_rows:
-        extra["rows_on_crossings"] = n_rows
-        cols_note += (
-            f"; {_rows(n_rows)} exactly on a crossing, where the columns that jump there may "
-            f"read either side (contract D1 (a)), not judged in those"
-        )
+    if "rows_on_crossings" in state.extra:
+        extra["rows_on_crossings"] = state.extra["rows_on_crossings"]
     note = f"{cols_note}; {state.note}"
     if m > 1.0 or state.status == "diff":
         return D.Verdict("diff", max(top, state.value or 0.0), note, extra)
