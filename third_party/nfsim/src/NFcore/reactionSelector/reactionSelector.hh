@@ -45,9 +45,10 @@ namespace NFcore
 					unsigned long long deferredGeneration);
 			virtual double getNextReactionClass(ReactionClass *&rc) = 0;
 			virtual double getAtot() = 0;
-			/* The total to draw a waiting time from. A selector that keeps a
-			 * running total may sum it afresh first. */
-			virtual double getAtotForDraw() { return getAtot(); }
+			// The total to draw a waiting time from. A selector that keeps a
+			// running total re-sums it here when rounding may have left it
+			// inaccurate (issue #123).
+			virtual double getCheckedAtot() { return getAtot(); }
 
 		protected:
 			System *sys_;  // Pointer to System for accessing per-instance RNG
@@ -72,7 +73,7 @@ namespace NFcore
 					unsigned long long deferredGeneration);
 			virtual double getNextReactionClass(ReactionClass *&rc);
 			virtual double getAtot();
-			virtual double getAtotForDraw();
+			virtual double getCheckedAtot();
 
 
 		protected:
@@ -93,22 +94,12 @@ namespace NFcore
 					const CompactPoolSelectionGroup &group,
 					bool active);
 			double getSelectionPropensity(std::size_t reaction) const;
-			/* Sums Atot afresh from the propensity each reaction holds. */
-			void resumPropensities();
-			/* Starts the watch on Atot that has it summed again. */
-			void markSummed();
-			/* Sums Atot afresh if it has fallen far, or taken many updates,
-			 * since it was last summed. */
-			void resumIfStale();
-			/* Counts an update to Atot and keeps its peak. */
-			void noteUpdate();
+			double resumAtotFromCache();
 
 			double Atot;
-			/* The largest value Atot has held since it was last summed, and
-			 * the value below which it is summed again. */
-			double AtotPeak;
-			double AtotResumBelow;
-			/* The updates Atot has taken since it was last summed. */
+			// Largest value of Atot since it was last summed afresh.
+			double peakAtot;
+			// Running-sum updates to Atot since it was last summed afresh.
 			unsigned int updatesSinceSum;
 			int n_reactions;
 			ReactionClass ** reactionClassList;

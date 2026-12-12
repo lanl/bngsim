@@ -19,6 +19,7 @@ Observable::Observable(string name)
 	this->dependentRxns= new ReactionClass *[n_dependentRxns];
 	this->count=0;
 	this->type=Observable::NO_TYPE;
+	this->system=0;
 }
 
 Observable::~Observable()
@@ -96,6 +97,8 @@ void Observable::straightSubtract(int n_matches)
 
 void Observable::updateDependentReactions()
 {
+	if (system != 0)
+		system->markGlobalLocalFunctionsDirty();
 	System *s = n_dependentRxns > 0
 			? templateMolecules[0]->getMoleculeType()->getSystem() : 0;
 	for (int r=0; r<n_dependentRxns; r++)
@@ -168,6 +171,9 @@ MoleculesObservable::MoleculesObservable(string name, TemplateMolecule *tm) :
 	this->quantity = nullptr;
 	this->hasStoichiometricConstraints = false;
 
+	this->matchOnce = nullptr;
+	this->hasMatchOncePattern = false;
+
 	this->type=Observable::MOLECULES;
 }
 MoleculesObservable::MoleculesObservable(string name, vector <TemplateMolecule *> &tmList) :
@@ -182,6 +188,9 @@ MoleculesObservable::MoleculesObservable(string name, vector <TemplateMolecule *
 	this->relation = nullptr;
 	this->quantity = nullptr;
 	this->hasStoichiometricConstraints = false;
+
+	this->matchOnce = nullptr;
+	this->hasMatchOncePattern = false;
 
 	this->type=Observable::MOLECULES;
 
@@ -215,6 +224,9 @@ MoleculesObservable::MoleculesObservable(string name, vector <TemplateMolecule *
 	relation = new int [n_templates];
 	quantity = new int [n_templates];
 	hasStoichiometricConstraints = false;
+
+	matchOnce = nullptr;
+	hasMatchOncePattern = false;
 
 	for(int t=0; t<n_templates; t++) {
 		if(stochRelation.at(t).empty()) {
@@ -264,6 +276,32 @@ MoleculesObservable::~MoleculesObservable()
 {
 	if(relation) delete [] relation;
 	if(quantity) delete [] quantity;
+	if(matchOnce) delete [] matchOnce;
+}
+
+void MoleculesObservable::setMatchOnce(const vector <bool> &matchOncePerTemplate)
+{
+	if(matchOnce) delete [] matchOnce;
+	matchOnce = new bool [n_templates];
+	hasMatchOncePattern = false;
+	for(int t=0; t<n_templates; t++) {
+		matchOnce[t] = (t < (int)matchOncePerTemplate.size()) && matchOncePerTemplate.at(t);
+		if(matchOnce[t]) hasMatchOncePattern = true;
+	}
+}
+
+int MoleculesObservable::countMatches(const list <Molecule *> &members) const
+{
+	int total = 0;
+	for(int t=0; t<n_templates; t++) {
+		for(auto molIter=members.begin(); molIter!=members.end(); molIter++) {
+			if ( templateMolecules[t]->compare(*molIter) ) {
+				total += (*molIter)->getPopulation();
+				if(matchOnce && matchOnce[t]) break;
+			}
+		}
+	}
+	return total;
 }
 
 
@@ -296,10 +334,14 @@ Observable * MoleculesObservable::clone() {
 			}
 			stochQuantity.push_back(quantity[t]);
 		}
-		return new MoleculesObservable(obsName+"_clone", tmList, stochRelation, stochQuantity);
+		MoleculesObservable *mo = new MoleculesObservable(obsName+"_clone", tmList, stochRelation, stochQuantity);
+		if(matchOnce) mo->setMatchOnce(vector <bool> (matchOnce, matchOnce+n_templates));
+		return mo;
 	}
 
-	return new MoleculesObservable(obsName+"_clone",tmList);
+	MoleculesObservable *mo = new MoleculesObservable(obsName+"_clone",tmList);
+	if(matchOnce) mo->setMatchOnce(vector <bool> (matchOnce, matchOnce+n_templates));
+	return mo;
 }
 
 int MoleculesObservable::isObservable(Molecule *m) const
@@ -332,12 +374,11 @@ int MoleculesObservable::isObservable(Molecule *m) const
 
 int MoleculesObservable::isObservable(Complex *c) const
 {
-	if (!hasStoichiometricConstraints) {
-		int total = 0;
-		for(auto molIter=c->complexMembers.begin(); molIter!=c->complexMembers.end(); molIter++) {
-			total += isObservable(*molIter);
-		}
-		return total;
+	// BioNetGen counts a Molecules observable without its patterns'
+	// quantifiers, so an observable with a {MatchOnce} pattern is counted
+	// without any of them, as the molecule-by-molecule count already is.
+	if (!hasStoichiometricConstraints || hasMatchOncePattern) {
+		return countMatches(c->complexMembers);
 	}
 
 	// Handle stoichiometric observables

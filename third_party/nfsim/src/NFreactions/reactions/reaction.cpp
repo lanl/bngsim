@@ -99,9 +99,15 @@ double FunctionalRxnClass::update_a() {
 
 	if(a<0) {
 		cout<<"Warning!!  The function you provided for functional rxn: '"<<name<<"' evaluates\n";
-		cout<<"to a value less than zero!  You cannot have a negative propensity!";
+		cout<<"to a value less than zero!  You cannot have a negative propensity (here "<<a<<")!\n";
 		cout<<"here is the offending function: \n";
-		gf->printDetails();
+		// A rate law that is a function call in an expression (k*f()) is a
+		// CompositeFunction, and gf is null for it: printing gf crashed here.
+		// The evaluation above has already refused a reaction with neither.
+		if (gf != 0)
+			gf->printDetails(this->system);
+		else
+			cf->printDetails(this->system);
 		cout<<"\nhere is the offending reaction: \n";
 		this->printDetails();
 		cout<<"\n\nquitting."<<endl;
@@ -176,7 +182,7 @@ void FunctionalRxnClass::printDetails() const {
 
 
 MMRxnClass::MMRxnClass(string name, double kcat, double Km, TransformationSet *transformationSet,System *s,
-                       string kcatParameterName, string KmParameterName) :
+		string kcatParameterName, string KmParameterName) :
 	BasicRxnClass(name,1,"",transformationSet,s)
 {
 	this->Km = Km;
@@ -194,12 +200,10 @@ MMRxnClass::MMRxnClass(string name, double kcat, double Km, TransformationSet *t
 }
 MMRxnClass::~MMRxnClass() {};
 
-// kcat and Km are held as numbers, not as a base rate with a parameter name,
-// so the base refresh never reached them: a setParameter() after load changed
-// the parameter and left the rule running at its old kcat and Km. Read them
-// again from the parameters they came from. baseRate here is the symmetry
-// factor alone and has no name, so the base call leaves it as it is.
-// bngsim GH #854.
+// kcat and Km are held apart from the base rate, which for this class carries
+// only the symmetry factor (and any volume factor) and has no parameter name,
+// so the base class refresh leaves them as they were read at load. Read them
+// again from their parameters.
 void MMRxnClass::resetBaseRateFromSystemParamter() {
 	ReactionClass::resetBaseRateFromSystemParamter();
 	if (!kcatParameterName.empty()) kcat = system->getParameter(kcatParameterName);
@@ -437,22 +441,6 @@ void BasicRxnClass::prepareForSimulation()
 }
 
 
-int BasicRxnClass::checkForEquality(Molecule *m, MappingSet* ms, int rxnIndex, ReactantList* reactantList){
-	/*
-	Check if mapping set clashes with any of the mapping sets already in reactantList
-	*/
-	const MappingIdSet& tempSet = m->getRxnListMappingSet(rxnIndex);
-	for(MappingIdSet::const_iterator it= tempSet.begin();it!= tempSet.end(); ++it){
-		MappingSet* ms2 = reactantList->getMappingSet(*it);
-		if(MappingSet::checkForEquality(ms,ms2)){
-			return *it;
-		}
-	}
-	return -1;
-
-
-}
-
 /**
  * Updates a molecule's reaction membership and a reaction's reactant list
  *
@@ -499,15 +487,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 	// then we remap because other mappings may have changed.  Yes, this may
 	// be more ineffecient, but it is the fast implementation
 	if(rl->getHasClonedMappings()) {
-		while(m->getRxnListMappingId(rxnIndex)>=0) {
-			rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->deleteRxnListMappingId(rxnIndex,m->getRxnListMappingId(rxnIndex));
-			//m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,rl);
 	}
-
-	//Here we get the standard update...
-	MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
 
 	// Cheap note for countDistinctComplexes(): while every matched molecule is a
 	// singleton complex, no complex can hold two matches and the distinct-complex
@@ -516,53 +497,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 		rl->noteMappedComplexSize(m->getComplex()->getComplexSize());
 	}
 
-	//Try to map it!
-	MappingSet *ms = rl->pushNextAvailableMappingSet();
-	symmetricMappingSet.clear();
-	comparisonResult = reactantTemplates[reactantPos]->compare(m,rl,ms,false,&symmetricMappingSet);
-	if(!comparisonResult) {
-		//cout << "no mapping in normal reaction, remove"<<endl;
-		//we must remove, if we did not match.  This will also remove
-		//everything that was cloned off of the mapping set
-		rl->removeMappingSet(ms->getId());
-		//JJT: removes any symmetric mapping sets that might have been added since we are not using them
-		for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
-			rl->removeMappingSet((*it)->getId());
-		}
-	} else {
-		//cout << "should be in normal reaction, confirm push"<<endl;
-		//ms->printDetails();
-		
-		if (symmetricMappingSet.size() > 0){
-            rl->removeMappingSet(ms->getId());
-			for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
-					int mapIndex = checkForEquality(m,*it,rxnIndex,rl);
-					if(mapIndex >= 0){
-						deleteMs.erase(mapIndex);
-						rl->removeMappingSet((*it)->getId());
-					}
-					else{
-						m->setRxnListMappingId(rxnIndex,(*it)->getId());
-					}
-            }
-		}
-		else{
-			int mapIndex = checkForEquality(m,ms,rxnIndex,rl);
-			if(mapIndex >= 0){
-				deleteMs.erase(mapIndex);
-				rl->removeMappingSet(ms->getId());
-			}
-			else{
-				m->setRxnListMappingId(rxnIndex,ms->getId());
-			}
-		}
-		
-	}
-
-	for (MappingIdSet::iterator it = deleteMs.begin(); it != deleteMs.end(); ++it) {
-		rl->removeMappingSet(*it);
-		m->deleteRxnListMappingId(rxnIndex, *it);
-	}
+	//Try to map it, in every way the rule tells apart
+	updateListMatches(m,reactantPos,rl,rxnIndex);
 
 	return true;
 }
@@ -583,16 +519,9 @@ void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
 	//Get the specified reactantList
 	ReactantList *rl = reactantLists[reactantPos];
 
-	//Check if the molecule is in this list
+	//Take out every match the molecule holds: it can hold more than one
 	int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-	bool isInRxn = (m->getRxnListMappingId(rxnIndex)>=0);
-
-
-	if(isInRxn)
-	{
-		rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-		m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-	}
+	removeAllMatches(m,rxnIndex,rl);
 }
 
 
@@ -706,11 +635,11 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 	}
 	*/
 
-	// contextCountsPerComplex counts a reactant the rule never transforms once per
-	// complex, which is how BNG counts one.  A MatchOnce reactant is counted per
-	// match, like any other, and fire() thins it to once per complex: this count
-	// never collapsed it, since a list is only noted as able to share a complex
-	// for a context reactant (bngsim issue #1525).
+	// contextCountsPerComplex counts a reactant the rule never transforms once
+	// per complex, which is how BNG counts one.  A MatchOnce reactant is counted
+	// once per match like any other, and fire() thins a pick of it back to once
+	// per complex.  (This count never collapsed it: a list notes that its matches
+	// may share a complex only for a context reactant.)
 	if (contextCountsPerComplex[reactantIndex] && !isPopulationType[reactantIndex]) {
 		return countDistinctComplexes(reactantLists[reactantIndex]);
 	}

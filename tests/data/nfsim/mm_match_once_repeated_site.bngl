@@ -1,0 +1,32 @@
+# Issue #519. {MatchOnce}S(p~u) under a Michaelis-Menten law: S has two p
+# sites and no bond, so S(p~u,p~u) is a complex of its own that holds two
+# matches of the pattern. NFsim counts each match, the law is not linear in
+# that count, and since the refresh to upstream 1c45c85 NFsim stops the run
+# where it picks such a complex ("holds 2 matches"). bngsim refuses Rep_mm at
+# load. Once_mm's pattern names q, which S has once: one match per complex,
+# not refused.
+begin model
+begin parameters
+  kcat 1
+  Km   10
+end parameters
+begin molecule types
+  S(q~u~p,p~u~p,p~u~p)
+  E()
+  F()
+end molecule types
+begin seed species
+  S(q~u,p~u,p~u) 20
+  E() 5
+  F() 5
+end seed species
+begin observables
+  Molecules Sp S(p~p)
+  Molecules Sq S(q~p)
+end observables
+begin reaction rules
+  Rep_mm:  {MatchOnce}S(p~u) + E() -> S(p~p) + E() MM(kcat,Km)
+  Once_mm: {MatchOnce}S(q~u) + F() -> S(q~p) + F() MM(kcat,Km)
+end reaction rules
+end model
+writeXML()

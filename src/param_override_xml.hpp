@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -184,6 +185,58 @@ class XmlParamTable {
         loaded = true;
     }
 };
+
+// The id of every parameter the XML declares: each <Parameter> tag in
+// <ListOfParameters>, wherever its line breaks fall. No value is read, so a
+// file NFsim can load gives its names. NfsimSimulator passes them to NFsim as
+// the parameters that may change after the load: NFsim keeps a rule whose rate
+// is zero at the load only when its rate parameter is one of them, and
+// set_param() rewrites any parameter, dependents such as _rateLawN included.
+inline std::set<std::string> xml_parameter_names(const std::string &xml_path) {
+    std::ifstream in(xml_path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("xml_parameter_names: cannot open XML file '" + xml_path + "'");
+    }
+    // The list, from its opening tag to its closing one.
+    std::string list;
+    std::string line;
+    bool in_list = false;
+    while (std::getline(in, line)) {
+        if (!in_list) {
+            const std::size_t open = line.find("<ListOfParameters>");
+            if (open == std::string::npos) {
+                continue;
+            }
+            in_list = true;
+            line.erase(0, open);
+        }
+        const std::size_t close = line.find("</ListOfParameters>");
+        list += line.substr(0, close);
+        list += '\n';
+        if (close != std::string::npos) {
+            break;
+        }
+    }
+    std::set<std::string> names;
+    const std::string tag_open = "<Parameter";
+    std::size_t pos = 0;
+    while ((pos = list.find(tag_open, pos)) != std::string::npos) {
+        const std::size_t after = pos + tag_open.size();
+        pos = after;
+        // <Parameter followed by a space, '/' or '>', not by more of a longer name.
+        if (after < list.size() && !std::isspace(static_cast<unsigned char>(list[after])) &&
+            list[after] != '/' && list[after] != '>') {
+            continue;
+        }
+        const std::size_t tag_end = list.find('>', after);
+        const std::string tag =
+            list.substr(after, (tag_end == std::string::npos ? list.size() : tag_end) - after);
+        if (auto id = extract_xml_attr(tag, "id")) {
+            names.insert(*id);
+        }
+    }
+    return names;
+}
 
 // Re-evaluate every parameter through ExprTk with `overrides` applied.
 //

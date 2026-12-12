@@ -6,17 +6,6 @@
        src="https://scan.coverity.com/projects/15734/badge.svg"/>
 </a>
 
-
-- michael w. sneddon
-- justin s. hogg
-- jose-juan tapia
-- james r. faeder
-- thierry emonet
-
-Yale University  
-University of Pittsburgh  
-funded by the National Science Foundation  
-
 ## Overview
 
 NFsim is a free, open-source, biochemical reaction simulator designed to handle
@@ -27,29 +16,45 @@ mechanisms.
 
 NFsim is ideal for modeling polymerization, aggregation, and cooperative
 reactions that cannot be handled with traditional stochastic or ODE simulators.
-Models are specified in the BioNetGen Langauge, providing a powerful model
+Models are specified in the BioNetGen Language, providing a powerful model
 building environment.
 
-If you just want to download and use NFsim, you should simply download a
-preconfigured packaged release from http://emonet.biology.yale.edu/nfsim. If
-you want to hack on the code or make contributions, please create a fork and
-submit pull requests to the dev branch.
+NFsim is distributed with BioNetGen. To download NFsim on its own, get a
+prebuilt binary for Linux, macOS or Windows from the
+[releases page](https://github.com/RuleWorld/nfsim/releases). To work on the
+code or contribute, fork the repository and open a pull request against
+master.
 
-If you use NFsim for your research or work, please cite NFsim as: Sneddon MW,
-Faeder JR & Emonet T. Efficient modeling, simulation and coarse-graining of
-biological complexity with NFsim. Nature Methods,(2011) 8(2):177-83.
+## Citing NFsim
+
+If you use NFsim in your research, please cite both:
+
+1. **This software**, with the version you used: Kutuva A, Hlavacek WS,
+   Faeder JR. NFsim, version 2.0.1. https://github.com/RuleWorld/nfsim.
+   The "Cite this repository" link on the GitHub page gives this citation in
+   APA and BibTeX form (from `CITATION.cff`).
+2. **The NFsim paper**, for the network-free simulation method: Sneddon MW,
+   Faeder JR, Emonet T. Efficient modeling, simulation and coarse-graining of
+   biological complexity with NFsim. *Nature Methods* 8(2):177-183 (2011).
+   https://doi.org/10.1038/nmeth.1546
+
+NFsim was created by Michael Sneddon, Justin Hogg, Jose-Juan Tapia, James
+Faeder and Thierry Emonet at Yale University and the University of Pittsburgh.
+[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) credits them and everyone who has
+contributed since.
 
 ## Repository Contents
 
 NFsim is released under the MIT License. See LICENSE.txt for more details about
 redistribution restrictions.
-  
-For help with running NFsim, see the user manual, NFsim\_manual\_[version].pdf,
-and open the example model "simple\_system.bngl".
+
+For help with running NFsim, see the user manual, NFsim\_manual\_v1.12.pdf,
+and open the example model "simple\_system.bngl". The manual describes v1.12;
+features added since are described in this README and its release notes.
 
 Source code is in the "src" directory. Example models are in the "models"
-directory, with README files. BioNetGen and the ODE and SSA solvers used by
-BioNetGen are in the BNG and Network2 directories.
+directory, with README files. Tests are in the "test" and "validate"
+directories.
 
 Enjoy your new network-free world!
 
@@ -132,20 +137,44 @@ executable, you'll need to copy the the following DLLs along with it:
     value is used by `time()` and time-dependent functions and becomes the first
     value in the output time column. `-oTimes` values remain relative to the
     start of the requested simulation.
+- A function that reads `time()` can be output with `-ogf`, but NFsim refuses
+    a rate law that reads `time()`, directly or through another function. NFsim
+    keeps each waiting time drawn at the last event, so such a rate would be
+    re-read only when some reaction fires (RuleWorld/nfsim#112).
 
 ### Complex Bookkeeping and Molecularity
 
-`-cb` and `-bscb` are accepted spellings for enabling complex-aware reaction
-matching in the command-line XML runner:
+The command-line XML runner enforces the `+` in a rule on both sides by
+default, as BioNetGen's network generator does:
 
-- Both enable complex bookkeeping and enforce distinct-complex molecularity for
-    separate reactant patterns. `-bscb` is the explicit legacy spelling for the
-    same-complex binding guard; `-cb` is the spelling emitted by BioNetGen's
-    `complex=>1` setting.
-- A Species observable may also auto-enable complex bookkeeping when needed.
-- If an XML file is run directly, pass `-cb` or `-bscb` when its reaction rules
-    require complex-aware matching; the XML itself does not carry that CLI
-    policy.
+- Two reactant patterns separated by `+` must match two different complexes.
+    `A(b) + B(a) -> A(b!1).B(a!1)` does not close a ring inside one complex.
+- A rule that deletes a bond and writes `+` between the two molecules it joined
+    fires only if they end up in different complexes. `A(b!1).B(a!1) -> A(b) + B(a)`
+    does not fire on a bond that leaves `A` and `B` connected some other way, and
+    neither does `A(b!1).B(a!1) + C(s) -> A(b) + B(a) + C(s)`.
+- A rule that deletes a bond and writes `.` between the two molecules it joined
+    fires only if they are still in one complex afterwards. `A(b!1).B(a!1) -> A(b).B(a)`
+    does not fire on a bond that is all that holds `A` and `B` together.
+- The same two conditions hold for the molecules left behind when a rule deletes
+    a molecule from the middle of a complex, as in
+    `A(b!1).B(a!1,c!2).C(b!2) -> A(b) + C(b) DeleteMolecules`.
+- A rule that writes molecules from different reactants in one product pattern
+    without bonding them, such as `A(s~0) + B(a) -> A(s~1).B(a)`, never fires.
+    NFsim prints a warning for it when the model is loaded.
+
+Both checks need complex bookkeeping, so that is on by default as well.
+
+- `-cb` and `-bscb` are still accepted and change nothing. `-cb` is the
+    spelling emitted by BioNetGen's `complex=>1` setting.
+- `-no-bscb` turns both checks off together. This was the behavior of a run
+    given neither `-cb` nor `-bscb` before the checks became the default, and it
+    is there for models written against that behavior. It cannot be combined
+    with `-cb` or `-bscb`.
+- With `-no-bscb`, a Species observable still auto-enables complex bookkeeping,
+    because it is counted per complex.
+- A program that calls `NFinput::initializeFromXML` directly chooses the policy
+    through its `blockSameComplexBinding` argument, which has no default.
 
 NFsim rejects `TotalRate` on Michaelis-Menten, Arrhenius, saturation, and local
 function rate laws because those implementations do not define a compatible
@@ -160,6 +189,10 @@ workflows. Current BioNetGen lowercase `tfun()` emits `<Function type="TFUN"
 Supported TFUN XML forms:
 
 - file-backed: `<Function type="TFUN" file="..." ctrName="..." method="linear|step">`
+  The data file holds one point per line: the counter's value and the
+  function's, separated by white space. Lines may end in LF, CRLF or CR. A
+  `#` starts a comment that runs to the end of its line, so the header line
+  of a BioNetGen `.tfun` file is read as one, and blank lines are skipped.
 - inline: `<Function type="TFUN" mode="inline" ctrName="..." xData="..." yData="..." method="linear|step">`
 
 Supported TFUN counters:
@@ -182,6 +215,12 @@ Compatibility notes:
   `method`, NFsim preserves the older default of `step`.
 - TFUN values may appear inside larger expressions such as
   `(__TFUN_VAL__+5)/k_scale`.
+- A rate law can read a table indexed by `time`. NFsim reads the table again
+  at each of its x values, and where a `linear` table ramps, it places the next
+  reaction where the integrated propensity reaches its random draw (#142). A
+  rate law with arguments (a local function) that reads such a table is
+  refused, because its value for each reactant is kept until that reactant
+  changes.
 
 This section describes the XML contract NFsim accepts. NFsim itself is not a
 BNGL parser; BioNetGen remains responsible for translating `tfun()` or older
@@ -218,6 +257,198 @@ is opt-in and adds measurement overhead; ordinary runs do not write a profile.
 Use fixed seeds and compare model output separately when evaluating a change.
 
 ## Release Notes
+
+### v2.0.1 November, 2026
+
+NFsim 2.0.1 fixes bugs reported after the 2.0.0 release, most of them by Bill
+Hlavacek (#132 to #152). Several change results for the models they affect.
+Numbers in parentheses are GitHub issues and pull requests.
+
+**Changes that can alter results**
+
+(a) A rule that deletes a whole species (no `DeleteMolecules`) fired once per
+match of its pattern, where BioNetGen gives it one reaction per complex, so a
+homodimer was deleted at twice the rule's rate and a 4-ring at four times.
+MatchOnce, which asks for the same counting, had no effect on a reactant the
+rule changes and was dropped with a warning on a local-function rule. Both are
+now counted once per complex (#148, #149). A Michaelis-Menten rule cannot be
+corrected this way; it stops with an error if it picks a complex that holds two
+matches of such a reactant.
+
+(b) `+` between product patterns and `.` within one are now checked for every
+molecule a rule's products contain, not only at the bonds it deletes. A rule
+with three products, such as `A.B.C -> A + B + C`, fired where two of the
+products stayed connected (#132, #139).
+
+(c) A rate law that reads a table function of time was evaluated only when a
+reaction fired, so a rate that starts at 0 never fired, and a step or a ramp
+took effect late. NFsim now reads the table again at each of its x values and
+integrates the propensity across a linear ramp (#142, #143). A local function
+that reads such a table is refused.
+
+(d) `sim` fired the reaction drawn past its end time. Output files were not
+affected, but `-ss` saved the state after that reaction, and the next RNF `sim`
+started from its time (#145, #146). The random numbers an RNF script draws
+after its first `sim` change as a result.
+
+(e) With `-no-bscb`, a molecule reached from two reactants in one complex was
+added to the Molecules observables twice, so conserved totals grew (#133,
+#138).
+
+**Errors that used to pass silently**
+
+(f) A rate law type NFsim does not implement, such as Hill, printed "Quitting."
+and the model ran without the rule. The load now fails (#134, #135).
+
+(g) A rate law that reads `reactant_N()` on a rule with fewer than N reactants
+crashed or read past the reactant counts. It is now refused at load, and a
+parameter whose name contains `reactant_N`, such as `kreactant_2`, is no longer
+taken for one (#151, #154).
+
+(h) RNF scripts: a rule whose rate is 0 at load is kept when the script sets its
+rate parameter, so `set` and `update` can switch it on (#137, #140); `set` and
+`update` now reach the kcat and Km of a Michaelis-Menten rule (#136, #141); and
+a command is recognized by its first word, so `set Keq 5` no longer runs as
+`eq 5` (#144, #147).
+
+(i) A TFUN data file is read one point per line, with `#` comments, so
+BioNetGen's `.tfun` files load. A malformed line is reported with its line
+number (#150, #153).
+
+**Other**
+
+(j) The optional ExprTk expression parser builds again and agrees with muParser
+on `rint()`, numeric literals, and the expressions muParser refuses (#152,
+#155).
+
+**Known issues**
+
+- While complexes are tracked, a reactant that a rule does not transform is
+  counted once per complex. When a complex splits or joins farther from that
+  reactant than the traversal limit reaches, the rule's propensity is not
+  updated until the rule fires again or something else changes the reactant
+  (#116; see the 2.0.0 notes for an example).
+- A rule with a local-function rate that reads one reactant, beside a
+  catalyst the rule does not change, counts that catalyst once per matching
+  molecule instead of once per complex. With a homodimer catalyst such as
+  `%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)` the rule runs at
+  twice its rate, and with a homotrimer at three times. A heterodimer catalyst,
+  an elementary rate, and a local function that reads the catalyst instead
+  (`A(s~0) + %x:E(d!1).E(d!1) -> ...`) all give the right rate (#156).
+- A compartment's size is fixed when the model is loaded (#105).
+- With `-connect`, a seeded run of some models is not identical to the same run
+  without it, although averages agree (#116).
+
+### v2.0.0 November, 2026
+
+NFsim 2.0 is the first release since v1.14.3 and collects about fifty merged
+pull requests. It adds compartmental and energy-based models, fixes a number of
+rate errors, and changes some defaults, so results for existing models can
+differ from v1.14.3. Numbers in parentheses are GitHub issues and pull requests.
+
+**Changes that can alter results for existing models**
+
+(a) `+` and `.` in rules are enforced by default, as in BioNetGen: two reactant
+patterns joined by `+` must match different complexes, and a rule that breaks a
+bond must leave the molecules separated (`+`) or still joined (`.`) as its
+products say (#103, #51). `-cb` and `-bscb` are still accepted and change
+nothing; `-no-bscb` restores the old behavior. Runs are slower because NFsim now
+tracks complexes: up to about 30% on ordinary models and about 3x on TLBR.
+
+(b) Several rates were wrong and are now corrected (#88, #89, #92): a rule with
+a symmetric reactant pattern ran twice as fast as intended under every rate law
+except the constant one; a TotalRate rule with a symmetric reaction center ran
+too slowly (#90); a rule whose catalyst is a repeated structure ran too fast
+(#87); a rule that breaks several bonds to open a ring could never fire; and the
+Michaelis-Menten rate law lost precision when Km is small and the enzyme is in
+excess (BioNetGen #323).
+
+(c) Species observables report correct counts without a bookkeeping flag, and a
+Species observable turns on complex tracking by itself (#48, #49, #89).
+
+(d) All random draws in a simulation come from one generator owned by the
+System (#67, #124, #125), so seeded runs give different trajectories from
+v1.14.3. Builds of master between those changes picked reactants with the same
+numbers that chose the rule, which biased which molecules reacted (#124).
+Without `-seed`, NFsim now picks a seed, prints it, and uses it for the whole
+run.
+
+(e) NFsim keeps the total propensity as a running sum. After a fast rule
+emptied, rounding could leave that sum at zero or at a multiple of a slow
+rule's rate, so the slow rule never fired or fired at the wrong rate, and runs
+using `-oTimes` never corrected it. NFsim also fired nothing while the total was
+1e-9 or less, a rate in the model's own time unit. Where the same updates
+repeat, rounding could also drift the sum steadily even though the total
+never fell, starving a slow rule listed last. The sum is now recomputed once
+it falls far below its recent peak and after every 4096 updates, and any
+positive total can fire (#123, #130).
+
+(f) The default molecule limit (`-gml`) is now 2^31 - 1 (#53), and the automatic
+traversal limit is one more than the largest reactant pattern (#52).
+
+**New features**
+
+(g) Compartmental models (cBNGL). NFsim no longer stops on a compartments block.
+It simulates molecules in volume and surface compartments, transport between
+them (including MoveConnected), and volume scaling of rate constants (#43, #57,
+#111). See the known issue on compartment sizes below.
+
+(h) Energy-based models (eBNGL). Energy rules with Arrhenius rate laws are
+expanded into ordinary rules when the model is loaded (#58, #100, #111).
+
+(i) Fixed (clamped) species (#60), and the `include_products` and
+`exclude_products` rule modifiers (#85).
+
+(j) TFUN functions, file-backed or inline, with linear or step interpolation
+(#69). See TFUN Support above.
+
+(k) Functions can read `time()`, and `-i` sets the start time. A function that
+reads `time()` can be output, but NFsim refuses a rate law that reads it,
+directly or through another function, because such a rate was updated only when
+a reaction fired (#112).
+
+(l) For programs that embed NFsim: an optional library build
+(`-DNFSIM_BUILD_LIBRARY=ON`), access to output observables, and a generator per
+System so that several Systems can share a process (#67, #72, #73). An optional
+ExprTk expression parser (`-DNFSIM_USE_EXPRTK=ON`) can replace muParser (#68).
+
+(m) `-profile` writes a CPU profile of a run (#97).
+
+(n) `-connect` is fast again on polymer models (#107, #114, #118), and several
+of its bugs are fixed (#74, #120, #121).
+
+(o) Performance work on reaction stepping, mapping sets, local functions and
+energy-pattern rules (#44, #93, #94, #95, #98, #100).
+
+**Disabled**
+
+(p) RuleMonkey mode (`-rm`, `-rulemonkey`), added during this development
+cycle, gave wrong results in some models and crashed on others (#116). NFsim
+stops with an error if either flag is given.
+
+**Other fixes**
+
+(q) Out-of-bounds reads on a bond partner of the wrong molecule type (#113); a
+crash on a negative composite rate law, now reported as an error (#119); rates
+computed while a firing's products were outside the observables (#115, #117);
+a use-after-free in `resetConcentrations()` (#81) and a double free at teardown
+(#82); and many smaller fixes listed in the pull requests.
+
+**Known issues**
+
+- While complexes are tracked, which is the default and is required by Species
+  observables, a reactant that a rule does not transform is counted once per
+  complex, and so is a MatchOnce reactant. When a complex splits or joins
+  farther from that reactant than the traversal limit reaches, the rule's
+  propensity is not updated until the rule fires again or something else
+  changes the reactant. A larger `-utl` does not fix this. For example, a rule
+  `R(p!+) -> R(p!+) + Y()` acting on both ends of a chain that splits in the
+  middle fires at about 70% of its correct rate. Check such models against a
+  network-based simulation where one is feasible (#116).
+- A compartment's size is fixed when the model is loaded; changing the
+  parameter behind it later has no effect (#105).
+- With `-connect`, a seeded run of some models is not identical to the same run
+  without it, although averages agree (#116).
 
 ### v1.14.3 April, 2025
 

@@ -61,7 +61,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
 def test_the_vendored_tree_holds_the_calls_the_table_counts(vendor) -> None:
     assert vendor.verify_exit_call_counts() == []
     # The pin is not empty, so the check above compared something.
-    assert sum(vendor.EXIT_CALL_COUNTS.values()) == 94
+    assert sum(vendor.EXIT_CALL_COUNTS.values()) == 100
 
 
 @pytest.mark.parametrize(

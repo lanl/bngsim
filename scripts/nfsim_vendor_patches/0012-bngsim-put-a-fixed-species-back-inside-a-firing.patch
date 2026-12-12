@@ -1,8 +1,7 @@
-From 6360615bc357ec0f52e774d277961cc5d3dd4b60 Mon Sep 17 00:00:00 2001
+From e4a8b54d55964cdc24869485464cf1263bf3bc34 Mon Sep 17 00:00:00 2001
 From: Montana <montana@linux.com>
 Date: Wed, 9 Dec 2026 12:22:22 -0800
-Subject: [PATCH] bngsim: put a fixed species back inside a firing; Species
- observables update rates
+Subject: [PATCH 12/18] bngsim: put a fixed species back inside a firing
 
 A fixed species ($A() 50) was put back at its count by
 System::replenishFixedSpecies(), which sim(), stepTo() and singleStep()
@@ -18,36 +17,37 @@ at the four call sites only sums the propensities afresh when it did,
 as it always has after a change; it no longer scans the molecules of
 every fixed type a second time.
 
-A Species observable was counted with straightAdd() and
-straightSubtract(), which update no rate, so a rate that reads one kept
-the value it had until something else computed it: B() -> 0 at
-kb*(100 - A), with Species A A() and A() -> 0, never fired (B(5) = 1000
-for 18.2). fire() counts with add() and subtract(), as upstream does
-since afad408 (in v2.0.0); inside the span they hold the rate.
+At 1c45c85 upstream counts the rest of what this carry used to: fire()
+counts Species observables with add() and subtract() (afad408), and
+replenishFixedSpecies() counts each complex it adds or takes out
+through System::addComplexToSpeciesObservables() and
+removeComplexFromSpeciesObservables() (783d09e, RuleWorld/nfsim#163),
+which mark the complex instead when observables are not counted on the
+fly. The carry keeps those, and keeps refreshDirtyGlobalLocalFunctions()
+before the propensities are summed afresh after a firing that put a
+fixed species back. It adds only replenishFixedSpeciesInFiring(), which
+replenishes, and the flag that tells replenishFixedSpecies() it did.
 
-Replenishing went through MoleculeType::addMoleculeToRunningSystem and
-removeMoleculeFromRunningSystem, which count Molecules observables
-only, so a Species observable of a fixed species fell by one at each
-firing that took one. System::addComplexToSpeciesObservables() and
-removeComplexFromSpeciesObservables() count a complex in and out;
-replenishing uses them, and so can a host that adds or takes out
-molecules between firings.
-
-On the 9b00d42 base, fire() already counts Species observables with
-add() and subtract() (afad408), and replenishFixedSpeciesInFiring()
-runs after the deferred membership updates the base adds and before
-the held rates are computed.
+Upstream's replenishing reads each molecule's complex with getComplex(),
+which looks it up in the System's list with at(), also when the System
+keeps no complexes: with complex bookkeeping off and no Species
+observable. Then the first molecule put back throws std::out_of_range
+("vector"), and upstream's command-line program at 1c45c85 aborts with
+-no-bscb on any model with a fixed species (RuleWorld/nfsim#178). The
+carry counts a complex into or out of the Species observables only when
+the System keeps complexes, as it did on the 9b00d42 base and as
+bngsim's session edits do.
 ---
- src/NFcore/NFcore.hh         | 20 +++++++++++++++++++-
+ src/NFcore/NFcore.hh         | 11 ++++++++++-
  src/NFcore/reactionClass.cpp |  6 ++++++
- src/NFcore/system.cpp        | 32 ++++++++++++++++++++++++++++----
- 3 files changed, 53 insertions(+), 5 deletions(-)
+ src/NFcore/system.cpp        | 26 ++++++++++++++++----------
+ 3 files changed, 32 insertions(+), 11 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index f19d168..c4704ae 100644
+index a8ba42e..e96a451 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -708,9 +708,25 @@ namespace NFcore
+@@ -742,7 +742,14 @@ namespace NFcore
  			void equilibrate(double duration);
  			void equilibrate(double duration, int statusReports);
  
@@ -62,19 +62,8 @@ index f19d168..c4704ae 100644
 +			bool replenishFixedSpeciesInFiring();
  			void replenishFixedSpecies();
  
-+			/* Count a complex into, or out of, every Species observable, and
-+			 * update (or hold, in a span) the rates that read one. For a
-+			 * molecule added to or taken out of a running system outside a
-+			 * firing: MoleculeType::addMoleculeToRunningSystem and
-+			 * removeMoleculeFromRunningSystem update Molecules observables
-+			 * only. Count a complex out before it is changed. */
-+			void addComplexToSpeciesObservables(Complex *c);
-+			void removeComplexFromSpeciesObservables(Complex *c);
-+
  
- 			//For moleculeTypes to do a quick lookup and see where a particular reaction
- 			//is mapped to.  This is an optimization....
-@@ -1038,6 +1054,8 @@ namespace NFcore
+@@ -1081,6 +1088,8 @@ namespace NFcore
  			///////////////////////////////////////////////////////////////////////////
  			// Properties of the system that update in time
  			double a_tot;        /*< the sum of all a's (propensities) of all reactions */
@@ -84,10 +73,10 @@ index f19d168..c4704ae 100644
  			ReactionClass * nextReaction;  /*< keeps track of the next reaction to fire */
  			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 5099e3a..7648a80 100755
+index 2c40a7e..2b13b5b 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -840,6 +840,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1043,6 +1043,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	}
  	if (deferMembershipPropensityUpdates)
  		this->system->endDeferredMembershipPropensityUpdates();
@@ -101,33 +90,19 @@ index 5099e3a..7648a80 100755
  	// was held, from this state.
  	if (this->onTheFlyObservables)
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index cc7ccf3..abb2d3e 100644
+index ec57bd5..c9cc701 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -1754,7 +1754,30 @@ void System::equilibrate(double duration, int statusReports)
- 
+@@ -1816,6 +1816,16 @@ void System::removeComplexFromSpeciesObservables(Complex *c) {
  }
  
-+void System::addComplexToSpeciesObservables(Complex *c) {
-+	if (!useComplex || c == NULL) return;
-+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
-+		int matches = speciesObservables[i]->isObservable(c);
-+		if (matches > 0) speciesObservables[i]->add(matches);
-+	}
-+}
-+
-+void System::removeComplexFromSpeciesObservables(Complex *c) {
-+	if (!useComplex || c == NULL) return;
-+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
-+		int matches = speciesObservables[i]->isObservable(c);
-+		if (matches > 0) speciesObservables[i]->subtract(matches);
-+	}
-+}
-+
  void System::replenishFixedSpecies() {
 +	if (!fixedSpeciesReplenishedInFiring) return;
 +	fixedSpeciesReplenishedInFiring = false;
 +	invalidateStepToCache();
++	// Replenishment updated observables, so a local function that reads a
++	// system observable is refreshed before the propensities are rebuilt.
++	refreshDirtyGlobalLocalFunctions();
 +	recompute_A_tot();
 +}
 +
@@ -135,29 +110,36 @@ index cc7ccf3..abb2d3e 100644
  	bool updated = false;
  	for (unsigned int i = 0; i < allMoleculeTypes.size(); i++) {
  		MoleculeType *mt = allMoleculeTypes[i];
-@@ -1779,6 +1802,8 @@ void System::replenishFixedSpecies() {
+@@ -1840,8 +1850,9 @@ void System::replenishFixedSpecies() {
  				: mt->genDefaultMolecule();
  
  			mt->addMoleculeToRunningSystem(fresh);
-+			// a free molecule is a complex of its own
+-			// a free molecule is a complex of its own
+-			addComplexToSpeciesObservables(fresh->getComplex());
++			// a free molecule is a complex of its own. Without complex bookkeeping
++			// the System keeps no complexes, and getComplex() would look one up.
 +			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
  			updated = true;
  			current++;
  		}
-@@ -1791,6 +1816,7 @@ void System::replenishFixedSpecies() {
+@@ -1854,7 +1865,7 @@ void System::replenishFixedSpecies() {
  				Molecule *excess = mt->getMolecule(j);
  				if (excess->isAlive() && excess->getDegree() == 0 &&
  					(mt->getFixedCompartment() == nullptr || excess->getCompartment() == mt->getFixedCompartment())) {
+-					removeComplexFromSpeciesObservables(excess->getComplex());
 +					if (useComplex) removeComplexFromSpeciesObservables(excess->getComplex());
  					mt->removeMoleculeFromRunningSystem(excess);
  					removed = true;
  					updated = true;
-@@ -1803,10 +1829,8 @@ void System::replenishFixedSpecies() {
+@@ -1867,13 +1878,8 @@ void System::replenishFixedSpecies() {
  		}
  	}
  
 -	if (updated) {
 -		invalidateStepToCache();
+-		// Replenishment updates observables, so system-observable-dependent
+-		// local functions must be refreshed before propensities are rebuilt.
+-		refreshDirtyGlobalLocalFunctions();
 -		recompute_A_tot();
 -	}
 +	if (updated) fixedSpeciesReplenishedInFiring = true;

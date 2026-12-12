@@ -1,8 +1,8 @@
-From ac85f027f230021e7d1176b0a148b0448f0737d3 Mon Sep 17 00:00:00 2001
+From cf9542f01ae64af6ffb40f381564bddb48375883 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 10:57:15 -0700
-Subject: [PATCH] bngsim: check the System name where it names a file, not when
- the System is built
+Subject: [PATCH 14/18] bngsim: check the System name where it names a file,
+ not when the System is built
 
 Upstream 3527edb ("security: validate all System output names") makes
 each System constructor throw "Path traversal detected in System name."
@@ -21,7 +21,7 @@ default output file, and the propensity dump.
  3 files changed, 8 insertions(+), 8 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index c4704ae..09189b3 100644
+index e96a451..b77f5c5 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
 @@ -447,6 +447,8 @@ namespace NFcore
@@ -32,12 +32,12 @@ index c4704ae..09189b3 100644
 +			static void validateOutputName(const string &name);
  			bool isUsingComplex() { return useComplex; };   // NETGEN -- is this needed?
  			void setUsingComplex(bool val);  // Added to enable auto-enabling complex bookkeeping for Species observables
- 			bool isOutputtingBinary() { return useBinaryOutput; };
+ 			/* Whether a firing can change matches anywhere in a complex, through
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index a781a1f..0bb806c 100644
+index 32f9737..75e7b5e 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -23,9 +23,10 @@ using namespace NFcore;
+@@ -22,9 +22,10 @@ using namespace NFcore;
  
  int System::NULL_EVENT_COUNTER = 0;
  
@@ -51,7 +51,7 @@ index a781a1f..0bb806c 100644
  {
  	if (name.find("..") != string::npos || name.find("/") != string::npos ||
  	    name.find("\\") != string::npos || name.find(":") != string::npos) {
-@@ -33,12 +34,9 @@ void validateSystemName(const string &name)
+@@ -32,12 +33,9 @@ void validateSystemName(const string &name)
  	}
  }
  
@@ -64,7 +64,7 @@ index a781a1f..0bb806c 100644
  	this->name = name;
  	this->a_tot = 0;
  	current_time = 0;
-@@ -75,7 +73,6 @@ System::System(string name)
+@@ -74,7 +72,6 @@ System::System(string name)
  
  System::System(string name, bool useComplex)
  {
@@ -72,7 +72,7 @@ index a781a1f..0bb806c 100644
  	this->name = name;
  	this->a_tot = 0;
  	current_time = 0;
-@@ -113,7 +110,6 @@ System::System(string name, bool useComplex)
+@@ -112,7 +109,6 @@ System::System(string name, bool useComplex)
  
  System::System(string name, bool useComplex, int globalMoleculeLimit)
  {
@@ -80,7 +80,7 @@ index a781a1f..0bb806c 100644
  	this->name = name;
  	this->a_tot = 0;
  	current_time = 0;
-@@ -2720,6 +2716,7 @@ void System::outputAllPropensities(double time, int rxnFired)
+@@ -2897,6 +2893,7 @@ void System::outputAllPropensities(double time, int rxnFired)
  {
  	if(!propensityDumpStream.is_open()) {
  
@@ -89,10 +89,10 @@ index a781a1f..0bb806c 100644
  		propensityDumpStream.open(filename.c_str());
  
 diff --git a/src/NFsim.cpp b/src/NFsim.cpp
-index db12747..11c10fd 100644
+index 0c79e8a..889bd54 100644
 --- a/src/NFsim.cpp
 +++ b/src/NFsim.cpp
-@@ -650,6 +650,7 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
+@@ -693,6 +693,7 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose,
  					s->registerOutputFileLocation(outputFileName);
  					s->outputAllObservableNames();
  				} else {

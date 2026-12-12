@@ -307,12 +307,35 @@ def _a_complex_of_its_own(
     return all(free.get(name, 0) >= most.get(name, 1) for name in bondable.get(mtype, set()))
 
 
-def _per_complex_reactants(root: ET.Element) -> list[tuple[ET.Element, ET.Element, str]]:
+def _two_matches_on_one_molecule(molecule: ET.Element, counts: dict[str, dict[str, int]]) -> bool:
+    """Whether one molecule can match a pattern molecule twice, at different
+    copies of a component its type repeats: the pattern names fewer copies than a
+    molecule has (``S(p~u)`` on ``S(p,p)``: ``S(p~u,p~u)`` matches at either p),
+    or names them all but not all alike (``S(p~u,p)``). One that names every copy
+    alike (``S(p~u,p~u)``) matches a molecule once."""
+    most = counts.get(molecule.get("name") or "", {})
+    named: dict[str, list[tuple[str | None, str | None]]] = {}
+    for lst in _children(molecule, "ListOfComponents"):
+        for comp in _children(lst, "Component"):
+            named.setdefault(comp.get("name") or "", []).append(
+                (comp.get("state"), comp.get("numberOfBonds"))
+            )
+    return any(
+        most.get(name, 1) > 1 and (len(copies) < most[name] or len(set(copies)) > 1)
+        for name, copies in named.items()
+    )
+
+
+def _per_complex_reactants(
+    root: ET.Element, *, matches_in_one_molecule: bool = False
+) -> list[tuple[ET.Element, ET.Element, str]]:
     """``(rule, reactant pattern, kind)`` for each reactant BioNetGen counts once
     per complex, ``kind`` ``"deleted"`` (the rule deletes its whole complex, no
     DeleteMolecules) or ``"MatchOnce"``, where that complex may hold two matches
     of the pattern: any pattern but one molecule that is a complex of its own
-    (:func:`_a_complex_of_its_own`).
+    (:func:`_a_complex_of_its_own`). With *matches_in_one_molecule*, also one
+    such molecule that one molecule can match twice
+    (:func:`_two_matches_on_one_molecule`).
 
     NFsim counts such a reactant once per match and thins it back to once per
     complex as the rule fires (issue #1525)."""
@@ -341,7 +364,14 @@ def _per_complex_reactants(root: ET.Element) -> list[tuple[ET.Element, ET.Elemen
                     for ml in _children(pattern, "ListOfMolecules")
                     for m in _children(ml, "Molecule")
                 ]
-                if len(molecules) == 1 and _a_complex_of_its_own(molecules[0], bondable, counts):
+                if (
+                    len(molecules) == 1
+                    and _a_complex_of_its_own(molecules[0], bondable, counts)
+                    and not (
+                        matches_in_one_molecule
+                        and _two_matches_on_one_molecule(molecules[0], counts)
+                    )
+                ):
                     continue
                 out.append((rule, pattern, kind))
     return out
@@ -367,14 +397,17 @@ def mm_rules_counted_per_complex(xml_path: str | Path) -> list[str]:
     counted once per complex whose complex may hold two matches
     (:func:`_per_complex_reactants`). The law is not linear in its counts, so a
     complex holding two matches enters the total twice and no thinning undoes
-    that. Empty when the file cannot be parsed."""
+    that; NFsim stops the run where it picks one (issue #519). Two matches on one
+    molecule count: ``{MatchOnce}S(p~u)`` on ``S(p~u,p~u)``, but not
+    ``{MatchOnce}S(p~u,p~u)``, which names both p. Empty when the file cannot be
+    parsed."""
     root = _parse(xml_path)
     if root is None:
         return []
     return _unique(
         [
             _rule_name(rule)
-            for rule, _, _ in _per_complex_reactants(root)
+            for rule, _, _ in _per_complex_reactants(root, matches_in_one_molecule=True)
             if any(law.get("type") == "MM" for law in _children(rule, "RateLaw"))
         ]
     )
@@ -538,7 +571,9 @@ def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
             + ". NFsim counts each match, so such a complex enters the law's total "
             "once per match, where BioNetGen counts it once; the law is not linear in "
             "that total, so it cannot be corrected as the rule fires. A "
-            "reactant of one molecule whose bond sites the pattern lists free runs"
+            "reactant of one molecule whose bond sites the pattern lists free runs, "
+            "unless one molecule can match it twice: it names fewer copies of a "
+            "component than the molecule has, or names them all but not all alike"
         )
     if one_match:
         parts.append(

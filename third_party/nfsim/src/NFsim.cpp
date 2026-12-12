@@ -67,9 +67,10 @@
  *
  *  -notf = disables On the Fly Observables, see manual
  *
- *  -cb = turn on complex bookkeeping and distinct-complex molecularity checks.
+ *  -cb, -bscb = complex bookkeeping and the molecularity checks on "+".  These
+ *              are on by default, so both flags are accepted and change nothing.
  *
- *  -bscb = explicit legacy spelling of -cb's same-complex binding guard.
+ *  -no-bscb = turn the molecularity checks off (see the help text).
  * 
  *  -connect - infer network connectivity before starting simulation. (default: no).
  *             @author Arvind Rasi Subramaniam
@@ -191,8 +192,33 @@
 #include <limits>
 #include <cctype>
 #include <sstream>
+#include <random>
 
 using namespace std;
+
+// Every random draw in a simulation comes from the System's own generator, so
+// the seed fixes the whole trajectory. Without -seed, pick one from
+// std::random_device so that unseeded runs differ, and print it so the run can
+// be repeated (issue #124). The seed stays in [1, 2^31 - 1] so that -seed reads
+// it back unchanged.
+static int chooseSeed(const map<string,string> &argMap)
+{
+	int seed;
+	if(argMap.find("seed")!=argMap.end()) {
+		seed = abs(NFinput::parseAsInt(argMap,"seed",0));
+	} else {
+		unsigned long r;
+		try {
+			std::random_device rd;
+			r = rd();
+		} catch (...) {
+			r = (unsigned long) time(NULL);
+		}
+		seed = (int) (r % 2147483647UL) + 1;
+	}
+	cout<<"Seeding random number generator with: "<<seed<<endl;
+	return seed;
+}
 
 
 //! Outputs an Ascii NFsim logo.
@@ -218,7 +244,8 @@ bool runRNFscript(const map<string,string>& argMap_in, bool verbose);
 /*!
   @author Michael Sneddon
 */
-System *initSystemFromFlags(const map<string,string>& argMap, bool verbose);
+System *initSystemFromFlags(const map<string,string>& argMap, bool verbose,
+		const set<string>& changeableParameters);
 
 
 
@@ -230,7 +257,7 @@ int runNFsimMain(int argc, char *argv[])
 {
 
 
-	string versionNumber = "1.14.3";
+	string versionNumber = "2.0.1";
 	cout<<"starting NFsim v"+versionNumber+"..."<<endl<<endl;
 	clock_t start,finish;
 	double time;
@@ -241,6 +268,9 @@ int runNFsimMain(int argc, char *argv[])
     // Begin Execution
 	bool parsed = false;
 	bool verbose = false;
+	// 1 when an error stops the run, so that a caller such as BioNetGen can
+	// tell (#170)
+	int status = 0;
 	map<string,string> argMap;
 	if(NFinput::parseArguments(argc, const_cast<const char**>(argv), argMap))
 	{
@@ -248,11 +278,10 @@ int runNFsimMain(int argc, char *argv[])
 		if(argMap.find("v")!=argMap.end()) {
 			verbose = true;
 		}
-		int seed = 0;
+		// NFutil's process-wide generator is used only by the built-in tests;
+		// simulations draw from the System's generator (see chooseSeed).
 		if(argMap.find("seed")!= argMap.end()) {
-			seed = abs(NFinput::parseAsInt(argMap,"seed",0));
-			NFutil::SEED_RANDOM(seed);
-			cout<<"Seeding random number generator with: "<<seed<<endl;
+			NFutil::SEED_RANDOM(abs(NFinput::parseAsInt(argMap,"seed",0)));
 		}
 
 
@@ -274,7 +303,7 @@ int runNFsimMain(int argc, char *argv[])
 		//If we are running from a RNF script file...
 		else if(argMap.find("rnf")!=argMap.end()) {
 			cout<<" reading RNF file"<<endl;
-			runRNFscript(argMap,verbose);
+			if(!runRNFscript(argMap,verbose)) status = 1;
 			parsed = true;
 		}
 
@@ -288,24 +317,22 @@ int runNFsimMain(int argc, char *argv[])
 		//  Main entry point for a basic XML file...
 		else if (argMap.find("xml")!=argMap.end())
 		{
+			// RuleMonkey mode (-rm, -rulemonkey) gives wrong results and can crash
+			// (issue #116), so this release refuses it before loading the model.
+			// The implementation stays in the reaction classes for a later fix.
+			if (argMap.find("rulemonkey")!=argMap.end() || argMap.find("rm")!=argMap.end()) {
+				cerr<<"Error: RuleMonkey mode (-rm, -rulemonkey) is disabled in NFsim v"<<versionNumber<<"."<<endl;
+				cerr<<"  It gives wrong results and can crash; see"<<endl;
+				cerr<<"  https://github.com/RuleWorld/nfsim/issues/116"<<endl;
+				cerr<<"  Run without -rm to use the standard simulator."<<endl;
+				return 1;
+			}
 			System *s = initSystemFromFlags(argMap, verbose);
 			if(s!=NULL) {
-				s->seedRNG(seed);
-				if (argMap.find("rulemonkey")!=argMap.end() || argMap.find("rm")!=argMap.end()) {
-					if(verbose) cout<<"\tRuleMonkey simulation mode (-rulemonkey) flag detected."<<endl<<endl;
-					for (auto* rxn : s->getAllReactions()) {
-							if (dynamic_cast<NFcore::FunctionalRxnClass*>(rxn) != NULL
-								|| dynamic_cast<NFcore::MMRxnClass*>(rxn) != NULL) {
-								if (verbose) {
-									cout<<"\tSkipping RuleMonkey for functional/MM reaction: "<<rxn->getName()<<endl;
-								}
-								continue;
-							}
-						rxn->setUseRuleMonkey(true);
-					}
-				}
-				runFromArgs(s,argMap,verbose);
+				s->seedRNG(chooseSeed(argMap));
+				if(!runFromArgs(s,argMap,verbose)) status = 1;
 			}
+			else status = 1;
 			parsed = true;
 			delete s;
 		}
@@ -445,6 +472,7 @@ int runNFsimMain(int argc, char *argv[])
     // If we could not successfully parse the parameters, tell the user
 	if(!parsed) {
 		cout<<"   NFsim could not identify what you wanted to do.\n   Try running NFsim with the -help flag for advice."<<endl;
+		status = 1;
 	}
 
 
@@ -453,7 +481,7 @@ int runNFsimMain(int argc, char *argv[])
     finish = clock();
     time = (double(finish)-double(start))/CLOCKS_PER_SEC;
     cout<<endl<<"done.  Total CPU time: "<< time << "s"<<endl<<endl;
-    return 0;
+    return status;
 }
 
 
@@ -470,12 +498,11 @@ bool runRNFscript(const map<string,string>& argMap_in, bool verbose)
 	if(argMap.find("v")!=argMap.end()) verbose = true;
 
 
-	//Step 2: using the argMap, set up the system
-	System *s=initSystemFromFlags(argMap,verbose);
+	//Step 2: using the argMap, set up the system. A rule whose rate is zero at
+	//load is kept if the script sets its rate parameter.
+	System *s=initSystemFromFlags(argMap,verbose,NFinput::parametersSetByRNF(commands));
 	if(s!=0) {
-		if(argMap.find("seed")!= argMap.end()) {
-			s->seedRNG(abs(NFinput::parseAsInt(argMap,"seed",0)));
-		}
+		s->seedRNG(chooseSeed(argMap));
 		s->prepareForSimulation();
 		//Step 3: provided the system is set up correctly, run the RNF script
 		bool output = NFinput::runRNFcommands(s,argMap,commands,verbose);
@@ -489,7 +516,8 @@ bool runRNFscript(const map<string,string>& argMap_in, bool verbose)
 }
 
 
-System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
+System *initSystemFromFlags(const map<string,string>& argMap, bool verbose,
+		const set<string>& changeableParameters)
 {
 	//Find the xml file that defines the system
 	auto xmlIt = argMap.find("xml");
@@ -499,19 +527,26 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
 		if(!filename.empty())
 		{
 			//Create the system from the XML file
-			// flag for blocking same complex binding.  If given,
-			// then a molecule is blocked from binding another if
-			// it is in the same complex
-			bool blockSameComplexBinding = false;
-			if (argMap.find("bscb")!=argMap.end()) {
-				if(verbose) cout<<"  Blocking same complex binding...\n";
+			// The "+" in a rule is enforced on both sides by default, as it is
+			// in BioNetGen's network generator: two reactant patterns must match
+			// two different complexes, and a rule that deletes a bond and writes
+			// "+" between the two molecules it joined fires only if they really
+			// end up in different complexes.  -cb and -bscb are
+			// still accepted and now only restate the default.  -no-bscb turns
+			// both checks off together, which is how a run given neither flag
+			// behaved before strict became the default.
+			bool blockSameComplexBinding = true;
+			if (argMap.find("no-bscb")!=argMap.end()) {
+				if (argMap.find("bscb")!=argMap.end() || argMap.find("cb")!=argMap.end()) {
+					cerr<<"Error!! -no-bscb turns off the molecularity checks that -cb and -bscb"<<endl;
+					cerr<<"turn on, so it cannot be combined with either of them.  quitting."<<endl;
+					exit(1);
+				}
+				if(verbose) cout<<"  Allowing same complex binding (-no-bscb)...\n";
 
-				blockSameComplexBinding = true;
+				blockSameComplexBinding = false;
 			}
-
-			bool turnOnComplexBookkeeping = false;
-			if (argMap.find("cb")!=argMap.end())
-				turnOnComplexBookkeeping = true;
+			else if(verbose) cout<<"  Blocking same complex binding...\n";
 
 			// enable/disable evaluation of complex scoped local functions
 			bool evaluateComplexScopedLocalFunctions = true;
@@ -546,14 +581,12 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
 			}
 
 			//Actually create the system
-			// Both CLI spellings select the same complex-aware reaction policy.
-			bool cb = false;
-			if(turnOnComplexBookkeeping || blockSameComplexBinding) cb=true;
 			int suggestedTraveralLimit = ReactionClass::NO_LIMIT;
-			System *s = NFinput::initializeFromXML(filename,cb,globalMoleculeLimit,verbose,
+			System *s = NFinput::initializeFromXML(filename,blockSameComplexBinding,globalMoleculeLimit,verbose,
 													suggestedTraveralLimit,
 													evaluateComplexScopedLocalFunctions,
-													connectivityFlag);
+													connectivityFlag,
+													changeableParameters);
 
 
 			if(s!=NULL)
@@ -591,8 +624,18 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
 					s->setUniversalTraversalLimit(utl);
 					if(verbose) cout<<"\tUniversal Traversal Limit (UTL) set manually to: "<<utl<<endl<<endl;
 				} else {
+					// A pattern such as A().B(), or a MoveConnected transport, can
+					// depend on or change molecules anywhere in a complex, so a limit
+					// taken from pattern sizes would leave some of them out of date.
+					if (s->needsWholeComplexTraversal())
+						suggestedTraveralLimit = ReactionClass::NO_LIMIT;
 					s->setUniversalTraversalLimit(suggestedTraveralLimit);
-					if(verbose) cout<<"\tUniversal Traversal Limit (UTL) set automatically to: "<<suggestedTraveralLimit<<endl<<endl;
+					if (verbose) {
+						if (suggestedTraveralLimit == ReactionClass::NO_LIMIT)
+							cout<<"\tUniversal Traversal Limit (UTL) set automatically to: no limit (the model has a disjoint pattern or MoveConnected)"<<endl<<endl;
+						else
+							cout<<"\tUniversal Traversal Limit (UTL) set automatically to: "<<suggestedTraveralLimit<<endl<<endl;
+					}
 				}
 
 				if (verbose){
@@ -901,7 +944,10 @@ bool runFromArgs(System *s, const map<string,string>& argMap, bool verbose)
 		}
 	}
 
-	if (s->isProfilingEnabled() && !s->writeProfile()) return false;
+	if (s->isProfilingEnabled() && !s->writeProfile()) {
+		cout<<"Error: could not write the profile to '"<<profileIt->second<<"'."<<endl;
+		return false;
+	}
 
 	// save the final list of species, if requested...
 	auto ssIt = argMap.find("ss");
@@ -1004,11 +1050,20 @@ void printHelp(const string& version)
 	cout<<"                    too often.  Use this flag to switch to recomputing at "<<endl;
 	cout<<"                    every output step instead of using On The Fly output."<<endl;
 	cout<<""<<endl;
-	cout<<"  -cb               enables complex bookkeeping and distinct-complex"<<endl;
-	cout<<"                    molecularity checks for separate reactant patterns."<<endl;
+	cout<<"  -cb, -bscb        complex bookkeeping and the molecularity checks on '+'."<<endl;
+	cout<<"                    These are on by default: two reactant patterns must match"<<endl;
+	cout<<"                    different complexes, and a rule that deletes a bond and"<<endl;
+	cout<<"                    writes '+' between the two molecules it joined fires only"<<endl;
+	cout<<"                    if they end up in different complexes.  With '.' between"<<endl;
+	cout<<"                    them it fires only if they stay in one complex.  Both"<<endl;
+	cout<<"                    flags are still accepted and change nothing."<<endl;
 	cout<<""<<endl;
-	cout<<"  -bscb             explicit legacy spelling of -cb's same-complex"<<endl;
-	cout<<"                    binding guard."<<endl;
+	cout<<"  -no-bscb          turns the molecularity checks off.  Reactant patterns"<<endl;
+	cout<<"                    may then match the same complex, and a rule written with"<<endl;
+	cout<<"                    '+' between its products may break a bond that leaves them"<<endl;
+	cout<<"                    connected.  This was the behavior with neither -cb nor"<<endl;
+	cout<<"                    -bscb before the checks became the default.  It cannot be"<<endl;
+	cout<<"                    combined with -cb or -bscb."<<endl;
 	cout<<""<<endl;
 	cout<<"  -ogf              output the value of all global functions."<<endl;
 	cout<<""<<endl;
@@ -1025,7 +1080,9 @@ void printHelp(const string& version)
 	cout<<""<<endl;
 	cout<<"  -seed             used to specify the seed for the random number generator."<<endl;
 	cout<<"                    This allows you to run the same simulation and get the"<<endl;
-	cout<<"                    exact same results perhaps to compare performance"<<endl;
+	cout<<"                    exact same results perhaps to compare performance."<<endl;
+	cout<<"                    Without -seed, NFsim picks a seed and prints it, so any"<<endl;
+	cout<<"                    run can be repeated."<<endl;
 	cout<<""<<endl;
 	cout<<" -connect           infer network connectivity before starting simulation. (default: no)."<<endl;
     cout<<" 		           Does not require any modification to BioNetGen or PySB."<<endl;

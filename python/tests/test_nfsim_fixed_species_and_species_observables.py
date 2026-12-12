@@ -11,8 +11,9 @@ Three faults, each in the vendored NFsim:
 * a molecule added or taken out between firings (a session edit, or a fixed
   species being put back) was counted into the Molecules observables only.
 
-Carry 29 on the vendored NFsim fixes the first two and gives the host the
-calls the session edits use for the third.
+The vendored NFsim fixes all three: upstream's own for the second (afad408) and
+the third (783d09e, RuleWorld/nfsim#163, since the refresh to 1c45c85), and
+bngsim/carry-fixed-species-in-firing for the first.
 """
 
 from __future__ import annotations
@@ -113,6 +114,24 @@ def test_a_fixed_species_stays_at_its_count_from_step_to_step(data_dir: Path, ki
     # output row: A is read after each. Before, with a Species observable, A
     # fell by one at each A() -> 0 that the refusal did not stop.
     with NfsimSession(_xml(data_dir, FIXED[kind])) as nf:
+        nf.initialize(seed=3)
+        for t in np.linspace(0.05, 0.5, 10):
+            nf.step_to(float(t))
+            assert _observables(nf)["A"] == 50
+        assert _observables(nf)["B"] < 1000
+
+
+@pytest.mark.parametrize("kind", ["Molecules", "Species"])
+def test_a_fixed_species_is_put_back_without_complex_bookkeeping(
+    data_dir: Path, kind: str
+) -> None:
+    # With block_same_complex_binding=False and no Species observable, the
+    # System keeps no complexes. Upstream's replenishing looked each molecule's
+    # complex up anyway, and the first one put back raised IndexError
+    # ("vector") out of the run; upstream NFsim 1c45c85 aborts the same way
+    # with -no-bscb (RuleWorld/nfsim#178, issue #519). The Species fixture keeps
+    # complexes for its observable, so it ran either way.
+    with NfsimSession(_xml(data_dir, FIXED[kind]), block_same_complex_binding=False) as nf:
         nf.initialize(seed=3)
         for t in np.linspace(0.05, 0.5, 10):
             nf.step_to(float(t))

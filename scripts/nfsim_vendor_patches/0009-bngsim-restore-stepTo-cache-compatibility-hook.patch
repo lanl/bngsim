@@ -1,34 +1,36 @@
-From 1496ad7e029f1c4dd368c179caeb5c0e0892e2da Mon Sep 17 00:00:00 2001
+From dce3d3f9b5991a186c1d1688e4eefdb840e64b31 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:36:15 -0600
-Subject: [PATCH] bngsim: restore stepTo cache compatibility hook
+Subject: [PATCH 09/18] bngsim: restore stepTo cache compatibility hook
 
 ---
- src/NFcore/NFcore.hh | 8 ++++----
- 1 file changed, 4 insertions(+), 4 deletions(-)
+ src/NFcore/NFcore.hh | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 1fe91bf..024bf0a 100644
+index 2cb86d9..a8ba42e 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -640,6 +640,10 @@ namespace NFcore
+@@ -729,6 +729,11 @@ namespace NFcore
  			 * will not output anything to file (so must be done manually) and returns the current time
  			 * of the simulation, which will always be less than the stopping time */
  			double stepTo(double stoppingTime);
 +			void invalidateStepToCache() {
 +				pendingStepEventValid = false;
 +				pendingStepEventTime = 0.0;
++				pendingStepHazard = 0.0;
 +			}
  
  			void singleStep();
  
-@@ -974,10 +978,6 @@ namespace NFcore
+@@ -1091,11 +1096,6 @@ namespace NFcore
  			double recompute_A_tot();
  			double getNextRxn();
  			double getMaxCpuTime() const { return max_cpu_time; };
 -			void invalidateStepToCache() {
 -				pendingStepEventValid = false;
 -				pendingStepEventTime = 0.0;
+-				pendingStepHazard = 0.0;
 -			}
  
  

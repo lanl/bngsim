@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <map>
+#include <set>
 #include <vector>
 #include <stdio.h>
 // JUSTIN -- added to resolve problem finding INT_MAX
@@ -67,7 +68,7 @@ namespace NFinput {
 			int &suggestedTraversalLimit,
 			bool evaluateComplexScopedLocalFunctions=false,
 			bool connectivityFlag=false,
-			bool keepZeroRateReactions=false);
+			const set<string> &changeableParameters=set<string>());
 
 	//! Reads the parameter XML block and puts them in the parameter map.
 	/*!
@@ -141,6 +142,7 @@ namespace NFinput {
 			vector <TemplateMolecule *> &tmList,
 			vector <string> &stochRelation,
 			vector <int> &stochQuantity,
+			vector <bool> &matchOnce,
 			System *s,
 			map <string,double> &parameter,
 			map<string,int> &allowedStates,
@@ -218,7 +220,8 @@ namespace NFinput {
 			map <string, component> &comps,
 			map <string, component> &symMap,
 			bool verbose,
-			int &suggestedTraversalLimit);
+			int &suggestedTraversalLimit,
+			Compartment *defaultCompartment = NULL);
 
 	//! Reads a pattern XML block for identifying product patterns
 	/*! Introduced to get a list of all reactant and product patterns for each reaction
@@ -234,7 +237,8 @@ namespace NFinput {
 			map <string , TemplateMolecule *> &templates,
 			map <string, component> &comps,
 			map <string, component> &symMap,
-			bool verbose);
+			bool verbose,
+			Compartment *defaultCompartment = NULL);
 
 	//! Reads a pattern XML block and returns the set of new TemplateMolecule objects.
 	/*!
@@ -249,7 +253,8 @@ namespace NFinput {
 			vector <MoleculeType *> &productMoleculeTypes,
 			vector < vector <int> > &stateInformation,
 			vector < vector <int> > &bindingSiteInformation,
-			bool verbose);
+			bool verbose,
+			Compartment *defaultCompartment = NULL);
 
 	//! Reads a product molecule XML block and returns a TemplateMolecule objects.
 	/*!
@@ -267,7 +272,8 @@ namespace NFinput {
 			vector <MoleculeCreator *> & moleculeCreatorsList,
 			map <string, component> & comps,
 			vector <Compartment *> & productCompartments,
-			bool verbose );
+			bool verbose,
+			Compartment *defaultCompartment = NULL);
 
 
 	bool lookup(component *&c, string id, map<string,component> &comps, map<string,component> &symMap);
@@ -334,6 +340,8 @@ namespace NFinput {
 
 	bool readRNFfile(map<string,string> &argMap, vector<string> &commands, bool verbose);
 	bool runRNFcommands(System *s, map<string,string> &argMap, vector<string> &commands, bool verbose);
+	//! The parameters an RNF script's commands set, read as runRNFcommands reads them.
+	set<string> parametersSetByRNF(const vector<string> &commands);
 
 
 	//bool runRNFscript(const map<string,string>& argMap_const) {};

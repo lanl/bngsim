@@ -97,6 +97,10 @@ namespace NFcore
 			string getName() const { return obsName; };
 			int getType() const { return type; };
 
+			// Observables that belong to a System report count changes there so
+			// local functions reading them can refresh their cached values.
+			void setSystem(System *s) { system = s; }
+
 			void getTemplateMoleculeList(int &n_templates, TemplateMolecule **&tmList);
 
 			void addReferenceToMyself(mu::Parser *p);
@@ -110,6 +114,12 @@ namespace NFcore
 
 			virtual int isObservable(Molecule *m) const = 0;
 			virtual int isObservable(Complex *c) const = 0;
+
+			// True if the observable is counted per complex, with
+			// isObservable(Complex *), when a complex changes. The System
+			// keeps these with its Species observables, and they need
+			// complex bookkeeping.
+			virtual bool countsPerComplex() const { return type==SPECIES; }
 
 
 			//Indentifiers
@@ -140,6 +150,7 @@ namespace NFcore
 			string obsName;
 			int type;
 			double count;
+			System *system;
 
 
 			int n_templates;
@@ -169,12 +180,26 @@ namespace NFcore
 			virtual int isObservable(Molecule *m) const;
 			virtual int isObservable(Complex *c) const;
 
+			// Marks the templates read from a {MatchOnce} pattern, one flag
+			// per template. Such a pattern is read as a single template, and
+			// counts a complex at most once (issue #163).
+			void setMatchOnce(const vector <bool> &matchOncePerTemplate);
+			virtual bool countsPerComplex() const { return hasMatchOncePattern; }
+
+			// Matches in a complex with these members: each template counts
+			// every member it matches, except that a {MatchOnce} template
+			// counts the complex once if it matches any member.
+			int countMatches(const list <Molecule *> &members) const;
+
 
 		protected:
 			// information for processing stochiometric observables
 			int *relation;
 			int *quantity;
 			bool hasStoichiometricConstraints;
+
+			bool *matchOnce;
+			bool hasMatchOncePattern;
 
 	};
 

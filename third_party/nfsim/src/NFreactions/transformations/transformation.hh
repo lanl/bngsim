@@ -204,9 +204,15 @@ namespace NFcore
 	 */
 	class Transformation {
 		public:
-			Transformation(int type) {this->type=type;};
+			Transformation(int type) {this->type=type; this->context=false;};
 			virtual ~Transformation() {};
 			int getType() const { return type; };
+			/* true if the transformation only finds a molecule that the rule leaves
+			   as it is: a survivor of a deleted molecule, or a molecule of a
+			   MoveConnected pattern other than the one moved.  BioNetGen makes
+			   one reaction whichever molecule it finds */
+			bool isContext() const { return context; };
+			void setContext() { context = true; };
 			virtual void apply(Mapping *m, MappingSet **ms) = 0;
 			// AS2023 - alternative call sig to store a log of the transform
 			virtual void apply(Mapping *m, MappingSet **ms, string & logstr) = 0;
@@ -218,6 +224,7 @@ namespace NFcore
 			virtual TemplateMolecule * getTemplateMolecule() const = 0;
 		protected:
 			int type;
+			bool context;
 	};
 
 
@@ -290,6 +297,10 @@ namespace NFcore
 
 			virtual bool checkForNullCondition(Mapping *m, MappingSet **ms);
 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+
+			/*! Where to find the molecule this bond will attach to: ms[reactant]->get(mapping). */
+			int getOtherReactantIndex() const { return otherReactantIndex; };
+			int getOtherMappingIndex() const { return otherMappingIndex; };
 		protected:
 			int cIndex;
 			int otherReactantIndex;
@@ -315,9 +326,29 @@ namespace NFcore
 			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
 			virtual int getComponentIndex() const {return cIndex;};
 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+
+			/*!
+				True if the rule puts the two molecules joined by this bond in
+				different product patterns, that is, writes "+" between them.  The
+				rule may then fire only if deleting its bonds leaves the two
+				molecules in different complexes.
+			*/
+			bool getSeparatesProducts() const { return separatesProducts; };
+			void setSeparatesProducts(bool val) { separatesProducts = val; };
+
+			/*!
+				True if the rule keeps the two molecules joined by this bond in one
+				product pattern, that is, writes "." between them.  The rule may
+				then fire only if the two molecules are still in one complex once
+				its bonds are deleted.
+			*/
+			bool getKeepsProductsConnected() const { return keepsProductsConnected; };
+			void setKeepsProductsConnected(bool val) { keepsProductsConnected = val; };
 		protected:
 			int cIndex;
 			TemplateMolecule * tm;
+			bool separatesProducts;
+			bool keepsProductsConnected;
 	};
 
 
@@ -350,9 +381,10 @@ namespace NFcore
 			virtual int getComponentIndex() const { cerr<<"You should not get a component index from an AddMoleculeTransform!!"<<endl; return -1;};
 
 			// adds molecule and points mapping set to that new molecule
-			void apply_and_map( MappingSet * ms );
+			void apply_and_map( MappingSet * ms, Compartment * inheritedCompartment = NULL );
 			// AS2023 - alternative call sig to store a log of the transform
-			void apply_and_map( MappingSet * ms, string & logstr );
+			void apply_and_map( MappingSet * ms, string & logstr,
+				Compartment * inheritedCompartment = NULL );
 			// is this a population type?
 			bool isPopulationType() const;
 			// get pointer to population molecule
@@ -436,7 +468,8 @@ namespace NFcore
 	class MoveTransformation : public Transformation {
 		public:
 			MoveTransformation(Compartment * newCompartment, bool moveConnected = false);
-			MoveTransformation(Compartment * newCompartment, TemplateMolecule * tm, bool moveConnected = false);
+			MoveTransformation(Compartment * newCompartment, TemplateMolecule * tm, bool moveConnected = false,
+				int reactantIndex = -1, const vector<int> &excludedMappingIndices = vector<int>());
 			virtual ~MoveTransformation() {};
 			virtual void apply(Mapping *m, MappingSet **ms);
 			// AS2023 - alternative call sig to store a log of the transform
@@ -450,6 +483,8 @@ namespace NFcore
 			Compartment * newCompartment;
 			TemplateMolecule * tm;
 			bool moveConnected;
+			int reactantIndex;
+			vector<int> excludedMappingIndices;
 	};
 
 }

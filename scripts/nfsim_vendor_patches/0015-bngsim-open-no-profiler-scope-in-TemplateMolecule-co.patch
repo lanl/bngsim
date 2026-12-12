@@ -1,0 +1,57 @@
+From 8f768cb59d2d477915f2aa194fa77488a74ae61e Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 15:14:49 -0700
+Subject: [PATCH 15/18] bngsim: open no profiler scope in
+ TemplateMolecule::compare()
+
+TemplateMolecule::compare(Molecule*, ReactantContainer*, MappingSet*,
+bool, vector<MappingSet*>*) opens two profiler scopes on every call
+(35c7b88, 8c737fb, in RuleWorld/nfsim#93). With profiling off each call
+still reads the molecule's System, asks the profiler twice whether a
+reaction is active, and runs two destructors, and compare() is the
+recursive, innermost matching call. On RuleMonkey's rm_tlbr.bngl, at
+master (1c45c85) with LTO off as bngsim builds it, removing the two
+scopes cut the run from 50.3 s to 45.0 s and instructions retired by
+10%, with byte-identical output; 13% with LTO on. bngsim never turns
+NFsim's profiler on (only the command-line -profile does), so the scopes
+are removed here; the profiler's template-compare count stays 0.
+
+Reported as RuleWorld/nfsim#177. Drop it when upstream gates or removes
+the scopes.
+---
+ src/NFcore/templateMolecule.cpp | 19 +++----------------
+ 1 file changed, 3 insertions(+), 16 deletions(-)
+
+diff --git a/src/NFcore/templateMolecule.cpp b/src/NFcore/templateMolecule.cpp
+index 92bc2c1..2903820 100644
+--- a/src/NFcore/templateMolecule.cpp
++++ b/src/NFcore/templateMolecule.cpp
+@@ -1626,22 +1626,9 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 
+ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet)
+ {
+-	System *profileSystem = 0;
+-	if (m != 0 && m->getMoleculeType() != 0)
+-		profileSystem = m->getMoleculeType()->getSystem();
+-	ProfileConnectivityScope profileConnectivityScope(
+-		profileSystem, PROFILE_CONNECTIVITY_MATCHING);
+-	struct ProfileCompareScope {
+-		System *system;
+-		bool enabled;
+-		ProfileCompareScope(System *s) : system(s), enabled(false) {
+-			enabled = system != 0 && system->isProfileReactionActive();
+-			if (enabled) system->beginProfileTemplateCompare();
+-		}
+-		~ProfileCompareScope() {
+-			if (enabled) system->endProfileTemplateCompare();
+-		}
+-	} profileCompareScope(profileSystem);
++	// bngsim: no profiler scope here (RuleWorld/nfsim#177). This is the
++	// innermost, recursive matching call, and the two scopes upstream opens
++	// cost about a tenth of a run with profiling off.
+ 
+ 	// Track if we're in a nested disjoint match to prevent counter reset
+ 	bool head = false;
+-- 
+2.53.0
+

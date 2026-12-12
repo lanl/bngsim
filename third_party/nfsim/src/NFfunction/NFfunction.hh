@@ -209,7 +209,7 @@ namespace NFcore {
 			void setCounterFromParameter(System *s, string paramName);
 			void addSystemPointer(System *s);
 			string getCtrType() const { return ctrType; }
-			// The table's counter values, its breakpoints (bngsim GH #892).
+			// The table's counter values, which are its breakpoints.
 			const vector<double> &getTfunXs() const { return data.at(0); }
 			bool fileFunc;
 			// AS-2021
@@ -326,6 +326,12 @@ namespace NFcore {
 
 			double getValue(Molecule *m, int scope);
 			double evaluateOn(Molecule *m, int scope);
+			// True when this function reads a system observable outside its
+			// argument. Such values must be refreshed when that observable moves.
+			bool dependsOnGlobalObservable() const { return readsGlobalObservable; }
+			// Re-evaluate this function on every type-II molecule so cached
+			// values follow any system observable they read.
+			void refreshTypeIIValues();
 			// evaluates a species-scoped local function on a connected component
 			// that was already traversed by the caller
 			double evaluateOn(Molecule *m, const list <Molecule *> &members);
@@ -348,6 +354,9 @@ namespace NFcore {
 			// function molecule requests to be evaluated over the species scope, because,
 			// by golly, that is never needed.  Is that clear?
 			bool isEverEvaluatedOnSpeciesScope;
+
+			// true when at least one reference has global (-1) scope
+			bool readsGlobalObservable;
 
 			string name;
 			string nicename;
@@ -418,6 +427,8 @@ namespace NFcore {
 
 				int getNumOfArgs() const;
 				string getArgName(int aIndex) const;
+				/* The highest N of the reactant_N() counts the function reads, or 0. */
+				int getNumOfReactantCounts() const { return n_reactantCounts; }
 
 				/* argScope[a] is the scope (LocalFunction::SPECIES or MOLECULE) the
 				 * rule reads argument a with. */
@@ -436,7 +447,7 @@ namespace NFcore {
 				void setCounterFromTime(System *s);
 				void setCounterFromParameter(System *s, string paramName);
 				void addSystemPointer(System *s);
-				// The table's counter values, its breakpoints (bngsim GH #892).
+				// The table's counter values, which are its breakpoints.
 				const vector<double> &getTfunXs() const { return data.at(0); }
 				bool fileFunc;
 				// AS-2021

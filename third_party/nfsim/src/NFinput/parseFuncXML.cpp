@@ -362,6 +362,12 @@ bool createLocalFunction(string name,
 		}
 	}
 
+	//A local function may also read a system observable outside its argument.
+	//The per-molecule cached value is refreshed whenever a global observable
+	//it reads changes (see LocalFunction::refreshTypeIIValues and
+	//System::refreshDirtyGlobalLocalFunctions), so it no longer goes stale
+	//(ruleworld/nfsim#104).
+
 	//now from the list of observable names, we have to go back and
 	//actually create new observables for these things, by cloning existing
 	//observables.  So we'll do that here.
@@ -627,7 +633,8 @@ static bool processTfunFunction(
 		if (gf) gf->setCounterFromTime(system);
 		if (cf) cf->setCounterFromTime(system);
 		system->setHasTimeDependentFunctions(true);
-		system->addTimeBreakpoints(gf ? gf->getTfunXs() : cf->getTfunXs(), method == "linear");
+		// Its breakpoints are where a rate law that reads it changes (#142).
+		system->addTimeTable(funcName, gf ? gf->getTfunXs() : cf->getTfunXs(), method == "linear");
 	} else if (ctrType == "Parameter") {
 		if (gf) gf->setCounterFromParameter(system, ctrName);
 		if (cf) cf->setCounterFromParameter(system, ctrName);
@@ -833,6 +840,16 @@ bool NFinput::initFunctions(
 				system->setHasTimeDependentFunctions(true);
 			}
 
+			// Record time dependence for NFinput's rate-law check (#112).
+			if (hasTimeRef || containsTimeExpression(funcExpression)) {
+				system->markFunctionReadsTime(funcName);
+			}
+			for (size_t i = 0; i < refTypesSorted.size(); i++) {
+				if (refTypesSorted.at(i) == "Function") {
+					system->addFunctionReference(funcName, refNamesSorted.at(i));
+				}
+			}
+
 			// AS-2021
 			// check to see if it has a type and if yes, if it's of type TFUN
 			if (!processTfunFunction(pFunction, funcName, funcExpression, refNamesSorted, refTypesSorted, system, parameter)) {
@@ -857,6 +874,9 @@ bool NFinput::initFunctions(
 
 		//Getting here means we read everything we could successfully
 		return true;
+	} catch (const std::exception &e) {
+		cerr<<"Error reading the functions: "<<e.what()<<endl;
+		return false;
 	} catch (...) {
 		//Uh oh! we got some unknown exception thrown, so we must abort!
 		cerr<<"I caught some unknown error when I was trying to parse out a function.\n";

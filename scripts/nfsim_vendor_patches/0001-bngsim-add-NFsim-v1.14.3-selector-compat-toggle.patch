@@ -1,7 +1,7 @@
-From 2bb642dffb5685443b204a41bfa2addbff7dda60 Mon Sep 17 00:00:00 2001
+From c582a1889d78b22bea4d1e5702127b814628af5e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 15 May 2026 15:01:46 -0600
-Subject: [PATCH] bngsim: add NFsim v1.14.3 selector compat toggle
+Subject: [PATCH 01/18] bngsim: add NFsim v1.14.3 selector compat toggle
 
 On the 9b00d42 base, getNextRxn() records the selection profile before
 the compatibility branch takes its second draw.
@@ -11,10 +11,10 @@ the compatibility branch takes its second draw.
  2 files changed, 9 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index a23ce60..1fe91bf 100644
+index e9a7424..2cb86d9 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -852,6 +852,8 @@ namespace NFcore
+@@ -951,6 +951,8 @@ namespace NFcore
  			 */
  			void useConnectivityFlag(bool connectivityFlag) {this->connectivityFlag = connectivityFlag;};
  			bool getConnectivityFlag() {return connectivityFlag;};
@@ -23,20 +23,20 @@ index a23ce60..1fe91bf 100644
  
  			void setMaxCpuTime(double time) { max_cpu_time = time; };
  
-@@ -904,6 +906,7 @@ namespace NFcore
- 			bool hasTimeDependentFunctions;
+@@ -1017,6 +1019,7 @@ namespace NFcore
+ 			bool advanceTimeTables(double tStop);
  		    bool anyRxnTagged; /*< sets whether any reaction is tagged for output when it fires */
  		    bool connectivityFlag; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
 +		    bool nfsimV1143Compatibility = false; /* Preserve NFsim v1.14.3 selector double-draw behavior */
- 		    bool trackConnected; /* Whether to track connected reactions after each reaction firing. Useful for debugging */
- 		    bool printConnected; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
+ 		    bool trackConnected = false; /* Whether to track connected reactions after each reaction firing. Useful for debugging */
+ 		    bool printConnected = false; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
  			bool outputMoleculeTypesFile; /* Output molecule types (default: false) */
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 065e353..b0adf88 100644
+index 511d8d9..cdd072f 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -1005,6 +1005,12 @@ double System::getNextRxn()
- 	}
+@@ -1084,6 +1084,12 @@ double System::getNextRxn()
+ 	a_tot = selector->getAtot();
  	if (isProfilingEnabled())
  		recordProfilePhase("reaction_selection", clock() - profileStart);
 +	if (getNFsimV1143Compatibility()) {

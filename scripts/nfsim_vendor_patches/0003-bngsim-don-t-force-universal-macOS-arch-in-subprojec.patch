@@ -1,7 +1,7 @@
-From bf2b8a9c9f9cffaa8225e002c85958cad0200d3d Mon Sep 17 00:00:00 2001
+From 35a4dd4a3b5da1a7f110a2d0717c4af5b543a57d Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Mon, 18 May 2026 10:38:04 -0600
-Subject: [PATCH] bngsim: don't force universal macOS arch in subprojects
+Subject: [PATCH 03/18] bngsim: don't force universal macOS arch in subprojects
 
 ---
  CMakeLists.txt | 7 ++++++-

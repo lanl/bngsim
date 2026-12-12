@@ -72,6 +72,13 @@ LocalFunction::LocalFunction(System *s,
 	this->parsedExpression=parsedExpression;
 	// default to false
 	this->isEverEvaluatedOnSpeciesScope=false;
+	this->readsGlobalObservable=false;
+	for(unsigned int i=0; i<varRefScope.size(); i++) {
+		if(varRefScope.at(i)==-1) {
+			this->readsGlobalObservable=true;
+			break;
+		}
+	}
 	this->n_typeImolecules=0;
 	this->typeI_mol=new MoleculeType *[s->getNumOfMoleculeTypes()];
 	this->typeI_localFunctionIndex=new int[s->getNumOfMoleculeTypes()];
@@ -370,28 +377,23 @@ double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members) 
 		}
 	}
 
-	//recompute the observables
-	int matches = 0;
-	for(list<Molecule *>::const_iterator memberIter=members.begin(); memberIter!=members.end(); memberIter++) {
+	//recompute the observables over the members, counting a {MatchOnce}
+	//pattern once (issue #163)
+	for(unsigned int i=0; i<n_varRefs; i++) {
+		if(varLocalObservables[i]!=0) {   //If it is local
 
-		//Loop over each observable
-		for(unsigned int i=0; i<n_varRefs; i++) {
-			if(varLocalObservables[i]!=0) {   //If it is local
-
-				//If the observable is of type MOLECULES
-				if(varLocalObservables[i]->getType()==Observable::MOLECULES) {
-					matches = varLocalObservables[i]->isObservable((*memberIter));
-					varLocalObservables[i]->straightAdd(matches);
-				}
-				//If the observables is of a different type
-				else {
-					cerr<<"Error in LocalFunction::evaluateOn()! cannot handle this observable type when"<<endl;
-					cerr<<"evaluating on a connected component."<<endl;
-					exit(1);
-				}
+			//If the observable is of type MOLECULES
+			if(varLocalObservables[i]->getType()==Observable::MOLECULES) {
+				int matches = static_cast<MoleculesObservable *>(varLocalObservables[i])->countMatches(members);
+				varLocalObservables[i]->straightAdd(matches);
+			}
+			//If the observables is of a different type
+			else {
+				cerr<<"Error in LocalFunction::evaluateOn()! cannot handle this observable type when"<<endl;
+				cerr<<"evaluating on a connected component."<<endl;
+				exit(1);
 			}
 		}
-
 	}
 
 	//evaluate the function
@@ -437,26 +439,22 @@ double LocalFunction::evaluateOn(Complex *c) {
 		}
 	}
 
-	//recompute the observables
-	int matches = 0;
-	for ( molIter = (c->complexMembers).begin(); molIter!=(c->complexMembers).end(); ++molIter) {
-		//Loop over each observable
-		for(unsigned int i=0; i<n_varRefs; i++) {
-			if(varLocalObservables[i]!=0) {
-				//If the observable is of type MOLECULES
-				if(varLocalObservables[i]->getType()==Observable::MOLECULES) {
-					matches = varLocalObservables[i]->isObservable((*molIter));
-					varLocalObservables[i]->straightAdd(matches);
-				}
-				//If the observables is of a different type
-				else {
-					cerr<<"Error in LocalFunction::evaluateOn()! cannot handle Species observable when"<<endl;
-					cerr<<"evaluating on a single molecule."<<endl;
-					exit(1);
-				}
+	//recompute the observables over the complex, counting a {MatchOnce}
+	//pattern once (issue #163)
+	for(unsigned int i=0; i<n_varRefs; i++) {
+		if(varLocalObservables[i]!=0) {
+			//If the observable is of type MOLECULES
+			if(varLocalObservables[i]->getType()==Observable::MOLECULES) {
+				int matches = static_cast<MoleculesObservable *>(varLocalObservables[i])->countMatches(c->complexMembers);
+				varLocalObservables[i]->straightAdd(matches);
+			}
+			//If the observables is of a different type
+			else {
+				cerr<<"Error in LocalFunction::evaluateOn()! cannot handle Species observable when"<<endl;
+				cerr<<"evaluating on a single molecule."<<endl;
+				exit(1);
 			}
 		}
-
 	}
 
 	//evaluate the function
@@ -473,6 +471,24 @@ double LocalFunction::evaluateOn(Complex *c) {
 		}
 	}
 	return newValue;
+}
+
+
+//Recompute this function's cached value on every molecule that can carry it.
+//Called when a system observable this function reads has changed, so cached
+//type-II values (and the DOR rate factors derived from them) follow the
+//observable instead of going stale (ruleworld/nfsim#104).
+void LocalFunction::refreshTypeIIValues() {
+	for(int i=0; i<n_typeIImolecules; i++) {
+		MoleculeType *mt = typeII_mol[i];
+		if(mt==0) continue;
+		for(int m=0; m<mt->getMoleculeCount(); m++) {
+			Molecule *mol = mt->getMolecule(m);
+			if(mol!=0 && mol->isAlive()) {
+				this->evaluateOn(mol, LocalFunction::SPECIES);
+			}
+		}
+	}
 }
 
 

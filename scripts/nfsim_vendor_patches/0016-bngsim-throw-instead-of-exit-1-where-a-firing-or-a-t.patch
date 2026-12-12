@@ -1,0 +1,93 @@
+From 08ee1795417b91e8e2316361cf1d755b150eef38 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 15:16:29 -0700
+Subject: [PATCH 16/18] bngsim: throw instead of exit(1) where a firing or a
+ time table cannot go on
+
+Upstream added three exit(1) calls that a model can reach during a run,
+which would end the embedding host's process with no message to it:
+
+- ReactionClass::fire, where a Michaelis-Menten rule counts a reactant
+  once per complex (it deletes the whole species, or the reactant is
+  MatchOnce) and a complex holds two or more matches (RuleWorld/nfsim#149).
+  BioNetGen's network applies the law to each complex, and NFsim cannot
+  thin a law that is not linear in the count. bngsim refuses such a rule
+  when the model is loaded, {MatchOnce}S(p~u) + E() -> S(p~p) + E()
+  MM(kcat,Km) on S(p~u~p,p~u~p) among them, where one molecule holds two
+  matches at its two p sites; this stop is what a rule the refusal misses
+  meets.
+- System's integration of a rate law that reads a table function of time
+  (RuleWorld/nfsim#143), twice: where the panels fail the error test at
+  the smallest length, or the propensity is not finite, and where the
+  panels make no headway.
+
+Each throws std::runtime_error with the message it printed, which it
+still prints. Same conversion as bngsim/carry-exit-to-exception and
+bngsim/carry-function-build-exit-to-exception, for calls added after
+them (bngsim GH #519).
+---
+ src/NFcore/reactionClass.cpp |  7 ++++++-
+ src/NFcore/system.cpp        | 15 +++++++++++++--
+ 2 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index bb98c72..21f8914 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -750,7 +750,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 				cerr<<"  holds "<<matches<<" matches of that pattern.  NFsim counts each match, and the law is"<<endl;
+ 				cerr<<"  not linear in that count, so it cannot be corrected as the rule fires.  Simulate"<<endl;
+ 				cerr<<"  the network BioNetGen generates for this model instead.  quitting."<<endl;
+-				exit(1);
++				throw std::runtime_error("ReactionRule " + name + " has a Michaelis-Menten "
++					"rate law, and BioNetGen counts its reactant " + std::to_string(k+1) +
++					" once per complex, but a complex holds " + std::to_string(matches) +
++					" matches of that pattern. NFsim counts each match, and the law is not "
++					"linear in that count, so it cannot be corrected as the rule fires. "
++					"Simulate the network BioNetGen generates for this model instead.");
+ 			}
+ 			if (system->getRNG().random_int(0, matches) != 0) {
+ 				++(System::NULL_EVENT_COUNTER);
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index 75e7b5e..200425c 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -11,6 +11,7 @@
+ #include <cmath>
+ #include <fstream>
+ #include <iomanip>
++#include <sstream>
+ #include <limits>
+ #include <stdexcept>
+ #include "../NFscheduler/NFstream.h"
+@@ -1513,7 +1514,13 @@ double System::nextTimeTableFiring(double &hazardLeft, double tLim, double readE
+ 				if (finite) cerr << maxFloorPanels << " panels in a row of length " << hmin << " failed the error test";
+ 				else cerr << "its propensity is not finite within " << hmin << " of there";
+ 				cerr << ", so the rate is singular there." << endl;
+-				exit(1);
++				std::ostringstream msg;
++				msg << std::setprecision(17) << "A rate law that reads a table function of time cannot be integrated past t="
++				    << t << ": ";
++				if (finite) msg << maxFloorPanels << " panels in a row of length " << hmin << " failed the error test";
++				else msg << "its propensity is not finite within " << hmin << " of there";
++				msg << ", so the rate is singular there.";
++				throw std::runtime_error(msg.str());
+ 			}
+ 			h = std::max(hh * fac, hmin);
+ 		}
+@@ -1522,7 +1529,11 @@ double System::nextTimeTableFiring(double &hazardLeft, double tLim, double readE
+ 				cerr << std::setprecision(17) << "Error!! A rate law that reads a table function of time makes no headway at t="
+ 				     << t << ": " << maxTinyPanels << " panels in a row shorter than " << 2.0 * hmin
+ 				     << ", so the rate is singular there." << endl;
+-				exit(1);
++				std::ostringstream msg;
++				msg << std::setprecision(17) << "A rate law that reads a table function of time makes no headway at t="
++				    << t << ": " << maxTinyPanels << " panels in a row shorter than " << 2.0 * hmin
++				    << ", so the rate is singular there.";
++				throw std::runtime_error(msg.str());
+ 			}
+ 		} else {
+ 			tinyPanels = 0;
+-- 
+2.53.0
+

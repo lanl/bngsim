@@ -47,7 +47,6 @@ namespace NFcore
 			virtual void prepareForSimulation();
 
 			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
-			virtual int checkForEquality(Molecule *m, MappingSet* ms,int rxnIndex, ReactantList*);
 
 			virtual bool tryToAdd(Molecule *m, unsigned int reactantPos);
 			virtual void remove(Molecule *m, unsigned int reactantPos);
@@ -55,6 +54,7 @@ namespace NFcore
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
+			virtual ReactantContainer *getReactantContainer(unsigned int r) const { return reactantLists[r]; }
 
 			virtual void printFullDetails() const;
 
@@ -99,7 +99,7 @@ namespace NFcore
 
 		public:
 			MMRxnClass(string name, double kcat, double Km, TransformationSet *transformationSet, System *s,
-			           string kcatParameterName = "", string KmParameterName = "");
+					   string kcatParameterName = "", string KmParameterName = "");
 			virtual ~MMRxnClass();
 
 			virtual double update_a();
@@ -108,11 +108,16 @@ namespace NFcore
 			virtual void printDetails() const;
 			virtual void resetBaseRateFromSystemParamter();
 
+			// The substrate count enters the law through sFree, so a substrate
+			// counted once per match cannot be thinned to once per complex.
+			virtual bool canThinToOncePerComplex() const { return false; }
+
 		protected:
 			double Km;
 			double kcat;
 			double sFree;
-			// The parameters kcat and Km were read from, or "" for a number.
+			// The parameters kcat and Km were read from, or "" where the XML
+			// gives a number.
 			string kcatParameterName;
 			string KmParameterName;
 	};
@@ -151,11 +156,14 @@ namespace NFcore
 			virtual int getDORreactantPosition() const { return DORreactantIndex; };
 
 			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
-			virtual int checkForCollision(Molecule *m, MappingSet* ms,int rxnIndex);
 
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
+			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
+				return r == (unsigned)DORreactantIndex
+					? static_cast<ReactantContainer *>(reactantTree)
+					: static_cast<ReactantContainer *>(reactantLists[r]); }
 
 			virtual void printDetails() const;
 			virtual void printFullDetails() const {};
@@ -354,6 +362,10 @@ namespace NFcore
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
+			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
+				if (r == (unsigned)DORreactantIndex1) return reactantTree1;
+				if (r == (unsigned)DORreactantIndex2) return reactantTree2;
+				return reactantLists[r]; }
 
 			virtual void printDetails() const;
 			virtual void printFullDetails() const {};

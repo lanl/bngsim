@@ -36,12 +36,8 @@ ReactantList::~ReactantList()
 }
 
 
-// A pick draws from the owning System's generator, the stream the waiting time
-// and the choice of reaction draw from, so seeding the System fixes the whole
-// trajectory. NFutil's process-wide generator was shared by every System in the
-// process, so preparing one moved another's picks, and seeded with the same
-// value it ran in step with the System's, so a pick reused the number that chose
-// the reaction (bngsim GH #1438; RuleWorld/nfsim#124, #125).
+// The pick draws from the owning System's generator, the same stream as the
+// waiting time and the choice of reaction (issues #124, #125).
 void ReactantList::pickRandom(MappingSet *&ms, NfsimRNG &rng)
 {
 	unsigned int rand = rng.random_int(0,n_mappingSets);

@@ -1,19 +1,19 @@
-From 4c88e90a508885b089ba6edbae6feefd82b85a2f Mon Sep 17 00:00:00 2001
+From e965945dfba579d7c01ac437c6c23cc19fa6bee6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:31:23 -0600
-Subject: [PATCH] bngsim: prune NFtest headers from vendored facade
+Subject: [PATCH 07/18] bngsim: prune NFtest headers from vendored facade
 
 On the 9b00d42 base this also drops the NFtest headers upstream added
 since (rng, commandLineParser, energyPattern).
 ---
- src/NFsim.hh | 64 +++++-----------------------------------------------
- 1 file changed, 6 insertions(+), 58 deletions(-)
+ src/NFsim.hh | 65 +++++-----------------------------------------------
+ 1 file changed, 6 insertions(+), 59 deletions(-)
 
 diff --git a/src/NFsim.hh b/src/NFsim.hh
-index 28eb99d..08ef31a 100644
+index 7d849de..08ef31a 100644
 --- a/src/NFsim.hh
 +++ b/src/NFsim.hh
-@@ -4,79 +4,27 @@
+@@ -4,80 +4,27 @@
  //    A software platform for efficient simulation of biochemical reaction
  //    systems with a large or infinite state space.
  //
@@ -88,7 +88,8 @@ index 28eb99d..08ef31a 100644
 -/*!
 -  @author Michael Sneddon
 -*/
--System *initSystemFromFlags(const map<string,string>& argMap, bool verbose);
+-System *initSystemFromFlags(const map<string,string>& argMap, bool verbose,
+-		const set<string>& changeableParameters = set<string>());
 -
 -
 -
