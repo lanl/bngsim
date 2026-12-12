@@ -369,11 +369,18 @@ that reactant once per match (RuleWorld/nfsim#156, GH #1955). When a refresh
 brings in the upstream fix, `test_what_the_refusal_keeps_out` in
 `test_nfsim_local_function_context_reactant.py` fails; drop
 `local_functions_beside_a_context_reactant` from `refuse_nfsim_rate_laws` then,
-and move its fixture's pools into the test of what runs. Arrhenius (energy-based) rules are refused because
-NFsim's energy-rule expansion divides by an `RT` BioNetGen does not apply and
-gets one-way and state-change rules wrong (RuleWorld/nfsim#102); when a refresh
-brings in the upstream fix, drop that half and test NFsim against the generated
-network instead (gated issue #1057 lists the steps). A rate-law type outside Ele, MM, Function and FunctionProduct
+and move its fixture's pools into the test of what runs. Arrhenius (energy-based) rules are refused. Upstream's fix for the `RT` and
+one-way faults they were first refused for (RuleWorld/nfsim#102) is vendored,
+but NFsim still misreads rule and energy-pattern contexts (RuleWorld/nfsim#183):
+on 1c45c85, 13 of the 22 models in `tests/data/nfsim/arrhenius` disagree with
+their networks under SSA, `misread/samectx` does not load, and `arrhenius_coop`
+and `arrhenius_coop_rt` settle off their exact equilibrium (BC z = 15 over 200
+seeds). A `set_param` of `phi`, `Ea0` or an energy after `initialize()` changes
+no rate either. When a refresh brings in a fix for #183,
+`test_what_the_arrhenius_refusal_keeps_out` in `test_nfsim_rate_refresh.py`
+fails; run NFsim against every network in that folder, and check that a
+post-init write reaches the rules, before dropping the refusal, then fix #2298
+in the same change. A rate-law type outside Ele, MM, Function and FunctionProduct
 is refused because NFsim implements none: it drops a Hill rule silently (upstream v2.0.1
 refuses it at load, RuleWorld/nfsim#135).
 

@@ -103,7 +103,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | Compartments | refused | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
-| `Arrhenius` (energy) rate law | refused | runs, with limits (below) |
+| `Arrhenius` (energy) rate law | refused (below) | runs, with limits (below) |
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
@@ -111,6 +111,15 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
 | A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
+
+NFsim refuses an `Arrhenius` rule because its expansion of energy rules gives
+rates BioNetGen does not, with no error. It drops a rule's own reactant context,
+and fires a ring-opening rule where it splits a complex instead. In an energy
+pattern it ignores a free site or the partner's type, drops a pattern that names
+a state, and counts no energy on a molecule with two sites of one name. Even a
+plain cooperativity model settles at the wrong equilibrium, and a `set_param` of
+`phi`, `Ea0` or an energy after `initialize()` changes no rate.
+RuleMonkey runs most energy rules at BioNetGen's rates (below).
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
