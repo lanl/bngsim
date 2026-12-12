@@ -17,6 +17,11 @@ rate, and, where it does not read the clock, every rate and the window rescaled.
 Three more reuse what every other check makes fresh (#1307): a run stopped and
 continued, a second run on a Simulator or a Model a first one ran, and a batch
 on threads against the same points one at a time.
+Two more, last, run the model on the held engine against today's, plain and
+with sensitivity columns (#2053, ``_held_check.py``). A refusal there is
+UNSUPPORTED with the refusal's code as its subclass, and the report's
+``_meta["held"]`` counts the models that agree, differ, and are refused, by
+code (``python _held_check.py REPORT`` prints them as a table).
 One row per (model, check), its ``method`` the check:
 
     the path agrees with its reference .............. PASS
@@ -74,6 +79,7 @@ sys.path.insert(0, str(HERE.parent / "amici_parity"))
 
 import _amici_sens as asens  # noqa: E402
 import _differential as D  # noqa: E402
+import _held_check as H  # noqa: E402
 from _core import JobResult, Outcome, tally, versions, write_report  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
@@ -300,12 +306,16 @@ def to_results(spec: dict, r: dict, stamp: dict) -> list[JobResult]:
         }
     out = []
     for check, row in rows.items():
+        extra = row.get("extra") or {}
         out.append(
             JobResult(
                 model_id=spec["job"]["model_id"],
                 method=check,
                 reference_engine=REFERENCE_ENGINE,
                 outcome=_OUTCOME.get(row["status"], Outcome.EXCEPTION).value,
+                # The held engine's refusal or failure, by its code (#2053): the
+                # verdict file then counts each refusal by it.
+                subclass=extra.get("code") if check in D.HELD_CHECKS else None,
                 metric="max_rel_err",
                 value=_value(row["value"]),
                 exception=row["note"] if row["status"] != "pass" else "",
@@ -313,7 +323,7 @@ def to_results(spec: dict, r: dict, stamp: dict) -> list[JobResult]:
                 timestamp=now,
                 versions=stamp,
                 comment=row["note"] if row["status"] == "pass" else "",
-                extra={k: v for k, v in (row.get("extra") or {}).items() if v is not None},
+                extra={k: v for k, v in extra.items() if v is not None},
             )
         )
     return out
@@ -431,6 +441,8 @@ def main(argv=None) -> int:
         "versions": stamp,
         "tally": tally(r.outcome for r in results),
         "contested": contested,
+        # The held engine against today's (#2053): agree, differ, refused by code.
+        "held": H.counts((r.method, r.outcome, r.subclass) for r in results),
         "n_jobs": len(results),
         "n_models": len(specs),
         "elapsed_sec": round(time.perf_counter() - t0, 2),
@@ -448,6 +460,8 @@ def main(argv=None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     write_report(out, results, meta=meta)
     print(f"report: {out}  {meta['tally']}")
+    if set(checks) & set(D.HELD_CHECKS):
+        print(H.table({c: k for c, k in meta["held"].items() if c in checks}))
     if contested:
         print(f"contested ({len(contested)}): {', '.join(contested)}")
     return 0

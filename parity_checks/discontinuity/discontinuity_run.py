@@ -35,6 +35,7 @@ for _p in (HERE, HERE.parent, HERE.parent / "rr_parity"):
 
 import _rr_common  # noqa: E402
 from _core import JobResult, tally, versions, write_report  # noqa: E402
+from _core.switches import add_switches_arg, simulator_kwargs  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
 #: The cap on one job, a case's row: up to 40 points and their convergence
@@ -62,7 +63,8 @@ def _worker(spec: dict, q) -> None:
 
         case = BY_NAME[spec["case"]]
         row = tuple((k, float(v)) for k, v in spec["row"])
-        rows = S.run_row(case, row)
+        sim = simulator_kwargs(spec.get("switches"))
+        rows = S.run_row(case, row, options=S.Options(sim=sim) if sim else None)
         q.put(
             {
                 "key": spec["key"],
@@ -119,6 +121,7 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="per job (s)")
     ap.add_argument("--out", required=True)
+    add_switches_arg(ap)
     args = ap.parse_args(argv)
 
     from _cases import BY_NAME, CASES
@@ -137,10 +140,12 @@ def main(argv=None) -> int:
             "keys": job_keys(case, row),
             "versions": stamp,
             "timeout": args.timeout,
+            "switches": args.switches,
         }
         for case in cases
         for row in case.rows()
     ]
+    print(f"bngsim's switches: {args.switches}", flush=True)
     t0 = time.perf_counter()
 
     def on_done(finished, total, res):
@@ -161,6 +166,7 @@ def main(argv=None) -> int:
         "n_jobs": len(specs),
         "n_rows": len(results),
         "cases": [c.name for c in cases],
+        "config": {"switches": args.switches},
         "elapsed_sec": round(time.perf_counter() - t0, 2),
         "hardware": _rr_common.hardware_info(),
     }

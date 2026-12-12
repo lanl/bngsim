@@ -1,0 +1,455 @@
+"""The held engine against today's (issue #2053, ``differential/_held_check.py``).
+
+The check runs each model the differential harness runs on the held engine,
+plain and with sensitivity columns, and judges it against today's engine by
+the harness's rule. These test its judging on arrays whose answer is worked
+out by hand from the rule's formula, what it calls a refusal, its counts, and
+the check end to end on small pulse models: one both engines get right, one
+whose columns the held engine gets wrong (``close_time``, which the held
+engine's README names), one with a switch on the state it refuses, and right
+runs made wrong on purpose.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+bngsim = pytest.importorskip("bngsim")
+
+_DIFF = Path(__file__).resolve().parent.parent / "differential"
+if str(_DIFF) not in sys.path:
+    sys.path.insert(0, str(_DIFF))
+
+import _differential as D  # noqa: E402
+import _held_check as H  # noqa: E402
+from bngsim import _check  # noqa: E402
+from bngsim._exceptions import (  # noqa: E402
+    NotSupportedError,
+    SensitivityRefusedForParametersError,
+    SimulationError,
+    SimulationTimeout,
+)
+
+# A pulse ``k1·s·(1-s)^(a-1)`` for ``on <= t <= on + D``, ``s = (t - on)/D``:
+# BNG 2.9.3's network of the held engine corpus's close_time model, its
+# exponent a parameter. With a = 2 the pulse is continuous and both engines'
+# columns are right; with a = 1.1 the right-hand side of the columns of ``on``
+# and ``D`` is infinite at the pulse's end, and the two engines' columns are
+# both wrong and differ by about 17% (parity_checks/held_engine/README.md).
+PULSE_NET = """\
+begin parameters
+    1 k0         0.1
+    2 k1         2.0
+    3 a          {a}
+    4 on         3.0
+    5 D          4.0
+    6 kdeg       0.3
+    7 _rateLaw1  1
+end parameters
+begin functions
+    1 s() (time()-on)/D
+    2 prod() k0+if((time()>=on),if((time()<=(on+D)),((k1*s())*((1-s())^(a-1))),0),0)
+end functions
+begin species
+    1 X() 0
+    2 Tc() 0
+end species
+begin reactions
+    1 0 1 prod #_R1
+    2 1 0 kdeg #_R2
+    3 0 2 _rateLaw1 #_R3
+end reactions
+begin groups
+    1 Xo                   1
+    2 t                    2
+end groups
+"""
+
+# The same production switched on the state: the held engine refuses it.
+STATE_NET = PULSE_NET.replace("if((time()>=on),", "if((Xo>=on),").replace("(1-s())^(a-1)", "1")
+
+
+def _job(tmp_path: Path, text: str, name: str = "m") -> D.Job:
+    path = tmp_path / f"{name}.net"
+    path.write_text(text)
+    return D.Job(name, path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10)
+
+
+@pytest.fixture(autouse=True)
+def _quiet():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        yield
+
+
+# --------------------------------------------------------------------------- #
+# Judging: column_margins, worked out from the rule's formula
+# --------------------------------------------------------------------------- #
+RTOL, ATOL = 1e-6, 1e-8
+
+
+def _allowance(peak: float, atol: float, drift: float) -> float:
+    """The harness's allowance for a series it resolves and converges,
+    written out from the rule (``_differential``'s module docstring)."""
+    return max(
+        min(_check.PATH_RTOL_FACTOR * (atol + RTOL * peak), max(_check.PATH_CEILING * peak, atol)),
+        _check.PATH_ATOL_FACTOR * atol,
+        _check.DRIFT_FACTOR * drift,
+    )
+
+
+def _ramp(n_t: int = 5) -> np.ndarray:
+    """Columns ``(n_t, 2 species, 2 columns)``, each series a ramp to its own
+    peak: 1, 2 for species 0, 1e3, 4 for species 1."""
+    t = np.linspace(0.0, 1.0, n_t)[:, None, None]
+    return t * np.array([[1.0, 2.0], [1e3, 4.0]])[None]
+
+
+def _margins(S, S_ref, S_tight, *, loose=None, floors=ATOL, judged=True):
+    n = S_ref.shape[1] * S_ref.shape[2]
+    return H.column_margins(
+        S,
+        S_ref,
+        S_tight,
+        loose,
+        np.broadcast_to(np.asarray(floors, dtype=float), (n,)).copy(),
+        RTOL,
+        np.broadcast_to(np.asarray(judged, dtype=bool), (n,)).copy(),
+    )
+
+
+def test_the_same_columns_have_no_difference():
+    ref = _ramp()
+    ratio, rel, no_ref = _margins(ref.copy(), ref, ref.copy())
+    assert ratio.shape == rel.shape == (2, 2)
+    assert not ratio.any() and not rel.any() and not no_ref.any()
+
+
+@pytest.mark.parametrize("share", [0.5, 2.0])
+def test_a_series_is_held_to_its_own_allowance(share):
+    # Series (1, 0) peaks at 1e3: its allowance is 1e3·(atol + rtol·peak),
+    # its peak the larger of the two runs' (the moved one's, here).
+    ref = _ramp()
+    d = share * _allowance(1e3, ATOL, 0.0)
+    S = ref.copy()
+    S[-1, 1, 0] += d
+    ratio, rel, _ = _margins(S, ref, ref.copy())
+    assert ratio[1, 0] == pytest.approx(d / _allowance(1e3 + d, ATOL, 0.0))
+    assert rel[1, 0] == pytest.approx(d / (1e3 + d))
+    assert bool(ratio[1, 0] > 1) is (share > 1)
+    ratio[1, 0] = 0.0
+    assert not ratio.any()  # no other series moved
+
+
+def test_a_small_series_is_not_judged_by_a_large_ones_scale():
+    # The same absolute difference is half of series (1, 0)'s allowance and
+    # hundreds of times series (0, 0)'s: each is judged on its own scale.
+    ref = _ramp()
+    d = 0.5 * _allowance(1e3, ATOL, 0.0)
+    S = ref.copy()
+    S[-1, 0, 0] += d
+    ratio, _, _ = _margins(S, ref, ref.copy())
+    assert ratio[0, 0] == pytest.approx(d / _allowance(1.0 + d, ATOL, 0.0))
+    assert ratio[0, 0] > 100
+
+
+def test_todays_own_drift_widens_the_allowance():
+    # Series (0, 1), peak 2: its allowance is 1e3·(atol + rtol·peak), about
+    # 2e-3, until today's own column moves 1e-3 at rtol/10 (5e-4 of its peak:
+    # converged), which widens it to DRIFT_FACTOR·1e-3.
+    ref = _ramp()
+    d = 5e-3
+    S = ref.copy()
+    S[-1, 0, 1] += d
+    still, _, _ = _margins(S, ref, ref.copy())
+    assert still[0, 1] == pytest.approx(d / _allowance(2.0 + d, ATOL, 0.0)) and still[0, 1] > 1
+    tight = ref.copy()
+    tight[-1, 0, 1] += 1e-3
+    moved, _, _ = _margins(S, ref, tight)
+    assert moved[0, 1] == pytest.approx(d / (_check.DRIFT_FACTOR * 1e-3)) and moved[0, 1] < 1
+
+
+def test_the_looser_run_widens_the_drift_by_half_its_move():
+    ref = _ramp()
+    d = 5e-3
+    S = ref.copy()
+    S[-1, 0, 1] += d
+    loose = ref.copy()
+    loose[-1, 0, 1] += 2e-3  # half of it, 1e-3, is the drift (under TOLERANCE_MOVE·peak)
+    ratio, _, _ = _margins(S, ref, ref.copy(), loose=loose)
+    assert ratio[0, 1] == pytest.approx(d / (_check.DRIFT_FACTOR * 1e-3))
+    # A looser run that moves past TOLERANCE_MOVE·peak widens it by that much only.
+    loose[-1, 0, 1] = ref[-1, 0, 1] + 1.0
+    capped, _, _ = _margins(S, ref, ref.copy(), loose=loose)
+    cap = _check.TOLERANCE_MOVE * (2.0 + d)
+    assert capped[0, 1] == pytest.approx(d / _allowance(2.0 + d, ATOL, cap))
+
+
+def test_a_series_today_does_not_converge_is_held_to_the_columns_whole_scale():
+    # Series (0, 0) moves 1e-2 of its peak at rtol/10, past TOLERANCE_MOVE: it
+    # is not held to its own allowance but to that of the largest series, so a
+    # difference 100 times its own allowance is within it ...
+    ref = _ramp()
+    tight = ref.copy()
+    tight[-1, 0, 0] += 1e-2
+    whole = _allowance(1e3, ATOL, 0.0)
+    S = ref.copy()
+    d = 100 * _allowance(1.0, ATOL, 0.0)
+    S[-1, 0, 0] += d
+    ratio, rel, no_ref = _margins(S, ref, tight)
+    assert ratio[0, 0] == pytest.approx(d / whole) and ratio[0, 0] < 1
+    assert rel[0, 0] == pytest.approx(d / 1e3)  # read on the largest peak
+    assert not no_ref.any()  # column 0's other series, (1, 0), converges
+    # ... and past it, a finding.
+    S[-1, 0, 0] = ref[-1, 0, 0] + 3 * whole
+    ratio, _, _ = _margins(S, ref, tight)
+    assert ratio[0, 0] == pytest.approx(3.0)
+
+
+def test_a_column_with_no_converged_series_has_no_reference():
+    ref = _ramp()
+    tight = ref.copy()
+    tight[-1, :, 1] *= 1.1  # every series of column 1 moves 10% at rtol/10
+    S = ref.copy()
+    S[-1, :, 1] *= 2.0
+    _, _, no_ref = _margins(S, ref, tight)
+    assert list(no_ref) == [False, True]
+
+
+def test_a_series_not_judged_is_left_out():
+    ref = _ramp()
+    S = ref.copy()
+    S[-1, 1, 1] += 1.0  # far past series (1, 1)'s allowance
+    judged = np.array([True, True, True, False])  # (1, 1) refused by design
+    ratio, rel, _ = _margins(S, ref, ref.copy(), judged=judged)
+    assert ratio[1, 1] == 0.0 and rel[1, 1] == 0.0
+
+
+def test_a_value_not_finite_where_todays_is_finite_is_a_finding():
+    ref = _ramp()
+    S = ref.copy()
+    S[2, 0, 1] = np.nan
+    ratio, _, _ = _margins(S, ref, ref.copy())
+    assert ratio[0, 1] > 1e300  # path_margins writes inf as the largest float
+
+
+def test_columns_of_another_shape_differ_everywhere():
+    ref = _ramp()
+    ratio, _, _ = _margins(ref[:-1], ref, ref.copy())
+    assert (ratio > 1e300).all()
+
+
+# --------------------------------------------------------------------------- #
+# What a refusal is
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (NotSupportedError("events", code="held.event"), "unsupported", "held.event"),
+        (NotSupportedError("not yet"), "unsupported", "usage.not_supported"),
+        (
+            SensitivityRefusedForParametersError("x^hh", code="sens.refused_for_parameters"),
+            "unsupported",
+            "sens.refused_for_parameters",
+        ),
+        (
+            SimulationError("not finite", code="solver.branch_not_finite"),
+            "unsupported",
+            "solver.branch_not_finite",
+        ),
+        (SimulationError("chatter", code="solver.chattering"), "unsupported", "solver.chattering"),
+        (SimulationError("stalled", code="solver.stalled"), "exception", "solver.stalled"),
+        (SimulationError("failed"), "exception", "run.failed"),
+        (RuntimeError("a bug"), "exception", "RuntimeError"),
+    ],
+)
+def test_a_refusal_by_name_is_unsupported_and_any_other_failure_a_finding(error, status, code):
+    v = H.held_failed(error, {"params": ["k"]})
+    assert (v.status, v.extra["code"], v.extra["params"]) == (status, code, ["k"])
+    assert (H.refusal_code(error) is not None) is (status == "unsupported")
+
+
+def test_a_held_run_past_the_cap_is_a_timeout():
+    v = H.held_failed(SimulationTimeout("over", timeout=1.0, elapsed=2.0))
+    assert v.status == "timeout"
+
+
+# --------------------------------------------------------------------------- #
+# The counts, and the report's rows
+# --------------------------------------------------------------------------- #
+ROWS = [
+    ("held_vs_live", "PASS", None),
+    ("held_vs_live", "PASS", None),
+    ("held_vs_live", "DIFF", None),
+    ("held_vs_live", "UNSUPPORTED", "held.event"),
+    ("held_vs_live", "UNSUPPORTED", "held.event"),
+    ("held_vs_live", "UNSUPPORTED", "held.state_switch"),
+    ("held_sens_vs_live", "EXCEPTION", "solver.stalled"),
+    ("held_sens_vs_live", "SKIP", None),
+    ("held_sens_vs_live", "TIMEOUT", None),
+    ("klu_vs_dense", "DIFF", None),  # not a held check
+]
+
+
+def test_the_counts_give_agree_differ_and_refused_by_code():
+    c = H.counts(ROWS)
+    assert c["held_vs_live"] == {
+        "agree": 2,
+        "differ": 1,
+        "refused": {"held.event": 2, "held.state_switch": 1},
+        "other": {},
+    }
+    assert c["held_sens_vs_live"] == {
+        "agree": 0,
+        "differ": 0,
+        "refused": {},
+        "other": {"EXCEPTION (solver.stalled)": 1, "SKIP": 1, "TIMEOUT": 1},
+    }
+    table = H.table(c)
+    assert "| `held_vs_live` | 2 | 1 | 2 held.event, 1 held.state_switch | 0 |" in table
+
+
+def test_the_counts_read_a_report_and_a_verdict_file_alike(tmp_path, capsys):
+    report = {
+        "results": [
+            {"model_id": f"m{i}", "method": c, "outcome": o, "subclass": s}
+            for i, (c, o, s) in enumerate(ROWS)
+        ]
+    }
+    cases = {
+        "cases": {f"m{i}|{c}": {"outcome": o, "subclass": s} for i, (c, o, s) in enumerate(ROWS)}
+    }
+    assert H.counts(H.rows_of(report)) == H.counts(H.rows_of(cases)) == H.counts(ROWS)
+    path = tmp_path / "verdicts.json"
+    path.write_text(json.dumps(cases))
+    assert H.main([str(path)]) == 0
+    assert "2 held.event, 1 held.state_switch" in capsys.readouterr().out
+
+
+def _runner():
+    spec = importlib.util.spec_from_file_location(
+        "differential_run", _DIFF / "differential_run.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_held_rows_code_is_its_subclass_and_no_other_checks_is():
+    R = _runner()
+    job = D.Job("m", Path("m.net"))
+    spec = {"key": "m", "job": job.as_dict(), "timeout": 300.0}
+    extra = {"code": "held.event", "slots": None}
+    rows = {
+        "held_vs_live": {
+            "status": "unsupported",
+            "value": None,
+            "note": "refused",
+            "extra": extra,
+        },
+        "sens_runs": {"status": "unsupported", "value": None, "note": "x", "extra": extra},
+    }
+    out = {r.method: r for r in R.to_results({**spec, "checks": list(rows)}, {"rows": rows}, {})}
+    assert out["held_vs_live"].outcome == "UNSUPPORTED"
+    assert out["held_vs_live"].subclass == "held.event"
+    assert out["sens_runs"].subclass is None
+    assert "slots" not in out["held_vs_live"].extra  # a None is not written
+
+
+def test_the_held_checks_run_last():
+    assert D.CHECKS[-len(D.HELD_CHECKS) :] == D.HELD_CHECKS
+
+
+# --------------------------------------------------------------------------- #
+# End to end, on small models
+# --------------------------------------------------------------------------- #
+def test_a_pulse_both_engines_get_right_agrees(tmp_path):
+    base = D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
+    plain = H.check_held(base)
+    assert plain.status == "pass", plain.note
+    assert plain.extra["slots"] == 2
+    sens = H.check_held_sens(base)
+    assert sens.status == "pass", sens.note
+    # The crossings are set by on and D, the model's fourth and fifth knobs:
+    # the harness's own choice (its first three) would miss them.
+    assert sens.extra["movers"] == ["on", "D"]
+    assert sens.extra["params"][:2] == ["on", "D"]
+    assert 0.0 <= sens.extra["margin"] <= 1.0
+
+
+def test_close_times_wrong_held_columns_differ(tmp_path):
+    base = D.Base(_job(tmp_path, PULSE_NET.format(a="1.1"), "close_time"))
+    assert H.check_held(base).status == "pass"
+    sens = H.check_held_sens(base)
+    assert sens.status == "diff", sens.note
+    assert sens.extra["margin"] > 100 and sens.value > 0.1
+    assert sens.extra["worst"].startswith("dX()/d")
+
+
+def test_a_switch_on_the_state_is_refused_by_its_code(tmp_path):
+    base = D.Base(_job(tmp_path, STATE_NET.format(a="2.0")))
+    for v in (H.check_held(base), H.check_held_sens(base)):
+        assert (v.status, v.extra["code"]) == ("unsupported", "held.state_switch"), v.note
+
+
+class _Off:
+    """A held run's Result with its species or its columns moved by ``share``
+    of each series' peak, at its last row."""
+
+    def __init__(self, result, share: float, what: str):
+        self._r = result
+        name = "_species" if what == "state" else "_sensitivities"
+        a = np.array(getattr(result, name), dtype=float)
+        peak = np.abs(a).max(axis=0)
+        a[-1] = a[-1] + share * peak
+        self._moved = {name: a}
+        if what == "state":
+            self._moved["species"] = a
+
+    def __getattr__(self, name):
+        return self._moved[name] if name in self._moved else getattr(self._r, name)
+
+
+@pytest.fixture
+def held_off(monkeypatch):
+    """Move the held engine's runs, never today's, by ``share`` of a peak."""
+
+    def arm(share: float, what: str):
+        real = D.run
+
+        def run(job, nudge=0.0, **kw):
+            result, sim = real(job, nudge, **kw)
+            if kw.get("switches") == "held" and (what == "state") == (
+                "sensitivity_params" not in kw
+            ):
+                result = _Off(result, share, what)
+            return result, sim
+
+        monkeypatch.setattr(D, "run", run)
+
+    return arm
+
+
+@pytest.mark.parametrize(("share", "status"), [(1e-7, "pass"), (1e-2, "diff")])
+def test_a_held_plain_run_moved_past_the_rule_differs(tmp_path, held_off, share, status):
+    base = D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
+    held_off(share, "state")
+    v = H.check_held(base)
+    assert v.status == status, v.note
+    assert v.extra["bits"] is False
+
+
+@pytest.mark.parametrize(("share", "status"), [(1e-7, "pass"), (1e-2, "diff")])
+def test_held_columns_moved_past_the_rule_differ(tmp_path, held_off, share, status):
+    base = D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
+    held_off(share, "columns")
+    v = H.check_held_sens(base)
+    assert v.status == status, v.note
+    assert v.extra["bits"] is False

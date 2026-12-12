@@ -1201,6 +1201,23 @@ def _cmd_summarize(args) -> int:
     return 1 if (n or failed_jobs) else 0
 
 
+def switches_of(verdicts: dict) -> str:
+    """The switches bngsim ran under for a night's verdicts: ``compare.sh``
+    records them in ``source`` (``PARITY_SWITCHES``, issue #2053). A file from
+    before it did was a live run."""
+    return (verdicts.get("source") or {}).get("switches") or "live"
+
+
+def _cmd_other_switches(args) -> int:
+    """Exit 0 and print why, if the night in ``args.file`` ran bngsim under
+    other switches than ``args.switches``: its verdicts are another engine's."""
+    then = switches_of(json.loads(Path(args.file).read_text()))
+    if then == args.switches:
+        return 1
+    print(f"it ran bngsim with switches={then}, and this run uses switches={args.switches}")
+    return 0
+
+
 def _cmd_passed_over(args) -> int:
     """Exit 0 and print the reason if run ``args.run`` is not to be compared to."""
     path = Path(args.file)
@@ -1312,6 +1329,14 @@ def main(argv=None) -> int:
     o.add_argument("--file", required=True, help="JSON file {run_id: reason}")
     o.add_argument("--run", required=True)
     o.set_defaults(fn=_cmd_passed_over)
+
+    w = sub.add_parser(
+        "other-switches",
+        help="exit 0 and print why, if a night's verdicts ran under other switches",
+    )
+    w.add_argument("--file", required=True, help="that night's verdicts.json")
+    w.add_argument("--switches", required=True, help="this run's switches")
+    w.set_defaults(fn=_cmd_other_switches)
 
     args = ap.parse_args(argv)
     return args.fn(args)

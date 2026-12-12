@@ -85,6 +85,7 @@ from _core import (  # noqa: E402
     versions,
     write_report,
 )
+from _core.switches import add_switches_arg, simulator_kwargs  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
 JOBS = HERE / "fd_sens_jobs.json"
@@ -215,7 +216,9 @@ def _plain_species(path: Path, param: str, value: float, job: dict) -> np.ndarra
     model = load_model(path)
     model.set_param(param, value)
     model.reset()
-    run = bngsim.Simulator(model, method="ode", codegen=False).run(
+    run = bngsim.Simulator(
+        model, method="ode", codegen=False, **simulator_kwargs(job.get("switches"))
+    ).run(
         t_span=(job["t_start"], job["t_end"]),
         n_points=job["n_points"],
         rtol=FD_RTOL,
@@ -409,6 +412,7 @@ def _sweep_runs(path: Path, params: list[str], spec: dict, deadline=None):
             method="ode",
             sensitivity_params=list(params),
             sensitivity_method=spec["sens_method"],
+            **simulator_kwargs(spec.get("switches")),
         ).run(
             t_span=(spec["t_start"], spec["t_end"]),
             n_points=spec["n_points"],
@@ -531,6 +535,7 @@ def _worker(spec: dict, q) -> None:
                 method="ode",
                 sensitivity_params=list(params),
                 sensitivity_method=spec["sens_method"],
+                **simulator_kwargs(spec.get("switches")),
             )
             t1 = time.perf_counter()
             run = sim.run(
@@ -652,6 +657,7 @@ def make_specs(jobs: list[dict], args) -> list[dict]:
                     "param_cap": int(job.get("param_cap", args.param_cap)),
                     "sens_method": method,
                     "timeout": float(job.get("timeout", args.timeout)),
+                    "switches": getattr(args, "switches", "live"),
                 }
             )
     return specs
@@ -739,6 +745,7 @@ def main(argv=None) -> int:
     ap.add_argument("--param-cap", type=int, default=DEFAULT_PARAM_CAP)
     ap.add_argument("--no-sweep", action="store_true", help="leave the tolerance sweep out")
     ap.add_argument("--models", default="", help="comma-separated model_id substrings")
+    add_switches_arg(ap)
     args = ap.parse_args(argv)
 
     jobs = json.loads(Path(args.jobs).read_text())["jobs"]
@@ -746,7 +753,10 @@ def main(argv=None) -> int:
         subs = [s.strip() for s in args.models.split(",") if s.strip()]
         jobs = [j for j in jobs if any(s in j["model_id"] for s in subs)]
     specs = make_specs(jobs, args)
-    print(f"fd_sens: {len(jobs)} models x {len(SENS_METHODS)} methods = {len(specs)} jobs")
+    print(
+        f"fd_sens: {len(jobs)} models x {len(SENS_METHODS)} methods = {len(specs)} jobs; "
+        f"switches {args.switches}"
+    )
     t0 = time.perf_counter()
 
     def on_done(finished, total, res):
@@ -781,6 +791,7 @@ def main(argv=None) -> int:
             "fd_tol": args.fd_tol,
             "sweep_rtols": None if args.no_sweep else list(SWEEP_RTOLS),
             "param_cap": args.param_cap,
+            "switches": args.switches,
         },
         "hardware": asens.hardware_info(),
     }

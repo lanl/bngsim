@@ -90,6 +90,14 @@ name: nightly-parity
 # parity_checks/nightly/pr_legs.py maps them, and the corpus job only where one
 # of those reads the corpus (#1387); a scheduled or dispatched run runs them all.
 #
+# SWITCHES (issue #2053). A manual run may set `switches: held`: every leg that runs
+# bngsim's ODE engine against a reference (pr_legs.py's HELD_LEGS) then runs it as
+# Simulator(..., switches="held"), and no other leg runs. Its diff against the
+# committed baselines, which are live runs, is what the held engine does
+# differently; a later night is never compared to it, nor it to a live one
+# (compare.sh), it opens no tracking issue, and its verdicts are no baseline. It
+# cannot record. The scheduled nights and pull requests run live.
+#
 # Scheduled workflows run only from the default branch, and GitHub disables them
 # after 60 days without repository activity.
 
@@ -106,6 +114,11 @@ on:
         type: choice
         options: [replay, live, record]
         default: replay
+      switches:
+        description: "live: today's engine; held: the ODE legs only, each with Simulator(..., switches=\"held\") (no record)"
+        type: choice
+        options: [live, held]
+        default: live
   pull_request:
     paths:
       - ".github/workflows/nightly-parity.yml"
@@ -147,6 +160,9 @@ env:
   PYTHONUNBUFFERED: "1"
   NIGHTLY_OUT: nightly-out
   ALLOW_MISSING_BASELINE: ${{ github.event_name == 'pull_request' && '1' || '' }}
+  # bngsim's switches for the ODE legs' runners (--switches) and compare.sh: live
+  # except on a manual run that asks for held (see the header).
+  PARITY_SWITCHES: ${{ inputs.switches || 'live' }}
   # BioNetGen 2.9.5 (BNG2.pl + run_network + NFsim 2.0.1), the latest release, pinned
   # by sha256 (GitHub's digest of the asset agrees). 2.9.3, with NFsim 1.14.3, was the
   # reference until #2173: b85743d422aa3fd112aceb3725dd1b1f2ff1ad829d20d71682680426582bcb5d.
@@ -193,6 +209,8 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate \
               --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
             python3 parity_checks/nightly/pr_legs.py < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/legs.txt"
+          elif [ "$PARITY_SWITCHES" = held ]; then
+            python3 parity_checks/nightly/pr_legs.py --held > "$RUNNER_TEMP/legs.txt"
           else
             python3 parity_checks/nightly/pr_legs.py --all > "$RUNNER_TEMP/legs.txt"
           fi
@@ -210,8 +228,15 @@ jobs:
             schedule) if [ "$SCHEDULE" = "17 8 * * 0" ]; then mode=live; else mode=replay; fi ;;
             *) if [ -f parity_checks/nightly/reference_archive.json ]; then mode=replay; else mode=live; fi ;;
           esac
+          if [ "$mode" = record ] && [ "$PARITY_SWITCHES" != live ]; then
+            echo "::error::A record run records the reference side beside today's engine; run it with switches: live."
+            exit 1
+          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Reference side: **$mode**" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PARITY_SWITCHES" != live ]; then
+            echo "bngsim's switches: **$PARITY_SWITCHES**. Each leg's diff against its committed baseline, a live run, is what this engine does differently; these verdicts are no baseline." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # ------------------------------------------------------------------------- #
   # The BioModels SBML corpus rr-ode and amici-sens read. It is gitignored
@@ -340,7 +365,7 @@ jobs:
           SBML_TEST_SUITE_DIR: ${{ runner.temp }}/sbml-test-suite/cases/semantic
         run: |
           set -o pipefail
-          uv run --no-sync python benchmarks/suites/sbml_test_suite/run.py --mode correctness 2>&1 | tail -n 60
+          uv run --no-sync python benchmarks/suites/sbml_test_suite/run.py --mode correctness --switches "$PARITY_SWITCHES" 2>&1 | tail -n 60
           python3 -c "
           import json, sys
           d = json.load(open('benchmarks/suites/sbml_test_suite/results/sbml_test_suite_results.json'))
@@ -355,11 +380,12 @@ jobs:
 
       # SBML_TEST_SUITE_DIR must NOT be set here: run_dsmts.py reads it as the checkout
       # ROOT and would leave its committed, hash-pinned copy of the cases.
+      # DSMTS is stochastic: a held run (see the header) skips it.
       - name: Run DSMTS
-        if: always()
+        if: always() && env.PARITY_SWITCHES == 'live'
         run: uv run --no-sync python harness/run_dsmts.py --quiet || true
       - name: Compare (DSMTS)
-        if: always()
+        if: always() && env.PARITY_SWITCHES == 'live'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash parity_checks/nightly/compare.sh dsmts dsmts harness/results/dsmts.json
@@ -371,7 +397,7 @@ jobs:
           path: nightly-out/sbml_semantic/
           retention-days: 30
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.PARITY_SWITCHES == 'live'
         with:
           name: nightly-dsmts
           path: nightly-out/dsmts/
@@ -442,7 +468,7 @@ jobs:
       - name: Run rr_run.py
         env:
           BNGSIM_CODEGEN_CACHE_DIR: ${{ runner.temp }}/codegen
-        run: uv run --no-sync python parity_checks/rr_parity/rr_run.py --workers 4 --timeout 300 --models "$(cat "$RUNNER_TEMP/light.txt")" --out "$RUNNER_TEMP/rr_ode.json" $ARCHIVE_FLAGS || true
+        run: uv run --no-sync python parity_checks/rr_parity/rr_run.py --workers 4 --timeout 300 --models "$(cat "$RUNNER_TEMP/light.txt")" --out "$RUNNER_TEMP/rr_ode.json" $ARCHIVE_FLAGS --switches "$PARITY_SWITCHES" || true
       # The giants on the interpreted RHS: their auto-codegen compile alone runs past
       # the per-job cap on a 4-core runner, so with it they would only ever report
       # TIMEOUT. The light pass above compiles every model, as codegen=None does
@@ -456,7 +482,7 @@ jobs:
           reports="$RUNNER_TEMP/rr_ode.json"
           if [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/heavy.txt")" ]; then
             uv run --no-sync python parity_checks/rr_parity/rr_run.py --workers 2 --timeout 600 \
-              --models "$(cat "$RUNNER_TEMP/heavy.txt")" --out "$RUNNER_TEMP/rr_ode_giants.json" $ARCHIVE_FLAGS || true
+              --models "$(cat "$RUNNER_TEMP/heavy.txt")" --out "$RUNNER_TEMP/rr_ode_giants.json" $ARCHIVE_FLAGS --switches "$PARITY_SWITCHES" || true
             reports="$reports,$RUNNER_TEMP/rr_ode_giants.json"
           fi
           echo "REPORTS=$reports" >> "$GITHUB_ENV"
@@ -557,7 +583,7 @@ jobs:
       - name: Run bng_ode_run.py
         env:
           BNGSIM_CODEGEN_CACHE_DIR: ${{ runner.temp }}/codegen
-        run: uv run --no-sync python parity_checks/bng_parity/bng_ode_run.py --workers 4 --timeout 600 ${{ matrix.flags }} --out "$RUNNER_TEMP/${{ matrix.suite }}.json" $ARCHIVE_FLAGS || true
+        run: uv run --no-sync python parity_checks/bng_parity/bng_ode_run.py --workers 4 --timeout 600 ${{ matrix.flags }} --out "$RUNNER_TEMP/${{ matrix.suite }}.json" $ARCHIVE_FLAGS --switches "$PARITY_SWITCHES" || true
       - name: Pack the recorded reference side
         if: env.MODE == 'record'
         run: uv run --no-sync python parity_checks/nightly/reference_archive.py pack bng_ode --dir "$ARCHIVE_DIR" --report "$RUNNER_TEMP/${{ matrix.suite }}.json" --baseline parity_checks/nightly/baselines/bng_ode.json --out-dir "$RUNNER_TEMP/reference-out"
@@ -695,7 +721,7 @@ jobs:
       - name: Build identity
         run: uv run --no-sync python -c "import bngsim, bngsim._build_provenance as bp; print('bngsim', bngsim.__version__); bp.print_identity()"
       - name: Run fd_sens_run.py
-        run: uv run --no-sync python parity_checks/fd_sens/fd_sens_run.py --workers 4 --out "$RUNNER_TEMP/fd_sens.json" || true
+        run: uv run --no-sync python parity_checks/fd_sens/fd_sens_run.py --workers 4 --out "$RUNNER_TEMP/fd_sens.json" --switches "$PARITY_SWITCHES" || true
       - name: Compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -891,7 +917,7 @@ jobs:
       - name: Run discontinuity_run.py
         env:
           BNGSIM_CODEGEN_CACHE_DIR: ${{ runner.temp }}/codegen
-        run: uv run --no-sync python parity_checks/discontinuity/discontinuity_run.py --workers 4 --out "$RUNNER_TEMP/discontinuity.json" || true
+        run: uv run --no-sync python parity_checks/discontinuity/discontinuity_run.py --workers 4 --out "$RUNNER_TEMP/discontinuity.json" --switches "$PARITY_SWITCHES" || true
       - name: Compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1084,7 +1110,7 @@ jobs:
         env:
           BNGSIM_CODEGEN_CACHE_DIR: ${{ runner.temp }}/codegen
           BNGSIM_CODEGEN_JOBS: "2"
-        run: uv run --no-sync python parity_checks/amici_parity/amici_sens_run.py --workers 3 --models "$(cat "$RUNNER_TEMP/models.txt")" --out "$RUNNER_TEMP/amici_sens.json" $ARCHIVE_FLAGS || true
+        run: uv run --no-sync python parity_checks/amici_parity/amici_sens_run.py --workers 3 --models "$(cat "$RUNNER_TEMP/models.txt")" --out "$RUNNER_TEMP/amici_sens.json" $ARCHIVE_FLAGS --switches "$PARITY_SWITCHES" || true
       - uses: actions/cache/save@v4
         if: always() && env.MODE != 'replay'
         continue-on-error: true # nothing to save when provisioning failed before the run
@@ -1187,7 +1213,8 @@ jobs:
   # One summary for the whole night; on a scheduled or manual run of main with any
   # alert (or any job that could not run), open or update the tracking issue. A
   # manual run of another branch is a check of that branch, which alerts on
-  # exactly what it changes, so it reports in its own summary and does not post.
+  # exactly what it changes, so it reports in its own summary and does not post;
+  # so does a held run (see the header), whose alerts are the held engine's.
   # ------------------------------------------------------------------------- #
   report:
     name: Report
@@ -1218,7 +1245,7 @@ jobs:
           cat body.md >> "$GITHUB_STEP_SUMMARY"
           echo "alert=$([ "$rc" -ne 0 ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
       - name: Open or update the tracking issue
-        if: steps.sum.outputs.alert == '1' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: steps.sum.outputs.alert == '1' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.PARITY_SWITCHES == 'live'
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: "Nightly parity: regressions detected"

@@ -263,7 +263,8 @@ documentation, nor `bng_parity/golden/` (the golden gate's data).
 - **`parity_checks/_core` and `rr_parity/_rr_common.py`**, which every parity
   runner imports, run every leg but `sbml`.
 - **A triggering path no rule names runs every leg** too.
-- **Scheduled and dispatched runs** run every leg.
+- **Scheduled and dispatched runs** run every leg, but a run dispatched with
+  `switches: held` (below).
 
 `parity_checks/tests/test_pr_legs.py` measures each runner's imports again, file by
 file and including imports inside functions, so a runner that comes to import
@@ -271,3 +272,27 @@ another file fails there until `RULES` says that file feeds its leg. The data a
 job reads (a jobs list, a pin, a model) shows in no import: the test's cases pin
 those by hand, so a leg that comes to read another directory's data needs a rule
 and a case.
+
+## Running the legs on the held engine (issue #2053)
+
+Every leg that runs bngsim's ODE engine against a reference takes `--switches
+{live,held}` (`parity_checks/_core/switches.py`): `sbml`'s semantic suite,
+`rr-ode`, both `bng-ode` arms, `fd-sens`, `amici-sens` and `discontinuity`
+(`pr_legs.py`'s `HELD_LEGS`). With `held`, each of its ODE Simulators is built
+with `switches="held"`, the engine of #1781's phase 3. Nothing else changes: the
+reference side, the stochastic runs and the other engines run as they always do.
+
+A manual run picks it, after asking: `gh workflow run nightly-parity.yml -f
+switches=held` (with `-f mode=...` as usual). The plan job then runs those legs
+only, and each compares its verdicts with its committed baseline, a live run, so
+the diff is what the held engine does differently: a refusal of what it does not
+take yet reads as a regression to EXCEPTION, with the refusal's code in its note.
+Such a run opens no tracking issue, a later night is never compared to it, nor it
+to a live night (`compare.sh` records the switches in each verdict file's
+`source`), and its verdicts are not a baseline. It cannot record a reference
+archive. The scheduled nights and pull requests run live; the nightly does not
+run the legs twice.
+
+The `differential` leg runs the held engine against today's every night,
+whatever the switches (`held_vs_live` and `held_sens_vs_live`, in
+`parity_checks/differential/_held_check.py`).

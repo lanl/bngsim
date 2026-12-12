@@ -185,6 +185,32 @@ REFUSED = {
         for check in D.STEADY_METHODS
     },
 }
+# The held engine refuses these shapes by name (#2053, _held_check), plain and
+# with columns, until the phase-3 step that takes each: a switch on the counter
+# clock the triangles' and ramps' Tobs is, a switch on the state, and events.
+HELD_REFUSED = {
+    **{
+        shape: "held.clock_switch"
+        for shape in (
+            "triangle-maxabs",
+            "triangle-maxabs-narrow",
+            "triangle-clamp",
+            "triangle-clamp-narrow",
+            "triangle-if",
+            "triangle-if-narrow",
+            "ramp-clamp",
+            "ramp-clamp-narrow",
+        )
+    },
+    "equality-dwell": "held.state_switch",
+    **{
+        shape: "held.event"
+        for shape in ("event-at-a-sample", "pulse-width-event", "pulse-width-event-midpulse")
+    },
+}
+REFUSED.update(
+    {(shape, check): "unsupported" for shape in HELD_REFUSED for check in D.HELD_CHECKS}
+)
 # Empty since #1254 was fixed (KLU's colored difference quotient steps on the
 # error weights); a newly found bug goes here.
 OPEN: dict[tuple[str, str], str] = {}
@@ -217,6 +243,8 @@ def test_each_path_gives_the_same_answer(shape, check):
     expected = REFUSED.get((shape, check))
     if expected is not None:
         assert v.status == expected, v
+        if check in D.HELD_CHECKS:
+            assert v.extra["code"] == HELD_REFUSED[shape], v
     else:
         assert v.status in ("pass", "skip"), f"{v.status}: {v.note}"
 

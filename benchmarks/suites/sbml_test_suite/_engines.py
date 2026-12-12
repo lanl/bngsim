@@ -156,7 +156,12 @@ class BngsimStageError(Exception):
         self.stage = stage
 
 
-def build_bngsim_series(sbml_path, settings, *, sbml_test_suite=None):
+#: ``Simulator``'s ``switches=`` values (``bngsim._held_engine.SWITCHES``;
+#: ``parity_checks/tests/test_switches_option.py`` keeps the two the same).
+SWITCHES = ("live", "held")
+
+
+def build_bngsim_series(sbml_path, settings, *, sbml_test_suite=None, switches="live"):
     """Load an SBML model and integrate it at the shared tolerances.
 
     Returns ``(_BngsimSeries, n_points)`` — the ``EngineSeries`` the shared
@@ -166,7 +171,10 @@ def build_bngsim_series(sbml_path, settings, *, sbml_test_suite=None):
     adapter and the test-runner wrapper, so both run bngsim identically.
 
     ``sbml_test_suite`` is ``Model.from_sbml``'s (GH #2177): ``True`` loads in the
-    suite's conventions, ``None`` follows ``BNGSIM_SBML_TEST_SUITE``."""
+    suite's conventions, ``None`` follows ``BNGSIM_SBML_TEST_SUITE``. ``switches``
+    is the engine for the model's switches, ``Simulator(switches=...)``: ``"held"``
+    runs the held engine (issue #2053), and ``"live"`` builds the Simulator as it
+    always was."""
     import bngsim
 
     n_points = settings["steps"] + 1
@@ -178,7 +186,9 @@ def build_bngsim_series(sbml_path, settings, *, sbml_test_suite=None):
     t_start = settings["start"]
     t_end = t_start + settings["duration"]
     try:
-        sim = bngsim.Simulator(model, method="ode")
+        sim = bngsim.Simulator(
+            model, method="ode", **({} if switches == "live" else {"switches": switches})
+        )
         sim_result = sim.run(
             t_span=(t_start, t_end),
             n_points=n_points,
@@ -199,13 +209,18 @@ def _without_path(exc: Exception, sbml_path) -> str:
     return str(exc).replace(str(sbml_path), Path(sbml_path).name)
 
 
-def run_bngsim(case_id, sbml_path, settings, exp_data, ent, *, sbml_test_suite=False) -> dict:
+def run_bngsim(
+    case_id, sbml_path, settings, exp_data, ent, *, sbml_test_suite=False, switches="live"
+) -> dict:
     """Grade bngsim on one case. ``sbml_test_suite`` is ``Model.from_sbml``'s,
     and False by default rather than ``None``: the harness's results record the
     conventions they were graded in (run.py), so they do not follow
-    ``BNGSIM_SBML_TEST_SUITE`` on their own (issue #2196)."""
+    ``BNGSIM_SBML_TEST_SUITE`` on their own (issue #2196). ``switches`` is
+    :func:`build_bngsim_series`'s."""
     try:
-        series, _ = build_bngsim_series(sbml_path, settings, sbml_test_suite=sbml_test_suite)
+        series, _ = build_bngsim_series(
+            sbml_path, settings, sbml_test_suite=sbml_test_suite, switches=switches
+        )
     except BngsimStageError as e:
         return {"status": e.stage, "error": str(e)[:200], "max_err": 0.0}
 

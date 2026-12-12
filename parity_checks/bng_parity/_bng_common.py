@@ -71,6 +71,7 @@ if str(_PARITY_CHECKS) not in sys.path:
     sys.path.insert(0, str(_PARITY_CHECKS))
 
 from _core import versions  # noqa: E402
+from _core.switches import simulator_kwargs  # noqa: E402
 from _core.work import work_counters  # noqa: E402
 from rr_parity import _rr_common as _rc  # noqa: E402
 
@@ -627,6 +628,7 @@ def bn_ode_net(
     atol: float,
     *,
     codegen: bool | None = None,
+    switches: str = "live",
 ) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
     """One BNGsim ODE run over a BNG2.pl ``.net``. Returns (time, values, names, timing).
 
@@ -645,6 +647,9 @@ def bn_ode_net(
 
     The timing's ``config.codegen`` records what actually ran.
 
+    ``switches`` is the engine for the model's switches, ``Simulator(switches=...)``
+    (``_core.switches``, issue #2053): ``"held"`` runs the held engine.
+
     ``t_span=(t_start, t_end)`` sampled at ``n_points`` uniformly — set to
     ``n_steps + 1`` by the caller so the grid matches run_network's
     (step_size, n_steps) output exactly. The timing dict carries the bngsim build
@@ -662,7 +667,10 @@ def bn_ode_net(
     load_sec = time.perf_counter() - t0
 
     sim = bngsim.Simulator(
-        model, method="ode", **({} if codegen is None else {"codegen": codegen})
+        model,
+        method="ode",
+        **({} if codegen is None else {"codegen": codegen}),
+        **simulator_kwargs(switches),
     )
 
     # Cold solve (one-time CVODE setup + lazy Jacobian derivation + codegen +
@@ -1644,6 +1652,7 @@ def multi_segment_replay(
     seed: int | None,
     poplevel: float,
     codegen: bool | None = None,
+    switches: str = "live",
 ):
     """Drive bngsim in-process through a network protocol's segments (GH #179).
 
@@ -1676,7 +1685,8 @@ def multi_segment_replay(
     seed species re-initialized from a parameter-expression IC across the protocol —
     nonzero only when #181 fired). Raises if a segment requests a network-free engine
     (deferred), or if no representative segment is captured. Network tracks only
-    (``ode``/``ssa``/``psa``); NF/RM handled elsewhere.
+    (``ode``/``ssa``/``psa``); NF/RM handled elsewhere. ``switches`` goes to the ODE
+    segments' Simulators alone (``_core.switches``, issue #2053).
     """
     import bngsim
 
@@ -1762,6 +1772,8 @@ def multi_segment_replay(
                 init_kw = {"poplevel": poplevel} if method in _PSA_METHODS and poplevel else {}
                 if codegen is not None and method in _ODE_METHODS:
                     init_kw["codegen"] = codegen  # pin the arm's backend (see bn_ode_net)
+                if method in _ODE_METHODS:
+                    init_kw.update(simulator_kwargs(switches))  # #2053: the ODE runs only
                 sim = bngsim.Simulator(model, method=method, **init_kw)
                 sim_method = method
             run_kw: dict = {}
