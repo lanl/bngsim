@@ -594,6 +594,30 @@ def test_a_no_signal_diff_keeps_its_tallies(mod):
     assert "50 beyond the hard ceiling" in note
 
 
+@pytest.mark.parametrize("mod", [gm, gam], ids=["rr", "amici"])
+@pytest.mark.parametrize(
+    "outcome, engine_factor, moves",
+    [("DIFF", 1.06, True), ("PASS", 1.0, False)],
+    ids=["diff", "no-signal-pass"],
+)
+def test_the_judged_count_in_a_row_leaves_its_note_as_it_was(mod, outcome, engine_factor, moves):
+    """Issue #1907 puts "judged K/N sp" in ``differ.ode_row_comment``. The note a
+    row gets is the one it got without that segment: the tallies of a DIFF, and
+    NO SIGNAL on a flat PASS, which now comes after it."""
+    import numpy as np
+    from _core import differ
+
+    t = np.linspace(0.0, 10.0, 11)[:, None]
+    ref = np.hstack([1.0 - np.exp(-t), np.exp(-t)]) if moves else np.tile([5.0, 7.0], (11, 1))
+    v = differ.deterministic_verdict(ref * [1.0, engine_factor], ref)
+    comment = differ.ode_row_comment(v, 2)
+    assert "; judged 2/2 sp" in comment
+    without = comment.replace("; judged 2/2 sp", "")
+    note = mod.humanize_comment({"comment": comment, "outcome": outcome})
+    assert note
+    assert note == mod.humanize_comment({"comment": without, "outcome": outcome})
+
+
 def test_a_recordings_own_timeout_note_is_dropped_like_a_kill():
     """Issue #1290: a recording's worker reports TIMEOUT past the cap with its own
     note; like "killed at", the per-engine footnote already says it."""

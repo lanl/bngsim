@@ -140,6 +140,16 @@ def deterministic_verdict(
     a part of that column's range) and ``no_signal`` (no column moves on either
     side, so the verdict could not tell a frozen engine from a right one).
 
+    ``n_cols_judged`` of ``n_cols`` (issue #1907) counts the columns held to their
+    own size: significant by magnitude (peak past ``SIGNIF_FLOOR`` of the
+    file-wide peak) or by movement (range past ``REL_TOL`` of its own peak, so it
+    moves, and past ``SIGNIF_FLOOR`` of the largest range of a column that moves),
+    and not under the near-zero floor (the larger of 1e-12 and
+    ``NEAR_ZERO_FLOOR_REL`` of the file-wide peak) on both sides in every cell,
+    since each such cell is forgiven as underflow. Any other column can fail only
+    on a one-side non-finite cell, so a PASS that judged 1 of 59 columns says
+    nothing about the other 58.
+
     When ``forgive_mask`` is given, two more keys audit what it did (issue #316).
     A caller cannot compute either from outside: the mask alone says which cells
     are *inside* it, which is a strict superset of the cells it changed anything
@@ -254,6 +264,14 @@ def deterministic_verdict(
     col_moves = col_range > REL_TOL * np.maximum(ref_peak, eng_peak)
     move_scale = float(col_range[col_moves].max()) if col_moves.any() else 0.0
     col_moves_significant = col_moves & (col_range > SIGNIF_FLOOR * move_scale)
+    # Issue #1907: the columns the verdict holds to their own size, significant by
+    # magnitude or by movement. Any other column fails only on a one-side
+    # non-finite cell or past HARD_ABS_CEILING_FILE of the file-wide peak, which a
+    # column under SIGNIF_FLOOR of that peak cannot reach, so a PASS says nothing
+    # about it. Nor does it about a column under the near-zero floor on both sides
+    # in every cell, whatever its size beside the file: each cell is underflow to
+    # the per-cell test and exempt from the movement gate.
+    col_judged = (col_significant | col_moves_significant) & ~near_zero_cell.all(axis=0)
     with np.errstate(divide="ignore", invalid="ignore"):
         err_over_move = np.where(
             col_moves_significant[np.newaxis, :],
@@ -315,6 +333,9 @@ def deterministic_verdict(
             if err_over_move.size
             else 0.0,
             "no_signal": not bool(col_moves.any()),
+            # Issue #1907: how many columns the verdict judged, of how many.
+            "n_cols": int(col_judged.size),
+            "n_cols_judged": int(np.sum(col_judged)),
         }, effective_fail
 
     out, effective_fail = _resolve(forgive)
@@ -334,14 +355,16 @@ def deterministic_verdict(
 
 
 def ode_row_comment(v: dict, n_sp: int) -> str:
-    """The terse row comment the rr and amici runners write for a
+    """The terse row comment the rr, amici and copasi runners write for a
     :func:`deterministic_verdict`, and their matrices' ``humanize_comment`` parse:
-    the cell tallies, the worst error over movement and, where nothing moves,
-    ``NO SIGNAL`` (issue #873). One builder, so the two suites cannot drift."""
+    the cell tallies, the worst error over movement, how many species the verdict
+    judged (issue #1907) and, where nothing moves, ``NO SIGNAL`` (issue #873). One
+    builder, so the suites cannot drift."""
     return (
         f"{n_sp} sp; fail {v['n_fail']}/{v['n_cells']} "
         f"(hard {v['n_hard_fail']}, soft {v['n_soft_fail']}, forgiven {v['budget_forgiven']}); "
-        f"err/movement {v['max_err_over_movement']:.1e}"
+        f"err/movement {v['max_err_over_movement']:.1e}; "
+        f"judged {v['n_cols_judged']}/{v['n_cols']} sp"
         + ("; NO SIGNAL (nothing moves in either engine)" if v["no_signal"] else "")
     )
 
