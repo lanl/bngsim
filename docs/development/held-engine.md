@@ -234,6 +234,16 @@ the branches the run starts on and on those just set, and a column not finite
 there is refused with `solver.branch_not_finite`, naming the column, the
 switches and the species. With CVODES' difference quotient there is none to
 check, and CVODES reports what it meets.
+The refusal is right where the column itself is not finite (`k1·sqrt(p)` at
+p = 0). Where only its right-hand side is, the column is finite and owed
+(the contract's Refusals table), and two such cases are gaps the held engine
+is to close (#2054). A pulse that starts as `((t − on)/D)^0.1` is refused here,
+though today's engine gives its columns. A pulse that ends as
+`(1 − (t − on)/D)^0.1` is not caught, since its right-hand side is infinite on
+the branch the crossing leaves, and the held engine returns its columns of `on`
+and `D` wrong from the pulse's end on: about 0.09 off, 13% of the column of `on`
+there, at rtol 1e-6 and 1e-8, where today's engine gives them within its
+tolerance.
 
 **What is left on the model.** After the run the columns at its end are left on
 the model given as its dx/dθ, as today's engine leaves them, so a second run

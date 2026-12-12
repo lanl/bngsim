@@ -896,6 +896,7 @@ the narrower classes below (D12).
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|
 | a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 4 of 480 step sequences at rtol 1e-12, on the 4-row and aligned grids, #2093) |
+| a column of a parameter at a kink of a crossing time, where the comparison that picks the time's closed form holds with its two sides equal: `time() > max(c, e)` at c = e, or `(time() - c)·(time() - e) > 0` at c = e, a double root with two crossings on one side and none on the other | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5 | none yet in the suite; the held engine's tests hold both (#2052). Today's engine refuses every column of the run (`SensitivityUnsupportedError`) |
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
@@ -909,12 +910,16 @@ the narrower classes below (D12).
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
+| a column that is not finite, because a crossing sets a branch whose derivative in the parameter is infinite: `if(time() > c, k1·sqrt(p), 0)` at p = 0, whose column of p is infinite from c on | owed | a `SimulationError` with the code `solver.branch_not_finite`, naming the column, the switch and the species | G1 | none yet in the suite; the held engine's tests hold it (#2052). Today's engine fails with `solver.failed` |
+| a column whose crossing time's derivative evaluates to a value that is not finite, though the derivative exists: `t0 + d·x^hh` at x = 0, whose derivative in hh, `x^hh·ln(x)`, evaluates to NaN where the true one is 0 | permitted | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`) | G5 | none; one network in the local corpus (#2052). Today's engine returns the right 0 |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
 | a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError`; D9 names no code | G12 | `steady_slide_newton` (today the rest comes back with `converged=False`: #2058) |
 
 A refusal is never a way out of a point the engine owes. A plain run of a
 transversal crossing, the columns of a tie whose order does not matter, and a
-slide's plain run are all owed.
+slide's plain run are all owed. So are the columns of a pulse whose column's
+right-hand side is infinite where it starts or ends, as `((t - on)/D)^0.1` and
+`(1 - (t - on)/D)^0.1` are: the columns are finite, and today's engine gives them.
 
 ## Beyond phase 3: delays and algebraic constraints
 
@@ -1200,6 +1205,14 @@ below 0 reads `sqrt(0)`). A branch the pass marks past its surface only, but
 which is not finite at the surface either (`(X - c)^p` with a parameter `p < 0`),
 is refused by name too, once it is read there.
 
+Phase 3.5 (#2052) checks the columns' right-hand side the same way, where the
+integrator can evaluate it: on the branches the run starts on and on those a
+crossing sets. A column not finite there is refused with the same code, naming
+the column. That refusal is owed where the column itself is not finite
+(`k1·sqrt(p)` at p = 0). Where only its right-hand side is, as at a pulse that
+rises as `((t - on)/D)^0.1`, the column is finite and owed, and the refusal is a
+gap the held engine is to close (#2054).
+
 (a) needs new machinery to locate a crossing no step can reach, the kind #1781
 removes; `noEvent`'s form of (b) gives up G1 for those switches; (c) refuses
 models that run today.
@@ -1370,8 +1383,8 @@ the order in which the switches were declared. Its case is `joint_corner`
 
 ## What no case checks yet
 
-Nothing, since #2046 added a case for each line this list held, and #2071 the
-cases D14 asked for:
+#2046 added a case for each line this list held, and #2071 the cases D14
+asked for:
 
 - Zeno behavior whose gaps shrink geometrically, each a fraction of the last
   (D6 (b)'s first clause), and Zeno behavior on a state switch (G10):
@@ -1393,6 +1406,22 @@ cases D14 asked for:
 - a pair of crossings inside one step, on a state switch's residual, a boolean
   condition and an event's trigger (G3): `band_window`, `band_window_sbml` and
   `band_window_event`, under D14.
+
+Phase 3.5 (#2052) found three more with no case in the suite:
+
+- a crossing time at a kink in its parameters (`time() > max(c, e)` at c = e,
+  and the double root of `(time() - c)·(time() - e) > 0`), whose columns of c
+  and e owe a refusal. The held engine's own tests hold both;
+- a column that is not finite (`if(time() > c, k1·sqrt(p), 0)` at p = 0), which
+  owes a refusal. The held engine's own tests hold it;
+- a pulse whose column's right-hand side is infinite where it starts,
+  `((t - on)/D)^0.1`, or where it ends, `(1 - (t - on)/D)^0.1`. The columns are
+  finite and owed. Today's engine gives them to within its tolerance, through a
+  change of variables (`V = S + c·f`). The held engine refuses them where the
+  pulse starts, and from where it ends returns them wrong, by about 13% of the
+  column of on at rtol 1e-6 and 1e-8 (#2054). Central differences are no
+  reference on a row at the start or the end: there they miss by as much as half
+  the column.
 
 ## The cases, and the guarantees each checks
 
