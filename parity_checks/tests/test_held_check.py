@@ -41,8 +41,9 @@ from bngsim._exceptions import (  # noqa: E402
 # BNG 2.9.3's network of the held engine corpus's close_time model, its
 # exponent a parameter. With a = 2 the pulse is continuous and both engines'
 # columns are right; with a = 1.1 the right-hand side of the columns of ``on``
-# and ``D`` is infinite at the pulse's end, and the two engines' columns are
-# both wrong and differ by about 17% (parity_checks/held_engine/README.md).
+# and ``D`` is infinite at the pulse's end: today's engine gives the columns
+# within its tolerance, and the held engine's are about 13% off from the
+# pulse's end on (parity_checks/held_engine/README.md).
 PULSE_NET = """\
 begin parameters
     1 k0         0.1
@@ -633,3 +634,151 @@ def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
     v = H.check_held_sens(pulse)
     assert (v.status, v.extra["code"]) == ("exception", "RuntimeError"), v.note
     assert v.extra["movers"] == ["on", "D"]
+
+
+# --------------------------------------------------------------------------- #
+# A row exactly on a crossing (contract D1 (a))
+# --------------------------------------------------------------------------- #
+# A species an assignment gives, Y = 2 while t <= on and 0 after, feeding X.
+# On the row at t = on, today's engine reports the side the condition gives
+# (Y = 2), the held engine the side after the crossing (Y = 0): both right.
+SIDE_SBML = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="side">
+    <listOfCompartments>
+      <compartment id="c" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="X" compartment="c" initialConcentration="0"
+        hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="Y" compartment="c" initialConcentration="0"
+        hasOnlySubstanceUnits="false" boundaryCondition="true" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="on" value="5" constant="true"/>
+      <parameter id="kdeg" value="0.3" constant="true"/>
+    </listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="Y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <piecewise>
+            <piece><cn>2</cn><apply><leq/><csymbol encoding="text"
+              definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><ci>on</ci></apply></piece>
+            <otherwise><cn>0</cn></otherwise>
+          </piecewise>
+        </math>
+      </assignmentRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="make" reversible="false">
+        <listOfProducts><speciesReference species="X" stoichiometry="1" constant="true"/></listOfProducts>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>c</ci><ci>Y</ci></apply></math></kineticLaw>
+      </reaction>
+      <reaction id="lose" reversible="false">
+        <listOfReactants><speciesReference species="X" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>c</ci><ci>kdeg</ci><ci>X</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+ON_ROW = 10  # t = 5 on the grid of 21 points over (0, 10)
+
+
+@pytest.fixture
+def side(tmp_path):
+    path = tmp_path / "side.xml"
+    path.write_text(SIDE_SBML)
+    return D.Base(D.Job("side", path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10))
+
+
+class _Cell:
+    """A held run's Result with one cell moved by ``share`` of its series'
+    peak: a species at ``row``, or with ``col``, that column of it."""
+
+    def __init__(self, result, share: float, row: int, species: str, col: str | None = None):
+        self._r = result
+        sp = list(result.species_names).index(species)
+        if col is None:
+            a = np.array(result.species, dtype=float)
+            a[row, sp] += share * np.abs(a[:, sp]).max()
+            self._moved = {"species": a, "_species": a}
+        else:
+            a = np.array(result._sensitivities, dtype=float)
+            j = list(result._sensitivity_params).index(col)
+            a[row, sp, j] += share * np.abs(a[:, sp, j]).max()
+            self._moved = {"_sensitivities": a}
+
+    def __getattr__(self, name):
+        return self._moved[name] if name in self._moved else getattr(self._r, name)
+
+
+def _move_cell(monkeypatch, *, sens: bool, **cell):
+    real = D.run
+
+    def run(job, nudge=0.0, **kw):
+        result, sim = real(job, nudge, **kw)
+        if kw.get("switches") == "held" and sens == ("sensitivity_params" in kw):
+            result = _Cell(result, **cell)
+        return result, sim
+
+    monkeypatch.setattr(D, "run", run)
+
+
+def test_a_row_on_a_crossing_reports_either_side_in_a_species_an_assignment_gives(side):
+    held, _ = D.run(side.job, switches="held")
+    y = side.species_names.index("Y")
+    assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 0.0)
+    v = H.check_held(side)
+    assert v.status == "pass", v.note
+    assert v.extra["rows_on_crossings_species"] == 1
+    assert "1 row exactly on a crossing" in v.note
+    sens = H.check_held_sens(side)
+    assert sens.status == "pass", sens.note
+    assert sens.extra["rows_on_crossings"] == 1
+
+
+def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse):
+    held, _ = D.run(side.job, switches="held", sensitivity_params=["on", "kdeg"])
+    state, cols = H.on_crossings(side.job, held, ["on", "kdeg"])
+    assert [tuple(c) for c in np.argwhere(state)] == [(ON_ROW, 1)]
+    # Y's columns, and X's column of on alone: kdeg does not move the crossing.
+    assert [tuple(c) for c in np.argwhere(cols)] == [
+        (ON_ROW, 0, 0),
+        (ON_ROW, 1, 0),
+        (ON_ROW, 1, 1),
+    ]
+    # The pulse's crossings at on = 3 and on + D = 7, rows 6 and 14: on moves
+    # both, D the second alone, k0 neither; no species there is an assignment's.
+    held, _ = D.run(pulse.job, switches="held", sensitivity_params=["on", "D", "k0"])
+    state, cols = H.on_crossings(pulse.job, held, ["on", "D", "k0"])
+    assert not state.any()
+    assert sorted({(r, j) for r, _, j in np.argwhere(cols)}) == [(6, 0), (14, 0), (14, 1)]
+    assert cols[[6, 14]].all(axis=1).tolist() == [[True, False, False], [True, True, False]]
+    assert H.on_crossings(pulse.job, held)[1] is None
+
+
+@pytest.mark.parametrize(
+    ("species", "row", "status"),
+    [("Y", ON_ROW, "pass"), ("Y", ON_ROW - 1, "diff"), ("X", ON_ROW, "diff")],
+)
+def test_on_a_crossing_s_row_a_species_the_integrator_carries_is_judged(
+    side, monkeypatch, species, row, status
+):
+    _move_cell(monkeypatch, sens=False, share=1e-2, row=row, species=species)
+    v = H.check_held(side)
+    assert v.status == status, v.note
+
+
+@pytest.mark.parametrize(
+    ("col", "row", "status"), [("on", 6, "pass"), ("on", 5, "diff"), ("k0", 6, "diff")]
+)
+def test_on_a_crossing_s_row_a_column_it_does_not_move_is_judged(
+    pulse, monkeypatch, col, row, status
+):
+    _move_cell(monkeypatch, sens=True, share=1e-2, row=row, species="X()", col=col)
+    v = H.check_held_sens(pulse)
+    assert v.status == status, v.note
