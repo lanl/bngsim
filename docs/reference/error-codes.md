@@ -257,6 +257,41 @@ Raised as `NotSupportedError` or `UsageError`. A call or option this object does
 
 Read the message for what does.
 
+(code-held-event)=
+### `held.event`
+
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model with events, which the held engine does not run yet (issue #2056).
+
+Leave ``switches`` out, to run the model on today's engine.
+
+(code-held-clock-switch)=
+### `held.clock_switch`
+
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model with a switch on a counter clock, a species that keeps time, which the held engine does not take yet (issue #2054).
+
+Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.
+
+(code-held-state-switch)=
+### `held.state_switch`
+
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model with a switch on the state, which the held engine does not take yet (issue #2055).
+
+Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.
+
+(code-held-time-root)=
+### `held.time_root`
+
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model with a switch on the time whose crossings cannot be placed ahead of the run, so that a root would have to find them, which the held engine does not do yet (issue #2055).
+
+Leave ``switches`` out. ``details['switch']`` names the switch.
+
+(code-held-not-supported)=
+### `held.not_supported`
+
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model, a call or an option the held engine does not take yet: another method than ODE, sensitivities, a batch or a steady state, among others.
+
+Read the message, or leave ``switches`` out.
+
 (code-usage-span-out-of-reach)=
 ### `usage.span_out_of_reach`
 
@@ -386,7 +421,7 @@ Read the message: it names the rate law, its denominator and the time. Keep the 
 (code-solver-branch-not-finite)=
 ### `solver.branch_not_finite`
 
-Raised as `SimulationError`. A rate law's branch was held past the surface where its switch flips, and that branch is not finite on the surface (a log or a negative power of what reaches 0 there), so it was refused by name.
+Raised as `SimulationError`. A rate law's branch was held past the surface where its switch flips, and that branch is not finite on the surface (a log or a negative power of what reaches 0 there), so it was refused by name; or the held engine set a branch at an instant where the right-hand side is not finite on it (``switches='held'``).
 
 Read the message: it names the switch, the side held and the operation that is not finite. Write the rate law so the branch is finite on its surface, or keep the state off that surface.
 

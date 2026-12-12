@@ -54,6 +54,8 @@
 #include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/sundials_guards.hpp"
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
+#include "held_engine.hpp"
+#include "integrator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -6353,6 +6355,107 @@ struct CvodeSimulator::Impl {
     // only the no-events / no-sensitivity / non-JAX case (see WarmCache).
     Result run_warm(const TimeSpec &times, const SolverOptions &opts, bool use_sparse);
 
+    // ─── What run_warm and run_held share (issue #2052) ─────────────────────
+    //
+    // The two set CVODE up, record a row and leave the model alike: these are
+    // run_warm's own steps, taken out of it so the held engine calls the same
+    // code rather than a copy of it.
+
+    // A warm-path run's tolerances, as prepare_warm read them from the options
+    // and the simulator's defaults.
+    struct WarmSettings {
+        double rtol;
+        double atol;
+        const std::vector<double> *atol_v;
+    };
+    // Validates a run's tolerances and Jacobian option, and builds the warm
+    // cache for them or re-enters it (CVodeReInit at times.t_start, from the
+    // model's state).
+    WarmSettings prepare_warm(const TimeSpec &times, const SolverOptions &opts, bool use_sparse);
+    // What every run on the warm cache resets before it steps.
+    void begin_warm_run(const TimeSpec &times, const SolverOptions &opts, const WarmSettings &s);
+    // Kept as the run lets its CVODE memory go, raised or returned (issue #1837).
+    struct KeepWarmRoundoffSteps {
+        Impl &impl;
+        WarmCache &w;
+        KeepWarmRoundoffSteps(const KeepWarmRoundoffSteps &) = delete;
+        KeepWarmRoundoffSteps &operator=(const KeepWarmRoundoffSteps &) = delete;
+        ~KeepWarmRoundoffSteps() { impl.keep_roundoff_steps(w.cvode_mem); }
+    };
+    // A warm-path run's result and the outputs of its rows.
+    struct WarmRows {
+        NetworkModel &model;
+        WarmCache &w;
+        Result &result;
+        std::vector<std::pair<int, int>> ar_copyback;
+        int n_obs;
+        int n_func;
+        bool functions = false;
+        bool observables = false;
+        bool use_codegen_outputs = false;
+        std::vector<double> obs_buf;
+        std::vector<double> func_out;
+        WarmRows(NetworkModel &m, WarmCache &cache, Result &out, const SolverOptions &opts,
+                 int n_out);
+        // The row's observables and functions at (t_row, y); the functions'
+        // values are returned.
+        const double *fill(double t_row, double *y);
+        // As fill, but only what the run records or reads itself (issue #2164):
+        // null where it records no function.
+        const double *outputs(double t_row, double *y);
+        void record(int i, double t, double *y, const double *fvals, bool copy_back);
+    };
+    void leave_warm_model_at(double final_t, const double *y, int ns);
+    // The watch for a step across a pole on the warm cache (issue #1339), and
+    // the guard that gives CVODE the setup's tolerances back when the run ends,
+    // for a later run without it.
+    struct WarmPoleWatchOff {
+        CvodeUserData &data;
+        bool &valid;
+        void *mem;
+        SUNContext ctx;
+        double rtol;
+        double atol;
+        const std::vector<double> &atol_v;
+        int ns;
+        bool on = false;
+        WarmPoleWatchOff(const WarmPoleWatchOff &) = delete;
+        WarmPoleWatchOff &operator=(const WarmPoleWatchOff &) = delete;
+        ~WarmPoleWatchOff() {
+            if (!on)
+                return;
+            try {
+                apply_cvode_tolerances(mem, ctx, rtol, atol, atol_v, ns,
+                                       data.atol_tracking.active() ? cvode_tracking_ewt : nullptr);
+            } catch (...) {
+                // CVODE still has the watch's weight function: the next run
+                // builds its solver afresh.
+                valid = false;
+            }
+            data.pole_watch = nullptr;
+        }
+    };
+    // Installs the watch where the model has a pole guard.
+    void watch_poles(PoleGuardWatch &watch, WarmPoleWatchOff &off) {
+        if (model.pole_guards().empty())
+            return;
+        WarmCache &w = *warm;
+        off.on = true;
+        pole_watch_install(watch, pole_plan_now(), w.user_data, w.cvode_mem, w.y, w.rtol, w.atol,
+                           w.atol_vec);
+    }
+
+    // ─── The held engine (issue #2052) ──────────────────────────────────────
+    //
+    // A run on a held copy's branch slots, with its own loop (held_engine.cpp)
+    // over the warm cache: CVODES under the Integrator interface, and the
+    // rows, flips and refusals under held::Host. Both are defined below
+    // run_warm, whose steps they share.
+    class CvodesIntegrator;
+    class HeldHost;
+    Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
+                    bool use_sparse);
+
     // ─── Cold-path run() setup steps ────────────────────────────────────────
     // Named boxes for the sequential configuration run() performs before it
     // starts stepping (GH #109). Each owns one block of the former inline
@@ -7787,11 +7890,142 @@ static std::vector<ObsSensTerm> build_observable_sens_terms(const NetworkModel &
 // single CVode() per output point, exactly as here. Recording mirrors run()
 // (initial point with no AR copy-back; later points copy assignment-rule
 // function values into fixed-species slots).
-Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions &opts,
-                                      bool use_sparse) {
+CvodeSimulator::Impl::WarmRows::WarmRows(NetworkModel &m, WarmCache &cache, Result &out,
+                                         const SolverOptions &opts, int n_out)
+    : model(m), w(cache), result(out), ar_copyback(build_assignment_rule_copyback(m)),
+      n_obs(m.n_observables()), n_func(m.n_functions()) {
     const int ns = model.n_species();
-    const int n_obs = model.n_observables();
-    const int n_func = model.n_functions();
+    // Issue #2164: a run asked for its species alone evaluates and records at
+    // its rows only the observables or functions it is asked for, and those
+    // the run reads itself: an assignment rule's species is a function's
+    // value, and a stop condition is asked at the row.
+    functions = opts.record_functions || !ar_copyback.empty() ||
+                static_cast<bool>(opts.stop_check) || !opts.stop_roots.empty();
+    observables = functions || opts.record_observables;
+
+    result.allocate(n_out, ns, observables ? n_obs : 0);
+    result.set_species_names(model.species_names());
+    {
+        auto reported = model.reported_species_indices();
+        if (reported.size() != static_cast<std::size_t>(ns)) {
+            result.set_reported_species_indices(std::move(reported));
+        }
+    }
+    if (observables) {
+        result.set_observable_names(model.observable_names());
+    }
+    if (n_func > 0 && functions) {
+        result.set_expression_names(model.function_names());
+    }
+
+    obs_buf.resize(static_cast<std::size_t>(n_obs));
+    // Per-output-row observable + function evaluation (GH #136). When a codegen
+    // output evaluator resolved (large models on this event-free warm path), call
+    // the compiled function once per row to fill obs_buf + func_out — far cheaper
+    // than the interpreted update_observables() + evaluate_functions() ExprTk
+    // pass. Otherwise fall back to the interpreted path (whose function values
+    // live in model.function_value_cache()). fill() returns a pointer to the
+    // n_func function values for this row (obs always land in obs_buf), computed
+    // from the current y BEFORE any assignment-rule copy-back — matching the
+    // interpreted ordering exactly.
+    use_codegen_outputs = (w.user_data.codegen_outputs_fn != nullptr);
+    func_out.resize(use_codegen_outputs ? static_cast<std::size_t>(n_func) : 0);
+}
+
+const double *CvodeSimulator::Impl::WarmRows::fill(double t_row, double *y) {
+    if (use_codegen_outputs) {
+        w.user_data.codegen_outputs_fn(t_row, y, obs_buf.data(), func_out.data(),
+                                       &w.user_data.codegen_so_data);
+        return func_out.data();
+    }
+    // GH #106/#231: a rate_of__<species> accessor reads model.current_derivs,
+    // which is only refreshed as a side effect of an RHS eval. Without an
+    // explicit refresh here the recorded value is the last *internal*
+    // integration step's derivative — and at t=0, before any step, a stale
+    // (zero) buffer. Probe dx/dt at this exact (t_row, y) so every recorded
+    // rateOf is exact, including the initial row. No-op otherwise.
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t_row, y);
+    }
+    model.update_observables(y);
+    model.evaluate_functions(t_row);
+    for (int j = 0; j < n_obs; ++j) {
+        obs_buf[j] = model.observables()[j].total;
+    }
+    return model.function_value_cache().data();
+}
+
+// The row's observables alone (issue #2164). Where the compiled outputs
+// evaluator resolved, it sums them, as a full run's rows do, and skips the
+// functions on a null func_out: it rounds (factor*vf)*y where the interpreter
+// rounds factor*(conc*vf), and a species an assignment rule reports through an
+// observable differed from a full compiled run's in the last bit (issue
+// #2197). Otherwise an interpreted sum over the species.
+const double *CvodeSimulator::Impl::WarmRows::outputs(double t_row, double *y) {
+    if (functions) {
+        return fill(t_row, y);
+    }
+    if (observables && use_codegen_outputs) {
+        w.user_data.codegen_outputs_fn(t_row, y, obs_buf.data(), nullptr,
+                                       &w.user_data.codegen_so_data);
+    } else if (observables) {
+        model.update_observables(y);
+        for (int j = 0; j < n_obs; ++j) {
+            obs_buf[j] = model.observables()[j].total;
+        }
+    }
+    return nullptr;
+}
+
+// Records row i at t from y: the row's outputs, read before any
+// assignment-rule copy-back, and then the species, the rules' among them
+// (mirroring run()'s per-point copy-back) unless `copy_back` is false, as at
+// the first row.
+void CvodeSimulator::Impl::WarmRows::record(int i, double t, double *y, const double *fvals,
+                                            bool copy_back) {
+    if (copy_back) {
+        for (const auto &[fi, si] : ar_copyback) {
+            y[si] = fvals[fi];
+        }
+    }
+    result.record(i, t, y, obs_buf.data());
+    if (n_func > 0) {
+        result.record_expressions(i, fvals);
+    }
+}
+
+// The model at the end of a warm-path run: its species, its time, the
+// functions and the parameters assignment rules set at that state, and the
+// carry-over flags.
+void CvodeSimulator::Impl::leave_warm_model_at(double final_t, const double *y, int ns) {
+    auto &species = const_cast<std::vector<Species> &>(model.species());
+    for (int i = 0; i < ns; ++i) {
+        species[i].concentration = y[i];
+    }
+    model.set_current_time(final_t);
+    // The functions, and the parameters assignment rules set, at the state
+    // the run ends on, as run() leaves them by its refresh at each row
+    // (issue #1358). A parameter an assignment rule sets is written by the
+    // interpreter's evaluate_functions; the compiled right-hand side
+    // computes the rule in its own func[] and writes nothing back, and the
+    // rows here read the functions through fill_row without writing them
+    // either. So after a compiled run get_param read the value at load
+    // (q 1.0, where an interpreted run read 0.0183).
+    sync_model_at(final_t, y, ns);
+
+    // GH #210 — the warm path never computes sensitivities, so it advances
+    // the state (carry-over) without tracking dx/dθ: mark the state dirty
+    // and drop any pending seed left by an earlier sensitivity run.
+    model.set_ic_state_dirty(true);
+    model.set_advanced_since_baseline(true);
+    model.set_ssa_counts_stored(false); // concentrations again (issue #1463)
+    model.clear_pending_sens_seed();
+}
+
+CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const TimeSpec &times,
+                                                                      const SolverOptions &opts,
+                                                                      bool use_sparse) {
+    const int ns = model.n_species();
 
     const double rtol = (opts.rtol > 0) ? opts.rtol : this->rtol;
     const double atol = (opts.atol > 0) ? opts.atol : this->atol;
@@ -7922,9 +8156,15 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             throw std::runtime_error("CVodeReInit failed: " + std::to_string(flag));
         }
     }
+    return WarmSettings{rtol, atol, &atol_v};
+}
+
+void CvodeSimulator::Impl::begin_warm_run(const TimeSpec &times, const SolverOptions &opts,
+                                          const WarmSettings &s) {
+    WarmCache &w = *warm;
     // A start, or a first output, too far from t = 0 for the model, refused
     // before it steps.
-    refuse_a_start_too_far(model, times, w.y, rtol, atol, atol_v);
+    refuse_a_start_too_far(model, times, w.y, s.rtol, s.atol, *s.atol_v);
     // Every run, reused context or not (see select_spent_batch_handler).
     select_spent_batch_handler(w.ctx);
 
@@ -7954,12 +8194,6 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     // stays 0 through to record_solver_stats.)
     closed_segments = SegmentCounters{};
     reset_roundoff_rows(times.t_start);
-    // Kept as the run lets its CVODE memory go, raised or returned (issue #1837).
-    struct KeepRoundoffSteps {
-        Impl &impl;
-        WarmCache &w;
-        ~KeepRoundoffSteps() { impl.keep_roundoff_steps(w.cvode_mem); }
-    } keep_roundoff_steps_on_exit{*this, w};
     jac_rhs_evals = 0;
     // This path never runs forward sensitivities (it is excluded from the warm
     // fast path in run()), so the counters read below must leave the two
@@ -7982,6 +8216,21 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     // last run that returned, on whichever path (issue #1826), and not from an
     // attempt that raised.
     start_clamp_kept(opts, w.user_data);
+}
+
+Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions &opts,
+                                      bool use_sparse) {
+    const int ns = model.n_species();
+    const int n_obs = model.n_observables();
+
+    const WarmSettings settings = prepare_warm(times, opts, use_sparse);
+    const double rtol = settings.rtol;
+    const double atol = settings.atol;
+    const std::vector<double> &atol_v = *settings.atol_v;
+    WarmCache &w = *warm;
+    begin_warm_run(times, opts, settings);
+    // Kept as the run lets its CVODE memory go, raised or returned (issue #1837).
+    KeepWarmRoundoffSteps keep_roundoff_steps_on_exit{*this, w};
     KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
 
     // ─── Integration loop (no events, no sensitivities) ──────────────────────
@@ -7996,96 +8245,15 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     std::vector<double> t_out = times.output_times();
     const int n_out = static_cast<int>(t_out.size());
 
-    const auto ar_copyback = build_assignment_rule_copyback(model);
-    // Issue #2164: a run asked for its species alone evaluates and records at
-    // its rows only the observables or functions it is asked for, and those
-    // the run reads itself: an assignment rule's species is a function's
-    // value, and a stop condition is asked at the row.
-    const bool functions = opts.record_functions || !ar_copyback.empty() ||
-                           static_cast<bool>(opts.stop_check) || !opts.stop_roots.empty();
-    const bool observables = functions || opts.record_observables;
-
     Result result;
-    result.allocate(n_out, ns, observables ? n_obs : 0);
-    result.set_species_names(model.species_names());
-    {
-        auto reported = model.reported_species_indices();
-        if (reported.size() != static_cast<std::size_t>(ns)) {
-            result.set_reported_species_indices(std::move(reported));
-        }
-    }
-    if (observables) {
-        result.set_observable_names(model.observable_names());
-    }
-    if (n_func > 0 && functions) {
-        result.set_expression_names(model.function_names());
-    }
-
-    std::vector<double> obs_buf(n_obs);
-
-    // Per-output-row observable + function evaluation (GH #136). When a codegen
-    // output evaluator resolved (large models on this event-free warm path), call
-    // the compiled function once per row to fill obs_buf + func_out — far cheaper
-    // than the interpreted update_observables() + evaluate_functions() ExprTk
-    // pass. Otherwise fall back to the interpreted path (whose function values
-    // live in model.function_value_cache()). fill_row returns a pointer to the
-    // n_func function values for this row (obs always land in obs_buf), computed
-    // from the current y BEFORE any assignment-rule copy-back — matching the
-    // interpreted ordering exactly.
-    const bool use_codegen_outputs = (w.user_data.codegen_outputs_fn != nullptr);
-    std::vector<double> func_out(use_codegen_outputs ? n_func : 0);
-    auto fill_row = [&](double t_row) -> const double * {
-        if (use_codegen_outputs) {
-            w.user_data.codegen_outputs_fn(t_row, y_data, obs_buf.data(), func_out.data(),
-                                           &w.user_data.codegen_so_data);
-            return func_out.data();
-        }
-        // GH #106/#231: a rate_of__<species> accessor reads model.current_derivs,
-        // which is only refreshed as a side effect of an RHS eval. Without an
-        // explicit refresh here the recorded value is the last *internal*
-        // integration step's derivative — and at t=0, before any step, a stale
-        // (zero) buffer. Probe dx/dt at this exact (t_row, y_data) so every
-        // recorded rateOf is exact, including the initial row. No-op otherwise.
-        if (model.uses_rateof()) {
-            model.refresh_rateof_derivs(t_row, y_data);
-        }
-        model.update_observables(y_data);
-        model.evaluate_functions(t_row);
-        for (int j = 0; j < n_obs; ++j) {
-            obs_buf[j] = model.observables()[j].total;
-        }
-        return model.function_value_cache().data();
-    };
-    // The row's observables alone (issue #2164). Where the compiled outputs
-    // evaluator resolved, it sums them, as a full run's rows do, and skips the
-    // functions on a null func_out: it rounds (factor*vf)*y where the
-    // interpreter rounds factor*(conc*vf), and a species an assignment rule
-    // reports through an observable differed from a full compiled run's in the
-    // last bit (issue #2197). Otherwise an interpreted sum over the species.
-    auto row_outputs = [&](double t_row) -> const double * {
-        if (functions) {
-            return fill_row(t_row);
-        }
-        if (observables && use_codegen_outputs) {
-            w.user_data.codegen_outputs_fn(t_row, y_data, obs_buf.data(), nullptr,
-                                           &w.user_data.codegen_so_data);
-        } else if (observables) {
-            model.update_observables(y_data);
-            for (int j = 0; j < n_obs; ++j) {
-                obs_buf[j] = model.observables()[j].total;
-            }
-        }
-        return nullptr;
-    };
+    WarmRows rows(model, w, result, opts, n_out);
+    const auto &ar_copyback = rows.ar_copyback;
+    std::vector<double> &obs_buf = rows.obs_buf;
+    auto fill_row = [&](double t_row) { return rows.fill(t_row, y_data); };
+    auto row_outputs = [&](double t_row) { return rows.outputs(t_row, y_data); };
 
     // Record initial state (no AR copy-back at t=0, matching run()).
-    {
-        const double *fvals0 = row_outputs(times.t_start);
-        result.record(0, times.t_start, y_data, obs_buf.data());
-        if (n_func > 0) {
-            result.record_expressions(0, fvals0);
-        }
-    }
+    rows.record(0, times.t_start, y_data, row_outputs(times.t_start), false);
 
     // Issue #2018: stop conditions, asked at each row recorded, and their
     // roots, registered on this run alone and taken off again before the
@@ -8125,35 +8293,9 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     // run's error-weight function while it runs. The tolerances go back to the
     // ones the setup gave CVODE when it ends, for a later run without it.
     PoleGuardWatch pole_watch;
-    struct PoleWatchOff {
-        CvodeUserData &data;
-        bool &valid;
-        void *mem;
-        SUNContext ctx;
-        double rtol;
-        double atol;
-        const std::vector<double> &atol_v;
-        int ns;
-        bool on = false;
-        ~PoleWatchOff() {
-            if (!on)
-                return;
-            try {
-                apply_cvode_tolerances(mem, ctx, rtol, atol, atol_v, ns,
-                                       data.atol_tracking.active() ? cvode_tracking_ewt : nullptr);
-            } catch (...) {
-                // CVODE still has the watch's weight function: the next run
-                // builds its solver afresh.
-                valid = false;
-            }
-            data.pole_watch = nullptr;
-        }
-    } pole_watch_off{w.user_data, w.valid, cvode_mem, w.ctx, w.rtol, w.atol, w.atol_vec, ns};
-    if (!model.pole_guards().empty()) {
-        pole_watch_off.on = true;
-        pole_watch_install(pole_watch, pole_plan_now(), w.user_data, cvode_mem, w.y, w.rtol, w.atol,
-                           w.atol_vec);
-    }
+    WarmPoleWatchOff pole_watch_off{w.user_data, w.valid, cvode_mem,  w.ctx,
+                                    w.rtol,      w.atol,  w.atol_vec, ns};
+    watch_poles(pole_watch, pole_watch_off);
     if (opts.stop_check &&
         opts.stop_check(0, times.t_start, y_data, ns, obs_buf.data(), n_obs, false)) {
         stop_met = true;
@@ -8258,23 +8400,11 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         }
 
         const double *fvals = row_outputs(t_ret);
-
-        // Copy assignment-rule function values into their fixed-species slots so
-        // the recorded species column reflects the rule, not the stale ODE
-        // value (mirrors run()'s per-point copy-back). The (func, species) pairs
-        // were resolved once into ar_copyback (GH #136); the function values came
-        // from fill_row just above (codegen or interpreted).
-        if (!ar_copyback.empty()) {
-            for (const auto &[fi, si] : ar_copyback) {
-                y_data[si] = fvals[fi];
-            }
-        }
-
         note_roundoff_row(w.cvode_mem, i, static_cast<double>(t_ret));
-        result.record(i, static_cast<double>(t_ret), y_data, obs_buf.data());
-        if (n_func > 0) {
-            result.record_expressions(i, fvals);
-        }
+        // With the assignment rules' function values copied into their
+        // fixed-species slots, so the recorded species column reflects the
+        // rule, not the stale ODE value (mirrors run()'s per-point copy-back).
+        rows.record(i, static_cast<double>(t_ret), y_data, fvals, true);
 
         last_recorded_index = i;
 
@@ -8314,34 +8444,238 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     }
 
     // ─── Write final state back to the model ─────────────────────────────────
-    {
-        auto &species = const_cast<std::vector<Species> &>(model.species());
-        for (int i = 0; i < ns; ++i) {
-            species[i].concentration = y_data[i];
-        }
-        const double final_t =
-            ((check_ss && ss_reached) || stop_met) ? t_out[last_recorded_index] : times.t_end;
-        model.set_current_time(final_t);
-        // The functions, and the parameters assignment rules set, at the state
-        // the run ends on, as run() leaves them by its refresh at each row
-        // (issue #1358). A parameter an assignment rule sets is written by the
-        // interpreter's evaluate_functions; the compiled right-hand side
-        // computes the rule in its own func[] and writes nothing back, and the
-        // rows here read the functions through fill_row without writing them
-        // either. So after a compiled run get_param read the value at load
-        // (q 1.0, where an interpreted run read 0.0183).
-        sync_model_at(final_t, y_data, ns);
-
-        // GH #210 — the warm path never computes sensitivities, so it advances
-        // the state (carry-over) without tracking dx/dθ: mark the state dirty
-        // and drop any pending seed left by an earlier sensitivity run.
-        model.set_ic_state_dirty(true);
-        model.set_advanced_since_baseline(true);
-        model.set_ssa_counts_stored(false); // concentrations again (issue #1463)
-        model.clear_pending_sens_seed();
-    }
+    leave_warm_model_at(((check_ss && ss_reached) || stop_met) ? t_out[last_recorded_index]
+                                                               : times.t_end,
+                        y_data, ns);
 
     // CVODE memory survived a full successful run — keep it warm for next call.
+    w.valid = true;
+    return result;
+}
+
+// ─── The held engine (issue #2052) ──────────────────────────────────────────
+//
+// CVODES under the held loop's Integrator interface (integrator.hpp), on the
+// warm cache. Settings are the warm cache's, given by prepare_warm; counters
+// are CVODES' own, banked across restarts by reinit_cvode and read by
+// record_solver_stats.
+class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
+  public:
+    CvodesIntegrator(Impl &impl, WarmCache &w, double t0, WallClockBudget &budget)
+        : impl_(impl), w_(w), n_(impl.model.n_species()), budget_(budget), t_restart_(t0),
+          t_now_(t0) {}
+
+    int size() const override { return n_; }
+    double time() const override { return t_now_; }
+    double *state() override { return w_.y.data(); }
+
+    // CVode toward min(tout, stop), with the stop as CVODES' stop time: it
+    // never steps past it, and returns on it at the double asked
+    // (CV_TSTOP_RETURN). With no stop any earlier one is cleared, so a stop
+    // CVODES did not return on cannot end a later call short of its target.
+    void advance(double tout, double stop) override {
+        void *mem = w_.cvode_mem;
+        const double target = std::min(tout, stop);
+        int flag = std::isfinite(stop) ? CVodeSetStopTime(mem, stop) : CVodeClearStopTime(mem);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVODES would not take the held run's stop time t = " +
+                                     std::to_string(stop) + ": flag " + std::to_string(flag));
+        sunrealtype t_ret = 0.0;
+        flag = CVode(mem, target, w_.y, &t_ret, CV_NORMAL);
+        if (flag >= 0)
+            refuse_a_clock_past_the_doubles(mem); // issue #1838
+        retry_while_advancing(mem, target, w_.y, &t_ret, flag,
+                              "while integrating to the next output point or stop", w_.user_data,
+                              [this] {
+                                  if (budget_.active())
+                                      budget_.check();
+                              });
+        if (flag < 0) {
+            rethrow_pending_callback_error(w_.user_data);
+            throw SolverFailure(cvode_failure_message(target, flag, w_.user_data),
+                                cvode_failure_flag(flag, w_.user_data));
+        }
+        stepped_ = true;
+        t_now_ = target;
+    }
+
+    void restart(double t, const double *x) override {
+        double *y = w_.y.data();
+        if (x != y)
+            std::copy(x, x + n_, y);
+        void *mem = w_.cvode_mem;
+        CVodeClearStopTime(mem);
+        const int flag = impl_.reinit_cvode(mem, t, w_.y);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
+                                     std::to_string(t) + ": flag " + std::to_string(flag));
+        t_restart_ = t;
+        t_now_ = t;
+        stepped_ = false;
+    }
+
+    // The band the warm path takes a row inside before its first step
+    // (near_output; issue #1501), after any restart.
+    bool too_close(double t) const override {
+        return !stepped_ && (t <= t_restart_ || t - t_restart_ < near_output(t_restart_, t));
+    }
+
+    // The interpreted right-hand side: CVODES' own callbacks keep counts and
+    // retry a value that is not finite on a clamped state, and neither may
+    // happen outside a step.
+    void flows(double t, const double *x, double *f) override {
+        impl_.model.compute_derivs(t, x, f);
+    }
+
+    // A compiled right-hand side reads the parameters from its own buffer.
+    void parameters_changed() override {
+        if (w_.user_data.codegen_param_values == nullptr)
+            return;
+        const auto &params = impl_.model.parameters();
+        for (std::size_t i = 0; i < params.size() && i < w_.codegen_param_buf.size(); ++i)
+            w_.codegen_param_buf[i] = params[i].value;
+    }
+
+  private:
+    Impl &impl_;
+    WarmCache &w_;
+    int n_;
+    WallClockBudget &budget_;
+    double t_restart_;
+    double t_now_;
+    bool stepped_ = false;
+};
+
+// The held loop's host on the warm path: rows by WarmRows, as run_warm records
+// them, the branch slots by NetworkModel::set_branch_values, and the
+// refusals.
+class CvodeSimulator::Impl::HeldHost final : public held::Host {
+  public:
+    HeldHost(Impl &impl, WarmCache &w, WarmRows &rows, const WarmSettings &s,
+             const std::vector<double> &branches, WallClockBudget &budget)
+        : impl_(impl), w_(w), rows_(rows), s_(s), branches_(branches), budget_(budget),
+          row_(static_cast<std::size_t>(impl.model.n_species())) {}
+
+    void flip(const std::vector<HeldFlip> &flips) override {
+        for (const HeldFlip &fl : flips) {
+            if (fl.slot < 0 || fl.slot >= static_cast<int>(branches_.size()))
+                throw std::invalid_argument("run_held: the plan flips slot " +
+                                            std::to_string(fl.slot) + " of " +
+                                            std::to_string(branches_.size()));
+            branches_[static_cast<std::size_t>(fl.slot)] = fl.value;
+        }
+        impl_.model.set_branch_values(branches_);
+        flipped_ = &flips;
+    }
+
+    // A row is recorded from a copy: its assignment-rule copy-back must not
+    // reach the state a restart is handed. The copy is the last row, which
+    // the model is left at.
+    void row(int i, double t, const double *x) override {
+        std::copy(x, x + row_.size(), row_.begin());
+        const double *fvals = rows_.outputs(t, row_.data());
+        if (i > 0)
+            impl_.note_roundoff_row(w_.cvode_mem, i, t);
+        rows_.record(i, t, row_.data(), fvals, i > 0);
+    }
+
+    void in_band(double t_now, double t, const double *x) override {
+        // A view of x: N_VDestroy leaves the data of a vector it did not make.
+        NVectorGuard v(N_VMake_Serial(static_cast<sunindextype>(row_.size()),
+                                      const_cast<double *>(x), w_.ctx));
+        refuse_an_output_inside_the_roundoff(impl_.model, t_now, v, t, s_.rtol, s_.atol,
+                                             *s_.atol_v);
+    }
+
+    // The comment from PR #2302 on issue #2052: a right-hand side that is not
+    // finite on the branches just set is refused by name, never handed to
+    // CVODES, whose account of it names neither the switch nor the species.
+    void require_finite(double t, const double *x, const double *f) override {
+        const auto n = row_.size();
+        std::size_t bad = n;
+        for (std::size_t i = 0; i < n && bad == n; ++i)
+            if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
+                bad = i;
+        if (bad == n)
+            return;
+        const auto &names = impl_.model.species_names();
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "The right-hand side is not finite at t = " << t
+            << " on the branches ";
+        if (flipped_ == nullptr || flipped_->empty()) {
+            // Python names the slots and the values the run starts on
+            // (bngsim._held_engine).
+            msg << "the run starts on";
+        } else {
+            // Python names each slot's switch (bngsim._held_engine).
+            msg << "set there (";
+            for (std::size_t k = 0; k < flipped_->size(); ++k)
+                msg << (k > 0 ? ", " : "") << "branch slot " << (*flipped_)[k].slot << " = "
+                    << (*flipped_)[k].value;
+            msg << ")";
+        }
+        msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
+            << x[bad]
+            << ". The held engine refuses it rather than hand it to the integrator: the branch "
+               "the model takes there cannot be evaluated at this state.";
+        throw SolverFailure(msg.str(), "branch_not_finite");
+    }
+
+    void tick() override {
+        if (budget_.active())
+            budget_.check();
+    }
+
+    const double *last_row() const { return row_.data(); }
+
+  private:
+    Impl &impl_;
+    WarmCache &w_;
+    WarmRows &rows_;
+    const WarmSettings &s_;
+    std::vector<double> branches_;
+    WallClockBudget &budget_;
+    std::vector<double> row_;
+    const std::vector<HeldFlip> *flipped_ = nullptr;
+};
+
+// A held run on the warm cache (issue #2052). Its steps are run_warm's, shared
+// with it (prepare_warm, begin_warm_run, WarmRows, watch_poles,
+// leave_warm_model_at), so a plan with no instants and no stops runs as
+// run_warm runs, to the bit; between them the loop is held::run.
+Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions &opts,
+                                      const HeldPlan &plan, bool use_sparse) {
+    const int ns = model.n_species();
+    // The branches just after the start, before the cache reads the
+    // parameters.
+    if (!plan.branches.empty())
+        model.set_branch_values(plan.branches);
+
+    const WarmSettings settings = prepare_warm(times, opts, use_sparse);
+    WarmCache &w = *warm;
+    begin_warm_run(times, opts, settings);
+    KeepWarmRoundoffSteps keep_roundoff_steps_on_exit{*this, w};
+    KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
+
+    WallClockBudget budget(opts.timeout_seconds);
+    w.user_data.budget = budget;
+    w.user_data.rhs_calls = 0;
+
+    const std::vector<double> t_out = times.output_times();
+    Result result;
+    WarmRows rows(model, w, result, opts, static_cast<int>(t_out.size()));
+
+    PoleGuardWatch pole_watch;
+    WarmPoleWatchOff pole_watch_off{w.user_data, w.valid, w.cvode_mem, w.ctx,
+                                    w.rtol,      w.atol,  w.atol_vec,  ns};
+    watch_poles(pole_watch, pole_watch_off);
+
+    CvodesIntegrator integ(*this, w, times.t_start, budget);
+    HeldHost host(*this, w, rows, settings, plan.branches, budget);
+    held::run(integ, host, plan, t_out);
+
+    record_solver_stats(w.cvode_mem, w.LS, result);
+    leave_warm_model_at(times.t_end, host.last_row(), ns);
     w.valid = true;
     return result;
 }
@@ -19889,6 +20223,119 @@ static std::string on_the_runs_clock(const std::string &what, double origin) {
 template <class Failure>
 [[noreturn]] static void rethrow_on_the_runs_clock(const Failure &e, double origin) {
     throw Failure(on_the_runs_clock(e.what(), origin));
+}
+
+// What the held engine does not take yet (issue #2052). Python refuses each by
+// name before a run reaches here (bngsim._held_engine); this is the backstop,
+// so that a caller of the core cannot step over a switch or hand the run to
+// run()'s machinery for one.
+static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOptions &opts,
+                                      const HeldPlan &plan) {
+    const char *what = nullptr;
+    // A loader's discontinuity triggers (SBML marks its time conditions so)
+    // are left alone: the held engine registers no root, and its plan holds
+    // the instants those triggers would have found.
+    if (model.n_events() > 0)
+        what = "an event";
+    else if (!opts.crossing_stops.empty() || !opts.crossing_probes.empty())
+        what = "crossing stops";
+    else if (!opts.sensitivity.param_names.empty() || !opts.sensitivity.ic_species_names.empty() ||
+             !opts.sensitivity.switch_times.empty() ||
+             !opts.sensitivity.state_switch_conditions.empty())
+        what = "forward sensitivities or state-switch conditions";
+    else if (opts.stop_check || !opts.stop_roots.empty())
+        what = "a stop condition";
+    else if (opts.steady_state)
+        what = "a steady-state stop";
+    else if (opts.jacobian == "jax")
+        what = "the JAX Jacobian";
+    else if (model.n_species() == 0)
+        what = "a model with no species";
+    else if (plan.branches.size() != model.branch_values().size())
+        what = "a plan whose branches do not match the model's slots";
+    if (what != nullptr)
+        throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what +
+                                    " (issue #2052)");
+}
+
+Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts,
+                                const HeldPlan &plan) {
+    auto &model = impl_->model;
+    // As run() begins (see there): a run that raises before it integrates
+    // took no step.
+    impl_->last_run_roundoff_steps = 0;
+    impl_->last_run_roundoff_first_row = -1;
+    impl_->last_run_roundoff_spacing = 0.0;
+    const int ns = model.n_species();
+    refuse_on_the_held_engine(model, opts, plan);
+    model.ssa_counts_to_concentrations(times.t_start);
+    if (opts.force_dense_linear_solver && opts.force_sparse_linear_solver) {
+        throw std::invalid_argument(
+            "force_dense_linear_solver and force_sparse_linear_solver are mutually "
+            "exclusive; set at most one. Leave both false for the size/density "
+            "auto-selection.");
+    }
+    times.require_walkable("CvodeSimulator::run_held");
+    validate_atol_vector(impl_->resolve_atol_vec(opts), ns, "run_held()");
+    validate_atol_tracking(opts.atol_track_decades, impl_->resolve_atol_vec(opts), ns,
+                           "run_held()");
+    require_steppable_ode_span(times);
+    g_rhs_ended_call = false;
+    g_pole_ended_call = false;
+    const QuietSolverErrors quiet(opts.quiet_solver_errors);
+
+    // A run far from t = 0 is integrated on its own clock where nothing in it
+    // reads the clock, as run() does (issue #1681): here, a plan with no
+    // instant and no stop on a model whose functions do not read the time.
+    // A plan's instants are on the absolute clock, which such a run keeps,
+    // as run() keeps it for a model that reads it.
+    if (const double origin = ode_elapsed_clock_origin(times);
+        origin != 0.0 && plan.instants.empty() && plan.stops.empty() &&
+        !model.functions_use_time()) {
+        const std::vector<double> asked = times.output_times();
+        TimeSpec elapsed = times;
+        elapsed.sample_times = asked;
+        std::vector<double> origins;
+        for (double o = origin; o != 0.0; o = ode_elapsed_clock_origin(elapsed)) {
+            // See run(): a run that keeps moving is a bug in the origin.
+            if (origins.size() == 4096)
+                throw std::logic_error("CvodeSimulator::run_held: a far run was moved 4096 "
+                                       "times onto its own clock without settling; this is "
+                                       "a bug in ode_elapsed_clock_origin");
+            origins.push_back(o);
+            elapsed.t_start -= o;
+            elapsed.t_end -= o;
+            for (double &x : elapsed.sample_times)
+                x -= o;
+        }
+        const auto back = [&origins](double t) {
+            for (auto o = origins.rbegin(); o != origins.rend(); ++o)
+                t += *o;
+            return t;
+        };
+        try {
+            Result result = run_held(elapsed, opts, plan);
+            for (int i = 0; i < result.n_times(); ++i)
+                result.set_time(i, asked[static_cast<std::size_t>(i)]);
+            model.set_current_time(back(model.current_time()));
+            return result;
+        } catch (const SolverFailure &e) {
+            throw SolverFailure(on_the_runs_clock(e.what(), back(0.0)), e.flag_name());
+        } catch (const std::runtime_error &e) {
+            if (typeid(e) != typeid(std::runtime_error))
+                throw;
+            rethrow_on_the_runs_clock(e, back(0.0));
+        }
+    }
+
+    const double rtol = (opts.rtol > 0) ? opts.rtol : impl_->rtol;
+    const double atol = (opts.atol > 0) ? opts.atol : impl_->atol;
+    impl_->run_rtol = rtol;
+    impl_->run_reads_clock_known = -1;
+    impl_->run_atol = atol;
+    impl_->run_atol_vec = impl_->resolve_atol_vec(opts);
+    impl_->run_t_start = times.t_start;
+    return impl_->run_held(times, opts, plan, impl_->choose_use_sparse(opts, ns));
 }
 
 Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {

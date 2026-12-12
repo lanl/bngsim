@@ -84,6 +84,12 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "src/cvode_simulator.cpp",
     "src/crossing_record.hpp",
     "include/bngsim/nonneg_clamp.hpp",
+    # The held engine (#2052): its run loop, the integrator interface it is
+    # written against, and its plan.
+    "src/held_engine.cpp",
+    "src/held_engine.hpp",
+    "src/integrator.hpp",
+    "include/bngsim/held.hpp",
 )
 
 #: Files the integrator reads part of, each with the line its part starts at:
@@ -780,7 +786,7 @@ def test_not_yet_pinned_holds_exactly_the_rows_not_pinned():
     "file, says",
     [
         ("src/cvode_simulator.cpp", "`kTermEps` is not in src/cvode_simulator.cpp"),
-        ("src/held_engine.hpp", "src/held_engine.hpp is not one of INTEGRATOR_SOURCES"),
+        ("src/steady_state.cpp", "src/steady_state.cpp is not one of INTEGRATOR_SOURCES"),
     ],
     ids=["a-file-it-is-not-in", "a-file-outside-the-list"],
 )

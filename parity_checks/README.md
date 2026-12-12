@@ -24,6 +24,7 @@ benchmarking (`benchmarks/`).
 | [`codegen_sympy`](codegen_sympy/) | .net, SBML | analytic Jacobian (ExprTk and C), sensitivity RHS, output sensitivities | the SymPy string translators `bngsim._expr_sympy` replaced: byte-identity of combined C sources and ExprTk derivatives, bit-identical evaluation of every changed derivative at sampled states, and central-difference agreement against the compiled RHS (issue #2047, phase 2.6 of #1781) |
 | [`switch_table`](switch_table/) | .net, SBML | every comparison and kink | today's code: each condition it roots on or stops at is a switch of the table, and each switch it has no surface for has a reason; the discontinuity suite's declared switches (issue #1922, phase 2.5 of #1781) |
 | [`crossing_schedule`](crossing_schedule/) | .net, SBML | time & counter-clock crossing schedules and sensitivities | today's `find_discontinuities` and `compute_switch_time_sens` over the model corpus and discontinuity suite, finite-difference sensitivities, zero-SymPy run-time check, and `to_c` / ExprTk emitter verification (issue #2050, phase 3.3 of #1781) |
+| [`held_engine`](held_engine/) | .net, SBML | ODE, on the held engine (`switches="held"`) | today's engine: every model with no switch run on both to the bit, models with time switches to tolerance, and each refusal counted by its code (issue #2052, phase 3.5 of #1781) |
 | [`_core`](_core/) | — | — | shared contracts only, **no models** |
 
 Each suite is self-contained: its own vendored `models/`, a spec manifest, an

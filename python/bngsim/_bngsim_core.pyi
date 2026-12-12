@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldFlip', 'HeldInstant', 'HeldPlan', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -19,6 +19,10 @@ class CvodeSimulator:
     def run(self, times: TimeSpec, opts: SolverOptions = ...) -> ResultCore:
         """
         Run ODE simulation (releases GIL)
+        """
+    def run_held(self, times: TimeSpec, opts: SolverOptions, plan: HeldPlan) -> ResultCore:
+        """
+        Run a held copy on the held engine by its plan (releases GIL)
         """
     def set_max_steps(self, max_steps: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -36,6 +40,66 @@ class CvodeSimulator:
         """
         What the non-finite retry put back on the trajectory the last run that returned left, one byte per species, for a run that continues it.
         """
+class HeldFlip:
+    in_rhs: bool
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True) -> None:
+        ...
+    @property
+    def slot(self) -> int:
+        ...
+    @slot.setter
+    def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def value(self) -> float:
+        ...
+    @value.setter
+    def value(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class HeldInstant:
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def flips(self) -> list[HeldFlip]:
+        ...
+    @flips.setter
+    def flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def t(self) -> float:
+        ...
+    @t.setter
+    def t(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class HeldPlan:
+    def __init__(self) -> None:
+        ...
+    @property
+    def branches(self) -> list[float]:
+        ...
+    @branches.setter
+    def branches(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def instants(self) -> list[HeldInstant]:
+        ...
+    @instants.setter
+    def instants(self, arg0: collections.abc.Sequence[HeldInstant]) -> None:
+        ...
+    @property
+    def stops(self) -> list[float]:
+        ...
+    @stops.setter
+    def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
 class ModelBuilder:
     def __init__(self) -> None:
         ...

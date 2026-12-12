@@ -169,6 +169,7 @@ LEFT_OUT = (
     "Simulator(sensitivity_ic)",
     "Simulator(sensitivity_method)",
     "Simulator(strict_ssa)",
+    "Simulator(switches)",
     "Simulator(traversal_limit)",
     "Simulator(xml_path)",
     "Simulator.parameter_scan(atol)",

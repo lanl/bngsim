@@ -1,0 +1,503 @@
+"""The held engine: a run on the held copy of a model (issue #2052).
+
+Phase 3.5 of the integrator refactor (#1781). ``Simulator(model,
+switches="held")`` runs the held copy of the model (``bngsim._held``, issue
+#2051), whose switches read one branch slot each, on its own run loop
+(``src/held_engine.cpp``). Before each run this module works out the run's
+plan from the crossing schedule (``bngsim._crossing_schedule``, issue #2050):
+the value of every slot just after the start, and the instants in the run
+where a slot changes, each with the value it takes just after the instant
+(contract G7 step 2). The loop stops on each instant exactly, sets the slots
+and restarts there.
+
+What it takes is switches on the time and on parameters, in functions and
+derived parameters. Everything else is refused by name, each with a code of
+its own, before the run: a switch on a counter clock (``held.clock_switch``,
+#2054), on the state (``held.state_switch``, #2055), on the time where the
+schedule cannot place its crossings and a root would have to find them
+(``held.time_root``, #2055), an event (``held.event``, #2056), and what the
+engine does not take yet (``held.not_supported``). The engine never steps over
+a switch and never hands a run to today's engine.
+
+The plan reads no SymPy: the schedule is evaluated in ExprTk, and each slot's
+value is its probe read on the model as loaded. See
+``docs/development/held-engine.md``.
+"""
+
+from __future__ import annotations
+
+import copy
+import functools
+import math
+import re
+import warnings
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from ._exceptions import NotSupportedError, SimulationError
+
+if TYPE_CHECKING:
+    from ._model import Model
+
+#: The values ``Simulator(switches=...)`` takes.
+SWITCHES = ("live", "held")
+
+#: How many of the branches a run starts on its refusal of a right-hand side
+#: that is not finite there names: a message, not a decision.
+_NAMED = 8
+
+#: The constructs whose slot holds 1 or 0, by side (bngsim._held).
+_TWO_STATE = frozenset(("compare", "truth", "equal", "not_equal"))
+
+#: Where a slot holds a switch (bngsim._held._HELD_WHERE).
+_HELD_WHERE = ("function", "parameter")
+
+#: The Python-side state of a Model that describes how its rows are reported
+#: and where it stands, carried from the model given to its held copy: the
+#: same as Model.clone carries, less what was made from the model's texts (the
+#: compiled right-hand side, the Jacobian, the output sensitivities, the
+#: crossing caches), which the held copy's texts replace.
+_CARRIED_COPIED = (
+    "_loaded_params",
+    "_ar_report_map",
+    "_varvol_conc_map",
+    "_varvol_amount_map",
+    "_varvol_ar_conc_map",
+    "_varvol_ar_amount_map",
+    "_varvol_target_amount_map",
+    "_varvol_event_resize_map",
+    "_frozen_params",
+)
+_CARRIED_SHARED = (
+    "_loaded_state",
+    "_loaded_attachment",
+    "_maybe_pinned",
+    "_last_run_end",
+    "_source_text",
+    "_edits",
+    "_sbml_record",
+    "_ssa_issues",
+)
+
+
+def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
+    return NotSupportedError(message, code=code, details=details or None)
+
+
+def _same(a: float, b: float) -> bool:
+    """Whether two slot values are one value, NaN included."""
+    return a == b or (math.isnan(a) and math.isnan(b))
+
+
+class HeldEngine:
+    """The held copy of a model, its crossing schedule, and the plans of its
+    runs. Raises :class:`NotSupportedError` for a model the engine does not
+    take, by name and with the code of the reason."""
+
+    def __init__(
+        self,
+        model: Model,
+        method: str,
+        *,
+        jacobian: str = "auto",
+        sensitivity_params: Sequence[str] | None = None,
+        sensitivity_ic: Sequence[str] | None = None,
+    ) -> None:
+        from ._crossing_schedule import crossing_schedule
+        from ._held import HeldCopyError, held_model
+
+        if method != "ode":
+            raise _refuse(
+                "held.not_supported",
+                f"switches='held' runs the ODE engine only, and this Simulator's method is "
+                f"{method!r}. Leave switches out, or pass method='ode'.",
+                method=method,
+            )
+        if sensitivity_params or sensitivity_ic:
+            raise _refuse(
+                "held.not_supported",
+                "switches='held' does not compute forward sensitivities yet (issue #2052 "
+                "builds its plain runs first). Leave switches out for a sensitivity run.",
+            )
+        if jacobian == "jax":
+            raise _refuse(
+                "held.not_supported",
+                "switches='held' does not take jacobian='jax'. Pass another jacobian.",
+            )
+        core = model._core
+        if core.n_events:
+            raise _refuse(
+                "held.event",
+                f"switches='held' does not run a model with events yet (issue #2056); "
+                f"this model has {core.n_events}. Leave switches out.",
+                events=int(core.n_events),
+            )
+        with warnings.catch_warnings():
+            # The table's own notes (an unread name, say) are today's engine's
+            # to give, and the run gives them.
+            warnings.simplefilter("ignore")
+            try:
+                held = held_model(model)
+            except HeldCopyError as e:
+                raise _refuse(
+                    "held.not_supported",
+                    f"switches='held' cannot make the held copy of this model: {e}",
+                ) from e
+        table = held.table
+        for s in table:
+            self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
+            if s.where.startswith("event"):
+                raise _refuse(
+                    "held.event",
+                    f"switches='held' does not run a model with events yet (issue #2056): "
+                    f"{self_desc} is in an event.",
+                    switch=s.id,
+                )
+            if s.reads == "clock":
+                raise _refuse(
+                    "held.clock_switch",
+                    f"switches='held' does not take a switch on a counter clock yet (issue "
+                    f"#2054): {self_desc} reads one. Leave switches out.",
+                    switch=s.id,
+                    owner=s.owner,
+                )
+            if s.reads == "state":
+                raise _refuse(
+                    "held.state_switch",
+                    f"switches='held' does not take a switch on the state yet (issue #2055): "
+                    f"{self_desc} reads the state. Leave switches out.",
+                    switch=s.id,
+                    owner=s.owner,
+                )
+            if s.where not in _HELD_WHERE or s.delayed:
+                raise _refuse(
+                    "held.not_supported",
+                    f"switches='held' does not take {self_desc}"
+                    + (", which reads a delayed value" if s.delayed else "")
+                    + ". Leave switches out.",
+                    switch=s.id,
+                    owner=s.owner,
+                )
+        schedule = crossing_schedule(model, table=table)
+        for sw in schedule.switches:
+            if sw.form == "root_on_t":
+                raise _refuse(
+                    "held.time_root",
+                    f"switches='held' cannot place the crossings of switch {sw.switch_id} "
+                    f"({sw.construct} in {sw.where} {sw.owner!r}) on the time ahead of the run "
+                    f"({sw.reason or 'no closed form'}); a root would have to find them, "
+                    f"which the engine does not do yet (issue #2055). Leave switches out.",
+                    switch=sw.switch_id,
+                    owner=sw.owner,
+                )
+
+        self.source = model
+        self.held = held
+        self.schedule = schedule
+        self.slots = held.slots
+        self._slot_of = {s.switch: k for k, s in enumerate(held.slots)}
+        self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
+        self._two_state = [s.construct in _TWO_STATE for s in held.slots]
+        self.model = held.model
+        _carry(model, self.model)
+
+    # ── The plan ──────────────────────────────────────────────────────────────
+
+    def plan(self, t_start: float, t_end: float, state: Sequence[float]):
+        """The plan of a run over ``(t_start, t_end]`` from ``state``: a
+        :class:`bngsim._bngsim_core.HeldPlan`."""
+        from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
+
+        out = HeldPlan()
+        n = len(self.slots)
+        if n == 0 and not self.schedule.pulses:
+            return out
+        live = self.held._live
+        y = [float(v) for v in state]
+        ev = self.schedule.evaluate(
+            live,
+            t_start,
+            t_end,
+            t_ref=t_start,
+            state=y,
+            include_non_rhs=True,
+            include_triggers=False,
+            include_touches=True,
+        )
+        self._refuse_over_budget(ev, t_start, t_end)
+        out.stops = [float(t) for t in ev.pulses]
+        if n == 0:
+            return out
+
+        # Each slot's own crossings: it holds one value between two of them.
+        times: list[list[float]] = [[] for _ in range(n)]
+        touch: list[dict[float, bool]] = [{} for _ in range(n)]
+        for c in ev.crossings:
+            k = self._slot_of.get(c.switch_id)
+            if k is None:
+                continue
+            if not times[k] or times[k][-1] != c.time:
+                times[k].append(float(c.time))
+                touch[k][float(c.time)] = bool(c.touch)
+            else:
+                touch[k][float(c.time)] = touch[k][float(c.time)] and bool(c.touch)
+        beyond = self._next_after_end(live, y, t_start, t_end, times)
+
+        probes: dict[float, list[float]] = {}
+
+        def probe(t: float, k: int) -> float:
+            got = probes.get(t)
+            if got is None:
+                got = list(live._evaluate_probes(t, y))
+                probes[t] = got
+            return float(got[k])
+
+        start: list[float] = []
+        changes: dict[float, list[tuple[int, float]]] = {}
+        for k in range(n):
+            ts = times[k]
+            # (a, b, b_is_crossing) for each piece the slot is constant on.
+            bounds = [t_start, *ts]
+            values: list[float] = []
+            for j, a in enumerate(bounds):
+                if j + 1 < len(bounds):
+                    b, crossing = bounds[j + 1], True
+                elif ts and ts[-1] == t_end:
+                    b, crossing = beyond[k], beyond[k] > t_end
+                else:
+                    b, crossing = t_end, False
+                values.append(self._value_on(k, a, b, crossing, j, values, touch[k], probe))
+            start.append(values[0])
+            for j, t in enumerate(ts):
+                if not _same(values[j + 1], values[j]):
+                    changes.setdefault(t, []).append((k, values[j + 1]))
+        out.branches = start
+        instants = []
+        for t in sorted(changes):
+            instants.append(
+                HeldInstant(t, [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in changes[t]])
+            )
+        out.instants = instants
+        return out
+
+    def _value_on(self, k, a, b, crossing, j, values, touches, probe) -> float:
+        """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
+        side that holds just after ``a`` (contract G7 step 2), read off the
+        slot's probe inside the piece, never on a crossing."""
+        if not crossing:
+            # b is the run's end, not one of the slot's crossings: the slot
+            # holds its value there.
+            return probe(b, k)
+        m = a + (b - a) / 2
+        if a < m < b:
+            return probe(m, k)
+        # No double between two instants a double apart (contract D2 (a)).
+        if j == 0:
+            # The run's start and the slot's first crossing: the start is all
+            # there is of the piece, and the slot is read there.
+            return probe(a, k)
+        if touches.get(a, False):
+            return values[j - 1]
+        if self._two_state[k]:
+            return 1.0 - values[j - 1] if values[j - 1] in (0.0, 1.0) else values[j - 1]
+        sw = self.held.table[self.slots[k].switch]
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' cannot tell the value switch {sw.id} ({sw.construct} in "
+            f"{sw.where} {sw.owner!r}) takes between its crossings at t = {a!r} and "
+            f"t = {b!r}: they are a double apart, and the switch takes more than two values.",
+            switch=sw.id,
+        )
+
+    def _next_after_end(self, live, y, t_start, t_end, times) -> list[float]:
+        """For each slot with a crossing on the run's end, its next crossing
+        after it (or a time after it with none in between): the side after the
+        end is the row's there (contract D1 (a))."""
+        n = len(times)
+        out = [t_end] * n
+        on_end = [k for k in range(n) if times[k] and times[k][-1] == t_end]
+        if not on_end:
+            return out
+        wanted = {self.slots[k].switch for k in on_end}
+        # Looked for over a span as long as the run's, halved while a slot's
+        # switch crosses past the schedule's budget there: any time after the
+        # end and before the next crossing reads the side after the end.
+        span = t_end - t_start
+        while True:
+            far = t_end + span
+            if not math.isfinite(far) or not far > t_end:
+                far = math.nextafter(t_end, math.inf)
+            ev = self.schedule.evaluate(
+                live,
+                t_end,
+                far,
+                t_ref=t_start,
+                state=y,
+                include_non_rhs=True,
+                include_triggers=False,
+                include_touches=True,
+            )
+            over = {ob.switch_id for ob in ev.over_budget} & wanted
+            if not over:
+                break
+            if far == math.nextafter(t_end, math.inf):
+                self._refuse_over_budget(ev, t_end, far)
+            span /= 2
+        nxt: dict[int, float] = {}
+        for c in ev.crossings:
+            k = self._slot_of.get(c.switch_id)
+            if k is not None and k not in nxt and c.time > t_end:
+                nxt[k] = float(c.time)
+        for k in on_end:
+            out[k] = nxt.get(k, far)
+        return out
+
+    def _refuse_over_budget(self, ev, t_start: float, t_end: float) -> None:
+        if not ev.over_budget:
+            return
+        ob = ev.over_budget[0]
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' would stop at about {ob.estimated_count} crossings of switch "
+            f"{ob.switch_id} (in {ob.owner!r}) over ({t_start!r}, {t_end!r}], past the "
+            f"run's budget of stops. Run a shorter span, or leave switches out.",
+            switch=ob.switch_id,
+            owner=ob.owner,
+        )
+
+    # ── Keeping the model given and the held copy in step ─────────────────────
+
+    def sync_in(self) -> None:
+        """Carry what was set on the model given since the last run into the
+        held copy: its parameters, its state, its clock and its flags.
+
+        A derived parameter given a value on the model given is no longer
+        derived there while the value differs from its expression's (an
+        override, issue #188), and the held copy is given the same value, so
+        it stays put when what it was derived from moves. One that is derived
+        again (written back to its expression's value) is written so here too,
+        once the parameters it reads are carried, which lifts the override."""
+        src, dst = self.source._core, self.model._core
+        params = [
+            (name, bool(derived), float(v))
+            for name, internal, derived, v in zip(
+                src.param_names,
+                src.param_is_internal,
+                src.param_is_expression,
+                src.get_param_values(),
+                strict=True,
+            )
+            if not internal
+        ]
+        derived_here = dict(zip(dst.param_names, dst.param_is_expression, strict=True))
+        # The parameters set here, then those given a value since, once what
+        # they are derived from is carried, then those derived again.
+        for here in (False, True):
+            for name, derived, v in params:
+                if (
+                    not derived
+                    and bool(derived_here[name]) == here
+                    and not _same(float(dst.get_param(name)), v)
+                ):
+                    self.held.set_param(name, v)
+        for name, derived, v in params:
+            if derived and not _same(float(dst.get_param(name)), v):
+                self.held.set_param(name, v)
+        _copy_state(src, dst)
+        self.model._last_run_end = self.source._last_run_end
+        self.model._conc_set = _copied(self.source._conc_set)
+        self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+
+    def sync_out(self) -> None:
+        """Leave the model given where the run left the held copy."""
+        _copy_state(self.model._core, self.source._core)
+        self.source._last_run_end = self.model._last_run_end
+        self.source._conc_set = _copied(self.model._conc_set)
+        self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
+
+    # ── The run ───────────────────────────────────────────────────────────────
+
+    def run_core(self, sim, times, opts):
+        """``sim.run_held`` over ``times`` by this run's plan, in place of
+        ``sim.run``."""
+        if opts.steady_state:
+            raise _refuse(
+                "held.not_supported",
+                "switches='held' does not take steady_state=True yet. Leave switches out.",
+            )
+        state = self.model._core.get_state()
+        plan = self.plan(float(times.t_start), float(times.t_end), state)
+        try:
+            return sim.run_held(times, opts, plan)
+        except SimulationError as e:
+            if e.code != "solver.branch_not_finite":
+                raise
+            raise SimulationError(
+                self._named(str(e), list(plan.branches)),
+                code=e.code,
+                details=e.details,
+                remedies=e.remedies,
+            ) from e
+
+    def _named(self, message: str, start: Sequence[float]) -> str:
+        """``message`` with each branch slot named by its switch, and the
+        branches the run starts on (``start``) listed where it names them."""
+
+        def switch(k: int) -> str:
+            s = self.held.table[self.slots[k].switch]
+            return f"switch {s.id}, {s.construct} in {s.where} {s.owner!r},"
+
+        def name(m: re.Match) -> str:
+            k = int(m.group(1))
+            return switch(k) if 0 <= k < len(self.slots) else m.group(0)
+
+        out = re.sub(r"branch slot (\d+)", name, message)
+        if start:
+            listed = ", ".join(f"{switch(k)} = {v:.17g}" for k, v in enumerate(start[:_NAMED]))
+            if len(start) > _NAMED:
+                listed += f", and {len(start) - _NAMED} more"
+            out = out.replace("the run starts on", f"the run starts on ({listed})", 1)
+        return out
+
+
+def _copied(value):
+    return None if value is None else copy.copy(value)
+
+
+def _copy_state(src, dst) -> None:
+    """``src``'s species, clock and carry-over flags onto ``dst``."""
+    state = src.get_state()
+    if list(dst.get_state()) != list(state):
+        dst.set_state(state)
+    dst.current_time = float(src.current_time)
+    dst.ic_state_dirty = bool(src.ic_state_dirty)
+    dst.advanced_since_baseline = bool(src.advanced_since_baseline)
+    dst.ssa_counts_stored = bool(src.ssa_counts_stored)
+
+
+def _carry(source: Model, held: Model) -> None:
+    """The Python-side state of ``source`` that the held copy reports by."""
+    for name in _CARRIED_COPIED:
+        setattr(held, name, copy.copy(getattr(source, name)))
+    for name in _CARRIED_SHARED:
+        setattr(held, name, getattr(source, name))
+    held._source = copy.deepcopy(source._source)
+    held._conc_set = _copied(source._conc_set)
+    held._baseline_conc_set = _copied(source._baseline_conc_set)
+
+
+def synced(run):
+    """``Simulator.run`` on the held engine: the model given carried into the
+    held copy before it, and the held copy's end left on the model after it,
+    raised or returned."""
+
+    @functools.wraps(run)
+    def wrapper(self, *args, **kwargs):
+        engine = self._held
+        engine.sync_in()
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            engine.sync_out()
+
+    return wrapper
