@@ -153,12 +153,29 @@ def check_one(path: str, live_only: bool, sens: int = 0) -> dict:
     if live is not None and not row["same"]:
         a, b = np.asarray(live.species), np.asarray(held.species)
         if a.shape == b.shape:
-            scale = np.maximum(np.abs(a), np.abs(b))
-            with np.errstate(divide="ignore", invalid="ignore"):
-                rel = np.where(scale > 0, np.abs(a - b) / scale, 0.0)
-            row["max_rel"] = float(np.nanmax(rel)) if rel.size else 0.0
-            row["max_abs"] = float(np.nanmax(np.abs(a - b))) if a.size else 0.0
+            row["max_rel"], row["max_abs"] = _gap(a, b)
+        if columns:
+            pairs = [
+                (np.asarray(getattr(live, name)), np.asarray(getattr(held, name)))
+                for name in ("sensitivities", "sensitivities_ic")
+                if getattr(live, "has_" + name, False) and getattr(held, "has_" + name, False)
+            ]
+            if pairs and all(x.shape == y.shape for x, y in pairs):
+                gaps = [_gap(x, y) for x, y in pairs]
+                row["max_rel_columns"] = max(g[0] for g in gaps)
     return row
+
+
+def _gap(a, b) -> tuple[float, float]:
+    """The largest relative and absolute gaps between two arrays."""
+    import numpy as np
+
+    scale = np.maximum(np.abs(a), np.abs(b))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = np.where(scale > 0, np.abs(a - b) / scale, 0.0)
+    if not a.size:
+        return 0.0, 0.0
+    return float(np.nanmax(rel)), float(np.nanmax(np.abs(a - b)))
 
 
 def _run_one(path: str, live_only: bool, timeout: float, sens: int = 0) -> dict:
@@ -190,8 +207,9 @@ def summarize(rows: list[dict], against: list[dict] | None = None) -> tuple[str,
             f"{sum(refused.values())} refused by the held engine: "
             + ", ".join(f"{k} {v}" for k, v in refused.most_common())
         )
-        plain = [r for r in ran if r.get("slots") == 0]
-        switched = [r for r in ran if r.get("slots")]
+        # A model one engine failed on is counted below, not as run on both.
+        plain = [r for r in ran if r.get("slots") == 0 and "live" in r]
+        switched = [r for r in ran if r.get("slots") and "live" in r]
         plain_differ = [r for r in plain if not r.get("same")]
         lines.append(
             f"{len(plain)} models with no switch ran on both: "
@@ -204,6 +222,12 @@ def summarize(rows: list[dict], against: list[dict] | None = None) -> tuple[str,
             + (
                 f"; the rest differ by at most {max(r.get('max_rel', 0) for r in switched):.3g} "
                 "relatively"
+                + (
+                    f", and their columns by at most "
+                    f"{max(r.get('max_rel_columns', 0) for r in switched):.3g}"
+                    if any("max_rel_columns" in r for r in switched)
+                    else ""
+                )
                 if len(switched) > same
                 else ""
             )
