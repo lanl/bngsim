@@ -356,6 +356,82 @@ def test_l3_verdict_fails_a_conversion_that_lets_the_reservoir_drift() -> None:
     assert not _scale_aware_verdict(src, drift)["passed"]
 
 
+# ─── L3 decides a non-finite cell before any tolerance (issue #2304) ────────
+# The rule of the parity kernel's fingerprint comparison: the same blow-up on
+# both sides (both NaN, or the same signed infinity) is agreement, and any other
+# cell touching a non-finite value is a divergence.
+
+_INF, _NAN = np.inf, np.nan
+_TWO_SIDED = [
+    (_INF, -_INF),
+    (-_INF, _INF),
+    (_NAN, _INF),
+    (_INF, _NAN),
+    (_NAN, -_INF),
+    (-_INF, _NAN),
+]
+
+
+def _pool_and_riser(pool: float) -> np.ndarray:
+    """A pool at ``pool`` beside a species rising to 99.3 over 11 points. Beside
+    1e6 the species is under the significance floor (99.3 < 1e-3 x 1e6)."""
+    t = np.linspace(0.0, 1.0, 11)[:, None]
+    return np.hstack([np.full_like(t, pool), 1e2 * (1.0 - np.exp(-5.0 * t))])
+
+
+@pytest.mark.parametrize("va, vb", _TWO_SIDED)
+def test_l3_verdict_fails_two_different_nonfinite_values_below_the_dynamic_range(va, vb) -> None:
+    """One cell of a sub-significant column, non-finite on both sides but
+    differently: a fail of exactly that cell (every other cell is identical).
+    Before #2304 only a cell finite on one side was held, and this one was
+    forgiven as below the dynamic range."""
+    a, b = _pool_and_riser(1e6), _pool_and_riser(1e6)
+    a[-1, 1], b[-1, 1] = va, vb
+    v = _scale_aware_verdict(a, b)
+    assert not v["passed"]
+    assert v["n_fail"] == 1 and v["max_abs"] == np.inf
+
+
+@pytest.mark.parametrize("va, vb", [(_INF, -_INF), (_NAN, _INF)])
+def test_l3_verdict_fails_a_column_of_different_nonfinite_values_throughout(va, vb) -> None:
+    """A column non-finite on both sides at every point, differently: its peak
+    over finite cells is 0, and each of its 11 cells fails on the non-finite rule
+    alone. Before #2304 the verdict passed."""
+    a, b = _pool_and_riser(1e3), _pool_and_riser(1e3)
+    a[:, 1], b[:, 1] = va, vb
+    v = _scale_aware_verdict(a, b)
+    assert not v["passed"]
+    assert v["n_fail"] == 11
+
+
+@pytest.mark.parametrize("same", [_INF, -_INF])
+def test_l3_verdict_reads_the_same_infinity_on_both_sides_as_both_nan(same) -> None:
+    """Metamorphic: a cell the two runs report as the same blow-up carries no
+    difference, so NaN/NaN swapped for the same signed infinity changes no key of
+    the verdict, and with every other cell identical it passes with no failing
+    cell. The column is significant (99.3 beside 1e3). Before #2304 inf against
+    inf had a difference of NaN, read as inf, and failed.
+
+    Nor does such a cell hide a divergence beside it: a species held at 20 that
+    the other side has at 24 in every row, beside a pool at 1e3, is 1/6 of its
+    peak apart (past the 0.05 ceiling) in a significant column, so its 10 finite
+    cells fail with the 11th NaN/NaN or the same infinity alike."""
+    a, b = _pool_and_riser(1e3), _pool_and_riser(1e3)
+    a[-1, 1] = b[-1, 1] = np.nan
+    v_nan = _scale_aware_verdict(a, b)
+    assert v_nan["passed"] and v_nan["n_fail"] == 0
+    a[-1, 1] = b[-1, 1] = same
+    assert _scale_aware_verdict(a, b) == v_nan
+
+    a = np.column_stack([np.full(11, 1e3), np.full(11, 20.0)])
+    b = np.column_stack([np.full(11, 1e3), np.full(11, 24.0)])
+    a[7, 1] = b[7, 1] = np.nan
+    v_nan = _scale_aware_verdict(a, b)
+    assert not v_nan["passed"] and v_nan["n_fail"] == 10
+    a[7, 1] = b[7, 1] = same
+    assert _scale_aware_verdict(a, b) == v_nan
+
+
 @pytest.mark.skipif(not _SMITH.is_file(), reason="Smith2013 benchmark not present")
 def test_strict_refusal_returns_failed_report_not_exception() -> None:
     # Under strict mode the converter refuses an unfaithful conversion; the

@@ -2131,6 +2131,29 @@ def check_ssa(job: Job, checks=SSA_CHECKS) -> dict[str, Verdict]:
     return out
 
 
+def _furthest_apart(mean_a, mean_b, names, differ) -> str:
+    """The observable whose ensemble means are furthest apart, ``(n_time, n_obs)``
+    each, on its own peak over finite means (at least 1). A non-finite
+    disagreement (``differ.nonfinite_cells``) is furthest of all and the same
+    blow-up on both sides is 0 (issue #2304); ``np.nanmax`` over the raw
+    differences skipped a NaN and named another observable."""
+    both = np.abs(np.stack([mean_a, mean_b]))
+    peak = np.maximum(np.where(np.isfinite(both), both, 0.0).max(axis=(0, 1)), 1.0)
+    same, disagree = differ.nonfinite_cells(mean_a, mean_b)
+    with np.errstate(invalid="ignore"):
+        gap = np.abs(mean_a - mean_b)
+    gap = np.where(same, 0.0, np.where(disagree, np.inf, gap))
+    return names[int(np.argmax(gap.max(axis=0) / peak))]
+
+
+def _nonfinite_note(v: dict) -> str:
+    """The cells an ensemble verdict failed on outright for disagreeing on a
+    non-finite mean (issue #2304), for a note that otherwise gives only the
+    fraction of cells within K standard errors."""
+    n = v.get("n_nonfinite_diff", 0)
+    return f", {n} cell(s) disagreeing on a non-finite mean" if n else ""
+
+
 def _ssa_verdict(job, interp, comp, no_compiler, differ, oracles) -> Verdict:
     if no_compiler:
         return Verdict("skip", note=_NOT_COMPILED)
@@ -2156,6 +2179,7 @@ def _ssa_verdict(job, interp, comp, no_compiler, differ, oracles) -> Verdict:
     note = (
         f"{len(differing)} of {n} seeds differ draw for draw (functional laws); in "
         f"distribution {v['frac_pass']:.3f} of cells within {k:.2f} SE, max z {v['max_z']:.2f}"
+        + _nonfinite_note(v)
     )
     extra = {"seeds_differing": len(differing), "frac_pass": v["frac_pass"], "max_z": v["max_z"]}
     return Verdict("pass" if v["passed"] else "diff", v["max_z"], note, extra)
@@ -2271,13 +2295,11 @@ def check_nf(job: Job, checks=NF_CHECKS) -> dict[str, Verdict]:
             n = a[1].shape[0]
             k = differ.ensemble_k_for(n)
             v = differ.ensemble_verdict(mean_a, sem_a, mean_b, sem_b, k=k)
-            # The observable whose means are furthest apart, on its own peak.
-            peak = np.maximum(np.nanmax(np.abs(np.stack([mean_a, mean_b])), axis=(0, 1)), 1.0)
-            worst = names_r[int(np.argmax(np.nanmax(np.abs(mean_a - mean_b), axis=0) / peak))]
+            worst = _furthest_apart(mean_a, mean_b, names_r, differ)
             judged[:] = [v, worst]
             note = (
                 f"{n} replicates each: {v['frac_pass']:.3f} of cells within {k:.2f} SE, "
-                f"max z {v['max_z']:.2f}; furthest apart: {worst}"
+                f"max z {v['max_z']:.2f}" + _nonfinite_note(v) + f"; furthest apart: {worst}"
             )
             status = "pass" if v["passed"] else "diff"
             return status, v["frac_pass"], note, "frac_pass", differ.ENSEMBLE_PASS_FRAC

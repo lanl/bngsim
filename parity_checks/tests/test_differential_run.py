@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 _DIFF = Path(__file__).resolve().parent.parent / "differential"
@@ -128,3 +129,37 @@ def test_without_a_comma_locale_the_run_stops(monkeypatch, tmp_path, capsys):
 def test_an_unknown_check_is_refused():
     with pytest.raises(SystemExit):
         R.main(["--checks", "sens_runs,no_such_check", "--no-locale"])
+
+
+# Issue #2304: the NF check's note names the observable furthest apart and the
+# non-finite disagreements the verdict failed on outright.
+def _differ():
+    sys.path.insert(0, str(_DIFF.parent))
+    from _core import differ
+
+    return differ
+
+
+def test_the_furthest_observable_is_the_one_with_a_nan_mean_on_one_side():
+    """X's means agree except one NaN on one engine; Y's differ by 0.1 on a peak
+    of 1. Oracle: the definition, a non-finite disagreement is furthest of all.
+    np.nanmax over the raw differences skipped the NaN and named Y."""
+    a = np.array([[1.0, 1.0], [1.0, 1.0]])
+    b = np.array([[1.0, 1.1], [np.nan, 1.0]])
+    assert D._furthest_apart(a, b, ["X", "Y"], _differ()) == "X"
+
+
+def test_the_same_blowup_is_not_furthest_apart():
+    """X is inf on both engines at one point and agrees elsewhere; Y differs by
+    0.1. Oracle: the same blow-up is a difference of 0, so Y is furthest."""
+    a = np.array([[np.inf, 1.0], [1.0, 1.0]])
+    b = np.array([[np.inf, 1.1], [1.0, 1.0]])
+    assert D._furthest_apart(a, b, ["X", "Y"], _differ()) == "Y"
+
+
+def test_the_note_names_a_non_finite_disagreement_only_when_there_is_one():
+    """Oracle: the count the verdict returns, and nothing when it is 0."""
+    assert D._nonfinite_note({"n_nonfinite_diff": 2}) == (
+        ", 2 cell(s) disagreeing on a non-finite mean"
+    )
+    assert D._nonfinite_note({"n_nonfinite_diff": 0}) == ""

@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "bng_parity"))
@@ -182,3 +183,21 @@ def test_escalate_exception_is_caught():
     assert r["status"] == "diff"
     assert r["compare_calls"] == 0
     assert "aborted" in r["comment"]
+
+
+def test_a_stochastic_diff_on_a_non_finite_mean_says_so():
+    """Issue #2304: one point of 100 where bngsim's mean is NaN and the
+    reference's is finite fails the verdict outright, though the other 99 agree
+    and 0.99 meets ENSEMBLE_PASS_FRAC; the comment names it, or the row would
+    read as agreement at 99% of points. Oracle: the count, 1 point. Control: the
+    reference against itself passes with no such sentence."""
+    t = np.arange(10, dtype=float)
+    names = [f"Obs{i}" for i in range(10)]
+    ones = np.ones((5, 10, 10))
+    bn, leg = (t, ones.copy(), names), (t, ones.copy(), names)
+    bn[1][:, 4, 2] = np.nan
+    status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
+    assert status == "diff" and value == pytest.approx(0.99)
+    assert "1 point(s) disagree on a non-finite mean" in comment
+    status, _, comment, _, _ = bsr._compare_stoch(leg, leg)
+    assert status == "pass" and "non-finite" not in comment

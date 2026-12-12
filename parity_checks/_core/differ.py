@@ -25,7 +25,7 @@ two engines first):
                            on the difference of ensemble means with a
                            relative-agreement escape hatch and a near-zero
                            skip; pass iff at least ``ENSEMBLE_PASS_FRAC`` of
-                           cells pass.
+                           cells pass and no cell is a non-finite disagreement.
 
 Why a budget + ceilings instead of a single worst-cell ``max_rel_err``: two
 independent stiff integrators at the same tolerance legitimately disagree above
@@ -92,6 +92,29 @@ ENSEMBLE_PASS_FRAC = 0.99  # pass iff >= this fraction of cells pass
 NEAR_ZERO_REL = 1e-9  # ensemble cells below this*scale are skipped (sampling noise)
 
 
+def nonfinite_cells(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(same_blowup, disagree)`` masks over the cells of ``a`` and ``b`` where
+    either side is not finite (issue #2304).
+
+    ``same_blowup`` marks a cell that is the same blow-up on both sides: both
+    NaN, both ``+inf`` or both ``-inf``. The two engines agree there.
+    ``disagree`` marks every other cell touching a non-finite value: one side
+    NaN or infinite against a finite number, the two infinities against each
+    other, or NaN against an infinity. No tolerance applies to such a cell, so
+    it is decided here, before any difference or ratio is taken (``inf - inf``
+    and anything minus NaN are NaN, and a NaN compares False both ways). The
+    rule is the one ``fingerprint.fingerprint_max_rel`` applies to a stat. Both
+    masks are False on a cell finite on both sides.
+    """
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    touched = ~(np.isfinite(a) & np.isfinite(b))
+    # ``a == b`` holds for an infinity against itself and is False for NaN, and
+    # for an infinity against a finite number.
+    same_blowup = touched & ((np.isnan(a) & np.isnan(b)) | (a == b))
+    return same_blowup, touched & ~same_blowup
+
+
 def deterministic_verdict(
     a: np.ndarray,
     b: np.ndarray,
@@ -102,8 +125,11 @@ def deterministic_verdict(
     """Verdict for two aligned deterministic runs ``a`` (bngsim) vs ``b`` (ref).
 
     ``a``/``b`` are shape ``(n_time, n_var)`` value arrays (no time column),
-    already restricted to the common variables in a shared column order. NaNs
-    are handled cell-wise: both-NaN is a zero-diff pass, one-side-NaN is a fail.
+    already restricted to the common variables in a shared column order.
+    Non-finite values are handled cell-wise (:func:`nonfinite_cells`): the same
+    blow-up on both sides (both NaN, or the same signed infinity) is a zero-diff
+    pass, and any other cell touching a non-finite value (one side only, the two
+    infinities, NaN against an infinity) is a fail.
     ``forgive_mask`` is an optional boolean mask of cells to forgive *before*
     the budget step (bng_parity passes its step-discontinuity-shift mask here;
     rr_parity passes None) — a strict superset, so omitting it only tightens.
@@ -112,7 +138,7 @@ def deterministic_verdict(
     per-column ``HARD_REL_CEILING``) forgives failing cells in any column that is
     not a genuine divergence — below the model's dynamic range, or never
     diverging past the ceiling at its own peak-over-time scale — matching the
-    verdict ``dev/investigations/rr_check.py`` uses; a one-side-non-finite cell
+    verdict ``dev/investigations/rr_check.py`` uses; a non-finite disagreement
     and an absolute-ceiling breach are never forgiven this way. ``max_rel`` is
     reported per column peak (not per cell).
 
@@ -147,7 +173,7 @@ def deterministic_verdict(
     and not under the near-zero floor (the larger of 1e-12 and
     ``NEAR_ZERO_FLOOR_REL`` of the file-wide peak) on both sides in every cell,
     since each such cell is forgiven as underflow. Any other column can fail only
-    on a one-side non-finite cell, so a PASS that judged 1 of 59 columns says
+    on a non-finite disagreement, so a PASS that judged 1 of 59 columns says
     nothing about the other 58.
 
     When ``forgive_mask`` is given, two more keys audit what it did (issue #316).
@@ -180,16 +206,20 @@ def deterministic_verdict(
     if a.shape != b.shape:
         raise ValueError(f"shape mismatch: {a.shape} vs {b.shape}")
 
-    both_nan = np.isnan(a) & np.isnan(b)
-    # A cell where exactly one side is non-finite (NaN or inf while the other is
-    # a finite number) is an unambiguous divergence — one engine blew up where
-    # the other produced a value. It must be an unconditional hard fail: such a
-    # cell has colmag collapsed to 0 below (np.maximum with a non-finite → 0),
-    # so without this guard the near-zero backstop would forgive it as
-    # underflow, silently PASSing a genuine NaN/inf divergence.
-    one_side_nonfinite = np.isfinite(a) != np.isfinite(b)
-    absd = np.abs(a - b)
-    absd = np.where(both_nan, 0.0, absd)
+    # A cell touching a non-finite value is decided before any difference is
+    # taken (issue #2304). The same blow-up on both sides (both NaN, or the same
+    # signed infinity) is agreement: a difference of 0. Every other such cell is
+    # an unambiguous divergence — one engine blew up where the other produced a
+    # value, or the two blew up differently (inf against -inf, NaN against an
+    # infinity). It must be an unconditional hard fail: such a cell has colmag
+    # collapsed to 0 below (np.maximum with a non-finite → 0), so without this
+    # guard the near-zero backstop would forgive it as underflow, silently
+    # PASSing a genuine NaN/inf divergence. Finite on one side only was the whole
+    # guard before #2304, which left the two-sided disagreements to that backstop.
+    same_blowup, nonfinite_disagree = nonfinite_cells(a, b)
+    with np.errstate(invalid="ignore"):  # inf - inf, decided above
+        absd = np.abs(a - b)
+    absd = np.where(same_blowup, 0.0, absd)
 
     finite_mag = np.concatenate([np.abs(a).ravel(), np.abs(b).ravel()])
     finite_mag = finite_mag[np.isfinite(finite_mag)]
@@ -201,7 +231,7 @@ def deterministic_verdict(
     col_peak = colmag.max(axis=0) if colmag.size else np.zeros(0)
     col_peak_denom = np.maximum(col_peak, zero_floor)  # per-column denom, always > 0
 
-    absd_clean = np.where(np.isnan(absd), np.inf, absd)  # one-side NaN -> flag
+    absd_clean = np.where(nonfinite_disagree, np.inf, absd)  # a disagreement -> flag
 
     cell_tol = ABS_TOL_FILE * scale + ABS_TOL_COL * col_peak[np.newaxis, :] + REL_TOL * colmag
     fail_mask = absd_clean > cell_tol
@@ -216,7 +246,7 @@ def deterministic_verdict(
     #   col_significant marks columns carrying >= SIGNIF_FLOOR of the file peak.
     # A column is a genuine ("real") divergence only if it BOTH diverges past the
     # hard relative ceiling at peak scale AND is within the model's dynamic range.
-    reld_peak = np.where(np.isnan(absd), np.inf, absd_clean / col_peak_denom[np.newaxis, :])
+    reld_peak = np.where(nonfinite_disagree, np.inf, absd_clean / col_peak_denom[np.newaxis, :])
     col_reldiv_peak = reld_peak.max(axis=0) if reld_peak.size else np.zeros(0)
     col_significant = col_peak > SIGNIF_FLOOR * scale
     col_is_real = (col_reldiv_peak > HARD_REL_CEILING) & col_significant
@@ -228,22 +258,24 @@ def deterministic_verdict(
     # underflow), and the dynamic-range gate — failing cells in a column that is
     # NOT a real divergence (below the significance floor, or never diverging past
     # the relative ceiling at its own peak scale) are below the model's dynamic
-    # range, exactly the cells rr_check forgives. A one-side-non-finite cell (a
-    # blow-up on one engine) and an absolute-ceiling breach are NEVER forgiven —
-    # regardless of significance.
+    # range, exactly the cells rr_check forgives. A non-finite disagreement (a
+    # blow-up on one engine, or a different one on each) and an absolute-ceiling
+    # breach are NEVER forgiven — regardless of significance.
     forgive = np.zeros_like(fail_mask) if forgive_mask is None else np.asarray(forgive_mask, bool)
     # A cell where both sides are below the file-scale floor is underflow, for the
-    # per-cell test and the movement gate alike.
-    near_zero_cell = (colmag < zero_floor) & ~one_side_nonfinite
+    # per-cell test and the movement gate alike. A non-finite disagreement is not
+    # (its colmag of 0 stands for no magnitude at all); the same blow-up on both
+    # sides stays here, with a difference of 0 that fails nothing.
+    near_zero_cell = (colmag < zero_floor) & ~nonfinite_disagree
     near_zero_mask = fail_mask & near_zero_cell
     below_dyn_range = (
-        fail_mask & (~col_is_real)[np.newaxis, :] & ~one_side_nonfinite & ~hard_abs_fail
+        fail_mask & (~col_is_real)[np.newaxis, :] & ~nonfinite_disagree & ~hard_abs_fail
     )
 
     # A relative blow-up is HARD only on a cell whose column carries magnitude
     # (significance gate) and diverges past the ceiling at the column's peak scale
     # (per-column, not per-cell, normalization). The absolute ceiling is
-    # unconditional; a one-side-non-finite cell is unconditionally hard. The
+    # unconditional; a non-finite disagreement is unconditionally hard. The
     # fail-fraction budget below still forgives a few soft cells within a real
     # column, but the dynamic-range gate above now subsumes the global soft path
     # (a sub-ceiling column is forgiven outright rather than counted against it).
@@ -265,8 +297,8 @@ def deterministic_verdict(
     move_scale = float(col_range[col_moves].max()) if col_moves.any() else 0.0
     col_moves_significant = col_moves & (col_range > SIGNIF_FLOOR * move_scale)
     # Issue #1907: the columns the verdict holds to their own size, significant by
-    # magnitude or by movement. Any other column fails only on a one-side
-    # non-finite cell or past HARD_ABS_CEILING_FILE of the file-wide peak, which a
+    # magnitude or by movement. Any other column fails only on a non-finite
+    # disagreement or past HARD_ABS_CEILING_FILE of the file-wide peak, which a
     # column under SIGNIF_FLOOR of that peak cannot reach, so a PASS says nothing
     # about it. Nor does it about a column under the near-zero floor on both sides
     # in every cell, whatever its size beside the file: each cell is underflow to
@@ -296,10 +328,10 @@ def deterministic_verdict(
         effective_fail = (
             (fail_mask & ~(forgive_now | near_zero_mask | below_dyn_range))
             | move_fail
-            | one_side_nonfinite
+            | nonfinite_disagree
         )
         hard_fail = effective_fail & (
-            hard_rel_fail | hard_abs_fail | move_fail | one_side_nonfinite
+            hard_rel_fail | hard_abs_fail | move_fail | nonfinite_disagree
         )
         soft_fail = effective_fail & ~hard_fail
 
@@ -344,7 +376,7 @@ def deterministic_verdict(
         # say. A cell counts as rescued only if it was failing, the mask cleared
         # it, and nothing else would have: the failing cells of the verdict
         # without the mask that are not failing with it. That leaves out a
-        # one-side-non-finite cell (re-added unconditionally) and a cell the
+        # non-finite disagreement (re-added unconditionally) and a cell the
         # near-zero backstop or the dynamic-range gate already forgave, and takes
         # in a cell only the movement gate failed (issue #873), which no
         # per-gate formula over `fail_mask` would see.
@@ -414,48 +446,72 @@ def ensemble_verdict(
     means is within ``ENSEMBLE_K`` combined standard errors OR within the
     deterministic relative tolerance (the escape hatch for cells that are
     effectively deterministic, where se collapses to 0); near-zero cells are
-    skipped. The model passes iff at least ``ENSEMBLE_PASS_FRAC`` of cells pass.
+    skipped. The model passes iff at least ``ENSEMBLE_PASS_FRAC`` of cells pass
+    and no cell is a non-finite disagreement.
+
+    A cell whose mean is not finite, on one side or both, is decided before the test
+    (:func:`nonfinite_cells`, issue #2304), whatever its standard errors are. The
+    same blow-up on both sides (both NaN, or the same signed infinity) passes.
+    Any other such cell fails, and fails the verdict outright, as it does in
+    :func:`deterministic_verdict`: it is no sampling outlier, so
+    ``ENSEMBLE_PASS_FRAC`` does not absorb it. The scale the near-zero skip and
+    the floors use is the largest finite mean, so an infinite mean does not make
+    every finite cell read as near zero.
 
     Returns ``passed``, ``frac_pass``, ``max_z`` (worst per-cell z, for the
-    report), ``max_abs_mean_diff``, ``n_cells``, ``n_pass``.
+    report), ``max_abs_mean_diff``, ``n_cells``, ``n_pass`` and
+    ``n_nonfinite_diff`` (the non-finite disagreements). ``max_z`` and
+    ``max_abs_mean_diff`` are inf where there is one.
     """
     mean_a, sem_a = np.asarray(mean_a, float), np.asarray(sem_a, float)
     mean_b, sem_b = np.asarray(mean_b, float), np.asarray(sem_b, float)
     if not (mean_a.shape == sem_a.shape == mean_b.shape == sem_b.shape):
         raise ValueError("mean/sem shape mismatch")
 
-    diff = np.abs(mean_a - mean_b)
+    # Issue #2304: a cell with a non-finite mean is decided here, not by the
+    # arithmetic below. Its difference is 0 for the same blow-up on both sides and
+    # inf for any other, in place of the NaN that inf - inf and anything minus NaN
+    # give.
+    same_blowup, nonfinite_disagree = nonfinite_cells(mean_a, mean_b)
+    with np.errstate(invalid="ignore"):  # inf - inf, decided above
+        diff = np.abs(mean_a - mean_b)
+    diff = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, diff))
     se = np.sqrt(sem_a**2 + sem_b**2)  # sem already = std/sqrt(n) per side
-    scale = max(
-        float(np.nanmax(np.abs(mean_a))) if mean_a.size else 0.0,
-        float(np.nanmax(np.abs(mean_b))) if mean_b.size else 0.0,
-        1e-12,
-    )
+    # The largest finite mean. np.nanmax skipped NaN but kept inf, and with a
+    # scale of inf every finite cell was under NEAR_ZERO_REL of it and passed.
+    finite_mag = np.concatenate([np.abs(mean_a).ravel(), np.abs(mean_b).ravel()])
+    finite_mag = finite_mag[np.isfinite(finite_mag)]
+    scale = max(float(finite_mag.max()) if finite_mag.size else 0.0, 1e-12)
     floor = 1e-12 * scale
     near_zero = np.maximum(np.abs(mean_a), np.abs(mean_b)) < NEAR_ZERO_REL * scale
     threshold = k * np.maximum(se, floor)
     rel_floor = np.maximum(np.maximum(np.abs(mean_a), np.abs(mean_b)), scale * NEAR_ZERO_FLOOR_REL)
     rel_ok = diff <= REL_TOL * rel_floor
 
-    both_nan = np.isnan(mean_a) & np.isnan(mean_b)
-    either_nan = np.isnan(mean_a) | np.isnan(mean_b)
     cell_pass = (diff <= threshold) | rel_ok
-    cell_pass = np.where(both_nan, True, cell_pass)
-    cell_pass = np.where(either_nan & ~both_nan, False, cell_pass)
     cell_pass = np.where(near_zero, True, cell_pass)
+    # Last, so that nothing above decides a cell with a non-finite mean: an
+    # infinite standard error makes ``threshold`` inf, and inf <= inf holds.
+    cell_pass = np.where(same_blowup, True, cell_pass)
+    cell_pass = np.where(nonfinite_disagree, False, cell_pass)
 
     n_total = int(cell_pass.size)
     n_pass = int(np.sum(cell_pass))
+    n_nonfinite_diff = int(np.sum(nonfinite_disagree))
     frac_pass = n_pass / n_total if n_total else 1.0
     with np.errstate(divide="ignore", invalid="ignore"):
         z = diff / np.maximum(se, floor)
+    # The standard error of a non-finite cell is itself NaN as a rule, so its z
+    # is set, not computed.
+    z = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, z))
     max_z = float(np.nanmax(z)) if z.size else 0.0
     return {
-        "passed": frac_pass >= ENSEMBLE_PASS_FRAC,
+        "passed": frac_pass >= ENSEMBLE_PASS_FRAC and n_nonfinite_diff == 0,
         "frac_pass": frac_pass,
         "max_z": max_z,
         "k": float(k),
         "max_abs_mean_diff": float(np.nanmax(diff)) if diff.size else 0.0,
         "n_cells": n_total,
         "n_pass": n_pass,
+        "n_nonfinite_diff": n_nonfinite_diff,
     }

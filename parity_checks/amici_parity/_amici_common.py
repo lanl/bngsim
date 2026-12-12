@@ -68,6 +68,7 @@ _PARITY_CHECKS = Path(__file__).resolve().parent.parent
 if str(_PARITY_CHECKS) not in sys.path:
     sys.path.insert(0, str(_PARITY_CHECKS))
 
+from _core import differ as _differ  # noqa: E402
 from rr_parity import _rr_common as _rc  # noqa: E402
 
 # Re-export the shared surface so amici_run.py imports only this module.
@@ -870,20 +871,23 @@ def onset_rows(grid, onsets, *pairs) -> list[int]:
     samples :func:`grid_onset_samples` named, exactly: they are AMICI's own times.
 
     Each of ``pairs`` is a ``(bngsim, AMICI)`` pair of arrays with time on the
-    first axis. A row where a cell of any of them is finite on one side only is
-    left out of the result, and so is judged: no reading of a jump puts a NaN or
-    an inf on one engine. Shared by ``amici_run`` and ``amici_sens_run``, so the
-    two leave out the same rows.
+    first axis. A row where a cell of any of them is a non-finite disagreement
+    (``_core.differ.nonfinite_cells``: finite on one side only, the two
+    infinities, or NaN against an infinity; issue #2304) is left out of the
+    result, and so is judged: no reading of a jump puts a NaN or an inf on one
+    engine, or a different one on each. A cell that is the same blow-up on both
+    sides does not keep its row judged. Shared by ``amici_run`` and
+    ``amici_sens_run``, so the two leave out the same rows.
     """
     on = {float(t) for t in onsets}
     if not on:
         return []
     n = len(grid)
-    one_sided = np.zeros(n, dtype=bool)
+    disagrees = np.zeros(n, dtype=bool)
     for a, b in pairs:
-        differs = np.isfinite(np.asarray(a)) != np.isfinite(np.asarray(b))
-        one_sided |= differs.reshape(n, -1).any(axis=1)
-    return [i for i, t in enumerate(grid) if float(t) in on and not one_sided[i]]
+        _, differs = _differ.nonfinite_cells(a, b)
+        disagrees |= differs.reshape(n, -1).any(axis=1)
+    return [i for i, t in enumerate(grid) if float(t) in on and not disagrees[i]]
 
 
 def output_times(model, sbml_str: str, ts, *, through_event_instants: bool):
