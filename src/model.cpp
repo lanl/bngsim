@@ -963,6 +963,34 @@ void NetworkModel::reset() {
     }
 }
 
+void NetworkModel::copy_run_state_from(const NetworkModel &src) {
+    const Impl &from = *src.impl_;
+    Impl &to = *impl_;
+    if (from.species.size() != to.species.size())
+        throw std::invalid_argument("copy_run_state_from: " + std::to_string(from.species.size()) +
+                                    " species for " + std::to_string(to.species.size()));
+    for (std::size_t i = 0; i < to.species.size(); ++i) {
+        to.species[i].concentration = from.species[i].concentration;
+        to.species[i].initial_conc = from.species[i].initial_conc;
+        to.species[i].ic_superseded = from.species[i].ic_superseded;
+    }
+    to.current_time = from.current_time;
+    to.ic_state_dirty = from.ic_state_dirty;
+    to.pending_sens_seed = from.pending_sens_seed;
+    to.pending_sens_seed_param_names = from.pending_sens_seed_param_names;
+    to.carried_marks = from.carried_marks;
+    to.baseline_sens_seed = from.baseline_sens_seed;
+    to.baseline_sens_seed_param_names = from.baseline_sens_seed_param_names;
+    to.baseline_dirty = from.baseline_dirty;
+    to.advanced_since_baseline = from.advanced_since_baseline;
+    to.event_carry = from.event_carry;
+    to.event_carry_history = from.event_carry_history;
+    to.event_carry_evicted_t = from.event_carry_evicted_t;
+    to.ic_baseline_saved = from.ic_baseline_saved;
+    to.ssa_counts_stored = from.ssa_counts_stored;
+    to.baseline_ssa_counts_stored = from.baseline_ssa_counts_stored;
+}
+
 void NetworkModel::save_concentrations() {
     for (auto &s : impl_->species) {
         s.initial_conc = s.concentration;

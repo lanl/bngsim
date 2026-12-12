@@ -288,7 +288,7 @@ Leave ``switches`` out. ``details['switch']`` names the switch.
 (code-held-not-supported)=
 ### `held.not_supported`
 
-Raised as `NotSupportedError`. ``switches='held'`` was asked of a model, a call or an option the held engine does not take yet: another method than ODE, sensitivities, a batch or a steady state, among others.
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model, a call or an option the held engine does not take yet: another method than ODE, a batch or a steady state, among others.
 
 Read the message, or leave ``switches`` out.
 

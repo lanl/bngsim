@@ -1240,9 +1240,11 @@ class Simulator:
         switch's branch between the instants where the switch flips, stops on
         each instant exactly, sets the branch that holds just after it, and
         restarts there. It takes switches on the time and on parameters, in
-        functions and derived parameters, for plain runs; a model or a call it
-        does not take yet (events, switches on the state or on a counter
-        clock, sensitivities, batches) is refused by name, a
+        functions and derived parameters, for plain runs and runs with
+        forward-sensitivity columns, which jump at each instant by how its
+        time moves with each parameter; a model or a call it does not take
+        yet (events, switches on the state or on a counter clock, batches) is
+        refused by name, a
         :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
@@ -14356,11 +14358,7 @@ class HeldSimulator(Simulator):
             _require_model(model)
         _, dispatch = normalize_method(method)
         self._held = _held_engine.HeldEngine(
-            model,
-            dispatch,
-            jacobian=kwargs.get("jacobian", "auto"),
-            sensitivity_params=kwargs.get("sensitivity_params"),
-            sensitivity_ic=kwargs.get("sensitivity_ic"),
+            model, dispatch, jacobian=kwargs.get("jacobian", "auto")
         )
         super().__init__(self._held.model, method, switches=switches, **kwargs)
 
@@ -14373,7 +14371,13 @@ class HeldSimulator(Simulator):
         return self._held.source
 
     def _core_run(self, sim, times, opts):
-        return self._held.run_core(sim, times, opts)
+        return self._held.run_core(
+            sim,
+            times,
+            opts,
+            columns=list(self._sensitivity_params or ()),
+            n_ic=len(self._sensitivity_ic or ()),
+        )
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
@@ -14382,6 +14386,40 @@ class HeldSimulator(Simulator):
 
     def _apply_state_switch_roots(self, opts, model, covered=None) -> None:
         return None
+
+    # And the plan's flips carry the columns' jumps, each τ from the schedule's
+    # exact derivative trees (contract G5): today's engine's switch times and
+    # state-switch jumps for its columns are not the held engine's, and the
+    # held copy's laws read no condition its difference quotient could read
+    # across, nor any crossing nothing places.
+    def _apply_switch_time_sens(
+        self, opts, core, t_start, t_end, param_names=None, _rebuilt: bool = False, model=None
+    ) -> None:
+        return None
+
+    def _apply_state_switch_sens(
+        self, opts, core, model=None, covered=None, t_start: float = 0.0
+    ) -> None:
+        return None
+
+    def _raise_if_uncompensated_crossing_sensitivities(self, **kwargs: Any) -> None:
+        return None
+
+    def _raise_if_param_on_a_kink(self, param_names, core=None, **kwargs: Any) -> None:
+        # Asked of the model given: the held copy reads a kink of its laws
+        # through a branch slot, which no parameter is on.
+        super()._raise_if_param_on_a_kink(
+            param_names, self._held.source._core if core is None else core, **kwargs
+        )
+
+    def _apply_ic_param_sens_seed(
+        self, opts, model: Model, param_names: Sequence[str] | None = None
+    ) -> dict[str, dict[str, float]]:
+        # The seeds are the model given's: its saved baseline, the species set
+        # off their initial conditions and its declare_ic_sensitivity rows are
+        # read there. The held copy holds its parameters in the same order,
+        # with its branch slots after them.
+        return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
 
 def _not_on_the_held_engine(name: str):

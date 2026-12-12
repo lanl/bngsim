@@ -9,6 +9,10 @@ today's run to the bit, rows and solver counts alike; a model with time
 switches is compared to tolerance, and the run's steps are kept. A model the
 held engine refuses is a row with its code.
 
+``--sens N`` makes each run a forward-sensitivity run, with columns for the
+model's first N parameters and its first two species' initial values, and the
+digests hold the columns too.
+
 ``--live-only`` runs today's engine alone, for a build without the held engine
 (``main``): its digests, compared with ``--against``, show whether this branch
 moved today's engine. One row per model, written as it finishes; ``--summary
@@ -45,7 +49,8 @@ def _feed(h, label: str, arr) -> None:
 
 
 def _digest(res) -> str:
-    """The full float64 bytes of a run's rows, outputs and solver counts."""
+    """The full float64 bytes of a run's rows, outputs, columns and solver
+    counts."""
     h = hashlib.sha256()
     _feed(h, "t", res.time)
     _feed(h, "x", res.species)
@@ -54,6 +59,15 @@ def _digest(res) -> str:
         _feed(h, "expr", res.expressions[:])
     except Exception:  # noqa: BLE001 - a model with no expressions
         h.update(b"expr:none")
+    for name in (
+        "sensitivities",
+        "sensitivities_ic",
+        "sensitivities_observables",
+        "sensitivities_expressions",
+        "sensitivities_observables_ic",
+    ):
+        if getattr(res, "has_" + name, False):
+            _feed(h, name, getattr(res, name))
     h.update(json.dumps(res.solver_stats, sort_keys=True, default=str).encode())
     return h.hexdigest()[:32]
 
@@ -66,6 +80,20 @@ def _load(path: str):
         if path.endswith(".net"):
             return bngsim.Model.from_net(path)
         return bngsim.Model.from_sbml(path)
+
+
+def _columns(model, n: int) -> dict:
+    """The columns of a ``--sens n`` run: the model's first n parameters it
+    does not make itself, and its first two species' initial values."""
+    if n <= 0:
+        return {}
+    core = model._core
+    params = [
+        name
+        for name, internal in zip(core.param_names, core.param_is_internal, strict=True)
+        if not internal
+    ][:n]
+    return {"sensitivity_params": params, "sensitivity_ic": list(core.species_names)[:2]}
 
 
 def _run(model, **kwargs):
@@ -84,7 +112,7 @@ def _failed(e: BaseException) -> str:
     return f"{code or type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}"
 
 
-def check_one(path: str, live_only: bool) -> dict:
+def check_one(path: str, live_only: bool, sens: int = 0) -> dict:
     """One model's row."""
     import numpy as np
 
@@ -95,8 +123,11 @@ def check_one(path: str, live_only: bool) -> dict:
     except Exception as e:  # noqa: BLE001 - a model that does not load is a row
         row["load_error"] = f"{type(e).__name__}: {str(e)[:200]}"
         return row
+    columns = _columns(model, sens)
+    if columns:
+        row["columns"] = len(columns["sensitivity_params"]) + len(columns["sensitivity_ic"])
     try:
-        _, live = _run(model)
+        _, live = _run(model, **columns)
         row["live"] = _digest(live)
         row["live_steps"] = int(live.solver_stats.get("n_steps", -1))
     except Exception as e:  # noqa: BLE001 - a run that fails is a row
@@ -108,7 +139,7 @@ def check_one(path: str, live_only: bool) -> dict:
 
     model = _load(path)
     try:
-        sim, held = _run(model, switches="held")
+        sim, held = _run(model, switches="held", **columns)
     except NotSupportedError as e:
         row["refused"] = e.code
         return row
@@ -130,8 +161,9 @@ def check_one(path: str, live_only: bool) -> dict:
     return row
 
 
-def _run_one(path: str, live_only: bool, timeout: float) -> dict:
-    cmd = [sys.executable, __file__, "--one", path] + (["--live-only"] if live_only else [])
+def _run_one(path: str, live_only: bool, timeout: float, sens: int = 0) -> dict:
+    cmd = [sys.executable, __file__, "--one", path, "--sens", str(sens)]
+    cmd += ["--live-only"] if live_only else []
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -222,12 +254,18 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=float, default=600.0, help="seconds per model")
     ap.add_argument("--live-only", action="store_true", help="today's engine alone")
+    ap.add_argument(
+        "--sens",
+        type=int,
+        default=0,
+        help="columns for the first N parameters and two initial values",
+    )
     ap.add_argument("--against", help="a report to compare today's engine's digests with")
     ap.add_argument("--summary", help="summarize a saved report and stop")
     ap.add_argument("--one", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.one:
-        print(json.dumps(check_one(args.one, args.live_only)))
+        print(json.dumps(check_one(args.one, args.live_only, args.sens)))
         return 0
 
     def read(path: str) -> list[dict]:
@@ -246,7 +284,7 @@ def main(argv=None) -> int:
     rows = []
     out = open(args.out, "w") if args.out else contextlib.nullcontext()  # noqa: SIM115
     with out as fh, concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-        work = pool.map(lambda p: _run_one(p, args.live_only, args.timeout), files)
+        work = pool.map(lambda p: _run_one(p, args.live_only, args.timeout, args.sens), files)
         for k, row in enumerate(work, 1):
             rows.append(row)
             if fh is not None:

@@ -21,7 +21,23 @@ checked here, by the contract's numbers
   clock switches (#2054), state switches (#2055), events (#2056);
 * a run reads no SymPy;
 * what is set on the model given reaches the held run, and the run's end is
-  left on the model given.
+  left on the model given, its saved initial conditions and its carried
+  dx/dθ included.
+
+And its forward-sensitivity columns, each against a closed form:
+
+* G5: at each instant the columns jump by ``(f⁻ - f⁺)·τ``, τ from the crossing
+  schedule's exact dT/dp trees (Kepler's equation's crossing included, solved
+  before the run: D11), and none at a bend; the initial-value columns too;
+* G7, D12: two switches crossing at one instant are one batch, whose columns
+  are owed where the order does not matter and refused by their code where it
+  does, a switch time on a table's step included;
+* G6, D1 (a), D2 (a) and #1646 hold for the columns as for the state;
+* with no switch, today's columns to the bit;
+* a column whose right-hand side is not finite on the branch just set is
+  refused by name;
+* a derived parameter pinned by ``set_param`` moves no crossing through its
+  expression (issue #188).
 """
 
 from __future__ import annotations
@@ -35,7 +51,14 @@ from types import SimpleNamespace
 import bngsim
 import numpy as np
 import pytest
-from bngsim import NotSupportedError, SimulationError, SimulationTimeout, UsageError
+from bngsim import (
+    NotSupportedError,
+    SensitivityRefusedForParametersError,
+    SensitivityUnsupportedError,
+    SimulationError,
+    SimulationTimeout,
+    UsageError,
+)
 from bngsim._simulator import HeldSimulator
 
 
@@ -396,10 +419,9 @@ def test_what_the_engine_does_not_take_is_refused_by_name(tmp_path, kind):
     "kwargs",
     [
         {"method": "ssa"},
-        {"sensitivity_params": ["k1"]},
         {"jacobian": "jax"},
     ],
-    ids=["ssa", "sensitivities", "jax"],
+    ids=["ssa", "jax"],
 )
 def test_a_simulator_the_engine_does_not_take_is_refused(tmp_path, kwargs):
     model = _load(tmp_path, _net("if(time()>c,k1,0)"))
@@ -591,3 +613,463 @@ def test_the_run_leaves_its_end_on_the_model_and_the_next_run_continues_it(tmp_p
         np.asarray(second.species)[-1], np.asarray(whole.species)[-1], rtol=1e-9, atol=1e-12
     )
     assert np.asarray(second.species)[-1, 1] == pytest.approx(3.0, abs=1e-12)
+
+
+def test_a_baseline_saved_after_the_simulator_is_built_is_where_a_reset_starts(tmp_path):
+    """save_concentrations() on the model given, after the held Simulator is
+    built, makes its state the initial conditions a reset returns to: a run
+    with start='initial' starts there, as on today's engine, not at the held
+    copy's own."""
+    starts = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, _net("if(time()>c,k1,0)"), name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches)
+        model.set_concentration("X()", 5.0)
+        model.save_concentrations()
+        model.set_concentration("X()", 7.0)
+        res = sim.run(t_span=(0.0, 3.0), n_points=7, start="initial", **TIGHT)
+        starts[switches] = np.asarray(res.species)[0]
+        assert model._core.ic_baseline_saved
+    assert list(starts["held"]) == [5.0, 0.0, 0.0]
+    assert _same(starts["live"], starts["held"])
+
+
+# ── Forward-sensitivity columns ─────────────────────────────────────────────
+
+
+def _columns(model: bngsim.Model, params=(), ic=(), **kwargs) -> bngsim.Simulator:
+    return _held(model, sensitivity_params=list(params), sensitivity_ic=list(ic), **kwargs)
+
+
+EXACT = {"rtol": 1e-12, "atol": 1e-14}
+ROWS = {"t_span": (0.0, 4.0), "n_points": 9}  # rows on t = 1.5 and 3, on crossings
+
+
+def _after(t, at):
+    """1 from ``at`` on, the side after it included (D1 (a))."""
+    return (np.asarray(t) >= at).astype(float)
+
+
+def _step(t, p):
+    c, k1 = p["c"], p["k1"]
+    on = _after(t, c)
+    return k1 * np.maximum(t - c, 0.0), {"c": -k1 * on, "k1": np.maximum(t - c, 0.0)}
+
+
+def _pulse(t, p):
+    c, d, k1 = p["c"], p["d"], p["k1"]
+    width = np.clip(np.minimum(t, d) - c, 0.0, None)
+    return k1 * width, {"c": -k1 * _after(t, c), "d": k1 * _after(t, d), "k1": width}
+
+
+def _sawtooth(t, p):
+    c, k1 = p["c"], p["k1"]
+    n = np.floor(t / c)
+    z = k1 * (n * c**2 / 2 + (t - n * c) ** 2 / 2)
+    return z, {"c": k1 * n * ((n + 1) * c - t), "k1": z / k1}
+
+
+_SHAPES = {
+    "step": ("if(time()>c,k1,0)", "", _step, ("c", "k1")),
+    "pulse": ("if(time()>c&&time()<d,k1,0)", "    4 d 2.5\n", _pulse, ("c", "d", "k1")),
+    "sawtooth": ("k1*(time()-c*floor(time()/c))", "", _sawtooth, ("c", "k1")),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_columns_jump_at_each_instant_by_the_schedules_tau(tmp_path, shape):
+    """G5 and D1 (a): Z' is a step, a pulse or a sawtooth in time, and each
+    column of Z is its closed form at every row, a row on a crossing reporting
+    the side after it. The sawtooth's onset moves by n with its period at the
+    n-th crossing, and today's engine refuses its columns: floor() is not
+    differentiated."""
+    law, params, exact, names = _SHAPES[shape]
+    model = _load(tmp_path, _net(law, params=params))
+    res = _columns(model, names).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    values = {name: float(model._core.get_param(name)) for name in names}
+    z, cols = exact(t, values)
+    np.testing.assert_allclose(np.asarray(res.species)[:, 1], z, rtol=1e-10, atol=1e-12)
+    S = np.asarray(res.sensitivities)
+    for j, name in enumerate(names):
+        np.testing.assert_allclose(S[:, 1, j], cols[name], rtol=1e-10, atol=1e-12, err_msg=name)
+
+
+def test_kepler_crossing_columns_come_from_its_solve(tmp_path):
+    """D11 (b): time() - e*sin(time()) > M crosses once, at Kepler's
+    equation's root t*, solved before the run. Its columns move it by
+    dt*/de = sin t*/(1 - e cos t*) and dt*/dM = 1/(1 - e cos t*), and
+    Z = k0·min(t, t*) + k1·(t - t*)+. Today's engine refuses every column."""
+    model = _load(
+        tmp_path,
+        _net(
+            "if(time()-e*sin(time())>M,k1,k0)", params="    4 e 0.5\n    5 M 1.2\n    6 k0 0.1\n"
+        ),
+    )
+    e, M, k0, k1 = 0.5, 1.2, 0.1, 2.0
+    ts = M
+    for _ in range(50):
+        ts -= (ts - e * math.sin(ts) - M) / (1 - e * math.cos(ts))
+    slope = 1 - e * math.cos(ts)
+    res = _columns(model, ("e", "M", "k0", "k1")).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    on = _after(t, ts)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    exact = np.column_stack(
+        [
+            (k0 - k1) * math.sin(ts) / slope * on,
+            (k0 - k1) / slope * on,
+            np.minimum(t, ts),
+            np.maximum(t - ts, 0.0),
+        ]
+    )
+    np.testing.assert_allclose(S, exact, rtol=0, atol=1e-12)
+
+
+def test_initial_value_columns_carry_through_an_instant(tmp_path):
+    """X' = -(k2 + g)·X with g = if(time() > c, k1, k2): dX/dX(0) = X at every
+    row, and dX/dc = (k1 - k2)·X from c on."""
+    model = _load(
+        tmp_path, _net("0", functions="    2 g() if(time()>c,k1,k2)\n", reactions="    3 1 0 g\n")
+    )
+    res = _columns(model, ("c",), ("X()",)).run(**ROWS, **EXACT)
+    t, x = np.asarray(res.time), np.asarray(res.species)[:, 0]
+    np.testing.assert_allclose(np.asarray(res.sensitivities_ic)[:, 0, 0], x, rtol=1e-11, atol=0)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities)[:, 0, 0],
+        (2.0 - 0.25) * x * _after(t, 1.5),
+        rtol=1e-11,
+        atol=0,
+    )
+
+
+def test_two_switches_at_one_instant_whose_order_does_not_matter_have_columns(tmp_path):
+    """G7: if(t > c, k1, 0) + if(t > e, k2, 0) with c = e, one batch at 1.5.
+    Which crosses first does not change the sum, and both columns are owed:
+    -k1 and -k2 from 1.5 on (coincident_sum)."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)+if(time()>e,k2,0)", params="    4 e 1.5\n"))
+    res = _columns(model, ("c", "e")).run(**ROWS, **EXACT)
+    on = _after(np.asarray(res.time), 1.5)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    np.testing.assert_allclose(S, np.column_stack([-2.0 * on, -0.25 * on]), rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "law",
+    ["if(time()>c,1,0)*if(time()>e,k1,0)", "if(time()>c||time()>e,k1,0)"],
+    ids=["product", "or"],
+)
+def test_two_switches_at_one_instant_whose_order_matters_refuse_the_columns_moving_them(
+    tmp_path, law
+):
+    """D12: at c = e the onset is max(c, e) or min(c, e), which has no
+    derivative in c or e there (coincident_and). Their columns are refused by
+    code, naming them; k1's and k2's, which move neither, are owed."""
+    model = _load(tmp_path, _net(law, params="    4 e 1.5\n"))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("c", "e", "k1")).run(**ROWS, **EXACT)
+    assert err.value.code == "sens.refused_for_parameters"
+    text = str(err.value)
+    assert "at t = 1.5 for the columns of c and e" in text
+    assert "which crosses first changes the result" in text
+    model.reset()
+    res = _columns(model, ("k1", "k2")).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities)[:, 1, 0], np.maximum(t - 1.5, 0.0), rtol=0, atol=1e-12
+    )
+
+
+def test_columns_at_two_instants_a_double_apart_are_two_jumps(tmp_path):
+    """D2 (a): the product of switches at c and at the next double after it
+    turns on at c2 alone: dZ/dc = 0 and dZ/dc2 = -k1 from c2 on, with a row on
+    each instant reporting the side after it."""
+    c2 = math.nextafter(1.5, 3.0)
+    model = _load(
+        tmp_path, _net("if(time()>c,1,0)*if(time()>c2,k1,0)", params=f"    4 c2 {c2!r}\n")
+    )
+    times = [0.0, 1.0, 1.5, c2, 2.0, 3.0]
+    res = _columns(model, ("c", "c2")).run(t_span=(0.0, 3.0), sample_times=times, **EXACT)
+    assert list(np.asarray(res.time)) == times
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    assert list(S[:, 0]) == [0.0] * 6
+    assert list(S[:, 1]) == [0.0, 0.0, 0.0, -2.0, -2.0, -2.0]
+
+
+@pytest.mark.parametrize("where", ["restart", "start"])
+def test_a_column_row_a_double_after_a_restart_or_the_start_is_owed(tmp_path, where):
+    """#1646 for the columns: a row a double after the instant at c, or after
+    a start on it, reports the columns there, jumped at c."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    t0 = 0.0 if where == "restart" else 1.5
+    near = math.nextafter(1.5, 3.0)
+    times = [t0, 1.5, near, 3.0] if where == "restart" else [t0, near, 3.0]
+    res = _columns(model, ("c", "k1")).run(t_span=(t0, 3.0), sample_times=times, **EXACT)
+    assert list(np.asarray(res.time)) == times
+    row = np.asarray(res.sensitivities)[times.index(near), 1]
+    # From a start on c, c's crossing is the start itself, not one in the run.
+    assert row[0] == (-2.0 if where == "restart" else 0.0)
+    assert row[1] == pytest.approx(near - 1.5, abs=1e-15)
+
+
+def test_the_last_row_on_a_crossing_reports_the_columns_after_it(tmp_path):
+    """D1 (a) on the run's last row: a run ending on c reports dZ/dc = -k1."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    res = _columns(model, ("c",)).run(t_span=(0.0, 1.5), sample_times=[0.0, 1.5], **EXACT)
+    assert list(np.asarray(res.sensitivities)[:, 1, 0]) == [0.0, -2.0]
+
+
+_TABLE = """begin parameters
+    1 r 1
+    2 tau {tau!r}
+end parameters
+begin functions
+    1 g() tfun([0,3],[0.5,1],time(),method=>"step")
+    2 fY() r*if(time()>=tau,1,0.25)*g()
+    3 fW() r*g()
+end functions
+begin species
+    1 Y() 0
+    2 W() 0
+end species
+begin reactions
+    1 0 1 fY
+    2 0 2 fW
+end reactions
+"""
+
+
+@pytest.mark.parametrize("tau", [2.0, 3.0, 3.5])
+def test_a_switch_time_on_a_table_step_has_no_column_there(tmp_path, tau):
+    """Y' = r·gate·g, the gate 0.25 before tau and 1 from it, the step table g
+    0.5 before 3 and 1 from 3 (table_kink_switch_time, #1797). dY/dtau is
+    -0.75·r·g(tau) from tau on: -0.375 below 3 and -0.75 above it. At tau = 3
+    the two differ, and the column is refused by code (D12), where today's
+    engine returns -0.875. W' = r·g reads no tau: its column is 0 throughout,
+    on the step too (table_step_switch_time), and r's columns are owed."""
+    model = _load(tmp_path, _TABLE.format(tau=tau))
+    if tau == 3.0:
+        with pytest.raises(SensitivityRefusedForParametersError) as err:
+            _columns(model, ("tau",)).run(**ROWS, **EXACT)
+        assert err.value.code == "sens.refused_for_parameters"
+        assert "at t = 3 for the column of tau" in str(err.value)
+        model.reset()
+        res = _columns(model, ("r",)).run(**ROWS, **EXACT)
+        np.testing.assert_allclose(
+            np.asarray(res.sensitivities)[:, :, 0], np.asarray(res.species), rtol=1e-12, atol=0
+        )
+        return
+    res = _columns(model, ("tau", "r")).run(**ROWS, **EXACT)
+    t = np.asarray(res.time)
+    S = np.asarray(res.sensitivities)
+    g_tau = 1.0 if tau > 3.0 else 0.5
+    np.testing.assert_allclose(S[:, 0, 0], -0.75 * g_tau * _after(t, tau), rtol=0, atol=1e-12)
+    assert list(S[:, 1, 0]) == [0.0] * len(t)
+
+
+@pytest.mark.parametrize("ic", [False, True], ids=["params", "params_and_ic"])
+@pytest.mark.parametrize("law", ["k1*Xobs", "k1"], ids=["function", "constant"])
+def test_a_model_with_no_switch_gives_todays_columns_to_the_bit(tmp_path, law, ic):
+    """With no instant and no stop the held engine's sensitivity run is
+    today's, step for step: every row, every column and the solver's counts,
+    a second run that carries the first's columns included."""
+    runs = []
+    for switches in ("live", "held"):
+        model = _load(tmp_path, _net(law), name=switches)
+        sim = bngsim.Simulator(
+            model,
+            method="ode",
+            switches=switches,
+            sensitivity_params=["k1", "k2"],
+            sensitivity_ic=["X()"] if ic else [],
+        )
+        first = sim.run(t_span=(0.0, 3.0), n_points=31)
+        seed = np.asarray(model._core.pending_sensitivity_seed())
+        second = (
+            None
+            if ic
+            else sim.run(
+                t_span=(3.0, 5.0), sample_times=[3.0, 3.25, 4.0, 5.0], carry_sensitivities=True
+            )
+        )
+        runs.append((first, seed, second))
+    (live, live_seed, live_next), (held, held_seed, held_next) = runs
+    assert _same(live_seed, held_seed) and live_seed.size
+    for a, b in [(live, held)] + ([] if ic else [(live_next, held_next)]):
+        assert _same(a.time, b.time)
+        assert _same(a.species, b.species)
+        assert _same(a.sensitivities, b.sensitivities)
+        assert _same(a.sensitivities_observables, b.sensitivities_observables)
+        if ic:
+            assert _same(a.sensitivities_ic, b.sensitivities_ic)
+        assert a.solver_stats == b.solver_stats
+
+
+def test_columns_carried_into_a_second_run_continue_the_first(tmp_path):
+    """A run over (0, 2) left on the model, then one over (2, 4) with
+    carry_sensitivities=True, give the columns of the run over (0, 4): the
+    first leaves its columns on the model as its dx/dθ, as today's engine
+    does, and the second starts from them."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    sim = _columns(model, ("c", "k1"))
+    sim.run(t_span=(0.0, 2.0), n_points=3, **EXACT)
+    assert list(model._core.pending_sensitivity_seed_param_names) == ["c", "k1"]
+    res = sim.run(t_span=(2.0, 4.0), n_points=3, carry_sensitivities=True, **EXACT)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    np.testing.assert_allclose(S, [[-2.0, 0.5], [-2.0, 1.5], [-2.0, 2.5]], rtol=0, atol=1e-12)
+
+
+def test_a_pinned_derived_parameter_moves_no_crossing(tmp_path):
+    """d = 2*c times the switch: dZ/dc = -2·k1 from d on. Pinned by
+    set_param, d no longer follows c (issue #188), and dZ/dc is 0; written
+    back to its expression's value, it follows c again."""
+    model = _load(
+        tmp_path, _net("if(time()>d,k1,0)", params="    4 d 2*c\n").replace("1 c 1.5", "1 c 0.75")
+    )
+    sim = _columns(model, ("c",))
+    expected = []
+    for d, follows in [(None, True), (1.6, False), (1.5, True)]:
+        if d is not None:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model.set_param("d", d)
+        res = sim.run(**ROWS, start="initial", **EXACT)
+        onset = 1.5 if follows else 1.6
+        expected.append(-4.0 * _after(np.asarray(res.time), onset) if follows else 0.0)
+        np.testing.assert_allclose(
+            np.asarray(res.sensitivities)[:, 1, 0], expected[-1], rtol=0, atol=1e-12
+        )
+
+
+def test_a_column_not_finite_on_the_branch_just_set_is_refused_by_name(tmp_path):
+    """k1·sqrt(p) at p = 0 is finite, and its p column's right-hand side is
+    not: it is refused where the branch is set, naming the column and the
+    switch, before the integrator is handed it."""
+    model = _load(tmp_path, _net("if(time()>c,k1*sqrt(p),0)", params="    4 p 0\n"))
+    with pytest.raises(SimulationError) as e:
+        _columns(model, ("p",)).run(**ROWS)
+    assert e.value.code == "solver.branch_not_finite"
+    text = str(e.value)
+    assert "The right-hand side of the sensitivity column for p is not finite at t = 1.5" in text
+    assert "on the branches set there (switch 0, compare in function 'f', = 1)" in text
+    assert "its row for Z() is inf" in text
+
+
+def test_a_flip_whose_tau_does_not_fit_the_columns_is_refused(tmp_path, monkeypatch):
+    """A plan whose flip names τ for a number of columns other than the run's
+    is refused, not read past its end."""
+    from bngsim._held_engine import HeldEngine
+
+    plan = HeldEngine.plan
+
+    def short(self, *args, **kwargs):
+        out = plan(self, *args, **kwargs)
+        for instant in out.instants:
+            flips = instant.flips
+            for flip in flips:
+                flip.tau = [1.0]
+            instant.flips = flips
+        return out
+
+    monkeypatch.setattr(HeldEngine, "plan", short)
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    with pytest.raises(ValueError, match="has 1 tau entries for 2 columns"):
+        _columns(model, ("c", "k1")).run(**ROWS)
+
+
+def test_the_kink_refusal_is_asked_of_the_model_given(tmp_path):
+    """#1332: 10*abs(q) at q = 0 has no derivative in q. The held copy reads
+    the abs through a branch slot, so the model given is asked, and the
+    column is refused as on today's engine."""
+    model = _load(tmp_path, _net("10*abs(q)+if(time()>c,k1,0)", params="    4 q 0\n"))
+    with pytest.raises(SensitivityUnsupportedError, match="sits on a kink"):
+        _columns(model, ("q",)).run(**ROWS)
+
+
+def test_a_held_sensitivity_plan_reads_no_sympy(tmp_path, monkeypatch):
+    """The plan, its τ included, and the loop read no SymPy: τ comes from the
+    schedule's derivative trees, evaluated in ExprTk. (The kink check before
+    a sensitivity run reads the model given's rate laws with SymPy, as on
+    today's engine.)"""
+    import bngsim._simulator as simulator_module
+
+    model = _load(tmp_path, _net("if(time()>c,k1,0)+k1*floor(time())"))
+    sim = _columns(model, ("c", "k1"), ("X()",))
+    core_run = simulator_module.HeldSimulator._core_run
+    called: list[str] = []
+
+    def profile(frame, event, arg):
+        if event == "call" and "/sympy/" in frame.f_code.co_filename.replace("\\", "/"):
+            called.append(frame.f_code.co_name)
+
+    def watched(self, *args, **kwargs):
+        sys.setprofile(profile)
+        try:
+            return core_run(self, *args, **kwargs)
+        finally:
+            sys.setprofile(None)
+
+    monkeypatch.setattr(simulator_module.HeldSimulator, "_core_run", watched)
+    res = sim.run(**ROWS, **EXACT)
+    assert called == []
+    t = np.asarray(res.time)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities)[:, 1, 0], -2.0 * _after(t, 1.5), rtol=0, atol=1e-12
+    )
+
+
+def test_a_parameter_that_sets_an_initial_value_seeds_its_column_as_today(tmp_path):
+    """X(0) = A0: the A0 column starts at dX/dA0 = 1 and decays with X,
+    exp(-k2·t). Once save_concentrations() has made X = 5 the initial
+    condition, after a reset, X(0) no longer follows A0, and a run from it starts the column
+    at 0, as on today's engine: the seed is read on the model given, where
+    the baseline was saved."""
+    text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["A0"])
+        first = sim.run(**ROWS, **EXACT)
+        model.reset()
+        model.set_concentration("X()", 5.0)
+        model.save_concentrations()
+        second = sim.run(**ROWS, start="initial", **EXACT)
+        runs[switches] = (first, second)
+    t = np.asarray(runs["held"][0].time)
+    np.testing.assert_allclose(
+        np.asarray(runs["held"][0].sensitivities)[:, 0, 0], np.exp(-0.25 * t), rtol=1e-10, atol=0
+    )
+    for live, held in zip(runs["live"], runs["held"], strict=False):
+        np.testing.assert_allclose(held.species, live.species, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(held.sensitivities, live.sensitivities, rtol=1e-9, atol=1e-12)
+    assert list(np.asarray(runs["held"][1].sensitivities)[:, 0, 0]) == [0.0] * len(t)
+
+
+def test_a_baseline_saved_mid_trajectory_keeps_its_columns_as_today(tmp_path):
+    """A run over (0, 2) with columns, its end saved as the baseline, a run on
+    to 3, a reset, and a run with carry_sensitivities=True: the last starts
+    from the columns saved at 2, as on today's engine, so its columns are
+    those of a run over (0, 4). A run from that baseline without carrying its
+    columns is refused, as on today's engine: the state is carried over."""
+    runs = {}
+    refused = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, _net("if(time()>c,k1,0)"), name=switches)
+        sim = bngsim.Simulator(
+            model, method="ode", switches=switches, sensitivity_params=["c", "k1"]
+        )
+        sim.run(t_span=(0.0, 2.0), n_points=3, **EXACT)
+        model.save_concentrations()
+        sim.run(t_span=(2.0, 3.0), n_points=2, carry_sensitivities=True, **EXACT)
+        model.reset()
+        runs[switches] = sim.run(t_span=(2.0, 4.0), n_points=3, carry_sensitivities=True, **EXACT)
+        with pytest.raises(SimulationError) as e:
+            sim.run(t_span=(2.0, 4.0), n_points=3, start="initial", **EXACT)
+        refused[switches] = str(e.value)
+    S = np.asarray(runs["held"].sensitivities)[:, 1, :]
+    np.testing.assert_allclose(S, [[-2.0, 0.5], [-2.0, 1.5], [-2.0, 2.5]], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        runs["held"].sensitivities, runs["live"].sensitivities, rtol=1e-9, atol=1e-12
+    )
+    assert "carried-over species state" in refused["held"]
+    assert refused["held"] == refused["live"]

@@ -2840,6 +2840,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "value is not its declared initial condition's, and one it leaves as it is keeps "
             "its mark (issue #2120). set_state() itself marks nothing: the solvers write and "
             "put back states through it.")
+        .def("copy_run_state_from", &bngsim::NetworkModel::copy_run_state_from, py::arg("src"),
+             "Stand where src stands, as clone() copies it: the species, the clock, the "
+             "initial-condition baseline save_concentrations() set, and the flags and dx/dθ "
+             "seeds that go with them. For a model and its held copy, which hold the same "
+             "species in the same order (issue #2052).")
         .def_property_readonly(
             "ic_baseline_saved", &bngsim::NetworkModel::ic_baseline_saved,
             "True once save_concentrations() has redefined the IC baseline "
@@ -3974,13 +3979,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // ─── The held engine's plan (issue #2052) ───────────────────────────────
     py::class_<bngsim::HeldFlip>(m, "HeldFlip")
         .def(py::init<>())
-        .def(py::init([](int slot, double value, bool in_rhs) {
-                 return bngsim::HeldFlip{slot, value, in_rhs};
+        .def(py::init([](int slot, double value, bool in_rhs, std::vector<double> tau) {
+                 return bngsim::HeldFlip{slot, value, in_rhs, std::move(tau)};
              }),
-             py::arg("slot"), py::arg("value"), py::arg("in_rhs") = true)
+             py::arg("slot"), py::arg("value"), py::arg("in_rhs") = true,
+             py::arg("tau") = std::vector<double>{})
         .def_readwrite("slot", &bngsim::HeldFlip::slot)
         .def_readwrite("value", &bngsim::HeldFlip::value)
-        .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs);
+        .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs)
+        .def_readwrite("tau", &bngsim::HeldFlip::tau);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
         .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips) {
