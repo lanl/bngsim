@@ -1,5 +1,5 @@
 # bngsim GH #854 fixture: Arrhenius (energy-based) binding rules. NFsim's energy
-# rule expansion is wrong (RuleWorld/nfsim#102), so bngsim refuses it on NFsim.
+# rule expansion is wrong (RuleWorld/nfsim#183), so bngsim refuses it on NFsim.
 begin model
 begin parameters
   Ea0 0

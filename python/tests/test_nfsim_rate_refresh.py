@@ -11,10 +11,11 @@ its parameters no longer gave, with no warning:
   and the first parameter write of any kind, even a no-op, moved it to sf * kp
   (fixed by RuleWorld/nfsim#111). BNG writes ``symmetry_factor="1"`` for every zero-order rule, so
   only XML written some other way reaches this.
-* Arrhenius (energy) rules: NFsim's expansion divides every energy by an RT that
-  BioNetGen does not apply and gets one-way rules wrong (RuleWorld/nfsim#102).
-  They are refused by name until the vendored NFsim carries the upstream fix,
-  and so is a rate-law type NFsim does not implement: it dropped a Hill rule.
+* Arrhenius (energy) rules: NFsim's expansion divided every energy by an RT that
+  BioNetGen does not apply and got one-way rules wrong (RuleWorld/nfsim#102).
+  The vendored NFsim carries upstream's fix for that, but still misreads rule and
+  energy-pattern contexts (RuleWorld/nfsim#183), so the rules stay refused by
+  name, and so is a rate-law type NFsim does not implement: it dropped a Hill rule.
 * A function NFsim cannot build -- a local-function rate law reading both
   reactants, a local function reading a Species observable or taking two
   arguments, a function calling a function and reading an observable -- made
@@ -36,6 +37,7 @@ draws: the trajectories must be identical. Each case also checks a closed form.
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import sys
@@ -45,6 +47,7 @@ import bngsim
 import numpy as np
 import pytest
 from bngsim import ModelError, SimulationError
+from bngsim import _network_free_checks as checks
 from bngsim._network_free_checks import arrhenius_rules, nfsim_unimplemented_rate_laws
 
 pytestmark = pytest.mark.skipif(
@@ -259,7 +262,8 @@ def arrhenius_xml(data_dir: Path) -> Path:
 _REFUSAL = (
     r"Arrhenius \(energy-based\) rate laws: "
     r"rules '_R1', '_reverse__R1', '_R2', '_reverse__R2'.*"
-    r"divides every energy by an RT that BioNetGen does not apply"
+    r"NFsim's expansion of energy rules gives rates BioNetGen does not.*"
+    r"after initialize\(\)\. method='rm' runs most energy rules"
 )
 
 
@@ -272,6 +276,50 @@ def test_the_simulator_refuses_an_arrhenius_model(arrhenius_xml, simple_decay_ne
     m = bngsim.Model.from_net(str(simple_decay_net))
     with pytest.raises(ModelError, match=_REFUSAL):
         bngsim.Simulator(m, method="nf", xml_path=str(arrhenius_xml))
+
+
+def test_what_the_arrhenius_refusal_keeps_out(monkeypatch, data_dir: Path):
+    """With the refusal lifted, NFsim unbinds ``A(s~0).B``, which the rule
+    ``A(b!1,s~1).B(a!1) -> A(b,s~1) + B(a)`` never matches. It also splits the
+    chain ``A.B`` with ``A(x!1).B(y!1) -> A(x).B(y)``, whose product must stay
+    one complex, and never opens the ring ``A.B.C``. BioNetGen keeps both of the
+    first at 1000 and opens the ring at k. And a set_param of Ea0 after
+    initialize() leaves the run seed for seed what it was; BioNetGen slows the
+    rules (RuleWorld/nfsim#183). When this fails,
+    run NFsim against the networks in tests/data/nfsim/arrhenius: the refusal may
+    go."""
+    monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
+    n, t_end, seeds = 1000, 2.0, range(1, 6)
+    k = math.exp(-(0.2 + 0.35 * 2))  # exp(-(Ea0 + phi*dG)), the bond energy only
+    left = n * math.exp(-k * t_end)
+    q = left / n
+    band = 5 * math.sqrt(n * q * (1 - q) / len(seeds))
+
+    def mean(name: str, obs: str) -> float:
+        out = []
+        for seed in seeds:
+            with bngsim.NfsimSession(str(data_dir / "nfsim" / "arrhenius" / f"{name}.xml")) as s:
+                s.initialize(seed=seed)
+                s.step_to(t_end)
+                names, values = s.get_observable_names(), s.get_observable_values()
+                out.append(dict(zip(names, values, strict=True))[obs])
+        return float(np.mean(out))
+
+    assert mean("misread/rule_context", "AB0") == pytest.approx(left, abs=band)  # BNG: 1000
+    assert mean("misread/ringopen", "Open") == pytest.approx(left, abs=band)  # BNG: 1000
+    assert mean("misread/ringopen", "Ring") == n  # BNG: left
+
+    one_way = data_dir / "nfsim" / "arrhenius" / "arrhenius_one_way.xml"
+
+    def counts(write: bool) -> list[float]:
+        with bngsim.NfsimSession(str(one_way)) as s:
+            s.initialize(seed=3)
+            if write:
+                s.set_param("Ea0", 2.5)  # from 0.5: every rule 7.4 times slower
+            s.step_to(t_end)
+            return list(s.get_observable_values())
+
+    assert counts(write=True) == counts(write=False)  # BNG: CD 91, not 51
 
 
 def test_a_rate_law_nfsim_does_not_implement_is_refused(data_dir: Path, simple_decay_net):
