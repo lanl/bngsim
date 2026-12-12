@@ -858,6 +858,41 @@ def test_a_double_root_has_no_column_in_the_parameters_that_split_it(tmp_path):
     )
 
 
+def test_a_switch_time_with_a_kink_at_a_tie_has_no_column_there(tmp_path):
+    """time() > 1 + |c - e| crosses at 1 at c = e, where dT/dc = sgn(c - e)
+    is 1 on one side and -1 on the other: c's and e's columns are refused
+    there. At c = 1.5 and e = 1, dZ/dc = -k1 and dZ/de = k1 from 1.5 on."""
+    model = _load(tmp_path, _net("if(time()>1+abs(c-e),k1,0)", params="    4 e 1.5\n"))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("c", "e")).run(**ROWS, **EXACT)
+    assert "at t = 1 for the columns of c and e: the time a switch crosses there" in str(err.value)
+    model.reset()
+    model.set_param("e", 1.0)
+    res = _columns(model, ("c", "e")).run(**ROWS, **EXACT)
+    on = _after(np.asarray(res.time), 1.5)
+    S = np.asarray(res.sensitivities)[:, 1, :]
+    np.testing.assert_allclose(S, np.column_stack([-2.0 * on, 2.0 * on]), rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "law", ["if(sin(time())>a,k1,0)", "ceil(a*sin(time()))*k1"], ids=["crest", "ceil"]
+)
+def test_a_touch_a_column_moves_is_refused_there(tmp_path, law):
+    """At a = 1 the level meets sin's crest at pi/2: the switch keeps its
+    value through the touch, but a moved by any amount opens a window there,
+    or none, so a's column has no derivative there and is refused at the
+    touch. k1's is owed."""
+    model = _load(tmp_path, _net(law, params="    4 a 1\n"))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("a", "k1")).run(**ROWS, **EXACT)
+    assert f"at t = {math.pi / 2!r} for the column of a: the time a switch crosses there" in str(
+        err.value
+    )
+    model.reset()
+    res = _columns(model, ("k1",)).run(**ROWS, **EXACT)
+    assert np.all(np.isfinite(np.asarray(res.sensitivities)))
+
+
 def test_columns_at_two_instants_a_double_apart_are_two_jumps(tmp_path):
     """D2 (a): the product of switches at c and at the next double after it
     turns on at c2 alone: dZ/dc = 0 and dZ/dc2 = -k1 from c2 on, with a row on
@@ -1185,15 +1220,16 @@ def test_a_baseline_saved_from_a_run_without_columns_is_refused_from_initial_as_
     """#1528: a state a run advanced without columns, saved as the baseline,
     has an unknown dx/dθ. A run with columns from it (start="initial", which
     resets the held copy to that baseline) is refused as on today's engine,
-    not started from a zero seed."""
+    not started from a zero seed. The Simulator is built before the save, so
+    the save reaches its held copy only as each run carries it in."""
     refused = {}
     for switches in ("live", "held"):
         model = _load(tmp_path, _net("if(time()>c,k1,0)"), name=switches)
-        bngsim.Simulator(model, method="ode", switches=switches).run(**ROWS, **EXACT)
-        model.save_concentrations()
         sim = bngsim.Simulator(
             model, method="ode", switches=switches, sensitivity_params=["c", "k1"]
         )
+        bngsim.Simulator(model, method="ode", switches=switches).run(**ROWS, **EXACT)
+        model.save_concentrations()
         with pytest.raises(SimulationError) as e:
             sim.run(**ROWS, start="initial", **EXACT)
         refused[switches] = str(e.value)
@@ -1206,14 +1242,15 @@ def test_a_species_set_off_its_initial_value_has_no_column_when_the_value_moves_
 ):
     """#2120: X(0) = A0, X set to 3, then A0 set to 3. X keeps the value set,
     which A0 no longer reaches: dX/dA0 = 0 and X = 3·exp(-k2·t), as on today's
-    engine, though X now equals its initial value."""
+    engine, though X now equals its initial value. The Simulator is built
+    first, so the mark reaches its held copy only as the run carries it in."""
     text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
     runs = {}
     for switches in ("live", "held"):
         model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["A0"])
         model.set_concentration("X()", 3.0)
         model.set_param("A0", 3.0)
-        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["A0"])
         runs[switches] = sim.run(**ROWS, **EXACT)
     held = runs["held"]
     t = np.asarray(held.time)
