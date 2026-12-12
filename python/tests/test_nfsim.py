@@ -230,6 +230,9 @@ class TestNfsimMethod:
             def set_traversal_limit(self, limit):
                 calls.append(("utl", limit))
 
+            def check_traversal_limit(self):
+                calls.append(("check_utl",))
+
         monkeypatch.setattr(core, "NfsimSimulator", FakeNfsimSimulator)
 
         sim = bngsim.Simulator(
@@ -249,6 +252,7 @@ class TestNfsimMethod:
         assert ("compat", True) in calls
         assert ("bscb", False) in calls
         assert ("utl", 7) in calls
+        assert calls.index(("utl", 7)) < calls.index(("check_utl",))
 
     def test_interactive_helpers_are_not_supported(self, dummy_model, nfsim_xml):
         sim = bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_xml))

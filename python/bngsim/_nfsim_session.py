@@ -87,8 +87,25 @@ class NfsimSession:
         for ``Species``-typed observables is enabled whenever the model
         declares one, whatever this setting.
     traversal_limit : int, optional
-        NFsim ``-utl N``: universal traversal limit. ``None`` (default)
-        lets NFsim auto-compute a suggested limit from the XML.
+        NFsim ``-utl N``: after a firing, NFsim looks for the matches the firing
+        may have changed only within ``N - 1`` bonds of the molecules it changed.
+        ``None`` (the default) is the limit NFsim's command line sets without
+        ``-utl``: one more than the molecules in the model's largest pattern,
+        or no limit where a rule or a ``Molecules`` observable has a pattern
+        that joins molecules with ``.`` and no bond (``A().B()``), which can
+        match molecules any distance apart in a complex. A smaller limit
+        leaves the matches past it out of date, and the counts come out wrong
+        with no error: on a ring-forming model with the rule
+        ``L(r).R(l) -> L(r!1).R(l!1)``, ``-utl 5`` bound several times the
+        ligand an exact SSA does. So a value below that limit raises
+        :class:`~bngsim.UsageError`, as does any value where NFsim sets no
+        limit for such a pattern, and any value below 1. The check loads the
+        model, so the constructor raises it, or ``initialize()`` where the
+        model does not load as it stands. A larger value runs, only slower.
+        With no limit, a model that forms large complexes runs slower too
+        (the ring-forming model above about 25 times); ``method="rm"`` may
+        run it faster. bngsim never takes ``-utl`` from a BNGL action's
+        ``param=>``, where models written for older NFsim often pass it.
 
     Raises
     ------
@@ -163,6 +180,7 @@ class NfsimSession:
             refuse_nfsim_rate_laws,
             refuse_nfsim_two_bonds,
             refuse_time_dependent_rate_laws,
+            set_nfsim_traversal_limit,
         )
 
         refuse_time_dependent_rate_laws(self._xml_path, "nfsim")
@@ -181,7 +199,7 @@ class NfsimSession:
         # False propagates correctly.
         self._core.set_block_same_complex_binding(bool(block_same_complex_binding))
         if traversal_limit is not None:
-            self._core.set_traversal_limit(int(traversal_limit))
+            set_nfsim_traversal_limit(self._core, traversal_limit)
 
         self._seed: int | None = None
 
@@ -337,6 +355,10 @@ class NfsimSession:
         ValueError
             If ``seed`` is negative or past 2**32 - 1. A live session is
             left as it was.
+        UsageError
+            If the model refuses the ``traversal_limit`` passed to the
+            constructor, where the model did not load there. The session it
+            replaced is gone, as for a failed initialization.
         SimulationError
             If initialization fails. The session it replaced is gone, and
             calls that need a session are refused until an ``initialize()``
@@ -348,6 +370,12 @@ class NfsimSession:
         used_seed = _resolve_seed(seed)
         try:
             self._core.initialize(used_seed)
+        except UsageError:
+            # A traversal_limit the model refuses, found here when the model
+            # did not load at construction.
+            self._initialized = False
+            self._seed = None
+            raise
         except RuntimeError as e:
             self._initialized = False
             self._seed = None

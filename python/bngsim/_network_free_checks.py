@@ -85,6 +85,13 @@ which BNG2.pl writes the same way) is not checked here. RuleMonkey 3.14.1
 splits one into a factor for each place a tag sits and runs it at the
 network's rate, and refuses at load one it cannot split; 3.14.0 ran these at
 about half the network's rate, and bngsim refused them then.
+
+A ``traversal_limit`` (NFsim's ``-utl``) below the limit NFsim's command line
+sets for the model is refused on NFsim and ``NfsimSession``
+(:func:`set_nfsim_traversal_limit`), and so is any limit where it sets none.
+After a firing, NFsim looks for the matches it may have changed only within the
+limit less one bonds of the molecules it changed, and leaves the rest out of
+date, so the counts come out wrong with no error.
 """
 
 from __future__ import annotations
@@ -92,8 +99,10 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
-from bngsim._exceptions import ModelError
+from bngsim._error_codes import pass_argument
+from bngsim._exceptions import BngsimError, ModelError, UsageError
 
 # `time()` or a bare `time`: the engine binds the clock under both spellings.
 _TIME_REF = re.compile(r"(?<![A-Za-z0-9_])time(?![A-Za-z0-9_])")
@@ -1091,3 +1100,44 @@ def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
         "reactant (A(b)) to bind only a free one, or simulate the network BNG2.pl "
         "generates with method='ode' or method='ssa'."
     )
+
+
+def set_nfsim_traversal_limit(core: Any, traversal_limit: int) -> None:
+    """Set *traversal_limit* (NFsim's ``-utl``) on *core*, an ``NfsimSimulator``,
+    and raise :class:`~bngsim.UsageError` now if the model refuses it.
+
+    The engine refuses a limit below the one NFsim's command line sets, one more
+    than the molecules in the model's largest pattern, and any limit where NFsim
+    sets none because a rule or a Molecules observable has a pattern that joins
+    molecules with '.' and no bond (``A().B()``), which can match molecules any
+    distance apart in a complex. After a firing, NFsim looks for the matches it
+    may have changed only within the limit less one bonds of the molecules it
+    changed, and leaves the rest out of date: with A and B six bonds apart, a
+    rule on ``A(s~U).B(t~0)`` held A(s~P) near 9 where the network gives 60
+    under every limit up to 6, and so did the rule written through the bonds of
+    A-C-C-B under limits up to 3.
+
+    The engine makes the check wherever it loads the model, so no run starts
+    under a refused limit. ``core.check_traversal_limit()`` loads it here, a
+    cost paid only where a limit is passed, so the refusal comes from the
+    constructor. A model that does not load as it stands (a molecule limit
+    below its seed counts, which ``set_molecule_limit()`` may raise before the
+    run) fails at its first run or ``initialize()`` as it did before, and that
+    load makes the check.
+    """
+    limit = int(traversal_limit)
+    if limit < 1:
+        raise UsageError(
+            f"traversal_limit must be 1 or more, got {limit}. Leave it out for the limit "
+            "NFsim's command line sets without -utl.",
+            code="usage.invalid_argument",
+            details={"argument": "traversal_limit", "value": limit},
+            remedies=[pass_argument("traversal_limit", None)],
+        )
+    core.set_traversal_limit(limit)
+    try:
+        core.check_traversal_limit()
+    except BngsimError:
+        raise  # the refusal, a UsageError; BngsimError is a RuntimeError too
+    except RuntimeError:
+        pass  # a load failure waits for the run that loads the model again
