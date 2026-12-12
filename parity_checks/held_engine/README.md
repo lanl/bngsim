@@ -142,10 +142,16 @@ value, as a share of the species' largest value.
   tolerance tightens, and the held engine sooner: at rtol 1e-8 its columns are
   within 5.7e-6 of its own run at 1e-12, and today's within 4.7e-4.
 - 2, `close_time_dd4e5340….net` and `v_1.1_time_lt_0_d77caf9c….net`, are wrong
-  on both engines. Their pulse is `s·(1−s)^0.1`, so the right-hand side of the
-  columns of `on` and `D` is infinite at the pulse's end: today's columns are
-  about 32% off the central differences, the held engine's about 22%, and at
-  rtol 1e-10 the held engine stops with `solver.stalled`.
+  on the held engine. Their pulse ends as `s·(1−s)^0.1`, so the right-hand side
+  of the columns of `on` and `D` is infinite at the pulse's end, though the
+  columns are finite. Today's engine gives them within its tolerance: at rtol
+  1e-10 they are within 2e-8 of its own run at 1e-12, and they agree with
+  central differences on every row after the pulse's end. The held engine's are
+  about 0.09 off from the pulse's end on, 13% of the column of `on` there, at
+  rtol 1e-6 and, in `close_time`, at 1e-8; in `v_1.1_time_lt_0` with the columns
+  of `on` and `D` alone it stops with `solver.stalled` at 1e-8, and in both at
+  1e-10. #2054 is to fix it. Central differences are no reference on the row at the pulse's
+  end itself, where they miss by half the column.
 
 **Columns today's engine refuses.** Today's engine refuses the initial-value
 columns of 129 models: codegen declines their analytic sensitivity right-hand
@@ -170,9 +176,12 @@ parameters on its threshold.
 - `var_A_literal_distinct_b2cf6033….net`, `var_A_literal_shared_3e8084ad….net`
   and `var_B_periodic_tau_79b43e2e….net`, with `solver.branch_not_finite`.
   Their pulse starts at its switch as `((t − on)/D)^0.1`, so the right-hand side
-  of the switch time's column is infinite there. Today's engine runs them: its
-  column of `on` in `var_A_literal_distinct` is 31% off central differences, and
-  of `t0` in `var_B_periodic_tau` 11%.
+  of the switch time's column is infinite there, though the column is finite.
+  Today's engine gives those columns within its tolerance: at the default
+  tolerances `var_A_literal_distinct`'s are within 7e-6 of its own run at rtol
+  1e-12, and they agree with central differences away from the rows on a
+  pulse's start or end, where the differences miss by as much as half the
+  column. The held engine's refusal is a gap #2054 is to close.
 
 **What the corpus found.** A run of this check before review, at `45e47e69`,
 gave 16 more models whose columns differed from today's: a derived parameter
