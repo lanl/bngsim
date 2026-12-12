@@ -467,8 +467,15 @@ class HeldEngine:
         ]
         derived_here = dict(zip(dst.param_names, dst.param_is_expression, strict=True))
         # The parameters set here, then those given a value since, once what
-        # they are derived from is carried, then those derived again.
+        # they are derived from is carried, then those derived again. A
+        # derived parameter can read a branch slot (a switch on parameters
+        # alone), so the slots are set to the sides the model given takes
+        # before any derived value is compared: at 0, the copy's `if(on > 0.5,
+        # 3*k, k)` reads k where the model given's reads 3*k, and writing 3*k
+        # would pin it, its column's chain rule with it.
         for here in (False, True):
+            if here:
+                self._fill_slots()
             for name, derived, v in params:
                 if (
                     not derived
@@ -476,6 +483,7 @@ class HeldEngine:
                     and not _same(float(dst.get_param(name)), v)
                 ):
                     self.held.set_param(name, v)
+        self._fill_slots()
         for name, derived, v in params:
             if derived and not _same(float(dst.get_param(name)), v):
                 self.held.set_param(name, v)
@@ -483,6 +491,14 @@ class HeldEngine:
         self.model._last_run_end = self.source._last_run_end
         self.model._conc_set = _copied(self.source._conc_set)
         self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+
+    def _fill_slots(self) -> None:
+        """Set every slot to the side today's comparison gives where the
+        model given stands. A run sets its own at its start (the plan's
+        branches); these are for the derived parameters that read a slot."""
+        if self.slots:
+            src = self.source._core
+            self.held.fill(float(src.current_time), [float(v) for v in src.get_state()])
 
     def sync_out(self) -> None:
         """Leave the model given where the run left the held copy."""

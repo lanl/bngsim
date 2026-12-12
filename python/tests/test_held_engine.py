@@ -43,6 +43,7 @@ And its forward-sensitivity columns, each against a closed form:
 from __future__ import annotations
 
 import math
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -885,9 +886,13 @@ def test_a_touch_a_column_moves_is_refused_there(tmp_path, law):
     model = _load(tmp_path, _net(law, params="    4 a 1\n"))
     with pytest.raises(SensitivityRefusedForParametersError) as err:
         _columns(model, ("a", "k1")).run(**ROWS, **EXACT)
-    assert f"at t = {math.pi / 2!r} for the column of a: the time a switch crosses there" in str(
-        err.value
+    # The touch's time as the message prints it, which is the crest to the
+    # ulp, whatever the platform's asin and number printing.
+    found = re.search(
+        r"at t = (\S+) for the column of a: the time a switch crosses there", str(err.value)
     )
+    assert found is not None, str(err.value)
+    assert abs(float(found.group(1)) - math.pi / 2) <= 4 * math.ulp(math.pi / 2)
     model.reset()
     res = _columns(model, ("k1",)).run(**ROWS, **EXACT)
     assert np.all(np.isfinite(np.asarray(res.sensitivities)))
@@ -1054,6 +1059,72 @@ def test_a_pinned_derived_parameter_moves_no_crossing(tmp_path):
         )
 
 
+_SWITCHED_RATE = """begin parameters
+    1 k 0.1
+    2 on 1
+    3 kd {kd}
+end parameters
+begin species
+    1 X() 1
+end species
+begin reactions
+    1 1 0 kd
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+
+
+@pytest.mark.parametrize(
+    "kd", ["if(on>0.5,3*k,k)", "if(1>0,3*k,k)"], ids=["on_a_parameter", "local_function"]
+)
+def test_a_switch_on_parameters_in_a_derived_parameter_keeps_its_column(tmp_path, kd):
+    """kd = 3k by a switch on parameters alone (the second is the form
+    BioNetGen writes for a local function): X = exp(-3k·t), and the k column
+    is dX/dk = -3t·exp(-3k·t), to the bit of today's. The held copy reads the
+    switch through a branch slot, which must not leave kd pinned at its value,
+    with no chain rule through k."""
+    text = _SWITCHED_RATE.format(kd=kd)
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["k"])
+        runs[switches] = sim.run(**ROWS, **EXACT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    np.testing.assert_allclose(
+        np.asarray(held.sensitivities)[:, 0, 0],
+        -3.0 * t * np.exp(-0.3 * t),
+        rtol=1e-9,
+        atol=1e-13,
+    )
+    assert np.array_equal(np.asarray(held.species), np.asarray(runs["live"].species))
+    assert np.array_equal(np.asarray(held.sensitivities), np.asarray(runs["live"].sensitivities))
+
+
+def test_a_derived_parameter_set_to_the_value_its_other_branch_gives_stays_set(tmp_path):
+    """kd = if(on > 0.5, 3k, k) = 0.3, set to 0.1: an override, since its
+    expression gives 0.3 (issue #188), though 0.1 is what the branch not taken
+    gives. X = exp(-0.1·t), as on today's engine, and the k column is 0."""
+    text = _SWITCHED_RATE.format(kd="if(on>0.5,3*k,k)")
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["k"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.set_param("kd", 0.1)
+        runs[switches] = sim.run(**ROWS, **EXACT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    np.testing.assert_allclose(
+        np.asarray(held.species)[:, 0], np.exp(-0.1 * t), rtol=1e-10, atol=0
+    )
+    assert list(np.asarray(held.sensitivities)[:, 0, 0]) == [0.0] * len(t)
+    assert np.array_equal(np.asarray(held.species), np.asarray(runs["live"].species))
+
+
 def test_a_column_not_finite_on_the_branch_just_set_is_refused_by_name(tmp_path):
     """k1·sqrt(p) at p = 0 is finite, and its p column's right-hand side is
     not: it is refused where the branch is set, naming the column and the
@@ -1184,6 +1255,36 @@ def test_a_parameter_that_sets_an_initial_value_seeds_its_column_as_today(tmp_pa
         np.testing.assert_allclose(held.species, live.species, rtol=1e-9, atol=1e-12)
         np.testing.assert_allclose(held.sensitivities, live.sensitivities, rtol=1e-9, atol=1e-12)
     assert list(np.asarray(runs["held"][1].sensitivities)[:, 0, 0]) == [0.0] * len(t)
+
+
+@pytest.mark.parametrize("moved", ["run", "set_concentration"])
+def test_a_run_from_initial_seeds_the_initial_value_columns_wherever_the_model_stood(
+    tmp_path, moved
+):
+    """X(0) = A0: a run with start="initial" starts the A0 column at 1 and it
+    decays with X, exp(-k2·t), after a run has moved X on, or a
+    set_concentration has moved it off its initial value, as on today's
+    engine. start="initial" resets the held copy, and the seed must be read
+    where the copy stands."""
+    text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["A0"])
+        if moved == "run":
+            sim.run(t_span=(0.0, 0.5), n_points=3, **EXACT)
+        else:
+            model.set_concentration("X()", 5.0)
+        runs[switches] = sim.run(**ROWS, start="initial", **EXACT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    np.testing.assert_allclose(
+        np.asarray(held.sensitivities)[:, 0, 0], np.exp(-0.25 * t), rtol=1e-10, atol=0
+    )
+    np.testing.assert_allclose(held.species, runs["live"].species, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(
+        held.sensitivities, runs["live"].sensitivities, rtol=1e-9, atol=1e-12
+    )
 
 
 def test_a_baseline_saved_mid_trajectory_keeps_its_columns_as_today(tmp_path):

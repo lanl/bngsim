@@ -14418,7 +14418,10 @@ class HeldSimulator(Simulator):
         # The seeds are the model given's: its saved baseline, the species set
         # off their initial conditions and its declare_ic_sensitivity rows are
         # read there. The held copy holds its parameters in the same order,
-        # with its branch slots after them.
+        # with its branch slots after them. The model given is first left
+        # where the held copy stands: start="initial" has reset the copy
+        # alone, and a seed read off the model given's earlier end is 0.
+        self._held.sync_out()
         return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
 

@@ -223,9 +223,10 @@ no tie, and the columns are the side's (D2 (a)). A touch that a column moves
 the same: the switch keeps its value through it, but the column opens or shuts
 a window there, so the slot is set again at the touch, to the value it has,
 with that column's τ NaN. Two crossings of one switch at one instant whose τ
-differ are folded into one by the schedule, with those columns NaN. Today's
-engine refuses all of these models' columns, having no analytic sensitivity
-right-hand side for `max`, `min` or a product of crossings.
+differ are folded into one by the schedule, with those columns NaN. At a tie,
+today's engine refuses every column of the run (`SensitivityUnsupportedError`);
+off it, it runs them, declining its analytic sensitivity right-hand side for
+`max` and `min` with a warning.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
@@ -242,11 +243,11 @@ with `carry_sensitivities=True` continues the first.
 today's columns to the bit. A model with time switches gives columns within the
 run's tolerance of today's: the two engines step differently around each
 crossing. Today's engine refuses the columns of some models the held engine
-runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), a
-crossing time piecewise in its parameters (`max(c, e)`, a product of
-crossings), whose columns the held engine refuses only at a tie, and
+runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), and
 initial-value columns of models whose tables or `wrap` it has no analytic
-sensitivity right-hand side for. The held engine's columns there agree with
+sensitivity right-hand side for. At a tie of the parameters that set a crossing
+time (`max(c, e)` at c = e), today's engine refuses every column of the run,
+and the held engine the tied parameters' columns alone. The held engine's columns there agree with
 central differences of plain runs, or with the closed forms the tests hold
 them to.
 
@@ -300,7 +301,14 @@ A held run's record names its engine (`record["run"]["switches"]`), so
 
 A value set on a derived parameter overrides it (#188), on the held copy as on
 the model given, so it stays put when what it was derived from moves. Writing
-the expression's value back derives it again.
+the expression's value back derives it again. A derived parameter can read a
+branch slot, where its expression holds a switch on parameters alone (`kd =
+if(on > 0.5, 3*k, k)`, or BioNetGen's `if(1 > 0, 3*k, k)` for a local
+function), so the slots are set to the sides the model given takes before the
+derived values are compared: a slot left at 0 would read another branch, and
+the value carried over it would pin the parameter, and drop its column's chain
+rule. The initial-value seeds are read on the model given once it stands where
+the held copy does, since `start="initial"` resets the copy.
 
 The simulator's other calls are refused with `held.not_supported` for now:
 `auto_atol`, `run_batch`, `run_replicates`, `parameter_scan`, `bifurcate`,
