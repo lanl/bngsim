@@ -102,9 +102,9 @@ the generated network with `method="ode"` or `method="ssa"`.
 |---|---|---|
 | Compartments | refused | refused |
 | A function that reads `time()` | refused | runs |
-| A table function indexed by time | runs, except inside a function with an argument | runs |
+| A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
 | `Arrhenius` (energy) rate law | refused | runs, with limits (below) |
-| A function with an argument that reads an observable outside it | refused (below) | runs, except one that reads the same observable through its tag too (below) |
+| A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
 | A rule of two reactants, one of them unmodified with its molecules joined only by a dot (`F().G()`) | runs | refused (below) |
@@ -144,26 +144,30 @@ refused on the way.
 ### Functions that read an observable outside their argument
 
 In `fA(x) = k*(1+AC(x))*(1+0.01*MAB)`, `AC(x)` is read through the argument and
-follows the molecule, but `MAB` is read outside it. NFsim updates such a
-function only on the complexes a reaction produces, so everywhere else that term
-goes stale. The same goes for `fB(x)*g()` where `g()` reads `MAB`, and for a
-table function counted by an observable or the clock inside such a rate law.
+follows the molecule, but `MAB` is read outside it. NFsim keeps the value of such
+a function on each molecule that holds it, and evaluates the function again on
+all of them whenever a count it reads outside the argument has changed, so the
+`MAB` term stays current. The same goes for `fB(x)*g()` where `g()` reads
+`MAB`, and for a table function counted by an observable inside such a rate
+law. Session edits (`add_molecules`, `add_species`, `remove_species`,
+`set_species_count`) run on such a model too.
 
-So NFsim refuses such a read, naming the function or rule and the observable,
-unless the observable can never change. It can't change when each of its
-patterns is one of these:
+That costs time in proportion to the molecules that hold the function, at each
+event that changes such a count. With 10,000 A and B, where `MAB` changes at
+every binding, a run to t = 10 took about two minutes, on NFsim and on
+RuleMonkey alike. A count that no rule changes, such as a total, costs next to
+nothing.
 
-- a pattern that names only types no rule names, held only in seed complexes of
-  such types;
-- a bare `X()` with no compartment, counted by a `Molecules` observable, that no
-  rule adds or deletes (alone or with a whole species) and no fixed (`$`) seed
-  species holds.
+A table function indexed by time inside a function with an argument is refused
+by NFsim when the run starts, with a `bngsim.SimulationError`: NFsim would keep
+each molecule's value until that molecule reacts.
 
-Because that count stays constant only while
-the rules alone act on it, an `NfsimSession` refuses `add_molecules`,
-`add_species`, `remove_species` and `set_species_count` on a type it counts.
-The check errs toward refusing. A rate law that is a global function of its own,
-such as `g()` reading `MAB`, is updated whenever `MAB` changes and runs.
+A function with an argument that gives one of a rule's reactants a negative
+rate, such as `k*(1+AC(x))*(20-MAB)` once `MAB` passes 20, is refused by NFsim
+when it does: by the run, with a `bngsim.SimulationError`, or by the
+`set_param` (a `bngsim.ParameterError`) or session edit that made it negative.
+The error names the rule, the value and the time. NFsim refuses a negative rate
+law without an argument the same way.
 
 ### Arrhenius (energy) rules on RuleMonkey
 
@@ -332,7 +336,7 @@ system-wide count. RuleMonkey reads both at the tagged molecule: on
 `A%x(s~0) -> A%x(s~1) f(x)` that is 0, so the rule never fired (500 A's on at
 t = 1, where the network gives 1037.2), with only a warning. bngsim refuses the
 model on RuleMonkey wherever RuleMonkey reports such a read, even in a function
-no rule uses.
+no rule uses. NFsim runs it as the network does.
 
 **A component with two bonds.** BioNetGen allows a component more than one
 bond (`A(b!1!2)`), and a rule whose reactant does not write a component free,

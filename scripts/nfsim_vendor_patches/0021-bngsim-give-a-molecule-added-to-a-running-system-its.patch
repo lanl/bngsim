@@ -1,0 +1,141 @@
+From 1017964136bdb98343a076119fe41799f3578969 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 12 Dec 2026 00:12:55 -0700
+Subject: [PATCH 21/22] bngsim: give a molecule added to a running system its
+ local-function values
+
+Setup evaluates every local function on every molecule
+(System::evaluateAllLocalFunctions), and a firing evaluates them on the
+complexes that hold a molecule their observables count, which sets the
+value on each molecule of those complexes that holds it. Nothing
+evaluated them on a molecule added after setup whose own type the
+functions' observables do not count, so a rule whose rate reads one
+never fired on it:
+
+* a molecule an AddMolecule transform creates: with 0 -> C(s~0) and
+  %x:C(s~0) -> C(s~1) fC(x), no C turned over (C(s~1) 0.0 at t = 10,
+  where the network gives 21.8);
+* a fixed species topped up after a firing: with $C(a) binding A at
+  fC(x), only the 100 seeded C's ever bound (85.7 at t = 20, against
+  183.5);
+* a molecule an embedding program adds through
+  MoleculeType::addMoleculeToRunningSystem (bngsim's session edits).
+
+System::evaluateLocalFunctionsOnNewComplex(Molecule *) evaluates the
+local functions each molecule of the new complex holds, once per complex
+for a species-scope one. A firing calls it on each molecule an
+AddMolecule transform created, once the products are counted and in
+their reactions, and the top-up on each molecule it adds. The species
+creator, which no XML reader builds, and System::addConcentration, which
+only an RNF script reaches, are left as they are.
+---
+ src/NFcore/NFcore.hh         |  7 +++++++
+ src/NFcore/reactionClass.cpp | 15 +++++++++++++++
+ src/NFcore/system.cpp        | 26 ++++++++++++++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 8977cc5..f4303dd 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -699,6 +699,13 @@ namespace NFcore
+ 
+ 
+ 			void evaluateAllLocalFunctions();
++			/* bngsim: give every molecule of mol's complex, just added to the
++			 * running system, its values of the local functions it holds.
++			 * Setup evaluates them on every molecule (evaluateAllLocalFunctions)
++			 * and a firing on the complexes that hold a molecule its functions'
++			 * observables count, but nothing did on a molecule added after
++			 * setup, so a rule whose rate reads one never fired on it. */
++			void evaluateLocalFunctionsOnNewComplex(Molecule *mol);
+ 			/* Mark cached local-function values stale after a system observable
+ 			 * they read has changed; the refresh is deferred to the end of the
+ 			 * current reaction firing (ruleworld/nfsim#104). */
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index 1cb034c..ea48326 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "NFcore.hh"
+ #include "compartment.hh"
++#include <iterator>
+ #include <unordered_set>
+ #include <iomanip>
+ #include <sstream>
+@@ -906,6 +907,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	}
+ 
+ 	// Add newly created molecules to the list of products
++	// bngsim: they go at the end; note where, to evaluate their local functions.
++	const size_t productsBeforeAdded = products.size();
+ 	this->transformationSet->getListOfAddedMolecules(mappingSet,products,traversalLimit);
+ 
+ 	// Track molecules that were explicitly mapped by this firing when either
+@@ -1188,6 +1191,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 		}
+ 	}
+ 
++	// bngsim: the loop above evaluates local functions only on complexes that
++	// hold a molecule their observables count, so a molecule this firing
++	// created that only holds a value had none (0 -> C(s~0) with
++	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
++	if (products.size() > productsBeforeAdded) {
++		list <Molecule *>::iterator added = products.begin();
++		std::advance(added, productsBeforeAdded);
++		for ( ; added != products.end(); ++added)
++			if ((*added)->isAlive())
++				this->system->evaluateLocalFunctionsOnNewComplex(*added);
++	}
++
+ 	// A system observable that some local function reads may have moved during
+ 	// this firing. Refresh those cached type-II values once, now that all
+ 	// observable updates for the event are complete (ruleworld/nfsim#104).
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index bfbb174..da48adb 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -1861,6 +1861,7 @@ bool System::replenishFixedSpeciesInFiring() {
+ 			// a free molecule is a complex of its own. Without complex bookkeeping
+ 			// the System keeps no complexes, and getComplex() would look one up.
+ 			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
++			evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
+ 			updated = true;
+ 			current++;
+ 		}
+@@ -2604,6 +2605,31 @@ void System::refreshDirtyGlobalLocalFunctions() {
+ }
+ 
+ 
++void System::evaluateLocalFunctionsOnNewComplex(Molecule *mol) {
++	if (localFunctions.empty() || mol == 0) return;
++	list <Molecule *> members;
++	mol->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
++	// One species-scope evaluation sets the value on every molecule of the
++	// complex that holds it.
++	vector <LocalFunction *> speciesScopeDone;
++	for (list <Molecule *>::iterator it = members.begin(); it != members.end(); it++) {
++		MoleculeType *mt = (*it)->getMoleculeType();
++		for (int i = 0; i < mt->getNumOfTypeIFunctions(); i++) {
++			LocalFunction *lf = mt->getTypeILocalFunction(i);
++			if (!lf->getEvaluateComplexScope()) {
++				lf->evaluateOn(*it, LocalFunction::MOLECULE);
++				continue;
++			}
++			bool done = false;
++			for (unsigned int d = 0; d < speciesScopeDone.size(); d++)
++				if (speciesScopeDone[d] == lf) done = true;
++			if (done) continue;
++			speciesScopeDone.push_back(lf);
++			lf->evaluateOn(*it, members);
++		}
++	}
++}
++
+ void System::evaluateAllLocalFunctions() {
+ 
+ 	//Don't do all the work if we don't actually have to...
+-- 
+2.53.0
+

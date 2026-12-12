@@ -1,6 +1,8 @@
 # bngsim GH #1062 fixture: the rate law fB(x)*tfun([0,100],[1,10],MAB). BNG2.pl
-# keeps the table counter MAB only in ctrName, and NFsim leaves the table's
-# value stale off the firing complex (z = -12): refused.
+# keeps the table counter MAB only in ctrName, and NFsim left the table's
+# value stale off the firing complex (z = -12), and bngsim refused it, until
+# bngsim/carry-local-function-refresh (GH #519). Its network is checked
+# against rate_law_table_function_counter_global's.
 begin model
 begin parameters
   k 0.001

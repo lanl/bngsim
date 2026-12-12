@@ -1,0 +1,283 @@
+From cf7a4fd732fbbb4be94ce88c42e70579ade76056 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 12 Dec 2026 01:20:59 -0700
+Subject: [PATCH 22/22] bngsim: refuse a local function that gives a reactant a
+ negative rate
+
+A rule whose rate law has a local function keeps a rate factor for each
+reactant molecule, and sums them into its propensity. One below zero
+went into the sum as it was: with fA(x) = k*(1+AC(x))*(20-MAB) beside a
+binding rule at a constant rate, AB passed 20, the total propensity fell
+to zero or below, and stepTo jumped to the end of the run with no error;
+AB stayed at 21 to t = 20 and no unbinding fired. A rate law that is a
+global function is refused when it is negative
+(FunctionalRxnClass::update_a), and a negative rate constant is refused
+at load and when it is set (bngsim/carry-negative-rate-constant).
+
+DORRxnClass::evaluateLocalFunctions and DOR2RxnClass's two now note a
+rate factor that makes the propensity negative, and the System refuses
+it, naming the rule, its rate law, the value and the time, if the rule
+still holds a negative one once the counts are settled: at the end of a
+refresh of the local functions, which ends each firing and begins each
+step, at the end of setup, and at the end of updateSystemWithNewParameters,
+so a parameter that makes one negative is refused at the write. A value is
+not refused when it is taken.
+Setup puts each molecule in its reactions before it counts the next, and
+a firing puts its products in before it tops a fixed species back up, so
+a rate can be negative at a count that is not the system's: with
+$X(a) 50 and g() = (Xtot-49.5)*2, g() is -1 at Xtot = 49 and 1 at every
+state, and the refresh or setup takes the value again
+(bngsim/carry-local-function-refresh-trigger). Every rule's list is
+cleared before the first refusal is thrown. A factor that is not a
+number is left to the total propensity, which the host checks after
+each step. An energy rule's factor is computed from its energy terms and
+cannot be negative.
+---
+ src/NFcore/NFcore.hh                      | 17 ++++++
+ src/NFcore/system.cpp                     | 21 +++++++
+ src/NFreactions/reactions/DORreaction.cpp | 69 +++++++++++++++++++++++
+ src/NFreactions/reactions/reaction.hh     | 11 ++++
+ 4 files changed, 118 insertions(+)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index f4303dd..5925ee5 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -739,6 +739,17 @@ namespace NFcore
+ 			 * just evaluated every local function, and a snapshot restore,
+ 			 * which calls it, recounts observables without noting a change, so
+ 			 * the next refresh walks and takes the counts again. */
++			/* bngsim: a rule whose local functions gave a reactant a negative
++			 * rate factor (DORRxnClass::evaluateLocalFunctions). It is refused
++			 * only if the value is still negative once the counts are settled:
++			 * at the end of a refresh of the local functions, which ends each
++			 * firing and begins each step, and at the end of setup. A value
++			 * taken before then may come from a count that is not yet the
++			 * system's, while setup counts molecules one at a time or before a
++			 * firing tops a fixed species back up, and the refresh or setup takes
++			 * it again (noteGlobalLocalFunctionEvaluated). */
++			void notePendingNegativeRateFactor(ReactionClass *r) { pendingNegativeRateRxns.push_back(r); }
++			void refusePendingNegativeRateFactors();
+ 			void resetGlobalLocalFunctionRefresh() {
+ 				refreshReadObservables.clear();
+ 				refreshReadCounts.clear();
+@@ -1132,6 +1143,7 @@ namespace NFcore
+ 			bool refreshCountsTaken = false;
+ 			bool globalLocalFunctionEvaluatedSinceRefresh = false;
+ 			bool globalLocalFunctionsMustWalk = false;
++			vector <ReactionClass *> pendingNegativeRateRxns;  // bngsim
+ 			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
+ 
+ 			vector <CompositeFunction *> compositeFunctions;
+@@ -2052,6 +2064,11 @@ namespace NFcore
+ 
+ 			//For DOR reactions
+ 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex) = 0;
++			/* bngsim: the rate factors this rule's local functions gave its
++			 * reactants that were negative when taken, read again now the counts
++			 * are settled (System::refusePendingNegativeRateFactors): why the
++			 * first still negative is refused, or empty. Clears the list. */
++			virtual string takePendingNegativeRateFactors() { return ""; }
+ 			virtual int getDORreactantPosition() const { cerr<<"Trying to get DOR reactant Position from a reaction that is not of type DOR!"<<endl;
+ 															cerr<<"this is an internal error, and so I will quit."<<endl; exit(1); return -1; };
+ 			virtual int getDORreactantPosition2() const { cerr<<"Trying to get DOR reactant Position2 from a reaction that is not of type DOR2!"<<endl;
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index da48adb..6a7b9db 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -871,6 +871,7 @@ void System::prepareForSimulation()
+ 
+ 	this->evaluateAllLocalFunctions();
+ 	this->resetGlobalLocalFunctionRefresh();  // bngsim
++	this->refusePendingNegativeRateFactors();  // bngsim
+ 
+   	recompute_A_tot();
+ 
+@@ -2562,6 +2563,7 @@ void System::refreshDirtyGlobalLocalFunctions() {
+ 		// bngsim: no count a function reads changed since the last refresh,
+ 		// so every value taken since then was taken at the counts there are.
+ 		globalLocalFunctionEvaluatedSinceRefresh = false;
++		refusePendingNegativeRateFactors();
+ 		return;
+ 	}
+ 	// Clear first: evaluateOn() may update DOR propensities, which must not
+@@ -2602,6 +2604,22 @@ void System::refreshDirtyGlobalLocalFunctions() {
+ 		}
+ 	}
+ 	globalLocalFunctionEvaluatedSinceRefresh = false;
++	refusePendingNegativeRateFactors();  // bngsim
++}
++
++
++// bngsim: see NFcore.hh. Every rule's list is cleared before the first
++// refusal is thrown.
++void System::refusePendingNegativeRateFactors() {
++	if (pendingNegativeRateRxns.empty()) return;
++	vector <ReactionClass *> rxns;
++	rxns.swap(pendingNegativeRateRxns);
++	string refusal;
++	for (unsigned int i = 0; i < rxns.size(); i++) {
++		string why = rxns.at(i)->takePendingNegativeRateFactors();
++		if (refusal.empty()) refusal = why;
++	}
++	if (!refusal.empty()) throw std::runtime_error(refusal);
+ }
+ 
+ 
+@@ -2931,6 +2949,9 @@ void System::updateSystemWithNewParameters() {
+ 
+ 	//Update Atot (the total propensity of the system)
+ 	this->recompute_A_tot();
++	// bngsim: the counts are settled, so a parameter that makes a local
++	// function's rate negative is refused here, at the write that made it.
++	this->refusePendingNegativeRateFactors();
+ 
+ }
+ void System::printAllParameters() {
+diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
+index 9d6ad70..1d18d6a 100644
+--- a/src/NFreactions/reactions/DORreaction.cpp
++++ b/src/NFreactions/reactions/DORreaction.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include "reaction.hh"
+ #include <stdexcept>
++#include <sstream>
++#include <iomanip>
+ 
+ 
+ 
+@@ -10,6 +12,70 @@ using namespace std;
+ using namespace NFcore;
+ 
+ 
++// bngsim: the rate factor a rule's local functions give one of its reactants
++// is a factor of its propensity, so one below zero is refused, as a rate law
++// that is a global function is (FunctionalRxnClass::update_a). It was summed
++// into the rule's rate as it was: k*(1+AC(x))*(20-MAB) past MAB = 20 took
++// the total to zero or below, and the run jumped to its end with no error.
++// A value is checked when the counts are settled, not when it is taken
++// (System::notePendingNegativeRateFactor): while setup counts molecules, or
++// before a firing tops a fixed species back up, a rate can be negative at a
++// count that is not the system's ((Xtot-49.5)*2 with $X(a) 50 at Xtot = 49).
++static string negativeRateFactorRefusal(double value, const string &rule,
++		CompositeFunction *cf, System *system)
++{
++	std::ostringstream msg;
++	msg << std::setprecision(17) << "ReactionRule " << rule << " has rate law "
++	    << (cf != 0 ? cf->getName() : string("?")) << " = " << value
++	    << " on one of its reactants";
++	if (system != 0) msg << " at time " << system->getCurrentTime();
++	msg << ", and a rate cannot be negative.";
++	return msg.str();
++}
++
++// The rate factor in tree that makes the rule's propensity negative, if any.
++// Read only for a rule that noted one, so a run pays for it only then.
++static string negativeRateFactorIn(ReactantTree *tree, double baseRate,
++		const string &rule, CompositeFunction *cf, System *system)
++{
++	for (int i = 0; i < tree->size(); i++) {
++		double value = tree->getRateFactor(i);
++		if (value * baseRate < 0)
++			return negativeRateFactorRefusal(value, rule, cf, system);
++	}
++	return "";
++}
++
++void DORRxnClass::notePendingNegativeRateFactor()
++{
++	if (!negativeRateFactorPending && system != 0)
++		system->notePendingNegativeRateFactor(this);
++	negativeRateFactorPending = true;
++}
++
++string DORRxnClass::takePendingNegativeRateFactors()
++{
++	if (!negativeRateFactorPending) return "";
++	negativeRateFactorPending = false;
++	return negativeRateFactorIn(reactantTree, baseRate, name, cf, system);
++}
++
++void DOR2RxnClass::notePendingNegativeRateFactor()
++{
++	if (!negativeRateFactorPending && system != 0)
++		system->notePendingNegativeRateFactor(this);
++	negativeRateFactorPending = true;
++}
++
++string DOR2RxnClass::takePendingNegativeRateFactors()
++{
++	if (!negativeRateFactorPending) return "";
++	negativeRateFactorPending = false;
++	string why = negativeRateFactorIn(reactantTree1, baseRate, name, cf1, system);
++	return why.empty() ? negativeRateFactorIn(reactantTree2, baseRate, name, cf2, system) : why;
++}
++
++
+ // The mapping a local function of species scope is read at: the head's.  The
+ // function's value is kept on the molecules of the head template's type (see
+ // the calls to addTypeIMoleculeDependency() below).  When it changes, each of
+@@ -484,6 +550,7 @@ double DORRxnClass::evaluateLocalFunctions(MappingSet *ms)
+ 	endloop:
+ 	delete [] reactantCounts;
+ 
++	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
+ 	return value;
+ 
+ 
+@@ -2130,6 +2197,7 @@ double DOR2RxnClass::evaluateLocalFunctions1(MappingSet *ms)
+ 	double value = cf1->evaluateOn(argMappedMolecule1, argScope1, reactantCounts, n_reactants);
+ 
+ 	delete [] reactantCounts;
++	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
+ 	return value;
+ }
+ 
+@@ -2162,6 +2230,7 @@ double DOR2RxnClass::evaluateLocalFunctions2(MappingSet *ms)
+ 	double value = cf2->evaluateOn(argMappedMolecule2, argScope2, reactantCounts, n_reactants);
+ 
+ 	delete [] reactantCounts;
++	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
+ 	return value;
+ }
+ 
+diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
+index ed276d1..28b32b5 100644
+--- a/src/NFreactions/reactions/reaction.hh
++++ b/src/NFreactions/reactions/reaction.hh
+@@ -158,6 +158,7 @@ namespace NFcore
+ 			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
+ 
+ 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
++			virtual string takePendingNegativeRateFactors();  // bngsim
+ 			virtual int getReactantCount(unsigned int reactantIndex) const;
+ 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
+ 			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
+@@ -182,6 +183,10 @@ namespace NFcore
+ 			mutable vector<pair<int, int> > validPairsBuffer;
+ 
+ 			virtual double evaluateLocalFunctions(MappingSet *ms);
++			// bngsim: a reactant was given a negative rate factor since the
++			// counts were last settled (System::notePendingNegativeRateFactor)
++			bool negativeRateFactorPending = false;
++			void notePendingNegativeRateFactor();
+ 
+ 			virtual void pickMappingSets(double randNumber) const;
+ 
+@@ -385,6 +390,12 @@ namespace NFcore
+ 
+ 			virtual double evaluateLocalFunctions1(MappingSet *ms);
+ 			virtual double evaluateLocalFunctions2(MappingSet *ms);
++			// bngsim: as DORRxnClass's
++			bool negativeRateFactorPending = false;
++			void notePendingNegativeRateFactor();
++		public:
++			virtual string takePendingNegativeRateFactors();
++		protected:
+ 
+ 			virtual void pickMappingSets(double randNumber) const;
+ 
+-- 
+2.53.0
+

@@ -699,6 +699,13 @@ namespace NFcore
 
 
 			void evaluateAllLocalFunctions();
+			/* bngsim: give every molecule of mol's complex, just added to the
+			 * running system, its values of the local functions it holds.
+			 * Setup evaluates them on every molecule (evaluateAllLocalFunctions)
+			 * and a firing on the complexes that hold a molecule its functions'
+			 * observables count, but nothing did on a molecule added after
+			 * setup, so a rule whose rate reads one never fired on it. */
+			void evaluateLocalFunctionsOnNewComplex(Molecule *mol);
 			/* Mark cached local-function values stale after a system observable
 			 * they read has changed; the refresh is deferred to the end of the
 			 * current reaction firing (ruleworld/nfsim#104). */
@@ -706,6 +713,51 @@ namespace NFcore
 				if (hasGlobalDependentLocalFunctions) globalLocalFunctionsDirty = true;
 			}
 			void refreshDirtyGlobalLocalFunctions();
+			/* bngsim: a local function marked after it was added
+			 * (LocalFunction::markDependsOnGlobalObservable). */
+			void noteGlobalDependentLocalFunction() { hasGlobalDependentLocalFunctions = true; }
+			/* bngsim: a count some function reads changed
+			 * (Observable::updateDependentReactions). A value a local function
+			 * took before the change, since the last refresh, was taken at a
+			 * count that is no longer current, even where the count ends where
+			 * the refresh saw it (an edit that adds molecules and removes as
+			 * many), so the refresh has to walk. */
+			void noteFunctionReadCountChanged() {
+				if (!hasGlobalDependentLocalFunctions) return;
+				globalLocalFunctionsDirty = true;
+				if (globalLocalFunctionEvaluatedSinceRefresh) globalLocalFunctionsMustWalk = true;
+			}
+			/* bngsim: a value was taken that reads a count outside a local
+			 * function's argument: a local function's (LocalFunction::evaluateOn,
+			 * and getValue at molecule scope), or a rate a composite computes
+			 * from such a function and a global one that reads a count
+			 * (CompositeFunction::evaluateOn). A firing takes rates before it
+			 * puts a fixed species back at its count, so such a rate can be
+			 * one off a count the refresh then finds unchanged. */
+			void noteGlobalLocalFunctionEvaluated() { globalLocalFunctionEvaluatedSinceRefresh = true; }
+			/* bngsim: forget the counts the refresh compares against. Setup has
+			 * just evaluated every local function, and a snapshot restore,
+			 * which calls it, recounts observables without noting a change, so
+			 * the next refresh walks and takes the counts again. */
+			/* bngsim: a rule whose local functions gave a reactant a negative
+			 * rate factor (DORRxnClass::evaluateLocalFunctions). It is refused
+			 * only if the value is still negative once the counts are settled:
+			 * at the end of a refresh of the local functions, which ends each
+			 * firing and begins each step, and at the end of setup. A value
+			 * taken before then may come from a count that is not yet the
+			 * system's, while setup counts molecules one at a time or before a
+			 * firing tops a fixed species back up, and the refresh or setup takes
+			 * it again (noteGlobalLocalFunctionEvaluated). */
+			void notePendingNegativeRateFactor(ReactionClass *r) { pendingNegativeRateRxns.push_back(r); }
+			void refusePendingNegativeRateFactors();
+			void resetGlobalLocalFunctionRefresh() {
+				refreshReadObservables.clear();
+				refreshReadCounts.clear();
+				refreshCountsTaken = false;
+				globalLocalFunctionsDirty = false;
+				globalLocalFunctionsMustWalk = false;
+				globalLocalFunctionEvaluatedSinceRefresh = false;
+			}
 
 
 			void addObservableForOutput(Observable *o);
@@ -1082,6 +1134,16 @@ namespace NFcore
 			vector <LocalFunction *> localFunctions;      /*!< container of all local functions available to the system */
 			bool hasGlobalDependentLocalFunctions = false;
 			bool globalLocalFunctionsDirty = false;
+			/* bngsim: the counts local functions read (Observable::isReadByLocalFunction),
+			 * as they were at the last refresh of the local functions, and
+			 * whether a value was taken since then that a later change to one
+			 * of them left behind (noteFunctionReadCountChanged). */
+			vector <Observable *> refreshReadObservables;
+			vector <int> refreshReadCounts;
+			bool refreshCountsTaken = false;
+			bool globalLocalFunctionEvaluatedSinceRefresh = false;
+			bool globalLocalFunctionsMustWalk = false;
+			vector <ReactionClass *> pendingNegativeRateRxns;  // bngsim
 			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
 
 			vector <CompositeFunction *> compositeFunctions;
@@ -2002,6 +2064,11 @@ namespace NFcore
 
 			//For DOR reactions
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex) = 0;
+			/* bngsim: the rate factors this rule's local functions gave its
+			 * reactants that were negative when taken, read again now the counts
+			 * are settled (System::refusePendingNegativeRateFactors): why the
+			 * first still negative is refused, or empty. Clears the list. */
+			virtual string takePendingNegativeRateFactors() { return ""; }
 			virtual int getDORreactantPosition() const { cerr<<"Trying to get DOR reactant Position from a reaction that is not of type DOR!"<<endl;
 															cerr<<"this is an internal error, and so I will quit."<<endl; exit(1); return -1; };
 			virtual int getDORreactantPosition2() const { cerr<<"Trying to get DOR reactant Position2 from a reaction that is not of type DOR2!"<<endl;

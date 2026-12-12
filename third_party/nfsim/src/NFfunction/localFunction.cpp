@@ -8,6 +8,7 @@
 
 #include "NFfunction.hh"
 #include <stdexcept>
+#include <unordered_set>
 
 
 
@@ -274,6 +275,8 @@ double LocalFunction::getValue(Molecule *m, int scope)
 		//Recalculate the function
 		double newValue = FuncFactory::Eval(p);
 		//cout<<"*"<<this->name<<" "<<newValue<<"\n";
+		// bngsim: a value taken afresh, as evaluateOn takes one
+		if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();
 		return newValue;
 
 
@@ -294,6 +297,7 @@ double LocalFunction::getValue(Molecule *m, int scope)
 //if we can have multiple arguments, this must be extended to have an
 //array of molecules (as in a composite function evaluation)
 double LocalFunction::evaluateOn(Molecule *m, int scope) {
+	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
 
 	//cout<<"evaluating local function: "<<this->nicename<<endl;
 	//this->printDetails(m->getMoleculeType()->getSystem());
@@ -362,6 +366,7 @@ double LocalFunction::evaluateOn(Molecule *m, int scope) {
 }
 
 double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members) {
+	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
 	if(!isEverEvaluatedOnSpeciesScope) {
 		return this->evaluateOn(m, LocalFunction::MOLECULE);
 	}
@@ -417,6 +422,7 @@ double LocalFunction::evaluateOn(Molecule *m, const list <Molecule *> &members) 
 
 //This version accepts a complex and evaluates the LocalFunction with SPECIES scope.
 double LocalFunction::evaluateOn(Complex *c) {
+	if (readsGlobalObservable && system) system->noteGlobalLocalFunctionEvaluated();  // bngsim
 
 	if (!isEverEvaluatedOnSpeciesScope) {
 		// If this is a molecule-scoped function, we still might want to update
@@ -478,15 +484,33 @@ double LocalFunction::evaluateOn(Complex *c) {
 //Called when a system observable this function reads has changed, so cached
 //type-II values (and the DOR rate factors derived from them) follow the
 //observable instead of going stale (ruleworld/nfsim#104).
+//
+//bngsim: the values live on the type I molecules, those whose rates read this
+//function, so walk them. A walk of the type II molecules, those its observables
+//count, missed a type I molecule of a type no observable of the function
+//counts, and one in a complex that holds no type II molecule. A complex is
+//evaluated once: one evaluation with species scope sets every type I molecule
+//in it.
 void LocalFunction::refreshTypeIIValues() {
-	for(int i=0; i<n_typeIImolecules; i++) {
-		MoleculeType *mt = typeII_mol[i];
+	if(isEverEvaluatedOnSpeciesScope && !system->getEvaluateComplexScopedLocalFunctions())
+		return; // as evaluateOn(), which sets nothing then
+	std::unordered_set<Molecule *> evaluated;
+	list<Molecule *> members;
+	for(int i=0; i<n_typeImolecules; i++) {
+		MoleculeType *mt = typeI_mol[i];
 		if(mt==0) continue;
 		for(int m=0; m<mt->getMoleculeCount(); m++) {
 			Molecule *mol = mt->getMolecule(m);
-			if(mol!=0 && mol->isAlive()) {
-				this->evaluateOn(mol, LocalFunction::SPECIES);
+			if(mol==0 || !mol->isAlive()) continue;
+			if(!isEverEvaluatedOnSpeciesScope) {
+				this->evaluateOn(mol, LocalFunction::MOLECULE);
+				continue;
 			}
+			if(evaluated.count(mol)) continue;
+			members.clear();
+			mol->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
+			evaluated.insert(members.begin(), members.end());
+			this->evaluateOn(mol, members);
 		}
 	}
 }

@@ -3,11 +3,77 @@
 
 #include "reaction.hh"
 #include <stdexcept>
+#include <sstream>
+#include <iomanip>
 
 
 
 using namespace std;
 using namespace NFcore;
+
+
+// bngsim: the rate factor a rule's local functions give one of its reactants
+// is a factor of its propensity, so one below zero is refused, as a rate law
+// that is a global function is (FunctionalRxnClass::update_a). It was summed
+// into the rule's rate as it was: k*(1+AC(x))*(20-MAB) past MAB = 20 took
+// the total to zero or below, and the run jumped to its end with no error.
+// A value is checked when the counts are settled, not when it is taken
+// (System::notePendingNegativeRateFactor): while setup counts molecules, or
+// before a firing tops a fixed species back up, a rate can be negative at a
+// count that is not the system's ((Xtot-49.5)*2 with $X(a) 50 at Xtot = 49).
+static string negativeRateFactorRefusal(double value, const string &rule,
+		CompositeFunction *cf, System *system)
+{
+	std::ostringstream msg;
+	msg << std::setprecision(17) << "ReactionRule " << rule << " has rate law "
+	    << (cf != 0 ? cf->getName() : string("?")) << " = " << value
+	    << " on one of its reactants";
+	if (system != 0) msg << " at time " << system->getCurrentTime();
+	msg << ", and a rate cannot be negative.";
+	return msg.str();
+}
+
+// The rate factor in tree that makes the rule's propensity negative, if any.
+// Read only for a rule that noted one, so a run pays for it only then.
+static string negativeRateFactorIn(ReactantTree *tree, double baseRate,
+		const string &rule, CompositeFunction *cf, System *system)
+{
+	for (int i = 0; i < tree->size(); i++) {
+		double value = tree->getRateFactor(i);
+		if (value * baseRate < 0)
+			return negativeRateFactorRefusal(value, rule, cf, system);
+	}
+	return "";
+}
+
+void DORRxnClass::notePendingNegativeRateFactor()
+{
+	if (!negativeRateFactorPending && system != 0)
+		system->notePendingNegativeRateFactor(this);
+	negativeRateFactorPending = true;
+}
+
+string DORRxnClass::takePendingNegativeRateFactors()
+{
+	if (!negativeRateFactorPending) return "";
+	negativeRateFactorPending = false;
+	return negativeRateFactorIn(reactantTree, baseRate, name, cf, system);
+}
+
+void DOR2RxnClass::notePendingNegativeRateFactor()
+{
+	if (!negativeRateFactorPending && system != 0)
+		system->notePendingNegativeRateFactor(this);
+	negativeRateFactorPending = true;
+}
+
+string DOR2RxnClass::takePendingNegativeRateFactors()
+{
+	if (!negativeRateFactorPending) return "";
+	negativeRateFactorPending = false;
+	string why = negativeRateFactorIn(reactantTree1, baseRate, name, cf1, system);
+	return why.empty() ? negativeRateFactorIn(reactantTree2, baseRate, name, cf2, system) : why;
+}
 
 
 // The mapping a local function of species scope is read at: the head's.  The
@@ -484,6 +550,7 @@ double DORRxnClass::evaluateLocalFunctions(MappingSet *ms)
 	endloop:
 	delete [] reactantCounts;
 
+	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
 	return value;
 
 
@@ -2130,6 +2197,7 @@ double DOR2RxnClass::evaluateLocalFunctions1(MappingSet *ms)
 	double value = cf1->evaluateOn(argMappedMolecule1, argScope1, reactantCounts, n_reactants);
 
 	delete [] reactantCounts;
+	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
 	return value;
 }
 
@@ -2162,6 +2230,7 @@ double DOR2RxnClass::evaluateLocalFunctions2(MappingSet *ms)
 	double value = cf2->evaluateOn(argMappedMolecule2, argScope2, reactantCounts, n_reactants);
 
 	delete [] reactantCounts;
+	if (value * baseRate < 0) notePendingNegativeRateFactor();  // bngsim
 	return value;
 }
 

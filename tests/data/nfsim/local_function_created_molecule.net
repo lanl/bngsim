@@ -1,0 +1,20 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k            0.05  # Constant
+    2 ksyn         10  # Constant
+    3 __R2_local1  k*(1+0)  # ConstantExpression
+end parameters
+begin species
+    1 A(c) 10
+    2 C(s~0) 0
+    3 C(s~1) 0
+end species
+begin reactions
+    1 0 2 ksyn #_R1
+    2 2 3 __R2_local1 #_R2
+end reactions
+begin groups
+    1 C0                   2
+    2 C1                   3
+    3 Aloc                 1
+end groups

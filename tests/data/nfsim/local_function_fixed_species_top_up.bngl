@@ -1,0 +1,30 @@
+# bngsim GH #519 fixture: a fixed species that holds a local function.
+# fC(x) is tagged on C, and its observable Aloc counts A. Each C that binds an
+# A leaves the free pool, and NFsim tops $C(a) back up to 100, but evaluated
+# fC on no new C, so none of them bound: only the 100 seeded C's ever did.
+# bngsim/carry-new-molecule-local-functions evaluates it on each new C.
+# Written with BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 1e-4
+end parameters
+begin molecule types
+  A(c)
+  C(a)
+end molecule types
+begin seed species
+  A(c) 1000
+  $C(a) 100
+end seed species
+begin observables
+  Molecules AC A(c!1).C(a!1)
+  Molecules Cfree C(a)
+  Molecules Aloc A()
+end observables
+begin functions
+  fC(x) = k*(1+Aloc(x))
+end functions
+begin reaction rules
+  %x:C(a) + A(c) -> C(a!1).A(c!1) fC(x)
+end reaction rules
+end model

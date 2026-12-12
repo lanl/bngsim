@@ -1,6 +1,6 @@
 # bngsim GH #1062 fixture: the rate law fB(x)*tfun([0,10],[0.1,5],time), a
-# table indexed by the clock. NFsim leaves the table's value stale off the
-# firing complex (z = -238): refused.
+# table indexed by the clock. NFsim left the table's value stale off the
+# firing complex (z = -238); upstream NFsim refuses it at load now (#142).
 begin model
 begin parameters
   k 0.002
