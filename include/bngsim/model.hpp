@@ -171,6 +171,12 @@ class NetworkModel {
     // Mirrors the BNG saveConcentrations() action.
     void save_concentrations();
 
+    // Where `src` stands, as clone() copies it: the species, the clock, the
+    // initial-condition baseline, and the flags and dx/dθ seeds that go with
+    // them and with the baseline. For a model and its held copy (issue #2052),
+    // which hold the same species in the same order; refused otherwise.
+    void copy_run_state_from(const NetworkModel &src);
+
     // Set a single species concentration by name.
     // Mirrors the BNG setConcentration() action. Over an SSA run's state it
     // is stored as that run stores it (see ssa_counts_stored).

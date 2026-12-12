@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each time switch's branch between crossings and stops on each one; its plan, its run loop, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each time switch's branch between crossings and stops on each one; its plan, its run loop, its forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -13,10 +13,10 @@ exactly, flips the branch there and restarts the solver. The default,
 `switches="live"`, is today's engine, which compares the live state at every
 evaluation and finds crossings by root finding.
 
-This first part takes plain ODE runs of models whose switches read the time and
-the parameters. Sensitivities, switches on a clock or on the state, and events
-come in later parts. What the engine does not take yet is refused by name, never
-run on today's engine in its place.
+It takes ODE runs, plain or with forward-sensitivity columns, of models whose
+switches read the time and the parameters. Switches on a clock or on the state,
+and events, come in later parts. What the engine does not take yet is refused
+by name, never run on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -59,9 +59,10 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 ## What it takes and what it refuses
 
 The held engine takes a model whose switches, in functions and derived
-parameters, read the time and the parameters only. A model with no switch at
-all runs on it as on today's engine, to the bit: the same rows and the same
-solver counts.
+parameters, read the time and the parameters only, with or without
+forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`). A model
+with no switch at all runs on it as on today's engine, to the bit: the same
+rows, the same columns and the same solver counts.
 
 Everything else is refused before the run, by name, with a `NotSupportedError`
 whose code says why:
@@ -72,7 +73,7 @@ whose code says why:
 | `held.state_switch` | a switch on the state | #2055 |
 | `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`) | #2055, which brings roots |
 | `held.event` | a model with events, or a switch in an event | #2056 |
-| `held.not_supported` | the rest: a method other than `ode`, sensitivities, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
@@ -86,6 +87,12 @@ switch reports the side after the end on that row (D1 (a)), which is NaN where
 no piece holds, as the loader's warning about a piecewise with no otherwise
 says; today's engine reports the side the condition gives at the end.
 
+A sensitivity run is refused where today's engine refuses it before the run:
+a column whose parameter sits on a kink of a rate law (#1332) is refused as
+there, and the model given is asked, since the held copy reads the kink
+through a branch slot. Columns with no derivative at an instant are refused by
+the run, below.
+
 ## The plan
 
 Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
@@ -95,7 +102,8 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 - **branches**: the value of every slot on the run's first stretch, the side
   that holds just after the start (contract D1 (a));
 - **instants**: each time a slot's value changes, with the values the slots take
-  just after it (G7 step 2); the flips of one instant are one batch;
+  just after it (G7 step 2); the flips of one instant are one batch. In a run
+  with columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
   restarts at each, as today's engine does, so the fall after the peak is taken
@@ -119,9 +127,11 @@ A crossing on the run's last row is followed past the end, over a span as long
 as the run's, so the row reads the side after it (D1 (a)). The span is halved
 while a switch crosses past the schedule's budget there.
 
-The plan reads no SymPy. The schedule is evaluated in ExprTk, and the probes
-are the live model's own evaluations. `test_held_engine.py` runs held runs with
-SymPy's every call counted, and there are none.
+The plan reads no SymPy. The schedule is evaluated in ExprTk, its τ included,
+and the probes are the live model's own evaluations. `test_held_engine.py` runs
+held runs, plain and with columns, with SymPy's every call counted, and there
+are none. (The kink check that refuses a sensitivity run before it, above,
+reads the model given's rate laws with SymPy, as on today's engine.)
 
 ## The run loop
 
@@ -138,6 +148,7 @@ contract's terms:
 - **G6, D1 (a)**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
   reports the side after it.
+- **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never
   reaches the caller. A row within the solver's roundoff of the start or of a
@@ -151,6 +162,95 @@ to today's engine, and today's `CvodeSimulator::run()` has no mode for it: both
 engines call the same setup, row and teardown helpers, which were moved out of
 the warm run for this.
 
+## The columns
+
+A run with `sensitivity_params` or `sensitivity_ic` integrates the
+forward-sensitivity columns with the state, under CVODES, as today's engine
+does. Between instants nothing differs. At an instant the columns jump by
+#2049's `crossing::batch_jump` (contract G5),
+
+    s⁺ = s⁻ + (f⁻ − f⁺)·τ,
+
+where f⁻ and f⁺ are the right-hand side on the branches before and after the
+instant, at the state there, and τ = ∂t\*/∂θ is how the crossing time moves with
+column θ. The jump reads the flows on either side and the plan's τ alone, never
+the state the switch reads (G5). A row on the instant reports the jumped
+columns (D1 (a)), the run's last row included, and the integrator restarts with
+them.
+
+**τ** comes from the crossing schedule's exact derivative trees, `dT/dp`,
+evaluated in ExprTk when the plan is made, never from moving the clock by a
+nudge and never from SymPy in the run. For a parameter that sets a crossing in
+closed form (`time() > c`), τ is the closed form's derivative; for a periodic
+switch (`floor(time()/c)`), the n-th crossing's τ is n; for a crossing the
+schedule solves (`time() − e·sin(time()) > M`, Kepler's equation), τ is the
+implicit derivative of the solved root (D11 (b)). A derived parameter is
+followed through its expression as it is attached when the plan is made: one
+pinned by `set_param` (#188) moves no crossing, and the schedule is rebuilt
+when what is attached changes. A column of an initial value moves no time
+switch, and its τ is 0. A flip that only bends the right-hand side (a switch
+whose sides meet) has no jump (G5), and a flip only an output reads moves no
+column.
+
+**An instant with several flips** is one batch (G7). Where every flip the
+right-hand side reads has the same τ in a column, the column jumps once, from
+the flows before the batch to those after it. Where a column's τ differ, the
+column moves the crossings apart: they do not cross together under it. The
+engine then jumps the column one group at a time, through the flows between
+the groups, in both orders a column can move them in (τ ascending, the
+parameter raised, and descending, lowered). Where the two agree to within
+their rounding, the order does not matter and the column takes the result:
+`if(time()>c,k1,0) + if(time()>e,k2,0)` at c = e jumps c's column by −k1 and
+e's by −k2. Where they differ, the order decides the result and the column has
+no derivative there (D12): `if(time()>c,1,0)*if(time()>e,k1,0)` at c = e turns
+on at max(c, e). Those columns are refused with
+`SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), naming
+the instant and the columns; the others may be run without them. A switch time
+on a table's step (`table_kink_switch_time`) is the same case: the gate and the
+table's step cross together at tau = 3, and dY/dtau differs on either side, so
+tau's column is refused there.
+
+A crossing time with no derivative in a column is refused the same way, with
+τ NaN in the plan. The schedule says where (`ScheduledCrossing.kinks`): where
+a comparison of parameters that picks the crossing's closed form, or the branch
+of its dT/dp, holds with its two sides equal. `time() > max(c, e)` at c = e
+turns on at c on one side and at e on the other, and `(time() − c)·(time() −
+e) > 0` at c = e has a double root, two crossings on one side and none on the
+other. The columns of the parameters the comparison reads, followed through the
+derived parameters that read them, are refused there; a double apart, there is
+no tie, and the columns are the side's (D2 (a)). A touch that a column moves
+(a crest that meets its level, a residual flat in time where it reaches 0) is
+the same: the switch keeps its value through it, but the column opens or shuts
+a window there, so the slot is set again at the touch, to the value it has,
+with that column's τ NaN. Two crossings of one switch at one instant whose τ
+differ are folded into one by the schedule, with those columns NaN. At a tie,
+today's engine refuses every column of the run (`SensitivityUnsupportedError`);
+off it, it runs them, declining its analytic sensitivity right-hand side for
+`max` and `min` with a warning.
+
+**D8 for the columns.** Where the integrator can evaluate the columns' right-hand
+side outside a step (a generated sensitivity right-hand side), it is checked on
+the branches the run starts on and on those just set, and a column not finite
+there is refused with `solver.branch_not_finite`, naming the column, the
+switches and the species. With CVODES' difference quotient there is none to
+check, and CVODES reports what it meets.
+
+**What is left on the model.** After the run the columns at its end are left on
+the model given as its dx/dθ, as today's engine leaves them, so a second run
+with `carry_sensitivities=True` continues the first.
+
+**Where the held engine and today's differ.** A model with no switch gives
+today's columns to the bit. A model with time switches gives columns within the
+run's tolerance of today's: the two engines step differently around each
+crossing. Today's engine refuses the columns of some models the held engine
+runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), and
+initial-value columns of models whose tables or `wrap` it has no analytic
+sensitivity right-hand side for. At a tie of the parameters that set a crossing
+time (`max(c, e)` at c = e), today's engine refuses every column of the run,
+and the held engine the tied parameters' columns alone. The held engine's columns there agree with
+central differences of plain runs, or with the closed forms the tests hold
+them to.
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
@@ -160,24 +260,22 @@ and nothing else, so that CVODES and IDAS can both sit under it. Today
 | call | what it does |
 |---|---|
 | `size()` | the number of state variables |
+| `columns()` | the number of forward-sensitivity columns, 0 in a plain run |
 | `time()`, `state()` | where the integrator stands: the last time `advance` reached or `restart` put it at, and the state there |
+| `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
 | `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns with `time()` at `min(tout, stop)` exactly (G2); CVODES does this with `CVodeSetStopTime` |
-| `restart(t, x)` | restarts at (t, x), dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit` |
+| `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
-| `flows(t, x, f)` | the right-hand side on the branches the model holds now |
+| `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
 
 The tolerances, step limits, linear solver and Jacobian are the integrator's
-own. They are given when it is built and fixed for the run; the loop sets none
-of them. The integrator keeps its counts across restarts, and whoever built it
+own, the columns' included. They are given when it is built and fixed for the
+run; the loop sets none of them. The integrator keeps its counts across restarts, and whoever built it
 records them in the result.
 
 What later parts add to the interface:
 
-- **Columns** (#2052's second part). The forward-sensitivity columns restart
-  with the state, and jump at each instant by the jump of #2049
-  (`crossing::batch_jump`). `restart` takes the columns with the state, and
-  `flows` gains their right-hand side.
 - **Roots** (#2055). A switch on the state needs a root function over the state:
   `advance` returns at a root as it returns at a stop, and says which root.
   Clock switches (#2054) are stops the schedule places, as time switches are.
@@ -192,16 +290,27 @@ What later parts add to the interface:
 `Simulator(model, switches="held")` returns a `HeldSimulator`. Its `model` is
 the model given, not the held copy. Before each run, what was set on the model
 given since the last run is carried into the held copy: its parameters, its
-state, its clock and its flags. After the run, raised or returned, the run's
-end is left on the model given, so a second run continues the first as it does
-on today's engine.
+state, its clock, the baseline `save_concentrations()` saved, and the flags and
+dx/dθ seeds that go with them (`NetworkModel.copy_run_state_from`). After the
+run, raised or returned, the run's end is left on the model given the same way,
+so a second run continues the first as it does on today's engine, and a reset
+returns where today's would.
 
 A held run's record names its engine (`record["run"]["switches"]`), so
 `Result.rerun()` and `Result.check()` make it again on the held engine.
 
 A value set on a derived parameter overrides it (#188), on the held copy as on
 the model given, so it stays put when what it was derived from moves. Writing
-the expression's value back derives it again.
+the expression's value back derives it again. A derived parameter can read a
+branch slot, where its expression holds a switch on parameters alone (`kd =
+if(on > 0.5, 3*k, k)`, or BioNetGen's `if(1 > 0, 3*k, k)` for a local
+function). A write pins or derives by the expression's value at the time, so
+the slots are set to the sides the model given takes and what still differs is
+written again, until the held copy and the model its probes read hold the
+model given's values and overrides: a slot left on the other side would pin the
+parameter at the value carried over it, and drop its column's chain rule. The
+initial-value seeds are read on the model given once it stands where the held
+copy does, since `start="initial"` resets the copy.
 
 The simulator's other calls are refused with `held.not_supported` for now:
 `auto_atol`, `run_batch`, `run_replicates`, `parameter_scan`, `bifurcate`,
@@ -224,9 +333,27 @@ singles out, not a tolerance.
 ## Checks
 
 `python/tests/test_held_engine.py` holds each guarantee above on small models
-whose exact solution is known, and holds the no-switch identity on each code
-path (interpreted and generated, a continued run included).
+whose exact solution is known, the columns' included (a step, a pulse, a
+sawtooth, Kepler's crossing, a tie with and without a derivative, a table's
+step), and holds the no-switch identity on each code path (interpreted and
+generated, with columns, a continued run included).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the
-time-switch cases against today's.
+time-switch cases against today's:
+
+```bash
+python parity_checks/discontinuity/discontinuity_draws.py record DIR --set runs1915 --cases time_window,table_index_function,periodic_window,pulse_time,gauss_time,table_step_switch_time,table_kink_switch_time,step_time,sawtooth_time,triangle_time,coincident_sum,coincident_and,kepler_time --sim-option switches=held
+```
+
+Recorded on 2026-12-12 at `a988c495`, 480 draws of each of the 13 cases' 2,308
+points and convergence rows: the held engine fails no point on any draw.
+Compared with a record of `main` at `06264528`, 291 points pass on the held
+engine that fail on today's, beyond what the draws can tell apart, and none
+fails more often. They are every mark on these cases: #1995's 65 stalls,
+#1799's 80 short rows (on `gauss_time`, `triangle_time` and the coincident
+cases), #1646's 24 and #2003's 12 instants a double apart, #1805's 4, #1657's
+6, #1797's 4, and `kepler_time`'s 48 e and M columns and 48 k0 and k1 columns
+(#2082). The marks stay on today's engine until the held engine is the default
+(#2060). The first 24 draws recorded again at `3884fd8e`, after the fixes from
+review, give that record's outcome and error ratio on every point.

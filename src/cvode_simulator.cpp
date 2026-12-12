@@ -6455,6 +6455,16 @@ struct CvodeSimulator::Impl {
     class HeldHost;
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
                     bool use_sparse);
+    // A held run with forward-sensitivity columns: run()'s own setup, rows
+    // and teardown for a sensitivity run, with the held loop between them over
+    // CVODES and its columns. Defined beside run(), whose steps it shares.
+    class CvodesColumnsIntegrator;
+    class HeldColumnsHost;
+    Result run_held_columns(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
+                            bool use_sparse);
+    // What every cold run clears of the records an earlier run kept, and the
+    // largest the species have been, from the start (issue #1025).
+    void begin_run_records(const double *y_start, int ns);
 
     // ─── Cold-path run() setup steps ────────────────────────────────────────
     // Named boxes for the sequential configuration run() performs before it
@@ -8453,6 +8463,85 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     return result;
 }
 
+// ─── The held engine (issue #2052): what both its runs share ────────────────
+
+// Sets the slots `flips` names in `branches`, and the model's slots to them.
+static void set_held_branches(NetworkModel &model, std::vector<double> &branches,
+                              const std::vector<HeldFlip> &flips) {
+    for (const HeldFlip &fl : flips) {
+        if (fl.slot < 0 || fl.slot >= static_cast<int>(branches.size()))
+            throw std::invalid_argument("run_held: the plan flips slot " + std::to_string(fl.slot) +
+                                        " of " + std::to_string(branches.size()));
+        branches[static_cast<std::size_t>(fl.slot)] = fl.value;
+    }
+    model.set_branch_values(branches);
+}
+
+static double held_branch(const std::vector<double> &branches, int slot) {
+    if (slot < 0 || slot >= static_cast<int>(branches.size()))
+        throw std::invalid_argument("run_held: the plan flips slot " + std::to_string(slot) +
+                                    " of " + std::to_string(branches.size()));
+    return branches[static_cast<std::size_t>(slot)];
+}
+
+// The comment from PR #2302 on issue #2052: a right-hand side that is not
+// finite on the branches just set is refused by name, never handed to CVODES,
+// whose account of it names neither the switch nor the species. So are the
+// columns' (`fs`, column-major, one per name in `columns`; null where the run
+// has none or the integrator gave none).
+static void require_finite_on_branches(const NetworkModel &model,
+                                       const std::vector<HeldFlip> *flipped, double t,
+                                       const double *x, const double *f, const double *fs,
+                                       const std::vector<std::string> &columns) {
+    const auto n = static_cast<std::size_t>(model.n_species());
+    std::size_t bad = n;
+    for (std::size_t i = 0; i < n && bad == n; ++i)
+        if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
+            bad = i;
+    std::size_t bad_col = columns.size();
+    if (bad == n && fs != nullptr) {
+        for (std::size_t j = 0; j < columns.size() && bad_col == columns.size(); ++j)
+            for (std::size_t i = 0; i < n; ++i)
+                if (!std::isfinite(fs[j * n + i])) {
+                    bad_col = j;
+                    bad = i;
+                    break;
+                }
+    }
+    if (bad == n)
+        return;
+    const auto &names = model.species_names();
+    std::ostringstream msg;
+    msg << std::setprecision(17) << "The right-hand side ";
+    if (bad_col < columns.size())
+        msg << "of the sensitivity column for " << columns[bad_col] << " ";
+    msg << "is not finite at t = " << t << " on the branches ";
+    if (flipped == nullptr || flipped->empty()) {
+        // Python names the slots and the values the run starts on
+        // (bngsim._held_engine).
+        msg << "the run starts on";
+    } else {
+        // Python names each slot's switch (bngsim._held_engine).
+        msg << "set there (";
+        for (std::size_t k = 0; k < flipped->size(); ++k)
+            msg << (k > 0 ? ", " : "") << "branch slot " << (*flipped)[k].slot << " = "
+                << (*flipped)[k].value;
+        msg << ")";
+    }
+    if (bad_col < columns.size()) {
+        msg << ": its row for " << names[bad] << " is " << fs[bad_col * n + bad] << " at "
+            << names[bad] << " = " << x[bad]
+            << ". The held engine refuses it rather than hand it to the integrator: the branch "
+               "the model takes there has no finite derivative at this state.";
+    } else {
+        msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
+            << x[bad]
+            << ". The held engine refuses it rather than hand it to the integrator: the branch "
+               "the model takes there cannot be evaluated at this state.";
+    }
+    throw SolverFailure(msg.str(), "branch_not_finite");
+}
+
 // ─── The held engine (issue #2052) ──────────────────────────────────────────
 //
 // CVODES under the held loop's Integrator interface (integrator.hpp), on the
@@ -8466,8 +8555,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
           t_now_(t0) {}
 
     int size() const override { return n_; }
+    int columns() const override { return 0; }
     double time() const override { return t_now_; }
     double *state() override { return w_.y.data(); }
+    const double *sensitivities() override { return nullptr; }
 
     // CVode toward min(tout, stop), with the stop as CVODES' stop time: it
     // never steps past it, and returns on it at the double asked
@@ -8499,7 +8590,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         t_now_ = target;
     }
 
-    void restart(double t, const double *x) override {
+    void restart(double t, const double *x, const double * /*s*/) override {
         double *y = w_.y.data();
         if (x != y)
             std::copy(x, x + n_, y);
@@ -8523,8 +8614,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // The interpreted right-hand side: CVODES' own callbacks keep counts and
     // retry a value that is not finite on a clamped state, and neither may
     // happen outside a step.
-    void flows(double t, const double *x, double *f) override {
+    bool flows(double t, const double *x, double *f, const double * /*s*/,
+               double * /*fs*/) override {
         impl_.model.compute_derivs(t, x, f);
+        return false;
     }
 
     // A compiled right-hand side reads the parameters from its own buffer.
@@ -8557,21 +8650,16 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
           row_(static_cast<std::size_t>(impl.model.n_species())) {}
 
     void flip(const std::vector<HeldFlip> &flips) override {
-        for (const HeldFlip &fl : flips) {
-            if (fl.slot < 0 || fl.slot >= static_cast<int>(branches_.size()))
-                throw std::invalid_argument("run_held: the plan flips slot " +
-                                            std::to_string(fl.slot) + " of " +
-                                            std::to_string(branches_.size()));
-            branches_[static_cast<std::size_t>(fl.slot)] = fl.value;
-        }
-        impl_.model.set_branch_values(branches_);
+        set_held_branches(impl_.model, branches_, flips);
         flipped_ = &flips;
     }
+
+    double branch(int slot) const override { return held_branch(branches_, slot); }
 
     // A row is recorded from a copy: its assignment-rule copy-back must not
     // reach the state a restart is handed. The copy is the last row, which
     // the model is left at.
-    void row(int i, double t, const double *x) override {
+    void row(int i, double t, const double *x, const double * /*s*/) override {
         std::copy(x, x + row_.size(), row_.begin());
         const double *fvals = rows_.outputs(t, row_.data());
         if (i > 0)
@@ -8587,38 +8675,14 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
                                              *s_.atol_v);
     }
 
-    // The comment from PR #2302 on issue #2052: a right-hand side that is not
-    // finite on the branches just set is refused by name, never handed to
-    // CVODES, whose account of it names neither the switch nor the species.
-    void require_finite(double t, const double *x, const double *f) override {
-        const auto n = row_.size();
-        std::size_t bad = n;
-        for (std::size_t i = 0; i < n && bad == n; ++i)
-            if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
-                bad = i;
-        if (bad == n)
-            return;
-        const auto &names = impl_.model.species_names();
-        std::ostringstream msg;
-        msg << std::setprecision(17) << "The right-hand side is not finite at t = " << t
-            << " on the branches ";
-        if (flipped_ == nullptr || flipped_->empty()) {
-            // Python names the slots and the values the run starts on
-            // (bngsim._held_engine).
-            msg << "the run starts on";
-        } else {
-            // Python names each slot's switch (bngsim._held_engine).
-            msg << "set there (";
-            for (std::size_t k = 0; k < flipped_->size(); ++k)
-                msg << (k > 0 ? ", " : "") << "branch slot " << (*flipped_)[k].slot << " = "
-                    << (*flipped_)[k].value;
-            msg << ")";
-        }
-        msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
-            << x[bad]
-            << ". The held engine refuses it rather than hand it to the integrator: the branch "
-               "the model takes there cannot be evaluated at this state.";
-        throw SolverFailure(msg.str(), "branch_not_finite");
+    void require_finite(double t, const double *x, const double *f,
+                        const double * /*fs*/) override {
+        require_finite_on_branches(impl_.model, flipped_, t, x, f, nullptr, {});
+    }
+
+    [[noreturn]] void refuse_columns(double, const std::vector<int> &,
+                                     const std::vector<int> &) override {
+        throw std::logic_error("run_held: a plain run has no columns to refuse");
     }
 
     void tick() override {
@@ -20225,6 +20289,740 @@ template <class Failure>
     throw Failure(on_the_runs_clock(e.what(), origin));
 }
 
+// ─── Output sensitivities of a row (GH #197, GH #198) ────────────────────────
+//
+// What run() records beside each row's species columns, and the held engine's
+// sensitivity run (issue #2052) with it, by this one code.
+//
+// Observables (GH #197): d obs_j/dθ = Σ_i c_ji·dx_i/dθ, a runtime chain rule
+// over the species columns, no codegen required. The c_ji coefficient table is
+// built once by build_observable_sens_terms (which carries the derivation);
+// the same table drives both the parameter axis and the IC axis, only the
+// source dx/dθ vector differs.
+//
+// Expressions (GH #198): global functions are nonlinear in species,
+// observables and parameters, so d func_m/dθ needs the full chain rule over the
+// expression graph, emitted as compiled C (bngsim_codegen_output_sens) in the
+// same .so as the RHS, so value and derivative never diverge. The compiled
+// evaluator recomputes obs[]/func[] from the current state and folds the
+// per-column state sensitivities into func_sens_out[c*N_FUNC + m]; the
+// parameter term is the Kronecker δ plus the derived-parameter chain
+// (sens.plist[c] selects the differentiated parameter; IC columns carry the
+// params.size() sentinel and skip it). Unsupported functions are written NaN
+// by the codegen and rejected by the Result at selection time (never silently
+// wrong). A null symbol (codegen inactive or a declined model) leaves the
+// blocks empty — an expression: selector then raises rather than reading
+// zeros.
+//
+// A row's columns are handed as sens_ptrs[0..n_p) for the parameter axis and
+// sens_ptrs[n_p..n_total) for the IC axis, the order CVodeGetSens fills.
+class OutputSensitivities {
+  public:
+    OutputSensitivities(const NetworkModel &model, Result &result, CvodeUserData &user_data,
+                        const SensitivityState &sens, int n_out)
+        : result_(result), user_data_(user_data), plist_(sens.plist), n_obs_(model.n_observables()),
+          n_func_(model.n_functions()), n_p_(sens.n_p), n_ic_(sens.n_ic), n_sens_(sens.n_total) {
+        obs_p_ = n_p_ > 0 && n_obs_ > 0;
+        obs_ic_ = n_ic_ > 0 && n_obs_ > 0;
+        if (obs_p_ || obs_ic_) {
+            terms_ = build_observable_sens_terms(model);
+            for (const auto &term : terms_) {
+                if (term.vol_param >= 0) {
+                    has_volume_ = true;
+                    break;
+                }
+            }
+        }
+        // Scratch outputs laid out [col][obs] so the pointer arrays hand
+        // record_observable_sensitivities* the sens_data[c][j] view it expects.
+        if (obs_p_) {
+            result_.allocate_observable_sensitivities(n_out, n_obs_, n_p_);
+            obs_p_buf_.assign(static_cast<size_t>(n_p_) * n_obs_, 0.0);
+            obs_p_ptrs_.resize(n_p_);
+            for (int p = 0; p < n_p_; ++p) {
+                obs_p_ptrs_[p] = obs_p_buf_.data() + static_cast<size_t>(p) * n_obs_;
+            }
+        }
+        if (obs_ic_) {
+            result_.allocate_observable_sensitivities_ic(n_out, n_obs_, n_ic_);
+            obs_ic_buf_.assign(static_cast<size_t>(n_ic_) * n_obs_, 0.0);
+            obs_ic_ptrs_.resize(n_ic_);
+            for (int k = 0; k < n_ic_; ++k) {
+                obs_ic_ptrs_[k] = obs_ic_buf_.data() + static_cast<size_t>(k) * n_obs_;
+            }
+        }
+        expr_ = user_data_.codegen_output_sens_fn != nullptr && n_func_ > 0 && n_sens_ > 0;
+        expr_p_ = expr_ && n_p_ > 0;
+        expr_ic_ = expr_ && n_ic_ > 0;
+        if (expr_p_) {
+            result_.allocate_expression_sensitivities(n_out, n_func_, n_p_);
+        }
+        if (expr_ic_) {
+            result_.allocate_expression_sensitivities_ic(n_out, n_func_, n_ic_);
+        }
+        if (expr_) {
+            func_buf_.assign(static_cast<size_t>(n_sens_) * n_func_, 0.0);
+            func_ptrs_.resize(n_sens_);
+            for (int c = 0; c < n_sens_; ++c) {
+                func_ptrs_[c] = func_buf_.data() + static_cast<size_t>(c) * n_func_;
+            }
+        }
+    }
+
+    // The observables' at row `time_index`, whose species are `y`.
+    void record_observables(int time_index, const double *y, const double *const *sens_ptrs) {
+        if (obs_p_) {
+            std::fill(obs_p_buf_.begin(), obs_p_buf_.end(), 0.0);
+            for (int p = 0; p < n_p_; ++p) {
+                const double *ys = sens_ptrs[p];
+                double *out = obs_p_buf_.data() + static_cast<size_t>(p) * n_obs_;
+                // (#170 stage 3) The differentiated parameter, so a column that
+                // IS a compartment size can pick up the direct ∂c_ji/∂V term
+                // below. `has_volume_` is false for every model without an
+                // amount-valued species on a writable size, which is all of
+                // .net and every hOSU=false SBML model — the branch is then
+                // hoisted out of the inner loop entirely.
+                const int p_idx = plist_[p];
+                for (const auto &term : terms_) {
+                    out[term.obs] += term.weight * ys[term.species0];
+                    if (has_volume_ && term.vol_param == p_idx) {
+                        out[term.obs] += term.raw_factor * y[term.species0];
+                    }
+                }
+            }
+            result_.record_observable_sensitivities(time_index, obs_p_ptrs_.data(), n_obs_, n_p_);
+        }
+        if (obs_ic_) {
+            std::fill(obs_ic_buf_.begin(), obs_ic_buf_.end(), 0.0);
+            const double *const *ic_ptrs = sens_ptrs + n_p_;
+            for (int k = 0; k < n_ic_; ++k) {
+                const double *ys = ic_ptrs[k];
+                double *out = obs_ic_buf_.data() + static_cast<size_t>(k) * n_obs_;
+                for (const auto &term : terms_) {
+                    out[term.obs] += term.weight * ys[term.species0];
+                }
+            }
+            result_.record_observable_sensitivities_ic(time_index, obs_ic_ptrs_.data(), n_obs_,
+                                                       n_ic_);
+        }
+    }
+
+    // The expressions' at row `time_index`, at (t_row, y).
+    void record_expressions(int time_index, double t_row, const double *y,
+                            const double *const *sens_ptrs) {
+        if (!expr_) {
+            return;
+        }
+        std::fill(func_buf_.begin(), func_buf_.end(), 0.0);
+        user_data_.codegen_output_sens_fn(
+            t_row, y, user_data_.codegen_so_data.param_values, sens_ptrs, plist_.data(), n_sens_,
+            /*obs_sens_out=*/nullptr, func_buf_.data(), &user_data_.codegen_so_data);
+        if (expr_p_) {
+            result_.record_expression_sensitivities(time_index, func_ptrs_.data(), n_func_, n_p_);
+        }
+        if (expr_ic_) {
+            result_.record_expression_sensitivities_ic(time_index, func_ptrs_.data() + n_p_,
+                                                       n_func_, n_ic_);
+        }
+    }
+
+  private:
+    Result &result_;
+    CvodeUserData &user_data_;
+    const std::vector<int> &plist_;
+    int n_obs_;
+    int n_func_;
+    int n_p_;
+    int n_ic_;
+    int n_sens_;
+    bool obs_p_ = false;
+    bool obs_ic_ = false;
+    bool has_volume_ = false;
+    bool expr_ = false;
+    bool expr_p_ = false;
+    bool expr_ic_ = false;
+    std::vector<ObsSensTerm> terms_;
+    std::vector<double> obs_p_buf_;
+    std::vector<double> obs_ic_buf_;
+    std::vector<const double *> obs_p_ptrs_;
+    std::vector<const double *> obs_ic_ptrs_;
+    std::vector<double> func_buf_;
+    std::vector<const double *> func_ptrs_;
+};
+
+// The refresh times of a run's sensitivity error floor (issue #177): a
+// geometric ladder of early times, decades below the horizon, which run()
+// takes as single steps of CVODES (see there). Empty where the floor is off,
+// or BNGSIM_SENS_FLOOR_LADDER=off.
+static std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_start,
+                                             const std::vector<double> &t_out) {
+    std::vector<double> floor_times;
+    const char *ladder_env = std::getenv("BNGSIM_SENS_FLOOR_LADDER");
+    const std::string ladder_mode(ladder_env ? ladder_env : "");
+    const bool ladder_off = ladder_mode == "off";
+    double ladder_first = 1e-6;
+    if (const char *lf = std::getenv("BNGSIM_SENS_FLOOR_LADDER_FIRST")) {
+        const double v = c_atof(lf);
+        if (v > 0.0 && v < 1.0) {
+            ladder_first = v;
+        }
+    }
+    // Rungs per decade, not one per decade. A decade-spaced ladder leaves
+    // Smith's k8 a gap from t=2.4 to t=24 with the transition at t≈20 inside it,
+    // and the run dies in the gap. Halving is where the ladder stops being the
+    // variable: 14/16 columns at ratio 10, 16/16 at 3.16, 2 and 1.5 alike. That
+    // monotonicity is the point — a rule that needs a particular spacing is
+    // fitted to it, and this one only needed the mark below to become one.
+    // Free in wall clock (measured at ±0.5 ms across the corpus): the rungs are
+    // single steps CVODES was taking anyway, and a refresh that changes nothing
+    // never calls CVodeSensSVtolerances.
+    double ladder_ratio = 2.0;
+    if (const char *lr = std::getenv("BNGSIM_SENS_FLOOR_LADDER_RATIO")) {
+        const double v = c_atof(lr);
+        if (v > 1.0) {
+            ladder_ratio = v;
+        }
+    }
+    if (sens.floor_active && !ladder_off) {
+        const double span = t_out.empty() ? 0.0 : (t_out.back() - t_start);
+        for (double f = ladder_first; f < 1.0; f *= ladder_ratio) {
+            const double tf = t_start + f * span;
+            if (tf > t_start) {
+                floor_times.push_back(tf);
+            }
+        }
+    }
+    return floor_times;
+}
+
+void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
+    event_fires.clear();
+    state_crossings.clear();
+    state_crossings_dropped_until = -std::numeric_limits<double>::infinity();
+    // Issue #1025: the window's records and the pairs it keeps, the fire
+    // counts that name a fire to a tighter run, and the largest |x| so far.
+    fire_marks.clear();
+    clock_states.clear();
+    dropped_crossing_windows.clear();
+    dropped_fire_windows.clear();
+    orders_to_confirm.clear();
+    event_fire_counts.assign(static_cast<std::size_t>(model.n_events()), 0);
+    event_fires_total = 0;
+    batch_occurrences.clear();
+    batch_fires_before = 0;
+    run_x_max.assign(static_cast<std::size_t>(ns), 0.0);
+    note_state(y_start, ns);
+}
+
+// ─── The held engine with forward-sensitivity columns (issue #2052) ──────────
+//
+// CVODES and its columns under the held loop's Integrator interface
+// (integrator.hpp), built as run() builds a sensitivity run and stepped as
+// run() steps one with no switch: one CVode call to each target in
+// CV_NORMAL, the error floor's ladder taken in single steps (issue #177), and
+// the columns read at a row by CVodeGetSensDky. So a plan with no instants and
+// no stops gives run()'s columns to the bit. At a restart the columns are
+// handed to CVODES with the state (CVodeSensReInit), and until the next step
+// they are the ones handed: CVODES cannot interpolate before it has stepped.
+class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
+  public:
+    CvodesColumnsIntegrator(Impl &impl, void *mem, N_Vector y, CvodeUserData &data,
+                            SensitivityState &sens, std::vector<double> &codegen_param_buf,
+                            WallClockBudget &budget, double t0, std::vector<double> rungs,
+                            double last_moving_instant, double rtol, double atol,
+                            const std::vector<double> &atol_v)
+        : impl_(impl), mem_(mem), y_(y), data_(data), sens_(sens),
+          codegen_param_buf_(codegen_param_buf), budget_(budget), rungs_(std::move(rungs)),
+          last_moving_instant_(last_moving_instant), rtol_(rtol), atol_(atol), atol_v_(atol_v),
+          n_(impl.model.n_species()), nc_(sens.n_total), t_restart_(t0), t_now_(t0),
+          cols_(static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_)) {
+        // The seed setup_forward_sensitivities gave CVODES.
+        for (int c = 0; c < nc_; ++c) {
+            const double *col = N_VGetArrayPointer(sens_.yS[c]);
+            std::copy(col, col + n_, cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_);
+        }
+    }
+
+    int size() const override { return n_; }
+    int columns() const override { return nc_; }
+    double time() const override { return t_now_; }
+    double *state() override { return N_VGetArrayPointer(y_); }
+
+    // The columns at time(): read from CVODES where it has stepped since the
+    // last restart, as run() reads a row's; else the ones it was handed.
+    // CVODES' own array (sens.yS) is left holding them, as run() leaves it,
+    // for the error floor's refresh and the carried seed.
+    const double *sensitivities() override {
+        if (!stepped_)
+            return cols_.data();
+        const int flag = CVodeGetSensDky(mem_, t_now_, 0, sens_.yS.arr);
+        if (flag != CV_SUCCESS) {
+            // Never recorded as the zeros a buffer starts as (issue #1301).
+            std::ostringstream msg;
+            msg << "CVODES could not read the sensitivities at t=" << std::setprecision(17)
+                << t_now_ << ", flag " << flag << ": its interpolation does not reach that time.";
+            throw std::runtime_error(msg.str());
+        }
+        for (int c = 0; c < nc_; ++c) {
+            const double *col = N_VGetArrayPointer(sens_.yS[c]);
+            std::copy(col, col + n_, cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_);
+        }
+        return cols_.data();
+    }
+
+    // As run() integrates to an output with columns, the stop set as the
+    // plain held run sets it (CvodesIntegrator::advance).
+    void advance(double tout, double stop) override {
+        const double target = std::min(tout, stop);
+        int flag = std::isfinite(stop) ? CVodeSetStopTime(mem_, stop) : CVodeClearStopTime(mem_);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVODES would not take the held run's stop time t = " +
+                                     std::to_string(stop) + ": flag " + std::to_string(flag));
+        // run() takes no rung while a switch time a column moves lies ahead:
+        // its approach is left to CVODES, under the tolerances it started on
+        // (see run(), on the issue #48 stop).
+        const bool ladder = !(t_now_ < last_moving_instant_);
+        while (true) {
+            if (budget_.active())
+                budget_.check();
+            if (t_now_ >= target)
+                break;
+            while (rung_ < rungs_.size() && rungs_[rung_] <= t_now_ + 1e-15)
+                ++rung_;
+            sunrealtype tn = 0.0;
+            double next_h = 0.0;
+            CVodeGetCurrentTime(mem_, &tn);
+            CVodeGetCurrentStep(mem_, &next_h);
+            const bool one_step = ladder && rung_ < rungs_.size() &&
+                                  static_cast<double>(tn) + std::abs(next_h) < target - 1e-15;
+            const double t_before = t_now_;
+            refuse_a_restart_too_far(mem_, impl_.model, y_, target, rtol_, atol_, atol_v_);
+            sunrealtype t_ret = 0.0;
+            flag = CVode(mem_, target, y_, &t_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
+            if (flag >= 0)
+                refuse_a_clock_past_the_doubles(mem_); // issue #1838
+            retry_while_advancing(mem_, target, y_, &t_ret, flag,
+                                  "while integrating to the next output point", data_, [this] {
+                                      if (budget_.active())
+                                          budget_.check();
+                                  });
+            // Issue #1301, as run() refuses it.
+            if (flag == CV_SUCCESS && t_ret == target && !inside_last_step(mem_, t_ret)) {
+                sunrealtype tn_now = 0.0;
+                sunrealtype hu = 0.0;
+                CVodeGetCurrentTime(mem_, &tn_now);
+                CVodeGetLastStep(mem_, &hu);
+                std::ostringstream msg;
+                msg << std::setprecision(17) << "CVODES returned the output time t=" << t_ret
+                    << " from a step [" << (tn_now - hu) << ", " << tn_now
+                    << "] that does not span it, so the state there was never read. "
+#ifdef BNGSIM_SUNDIALS_CARRIES_1301
+                    << "This build carries bngsim's fix to the staggered sensitivity corrector, "
+                       "which should prevent it "
+                       "(unless BNGSIM_SUNDIALS_STAGGERED_RESTORE=0 turned it off); please "
+                       "report the model."
+#else
+                    << "This build uses a system SUNDIALS without bngsim's fix to its "
+                       "staggered sensitivity corrector; build with the fetched "
+                       "SUNDIALS, or pass sensitivity_method=\"simultaneous\"."
+#endif
+                    ;
+                throw std::runtime_error(msg.str());
+            }
+            if (flag < 0) {
+                rethrow_pending_callback_error(data_);
+                sunrealtype t_internal = t_now_;
+                CVodeGetCurrentTime(mem_, &t_internal);
+                throw SolverFailure(
+                    cvode_failure_message(target, flag, data_, static_cast<double>(t_internal)),
+                    cvode_failure_flag(flag, data_));
+            }
+            t_now_ = static_cast<double>(t_ret);
+            stepped_ = true;
+            if (one_step && flag == CV_SUCCESS) {
+                // As run(): a step that bought nothing, or a max_steps batch
+                // of single steps, ends the ladder.
+                if (t_now_ <= t_before || ++single_steps_ >= impl_.max_steps) {
+                    rung_ = rungs_.size();
+                    continue;
+                }
+                bool crossed = false;
+                while (rung_ < rungs_.size() && rungs_[rung_] <= t_now_ + 1e-15) {
+                    ++rung_;
+                    crossed = true;
+                }
+                sunrealtype t_tmp;
+                if (crossed && CVodeGetSens(mem_, &t_tmp, sens_.yS.arr) == CV_SUCCESS)
+                    impl_.refresh_sens_error_floor(mem_, t_now_, y_, data_, sens_, n_);
+                continue;
+            }
+            if (t_now_ >= target - 1e-12)
+                break;
+        }
+        t_now_ = target;
+    }
+
+    void restart(double t, const double *x, const double *s) override {
+        double *y = N_VGetArrayPointer(y_);
+        if (x != y)
+            std::copy(x, x + n_, y);
+        if (s != nullptr && s != cols_.data())
+            std::copy(s, s + cols_.size(), cols_.begin());
+        for (int c = 0; c < nc_; ++c)
+            std::copy(cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_,
+                      cols_.begin() + static_cast<std::ptrdiff_t>(c + 1) * n_,
+                      N_VGetArrayPointer(sens_.yS[c]));
+        CVodeClearStopTime(mem_);
+        int flag = impl_.reinit_cvode(mem_, t, y_);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
+                                     std::to_string(t) + ": flag " + std::to_string(flag));
+        flag = CVodeSensReInit(mem_, sens_.method, sens_.yS.arr);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVodeSensReInit failed at the held run's restart at t = " +
+                                     std::to_string(t) + ": flag " + std::to_string(flag));
+        t_restart_ = t;
+        t_now_ = t;
+        stepped_ = false;
+    }
+
+    bool too_close(double t) const override {
+        return !stepped_ && (t <= t_restart_ || t - t_restart_ < near_output(t_restart_, t));
+    }
+
+    // The interpreted right-hand side at the nominal parameters, and the
+    // columns' by the compiled sensitivity right-hand side, called as CVODES
+    // calls it. Where the run has none, CVODES differences the flow inside
+    // its own steps, and there is none to give.
+    bool flows(double t, const double *x, double *f, const double *s, double *fs) override {
+        impl_.restore_nominal_params(sens_);
+        impl_.model.compute_derivs(t, x, f);
+        if (s == nullptr || fs == nullptr || data_.codegen_sens_fn == nullptr ||
+            data_.codegen_param_values == nullptr)
+            return false;
+        CodegenSensUserDataForSO so_data;
+        so_data.param_values = data_.codegen_param_values;
+        so_data.plist = data_.codegen_plist;
+        so_data.n_sens = data_.codegen_n_sens;
+        std::vector<double> xs(x, x + n_);
+        std::vector<double> tmp1(static_cast<std::size_t>(n_), 0.0);
+        std::vector<double> tmp2(static_cast<std::size_t>(n_), 0.0);
+        for (int c = 0; c < nc_; ++c) {
+            const auto off = static_cast<std::size_t>(c) * static_cast<std::size_t>(n_);
+            std::vector<double> sc(s + off, s + off + n_);
+            if (data_.codegen_sens_fn(nc_, t, xs.data(), f, c, sc.data(), fs + off, &so_data,
+                                      tmp1.data(), tmp2.data()) != 0)
+                std::fill(fs + off, fs + off + n_, std::numeric_limits<double>::quiet_NaN());
+        }
+        return true;
+    }
+
+    // The right-hand sides read the parameters from the run's nominal point
+    // (sync_sens_params): a slot set is a new nominal point, every copy of
+    // which is set to the model's.
+    void parameters_changed() override {
+        const auto &params = impl_.model.parameters();
+        const std::size_t np = params.size();
+        for (std::size_t i = 0; i < np; ++i) {
+            const double v = params[i].value;
+            if (i < sens_.p.size())
+                sens_.p[i] = v;
+            if (i < sens_.p_nominal.size())
+                sens_.p_nominal[i] = v;
+            if (i < data_.params_nominal_snapshot.size())
+                data_.params_nominal_snapshot[i] = v;
+            if (data_.codegen_param_values != nullptr && i < codegen_param_buf_.size())
+                codegen_param_buf_[i] = v;
+        }
+    }
+
+  private:
+    Impl &impl_;
+    void *mem_;
+    N_Vector y_;
+    CvodeUserData &data_;
+    SensitivityState &sens_;
+    std::vector<double> &codegen_param_buf_;
+    WallClockBudget &budget_;
+    std::vector<double> rungs_;
+    std::size_t rung_ = 0;
+    int single_steps_ = 0;
+    double last_moving_instant_;
+    double rtol_;
+    double atol_;
+    const std::vector<double> &atol_v_;
+    int n_;
+    int nc_;
+    double t_restart_;
+    double t_now_;
+    bool stepped_ = false;
+    std::vector<double> cols_;
+};
+
+// The held loop's host in a run with columns: rows as run() records a
+// sensitivity run's, the branch slots at the run's nominal point, and the
+// refusals.
+class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
+  public:
+    HeldColumnsHost(Impl &impl, void *mem, SUNContext ctx, CvodeUserData &data,
+                    SensitivityState &sens, Result &result, OutputSensitivities &outputs,
+                    const std::vector<double> &branches, double rtol, double atol,
+                    const std::vector<double> &atol_v, WallClockBudget &budget,
+                    std::vector<std::string> columns)
+        : impl_(impl), mem_(mem), ctx_(ctx), data_(data), sens_(sens), result_(result),
+          outputs_(outputs), ar_copyback_(build_assignment_rule_copyback(impl.model)),
+          branches_(branches), rtol_(rtol), atol_(atol), atol_v_(atol_v), budget_(budget),
+          columns_(std::move(columns)), n_(impl.model.n_species()),
+          row_(static_cast<std::size_t>(n_)),
+          obs_buf_(static_cast<std::size_t>(impl.model.n_observables())),
+          ptrs_(static_cast<std::size_t>(sens.n_total)),
+          row_view_(N_VMake_Serial(static_cast<sunindextype>(n_), row_.data(), ctx)) {}
+
+    void flip(const std::vector<HeldFlip> &flips) override {
+        impl_.restore_nominal_params(sens_);
+        set_held_branches(impl_.model, branches_, flips);
+        flipped_ = flips;
+    }
+
+    double branch(int slot) const override { return held_branch(branches_, slot); }
+
+    // As run() records a row of a sensitivity run: the interpreted refresh
+    // at the row, the assignment rules' species copied back after the first
+    // row, and the columns with the outputs' sensitivities, from which the
+    // error floor is refreshed. From a copy of the state: the copy-back must
+    // not reach the state a restart is handed. The copy is the last row,
+    // which the model is left at.
+    void row(int i, double t, const double *x, const double *s) override {
+        NetworkModel &model = impl_.model;
+        std::copy(x, x + n_, row_.begin());
+        if (model.uses_rateof())
+            model.refresh_rateof_derivs(t, row_.data());
+        model.update_observables(row_.data());
+        model.evaluate_functions(t);
+        for (std::size_t j = 0; j < obs_buf_.size(); ++j)
+            obs_buf_[j] = model.observables()[j].total;
+        const double *fvals = model.function_value_cache().data();
+        if (i > 0) {
+            for (const auto &[fi, si] : ar_copyback_)
+                row_[static_cast<std::size_t>(si)] = fvals[fi];
+            impl_.note_roundoff_row(mem_, i, t);
+        }
+        result_.record(i, t, row_.data(), obs_buf_.data());
+        if (model.n_functions() > 0)
+            result_.record_expressions(i, fvals);
+        for (int c = 0; c < sens_.n_total; ++c)
+            ptrs_[static_cast<std::size_t>(c)] = s + static_cast<std::size_t>(c) * n_;
+        if (sens_.n_p > 0)
+            result_.record_sensitivities(i, ptrs_.data(), n_, sens_.n_p);
+        if (sens_.n_ic > 0)
+            result_.record_sensitivities_ic(i, ptrs_.data() + sens_.n_p, n_, sens_.n_ic);
+        outputs_.record_observables(i, row_.data(), ptrs_.data());
+        outputs_.record_expressions(i, t, row_.data(), ptrs_.data());
+        if (i > 0) {
+            // Issue #177, as at run()'s rows.
+            impl_.refresh_sens_error_floor(mem_, t, row_view_, data_, sens_, n_);
+            impl_.note_state(row_.data(), n_);
+            impl_.note_time(t, row_.data(), n_);
+        }
+    }
+
+    void in_band(double t_now, double t, const double *x) override {
+        // A view of x: N_VDestroy leaves the data of a vector it did not make.
+        NVectorGuard v(
+            N_VMake_Serial(static_cast<sunindextype>(n_), const_cast<double *>(x), ctx_));
+        refuse_an_output_inside_the_roundoff(impl_.model, t_now, v, t, rtol_, atol_, atol_v_);
+    }
+
+    void require_finite(double t, const double *x, const double *f, const double *fs) override {
+        require_finite_on_branches(impl_.model, &flipped_, t, x, f, fs, columns_);
+    }
+
+    // Contract D12 (a): the narrowest class, so that the other columns may
+    // run without these (compute_all_sensitivities retries one at a time).
+    [[noreturn]] void refuse_columns(double t, const std::vector<int> &at_a_tie,
+                                     const std::vector<int> &no_tau) override {
+        auto names = [this](const std::vector<int> &which) {
+            std::string out;
+            for (std::size_t k = 0; k < which.size(); ++k) {
+                if (k > 0)
+                    out += k + 1 == which.size() ? " and " : ", ";
+                out += columns_[static_cast<std::size_t>(which[k])];
+            }
+            return out;
+        };
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "Forward sensitivity is refused at t = " << t
+            << " for the column" << (at_a_tie.size() + no_tau.size() > 1 ? "s" : "") << " of ";
+        if (!at_a_tie.empty()) {
+            msg << names(at_a_tie)
+                << ": switches cross together there, and which crosses first changes the "
+                   "result, so the solution has no derivative with respect to "
+                << (at_a_tie.size() > 1 ? "them" : "it") << " there";
+            if (!no_tau.empty())
+                msg << "; and of ";
+        }
+        if (!no_tau.empty()) {
+            msg << names(no_tau) << ": the time a switch crosses there has no derivative "
+                << "with respect to " << (no_tau.size() > 1 ? "them" : "it");
+        }
+        msg << ". The other columns may be run without "
+            << (at_a_tie.size() + no_tau.size() > 1 ? "these" : "this one") << ".";
+        throw SensitivityRefusedForParameters(msg.str());
+    }
+
+    void tick() override {
+        if (budget_.active())
+            budget_.check();
+    }
+
+    const double *last_row() const { return row_.data(); }
+
+  private:
+    Impl &impl_;
+    void *mem_;
+    SUNContext ctx_;
+    CvodeUserData &data_;
+    SensitivityState &sens_;
+    Result &result_;
+    OutputSensitivities &outputs_;
+    std::vector<std::pair<int, int>> ar_copyback_;
+    std::vector<double> branches_;
+    double rtol_;
+    double atol_;
+    const std::vector<double> &atol_v_;
+    WallClockBudget &budget_;
+    std::vector<std::string> columns_;
+    int n_;
+    std::vector<double> row_;
+    std::vector<double> obs_buf_;
+    std::vector<const double *> ptrs_;
+    NVectorGuard row_view_;
+    std::vector<HeldFlip> flipped_;
+};
+
+// A held run with forward-sensitivity columns (issue #2052): run()'s setup
+// for a sensitivity run, its row 0, and its teardown, in run()'s order and by
+// its own steps, with held::run between them. A plan with no instants and no
+// stops runs as run() runs the model, to the bit.
+Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const SolverOptions &opts,
+                                              const HeldPlan &plan, bool use_sparse) {
+    const int ns = model.n_species();
+    // The branches just after the start, before the run reads the parameters.
+    if (!plan.branches.empty())
+        model.set_branch_values(plan.branches);
+
+    WallClockBudget budget(opts.timeout_seconds);
+    const double rtol_run = run_rtol;
+    const double atol_run = run_atol;
+    const std::vector<double> &atol_v = resolve_atol_vec(opts);
+    const int max_steps_run = (opts.max_steps > 0) ? opts.max_steps : max_steps;
+    const std::vector<double> t_out = times.output_times();
+    const int n_out = static_cast<int>(t_out.size());
+
+    // As run() builds it: the declaration order is the teardown order,
+    // reversed, and codegen_param_buf outlives the loop.
+    SunContextGuard ctx;
+    NVectorGuard y;
+    CvodeMemGuard cvode_mem;
+    CvodeUserData user_data{&model};
+    std::vector<double> codegen_param_buf;
+    create_cvode_core(times, opts, ns, rtol_run, atol_run, atol_v, max_steps_run, ctx, y, cvode_mem,
+                      user_data, codegen_param_buf);
+    user_data.budget = budget;
+    start_clamp_kept(opts, user_data);
+    KeepClampKept keep_clamp_kept_on_exit{*this, user_data};
+    const std::vector<double> y_start(y.data(), y.data() + ns);
+    run_cvode_mem = cvode_mem;
+    struct KeepRoundoffSteps {
+        Impl &impl;
+        void *cvode_mem;
+        ~KeepRoundoffSteps() { impl.keep_roundoff_steps(cvode_mem); }
+    } keep_roundoff_steps_on_exit{*this, cvode_mem};
+
+    validate_jacobian_option(opts, user_data);
+    SUNMatrixGuard A_guard;
+    SUNLinSolGuard LS_guard;
+    const int desired_linear_solver = choose_linear_solver_kind(use_sparse, opts, ns);
+    setup_linsol_and_jac(cvode_mem, ctx, y, A_guard, LS_guard, opts, user_data, use_sparse, ns,
+                         desired_linear_solver);
+
+    SensitivityState sens;
+    setup_forward_sensitivities(times, opts, ns, rtol_run, atol_run, atol_v, y, cvode_mem,
+                                user_data, sens);
+
+    Result result;
+    allocate_run_result(result, opts, n_out, sens.n_p, sens.n_ic);
+    OutputSensitivities outputs(model, result, user_data, sens, n_out);
+
+    // The records an earlier run kept: the run registers no switch, root or
+    // event, so all of them are empty here.
+    user_data.event_dormant = nullptr;
+    state_switch_rxns.clear();
+    state_switch_all.clear();
+    state_switch_consumed.clear();
+    clock_instants.clear();
+    clock_instant_moves.clear();
+    clock_instant_species.clear();
+    clock_instant_threshold.clear();
+    begin_run_records(y_start.data(), ns);
+    held_equalities.clear();
+    last_fixed_restart_t = std::numeric_limits<double>::quiet_NaN();
+    last_moving_restart_t = std::numeric_limits<double>::quiet_NaN();
+    setup_comoving_frames(sens, ns, 0, user_data);
+    rate_constant.clear();
+    exact_species.clear();
+    residual_plan_set = false;
+
+    // Issue #1339, as run() watches it.
+    PoleGuardWatch pole_watch;
+    if (!model.pole_guards().empty())
+        pole_watch_install(pole_watch, pole_plan_now(), user_data, cvode_mem, y, rtol_run, atol_run,
+                           atol_v);
+
+    // The columns by name, for the refusals.
+    std::vector<std::string> columns;
+    for (const std::string &p : opts.sensitivity.param_names)
+        columns.push_back(p);
+    for (const std::string &sp : opts.sensitivity.ic_species_names)
+        columns.push_back("the initial value of " + sp);
+
+    // run() leaves its ladder alone while a switch time a column moves lies
+    // ahead (see CvodesColumnsIntegrator::advance).
+    double last_moving_instant = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants)
+        for (const HeldFlip &fl : in.flips)
+            if (fl.in_rhs &&
+                std::any_of(fl.tau.begin(), fl.tau.end(), [](double v) { return v != 0.0; }))
+                last_moving_instant = std::max(last_moving_instant, in.t);
+
+    CvodesColumnsIntegrator integ(*this, cvode_mem, y, user_data, sens, codegen_param_buf, budget,
+                                  times.t_start, sens_floor_ladder(sens, times.t_start, t_out),
+                                  last_moving_instant, rtol_run, atol_run, atol_v);
+    HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan.branches,
+                         rtol_run, atol_run, atol_v, budget, std::move(columns));
+    held::run(integ, host, plan, t_out);
+
+    record_solver_stats(cvode_mem, LS_guard, result);
+    const double final_t = times.t_end;
+    std::vector<double> y_final(host.last_row(), host.last_row() + ns);
+    comoving_finish(sens, ns, final_t, y_final.data());
+    write_final_state_back(opts, ns, y_final.data(), final_t, sens);
+    // Issue #1298, as run() carries them.
+    if (sens.n_p > 0) {
+        const bool kept =
+            user_data.keep_put_below && user_data.put_below.size() == static_cast<std::size_t>(ns);
+        model.add_carried_marks(y_final, kept ? user_data.put_below : std::vector<char>{});
+    }
+    // ...and the event state that goes with it (issue #693): none, as run()
+    // publishes for a model with no events.
+    NetworkModel::EventCarry carry;
+    carry.valid = true;
+    carry.t = final_t;
+    const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
+    model.publish_event_carry(std::move(carry), continued);
+    return result;
+}
+
 // What the held engine does not take yet (issue #2052). Python refuses each by
 // name before a run reaches here (bngsim._held_engine); this is the backstop,
 // so that a caller of the core cannot step over a switch or hand the run to
@@ -20239,10 +21037,12 @@ static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOpt
         what = "an event";
     else if (!opts.crossing_stops.empty() || !opts.crossing_probes.empty())
         what = "crossing stops";
-    else if (!opts.sensitivity.param_names.empty() || !opts.sensitivity.ic_species_names.empty() ||
-             !opts.sensitivity.switch_times.empty() ||
-             !opts.sensitivity.state_switch_conditions.empty())
-        what = "forward sensitivities or state-switch conditions";
+    else if (!opts.sensitivity.switch_times.empty() ||
+             !opts.sensitivity.switch_pinned_params.empty())
+        what = "switch times for its columns (its plan holds them)";
+    else if (!opts.sensitivity.state_switch_conditions.empty() ||
+             !opts.sensitivity.held_equality_conditions.empty())
+        what = "state-switch conditions";
     else if (opts.stop_check || !opts.stop_roots.empty())
         what = "a stop condition";
     else if (opts.steady_state)
@@ -20334,7 +21134,10 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     impl_->run_atol = atol;
     impl_->run_atol_vec = impl_->resolve_atol_vec(opts);
     impl_->run_t_start = times.t_start;
-    return impl_->run_held(times, opts, plan, impl_->choose_use_sparse(opts, ns));
+    const bool use_sparse = impl_->choose_use_sparse(opts, ns);
+    if (!opts.sensitivity.param_names.empty() || !opts.sensitivity.ic_species_names.empty())
+        return impl_->run_held_columns(times, opts, plan, use_sparse);
+    return impl_->run_held(times, opts, plan, use_sparse);
 }
 
 Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
@@ -20754,7 +21557,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     const int n_sens_ic = sens.n_ic;
     const int n_sens = sens.n_total;
     NVectorArrayGuard &yS_guard = sens.yS;
-    const std::vector<int> &sens_plist = sens.plist;
 
     // ─── Allocate result ─────────────────────────────────────────────────────
     // Sizes the trajectory + (optional) sensitivity blocks and names every
@@ -20769,144 +21571,17 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     std::vector<double> obs_buf(n_obs);
     const auto ar_copyback = build_assignment_rule_copyback(model);
 
-    // ─── Observable output sensitivities (GH #197) ───────────────────────────
-    // d obs_j/dθ = Σ_i c_ji·dx_i/dθ: a runtime chain rule over the CVODES
-    // species sensitivities extracted below, no codegen required. The c_ji
-    // coefficient table is built once by build_observable_sens_terms (which
-    // carries the derivation); the same table drives both the parameter axis
-    // and the IC axis, only the source dx/dθ vector differs. Expression
-    // (global-function) sensitivities are nonlinear and are left to the codegen
-    // stage (#198) — those blocks stay empty here.
-    std::vector<ObsSensTerm> obs_sens_terms;
-    const bool compute_obs_sens_p = (n_sens_p > 0 && n_obs > 0);
-    const bool compute_obs_sens_ic = (n_sens_ic > 0 && n_obs > 0);
-    // Scratch outputs laid out [col][obs] so the pointer arrays below hand
-    // record_observable_sensitivities* the sens_data[c][j] view it expects.
-    std::vector<double> obs_sens_p_buf, obs_sens_ic_buf;
-    std::vector<const double *> obs_sens_p_ptrs, obs_sens_ic_ptrs;
-    bool obs_sens_has_volume = false;
-    if (compute_obs_sens_p || compute_obs_sens_ic) {
-        obs_sens_terms = build_observable_sens_terms(model);
-        for (const auto &term : obs_sens_terms) {
-            if (term.vol_param >= 0) {
-                obs_sens_has_volume = true;
-                break;
-            }
-        }
-    }
-    if (compute_obs_sens_p) {
-        result.allocate_observable_sensitivities(n_out, n_obs, n_sens_p);
-        obs_sens_p_buf.assign(static_cast<size_t>(n_sens_p) * n_obs, 0.0);
-        obs_sens_p_ptrs.resize(n_sens_p);
-        for (int p = 0; p < n_sens_p; ++p) {
-            obs_sens_p_ptrs[p] = obs_sens_p_buf.data() + static_cast<size_t>(p) * n_obs;
-        }
-    }
-    if (compute_obs_sens_ic) {
-        result.allocate_observable_sensitivities_ic(n_out, n_obs, n_sens_ic);
-        obs_sens_ic_buf.assign(static_cast<size_t>(n_sens_ic) * n_obs, 0.0);
-        obs_sens_ic_ptrs.resize(n_sens_ic);
-        for (int k = 0; k < n_sens_ic; ++k) {
-            obs_sens_ic_ptrs[k] = obs_sens_ic_buf.data() + static_cast<size_t>(k) * n_obs;
-        }
-    }
-    // Compute + record observable output sensitivities for one output row from
-    // its species-sensitivity pointers. sens_ptrs[0..n_sens_p) are the
-    // parameter-axis dx/dp columns; sens_ptrs[n_sens_p..n_sens) the IC-axis
-    // dx/dY(0) columns — the yS ordering CVodeGetSens fills (seeded above).
+    // ─── Output sensitivities (GH #197, GH #198) ──────────────────────────────
+    // The observables' and the expressions', from each row's species columns
+    // (OutputSensitivities, shared with the held engine's sensitivity run).
+    OutputSensitivities output_sens(model, result, user_data, sens, n_out);
     auto record_observable_output_sensitivities = [&](int time_index,
                                                       const double *const *sens_ptrs) {
-        if (compute_obs_sens_p) {
-            std::fill(obs_sens_p_buf.begin(), obs_sens_p_buf.end(), 0.0);
-            for (int p = 0; p < n_sens_p; ++p) {
-                const double *ys = sens_ptrs[p];
-                double *out = obs_sens_p_buf.data() + static_cast<size_t>(p) * n_obs;
-                // (#170 stage 3) The differentiated parameter, so a column that
-                // IS a compartment size can pick up the direct ∂c_ji/∂V term
-                // below. `obs_sens_has_volume` is false for every model without
-                // an amount-valued species on a writable size, which is all of
-                // .net and every hOSU=false SBML model — the branch is then
-                // hoisted out of the inner loop entirely.
-                const int p_idx = sens_plist[p];
-                for (const auto &term : obs_sens_terms) {
-                    out[term.obs] += term.weight * ys[term.species0];
-                    if (obs_sens_has_volume && term.vol_param == p_idx) {
-                        out[term.obs] += term.raw_factor * y_data[term.species0];
-                    }
-                }
-            }
-            result.record_observable_sensitivities(time_index, obs_sens_p_ptrs.data(), n_obs,
-                                                   n_sens_p);
-        }
-        if (compute_obs_sens_ic) {
-            std::fill(obs_sens_ic_buf.begin(), obs_sens_ic_buf.end(), 0.0);
-            const double *const *ic_ptrs = sens_ptrs + n_sens_p;
-            for (int k = 0; k < n_sens_ic; ++k) {
-                const double *ys = ic_ptrs[k];
-                double *out = obs_sens_ic_buf.data() + static_cast<size_t>(k) * n_obs;
-                for (const auto &term : obs_sens_terms) {
-                    out[term.obs] += term.weight * ys[term.species0];
-                }
-            }
-            result.record_observable_sensitivities_ic(time_index, obs_sens_ic_ptrs.data(), n_obs,
-                                                      n_sens_ic);
-        }
+        output_sens.record_observables(time_index, y_data, sens_ptrs);
     };
-
-    // ─── Expression (global-function) output sensitivities (GH #198) ──────────
-    // Global functions are nonlinear in species/observables/parameters, so
-    // d func_m/dθ needs the full chain rule over the expression graph — emitted
-    // as compiled C (bngsim_codegen_output_sens) in the same .so as the RHS, so
-    // value and derivative never diverge. The compiled evaluator recomputes
-    // obs[]/func[] from the current state and folds the per-column state
-    // sensitivities (the same sens_ptrs the species/observable blocks use) into
-    // func_sens_out[c*N_FUNC + m]; the parameter term is the Kronecker δ plus the
-    // derived-parameter chain (sens_plist[c] selects the differentiated parameter;
-    // IC columns carry the params.size() sentinel and skip it). Unsupported
-    // functions are written NaN by the codegen and rejected by the Result at
-    // selection time (never silently wrong). A null symbol (codegen inactive or a
-    // declined model) leaves the blocks empty — an expression: selector then
-    // raises rather than reading zeros.
-    const bool compute_expr_sens =
-        (user_data.codegen_output_sens_fn != nullptr && n_func > 0 && n_sens > 0);
-    const bool compute_expr_sens_p = compute_expr_sens && n_sens_p > 0;
-    const bool compute_expr_sens_ic = compute_expr_sens && n_sens_ic > 0;
-    std::vector<double> func_sens_buf;          // [col][func], filled by the codegen
-    std::vector<const double *> func_sens_ptrs; // per-column views for recording
-    if (compute_expr_sens_p) {
-        result.allocate_expression_sensitivities(n_out, n_func, n_sens_p);
-    }
-    if (compute_expr_sens_ic) {
-        result.allocate_expression_sensitivities_ic(n_out, n_func, n_sens_ic);
-    }
-    if (compute_expr_sens) {
-        func_sens_buf.assign(static_cast<size_t>(n_sens) * n_func, 0.0);
-        func_sens_ptrs.resize(n_sens);
-        for (int c = 0; c < n_sens; ++c) {
-            func_sens_ptrs[c] = func_sens_buf.data() + static_cast<size_t>(c) * n_func;
-        }
-    }
-    // Compute + record expression output sensitivities for one output row from
-    // all of its species-sensitivity columns. The codegen fills func_sens_buf in
-    // [col][func] order; the parameter columns [0, n_sens_p) record into the
-    // parameter block and the IC columns [n_sens_p, n_sens) into the IC block.
     auto record_expression_output_sensitivities = [&](int time_index, double t_row,
                                                       const double *const *sens_ptrs) {
-        if (!compute_expr_sens) {
-            return;
-        }
-        std::fill(func_sens_buf.begin(), func_sens_buf.end(), 0.0);
-        user_data.codegen_output_sens_fn(
-            t_row, y_data, user_data.codegen_so_data.param_values, sens_ptrs, sens_plist.data(),
-            n_sens, /*obs_sens_out=*/nullptr, func_sens_buf.data(), &user_data.codegen_so_data);
-        if (compute_expr_sens_p) {
-            result.record_expression_sensitivities(time_index, func_sens_ptrs.data(), n_func,
-                                                   n_sens_p);
-        }
-        if (compute_expr_sens_ic) {
-            result.record_expression_sensitivities_ic(time_index, func_sens_ptrs.data() + n_sens_p,
-                                                      n_func, n_sens_ic);
-        }
+        output_sens.record_expressions(time_index, t_row, y_data, sens_ptrs);
     };
 
     // ─── Event rootfinding setup ─────────────────────────────────────────────
@@ -21078,22 +21753,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
             impl_->clock_instant_threshold.push_back(one.threshold);
         }
     }
-    impl_->event_fires.clear();
-    impl_->state_crossings.clear();
-    impl_->state_crossings_dropped_until = -std::numeric_limits<double>::infinity();
-    // Issue #1025: the window's records and the pairs it keeps, the fire
-    // counts that name a fire to a tighter run, and the largest |x| so far.
-    impl_->fire_marks.clear();
-    impl_->clock_states.clear();
-    impl_->dropped_crossing_windows.clear();
-    impl_->dropped_fire_windows.clear();
-    impl_->orders_to_confirm.clear();
-    impl_->event_fire_counts.assign(static_cast<std::size_t>(model.n_events()), 0);
-    impl_->event_fires_total = 0;
-    impl_->batch_occurrences.clear();
-    impl_->batch_fires_before = 0;
-    impl_->run_x_max.assign(static_cast<std::size_t>(ns), 0.0);
-    impl_->note_state(y_start.data(), ns);
+    impl_->begin_run_records(y_start.data(), ns);
     if (!opts.sensitivity.state_switch_conditions.empty()) {
         const auto &conds = opts.sensitivity.state_switch_conditions;
         const auto &rxn_lists = opts.sensitivity.state_switch_reactions;
@@ -23785,42 +24445,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // only models that move are the ones whose floor genuinely binds (9 of 309),
     // because a refresh that finds no row above its static floor never calls
     // CVodeSensSVtolerances at all.
-    std::vector<double> floor_times;
-    const char *ladder_env = std::getenv("BNGSIM_SENS_FLOOR_LADDER");
-    const std::string ladder_mode(ladder_env ? ladder_env : "");
-    const bool ladder_off = ladder_mode == "off";
-    double ladder_first = 1e-6;
-    if (const char *lf = std::getenv("BNGSIM_SENS_FLOOR_LADDER_FIRST")) {
-        const double v = c_atof(lf);
-        if (v > 0.0 && v < 1.0) {
-            ladder_first = v;
-        }
-    }
-    // Rungs per decade, not one per decade. A decade-spaced ladder leaves
-    // Smith's k8 a gap from t=2.4 to t=24 with the transition at t≈20 inside it,
-    // and the run dies in the gap. Halving is where the ladder stops being the
-    // variable: 14/16 columns at ratio 10, 16/16 at 3.16, 2 and 1.5 alike. That
-    // monotonicity is the point — a rule that needs a particular spacing is
-    // fitted to it, and this one only needed the mark below to become one.
-    // Free in wall clock (measured at ±0.5 ms across the corpus): the rungs are
-    // single steps CVODES was taking anyway, and a refresh that changes nothing
-    // never calls CVodeSensSVtolerances.
-    double ladder_ratio = 2.0;
-    if (const char *lr = std::getenv("BNGSIM_SENS_FLOOR_LADDER_RATIO")) {
-        const double v = c_atof(lr);
-        if (v > 1.0) {
-            ladder_ratio = v;
-        }
-    }
-    if (sens.floor_active && !ladder_off) {
-        const double span = t_out.empty() ? 0.0 : (t_out.back() - times.t_start);
-        for (double f = ladder_first; f < 1.0; f *= ladder_ratio) {
-            const double tf = times.t_start + f * span;
-            if (tf > times.t_start) {
-                floor_times.push_back(tf);
-            }
-        }
-    }
+    const std::vector<double> floor_times = sens_floor_ladder(sens, times.t_start, t_out);
     size_t next_floor_time = 0;
     int floor_single_steps = 0;
 

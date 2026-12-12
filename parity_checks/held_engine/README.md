@@ -26,9 +26,15 @@ row, not the end of the run. `--summary FILE` reads a saved report again.
 held engine. Run it on `main`, then summarize this branch's report with
 `--against` that report: a model whose run on today's engine moved is a failure.
 
-## Results
+`--sens 4` makes each run a forward-sensitivity run, with columns for the
+model's first four parameters it does not make itself and its first two
+species' initial values. The digests then hold the columns, and a row whose
+engines differ keeps the largest relative gap between their columns. Give it to
+the `--live-only` run on `main` too.
 
-Run on 2026-12-11 on this branch at `97c4208d`, with `--against` a
+## Results: plain runs
+
+Run on 2026-12-11 at `97c4208d` (PR #2308), with `--against` a
 `--live-only` report of `main` at `b0baa205`, on an Apple M4 Max:
 
 ```
@@ -80,9 +86,96 @@ the held engine refuses the run by name with `solver.branch_not_finite`
 (contract D8).
 
 **What the corpus found.** Earlier runs of this check found three held runs that
-were wrong or refused, each fixed in this pull request with a test:
+were wrong or refused, each fixed in PR #2308 with a test:
 - MODEL1708310001's dose window was read on a whole day, where it is off, and
   held off for the whole run.
 - BIOMD0000000527's run to the end of its rate's last piece was refused.
 - The held engine did not restart at a smooth pulse's stop, which today's engine
   does.
+
+## Results: runs with columns
+
+Run on 2026-12-12 at `3884fd8e` (#2052's columns) with `--sens 4`, with
+`--against` a `--live-only --sens 4` report of `main` at `06264528`, on an
+Apple M4 Max:
+
+```
+4820 files; 217 did not load or crashed (1 crashed or timed out)
+727 refused by the held engine: held.state_switch 307, held.clock_switch 228, held.event 192
+3281 models with no switch ran on both: 3279 to the bit, 2 differ
+248 models with time switches ran on both: 188 to the bit; the rest differ by at most 1.16 relatively
+failed on the held engine alone: 4; on today's alone: 129
+steps over the switched models: today's 148702, held 147768
+today's engine against the other report: 4820 in both, 2 moved
+crashed or timed out: 1
+```
+
+**Today's engine did not move.** The two models counted as moved,
+`e6_1_318fc512….net` and `e6_da670753….net`, ran past the 60 s run limit on
+`main` while the machine was loaded; run alone on `main`, each gives this
+branch's digest. On the other 4,818 files today's engine gives `main`'s run, its
+columns included, to the bit, or fails as `main` does. MODEL1112110002 is past
+the 600 s limit on both.
+
+**Models with no switch.** 3,279 of 3,281 give today's columns to the bit. The
+two that differ are the two above with Gaussian pulses, BIOMD0000000381 and
+MODEL1006230045.
+
+**Models with time switches.** 188 of 248 give today's columns to the bit. The
+largest relative gap above is between values near zero (2e-7 apart in
+BIOMD0000000859). Each of the other 60 was run again on both engines at rtol
+1e-10, atol 1e-14, and each column was compared with central differences of
+today's plain runs. A gap below is in the column scaled by its parameter's
+value, as a share of the species' largest value.
+
+- 45 agree with today's columns to 1e-6 (43 to 1e-8), BIOMD0000000578 to
+  1.2e-6, and BIOMD0000000165 to 1.1e-12 in every entry (its scaled gap is
+  2e-15 on a species that stays at 0).
+- 8 hold NaN in the same entries on both engines, every row of one to three
+  species' columns (BIOMD0000000678's `stimulus`, for one), and agree to 2.2e-8
+  elsewhere. Two of them, BIOMD0000000268 and BIOMD0000000674, also differ on
+  their last row by D1 (a), as in the plain runs.
+- 2, BIOMD0000000162 and BIOMD0000001025, fail on today's engine at the tight
+  tolerances (an error test failure, and a stall at t = 9.3); the held engine
+  runs them, within 1.6e-5 and 1.2e-5 of the central differences.
+- MODEL7908934508 is near a pole of its rate law. The engines agree as the
+  tolerance tightens, and the held engine sooner: at rtol 1e-8 its columns are
+  within 5.7e-6 of its own run at 1e-12, and today's within 4.7e-4.
+- 2, `close_time_dd4e5340….net` and `v_1.1_time_lt_0_d77caf9c….net`, are wrong
+  on both engines. Their pulse is `s·(1−s)^0.1`, so the right-hand side of the
+  columns of `on` and `D` is infinite at the pulse's end: today's columns are
+  about 32% off the central differences, the held engine's about 22%, and at
+  rtol 1e-10 the held engine stops with `solver.stalled`.
+
+**Columns today's engine refuses.** Today's engine refuses the initial-value
+columns of 129 models: codegen declines their analytic sensitivity right-hand
+side for a switch in a rate law, and CVODES' difference quotient has no
+parameter to move for an initial value. On the held engine each switch is a
+branch slot, the analytic right-hand side is built, and the columns run. At rtol 1e-10 they agree with central differences to a
+median of 1.7e-6, and 125 of them to 1e-4. Of the other four, three are the
+differences' error: with a relative step of 1e-2, MODEL1708310001's
+differences agree with its columns to 3e-6, and smaller steps, which put a
+crossing of its dose window between the two runs, scatter around them;
+BIOMD0000000083's agree to 3e-6 at a step of 1e-3; MODEL1005050000's column is
+0, and the differences are noise around 0 that does not settle as the step
+shrinks. In the fourth, `rint_47686fbc….net`, each parameter sits on a rounding tie (`rint(-2.5)`): the column there has no
+derivative, and the held engine gives 0, as both engines do for an `if` of
+parameters on its threshold.
+
+**Models the held engine alone fails on.** All four are refused by name:
+- `m_sw_6e5bf297….net`, for the column of `hh` alone: its switch time is
+  `t0 + d·x^hh` with x = 0, whose derivative in `hh` is the NaN
+  `0^hh·ln 0`. Today's engine gives that column, 0, and the columns of `t0`
+  and `x` agree with today's to 3e-11.
+- `var_A_literal_distinct_b2cf6033….net`, `var_A_literal_shared_3e8084ad….net`
+  and `var_B_periodic_tau_79b43e2e….net`, with `solver.branch_not_finite`.
+  Their pulse starts at its switch as `((t − on)/D)^0.1`, so the right-hand side
+  of the switch time's column is infinite there. Today's engine runs them: its
+  column of `on` in `var_A_literal_distinct` is 31% off central differences, and
+  of `t0` in `var_B_periodic_tau` 11%.
+
+**What the corpus found.** A run of this check before review, at `45e47e69`,
+gave 16 more models whose columns differed from today's: a derived parameter
+whose expression switches on parameters alone (`T0 = if(p > 0, …)`,
+`max(kf*CR2tot, …)`, or BioNetGen's `if(1 > 0, …)` for a local function) was
+pinned to the value carried over it. Fixed in this pull request with tests; all 16 now give today's columns to the bit.
