@@ -330,4 +330,19 @@ generated, with columns, a continued run included).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the
-time-switch cases against today's.
+time-switch cases against today's:
+
+```bash
+python parity_checks/discontinuity/discontinuity_draws.py record DIR --set runs1915 --cases time_window,table_index_function,periodic_window,pulse_time,gauss_time,table_step_switch_time,table_kink_switch_time,step_time,sawtooth_time,triangle_time,coincident_sum,coincident_and,kepler_time --sim-option switches=held
+```
+
+Recorded on 2026-12-12 at `a988c495`, 480 draws of each of the 13 cases' 2,308
+points and convergence rows: the held engine fails no point on any draw.
+Compared with a record of `main` at `06264528`, 291 points pass on the held
+engine that fail on today's, beyond what the draws can tell apart, and none
+fails more often. They are every mark on these cases: #1995's 65 stalls,
+#1799's 80 short rows (on `gauss_time`, `triangle_time` and the coincident
+cases), #1646's 24 and #2003's 12 instants a double apart, #1805's 4, #1657's
+6, #1797's 4, and `kepler_time`'s 48 e and M columns and 48 k0 and k1 columns
+(#2082). The marks stay on today's engine until the held engine is the default
+(#2060).
