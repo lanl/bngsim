@@ -72,6 +72,11 @@ begin groups
 end groups
 """
 
+# The same model with no switch: the held engine runs it as today's does.
+SMOOTH_NET = PULSE_NET.replace(
+    "k0+if((time()>=on),if((time()<=(on+D)),((k1*s())*((1-s())^(a-1))),0),0)", "k0+k1*a"
+)
+
 # The same production switched on the state: the held engine refuses it.
 STATE_NET = PULSE_NET.replace("if((time()>=on),", "if((Xo>=on),").replace("(1-s())^(a-1)", "1")
 
@@ -211,6 +216,32 @@ def test_a_series_today_does_not_converge_is_held_to_the_columns_whole_scale():
     S[-1, 0, 0] = ref[-1, 0, 0] + 3 * whole
     ratio, _, _ = _margins(S, ref, tight)
     assert ratio[0, 0] == pytest.approx(3.0)
+
+
+def test_a_series_today_does_not_converge_gets_no_drift_of_its_own():
+    # Series (1, 0), peak 1e3, moves 1% of its peak at rtol/10: not converged,
+    # so its move does not widen its allowance (DRIFT_FACTOR·10 would be 100);
+    # it is held to the largest of the column's own allowances, about 1.
+    ref = _ramp()
+    tight = ref.copy()
+    tight[-1, 1, 0] += 10.0
+    S = ref.copy()
+    S[-1, 1, 0] += 5.0
+    ratio, _, no_ref = _margins(S, ref, tight)
+    assert ratio[1, 0] == pytest.approx(5.0 / _allowance(1e3 + 5.0, ATOL, 0.0))
+    assert ratio[1, 0] > 1
+    assert not no_ref.any()  # column 0's other series, (0, 0), converges
+
+
+def test_a_column_whose_only_converged_series_is_not_judged_has_no_reference():
+    # Column 1: series (1, 1) does not converge, and (0, 1), which does, is
+    # refused by design: nothing in it is held to its own allowance.
+    ref = _ramp()
+    tight = ref.copy()
+    tight[-1, 1, 1] *= 1.1
+    judged = np.array([True, False, True, True])  # (0, 1) refused by design
+    _, _, no_ref = _margins(ref.copy(), ref, tight, judged=judged)
+    assert list(no_ref) == [False, True]
 
 
 def test_a_column_with_no_converged_series_has_no_reference():
@@ -421,14 +452,14 @@ class _Off:
 def held_off(monkeypatch):
     """Move the held engine's runs, never today's, by ``share`` of a peak."""
 
-    def arm(share: float, what: str):
+    def arm(share: float, what: str, *, sens: bool | None = None):
+        """``sens``: move the sensitivity run (default: for the columns only)."""
         real = D.run
+        sens = what == "columns" if sens is None else sens
 
         def run(job, nudge=0.0, **kw):
             result, sim = real(job, nudge, **kw)
-            if kw.get("switches") == "held" and (what == "state") == (
-                "sensitivity_params" not in kw
-            ):
+            if kw.get("switches") == "held" and sens == ("sensitivity_params" in kw):
                 result = _Off(result, share, what)
             return result, sim
 
@@ -453,3 +484,152 @@ def test_held_columns_moved_past_the_rule_differ(tmp_path, held_off, share, stat
     v = H.check_held_sens(base)
     assert v.status == status, v.note
     assert v.extra["bits"] is False
+
+
+# --------------------------------------------------------------------------- #
+# From the margins to the row (check_held_sens's verdict)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def pulse(tmp_path):
+    return D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """Record every run's options, and raise ``fail[0]`` from the runs
+    ``fail[1](job, kw)`` picks."""
+    real = D.run
+    seen: list[tuple[D.Job, dict]] = []
+    fail: list = []
+
+    def run(job, nudge=0.0, **kw):
+        seen.append((job, kw))
+        if fail and fail[1](job, kw):
+            raise fail[0]
+        return real(job, nudge, **kw)
+
+    monkeypatch.setattr(D, "run", run)
+    return seen, fail
+
+
+def _held_sens(kw) -> bool:
+    return kw.get("switches") == "held" and "sensitivity_params" in kw
+
+
+def test_the_columns_reference_runs_at_a_tenfold_tighter_and_a_twofold_looser_tolerance(
+    pulse, runs, held_off, monkeypatch
+):
+    seen, _ = runs
+    got = {}
+    real = H.column_margins
+
+    def margins(S, S_ref, S_tight, S_loose, floors, rtol, judged):
+        got.update(S_loose=S_loose, judged=judged)
+        return real(S, S_ref, S_tight, S_loose, floors, rtol, judged)
+
+    floors_of = H.column_floors
+
+    def floors(*a):
+        # A series today's run gives as not finite by design is not judged.
+        atol, refused, label = floors_of(*a)
+        refused = refused.copy()
+        refused.flat[0] = True
+        got["refused"] = refused
+        return atol, refused, label
+
+    monkeypatch.setattr(H, "column_margins", margins)
+    monkeypatch.setattr(H, "column_floors", floors)
+    held_off(1e-7, "columns")  # off today's bits, so the columns are judged
+    v = H.check_held_sens(pulse)
+    assert v.status == "pass", v.note
+    tols = sorted(
+        (j.rtol, j.atol)
+        for j, kw in seen
+        if "sensitivity_params" in kw and kw.get("switches") != "held"
+    )
+    job = pulse.job
+    assert tols == [
+        (job.rtol / 10, job.atol / 10),
+        (job.rtol, job.atol),
+        (job.rtol * _check.SPREAD_FACTOR, job.atol * _check.SPREAD_FACTOR),
+    ]
+    assert got["S_loose"] is not None
+    assert got["refused"].any() and np.array_equal(got["judged"], ~got["refused"])
+
+
+def test_a_model_with_no_column_to_ask_for_is_a_skip(pulse, monkeypatch):
+    monkeypatch.setattr(H, "columns_of", lambda job: ([], []))
+    v = H.check_held_sens(pulse)
+    assert (v.status, v.note) == ("skip", "no parameter to differentiate")
+
+
+@pytest.mark.parametrize(("margin", "status"), [(0.5, "pass"), (2.0, "diff")])
+def test_a_column_past_its_allowance_differs(pulse, held_off, monkeypatch, margin, status):
+    real = H.column_margins
+
+    def margins(*a):
+        ratio, rel, no_ref = real(*a)
+        ratio[0, 0] = margin
+        return ratio, rel, no_ref
+
+    monkeypatch.setattr(H, "column_margins", margins)
+    held_off(1e-9, "columns")
+    v = H.check_held_sens(pulse)
+    assert v.status == status, v.note
+    assert v.extra["margin"] == margin
+
+
+def test_columns_with_no_reference_are_a_skip(pulse, held_off, monkeypatch):
+    real = H.column_margins
+
+    def margins(*a):
+        ratio, rel, no_ref = real(*a)
+        return np.zeros_like(ratio), np.zeros_like(rel), np.ones_like(no_ref)
+
+    monkeypatch.setattr(H, "column_margins", margins)
+    held_off(1e-9, "columns")
+    v = H.check_held_sens(pulse)
+    assert v.status == "skip", v.note
+    assert v.extra["n_columns_unjudged"] == len(v.extra["params"])
+
+
+def test_today_s_columns_with_a_held_state_past_the_rule_differ(tmp_path, held_off):
+    # With no switch the held sensitivity run's columns are today's to the
+    # bit; its state, moved, is not.
+    base = D.Base(_job(tmp_path, SMOOTH_NET.format(a="2.0")))
+    assert H.check_held_sens(base).note == "today's columns to the bit"
+    held_off(1e-2, "state", sens=True)
+    v = H.check_held_sens(base)
+    assert v.status == "diff", v.note
+    assert v.extra["bits"] is False and v.extra["margin"] == 0.0
+
+
+def test_columns_today_s_engine_refuses_are_a_skip(pulse, runs):
+    _, fail = runs
+    fail[:] = [
+        SimulationError("not finite", code="sens.not_finite"),
+        lambda job, kw: "sensitivity_params" in kw and kw.get("switches") != "held",
+    ]
+    v = H.check_held_sens(pulse)
+    assert v.status == "skip", v.note
+    assert "today's engine does not run these columns (sens.not_finite)" in v.note
+
+
+def test_columns_with_no_tighter_reference_are_a_skip(pulse, runs, held_off):
+    _, fail = runs
+    held_off(1e-9, "columns")
+    fail[:] = [
+        SimulationError("stalled", code="solver.stalled"),
+        lambda job, kw: "sensitivity_params" in kw and job.rtol < pulse.job.rtol,
+    ]
+    v = H.check_held_sens(pulse)
+    assert v.status == "skip", v.note
+    assert "no reference" in v.note
+
+
+def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
+    _, fail = runs
+    fail[:] = [RuntimeError("a bug"), lambda job, kw: _held_sens(kw)]
+    v = H.check_held_sens(pulse)
+    assert (v.status, v.extra["code"]) == ("exception", "RuntimeError"), v.note
+    assert v.extra["movers"] == ["on", "D"]
