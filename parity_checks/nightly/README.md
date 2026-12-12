@@ -285,8 +285,12 @@ reference side, the stochastic runs and the other engines run as they always do.
 A manual run picks it, after asking: `gh workflow run nightly-parity.yml -f
 switches=held` (with `-f mode=...` as usual). The plan job then runs those legs
 only, and each compares its verdicts with its committed baseline, a live run, so
-the diff is what the held engine does differently: a refusal of what it does not
-take yet reads as a regression to EXCEPTION, with the refusal's code in its note.
+the diff is what the held engine does differently. A refusal of what it does not
+take yet reads as a regression, the refusal's message in its note
+(`NotSupportedError: switches='held' does not take a switch on the state yet:
+...`). It is mostly EXCEPTION; a row reads as the leg reads any bngsim run that
+did not complete, so a convergence row whose runs were all refused is SKIP, and
+a row whose reference failed too is BAD_TEST.
 Such a run opens no tracking issue, a later night is never compared to it, nor it
 to a live night (`compare.sh` records the switches in each verdict file's
 `source`), and its verdicts are not a baseline. It cannot record a reference
