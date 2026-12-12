@@ -355,4 +355,5 @@ fails more often. They are every mark on these cases: #1995's 65 stalls,
 cases), #1646's 24 and #2003's 12 instants a double apart, #1805's 4, #1657's
 6, #1797's 4, and `kepler_time`'s 48 e and M columns and 48 k0 and k1 columns
 (#2082). The marks stay on today's engine until the held engine is the default
-(#2060).
+(#2060). The first 24 draws recorded again at `3884fd8e`, after the fixes from
+review, give that record's outcome and error ratio on every point.
