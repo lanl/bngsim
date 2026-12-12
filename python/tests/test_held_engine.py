@@ -30,6 +30,7 @@ import math
 import sys
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -151,6 +152,48 @@ def test_a_switch_with_many_values_takes_each_between_its_crossings(tmp_path):
     np.testing.assert_allclose(z, exact, rtol=0, atol=1e-12)
 
 
+def test_a_switch_false_only_on_whole_times_holds_true_between_them(tmp_path):
+    """MODEL1708310001's dose window: `0 < r - floor(r)`, with r the time
+    modulo 21, is false at each whole t and nowhere else, and the schedule
+    places no crossing for it. Its value is read inside the run, not on the
+    run's end (4) nor at its middle (2), both whole times: Z' = k1 throughout."""
+    text = _net(
+        "if(0<rem()-floor(rem()),k1,0)", functions="    2 rem() time()-floor(time()/21)*21\n"
+    )
+    res = _held(_load(tmp_path, text)).run(t_span=(0.0, 4.0), n_points=9, **TIGHT)
+    z = np.asarray(res.species)[:, 1]
+    np.testing.assert_allclose(z, 2.0 * np.asarray(res.time), rtol=0, atol=1e-12)
+
+
+def test_a_switch_that_moves_where_the_schedule_has_no_crossing_is_refused(tmp_path):
+    """The plan reads a slot at two points inside each piece. Two reads that
+    differ mean the schedule missed a crossing between them, and the run is
+    refused by name rather than held on one of the two values. The schedule is
+    made to drop every crossing of `time() > 2`, which then reads 0 at 1.53
+    and 1 at 2.47."""
+    model = _load(tmp_path, _net("if(time()>c2,k1,0)", params="    4 c2 2\n"))
+    sim = _held(model)
+
+    class Blind:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def evaluate(self, *args, **kwargs):
+            ev = self._inner.evaluate(*args, **kwargs)
+            return SimpleNamespace(
+                crossings=[], pulses=ev.pulses, over_budget=ev.over_budget, root_on_t=ev.root_on_t
+            )
+
+    sim._held.schedule = Blind(sim._held.schedule)
+    with pytest.raises(NotSupportedError) as e:
+        sim.run(t_span=(0.0, 4.0), n_points=5)
+    assert e.value.code == "held.not_supported"
+    assert "cannot place every crossing of switch 0" in str(e.value)
+
+
 def test_a_time_switch_in_sbml_is_held(tmp_path):
     """An SBML piecewise on the time, whose loader marks a trigger for today's
     engine to find by a root: the held engine stops on it instead."""
@@ -254,6 +297,24 @@ def test_a_right_hand_side_not_finite_on_the_branch_just_set_is_refused_by_name(
     assert "at t = 1.5 on the branches set there" in text
     assert "switch 0, compare in function 'f', = 1" in text
     assert "d[Z()]/dt = -inf" in text
+
+
+def test_a_model_written_only_up_to_the_run_end_runs_to_it():
+    """BIOMD0000000527: an SBML piecewise with no otherwise is NaN past its
+    last piece. A run that ends where the pieces end integrates nothing on the
+    side after it, so the flows there are not checked: the run reaches its end,
+    as on today's engine. A run that goes past it is refused by name."""
+    text = "model m\n Z = 0; k1 = 2\n J1: -> Z; piecewise(k1, time <= 1.5)\nend"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = bngsim.Model.from_antimony_string(text)
+        past = bngsim.Model.from_antimony_string(text)
+    res = _held(model).run(t_span=(0.0, 1.5), n_points=4, **TIGHT)
+    np.testing.assert_allclose(np.asarray(res.species)[:, 0], [0, 1, 2, 3], rtol=0, atol=1e-12)
+    with pytest.raises(SimulationError) as e:
+        _held(past).run(t_span=(0.0, 3.0), n_points=4)
+    assert e.value.code == "solver.branch_not_finite"
+    assert "at t = 1.5 on the branches set there" in str(e.value)
 
 
 def test_a_right_hand_side_not_finite_at_the_start_is_refused_by_name(tmp_path):

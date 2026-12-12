@@ -51,6 +51,13 @@ _NAMED = 8
 #: run's clock (``timeout=``): a look costs a clock read, a piece about 5 µs.
 _CHECK_EVERY = 4096
 
+#: Where in a piece the plan reads a slot's value: two points at fractions of
+#: the piece no switch singles out (2 - phi and phi - 1). A switch can differ at
+#: a single time the schedule places no crossing on, and such times are round
+#: (a whole day, a half): a piece's middle or end can be one, these two are not.
+#: Two reads that differ say the schedule missed a crossing inside the piece.
+_READ_AT = (0.3819660112501051, 0.6180339887498949)
+
 #: The constructs whose slot holds 1 or 0, by side (bngsim._held).
 _TWO_STATE = frozenset(("compare", "truth", "equal", "not_equal"))
 
@@ -306,14 +313,32 @@ class HeldEngine:
     def _value_on(self, k, a, b, crossing, j, values, touches, probe) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
-        slot's probe inside the piece, never on a crossing."""
+        slot's probe inside the piece, never on a crossing nor on the run's end.
+
+        It is read at the two points of ``_READ_AT``, not at the piece's middle
+        or its end: MODEL1708310001's `0 < r - floor(r)` is false at each whole
+        r and nowhere else, the schedule places no crossing for it, and a run
+        over (0, 10] read at 10 or at 5 held it false throughout."""
+        inside = [a + (b - a) * f for f in _READ_AT]
+        inside = [t for t in inside if a < t < b]
+        if inside:
+            got = [probe(t, k) for t in inside]
+            if not _same(got[0], got[-1]):
+                sw = self.held.table[self.slots[k].switch]
+                raise _refuse(
+                    "held.not_supported",
+                    f"switches='held' cannot place every crossing of switch {sw.id} "
+                    f"({sw.construct} in {sw.where} {sw.owner!r}): it is {got[0]!r} at "
+                    f"t = {inside[0]!r} and {got[-1]!r} at t = {inside[-1]!r}, with no crossing "
+                    f"between them in the schedule. Leave switches out.",
+                    switch=sw.id,
+                    owner=sw.owner,
+                )
+            return got[0]
         if not crossing:
-            # b is the run's end, not one of the slot's crossings: the slot
-            # holds its value there.
+            # No double inside (a, b], and b is the run's end, not one of the
+            # slot's crossings: the slot holds its value there.
             return probe(b, k)
-        m = a + (b - a) / 2
-        if a < m < b:
-            return probe(m, k)
         # No double between two instants a double apart (contract D2 (a)).
         if j == 0:
             # The run's start and the slot's first crossing: the start is all

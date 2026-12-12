@@ -75,9 +75,13 @@ whose code says why:
 | `held.not_supported` | the rest: a method other than `ode`, sensitivities, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
-the branches just set at a crossing, is refused with `solver.branch_not_finite`
-(contract D8), naming the switches and the values they hold. It is never handed
-to CVODES, whose account of it names neither.
+the branches just set at a crossing the run goes on from, is refused with
+`solver.branch_not_finite` (contract D8), naming the switches and the values
+they hold. It is never handed to CVODES, whose account of it names neither. A
+crossing on the run's last row sets that row's branches, and nothing is
+integrated after it, so its flows are not checked: a model written only up to
+the run's end (an SBML piecewise with no otherwise, as in BIOMD0000000527)
+runs to that end, as on today's engine.
 
 ## The plan
 
@@ -95,8 +99,14 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
   from a first step.
 
 A slot's crossings split the run into stretches it is constant on. Its value on
-a stretch is read off its probe (`bngsim._held`) at the stretch's middle, never
-on a crossing. Where two crossings are a double apart there is no middle
+a stretch is read off its probe (`bngsim._held`) inside the stretch, never on a
+crossing nor on the run's end, and not at its middle either: a switch can differ
+at a single time where the schedule places no crossing, and such times are
+round. MODEL1708310001's `0 < r - floor(r)` is false at each whole r alone, so a
+run over (0, 10] read at 10 or at 5 held it false throughout. The value is read
+at two points, 0.382 and 0.618 of the way along the stretch (`_READ_AT`), and
+two reads that differ mean the schedule missed a crossing there: the run is
+refused with `held.not_supported`. Where two crossings are a double apart there is no middle
 (contract D2 (a)), and the value is read from its neighbours: the run's first
 stretch is read at the start; a crossing that only touches its surface keeps
 the value; a switch with two sides takes the other one. A switch with more than
@@ -205,6 +215,8 @@ Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
 pieces of a slot's run the plan works out between two looks at the clock: a
 message's length and a clock's cadence, not decisions about a result.
+`_READ_AT` is where in a stretch the plan reads a slot: fractions no switch
+singles out, not a tolerance.
 
 ## Checks
 

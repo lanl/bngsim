@@ -94,6 +94,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     }
     host.row(0, t0, integ.state());
 
+    // An instant on the run's last row sets the row's branches (D1 (a)), and
+    // nothing is integrated after it: its flows are not handed to the
+    // integrator, so they are neither checked (D8) nor restarted from. A model
+    // written only up to the run's end (an SBML piecewise with no otherwise,
+    // BIOMD0000000527) runs to that end, as on today's engine.
+    const double t_last = t_out.back();
     std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
     for (int i = 1; i < n_out; ++i) {
@@ -113,12 +119,13 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             // A smooth pulse's stop restarts the run, as today's engine does
             // (#1286): the fall after the peak is taken from a first step.
+            const bool steps_on = s.t < t_last;
             bool restart = s.pulse;
             if (s.instant != nullptr && !s.instant->flips.empty()) {
                 host.flip(s.instant->flips);
                 integ.parameters_changed();
-                if (std::any_of(s.instant->flips.begin(), s.instant->flips.end(),
-                                [](const HeldFlip &fl) { return fl.in_rhs; })) {
+                if (steps_on && std::any_of(s.instant->flips.begin(), s.instant->flips.end(),
+                                            [](const HeldFlip &fl) { return fl.in_rhs; })) {
                     integ.flows(s.t, integ.state(), f.data());
                     host.require_finite(s.t, integ.state(), f.data());
                     restart = true;
