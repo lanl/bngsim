@@ -81,7 +81,10 @@ they hold. It is never handed to CVODES, whose account of it names neither. A
 crossing on the run's last row sets that row's branches, and nothing is
 integrated after it, so its flows are not checked: a model written only up to
 the run's end (an SBML piecewise with no otherwise, as in BIOMD0000000527)
-runs to that end, as on today's engine.
+runs to that end. Its species there are today's. An output that reads the
+switch reports the side after the end on that row (D1 (a)), which is NaN where
+no piece holds, as the loader's warning about a piecewise with no otherwise
+says; today's engine reports the side the condition gives at the end.
 
 ## The plan
 

@@ -236,6 +236,28 @@ def test_a_pulse_stop_restarts_the_run_as_today(tmp_path):
     np.testing.assert_allclose(held.species, live.species, rtol=1e-12, atol=1e-13)
 
 
+def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
+    """A pulse's stop and an instant on one double are one stop, and it
+    restarts the run as the pulse's stop alone does, even when the instant's
+    flips are read only by an output (g, which no reaction reads): the held run
+    takes today's steps."""
+    text = _net(
+        "kx*exp(-((time()-c25)/w)^2)",
+        params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
+        functions="    2 g() if(time()>c25,1,0)\n",
+    )
+    runs = []
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches)
+        runs.append(sim.run(t_span=(0.0, 30.0), n_points=31, rtol=1e-8, atol=1e-11))
+    live, held = runs
+    assert len(_held(_load(tmp_path, text, name="slots"))._held.slots) == 1
+    assert held.solver_stats == live.solver_stats
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-12, atol=1e-13)
+    assert list(np.asarray(held.expressions["g"])[25:27]) == [0.0, 1.0]
+
+
 # ── Rows on and near instants ───────────────────────────────────────────────
 
 
