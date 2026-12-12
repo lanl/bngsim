@@ -87,15 +87,10 @@ void SystemSnapshot::restore(System *s) {
     //
     // Every molecule leaves its observables and its reactions one at a time
     // here, so no rate that reads an observable is computed on the way down:
-    // setup, below, computes every rate once it has counted the saved
-    // molecules back (RuleWorld/nfsim#162).
+    // setup, in step 3, computes every rate once it has counted the saved
+    // molecules back (issue #162).
     s->beginDeferredFiringPropensityUpdates();
-    try {
-        s->destroyAllMolecules();
-    } catch (...) {
-        s->dropDeferredFiringPropensityUpdates();
-        throw;
-    }
+    s->destroyAllMolecules();
     s->dropDeferredFiringPropensityUpdates();
 
     // 2. Recreate from snapshot

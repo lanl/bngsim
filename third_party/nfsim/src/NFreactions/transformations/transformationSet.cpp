@@ -1,9 +1,43 @@
 #include "transformationSet.hh"
 #include "transformation.hh"
+#include "../../NFcore/compartment.hh"
 #include <queue>
 #include <unordered_set>
 
 using namespace NFcore;
+
+namespace {
+Compartment *selectReactionCompartment(MappingSet **mappingSets,
+		unsigned int nReactants, bool &compatible)
+{
+	std::vector<Compartment *> volumes;
+	std::vector<Compartment *> surfaces;
+	bool missingCompartment = false;
+	compatible = true;
+	for (unsigned int r = 0; r < nReactants; ++r) {
+		MappingSet *set = mappingSets ? mappingSets[r] : NULL;
+		Mapping *mapping = set && set->getNumOfMappings() > 0 ? set->get(0) : NULL;
+		Molecule *molecule = mapping ? mapping->getMolecule() : NULL;
+		if (!molecule) { compatible = false; return NULL; }
+		Compartment *compartment = molecule->getCompartment();
+		if (!compartment) missingCompartment = true;
+		else if (compartment->getSpatialDimensions() == 3) volumes.push_back(compartment);
+		else if (compartment->getSpatialDimensions() == 2) surfaces.push_back(compartment);
+		else { compatible = false; return NULL; }
+	}
+	if (missingCompartment && (!volumes.empty() || !surfaces.empty())) compatible = false;
+	for (Compartment *compartment : volumes)
+		if (compartment != volumes.front()) compatible = false;
+	for (Compartment *compartment : surfaces)
+		if (compartment != surfaces.front()) compatible = false;
+	if (!volumes.empty() && !surfaces.empty() &&
+			!volumes.front()->adjacent(surfaces.front())) compatible = false;
+	if (!compatible) return NULL;
+	// A surface-volume reaction is placed in the lower-dimensional surface.
+	if (!surfaces.empty()) return surfaces.front();
+	return volumes.empty() ? NULL : volumes.front();
+}
+}
 
 
 list <Molecule *> TransformationSet::deleteList;
@@ -14,6 +48,9 @@ void TransformationSet::initCommon()
 	this->hasSymUnbinding = false;
 	this->hasSymBinding = false;
 	this->topologyChanging = false;
+	this->changesComplexMembership = false;
+	this->hasProductSideCheck = false;
+	this->productsCannotForm = false;
 
 	// complex bookkeeping is off by default
 	this->complex_bookkeeping = false;
@@ -178,7 +215,7 @@ bool TransformationSet::addLocalFunctionReference(TemplateMolecule *t, string Po
 
 	Transformation *transformation = TransformationFactory::genLocalFunctionReference(PointerName,scope,t);
 	transformations[reactantIndex].push_back(transformation);
-	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
+	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1, MapGenerator::TAG);
 	t->addMapGenerator(mg);
 	return true;
 }
@@ -290,6 +327,13 @@ bool TransformationSet::addBindingTransformImpl(TemplateMolecule *t1, string bSi
 	MapGenerator *mg2 = new MapGenerator(transformations[reactantIndex2].size()-1);
 	t2->addMapGenerator(mg2);
 	topologyChanging = true;
+	// A bond between two reactants can join their complexes, and a bond to a
+	// new molecule brings it into a complex. A bond inside one reactant
+	// pattern stays inside one complex.
+	if (reactantIndex1 != reactantIndex2 || isNewMolecule)
+		changesComplexMembership = true;
+	else
+		bondsWithinReactant.push_back(make_pair(t1, t2));
 
 	return true;
 }
@@ -306,7 +350,7 @@ bool TransformationSet::addNewMoleculeBindingTransform(TemplateMolecule *t1, str
 
 
 
-bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteName, TemplateMolecule *t2, string bSiteName2)
+bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteName, TemplateMolecule *t2, string bSiteName2, bool separatesProducts, bool keepsProductsConnected)
 {
 	if(finalized) { cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl; exit(1); }
 
@@ -344,21 +388,17 @@ bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteN
 	// 2) Create a Transformation object to remember the information
 	unsigned int cIndex = tToTransform->getMoleculeType()->getCompIndexFromName(bSiteName);
 	Transformation *transformation = TransformationFactory::genUnbindingTransform(cIndex, t);
+	if (separatesProducts) {
+		static_cast<UnbindingTransform *>( transformation )->setSeparatesProducts(true);
+		hasProductSideCheck = true;
+	}
+	if (keepsProductsConnected) {
+		static_cast<UnbindingTransform *>( transformation )->setKeepsProductsConnected(true);
+		hasProductSideCheck = true;
+	}
 
 	// 3) Add the transformation object to the TransformationSet
 	transformations[reactantIndex].push_back(transformation);
-
-	// Remember the bond for the product-side molecularity test. The partner
-	// template is the end that was not transformed; it is null when the
-	// partner is not part of the pattern.
-	DeletedBond deleted;
-	deleted.reactant = reactantIndex;
-	deleted.transform = transformations[reactantIndex].size()-1;
-	deleted.t1 = tToTransform;
-	deleted.t2 = ( tToTransform == t ) ? t2 : t;
-	deleted.pattern1 = -1;
-	deleted.pattern2 = -1;
-	deletedBonds.push_back(deleted);
 
 	// 4) Create a MapGenerator object and add it to the templateMolecule
 	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
@@ -374,6 +414,12 @@ bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteN
 		t2->addMapGenerator(mg);
 	}
 	topologyChanging = true;
+	// Unless the rule requires the two molecules to stay in one complex, the
+	// unbinding can split it.
+	if (!keepsProductsConnected || t == 0 || t2 == 0)
+		changesComplexMembership = true;
+	else
+		keptConnectedUnbindings.push_back(make_pair(t, t2));
 
 
 	return true;
@@ -406,9 +452,97 @@ bool TransformationSet::addDeleteMolecule(TemplateMolecule *t, int deletionType)
 	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
 	t->addMapGenerator(mg);
 	topologyChanging = true;
+	changesComplexMembership = true;
 	return true;
 }
 
+
+bool TransformationSet::addSurvivorOfDeletedMolecule(TemplateMolecule *survivor, int cluster, int productPattern)
+{
+	if(finalized) { cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl; exit(1); }
+	int reactantIndex = find(survivor);
+	if(reactantIndex==-1) {
+		cerr<<"Couldn't find the template you gave me!  In transformation set - addSurvivorOfDeletedMolecule!"<<endl;
+		return false;
+	}
+
+	// one entry per molecule and cluster is enough
+	for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
+	{
+		if ( deletedMoleculeLinks[i].survivor == survivor && deletedMoleculeLinks[i].cluster == cluster )
+			return true;
+	}
+
+	// The rule may do nothing else to this molecule, in which case nothing maps
+	// it. An empty transform gives it a mapping, so that the molecule it matched
+	// can be found when the rule fires.  The rule acts the same whichever
+	// molecule it finds, so the mapping is context.
+	Transformation *empty = TransformationFactory::genEmptyTransform();
+	empty->setContext();
+	transformations[reactantIndex].push_back( empty );
+	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1, MapGenerator::CONTEXT);
+	survivor->addMapGenerator(mg);
+
+	DeletedMoleculeLink link;
+	link.survivor = survivor;
+	link.reactantIndex = (unsigned int)reactantIndex;
+	link.transformIndex = (unsigned int)(transformations[reactantIndex].size()-1);
+	link.cluster = cluster;
+	link.productPattern = productPattern;
+	deletedMoleculeLinks.push_back(link);
+	hasProductSideCheck = true;
+	return true;
+}
+
+
+bool TransformationSet::addProductPlacement(TemplateMolecule *t, int productPattern, int group)
+{
+	if(finalized) { cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl; exit(1); }
+	int reactantIndex = find(t);
+	if(reactantIndex<0 || reactantIndex>=(int)n_reactants) {
+		cerr<<"Couldn't find the template you gave me!  In transformation set - addProductPlacement!"<<endl;
+		return false;
+	}
+
+	// Use a mapping the rule already has for this molecule. Adding one would
+	// change how the rule counts its matches, so a molecule it does not map
+	// cannot be placed.
+	if (t->getN_mapGenerators() == 0) {
+		cerr<<"A molecule the rule does not map cannot be placed in a product pattern!  In transformation set - addProductPlacement!"<<endl;
+		return false;
+	}
+	unsigned int mappingIndex = t->getMapGenerator(0)->getMappingIndex();
+
+	ProductPlacement placement;
+	placement.reactantIndex = (unsigned int)reactantIndex;
+	placement.mappingIndex = mappingIndex;
+	placement.productPattern = productPattern;
+	placement.group = group;
+	productPlacements.push_back(placement);
+	if (productPlacements.size() > 1) hasProductSideCheck = true;
+	return true;
+}
+
+
+bool TransformationSet::addUntouchedReactantPlacement(TemplateMolecule *t, int productPattern, int group)
+{
+	if(finalized) {
+		cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl;
+		return false;
+	}
+	int reactantIndex = find(t);
+	if(reactantIndex<0 || reactantIndex>=(int)n_reactants) {
+		cerr<<"Couldn't find the template you gave me!  In transformation set - addUntouchedReactantPlacement!"<<endl;
+		return false;
+	}
+	ProductPlacement placement;
+	placement.reactantIndex = (unsigned int)reactantIndex;
+	placement.mappingIndex = 0;  // finalize() sets it
+	placement.productPattern = productPattern;
+	placement.group = group;
+	untouchedPlacements.push_back(placement);
+	return true;
+}
 
 bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected)
 {
@@ -419,7 +553,25 @@ bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bo
 		return false;
 	}
 
-	Transformation *transformation = TransformationFactory::genMoveTransform(c, t, moveConnected);
+	std::vector<int> excludedMappingIndices;
+	if (moveConnected) {
+		std::vector<TemplateMolecule *> patternMolecules;
+		TemplateMolecule::traverse(reactants[reactantIndex], patternMolecules,
+				TemplateMolecule::FIND_ALL);
+		for (TemplateMolecule *patternMolecule : patternMolecules) {
+			if (patternMolecule == t) continue;
+			// The other molecules of the pattern stay where they are, and are
+			// context
+			Transformation *empty = new EmptyTransform(-1, patternMolecule);
+			empty->setContext();
+			transformations[reactantIndex].push_back(empty);
+			int mappingIndex = static_cast<int>(transformations[reactantIndex].size() - 1);
+			patternMolecule->addMapGenerator(new MapGenerator(mappingIndex, MapGenerator::CONTEXT));
+			excludedMappingIndices.push_back(mappingIndex);
+		}
+	}
+	Transformation *transformation = new MoveTransformation(
+			c, t, moveConnected, reactantIndex, excludedMappingIndices);
 	transformations[reactantIndex].push_back(transformation);
 
 	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
@@ -468,6 +620,7 @@ bool TransformationSet::addAddSpecies( SpeciesCreator *sc )
 
 	// 3) No map generators needed for an add species!
 	topologyChanging = true;
+	changesComplexMembership = true;
 	return true;
 }
 
@@ -486,104 +639,103 @@ bool TransformationSet::addAddMolecule( MoleculeCreator *mc )
 
 	// 3) No map generators needed for an add molecule!
 	topologyChanging = true;
+	changesComplexMembership = true;
 	return true;
 }
 
 
 
 
-// The neighbors of `current` in the graph a firing leaves behind: its bonds,
-// less the half-edges in excludedBonds and the bonds to deletedMolecules.
-static void productGraphNeighbors(Molecule *current,
-		const std::vector< std::pair<Molecule *, int> > &excludedBonds,
-		const std::vector< Molecule * > &deletedMolecules,
-		std::vector<Molecule *> &out)
-{
-	out.clear();
-	int numComponents = current->getMoleculeType()->getNumOfComponents();
-	for (int c = 0; c < numComponents; ++c) {
-		if (!current->isBindingSiteBonded(c)) continue;
-		// Skip any half-edge belonging to a bond the rule will delete.
-		bool isExcluded = false;
-		for (unsigned int e = 0; e < excludedBonds.size(); ++e) {
-			if (excludedBonds[e].first == current && excludedBonds[e].second == c) {
-				isExcluded = true;
-				break;
-			}
-		}
-		if (isExcluded) continue;
-		Molecule *neighbor = current->getBondedMolecule(c);
-		// A molecule the rule deletes takes its bonds with it.
-		bool isDeleted = false;
-		for (unsigned int d = 0; d < deletedMolecules.size(); ++d) {
-			if (deletedMolecules[d] == neighbor) { isDeleted = true; break; }
-		}
-		if (isDeleted) continue;
-		out.push_back(neighbor);
-	}
-}
-
-
-// Breadth-first search from `from` for `target` in that graph, discovering at
-// most `budget` molecules. Returns 1 if it reaches the target, 0 if it runs out
-// of molecules first (the two are apart), and -1 if it reaches the budget.
-// Marks molecules with their visited flag and clears it before returning; the
-// buffers are reused, so a search allocates nothing once they have grown.
-static int boundedProductGraphSearch(Molecule *from, Molecule *target, size_t budget,
-		const std::vector< std::pair<Molecule *, int> > &excludedBonds,
-		const std::vector< Molecule * > &deletedMolecules)
-{
-	static std::vector<Molecule *> visited, neighbors;
-	visited.clear();
-	visited.push_back(from);
-	from->setVisitedMolecule(true);
-
-	int result = 0;
-	for (size_t head = 0; head < visited.size() && result == 0; ++head) {
-		if (visited.size() > budget) { result = -1; break; }
-		productGraphNeighbors(visited[head], excludedBonds, deletedMolecules, neighbors);
-		for (unsigned int n = 0; n < neighbors.size(); ++n) {
-			if (neighbors[n] == target) { result = 1; break; }
-			if (!neighbors[n]->getVisitedMolecule()) {
-				neighbors[n]->setVisitedMolecule(true);
-				visited.push_back(neighbors[n]);
-			}
-		}
-	}
-
-	for (size_t v = 0; v < visited.size(); ++v)
-		visited[v]->setVisitedMolecule(false);
-	return result;
-}
-
-
 bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 		const std::vector< std::pair<Molecule *, int> > &excludedBonds,
-		const std::vector< Molecule * > &deletedMolecules)
+		const std::vector< std::pair<Molecule *, Molecule *> > *addedBonds)
 {
-	// Is mol1 reachable from mol2 once the bonds in excludedBonds and the
-	// molecules in deletedMolecules are gone? Each excluded bond is recorded as
-	// both of its (molecule, component-index) half-edges, so the bond is
-	// skipped regardless of which endpoint a search reaches first.
+	// Perform a BFS from mol2 to see if mol1 is reachable while refusing to
+	// traverse any of the bonds in excludedBonds. Each excluded bond is recorded
+	// as both of its (molecule, component-index) half-edges, so the bond is
+	// skipped regardless of which endpoint the BFS reaches first.
+	// Returns true if mol1 can still be reached, false otherwise.
 	//
 	// Excluding the full set of bonds that the firing rule deletes (rather than
 	// one bond at a time) is what lets a multi-bond ring-opening dissociation be
 	// recognized as genuinely separating its products: each individual bond may
 	// leave the partners connected, while removing all of them does not.
-	//
-	// Searches run from each end in turn, each allowed four times the molecules
-	// of the last. If the ends are apart, the search on the smaller side runs
-	// out first, so a bond that detaches a small piece from a large aggregate
-	// costs the small piece, not the aggregate: searching from one end only
-	// walked the whole gel to learn that a ligand hanging off it by one bond had
-	// come free. The restarts cost at most a constant factor.
-	if (mol1 == mol2) return true;
-	for (size_t budget = 8; ; budget *= 4) {
-		int result = boundedProductGraphSearch(mol1, mol2, budget, excludedBonds, deletedMolecules);
-		if (result >= 0) return result == 1;
-		result = boundedProductGraphSearch(mol2, mol1, budget, excludedBonds, deletedMolecules);
-		if (result >= 0) return result == 1;
+
+	// Use a static queue for efficiency (reusing the BFS infrastructure)
+	static queue <Molecule *> q;
+	static list <Molecule *> visited;
+
+	// Clear queues and visited list
+	while(!q.empty()) q.pop();
+	visited.clear();
+	// Start BFS from mol2
+	q.push(mol2);
+	visited.push_back(mol2);
+	mol2->setVisitedMolecule(true);
+
+	bool found = false;
+
+	while(!q.empty()) {
+		Molecule *current = q.front();
+		q.pop();
+
+		// Check if we reached mol1
+		if (current == mol1) {
+			found = true;
+			break;
+		}
+
+		// Explore neighbors through bonds
+		int numComponents = current->getMoleculeType()->getNumOfComponents();
+		for (int c = 0; c < numComponents; ++c) {
+			// Skip any half-edge belonging to a bond the rule will delete.
+			bool isExcluded = false;
+			for (unsigned int e = 0; e < excludedBonds.size(); ++e) {
+				if (excludedBonds[e].first == current && excludedBonds[e].second == c) {
+					isExcluded = true;
+					break;
+				}
+			}
+			if (isExcluded) {
+				continue;
+			}
+
+			// Check if this component is bonded
+			if (current->isBindingSiteBonded(c)) {
+				Molecule *neighbor = current->getBondedMolecule(c);
+
+				// Check if we've already visited this neighbor
+				if (!neighbor->getVisitedMolecule()) {
+					// Haven't visited this neighbor yet
+					neighbor->setVisitedMolecule(true);
+					visited.push_back(neighbor);
+					q.push(neighbor);
+				}
+			}
+		}
+
+		// Also cross any bond the rule is about to add at this molecule.
+		if (addedBonds != 0) {
+			for (unsigned int a = 0; a < addedBonds->size(); ++a) {
+				Molecule *neighbor = 0;
+				if ((*addedBonds)[a].first == current) neighbor = (*addedBonds)[a].second;
+				else if ((*addedBonds)[a].second == current) neighbor = (*addedBonds)[a].first;
+				if (neighbor != 0 && !neighbor->getVisitedMolecule()) {
+					neighbor->setVisitedMolecule(true);
+					visited.push_back(neighbor);
+					q.push(neighbor);
+				}
+			}
+		}
 	}
+	
+	// Clear the hasVisitedMolecule values before returning
+	for (list<Molecule *>::iterator it = visited.begin(); it != visited.end(); ++it) {
+		(*it)->setVisitedMolecule(false);
+	}
+
+	// Return whether mol1 is reachable from mol2 when excluding the bond
+	return found;
 }
 
 
@@ -654,7 +806,11 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
 	if(size>0) {
 		for(int i=0; i<size; i++) {
 			// AS2023 - since we are in the tracking call, track the application
-			addMoleculeTransformations.at(i)->apply_and_map( mappingSets[n_reactants+i], logstr );
+			bool compatibleCompartment = true;
+			Compartment *inheritedCompartment = selectReactionCompartment(
+					mappingSets, n_reactants, compatibleCompartment);
+			addMoleculeTransformations.at(i)->apply_and_map(
+					mappingSets[n_reactants+i], logstr, inheritedCompartment);
 		}
 	}
 
@@ -736,158 +892,374 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
 }
 
 
-bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
 {
-	// Reactant side: two reactant patterns must match different complexes
-	// (complex bookkeeping, block_same_complex_binding on) or at least
-	// non-overlapping reaction centers.
-	if ( n_reactants >= 2 )
+	// First pass: gather every bond this rule's UNBINDING transforms will
+	// delete. The connectivity test below must reflect the post-reaction
+	// graph with ALL of them removed at once. Testing each bond in
+	// isolation wrongly blocks multi-bond ring-opening dissociations
+	// (e.g. a symmetric two-bond homodimer splitting into two monomers):
+	// each single bond's removal leaves the partners connected through
+	// the rule's other deleted bond, even though removing both genuinely
+	// separates the products.
+	//
+	// Every deleted bond is excluded from the walk. What is then required of
+	// its two molecules depends on how the rule writes them: with "+" they
+	// must end up in different complexes, with "." they must still be in one.
+	// Bonds the rule adds are walked as if already in place, so that a rule
+	// which moves a bond from one pair of sites to another is judged on the
+	// graph it leaves behind.
+	std::vector< std::pair<Molecule *, int> > excludedBonds;          // half-edges
+	std::vector< std::pair<Molecule *, Molecule *> > brokenPairs;     // must separate
+	std::vector< std::pair<Molecule *, Molecule *> > connectedPairs;  // must stay connected
+	std::vector< std::pair<Molecule *, Molecule *> > addedBonds;      // about to be created
+	// With the molecules placed in their product patterns (a rule with several,
+	// read with its Map), every "+" and "." is tested on the placed molecules
+	// below, and the pairs here are not needed.
+	bool placed = !productPlacements.empty();
+	for ( unsigned int r = 0; r < n_reactants; ++r )
 	{
-		if ( complex_bookkeeping )
-		{	// verify that each reactant pattern points to a unique complex
-			if (n_reactants == 2 &&
-					!reactants[0]->getMoleculeType()->isPopulationType() &&
-					!reactants[1]->getMoleculeType()->isPopulationType()) {
-				/* The general path below uses a hash set for arbitrary molecularity.
-				 * For the overwhelmingly common bimolecular case, uniqueness is
-				 * exactly one complex-ID comparison and does not need a container. */
-				if (mappingSets[0]->getComplexID() == mappingSets[1]->getComplexID())
-					return false;
-			}
-			else
+		for ( unsigned int t = 0; t < getNumOfTransformations(r); ++t )
+		{
+			Transformation * transform = getTransformation(r, t);
+			if ( transform->getType() == TransformationFactory::BINDING )
 			{
-				complex_ids.clear();
-				for ( unsigned int ir = 0;  ir < n_reactants;  ++ir )
+				// Only bonds between molecules that already exist: a molecule the
+				// rule creates is not there yet to be walked.
+				BindingTransform * bindingTransform =
+					static_cast<BindingTransform *>( transform );
+				int otherReactant = bindingTransform->getOtherReactantIndex();
+				if ( otherReactant < 0 || otherReactant >= (int)n_reactants ) continue;
+				Mapping * mapping1 = mappingSets[r]->get(t);
+				Mapping * mapping2 = mappingSets[otherReactant]->get(
+						bindingTransform->getOtherMappingIndex() );
+				if ( mapping1 == NULL || mapping2 == NULL ) continue;
+				if ( mapping1->getMolecule() == NULL || mapping2->getMolecule() == NULL ) continue;
+				addedBonds.push_back( std::make_pair(mapping1->getMolecule(), mapping2->getMolecule()) );
+				continue;
+			}
+			if ( transform->getType() == TransformationFactory::REMOVE
+					&& transform->getRemovalType() == (int)TransformationFactory::DELETE_MOLECULES )
+			{
+				// A molecule the rule deletes takes all of its bonds with it, so
+				// none of them may be walked.
+				Mapping * mapping = mappingSets[r]->get(t);
+				if ( mapping == NULL || mapping->getMolecule() == NULL ) continue;
+				Molecule * deletedMol = mapping->getMolecule();
+				int numComponents = deletedMol->getMoleculeType()->getNumOfComponents();
+				for ( int c = 0; c < numComponents; ++c )
 				{
-					// skip populations
-					if ( reactants[ir]->getMoleculeType()->isPopulationType() ) continue;
-
-					complex_id = mappingSets[ir]->getComplexID();
-					if ( !complex_ids.insert( complex_id ).second )
-					{   // two reactant patterns matched the same complex!
-						return false;
-					}
+					if ( !deletedMol->isBindingSiteBonded(c) ) continue;
+					Molecule * partner = deletedMol->getBondedMolecule(c);
+					if ( partner == NULL ) continue;
+					excludedBonds.push_back( std::make_pair(deletedMol, c) );
+					excludedBonds.push_back( std::make_pair(partner,
+							deletedMol->getBondedMoleculeBindingSiteIndex(c)) );
 				}
+				continue;
 			}
-		}
-		else if ( check_collisions )
-		{	// we won't do a proper check for molecularity, but we should ensure that mappingSets
-			//  point to non-overlapping reaction centers.
-			for ( collision_pair_iter = collision_pairs.begin(); collision_pair_iter != collision_pairs.end(); ++collision_pair_iter )
+			if ( transform->getType() != TransformationFactory::UNBINDING )
+				continue;
+
+			UnbindingTransform * unbindingTransform =
+				static_cast<UnbindingTransform *>( transform );
+
+			Mapping * mapping = mappingSets[r]->get(t);
+			if (mapping == NULL) {
+				continue;
+			}
+
+			// Get the molecule that will be unbound
+			Molecule * mol = mapping->getMolecule();
+			if (mol == NULL) {
+				continue;
+			}
+			int componentIndex = unbindingTransform->getComponentIndex();
+
+			// Get the molecule bonded at this site
+			if ( !mol->isBindingSiteBonded(componentIndex) )
 			{
-				if ( MappingSet::checkForCollisions( mappingSets[ (*collision_pair_iter).first  ],
-						                             mappingSets[ (*collision_pair_iter).second ]  ) )
-				{	// reaction centers overlap!
-					return false;
-				}
+				// Site is not bonded, so this won't actually unbind anything
+				continue;
+			}
+
+			Molecule * bondedMol = mol->getBondedMolecule(componentIndex);
+			if ( bondedMol == NULL )
+			{
+				// This shouldn't happen, but skip if it does
+				continue;
+			}
+
+			int partnerIndex = mol->getBondedMoleculeBindingSiteIndex(componentIndex);
+			excludedBonds.push_back( std::make_pair(mol, componentIndex) );
+			excludedBonds.push_back( std::make_pair(bondedMol, partnerIndex) );
+			if ( placed ) continue;
+			if ( unbindingTransform->getSeparatesProducts() )
+				brokenPairs.push_back( std::make_pair(mol, bondedMol) );
+			else if ( unbindingTransform->getKeepsProductsConnected() )
+				connectedPairs.push_back( std::make_pair(mol, bondedMol) );
+		}
+	}
+
+	if ( placed )
+		return placedMoleculesMatchProducts( mappingSets, excludedBonds, addedBonds );
+
+	// Molecules left behind by a molecule the rule deletes. Two of them that
+	// were held by the same deleted molecule, or by deleted molecules bonded
+	// to one another, are judged like the two ends of a deleted bond: in
+	// different product patterns they must separate, in the same one they
+	// must stay connected.
+	if ( !deletedMoleculeLinks.empty() )
+	{
+		std::vector< Molecule * > survivors( deletedMoleculeLinks.size(), (Molecule *)0 );
+		for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
+		{
+			const DeletedMoleculeLink & link = deletedMoleculeLinks[i];
+			Mapping * mapping = mappingSets[link.reactantIndex]->get(link.transformIndex);
+			if ( mapping == NULL ) continue;
+			survivors[i] = mapping->getMolecule();
+		}
+		for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
+		{
+			if ( survivors[i] == 0 ) continue;
+			for ( unsigned int j = i + 1; j < deletedMoleculeLinks.size(); ++j )
+			{
+				if ( survivors[j] == 0 || survivors[j] == survivors[i] ) continue;
+				if ( deletedMoleculeLinks[i].cluster != deletedMoleculeLinks[j].cluster ) continue;
+				if ( deletedMoleculeLinks[i].productPattern != deletedMoleculeLinks[j].productPattern )
+					brokenPairs.push_back( std::make_pair(survivors[i], survivors[j]) );
+				else
+					connectedPairs.push_back( std::make_pair(survivors[i], survivors[j]) );
 			}
 		}
 	}
 
-	// Product side: a "+" between product patterns must hold (issue #48).
-	if ( n_product_patterns > 1 && ( !deletedBonds.empty() || !deletedMolecules.empty() ) )
-		return productsSeparate( mappingSets );
+	// Second pass: with every deleted bond removed, each pair the rule
+	// separates must end up in different connected components. If any pair
+	// is still mutually reachable, the products do not actually separate,
+	// which violates the product-side molecularity constraint -> refuse to fire.
+	for ( unsigned int b = 0; b < brokenPairs.size(); ++b )
+	{
+		if ( canReachExcludingBonds( brokenPairs[b].first, brokenPairs[b].second, excludedBonds, &addedBonds ) )
+		{
+			return false;
+		}
+	}
 
+	// And the other way round: each pair the rule keeps in one product
+	// pattern must still be mutually reachable.
+	for ( unsigned int b = 0; b < connectedPairs.size(); ++b )
+	{
+		if ( !canReachExcludingBonds( connectedPairs[b].first, connectedPairs[b].second, excludedBonds, &addedBonds ) )
+		{
+			return false;
+		}
+	}
 	return true;
 }
 
 
-bool TransformationSet::productsSeparate( MappingSet ** mappingSets )
+bool TransformationSet::placedMoleculesMatchProducts( MappingSet ** mappingSets,
+		const std::vector< std::pair<Molecule *, int> > &excludedBonds,
+		const std::vector< std::pair<Molecule *, Molecule *> > &addedBonds )
 {
-	// A rule whose products are written apart (A.B -> A + B) may fire only
-	// where its products end up in different complexes: BioNetGen rejects a
-	// firing that leaves molecules of two product patterns in one connected
-	// piece, whatever the number of reactant patterns. The test is made through
-	// the molecules the rule acts on (the ones its transformations map, which
-	// include both ends of every bond it deletes): no two of them that map to
-	// different product patterns may still be connected once the rule's deleted
-	// bonds and molecules are gone. A bond deleted inside one product pattern
-	// claims no separation. The test walks
-	// bonds, not complexes, so it needs no complex bookkeeping and holds
-	// whatever block_same_complex_binding says: that flag governs which
-	// molecules a bimolecular rule may bind, not whether a product-side "+"
-	// holds.
-	//
-	// The connectivity test must reflect the post-reaction graph with ALL the
-	// rule's deleted bonds removed at once: testing each bond in isolation
-	// wrongly blocks multi-bond ring-opening dissociations (a symmetric two-bond
-	// homodimer splitting into two monomers).
-	//
-	// The bonds the rule adds need no edge, nor do those to a molecule it
-	// creates: both ends of each are acted on (or the new molecule binds acted-on
-	// molecules) and share one product pattern, so any connection between two
-	// patterns runs between two tested molecules over bonds that were already
-	// there.
-	//
-	// Buffers are reused across calls: most calls are refused matches in a
-	// large aggregate, and allocating on each was half their cost.
-	static std::vector< std::pair<Molecule *, int> > excludedBonds;       // half-edges
-	static std::vector< std::pair<Molecule *, Molecule *> > testPairs;    // must end up apart
-	static std::vector< Molecule * > deletedMols, repMols;
-	static std::vector< int > repPatterns;
-	excludedBonds.clear();
-	testPairs.clear();
-	deletedMols.clear();
-	repMols.clear();
-	repPatterns.clear();
-
-	// The bonds the rule deletes. An end whose product pattern is unknown (not
-	// in XML BNG2.pl writes) is tested against its partner, as before.
-	for ( unsigned int b = 0; b < deletedBonds.size(); ++b )
+	// "+" between product patterns says the molecules in them end up in
+	// different complexes, all of them, and "." within a product pattern says
+	// they end up in one. The loader placed one molecule of each part of each
+	// product pattern; the rest of a part stays bonded to it. So no two placed
+	// molecules of different product patterns may be connected once the firing
+	// is done, and the placed molecules of one product pattern must all be.
+	placedMolecules.clear();
+	for ( unsigned int p = 0; p < productPlacements.size(); ++p )
 	{
-		const DeletedBond & deleted = deletedBonds[b];
-		Mapping * mapping = mappingSets[deleted.reactant]->get(deleted.transform);
-		if ( mapping == NULL ) continue;
-
-		// Get the molecule that will be unbound
-		Molecule * mol = mapping->getMolecule();
-		if ( mol == NULL ) continue;
-		int componentIndex = getTransformation(deleted.reactant, deleted.transform)->getComponentIndex();
-
-		// Site is not bonded, so this won't actually unbind anything
-		if ( !mol->isBindingSiteBonded(componentIndex) ) continue;
-
-		Molecule * bondedMol = mol->getBondedMolecule(componentIndex);
-		if ( bondedMol == NULL ) continue;
-
-		int partnerIndex = mol->getBondedMoleculeBindingSiteIndex(componentIndex);
-		excludedBonds.push_back( std::make_pair(mol, componentIndex) );
-		excludedBonds.push_back( std::make_pair(bondedMol, partnerIndex) );
-		if ( deleted.pattern1 < 0 || deleted.pattern2 < 0 )
-			testPairs.push_back( std::make_pair(mol, bondedMol) );
+		const ProductPlacement & placement = productPlacements[p];
+		Mapping * mapping = mappingSets[placement.reactantIndex]->get(placement.mappingIndex);
+		placedMolecules.push_back( mapping != NULL ? mapping->getMolecule() : (Molecule *)0 );
 	}
+	unsigned int n = placedMolecules.size();
 
-	// The molecules the rule deletes. BioNetGen writes no DeleteBond for their
-	// bonds, which go with them, so a search must not pass through them.
-	for ( unsigned int d = 0; d < deletedMolecules.size(); ++d )
-	{
-		Mapping * mapping = mappingSets[ deletedMolecules[d].first ]->get( deletedMolecules[d].second );
-		if ( mapping != NULL && mapping->getMolecule() != NULL )
-			deletedMols.push_back( mapping->getMolecule() );
-	}
+	// placedWalk[i] is the placed molecule whose walk reached molecule i.
+	placedWalk.assign( n, -1 );
+	unsigned int notReached = n;
+	for ( unsigned int i = 0; i < n; ++i )
+		if ( placedMolecules[i] == 0 ) { placedWalk[i] = i; --notReached; }
 
-	// Every pair of acted-on molecules mapped to different product patterns.
-	for ( unsigned int p = 0; p < productReps.size(); ++p )
+	// Walk from each placed molecule that no earlier walk reached. A walk covers
+	// the whole connected piece it starts in, and fails as soon as it reaches a
+	// molecule placed in another product pattern. Once all placed molecules but
+	// one have been reached, the last one's piece holds no other placed
+	// molecule: every other piece has been walked whole. It needs no walk.
+	for ( unsigned int i = 0; i < n && notReached > 1; ++i )
 	{
-		Mapping * mapping = mappingSets[ productReps[p].reactant ]->get( productReps[p].transform );
-		if ( mapping == NULL || mapping->getMolecule() == NULL ) continue;
-		for ( unsigned int q = 0; q < repMols.size(); ++q )
+		if ( placedWalk[i] >= 0 ) continue;
+		placedWalk[i] = i;
+		--notReached;
+		int pattern = productPlacements[i].productPattern;
+		bool apart = true;
+		walkVisited.clear();
+		walkVisited.push_back( placedMolecules[i] );
+		placedMolecules[i]->setVisitedMolecule(true);
+		for ( size_t head = 0; head < walkVisited.size() && apart; ++head )
 		{
-			if ( repPatterns[q] != productReps[p].pattern )
-				testPairs.push_back( std::make_pair(repMols[q], mapping->getMolecule()) );
+			Molecule * current = walkVisited[head];
+			int numComponents = current->getMoleculeType()->getNumOfComponents();
+			for ( int c = 0; c < numComponents + (int)addedBonds.size() && apart; ++c )
+			{
+				// The molecules next to this one once the firing is done: those it
+				// is bonded to, less the bonds the rule deletes, and those a bond
+				// the rule adds joins it to.
+				Molecule * next = 0;
+				if ( c < numComponents )
+				{
+					if ( !current->isBindingSiteBonded(c) ) continue;
+					bool isExcluded = false;
+					for ( unsigned int e = 0; e < excludedBonds.size(); ++e )
+					{
+						if ( excludedBonds[e].first == current && excludedBonds[e].second == c )
+						{
+							isExcluded = true;
+							break;
+						}
+					}
+					if ( isExcluded ) continue;
+					next = current->getBondedMolecule(c);
+				}
+				else
+				{
+					const std::pair<Molecule *, Molecule *> & added = addedBonds[c - numComponents];
+					if ( added.first == current ) next = added.second;
+					else if ( added.second == current ) next = added.first;
+					else continue;
+				}
+				if ( next->getVisitedMolecule() ) continue;
+				next->setVisitedMolecule(true);
+				walkVisited.push_back(next);
+				for ( unsigned int j = 0; j < n; ++j )
+				{
+					if ( placedMolecules[j] != next ) continue;
+					if ( productPlacements[j].productPattern != pattern ) { apart = false; break; }
+					if ( placedWalk[j] < 0 ) { placedWalk[j] = i; --notReached; }
+				}
+			}
 		}
-		repMols.push_back( mapping->getMolecule() );
-		repPatterns.push_back( productReps[p].pattern );
+		for ( size_t v = 0; v < walkVisited.size(); ++v )
+			walkVisited[v]->setVisitedMolecule(false);
+		if ( !apart ) return false;
 	}
-	if ( testPairs.empty() ) return true;
 
-	// If any pair is still connected, the products do not actually separate,
-	// which violates the product-side molecularity constraint -> refuse to fire.
-	for ( unsigned int b = 0; b < testPairs.size(); ++b )
+	// "." : two placed molecules are in one piece if one walk reached both, or
+	// if the rule's own bonds hold them together (one group), through
+	// molecules it creates, which no walk enters. Join those, then require one
+	// piece per product pattern.
+	for ( unsigned int i = 0; i < n; ++i )
+		if ( placedWalk[i] < 0 ) placedWalk[i] = i;
+	for ( unsigned int i = 0; i < n; ++i )
 	{
-		if ( canReachExcludingBonds( testPairs[b].first, testPairs[b].second, excludedBonds, deletedMols ) )
-			return false;
+		for ( unsigned int j = i + 1; j < n; ++j )
+		{
+			if ( productPlacements[i].group != productPlacements[j].group ) continue;
+			int ri = i, rj = j;
+			while ( placedWalk[ri] != ri ) ri = placedWalk[ri];
+			while ( placedWalk[rj] != rj ) rj = placedWalk[rj];
+			if ( ri != rj ) placedWalk[rj] = ri;
+		}
 	}
+	for ( unsigned int i = 0; i < n; ++i )
+	{
+		if ( placedMolecules[i] == 0 ) continue;
+		for ( unsigned int j = i + 1; j < n; ++j )
+		{
+			if ( placedMolecules[j] == 0 ) continue;
+			if ( productPlacements[i].productPattern != productPlacements[j].productPattern ) continue;
+			int ri = i, rj = j;
+			while ( placedWalk[ri] != ri ) ri = placedWalk[ri];
+			while ( placedWalk[rj] != rj ) rj = placedWalk[rj];
+			if ( ri != rj ) return false;
+		}
+	}
+	return true;
+}
+
+
+bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+{
+	// A rule that writes molecules into one product pattern without ever
+	// joining them cannot satisfy its own "." and so never fires. bngsim: the
+	// product side holds whatever complex bookkeeping says; only the
+	// reactant-side test below follows it.
+	if ( productsCannotForm )
+		return false;
+
+	// Separate reactant species can interact only when they all have a
+	// compartment, or all are unplaced. Compartmented reactions may span one
+	// 3-D volume and one adjacent 2-D surface (BNG2 interactingSet semantics).
+	if (n_reactants > 1) {
+		bool compatibleCompartment = true;
+		selectReactionCompartment(mappingSets, n_reactants, compatibleCompartment);
+		if (!compatibleCompartment) return false;
+	}
+	if ( n_reactants < 2 )
+	{	// unimolecular, so there's nothing to check on the reactant side.
+		// HOWEVER: if the rule deletes a bond and writes "+" between the two
+		// molecules it joined, we need to verify that they end up in separate
+		// connected components. This enforces the BNGL semantics that
+		// "A.B -> A + B" should only fire if breaking the bond actually
+		// separates the molecules into different complexes, and that
+		// "A.B -> A.B" with a bond deleted should only fire if it does not.
+		// Issue #48: NFsim does not enforce product molecularity for unimolecular unbinding rules
+		if ( n_reactants == 1 && hasProductSideCheck )
+			return deletedBondsMatchProducts( mappingSets );
+		return true;
+	}
+	else if ( complex_bookkeeping )
+	{	// verify that each reactant pattern points to a unique complex
+		if (n_reactants == 2 &&
+				!reactants[0]->getMoleculeType()->isPopulationType() &&
+				!reactants[1]->getMoleculeType()->isPopulationType()) {
+			/* The general path below uses a hash set for arbitrary molecularity.
+			 * For the overwhelmingly common bimolecular case, uniqueness is
+			 * exactly one complex-ID comparison and does not need a container. */
+			if (mappingSets[0]->getComplexID() == mappingSets[1]->getComplexID())
+				return false;
+		}
+		else
+		{
+			complex_ids.clear();
+			for ( unsigned int ir = 0;  ir < n_reactants;  ++ir )
+			{
+				// skip populations
+				if ( reactants[ir]->getMoleculeType()->isPopulationType() ) continue;
+
+				complex_id = mappingSets[ir]->getComplexID();
+				if ( !complex_ids.insert( complex_id ).second )
+				{   // two reactant patterns matched the same complex!
+					return false;
+				}
+			}
+		}
+
+		// The same product-side rule as for one reactant pattern: a rule such as
+		// "A.B + C -> A + B + C" may fire only if A and B really come apart.
+		if ( hasProductSideCheck )
+			return deletedBondsMatchProducts( mappingSets );
+		return true;
+	}
+	else if ( check_collisions )
+	{	// we won't do a proper check for molecularity, but we should ensure that mappingSets
+		//  point to non-overlapping reaction centers.
+		for ( collision_pair_iter = collision_pairs.begin(); collision_pair_iter != collision_pairs.end(); ++collision_pair_iter )
+		{
+			if ( MappingSet::checkForCollisions( mappingSets[ (*collision_pair_iter).first  ],
+					                             mappingSets[ (*collision_pair_iter).second ]  ) )
+			{	// reaction centers overlap!
+				return false;
+			}
+		}
+	}
+	// Without complex bookkeeping two reactant patterns may match one complex,
+	// but the products must still come apart as the rule writes them (bngsim).
+	if ( hasProductSideCheck )
+		return deletedBondsMatchProducts( mappingSets );
 	return true;
 }
 
@@ -935,27 +1307,24 @@ bool TransformationSet::getListOfProducts(
 
 			// is this molecule already on the product list?
 			if ( product_set.find( molecule ) == product_set.end() )
-			{	// Traverse the neighborhood and append only the molecules not
-				// listed yet. With same-complex binding allowed
-				// (block_same_complex_binding off), two reactants of a
-				// bimolecular rule can sit in one complex, beyond each other's
-				// traversal limit but with overlapping neighborhoods. A molecule
-				// listed twice was added to the Molecules observables twice
-				// (removal is idempotent, addition is not), so a conserved count
-				// such as A() drifted upward. componentSizes counts the molecules
-				// appended. A traversal reaches a listed molecule only when an
-				// earlier one stopped at the traversal limit short of it, and that
-				// sets componentsTruncated, which keeps fire() from reusing the
-				// sizes as complexes.
+			{	// Traverse neighbor and add molecules to list
+				bool was_empty = products.empty();
 				unsigned int productsBeforeTraversal = products.size();
-				list <Molecule *> reached;
+				auto last = was_empty ? products.end() : std::prev(products.end());
 				bool traversalTruncated = molecule->traverseBondedNeighborhood(
-						reached, traversalLimit);
+						products, traversalLimit);
 				if (traversalTruncated && componentsTruncated != 0)
 					*componentsTruncated = true;
-				for ( molIter = reached.begin(); molIter != reached.end(); ++molIter ) {
-					if ( product_set.insert(*molIter).second )
-						products.push_back(*molIter);
+				// Keep only the newly appended molecules that are not listed yet.
+				// Two reactant patterns can match one complex when the molecularity
+				// checks are off (-no-bscb), and when each match lies beyond the
+				// other's traversal limit, the two neighborhoods overlap. A molecule
+				// listed twice is added to the Molecules observables twice:
+				// removing it is idempotent, adding it is not.
+				auto it = was_empty ? products.begin() : std::next(last);
+				while (it != products.end()) {
+					if (product_set.insert(*it).second) ++it;
+					else it = products.erase(it);
 				}
 				if (componentSizes != 0)
 					componentSizes->push_back(
@@ -1073,9 +1442,9 @@ bool TransformationSet::deletesWholeSpecies(unsigned int reactantIndex) const
 {
 	if( reactantIndex >= n_reactants ) return false;
 	for( unsigned int t=0; t<transformations[reactantIndex].size(); t++ ) {
-		Transformation *tr = transformations[reactantIndex].at(t);
-		if( tr->getType()==(int)TransformationFactory::REMOVE
-		    && tr->getRemovalType()==(int)TransformationFactory::COMPLETE_SPECIES_REMOVAL )
+		Transformation *transfn = transformations[reactantIndex].at(t);
+		if( transfn->getType()==(int)TransformationFactory::REMOVE &&
+				transfn->getRemovalType()==(int)TransformationFactory::COMPLETE_SPECIES_REMOVAL )
 			return true;
 	}
 	return false;
@@ -1084,15 +1453,6 @@ bool TransformationSet::deletesWholeSpecies(unsigned int reactantIndex) const
 
 void TransformationSet::finalize()
 {
-	// Resolve the product pattern at each end of every deleted bond.
-	for ( unsigned int b = 0; b < deletedBonds.size(); ++b ) {
-		map <TemplateMolecule *, int>::const_iterator pp;
-		pp = productPatternOfTemplate.find( deletedBonds[b].t1 );
-		deletedBonds[b].pattern1 = ( pp == productPatternOfTemplate.end() ) ? -1 : pp->second;
-		pp = productPatternOfTemplate.find( deletedBonds[b].t2 );
-		deletedBonds[b].pattern2 = ( pp == productPatternOfTemplate.end() ) ? -1 : pp->second;
-	}
-
 	//Be sure to add at least a blank transformation to every reactant if there is no transformation
 	//specified so that we count the reactants even if we don't do anything to it.
 	for(unsigned int r=0; r<getNmappingSets(); r++)  {
@@ -1119,33 +1479,20 @@ void TransformationSet::finalize()
 		}
 	}
 
-	// For the product-side test: the molecules the rule acts on, one per template,
-	// with the product pattern each maps to, and the molecules it deletes. The
-	// placeholder above maps a reactant's root template.
-	productReps.clear();
-	deletedMolecules.clear();
-	set <TemplateMolecule *> repTemplates;
-	for ( unsigned int r = 0; r < n_reactants; ++r ) {
-		for ( unsigned int t = 0; t < transformations[r].size(); ++t ) {
-			Transformation * transform = transformations[r].at(t);
-			if ( transform->getType() == (int)TransformationFactory::REMOVE ) {
-				if ( transform->getRemovalType() != (int)TransformationFactory::COMPLETE_SPECIES_REMOVAL )
-					deletedMolecules.push_back( std::make_pair(r, t) );
-				continue;
-			}
-			TemplateMolecule * tm = transform->getTemplateMolecule();
-			if ( tm == NULL && transformations[r].size() == 1 && transform->getType() == (int)TransformationFactory::EMPTY )
-				tm = getTemplateMolecule(r);
-			if ( tm == NULL || !repTemplates.insert(tm).second ) continue;
-			map <TemplateMolecule *, int>::const_iterator pp = productPatternOfTemplate.find(tm);
-			if ( pp == productPatternOfTemplate.end() ) continue;
-			ProductRep rep;
-			rep.reactant = r;
-			rep.transform = t;
-			rep.pattern = pp->second;
-			productReps.push_back(rep);
-		}
+	// bngsim: a reactant pattern the rule leaves whole, placed in its product
+	// pattern (addUntouchedReactantPlacement()). The rule does not transform it,
+	// so its first transformation is the empty transform above, or a local
+	// function's reference, which maps the molecule it is read on. Either
+	// mapping will do: the pattern is whole and the rule changes none of its
+	// bonds, so any of its molecules reaches the rest.
+	for(unsigned int u=0; u<untouchedPlacements.size(); u++) {
+		ProductPlacement placement = untouchedPlacements[u];
+		if(transformations[placement.reactantIndex].empty()) continue;
+		placement.mappingIndex = 0;
+		productPlacements.push_back(placement);
 	}
+	untouchedPlacements.clear();
+	if(productPlacements.size() > 1) hasProductSideCheck = true;
 
 	// Determine if we need to do any reactant center overlap checks.
 	// Currently we check a necessary (but not sufficient) condition for the
@@ -1208,6 +1555,52 @@ void TransformationSet::finalize()
 	finalized = true;
 }
 
+bool TransformationSet::canChangeComplexMembership() const {
+	if (changesComplexMembership) return true;
+	// An unbinding whose two molecules must stay in one complex cannot split
+	// it when NFsim enforces that (the molecularity checks, on unless
+	// -no-bscb), or when the rule bonds the same two molecules again, as a
+	// ribosome stepping along an mRNA does.
+	if (complex_bookkeeping) return false;
+	for (unsigned int u=0; u<keptConnectedUnbindings.size(); u++) {
+		TemplateMolecule *a = keptConnectedUnbindings[u].first;
+		TemplateMolecule *b = keptConnectedUnbindings[u].second;
+		bool rebonded = false;
+		for (unsigned int k=0; k<bondsWithinReactant.size() && !rebonded; k++) {
+			TemplateMolecule *c = bondsWithinReactant[k].first;
+			TemplateMolecule *d = bondsWithinReactant[k].second;
+			rebonded = (a==c && b==d) || (a==d && b==c);
+		}
+		if (!rebonded) return true;
+	}
+	return false;
+}
+
+bool TransformationSet::hasMoveConnectedTransform() const {
+	for (unsigned int r=0; r<n_reactants; r++) {
+		for (unsigned int i=0; i<transformations[r].size(); i++) {
+			Transformation *transfn = transformations[r].at(i);
+			if (transfn->getType() == (int)TransformationFactory::MOVE &&
+					static_cast<MoveTransformation *>(transfn)->isMoveConnected())
+				return true;
+		}
+	}
+	return false;
+}
+
+bool TransformationSet::changesUnmappedMolecules() const {
+	if (hasMoveConnectedTransform()) return true;
+	for (unsigned int r=0; r<n_reactants; r++) {
+		for (unsigned int i=0; i<transformations[r].size(); i++) {
+			Transformation *transfn = transformations[r].at(i);
+			if (transfn->getType() != (int)TransformationFactory::REMOVE) continue;
+			if (transfn->getRemovalType() != (int)TransformationFactory::COMPLETE_SPECIES_REMOVAL)
+				return true;
+		}
+	}
+	return false;
+}
+
 bool TransformationSet::checkConnection(ReactionClass * rxn) {
 	TemplateMolecule * t1;
 	Transformation * transfn;
@@ -1216,18 +1609,20 @@ bool TransformationSet::checkConnection(ReactionClass * rxn) {
 			transfn = transformations[r].at(i);
 			t1 = transfn->getTemplateMolecule();
 			if (!t1) continue;
-			// AS2023 - if this is not a removal, track connections, removal
-			// doesn't give any reaction connections, so skip that
+			// AS2023 - a removal gives no connections of its own, so skip it
+			// and go on to the rule's other operations.
 			if (transfn->getType()!=(int)TransformationFactory::REMOVE) {
-				bool isCompatible = rxn->isTemplateCompatible(t1);
+				// A compartment-changing rule can enable a pattern in its
+				// destination compartment even when the pattern constrains a
+				// disjoint component. Preserve the broad fallback for MOVE.
+				bool isCompatible = transfn->getType() == (int)TransformationFactory::MOVE
+						? rxn->isTemplateCompatible(t1)
+						: rxn->isTemplateCompatibleWithSharedComponent(t1);
 				if (!isCompatible) continue;
-				// Full membership refresh still removes/re-adds compatible mappings
-				// even when the changed component is outside the target pattern,
-				// which can change ReactantList/ReactantTree ordering.
+				// Basic rules require a shared specified component; functional
+				// rules retain the broader observable-dependent fallback.
 				// Both checks passed for one op so return true
 				return true;
-			} else {
-				return false;
 			}
 		}
 	}
@@ -1240,11 +1635,11 @@ bool TransformationSet::checkConnection(ReactionClass * rxn) {
 			if (!t1) continue;
 			t1 = t1->getMappedPartner();
 			if (!t1) continue;
-			bool isCompatible = rxn->isTemplateCompatible(t1);
+			bool isMove = transfn->getType() == (int)TransformationFactory::MOVE;
+			bool isCompatible = isMove ? rxn->isTemplateCompatible(t1)
+								: rxn->isTemplateCompatibleWithSharedComponent(t1);
 			if (!isCompatible) continue;
-			// See note above: compatibility alone is enough to require a
-			// connected update if the fast path is to preserve full-update
-			// membership ordering.
+			// Apply the same component gate to the mapped product.
 			// Both checks passed for one op so return true
 			return true;
 		}
@@ -1258,6 +1653,8 @@ bool TransformationSet::checkConnection(ReactionClass * rxn) {
 		if (!t1) continue;
 		// If the TemplateMolecule is 'incompatible' with any of the reactants
 		// or products, then the reaction is not connected
+		// Creating a molecule can add a matching target complex even when none
+		// of its component sites overlap a target rule's specified sites.
 		if (!rxn->isTemplateCompatible(t1)) continue;
 		// Both checks passed for one op so return true
 		return true;

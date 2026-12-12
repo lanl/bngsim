@@ -312,3 +312,45 @@ class TestEveryPairOfProductPatterns:
             assert obs["Afree"] == pytest.approx(0.0), (
                 f"split beside an untouched reactant fired (Afree={obs['Afree']}, seed={seed})"
             )
+
+
+class TestProductsSplitOrStayJoined:
+    """A rule that deletes a bond or a molecule fires only where its products
+    come apart, or stay joined, as it writes them."""
+
+    @BSCB
+    def test_each_rule_acts_only_on_the_complex_bionetgen_lets_it(
+        self, data_dir: Path, bscb: bool
+    ) -> None:
+        # products_split_or_stay_joined.xml: A(b!1).B(a!1) -> A(b).B(a) fires on
+        # the A.B the c bond also holds and not on the one it would split; X.D.Y
+        # -> X + Y deleting D fires on the chain and not on the ring X and Y stay
+        # in. BNG2.pl's network has one reaction for each, on 50 of the 100
+        # complexes, so at t = 20 (k = 1) A(b!+) and D() are 50 each, but for a
+        # chance of about 2e-9 per complex that one is not yet acted on.
+        xml = data_dir / "nfsim" / "products_split_or_stay_joined.xml"
+        for seed in (1, 2, 3):
+            obs = _final_observables(xml, seed=seed, t_end=20.0, block_same_complex_binding=bscb)
+            assert obs["Ab"] == 50.0, f"seed {seed}: A(b!+) = {obs['Ab']}"
+            assert obs["Dtot"] == 50.0, f"seed {seed}: D() = {obs['Dtot']}"
+
+
+class TestProductsThatCannotForm:
+    """A rule that writes molecules into one product pattern no bond joins
+    does not fire: they cannot end up in one complex as the rule says."""
+
+    @BSCB
+    def test_rule_whose_product_pattern_never_joins_does_not_fire(
+        self, data_dir: Path, bscb: bool
+    ) -> None:
+        # A(b,s~0) + B(a) -> A(b,s~1).B(a) at k1 = 1, beside A(b) + B(a) ->
+        # A(b!1).B(a!1) at k2 = 0.001. BNG2.pl generates no reaction for the
+        # first (products_never_join.net holds only the second), so A1 = A(s~1)
+        # stays 0. NFsim before the refresh to 1c45c85 fired it: A1 was 100 at
+        # t = 5 on seeds 1-3 (upstream 9b00d42's own program, with -cb). Upstream
+        # refuses it since RuleWorld/nfsim#103 (issue #519).
+        xml = data_dir / "nfsim" / "products_never_join.xml"
+        for seed in (1, 2, 3):
+            obs = _final_observables(xml, seed=seed, t_end=5.0, block_same_complex_binding=bscb)
+            assert obs["A1"] == 0.0, f"rule 1 fired (A1={obs['A1']}, seed={seed})"
+            assert obs["AB"] > 0.0, f"rule 2 never fired (seed={seed})"

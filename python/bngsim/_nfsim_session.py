@@ -73,15 +73,15 @@ class NfsimSession:
         applies them. NFsim blocks same-complex binding under ``-cb`` (or
         ``-bscb``, the same flag), which BNG2.pl's ``simulate_nf`` passes by
         default (``complex=>1``). ``False`` allows it, so a binding rule can
-        close a ring inside one complex. Either way, a rule whose products are
-        written apart (``A.B -> A + B``) and that deletes a bond or a molecule
-        does not fire where the molecules it acts on would stay in one complex
-        across products, as BNG2.pl's network requires. NFsim v1.14.3
-        (BioNetGen 2.9.3) never makes that test, and current NFsim makes it
-        only under ``-cb``, for one-reactant rules. Not tested yet: a product
-        held apart only by a molecule the rule deletes, or tied to the rest of
-        its pattern only by ``.``; and a product written joined (``A.B ->
-        A.B``) that breaking the bond splits. With ``False``, a bimolecular
+        close a ring inside one complex. Either way, a rule that deletes a bond
+        or a molecule fires only where the molecules it acts on come apart as
+        its products are written (``A.B -> A + B``) or stay in one complex as
+        they are (``A.B -> A.B``), and a rule that writes molecules into one
+        product pattern no bond joins does not fire at all, as BNG2.pl's
+        network requires. NFsim v1.14.3 (BioNetGen 2.9.3) never makes these
+        tests, and upstream NFsim makes them only with complex bookkeeping on
+        (its ``-no-bscb`` turns them off); the NFsim bngsim embeds makes them
+        whatever this setting. With ``False``, a bimolecular
         rule that deletes nothing (``A + B -> A + B`` changing states) may
         match two molecules of one complex and fire. With ``False`` a gelling
         model can run far slower: it fills with ring bonds such a rule may

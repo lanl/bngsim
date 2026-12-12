@@ -5,11 +5,11 @@ its parameters no longer gave, with no warning:
 
 * A Michaelis-Menten rule held kcat and Km as numbers with no parameter name, so
   ``NfsimSession.set_param('kcat', ...)`` after ``initialize()`` changed
-  ``get_parameter('kcat')`` and left the rule at its old kcat (NFsim carry 0018).
+  ``get_parameter('kcat')`` and left the rule at its old kcat (fixed by RuleWorld/nfsim#141).
 * NFinput folded a zero-order rule's volume conversion in through ``setBaseRate()``,
   which applies the symmetry factor a second time. The rule loaded at sf**2 * kp,
   and the first parameter write of any kind, even a no-op, moved it to sf * kp
-  (carry 0017). BNG writes ``symmetry_factor="1"`` for every zero-order rule, so
+  (fixed by RuleWorld/nfsim#111). BNG writes ``symmetry_factor="1"`` for every zero-order rule, so
   only XML written some other way reaches this.
 * Arrhenius (energy) rules: NFsim's expansion divides every energy by an RT that
   BioNetGen does not apply and gets one-way rules wrong (RuleWorld/nfsim#102).
@@ -18,8 +18,15 @@ its parameters no longer gave, with no warning:
 * A function NFsim cannot build -- a local-function rate law reading both
   reactants, a local function reading a Species observable or taking two
   arguments, a function calling a function and reading an observable -- made
-  NFsim call exit(1) and kill the Python process (carry 0019). The load now
+  NFsim call exit(1) and kill the Python process (bngsim/carry-function-build-
+  exit-to-exception). The load now
   fails with an error.
+* A rate constant that is negative: NFsim left the rule out at load as if its
+  rate were zero, so a later write that raised it never reached the rule, with
+  no warning; one written negative after load was kept, and its negative
+  propensity lowered the total every other rule is drawn from. Both are refused
+  now (bngsim/carry-negative-rate-constant), as a rate law that is a function
+  is when it is negative.
 
 The oracle for a post-init write is the same model with the new value written
 into the XML and no override at all. That load path never runs the refresh, so
@@ -37,7 +44,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim import ModelError
+from bngsim import ModelError, SimulationError
 from bngsim._network_free_checks import arrhenius_rules, nfsim_unimplemented_rate_laws
 
 pytestmark = pytest.mark.skipif(
@@ -310,8 +317,9 @@ def test_rate_laws_nfsim_implements_are_not_refused(data_dir: Path, fixture):
     ],
 )
 def test_a_rule_nfsim_cannot_build_fails_the_load_not_the_process(data_dir: Path, fixture, says):
-    # In a child process: before carry 0019, NFsim called exit(1) and took the
-    # interpreter with it, which would end this test run, not fail one test.
+    # In a child process: before the exit-to-exception carry, NFsim called
+    # exit(1) and took the interpreter with it, which would end this test run,
+    # not fail one test.
     xml = data_dir / "nfsim" / fixture
     script = (
         "import sys, bngsim\n"
@@ -329,6 +337,43 @@ def test_a_rule_nfsim_cannot_build_fails_the_load_not_the_process(data_dir: Path
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.startswith("RAISED SimulationError"), proc.stdout
     assert says in proc.stdout, proc.stdout
+
+
+# ─── A rate constant that is negative is refused ────────────────────────────
+
+_NEGATIVE = "has rate constant kf = -1, and a rate constant cannot be negative"
+
+
+@pytest.mark.parametrize("how", ["written", "set_before_initialize"])
+def test_a_rate_constant_negative_at_load_is_refused(nfsim_switchable_rate_xml, tmp_path, how):
+    # Before: the rule was left out as if kf were 0, and a set_param that then
+    # raised kf after initialize() changed get_parameter('kf') and nothing
+    # else. (bngsim's NFsim before the refresh to 1c45c85 kept the rule, and
+    # its negative propensity slowed every other rule.)
+    if how == "written":
+        xml, pre = _write(nfsim_switchable_rate_xml, tmp_path, {"kf": -1.0}), {}
+    else:
+        xml, pre = nfsim_switchable_rate_xml, {"kf": -1.0}
+    with bngsim.NfsimSession(str(xml)) as nf:
+        for name, value in pre.items():
+            nf.set_param(name, value)
+        with pytest.raises(SimulationError, match="NFsim initialization failed") as err:
+            nf.initialize(seed=1)
+    assert _NEGATIVE in " ".join(str(err.value).split())
+
+
+def test_a_set_param_that_makes_a_rate_constant_negative_is_refused(nfsim_switchable_rate_xml):
+    # Before: the rule was kept at kf = -1, and A.B formed at a negative
+    # propensity that lowered the total the unbinding rule is drawn from.
+    with bngsim.NfsimSession(str(nfsim_switchable_rate_xml)) as nf:
+        nf.set_param("kf", 1.0)
+        nf.initialize(seed=1)
+        nf.simulate(0.0, 1.0, 2)
+        with pytest.raises(bngsim.ParameterError) as err:
+            nf.set_param("kf", -1.0)
+        assert _NEGATIVE in " ".join(str(err.value).split())
+        with pytest.raises(SimulationError, match=r"stopped when set_param\(\) was refused"):
+            nf.simulate(1.0, 2.0, 2)
 
 
 def test_energy_patterns_without_an_arrhenius_rule_still_run(data_dir: Path):

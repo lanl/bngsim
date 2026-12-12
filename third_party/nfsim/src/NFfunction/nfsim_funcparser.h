@@ -306,6 +306,44 @@ private:
         return result;
     }
 
+    // Compile `text` into expression_, and refuse it where ExprTk reads more
+    // than one statement. ExprTk reads an expression followed by more text that
+    // no operator joins to it -- a bracket after a call, as in 3*exp(0)(2), a
+    // keyword such as if or true, or a ';' -- as a second statement, and keeps
+    // only the last statement's value. muParser refuses such an expression.
+    // Inside brackets ExprTk refuses it too, and reads anything else as before,
+    // the implicit products it allows ((a)(b), 2a) among them. The closing
+    // bracket goes on a new line, out of the reach of a comment at the end of
+    // the expression. This check is upstream's (9e41755); a bracket after a
+    // call is refused before it, with the host's message (issue #1415).
+    void compileText(const std::string& text) {
+        expr_string_ = text;
+        expression_ = exprtk::expression<double>();  // reset
+        expression_.register_symbol_table(symbol_table_);
+
+        exprtk::parser<double> parser;
+        // Increase max stack depth for deeply nested if() expressions.
+        // ExprTk default is 400 (~200 nested if()), muParser handled 2000.
+        parser.settings().set_max_stack_depth(4096);
+        if (!parser.compile(expr_string_, expression_)) {
+            throw exception_type(
+                "ExprTk compilation failed for '" + original_expr_string_ +
+                "' (remapped: '" + expr_string_ + "'): " +
+                parser.error());
+        }
+
+        exprtk::expression<double> whole;
+        whole.register_symbol_table(symbol_table_);
+        if (!parser.compile("(" + expr_string_ + "\n)", whole)) {
+            throw exception_type(
+                "Expression '" + original_expr_string_ + "' is more than one statement "
+                "to ExprTk: some part of it follows a complete expression with no "
+                "operator between them (a bracket after a call, a keyword such as if, "
+                "or a ';'). ExprTk would keep only the last statement's value; "
+                "muParser refuses the expression. Write the missing operator.");
+        }
+    }
+
     void compile() {
         // Recompute the remapped expression from the original each time so that
         // any symbol registered before this (re)compile is reflected.
@@ -323,22 +361,20 @@ private:
         }
 
         // Then respell any literal ExprTk's own number parser would misread, so
-        // it reads as strtod (and the host evaluator) reads it.
-        expr_string_ = bngsim::expr_compat::exact_literals(remapped);
-
-        expression_ = exprtk::expression<double>();  // reset
-        expression_.register_symbol_table(symbol_table_);
-
-        exprtk::parser<double> parser;
-        // Increase max stack depth for deeply nested if() expressions.
-        // ExprTk default is 400 (~200 nested if()), muParser handled 2000.
-        parser.settings().set_max_stack_depth(4096);
-        if (!parser.compile(expr_string_, expression_)) {
-            throw exception_type(
-                "ExprTk compilation failed for '" + original_expr_string_ +
-                "' (remapped: '" + expr_string_ + "'): " +
-                parser.error());
-        }
+        // it reads as strtod (and the host evaluator) reads it. Upstream
+        // (5a84aa3) compiles the expression as written first, and refuses what
+        // ExprTk refuses there; the host compiles only the respelled text, and
+        // so does this shim, since a subnormal literal such as 1e-320, which
+        // ExprTk cannot read as written, is respelled to the value the host
+        // and the C compiler give it. The respelling keeps the parse ExprTk
+        // gives the text as written: it writes a '*' before a literal it
+        // brackets after a closing bracket or a name, and leaves a literal
+        // after a number as written, so `2 0.45723577511449437` is refused
+        // here too, not read as the product (upstream's funcParser self-test
+        // 10), and `exp 0.49999999999999997` is refused as `exp 0.5` is, not
+        // called.
+        const std::string exact = bngsim::expr_compat::exact_literals(remapped);
+        compileText(exact);
         compiled_ = true;
     }
 

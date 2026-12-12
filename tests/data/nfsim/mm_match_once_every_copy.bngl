@@ -1,0 +1,31 @@
+# Michaelis-Menten rules with a reactant counted once per complex, whose pattern
+# names every copy of a repeated component alike (issue #519): S(p~u,p~u) and
+# T(q~u,p~u,p~u) match one molecule once, so bngsim lets them through, and
+# NFsim's run-time stop for a complex holding two matches never fires.
+begin model
+begin parameters
+  kcat 1
+  Km   10
+end parameters
+begin molecule types
+  S(p~u~p,p~u~p)
+  E()
+  T(q~u~p,p~u~p,p~u~p)
+  F()
+end molecule types
+begin seed species
+  S(p~u,p~u) 50
+  E() 5
+  T(q~u,p~u,p~u) 50
+  F() 5
+end seed species
+begin observables
+  Molecules Stot S()
+  Molecules Tq T(q~p)
+end observables
+begin reaction rules
+  Del_mm:  S(p~u,p~u) + E() -> E() MM(kcat,Km)
+  Full_mm: {MatchOnce}T(q~u,p~u,p~u) + F() -> T(q~p,p~u,p~u) + F() MM(kcat,Km)
+end reaction rules
+end model
+writeXML()

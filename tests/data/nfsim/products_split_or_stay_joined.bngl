@@ -1,0 +1,39 @@
+# Issue #519: the product-side tests NFsim makes after a bond or a molecule is
+# deleted, whatever block_same_complex_binding says. Each rule meets two kinds
+# of complex: one the rule may act on and one it may not.
+#
+# Unbind_joined writes its products joined (A.B -> A.B with the A-B bond
+# deleted): it fires on A(b!1,c!2).B(a!1,c!2), which the c bond holds together,
+# and not on A(b!1,c).B(a!1,c), which it would split. Del_apart writes X and Y
+# apart, joined before only through the D it deletes: it fires on the chain
+# X.D.Y and not on the ring, where X and Y stay bound at e. BNG2.pl generates
+# one reaction for each rule, on the complex it may act on, so at t = 20
+# (k = 1) A(b!+) and D() are 50 each.
+begin model
+begin parameters
+  k 1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+  X(d,e)
+  D(x,y)
+  Y(d,e)
+end molecule types
+begin seed species
+  A(b!1,c).B(a!1,c) 50
+  A(b!1,c!2).B(a!1,c!2) 50
+  X(d!1,e).D(x!1,y!2).Y(d!2,e) 50
+  X(d!1,e!3).D(x!1,y!2).Y(d!2,e!3) 50
+end seed species
+begin observables
+  Molecules Ab A(b!+)
+  Molecules Dtot D()
+end observables
+begin reaction rules
+  Unbind_joined: A(b!1).B(a!1) -> A(b).B(a) k
+  Del_apart: X(d!1).D(x!1,y!2).Y(d!2) -> X(d) + Y(d) k DeleteMolecules
+end reaction rules
+end model
+writeXML()
+generate_network({overwrite=>1})

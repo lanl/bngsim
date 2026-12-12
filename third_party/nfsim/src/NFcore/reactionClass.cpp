@@ -2,7 +2,11 @@
 
 
 #include "NFcore.hh"
+#include "compartment.hh"
 #include <unordered_set>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
 
 
 using namespace std;
@@ -46,11 +50,19 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
 		TemplateMolecule *curTemplate = transformationSet->getTemplateMolecule(r);
 		TemplateMolecule::traverse(curTemplate,tmList,TemplateMolecule::FIND_ALL);
 
-		//First, single out all the templates that have at least one map generator
-		for(unsigned int i=0, n=tmList.size(); i<n; i++) {
-
-			if(tmList.at(i)->getN_mapGenerators()>0) {
-				hasMapGenerator.push_back(i);
+		//First, single out all the templates that have at least one map generator.
+		//A template whose map generators are all tags, or context (a molecule
+		//the rule leaves as it is), is passed over if another one is changed by
+		//the rule: matches are kept, and told apart, per head molecule, so a
+		//tagged molecule that two matches share, such as B in
+		//A(b!1,s~0).B%x(a!1) when A has two b sites, would hold each of them
+		//(#165).  Matches of a molecule the rule changes are told apart by it.
+		for(int pass=0; pass<2 && hasMapGenerator.empty(); pass++) {
+			for(unsigned int i=0, n=tmList.size(); i<n; i++) {
+				if(pass==0 ? tmList.at(i)->hasChangeMapGenerator()
+				           : tmList.at(i)->getN_mapGenerators()>0) {
+					hasMapGenerator.push_back(i);
+				}
 			}
 		}
 
@@ -64,6 +76,14 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
 		}
 
 		reactantTemplates[r] = curTemplate;
+
+		//compareAll() needs to know where a match can go more than one way
+		bool mayFork = false;
+		for(unsigned int i=0, n=tmList.size(); i<n; i++) {
+			tmList.at(i)->findSymCompForks();
+			if(tmList.at(i)->mayFork()) mayFork = true;
+		}
+		reactantMayFork.push_back(mayFork);
 		tmList.clear(); hasMapGenerator.clear();
 	}
 	mappingSet = new MappingSet *[n_mappingsets];
@@ -236,7 +256,7 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
 		isPopulationType[i] = reactantTemplates[i]->getMoleculeType()->isPopulationType();
 		matchOncePerReactant[i] = false;
 		contextCountsPerComplex[i] = false;
-		deletesWholeComplex[i] = !isPopulationType[i] && transformationSet->deletesWholeSpecies(i);
+		deletesWholeComplex[i] = transformationSet->deletesWholeSpecies(i);
 	}
 
 	// Count a reactant the rule never transforms once per complex, as BNG does.
@@ -288,26 +308,127 @@ void ReactionClass::appendConnectedRxn(ReactionClass * rxn) {
 	this->connectedReactions.push_back(rxn);
 }
 
+bool ReactionClass::hasDisjointReactantPattern() const {
+	for (unsigned int i=0, n=allReactantTemplates.size(); i<n; i++) {
+		if (allReactantTemplates[i]->getN_connectedTo() > 0) return true;
+	}
+	return false;
+}
+
+bool ReactionClass::dependsOnComplexMembership() const {
+	// A pattern such as A().B() matches only molecules in the same complex.
+	if (hasDisjointReactantPattern()) return true;
+	// A reactant counted once per complex (a reactant the rule never transforms
+	// while complexes are tracked) changes count whenever complexes split or
+	// join.  MatchOnce stays here as before, although fire() now brings it to
+	// once per complex as the rule fires rather than in the count.
+	for (unsigned int i=0; i<n_reactants; i++) {
+		if (matchOncePerReactant[i] || contextCountsPerComplex[i]) return true;
+	}
+	// RuleMonkey's exact propensity leaves out reactant pairs in one complex.
+	if (useRuleMonkey && n_reactants > 1) return true;
+	return false;
+}
+
+bool ReactionClass::dependsOnComplexTopology() const {
+	// RuleMonkey's exact propensity also runs the rule's product-side checks
+	// on each reactant pair, and whether a "+" separates its products depends
+	// on rings inside the complex, which any bond change can open or close.
+	return useRuleMonkey && n_reactants > 1 &&
+			transformationSet->hasProductSideChecks();
+}
+
+bool ReactionClass::hasMoveConnectedTransform() const {
+	return transformationSet->hasMoveConnectedTransform();
+}
+
+bool ReactionClass::lacksConnectivityTemplates() const {
+	// Energy-pattern reactions are built without recording their templates.
+	return n_reactants > 0 && allReactantTemplates.empty();
+}
+
 bool ReactionClass::isReactionConnected(ReactionClass * rxn) {
+	// Without templates nothing can be compared, so assume a connection.
+	if (this->lacksConnectivityTemplates() || rxn->lacksConnectivityTemplates())
+		return true;
+
+	// Deleting a molecule out of a complex frees the sites its partners were
+	// bound to, and MoveConnected changes the compartment of every molecule in
+	// the complex. Those molecules are reached only by traversal and need not
+	// appear in this rule's patterns, so no template comparison finds the
+	// rules that match them.
+	if (this->transformationSet->changesUnmappedMolecules()) return true;
+
+	// Splitting or joining complexes, or adding or removing molecules, changes
+	// matches and counts that depend on complex membership, whatever
+	// components the rules touch.
+	if (this->transformationSet->canChangeComplexMembership() &&
+			rxn->dependsOnComplexMembership()) return true;
+	if (this->transformationSet->hasTopologyChangingTransform() &&
+			rxn->dependsOnComplexTopology()) return true;
+
 	// First check if any of the operations share MoleculeType and components with
 	// one of the reactant templates of rxn.
 	if (this->transformationSet->checkConnection(rxn)) return true;
 
 	// Full membership refresh revisits every explicit reactant template in the
-	// fired rule, not only templates that carry direct transformations.
+	// fired rule. Require component overlap for basic rates (nfsim#107).
 	for (unsigned int i=0, n=allReactantTemplates.size(); i<n; i++) {
-		if (rxn->isTemplateCompatible(allReactantTemplates[i])) return true;
+		if (rxn->isTemplateCompatibleWithSharedComponent(allReactantTemplates[i])) return true;
 	}
 
-	// Product templates can also create new compatible mappings, but avoid
-	// broadening pure-synthesis rules where this over-connects add-only paths.
-	if (n_reactants > 0) {
-		for (unsigned int i=0, n=allProductTemplates.size(); i<n; i++) {
-			if (rxn->isTemplateCompatible(allProductTemplates[i])) return true;
-		}
+	// Product templates can create new compatible mappings, including for
+	// rules with no reactants (basicModels/v26).
+	for (unsigned int i=0, n=allProductTemplates.size(); i<n; i++) {
+		if (rxn->isTemplateCompatibleWithSharedComponent(allProductTemplates[i])) return true;
 	}
 	return false;
 }
+
+void ReactionClass::updateListMatches(Molecule *m, unsigned int reactantPos,
+		ReactantList *rl, int rxnIndex)
+{
+	MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
+	comparisonResult = reactantTemplates[reactantPos]->compareAll(m,rl,symmetricMappingSet);
+	for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin(); it!=symmetricMappingSet.end(); ++it) {
+		//If m already holds this match, keep that one
+		int held = -1;
+		for(MappingIdSet::iterator old=deleteMs.begin(); old!=deleteMs.end(); ++old) {
+			if(MappingSet::checkForEquality(*it,rl->getMappingSet(*old))) {
+				held = *old;
+				break;
+			}
+		}
+		if(held>=0) {
+			//The molecules its tags and context name may have changed since: take
+			//them from the match just found.  MoveConnected, for one, moves the
+			//molecules of the complex that the match does not name
+			MappingSet *keep = rl->getMappingSet(held);
+			for(unsigned int i=0; i<keep->getNumOfMappings(); i++) {
+				keep->set(i,(*it)->get(i)->getMolecule());
+			}
+			deleteMs.erase(held);
+			rl->removeMappingSet((*it)->getId());
+		} else {
+			m->setRxnListMappingId(rxnIndex,(*it)->getId());
+		}
+	}
+	for(MappingIdSet::iterator old=deleteMs.begin(); old!=deleteMs.end(); ++old) {
+		rl->removeMappingSet(*old);
+		m->deleteRxnListMappingId(rxnIndex,*old);
+	}
+}
+
+
+void ReactionClass::removeAllMatches(Molecule *m, int rxnIndex, ReactantContainer *rc)
+{
+	while(m->getRxnListMappingId(rxnIndex)>=0) {
+		int id = m->getRxnListMappingId(rxnIndex);
+		rc->removeMappingSet(id);
+		m->deleteRxnListMappingId(rxnIndex,id);
+	}
+}
+
 
 ReactionClass::~ReactionClass()
 {
@@ -356,19 +477,24 @@ void ReactionClass::setBaseRate(double newBaseRate,string newBaseRateName) {
 };
 
 
-// Multiply the rate already in place by factor. Unlike setBaseRate(), this
-// neither applies the symmetry (or dimer) factor again nor touches the
-// parameter name, so resetBaseRateFromSystemParamter() still recomputes the
-// same rate from the parameter. bngsim GH #854.
-void ReactionClass::scaleBaseRate(double factor) {
-	this->baseRate *= factor;
-	update_a();
-}
-
-
 void ReactionClass::resetBaseRateFromSystemParamter() {
 
 	if(!this->baseRateParameterName.empty()) {
+		// bngsim: NFinput refuses a negative rate constant at load. One that
+		// becomes negative here is refused too, before it is stored: its
+		// propensity would lower the total every other rule is drawn from, as a
+		// rate law that is a function would were it not refused. One that is
+		// not a number is stored, as before: the total that is then not finite
+		// is the host's to report after the step, and a write that passes
+		// through one (V = 0 in kph*kv*NA*V, kv = 1/(NA*V)) goes through.
+		double newRate = system->getParameter(this->baseRateParameterName);
+		if (newRate < 0) {
+			std::ostringstream msg;
+			msg << std::setprecision(17) << "ReactionRule " << name << " has rate constant "
+			    << this->baseRateParameterName << " = " << newRate
+			    << ", and a rate constant cannot be negative.";
+			throw std::runtime_error(msg.str());
+		}
 		if ( transformationSet->usingSymmetryFactor() ) {
 			this->baseRate = transformationSet->getSymmetryFactor() * system->getParameter(this->baseRateParameterName);
 		}
@@ -378,15 +504,73 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
 		else {
 			this->baseRate=system->getParameter(this->baseRateParameterName);
 		}
-		// A zero-order rule carries its volume conversion in the base rate
-		// (NFinput applies it at load); reapply it here, or the refreshed
-		// rate would drop it. bngsim GH #854.
-		if (n_reactants == 0 && reactionType != ReactionClass::OBS_DEPENDENT_RXN) {
-			this->baseRate *= this->volumeConversionFactor;
+		this->baseRate *= reactantVolumeConversionFactor;
+		if (reactantVolumeScaling) reactantUnscaledBaseRate = this->baseRate / reactantVolumeConversionFactor;
+		if (zeroOrderVolumeScaling && n_reactants == 0) {
+			zeroOrderUnscaledBaseRate = this->baseRate;
+			this->baseRate = zeroOrderUnscaledBaseRate * volumeConversionFactor;
 		}
 		this->update_a();
 	}
+	else if (reactionType != OBS_DEPENDENT_RXN &&
+			zeroOrderVolumeScaling && n_reactants == 0) {
+		this->baseRate = zeroOrderUnscaledBaseRate * volumeConversionFactor;
+		this->update_a();
+	}
+	else if (reactionType != OBS_DEPENDENT_RXN && reactantVolumeScaling) {
+		this->baseRate = reactantUnscaledBaseRate * reactantVolumeConversionFactor;
+		this->update_a();
+	}
 
+}
+
+void ReactionClass::applyZeroOrderVolumeScaling(Compartment *productCompartment) {
+	zeroOrderCompartment = productCompartment;
+	zeroOrderVolumeScaling = productCompartment != 0;
+	refreshZeroOrderVolumeFactor();
+	if (reactionType != OBS_DEPENDENT_RXN && zeroOrderVolumeScaling) {
+		// Keep the source parameter name attached so later updates can reapply
+		// the current compartment size.
+		zeroOrderUnscaledBaseRate = baseRate;
+		baseRate = zeroOrderUnscaledBaseRate * volumeConversionFactor;
+		update_a();
+	}
+}
+
+void ReactionClass::refreshZeroOrderVolumeFactor() {
+	if (!zeroOrderVolumeScaling || zeroOrderCompartment == 0) return;
+	double scaledVolume = zeroOrderCompartment->getSize();
+	if (system != 0 && system->getNumberPerQuantityUnit() > 0.0)
+		scaledVolume *= system->getNumberPerQuantityUnit();
+	volumeConversionFactor = scaledVolume;
+}
+
+void ReactionClass::setReactantVolumeCompartments(const vector<Compartment*>& compartments) {
+	reactantVolumeCompartments = compartments;
+	reactantVolumeScaling = !compartments.empty();
+	if (reactantVolumeScaling) reactantUnscaledBaseRate = baseRate;
+	refreshReactantVolumeFactor();
+}
+
+void ReactionClass::refreshReactantVolumeFactor() {
+	if (!reactantVolumeScaling) return;
+	double denominator = 1.0;
+	for (size_t i = 0; i < reactantVolumeCompartments.size(); ++i) {
+		double size = reactantVolumeCompartments[i]->getSize();
+		if (system != 0 && system->getNumberPerQuantityUnit() > 0.0)
+			size *= system->getNumberPerQuantityUnit();
+		if (!std::isfinite(size) || size <= 0.0) return;
+		denominator *= size;
+	}
+	if (!std::isfinite(denominator) || denominator <= 0.0) return;
+	reactantVolumeConversionFactor = 1.0 / denominator;
+	if (reactionType == OBS_DEPENDENT_RXN) volumeConversionFactor = reactantVolumeConversionFactor;
+	else baseRate = reactantUnscaledBaseRate * reactantVolumeConversionFactor;
+	// The rate is not computed here.  When the model loads, this runs before
+	// the functions a rate law can read are prepared, and every rate is
+	// computed afterwards in both cases: a model that loads goes on to
+	// System::prepareForSimulation(), and that and the other caller,
+	// System::updateSystemWithNewParameters(), end in recompute_A_tot() (#168).
 }
 
 
@@ -428,25 +612,52 @@ void ReactionClass::fire(double random_A_number) {
 	this->fire(random_A_number, false);
 }
 
+// The matches rooted at molecule m: the mapping sets it holds for the reaction
+// list rxnIndex, and the clones a disjoint pattern (A().B()) chains to each of
+// them when its second part is transformed too.
+static int matchesRootedAt(Molecule *m, int rxnIndex, ReactantContainer *withClones)
+{
+	const MappingIdSet &ids = m->getRxnListMappingSet(rxnIndex);
+	int matches = (int)ids.size();
+	if (withClones == 0) return matches;
+	for (MappingIdSet::const_iterator id = ids.begin(); id != ids.end(); ++id) {
+		MappingSet *ms = withClones->getMappingSet(*id);
+		while (ms != 0 && ms->getClonedMapping() != MappingSet::NO_CLONE) {
+			++matches;
+			ms = withClones->getMappingSet(ms->getClonedMapping());
+		}
+	}
+	return matches;
+}
+
 int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m)
 {
+	// Each match is a mapping set held by the molecule it is rooted at, a
+	// molecule of the reactant template's type.  Walk the complex's own member
+	// list where complexes are tracked, and its bonds where they are not.
 	MoleculeType *mt = reactantTemplates[reactantIndex]->getMoleculeType();
 	int rxnIndex = mt->getRxnIndex(this, reactantIndex);
+	ReactantContainer *rc = getReactantContainer(reactantIndex);
+	ReactantContainer *withClones = (rc != 0 && rc->getHasClonedMappings()) ? rc : 0;
+	// A molecule bound to nothing is a complex of its own, and every match is
+	// rooted at it.  This is the common case, and the walk below is not needed.
+	if (m->getBoundComponentMask() == 0 && m->getMoleculeType()->getNumOfComponents() <= 64)
+		return m->getMoleculeType() == mt ? matchesRootedAt(m, rxnIndex, withClones) : 0;
 	int matches = 0;
-	// The complex's own member list where complexes are tracked, a bond
-	// traversal where they are not: the list is several times cheaper to walk
-	// on a large aggregate, and this runs at every pick.
 	Complex *c = system->isUsingComplex() ? m->getComplex() : 0;
-	if ( c != 0 ) {
-		for ( list<Molecule *>::iterator it = c->complexMembers.begin(); it != c->complexMembers.end(); ++it ) {
-			if ( (*it)->getMoleculeType() == mt ) matches += (*it)->getRxnListMappingCount(rxnIndex);
+	if (c != 0) {
+		for (list<Molecule *>::const_iterator it = c->complexMembers.begin();
+				it != c->complexMembers.end(); ++it) {
+			if ((*it)->getMoleculeType() == mt)
+				matches += matchesRootedAt(*it, rxnIndex, withClones);
 		}
 		return matches;
 	}
-	list <Molecule *> members;
+	list<Molecule *> members;
 	m->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
-	for ( list<Molecule *>::iterator it = members.begin(); it != members.end(); ++it ) {
-		if ( (*it)->getMoleculeType() == mt ) matches += (*it)->getRxnListMappingCount(rxnIndex);
+	for (list<Molecule *>::const_iterator it = members.begin(); it != members.end(); ++it) {
+		if ((*it)->getMoleculeType() == mt)
+			matches += matchesRootedAt(*it, rxnIndex, withClones);
 	}
 	return matches;
 }
@@ -488,6 +699,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// First randomly pick the reactants to fire by selecting the MappingSets
 	this->pickMappingSets(random_A_number);
 
+	// Defensive check: a picked MappingSet can occasionally contain an unmapped entry
+	// (null molecule) in edge cases involving internal bond reconnection/symmetry.
+	// Treat this as a null event and skip firing to avoid dereferencing null mappings.
+	// This has to come before checkMolecularity, which reads the complex of each
+	// reactant's first mapped molecule when complex bookkeeping is on.
+	for (unsigned int k=0; k<n_reactants; k++) {
+		Mapping *picked = mappingSet[k]->get(0);
+		if (picked == 0 || picked->getMolecule() == 0) {
+			++(System::NULL_EVENT_COUNTER);
+			return string("");
+		}
+	}
+
 	// Check reactants for correct molecularity:
 	if ( ! transformationSet->checkMolecularity(mappingSet) ) {
 		// wrong molecularity!  this is a NULL event
@@ -506,40 +730,52 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		return string("");
 	}
 
-	// Defensive check: a picked MappingSet can occasionally contain an unmapped entry
-	// (null molecule) in edge cases involving internal bond reconnection/symmetry.
-	// Treat this as a null event and skip firing to avoid dereferencing null mappings.
+	// Check reactant-side filters (include_reactants / exclude_reactants).
 	for (unsigned int k=0; k<n_reactants; k++) {
-		Mapping *picked = mappingSet[k]->get(0);
-		if (picked == 0 || picked->getMolecule() == 0) {
-			++(System::NULL_EVENT_COUNTER);
-			return string("");
-		}
-
-		Molecule *mol = picked->getMolecule();
+		Molecule *mol = mappingSet[k]->get(0)->getMolecule();
 		if (!transformationSet->checkReactantFilters(k, mol)) {
 			++(System::NULL_EVENT_COUNTER);
 			return string("");
 		}
 	}
 
-	// A whole-species delete removes the complex the match sits in, and BioNetGen
-	// gives it one reaction per complex at the rule's rate; MatchOnce asks for the
-	// same counting.  The pick above is one of the complex's m matches, each of
-	// which the propensity counted, so fire it with probability 1/m: a complex then
-	// goes at the rule's rate once, not m times (a homodimer at k, not 2k), and the
-	// complexes are picked evenly whatever their matches.  Not for a reactant
-	// counted per complex already (contextCountsPerComplex), nor under a total
-	// rate, which is the rule's whole rate by definition.  Draws only where a
-	// complex holds two or more matches, so every other run keeps its random
-	// stream (bngsim issue #1525), and draws from the System's generator, as a
-	// pick does (bngsim issue #1438).
-	if ( !this->totalRateFlag ) {
+	// BioNetGen counts a reactant the rule deletes as a whole species, or one
+	// marked MatchOnce, once per complex, however many matches the complex
+	// holds (the rule's symmetry factor, in baseRate, still applies).  The
+	// propensity counted each of the m matches in the picked complex, across
+	// every permutation of a rule split by a symmetric reaction centre, so the
+	// pick fires with probability 1/m: the complex is counted once, not m
+	// times, and every complex is as likely to be the one picked.  Not under
+	// TotalRate, which states the rule's whole rate.  A number is drawn only
+	// where a complex holds two or more matches, so a run with none draws the
+	// numbers it drew before.
+	if (!this->totalRateFlag) {
 		for (unsigned int k=0; k<n_reactants; k++) {
-			if ( !(deletesWholeComplex[k] || matchOncePerReactant[k])
-			     || contextCountsPerComplex[k] || isPopulationType[k] ) continue;
-			int matches = countMatchesInComplex(k, mappingSet[k]->get(0)->getMolecule());
-			if ( matches > 1 && system->getRNG().random_int(0, matches) != 0 ) {
+			if (!thinsToOncePerComplex(k)) continue;
+			Molecule *picked = mappingSet[k]->get(0)->getMolecule();
+			int matches = countMatchesInComplex(k, picked);
+			if (k < permutationSiblings.size()) {
+				for (unsigned int sib=0; sib<permutationSiblings[k].size(); sib++)
+					matches += permutationSiblings[k][sib]->countMatchesInComplex(k, picked);
+			}
+			if (matches < 2) continue;
+			if (!canThinToOncePerComplex()) {
+				// Only MMRxnClass says no.
+				cerr<<"Error!! ReactionRule "<<name<<" has a Michaelis-Menten rate law, and BioNetGen"<<endl;
+				cerr<<"  counts its reactant "<<(k+1)<<" once per complex ("
+					<<(deletesWholeComplex[k] ? "the rule deletes the whole species" : "MatchOnce")
+					<<"), but a complex"<<endl;
+				cerr<<"  holds "<<matches<<" matches of that pattern.  NFsim counts each match, and the law is"<<endl;
+				cerr<<"  not linear in that count, so it cannot be corrected as the rule fires.  Simulate"<<endl;
+				cerr<<"  the network BioNetGen generates for this model instead.  quitting."<<endl;
+				throw std::runtime_error("ReactionRule " + name + " has a Michaelis-Menten "
+					"rate law, and BioNetGen counts its reactant " + std::to_string(k+1) +
+					" once per complex, but a complex holds " + std::to_string(matches) +
+					" matches of that pattern. NFsim counts each match, and the law is not "
+					"linear in that count, so it cannot be corrected as the rule fires. "
+					"Simulate the network BioNetGen generates for this model instead.");
+			}
+			if (system->getRNG().random_int(0, matches) != 0) {
 				++(System::NULL_EVENT_COUNTER);
 				return string("");
 			}
@@ -674,9 +910,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 
 	// Track molecules that were explicitly mapped by this firing when either
 	// connectivity-aware membership or a compact energy reaction may use the
-	// endpoint-local membership filter. Products added through bonded-neighborhood
-	// traversal remain conservative and use the full updater.
-	bool hasIndirectProducts = false;
+	// endpoint-local membership filter.
 	bool trackDirectProducts = useConnectivity || this->usesIncrementalMembership();
 	if (trackDirectProducts) {
 		indirectMembershipDecisions.clear();
@@ -706,16 +940,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
 						indirectMembershipDecisions.end()) {
 					indirectMembershipDecisions.emplace(
 							mt, mt->canSkipIndirectMembership(this));
-				}
-			}
-		}
-		if (useConnectivity) {
-			for (molIter = products.begin(); molIter != products.end(); molIter++) {
-				Molecule *mol = *molIter;
-				if (!mol->isAlive()) continue;
-				if (!isDirectProductMolecule(mol, directProductsPrepared)) {
-					hasIndirectProducts = true;
-					break;
 				}
 			}
 		}
@@ -823,10 +1047,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		//  NOTE: as a side-effect, DORreactions that depend on molecule-scoped local functions
 		//   (typeI relationship) will be updated as long as UTL is set appropriately.
 		if ( mol->isAlive() ) {
-			bool useConnectedUpdate =
-					useConnectivity &&
-					!hasIndirectProducts &&
-					isDirectProductMolecule(mol, directProductsPrepared);
+			// With -connect, every product molecule is refreshed through the
+			// connectivity matrix, including molecules reached only by
+			// bonded-neighborhood traversal. Falling back to the full updater
+			// whenever such a molecule was present removed the speedup on
+			// polymer models, where every firing has them (issue #107).
+			bool useConnectedUpdate = useConnectivity;
 			bool directProduct = !trackDirectProducts ||
 					isDirectProductMolecule(mol, directProductsPrepared);
 			if (!directProduct) {
@@ -962,6 +1188,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		}
 	}
 
+	// A system observable that some local function reads may have moved during
+	// this firing. Refresh those cached type-II values once, now that all
+	// observable updates for the event are complete (ruleworld/nfsim#104).
+	this->system->refreshDirtyGlobalLocalFunctions();
+
 	// update the last reaction firing time
 	// this is written to molecule_type_list.tsv at the end of the simulation
 	// @author: Arvind R. Subramaniam
@@ -1031,6 +1262,25 @@ bool ReactionClass::isTemplateCompatible(TemplateMolecule * t) {
 	for (unsigned int i=0, n=allReactantTemplates.size(); i<n; i++) {
 		t2 = allReactantTemplates[i];
 		if (t->isTemplateCompatible(t2)) return true;
+	}
+
+	return false;
+}
+
+bool ReactionClass::isTemplateCompatibleWithSharedComponent(TemplateMolecule * t) {
+	// Reactions with observable-dependent rate laws (functional, DOR and
+	// energy reactions) can change propensity whenever a compatible firing
+	// alters the observables their rates read, even without a shared
+	// specified component, so keep the broad compatibility fallback for them.
+	// Basic (mass-action, MM, saturation, Hill) propensities only depend on
+	// their own reactant lists, which a firing can only change through a
+	// shared specified component.
+	bool broadRateLaw = (reactionType != BASIC_RXN);
+	TemplateMolecule * t2;
+	for (unsigned int i=0; i<allReactantTemplates.size(); i++) {
+		t2 = allReactantTemplates[i];
+		if (!t->isTemplateCompatible(t2)) continue;
+		if (broadRateLaw || t->sharesSpecifiedComponentWith(t2)) return true;
 	}
 
 	return false;

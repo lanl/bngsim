@@ -47,10 +47,12 @@ GRID = np.linspace(0.0, T_END, N_POINTS)
 SEED = 1
 
 # Fixtures that run to T_END (GH #519): 81 of 130 when this file was written,
-# 82 of 133 with #1955's fixtures.
-# Of the 51 that do not, 34 are refused when the session is made and 17 stop
-# with an error.
-FIXTURES_THAT_RUN = 82
+# 82 of 133 with #1955's fixtures, and 90 of 142 after the refresh to upstream
+# 1c45c85: the 88 of the 139 before it that ran then too, and two of the three
+# fixtures it adds. mm_match_once_every_copy and products_split_or_stay_joined
+# run, and mm_match_once_repeated_site, which the refreshed NFsim stops mid-run,
+# is refused.
+FIXTURES_THAT_RUN = 90
 
 
 def _observables(result) -> np.ndarray:
@@ -115,3 +117,21 @@ def test_the_fixtures_that_run_are_not_fewer() -> None:
         f"{ran} of {len(FIXTURES)} fixtures ran to t = {T_END}, not {FIXTURES_THAT_RUN}. "
         "The ones that did not:\n" + "\n".join(f"  {k}: {v[:160]}" for k, v in stopped.items())
     )
+
+
+@pytest.mark.parametrize("xml", FIXTURES, ids=lambda p: p.stem)
+def test_a_run_without_complex_bookkeeping_ends_cleanly(xml: Path) -> None:
+    # With block_same_complex_binding=False and no Species observable, NFsim
+    # keeps no complexes, a path the runs above never take. NFsim's base before
+    # the refresh to 1c45c85 raised IndexError ("vector") there on models with
+    # dot patterns and segfaulted on ring models, which ends the caller's
+    # process (GH #2296), and upstream 1c45c85 aborted on a fixed species
+    # (RuleWorld/nfsim#178). A run has to end in output or in an error bngsim
+    # raises; in an xdist worker a segfault fails this test as a crashed worker.
+    try:
+        session = NfsimSession(xml, block_same_complex_binding=False)
+        session.initialize(seed=SEED)
+        out = _observables(session.simulate(0.0, T_END, N_POINTS))
+    except BngsimError:
+        return
+    assert out.shape[0] == N_POINTS

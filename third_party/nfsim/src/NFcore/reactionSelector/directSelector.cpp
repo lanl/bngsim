@@ -81,61 +81,14 @@ double ReactionSelector::updateCompactPartnerPoolBatch(
 }
 
 
-/* update() keeps Atot as a running sum, Atot - oldA + newA. Each update rounds
- * it twice, each time by at most about half an ulp of the largest value the sum
- * has held since it was last summed, so n updates leave it off by up to about
- * n * 2^-52 of that peak. A propensity added to a large total is rounded to the
- * total's spacing, and is not given back when the large term is taken off
- * again. A slow channel at 1e-6 beside a fast one at 1e11 was lost outright
- * once the fast one was 0, and beside one at 1e10 it came back as 1.907e-6
- * (bngsim GH #1666, RuleWorld/nfsim#123). The sum goes astray without a fall
- * too, where the roundings fall the same way every time: one molecule flipping
- * between two reactions beside a fixed background lost 2.2e-16 a cycle, and the
- * reaction listed last loses from every pick what the sum has lost.
- *
- * So Atot is summed afresh once it has fallen below 2^-10 of that peak, or
- * below 0, or once it has taken 2^12 updates since it was last summed, as
- * RuleMonkey sums its own every 4096 events. Where it is read, it has then
- * taken at most 2^12 updates more than one firing makes. With every rounding
- * the same way, the case that drifts, that leaves it off by at most about
- * 2^-40 of its peak. That is 2^-40 of a total near its peak, well below the
- * 2^-32 of the total to which a pick is drawn (NfsimRNG::random), and 2^-30 of
- * one that sits at 2^-10 of its peak. Where the roundings fall either way, it
- * is about 2^-46 and 2^-36.
- *
- * update() only counts and keeps the peak. The tests are made where the total
- * is read: before a waiting time is drawn from it (getAtotForDraw()) and before
- * a pick. Within a firing the total can dip and come back, as when a molecule
- * that carries nearly all of it leaves one reaction before it joins the next. A
- * sum is a pass over every reaction, where a pick stops at the one it draws, so
- * a test in update() would cost such a model a pass per firing. Where the total
- * is read, a sum comes once per 2^12 updates and once per fall by a factor of
- * 1024. Each is a pass over all N reactions, so a model whose total keeps
- * falling that far below its peak slows at least in proportion to N, and more
- * once the reactions no longer fit in cache. One A flipping at 1e6 and back at
- * 1e-3, so that nearly every other firing is such a fall, ran 1.7 to 1.8 times
- * as long beside 1000 births at 1e-9 as without the tests, and 17 to 28 times
- * as long beside 10,000, on two machines. The count alone costs a pass per
- * 4096 updates.
- *
- * RuleWorld/nfsim#128, merged upstream as 7501f675, makes the same test of the
- * fall, before a waiting time is drawn, and has no count.
- *
- * The sum reads the propensities the running sum is made of, the ones a pick
- * reads (each reaction's get_a(), or the selector's own copy of it on the
- * sparse path), rather than computing every rate again as
- * refactorPropensities() does.
- *
- * A total that is not finite is never summed afresh here: it is the model's
- * own, and the host reports it. */
-static const double ATOT_RESUM_FRACTION = 1.0 / 1024.0;   // 2^-10
-static const unsigned int ATOT_RESUM_UPDATES = 4096;      // 2^12
 
 
 DirectSelector::DirectSelector(vector <ReactionClass *> &rxns, System *sys) :
 	ReactionSelector(sys)
 {
 	this->Atot = 0;
+	this->peakAtot = 0;
+	this->updatesSinceSum = 0;
 	this->n_reactions = rxns.size();
 	this->reactionIndexMode = -1;
 	this->reactionClassList = new ReactionClass *[n_reactions];
@@ -199,7 +152,8 @@ DirectSelector::DirectSelector(vector <ReactionClass *> &rxns, System *sys) :
 			compactPoolSelectionGroups[groupIndex].reactionIndices.push_back(r);
 		}
 	}
-	markSummed();
+	peakAtot = Atot;
+	updatesSinceSum = 0;
 }
 
 
@@ -254,7 +208,7 @@ void DirectSelector::applyCompactPoolGroupSize(
 	if (group.poolSize == newPoolSize) return;
 	double delta = static_cast<double>(newPoolSize - group.poolSize);
 	Atot += group.totalCoefficient * delta;
-	noteUpdate();
+	++updatesSinceSum;
 	for (std::size_t block = 0; block < group.blockCoefficients.size(); ++block)
 		selectionBlockPropensities[block] +=
 				group.blockCoefficients[block] * delta;
@@ -323,21 +277,21 @@ double DirectSelector::refactorPropensities()
 			activeReactionBits[static_cast<std::size_t>(r) >> 6] |=
 				(std::uint64_t(1) << (r & 63));
 	}
-	markSummed();
+	peakAtot = Atot;
+	updatesSinceSum = 0;
 	return Atot;
 }
 
 
-void DirectSelector::resumPropensities()
+/* Sum Atot and the block sums afresh from the propensities the selector
+ * already holds, the same values getNextReactionClass() scans.  Unlike
+ * refactorPropensities(), this does not ask any reaction to recompute. */
+double DirectSelector::resumAtotFromCache()
 {
-	/* The sums a pick reads: Atot, and each block's, which the block scan
-	 * walks and which drift the same way. A pick reads the selector's own
-	 * copy of each propensity on the sparse path and get_a() on the dense
-	 * one, so the sum reads the same. */
 	Atot = 0;
 	std::fill(selectionBlockPropensities.begin(),
 			selectionBlockPropensities.end(), 0.0);
-	for(int r=0; r<n_reactions; r++) {
+	for (int r = 0; r < n_reactions; r++) {
 		double propensity = sparseSelectionSafe
 				? getSelectionPropensity(static_cast<std::size_t>(r))
 				: reactionClassList[r]->get_a();
@@ -345,38 +299,43 @@ void DirectSelector::resumPropensities()
 		selectionBlockPropensities[static_cast<std::size_t>(r) /
 				selectionBlockSize] += propensity;
 	}
-	markSummed();
-}
-
-
-void DirectSelector::noteUpdate()
-{
-	++updatesSinceSum;
-	if(Atot > AtotPeak) {
-		AtotPeak = Atot;
-		AtotResumBelow = AtotPeak * ATOT_RESUM_FRACTION;
-	}
-}
-
-
-void DirectSelector::markSummed()
-{
-	AtotPeak = Atot > 0 ? Atot : 0;
-	AtotResumBelow = AtotPeak * ATOT_RESUM_FRACTION;
+	peakAtot = Atot;
 	updatesSinceSum = 0;
+	return Atot;
 }
 
 
-void DirectSelector::resumIfStale()
+/* Atot is a running sum, Atot - oldA + newA, and each update rounds.  Two
+ * things can leave it far from the true sum, so it is summed afresh from the
+ * cached propensities when either may have happened:
+ *
+ * - After a large total falls, the remainder carries the rounding of the
+ *   largest value the sum has held, and can be zero, negative, or a multiple
+ *   of a small rate (issue #123).  Sum afresh once Atot falls below 2^-10 of
+ *   its peak since the last sum, or below zero.
+ * - Where the same updates repeat, they can round the same way every time,
+ *   so the error grows without bound even though the total never falls
+ *   (issue #130).  Sum afresh after every resumInterval updates.  That keeps
+ *   the error near 2^-40 of the peak, at the cost of one pass over the
+ *   reactions per resumInterval updates.
+ *
+ * Either way the rounding left over is small compared with the 2^-32
+ * resolution of a pick. */
+double DirectSelector::getCheckedAtot()
 {
-	if(!std::isfinite(Atot)) return;
-	if(Atot < AtotResumBelow || updatesSinceSum >= ATOT_RESUM_UPDATES) resumPropensities();
-}
-
-
-double DirectSelector::getAtotForDraw()
-{
-	resumIfStale();
+	static const double fallFraction = 1.0 / 1024.0;
+	static const unsigned int resumInterval = 4096;
+	// A total that is not finite is never summed afresh here. It is the
+	// model's own (a rate law of sqrt(-1), or one that divides by an
+	// observable where it is 0), and the embedding host reports it after the
+	// step: summed afresh every resumInterval updates, it could be finite
+	// again before the host looks, and the run would go on with no error
+	// (bngsim GH #1818, #1788).
+	if (!std::isfinite(Atot)) return Atot;
+	if (Atot > peakAtot) peakAtot = Atot;
+	if (updatesSinceSum >= resumInterval ||
+			Atot < peakAtot * fallFraction || Atot < 0)
+		resumAtotFromCache();
 	return Atot;
 }
 
@@ -416,6 +375,7 @@ double DirectSelector::update(ReactionClass *r,double oldA, double newA)
 			double newCoefficient = r->getCompactPartnerPoolCoefficient();
 			Atot -= oldEffective;
 			Atot += newA;
+			++updatesSinceSum;
 			std::size_t block = reactionIndex / selectionBlockSize;
 			selectionBlockPropensities[block] -= oldEffective;
 			selectionBlockPropensities[block] += newA;
@@ -429,13 +389,12 @@ double DirectSelector::update(ReactionClass *r,double oldA, double newA)
 				directSelectorUpdateActiveBit(word, bit,
 						oldEffective != 0.0, newA != 0.0);
 			}
-			noteUpdate();
 			return Atot;
 		}
 	}
 	Atot-=oldA;
 	Atot+=newA;
-	noteUpdate();
+	++updatesSinceSum;
 	if (reaction >= 0 && reaction < n_reactions) {
 		std::size_t block = static_cast<std::size_t>(reaction) /
 				selectionBlockSize;
@@ -499,6 +458,7 @@ double DirectSelector::updateBatch(vector<ReactionClass *> &rxns)
 			double newCoefficient = r->getCompactPartnerPoolCoefficient();
 			Atot -= oldA;
 			Atot += newA;
+			++updatesSinceSum;
 			std::size_t block = reactionIndex / selectionBlockSize;
 			selectionBlockPropensities[block] -= oldA;
 			selectionBlockPropensities[block] += newA;
@@ -510,7 +470,6 @@ double DirectSelector::updateBatch(vector<ReactionClass *> &rxns)
 			std::uint64_t bit = std::uint64_t(1) << (reaction & 63);
 			directSelectorUpdateActiveBit(word, bit,
 					oldA != 0.0, newA != 0.0);
-			noteUpdate();
 			continue;
 		}
 		double oldA = indexedReaction
@@ -519,7 +478,7 @@ double DirectSelector::updateBatch(vector<ReactionClass *> &rxns)
 		double newA = r->update_a();
 		Atot -= oldA;
 		Atot += newA;
-		noteUpdate();
+		++updatesSinceSum;
 		if (reaction < 0 || reaction >= n_reactions) continue;
 		std::size_t block = static_cast<std::size_t>(reaction) /
 				selectionBlockSize;
@@ -590,7 +549,7 @@ double DirectSelector::updateCompactPartnerPoolBatch(
 		double newA = r->update_a_for_compact_partner_pool(newPoolSize);
 		Atot -= oldA;
 		Atot += newA;
-		noteUpdate();
+		++updatesSinceSum;
 		std::size_t block = reactionIndex / selectionBlockSize;
 		/* Keep the same per-rule floating-point update order as updateBatch().
 		 * The grouped path removes selector dispatch and generic propensity
@@ -612,11 +571,10 @@ double DirectSelector::updateCompactPartnerPoolBatch(
 
 double DirectSelector::getNextReactionClass(ReactionClass *&rc)
 {
-	resumIfStale();
-	// Nothing fires at a total of 0, or one that is not a number. random(0) is
-	// 0, which the first reaction would pass below with a propensity of 0; a
-	// pick that passed every reaction sums them afresh and comes back here.
-	if(!(Atot > 0)) {
+	/* Nothing can fire from a total that is not above zero.  random(0)
+	 * returns 0, which would pick the first reaction whatever its propensity,
+	 * or recurse without end through refactorPropensities() below. */
+	if (!(Atot > 0)) {
 		rc = 0;
 		return 0;
 	}

@@ -8,15 +8,15 @@
 #include "systemSnapshot.hh"
 
 #include <math.h>
-#include <fstream>
-#include <stdexcept>
-#include <algorithm>
 #include <cmath>
-#include <limits>
-#include <sstream>
+#include <fstream>
 #include <iomanip>
+#include <sstream>
+#include <limits>
+#include <stdexcept>
 #include "../NFscheduler/NFstream.h"
 #include "../NFscheduler/Scheduler.h"
+
 
 using namespace std;
 using namespace NFcore;
@@ -339,12 +339,10 @@ void System::registerOutputFileLocation(const string& filename)
 		int tabCount=0;
 		headerFile.open((filename+".head").c_str());
 		headerFile<<"#\tTime"; tabCount++;
-		for(molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
-			int oTot = (*molTypeIter)->getNumOfMolObs();
-			for(int o=0; o<oTot; o++) {
-				headerFile<<"\t"<<(*molTypeIter)->getMolObs(o)->getName();
-				tabCount++;
-			}
+		// the observables in the order outputAllObservableCounts() writes them
+		for(obsIter = obsToOutput.begin(); obsIter != obsToOutput.end(); obsIter++) {
+			headerFile<<"\t"<<(*obsIter)->getName();
+			tabCount++;
 		}
 		if(outputGlobalFunctionValues)
 			for( functionIter = globalFunctions.begin(); functionIter != globalFunctions.end(); functionIter++ ) {
@@ -491,7 +489,8 @@ void System::tagReaction(unsigned int rID) {
 
 
 void System::addObservableForOutput(Observable *o) {
-	if(o->getType()==Observable::SPECIES)
+	o->setSystem(this);
+	if(o->countsPerComplex())
 		this->speciesObservables.push_back(o);
 	this->obsToOutput.push_back(o);
 }
@@ -518,6 +517,29 @@ void System::addNecessaryUpdateReaction(ReactionClass *reaction)
 	reaction->init();
 	allReactions.push_back(reaction);
 	necessaryUpdateRxns.push_back(reaction);
+}
+
+bool System::needsWholeComplexTraversal() const {
+	for (unsigned int r=0; r<allReactions.size(); r++) {
+		if (allReactions[r]->hasDisjointReactantPattern() ||
+				allReactions[r]->hasMoveConnectedTransform())
+			return true;
+	}
+	// Molecules observables are updated only for product molecules. Species
+	// observables are evaluated on whole product complexes, and reactant
+	// filters when a rule fires, so neither needs the traversal.
+	for (unsigned int m=0; m<allMoleculeTypes.size(); m++) {
+		MoleculeType *mt = allMoleculeTypes[m];
+		for (int o=0; o<mt->getNumOfMolObs(); o++) {
+			int n = 0;
+			TemplateMolecule **tmList = 0;
+			mt->getMolObs(o)->getTemplateMoleculeList(n, tmList);
+			for (int t=0; t<n; t++) {
+				if (tmList[t]->getN_connectedTo() > 0) return true;
+			}
+		}
+	}
+	return false;
 }
 
 void System::setUniversalTraversalLimit(int utl) {
@@ -627,6 +649,16 @@ Compartment * System::getCompartment(string id) const
 	map<string, Compartment*>::const_iterator it = compartments.find(id);
 	if (it != compartments.end()) return it->second;
 	return NULL;
+}
+
+bool System::hasStaticUnitSizedCompartments() const {
+	if (numberPerQuantityUnit > 0.0 && numberPerQuantityUnit != 1.0) return false;
+	for (map<string, Compartment*>::const_iterator it = compartments.begin(); it != compartments.end(); ++it) {
+		const Compartment *compartment = it->second;
+		if (compartment == NULL || compartment->getSize() != 1.0 ||
+			!compartment->getSizeParameterName().empty()) return false;
+	}
+	return true;
 }
 
 void System::addCompartment(Compartment* comp)
@@ -770,18 +802,13 @@ void System::prepareForSimulation()
   	// Each molecule type counts its molecules into the observables one at a
   	// time, so every count but the last is of no state the system is in: no
   	// rate that reads an observable is computed from one. recompute_A_tot()
-  	// below computes every rate from the counted state (RuleWorld/nfsim#162).
+  	// below computes every rate from the counted state (issue #162).
   	beginDeferredFiringPropensityUpdates();
-  	try {
-  		for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
-  			(*molTypeIter)->prepareForSimulation();
-  		}
-  	} catch (...) {
-  		dropDeferredFiringPropensityUpdates();
-  		throw;
+  	for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
+  		(*molTypeIter)->prepareForSimulation();
   	}
   	dropDeferredFiringPropensityUpdates();
-	
+
 
   	//cout<<"here 7..."<<endl;
 
@@ -954,17 +981,16 @@ void System::endDeferredFiringPropensityUpdates()
 	if (!deferringFiringPropensityUpdates)
 		return;
 	/* Reset the guard first, so each update below reaches the selector. No
-	 * held reaction's rate was computed in the window, so get_a() is still
-	 * the propensity the selector has for it. bngsim gives them to the
-	 * selector one at a time, as it did before updateBatch() existed, so
-	 * a_tot sums in the same order and a seeded run is unchanged. */
+	 * held reaction's rate was computed in the window, so each still holds
+	 * the propensity the selector has for it, which updateBatch() reads. */
 	deferringFiringPropensityUpdates = false;
-	for (vector<ReactionClass *>::const_iterator it = heldFiringReactions.begin();
-			it != heldFiringReactions.end(); ++it) {
-		double old_a = (*it)->get_a();
-		double new_a = (*it)->update_a();
-		a_tot = selector->update(*it, old_a, new_a);
-	}
+	a_tot = selector->updateBatch(heldFiringReactions);
+	heldFiringReactions.clear();
+}
+
+void System::dropDeferredFiringPropensityUpdates()
+{
+	deferringFiringPropensityUpdates = false;
 	heldFiringReactions.clear();
 }
 
@@ -1023,12 +1049,6 @@ void System::endDeferredMembershipPropensityUpdates()
 	deferredCompactPartnerPoolUpdates.clear();
 }
 
-void System::dropDeferredFiringPropensityUpdates()
-{
-	deferringFiringPropensityUpdates = false;
-	heldFiringReactions.clear();
-}
-
 
 double System::recompute_A_tot()
 {
@@ -1057,20 +1077,16 @@ double System::getNextRxn()
 		this->printAllReactions();
 		throw std::runtime_error("NFsim error in NFcore/system.cpp near line 844");
 	}
+	// The selector may have summed its total afresh while picking.
+	a_tot = selector->getAtot();
 	if (isProfilingEnabled())
 		recordProfilePhase("reaction_selection", clock() - profileStart);
 	if (getNFsimV1143Compatibility()) {
 		// Upstream NFsim v1.14.3 consumes and discards the first selector draw
 		// here, then uses the second draw/residual. Keep this only as an
 		// explicit compatibility mode for same-seed parity with that CLI.
-		x = selector->getNextReactionClass(nextReaction);
+		return selector->getNextReactionClass(nextReaction);
 	}
-	// The selector sums the propensities afresh at a pick from a total that
-	// has fallen far or taken many updates since it was last summed, or at a
-	// draw past the last reaction, and picks from that sum, which a_tot then
-	// follows, so the next waiting time is drawn from it (bngsim GH #1666).
-	// With nothing to fire there it picks no reaction.
-	a_tot = selector->getAtot();
 	return x;
 
 
@@ -1111,6 +1127,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 	double curSampleTime=current_time;
 
 	//Do this once at the beginning, so that we start on the right page
+	refreshDirtyGlobalLocalFunctions();
 	recompute_A_tot();
 
 	double delta_t = 0; unsigned long long iteration = 0, stepIteration = 0;
@@ -1121,6 +1138,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 	string logstr;
 	bool logged = false;
 
+	const bool readsTimeTables = !timeBreakpoints.empty();
 	while(current_time<end_time)
 	{
 		//this->printAllObservableCounts(current_time);
@@ -1133,19 +1151,34 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 		//   dt = -ln(rand) / a_tot;
 		//Choose a random number on the OPEN interval (0,1) so that we never
 		//have a dt=0 or a dt=infinity
-		// Summed afresh first if it has fallen far or taken many updates
-		// (bngsim GH #1666).
-		a_tot = selector->getAtotForDraw();
-		if(a_tot>0) delta_t = -log(rng_.random_open()) / a_tot;
-		else { delta_t=0; current_time=end_time; }
+		bool fires;
+		double eventTime;
+		if(readsTimeTables) {
+			// A rate law reads a table indexed by time (#142): step across
+			// the tables' breakpoints to the next firing, which leaves the
+			// clock there, or at end_time if nothing fires first.  The output
+			// below is still right for the earlier sample times: the state
+			// changes only when a reaction fires, and functions are evaluated
+			// at each sample time.
+			fires = advanceTimeTables(end_time);
+			eventTime = current_time;
+		} else {
+			// Any positive total can fire; a fixed threshold would be a rate in
+			// the model's time unit (issue #123).
+			a_tot = selector->getCheckedAtot();
+			if(a_tot>0) delta_t = -log(rng_.random_open()) / a_tot;
+			else { delta_t=0; current_time=end_time; }
+			fires = delta_t!=0;
+			eventTime = current_time+delta_t;
+		}
 		if(DEBUG) cout<<"   Determine dt : " << delta_t << endl;
 
 
 		//Report everything up until the next step if we have to
 		if(DEBUG) cout<<"  Current Sample Time: "<<curSampleTime<<endl;
-		if((current_time+delta_t)>=curSampleTime)
+		if(eventTime>=curSampleTime)
 		{
-			while((current_time+delta_t)>=(curSampleTime))
+			while(eventTime>=(curSampleTime))
 			{
 				if(curSampleTime>end_time) break;
 					// Re-evaluate global functions depending on time so that they are accurate
@@ -1178,7 +1211,13 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 
 		//cout<<"delta_t: " <<delta_t<<" atot: "<<a_tot<<endl;
 		//Make sure we can react...
-		if(delta_t==0) break;
+		if(!fires) break;
+
+		// The next reaction falls past the end of this run.  Stop the clock at
+		// end_time without firing it (issue #145): -ss would otherwise save it,
+		// and the next RNF sim would start from its time.  Dropping the draw is
+		// exact, because the waiting time is memoryless.
+		if(eventTime > end_time) { current_time = end_time; break; }
 
 		// Debug tracing is intentionally compile-time gated to avoid hot-loop I/O.
 		if(DEBUG && verbose && iteration < 5) {
@@ -1192,9 +1231,13 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 		//4: Select next reaction class based on smallest j,
 		//   such that sum of a_j over all j >= r2*a_tot
 		double randElement = getNextRxn();
-		// The selector found nothing to fire in the propensities summed
-		// afresh: draw again from the total it found.
-		if(nextReaction == NULL) continue;
+		if(nextReaction == 0) {
+			// The pick found nothing to fire: the total the waiting time was
+			// drawn from was left over from rounding.  Let the time pass as a
+			// null event and draw again from the selector's new total.
+			current_time = eventTime;
+			continue;
+		}
 		
 		if(DEBUG && verbose && iteration < 5) {
 			cout << "Selected: " << (nextReaction ? nextReaction->getName() : "NULL") << endl;
@@ -1213,7 +1256,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 			if(verbose) cout << "Iteration: " << iteration << " Time: " << current_time << " a_tot: " << a_tot << endl;
 		}
 		globalEventCounter++;
-		current_time+=delta_t;
+		current_time = eventTime;
 
 		// Recompute all propensities at each step to ensure time-dependent functions are updated correctly
 		if (hasTimeDependentFunctions) {
@@ -1313,29 +1356,10 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 	return current_time;
 }
 
-void System::addTimeBreakpoints(const vector<double> &xs, bool linear)
-{
-	// tfun_interpolate_value() reads a table listed in decreasing order from
-	// the other side: at one of its x values a step gives the value from before
-	// that time, not after. Read there, the run would keep the old rate for a
-	// whole segment, so such a table is read one ulp past each x instead.
-	const bool decreasing = xs.size() > 1 && xs[1] < xs[0];
-	double first = std::numeric_limits<double>::infinity();
-	double last = -first;
-	for(unsigned int i=0; i<xs.size(); i++) {
-		const double x = decreasing
-			? std::nextafter(xs[i], std::numeric_limits<double>::infinity()) : xs[i];
-		timeBreakpoints.push_back(x);
-		first = std::min(first, x);
-		last = std::max(last, x);
-	}
-	std::sort(timeBreakpoints.begin(), timeBreakpoints.end());
-	timeBreakpoints.erase(std::unique(timeBreakpoints.begin(), timeBreakpoints.end()),
-		timeBreakpoints.end());
-	// A linear table moves between its first and last x and holds its end
-	// values outside them.
-	if(linear && first < last) linearTimeRamps.push_back(std::make_pair(first, last));
-}
+/* Tables indexed by time (#142).  A table changes its value at its
+ * breakpoints whether or not anything fires, so a waiting time drawn from the
+ * propensities before a breakpoint is no draw for the time after it.  The loops
+ * below call advanceTimeTables() when a rate law reads such a table. */
 
 double System::nextTimeBreakpoint(double t) const
 {
@@ -1344,98 +1368,79 @@ double System::nextTimeBreakpoint(double t) const
 	return it == timeBreakpoints.end() ? std::numeric_limits<double>::infinity() : *it;
 }
 
-void System::refreshTimeDependentPropensities()
-{
-	for(unsigned int r=0; r<allReactions.size(); r++) {
-		allReactions.at(r)->update_a();
-	}
-	recompute_A_tot();
-}
-
 namespace {
 
-// One panel of the integral of a propensity that moves with the clock (bngsim
-// GH #1179), the scheme bngsim's network SSA and RuleMonkey use for the same
-// job: the propensity is read at the five Gauss-Lobatto nodes below and the
-// quartic through them is integrated, which is exact to degree 7. Its
-// difference from Simpson's rule on nodes 0, 1/2, 1 is Simpson's error, and a
-// sixteenth of that, the error of Simpson on the halves, is what the panel's
-// length is controlled to.
-struct TimeTablePanel {
-	static const int nodes = 5;
-	double node[nodes];   // on [0, 1]: 0, 1/2 -+ sqrt(3/7)/2, 1/2, 1
-	double vinv[nodes][nodes];   // the quartic's monomial coefficients are vinv . (its node values)
+/* One panel of the integral of a propensity that moves with the clock.  The
+ * propensity is read at the five Gauss-Lobatto nodes on [0, 1], and the
+ * quartic through them is integrated, which is exact to degree 7.  Its
+ * difference from Simpson's rule on nodes 0, 1/2 and 1 is Simpson's error, and
+ * a sixteenth of that, Simpson's error on the two halves, is what the panel's
+ * length is controlled to. */
+const int panelNodes = 5;
 
-	static const TimeTablePanel &get() {
-		static const TimeTablePanel panel;
-		return panel;
-	}
-
-	void fit(const double *v, double *c) const {
-		for(int k=0; k<nodes; k++) {
-			c[k] = 0.0;
-			for(int j=0; j<nodes; j++) c[k] += vinv[k][j] * v[j];
-		}
-	}
-	static double value(const double *c, double th) {
-		double acc = 0.0;
-		for(int k=nodes-1; k>=0; k--) acc = acc * th + c[k];
-		return acc;
-	}
-	// The integral of the quartic from 0 to th, in units of the panel's length.
-	static double integral(const double *c, double th) {
-		double acc = 0.0;
-		for(int k=nodes-1; k>=0; k--) acc = acc * th + c[k] / (k + 1);
-		return th * acc;
-	}
-	static double lobatto(const double *v, double hh) {
-		return hh * ((v[0] + v[4]) / 20.0 + (v[1] + v[3]) * 49.0 / 180.0 + v[2] * 16.0 / 45.0);
-	}
-	static double simpson(const double *v, double hh) {
-		return hh / 6.0 * (v[0] + 4.0 * v[2] + v[4]);
-	}
-
-private:
-	TimeTablePanel() {
-		const double off = 0.5 * std::sqrt(3.0 / 7.0);
-		node[0] = 0.0; node[1] = 0.5 - off; node[2] = 0.5; node[3] = 0.5 + off; node[4] = 1.0;
-		// Gauss-Jordan on [V | I] with partial pivoting; V[i][k] = node_i^k.
-		double m[nodes][2 * nodes];
-		for(int i=0; i<nodes; i++) {
-			for(int k=0; k<nodes; k++) m[i][k] = std::pow(node[i], k);
-			for(int k=0; k<nodes; k++) m[i][nodes + k] = (i == k) ? 1.0 : 0.0;
-		}
-		for(int c=0; c<nodes; c++) {
-			int p = c;
-			for(int r=c+1; r<nodes; r++) if(std::fabs(m[r][c]) > std::fabs(m[p][c])) p = r;
-			for(int k=0; k<2*nodes; k++) std::swap(m[c][k], m[p][k]);
-			const double d = m[c][c];
-			for(int k=0; k<2*nodes; k++) m[c][k] /= d;
-			for(int r=0; r<nodes; r++) {
-				if(r == c) continue;
-				const double f = m[r][c];
-				for(int k=0; k<2*nodes; k++) m[r][k] -= f * m[c][k];
-			}
-		}
-		for(int i=0; i<nodes; i++)
-			for(int j=0; j<nodes; j++) vinv[i][j] = m[i][nodes + j];
-	}
-};
-
+double panelNode(int q)
+{
+	static const double off = 0.5 * std::sqrt(3.0 / 7.0);
+	static const double node[panelNodes] = { 0.0, 0.5 - off, 0.5, 0.5 + off, 1.0 };
+	return node[q];
 }
+
+double lobatto(const double *v)
+{
+	return (v[0] + v[4]) / 20.0 + (v[1] + v[3]) * 49.0 / 180.0 + v[2] * 16.0 / 45.0;
+}
+
+double simpson(const double *v)
+{
+	return (v[0] + 4.0 * v[2] + v[4]) / 6.0;
+}
+
+/* The monomial coefficients of the quartic through the node values v, by
+ * Newton's divided differences. */
+void fitQuartic(const double *v, double *c)
+{
+	double d[panelNodes];
+	for (int i = 0; i < panelNodes; i++) d[i] = v[i];
+	for (int k = 1; k < panelNodes; k++)
+		for (int i = panelNodes - 1; i >= k; i--)
+			d[i] = (d[i] - d[i-1]) / (panelNode(i) - panelNode(i-k));
+	for (int j = 0; j < panelNodes; j++) c[j] = 0.0;
+	c[0] = d[panelNodes-1];
+	for (int k = panelNodes - 2; k >= 0; k--) {
+		for (int j = panelNodes - 1; j >= 1; j--) c[j] = c[j-1] - panelNode(k) * c[j];
+		c[0] = d[k] - panelNode(k) * c[0];
+	}
+}
+
+double quarticValue(const double *c, double th)
+{
+	double acc = 0.0;
+	for (int k = panelNodes - 1; k >= 0; k--) acc = acc * th + c[k];
+	return acc;
+}
+
+/* The integral of the quartic from 0 to th. */
+double quarticIntegral(const double *c, double th)
+{
+	double acc = 0.0;
+	for (int k = panelNodes - 1; k >= 0; k--) acc = acc * th + c[k] / (k + 1);
+	return th * acc;
+}
+
+} // namespace
 
 double System::timeTablePanelCap(double t, double nextBreak) const
 {
 	// The span from t to the next breakpoint lies inside or outside each linear
-	// table's ramp, since the ramp's ends are breakpoints too. Where none ramps,
-	// every table holds its value and the propensity is constant between
-	// firings. Where one does, no panel is longer than a thousandth of the
-	// shortest ramp across it, as bngsim's SSA and RuleMonkey cap theirs at a
-	// thousandth of the run: a rate law can read 0 at every node of a longer
-	// panel and still not be 0 between them.
+	// table's ramp, since a ramp's ends are breakpoints too.  Outside every ramp
+	// the tables hold their values, and the propensities are constant between
+	// firings.  Inside one, no panel is longer than a thousandth of the shortest
+	// ramp across it: a rate law can read the same at every node of a longer
+	// panel and still not between them.  A feature of the rate law narrower
+	// than that (a pulse such as if(abs(tfun-c)<w,k,0)) can still be missed.
 	double cap = std::numeric_limits<double>::infinity();
-	for(unsigned int i=0; i<linearTimeRamps.size(); i++) {
-		if(linearTimeRamps[i].first <= t && nextBreak <= linearTimeRamps[i].second)
+	for (size_t i = 0; i < linearTimeRamps.size(); i++) {
+		if (linearTimeRamps[i].first <= t && nextBreak <= linearTimeRamps[i].second)
 			cap = std::min(cap, (linearTimeRamps[i].second - linearTimeRamps[i].first) / 1000.0);
 	}
 	return cap;
@@ -1444,213 +1449,239 @@ double System::timeTablePanelCap(double t, double nextBreak) const
 double System::timeTablePropensityAt(double t)
 {
 	current_time = t;
-	refreshTimeDependentPropensities();
-	return a_tot;
+	return recompute_A_tot();
 }
 
-double System::nextTimeTableEvent(double &hazardLeft, double tLim, double readEnd, double hmax)
+double System::nextTimeTableFiring(double &hazardLeft, double tLim, double readEnd, double hmax)
 {
-	// The time in (current_time, tLim] at which the propensity integrated from
-	// current_time reaches hazardLeft, or +inf, with hazardLeft reduced by the
-	// integral to tLim, if it does not get there. Leaves the clock there, or at
-	// tLim, with every propensity read there, but never later than readEnd: a
-	// step table that jumps on the breakpoint ending the span is read on the
-	// side the span integrates. The step control, its tolerances and its two
-	// give-ups are bngsim's SSA's and RuleMonkey's.
-	const TimeTablePanel &tp = TimeTablePanel::get();
-	const int n = TimeTablePanel::nodes;
-	// A firing time is then off by far less than the spread of the draw that
-	// places it.
+	// Where a linear table ramps, the state is fixed between firings, so the
+	// total propensity moves with the clock alone, and the next firing is where
+	// its integral from the current time reaches an Exp(1) draw (the
+	// time-change theorem).  Returns that time if it is no later than tLim, and
+	// leaves the clock there with every propensity read there.  Otherwise
+	// returns +inf, leaves the clock at tLim, and takes the integral to tLim
+	// off hazardLeft.  No propensity is read later than readEnd, so a step
+	// table that jumps on the breakpoint ending the span is read on the side
+	// the span integrates.
+	//
+	// A firing time is off by far less than the spread of the draw that places
+	// it.
 	const double rtol = 1e-6;
 	const double atol = 1e-7;
 	// A panel at the floor that still fails the error test is a jump in a rate
 	// law that reads a table (if(tfun > 5, k, 0) where the ramp passes 5): no
-	// panel resolves it, and one of a few ulps of t crosses it with an error of
-	// that order. Accepted a bounded number of times in a row; past that the rate
-	// is singular, not discontinuous, and the run is refused. So is one that
-	// makes no headway, a panel of an ulp or two after another.
-	const int maxFloorSteps = 100;
+	// panel resolves it, and one a few ulps long crosses it with an error of
+	// that order.  It is accepted a bounded number of times in a row; past that
+	// the rate is singular, not discontinuous, and the run stops.  So does one
+	// that makes no headway, panel after panel a few ulps long.
+	const int maxFloorPanels = 100;
 	const long maxTinyPanels = 1000000;
 
 	double t = current_time;
 	double hazard = 0.0;
-	double h = timeTableHazardStep > 0.0 ? std::min(timeTableHazardStep, hmax) : hmax;
-	int floorSteps = 0;
+	double h = timeTablePanel > 0.0 ? std::min(timeTablePanel, hmax) : hmax;
+	int floorPanels = 0;
 	long tinyPanels = 0;
-	double av[n];
-	double c[n];
+	double av[panelNodes];
+	double c[panelNodes];
 	av[0] = a_tot;
-	while(t < tLim) {
-		// A few dozen ulps of t, so t + h always moves t, and a jump in a rate
-		// is crossed by a panel this long.
+	while (t < tLim) {
+		// A few dozen ulps of t, so t + h always moves t.
 		const double hmin = 64.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::fabs(t));
 		h = std::max(h, hmin);
 		double hh, s1, hNext;
-		while(true) {
-			const bool toStop = h >= tLim - t;
-			s1 = toStop ? tLim : t + h;
+		while (true) {
+			const bool toLim = h >= tLim - t;
+			s1 = toLim ? tLim : t + h;
 			hh = s1 - t;
-			for(int q=1; q<n-1; q++) av[q] = timeTablePropensityAt(std::min(t + tp.node[q] * hh, readEnd));
-			av[n-1] = timeTablePropensityAt(std::min(s1, readEnd));
-			const double lob = TimeTablePanel::lobatto(av, hh);
-			double err = std::fabs(lob - TimeTablePanel::simpson(av, hh)) / 16.0 / (atol + rtol * std::fabs(lob));
+			for (int q = 1; q < panelNodes - 1; q++)
+				av[q] = timeTablePropensityAt(std::min(t + panelNode(q) * hh, readEnd));
+			av[panelNodes-1] = timeTablePropensityAt(std::min(s1, readEnd));
+			const double lob = hh * lobatto(av);
+			double err = std::fabs(lob - hh * simpson(av)) / 16.0 / (atol + rtol * std::fabs(lob));
 			const bool finite = err <= 1e10; // false for NaN too
-			if(!finite) err = 1e10;
+			if (!finite) err = 1e10;
 			const double fac = err > 0.0 ? std::min(5.0, std::max(0.2, 0.9 * std::pow(err, -0.2))) : 5.0;
 			const bool atFloor = hh <= hmin && finite;
-			if(err <= 1.0 || (atFloor && floorSteps < maxFloorSteps)) {
-				floorSteps = err <= 1.0 ? 0 : floorSteps + 1;
-				hNext = std::min(hmax, toStop ? std::max(h, hh * fac) : hh * fac);
+			if (err <= 1.0 || (atFloor && floorPanels < maxFloorPanels)) {
+				floorPanels = err <= 1.0 ? 0 : floorPanels + 1;
+				hNext = std::min(hmax, toLim ? std::max(h, hh * fac) : hh * fac);
 				break;
 			}
-			if(hh <= hmin) {
+			if (hh <= hmin) {
+				cerr << std::setprecision(17) << "Error!! A rate law that reads a table function of time cannot be integrated past t="
+				     << t << ": ";
+				if (finite) cerr << maxFloorPanels << " panels in a row of length " << hmin << " failed the error test";
+				else cerr << "its propensity is not finite within " << hmin << " of there";
+				cerr << ", so the rate is singular there." << endl;
 				std::ostringstream msg;
-				msg << std::setprecision(17) << "a rate law that reads a table function of the time cannot be integrated past t=" << t << ": ";
-				if(finite) msg << maxFloorSteps << " steps of " << std::setprecision(3) << hmin << " in a row failed the error test";
-				else msg << "its propensity is not finite within " << std::setprecision(3) << hmin << " of there";
-				msg << ", so the rate is singular there";
+				msg << std::setprecision(17) << "A rate law that reads a table function of time cannot be integrated past t="
+				    << t << ": ";
+				if (finite) msg << maxFloorPanels << " panels in a row of length " << hmin << " failed the error test";
+				else msg << "its propensity is not finite within " << hmin << " of there";
+				msg << ", so the rate is singular there.";
 				throw std::runtime_error(msg.str());
 			}
 			h = std::max(hh * fac, hmin);
 		}
-		if(hh <= 2.0 * hmin && hh < tLim - t) {
-			if(++tinyPanels > maxTinyPanels) {
+		if (hh <= 2.0 * hmin && hh < tLim - t) {
+			if (++tinyPanels > maxTinyPanels) {
+				cerr << std::setprecision(17) << "Error!! A rate law that reads a table function of time makes no headway at t="
+				     << t << ": " << maxTinyPanels << " panels in a row shorter than " << 2.0 * hmin
+				     << ", so the rate is singular there." << endl;
 				std::ostringstream msg;
-				msg << std::setprecision(17) << "a rate law that reads a table function of the time makes no headway at t=" << t << ": "
-					<< maxTinyPanels << " integration steps in a row shorter than " << std::setprecision(3) << 2.0 * hmin
-					<< ", so the rate is singular there";
+				msg << std::setprecision(17) << "A rate law that reads a table function of time makes no headway at t="
+				    << t << ": " << maxTinyPanels << " panels in a row shorter than " << 2.0 * hmin
+				    << ", so the rate is singular there.";
 				throw std::runtime_error(msg.str());
 			}
 		} else {
 			tinyPanels = 0;
 		}
 
-		tp.fit(av, c);
-		const double span = hh * TimeTablePanel::integral(c, 1.0);
-		if(hazard + span >= hazardLeft) {
-			// The hazard reaches the draw inside this panel: solve for theta by
-			// Newton, kept inside a shrinking bracket (bisecting when a step
+		fitQuartic(av, c);
+		const double span = hh * quarticIntegral(c, 1.0);
+		if (hazard + span >= hazardLeft) {
+			// The draw is reached inside this panel: solve for theta by Newton's
+			// method, kept inside a shrinking bracket (bisecting when a step
 			// leaves it).
 			const double need = hazardLeft - hazard;
 			double lo = 0.0, hi = 1.0;
 			double th = need / span;
-			if(!(th > lo && th < hi)) th = 0.5; // NaN too
+			if (!(th > lo && th < hi)) th = 0.5; // NaN too
 			double thFire = hi;
-			for(int it=0; it<100; it++) {
-				const double g = hh * TimeTablePanel::integral(c, th) - need;
-				if(std::fabs(g) <= 1e-15 * std::max(1.0, hazardLeft)) { thFire = th; break; }
-				if(g > 0.0) hi = th; else lo = th;
+			for (int it = 0; it < 100; it++) {
+				const double g = hh * quarticIntegral(c, th) - need;
+				if (std::fabs(g) <= 1e-15 * std::max(1.0, hazardLeft)) { thFire = th; break; }
+				if (g > 0.0) hi = th; else lo = th;
 				thFire = hi;
-				if(hi - lo <= 1e-15) break;
-				const double dg = hh * TimeTablePanel::value(c, th);
+				if (hi - lo <= 1e-15) break;
+				const double dg = hh * quarticValue(c, th);
 				// The next Newton step is below theta's resolution.
-				if(dg > 0.0 && std::fabs(g) <= 1e-14 * dg) { thFire = th; break; }
+				if (dg > 0.0 && std::fabs(g) <= 1e-14 * dg) { thFire = th; break; }
 				double nt = dg > 0.0 ? th - g / dg : 0.5 * (lo + hi);
-				if(!(nt > lo && nt < hi)) nt = 0.5 * (lo + hi); // NaN too
+				if (!(nt > lo && nt < hi)) nt = 0.5 * (lo + hi); // NaN too
 				th = nt;
 			}
 			const double tau = thFire >= 1.0 ? s1 : t + thFire * hh;
 			timeTablePropensityAt(std::min(tau, readEnd));
 			current_time = tau;
 			hazardLeft = 0.0;
-			timeTableHazardStep = hNext;
+			timeTablePanel = hNext;
 			return tau;
 		}
 		hazard += span;
 		t = s1;
-		av[0] = av[n-1];
+		av[0] = av[panelNodes-1];
 		h = hNext;
 	}
 	current_time = tLim;
 	hazardLeft -= hazard;
-	timeTableHazardStep = h;
+	timeTablePanel = h;
 	return std::numeric_limits<double>::infinity();
 }
 
-double System::stepTo(double stoppingTime)
+bool System::advanceTimeTables(double tStop)
 {
-	while(current_time < stoppingTime)
-	{
-		// A table indexed by the time changes its value at its breakpoints
-		// whether or not anything fires (bngsim GH #892). The propensities were
-		// read again only after a firing, so a rate that is 0 until a later
-		// breakpoint never turned on, and one that was tiny turned on late. A
-		// draw that passes the next breakpoint is dropped there, the tables are
-		// read again and the waiting time is drawn anew, which is exact for a
-		// step table because the waiting time is memoryless. A breakpoint on
-		// the stopping time is read there: the next call starts on it and looks
-		// past it.
+	// Moves the clock to the next firing before tStop and returns true, with
+	// the propensities read there for getNextRxn(); or moves it to tStop and
+	// returns false.  A waiting time is drawn from the propensities at the
+	// clock.  A draw that passes the next breakpoint is dropped there, the
+	// tables are read again, and the waiting time is drawn anew, which is exact
+	// for a step table because the waiting time is memoryless.  Where a linear
+	// table ramps, the draw is spent along the integrated propensity instead.
+	// A draw that reaches tStop first is kept for the next call (stepTo), and a
+	// breakpoint on tStop is read there.
+	const double inf = std::numeric_limits<double>::infinity();
+	while (current_time < tStop) {
 		const double nextBreak = nextTimeBreakpoint(current_time);
-
-		// A linear table also moves between its breakpoints, and a propensity
-		// held at its last reading lagged the ramp wherever little fired: 100
-		// X(p~1) leaving at a rate that ramps from 0 stayed at 100 through t =
-		// 1, where the exact mean is 1.75 (bngsim GH #1179). Where one ramps,
-		// the state is fixed between firings, so the propensity moves with the
-		// clock alone and the next firing is where its integral reaches an
-		// Exp(1) draw, by the time-change theorem. The reaction is picked from
-		// the propensities read there. A call that stops inside a ramp leaves
-		// the rest of its draw to the next call; a breakpoint drops it, as it
-		// drops a waiting time, so a span only ever holds its own kind of draw.
 		const double panelCap = timeTablePanelCap(current_time, nextBreak);
-		if(panelCap < std::numeric_limits<double>::infinity()) {
-			if(!pendingStepEventValid) {
+		if (panelCap < inf) {
+			a_tot = selector->getCheckedAtot();
+			if (!pendingStepEventValid) {
 				pendingStepHazard = -log(rng_.random_open());
 				pendingStepEventValid = true;
 			}
-			const double segEnd = std::min(nextBreak, stoppingTime);
-			const double readEnd = segEnd == nextBreak
-				? std::nextafter(segEnd, -std::numeric_limits<double>::infinity()) : segEnd;
-			const double tau = nextTimeTableEvent(pendingStepHazard, segEnd, readEnd, panelCap);
-			if(tau > segEnd) {
-				if(segEnd == nextBreak) {
+			const double segEnd = std::min(nextBreak, tStop);
+			const double readEnd = segEnd == nextBreak ? std::nextafter(segEnd, -inf) : segEnd;
+			if (nextTimeTableFiring(pendingStepHazard, segEnd, readEnd, panelCap) > segEnd) {
+				if (segEnd == nextBreak) {
 					invalidateStepToCache();
-					timeTableHazardStep = 0.0;
-					refreshTimeDependentPropensities();
+					timeTablePanel = 0.0;
+					recompute_A_tot();
 				}
 				continue;
 			}
 			invalidateStepToCache();
-			if(!(a_tot > 0.0)) continue;   // within rounding of a rate that reads 0
+			if (!(a_tot > 0.0)) continue; // a rate that reads 0 there, within rounding
+			return true;
+		}
+
+		if (!pendingStepEventValid) {
+			a_tot = selector->getCheckedAtot();
+			if (a_tot > 0) {
+				pendingStepEventTime = current_time + (-log(rng_.random_open()) / a_tot);
+				pendingStepEventValid = true;
+			} else if (nextBreak <= tStop && nextBreak < inf) {
+				current_time = nextBreak;
+				recompute_A_tot();
+				continue;
+			} else {
+				if (tStop < inf) current_time = tStop;
+				return false;
+			}
+		}
+		if (pendingStepEventTime >= nextBreak && nextBreak <= tStop) {
+			current_time = nextBreak;
+			invalidateStepToCache();
+			recompute_A_tot();
+			continue;
+		}
+		if (pendingStepEventTime >= tStop) {
+			current_time = tStop;
+			return false;
+		}
+		current_time = pendingStepEventTime;
+		invalidateStepToCache();
+		return true;
+	}
+	return false;
+}
+
+double System::stepTo(double stoppingTime)
+{
+	refreshDirtyGlobalLocalFunctions();
+	if(!timeBreakpoints.empty()) {
+		// A rate law reads a table indexed by time (#142).  Read the tables
+		// at the clock, which equilibrate() or setCurrentTime() may have moved,
+		// and step across their breakpoints.
+		recompute_A_tot();
+		while(advanceTimeTables(stoppingTime)) {
 			double randElement = getNextRxn();
-			if(nextReaction == NULL) break;
+			// Nothing to fire: the total was left over from rounding.
+			if(nextReaction == NULL) continue;
 			globalEventCounter++;
 			nextReaction->fire(randElement);
 			replenishFixedSpecies();
-			refreshTimeDependentPropensities();
-			continue;
+			recompute_A_tot();
 		}
-
+		current_time = stoppingTime; return current_time;
+	}
+	while(current_time < stoppingTime)
+	{
 		if(!pendingStepEventValid) {
 			// Preserve the pending waiting-time draw across output boundaries so
 			// repeated stepTo() calls consume the same RNG stream as sim().
-			// Any total above 0 has a reaction to fire: read for the draw, the
-			// selector sums the propensities afresh where rounding could have
-			// left a_tot far from their sum (bngsim GH #1666), and it picks
-			// nothing where that sum is 0. A threshold of 1e-9 here, a rate in
-			// the model's own time unit, fired nothing in a model whose total
-			// was that small (bngsim GH #1672).
-			a_tot = selector->getAtotForDraw();
-			if(a_tot > 0.0) {
+			a_tot = selector->getCheckedAtot();
+			if(a_tot > 0) {
 				pendingStepEventTime =
 					current_time + (-log(rng_.random_open()) / a_tot);
 				pendingStepEventValid = true;
-			} else if(nextBreak <= stoppingTime) {
-				current_time = nextBreak;
-				refreshTimeDependentPropensities();
-				continue;
 			} else {
 				current_time = stoppingTime;
 				cout << "Total propensity is zero, no further rxns can fire in this step." << endl;
 				break;
 			}
-		}
-
-		if(pendingStepEventTime > nextBreak && nextBreak <= stoppingTime) {
-			current_time = nextBreak;
-			invalidateStepToCache();
-			refreshTimeDependentPropensities();
-			continue;
 		}
 
 		// Check if we've reached stopping time
@@ -1661,11 +1692,8 @@ double System::stepTo(double stoppingTime)
 		// Select and fire the next reaction
 		double randElement = getNextRxn();
 		if(nextReaction == NULL) {
-			// The selector found nothing to fire in the propensities summed
-			// afresh, so the waiting time was drawn from a stale total: draw
-			// again from the total it found.
 			invalidateStepToCache();
-			continue;
+			break;
 		}
 
 		current_time = pendingStepEventTime;
@@ -1679,7 +1707,11 @@ double System::stepTo(double stoppingTime)
 
 		// Recompute all propensities at each step to ensure time-dependent functions are updated correctly
 		if (hasTimeDependentFunctions) {
-			refreshTimeDependentPropensities();
+			unsigned int n_rxns = allReactions.size();
+			for(unsigned int r=0; r<n_rxns; r++) {
+				allReactions.at(r)->update_a();
+			}
+			recompute_A_tot();
 		}
 	}
 
@@ -1693,9 +1725,25 @@ void System::singleStep()
 	cout<<"  -System is at time: "<<this->current_time<<endl;
 	double delta_t = 0;
 
+	refreshDirtyGlobalLocalFunctions();
 	recompute_A_tot();
 	cout<<"  -total propensity (a_total) calculated as: "<<a_tot<<endl;
-	if(a_tot>0) delta_t = -log(rng_.random_open()) / a_tot;
+	double eventTime;
+	if(!timeBreakpoints.empty()) {
+		// A rate law reads a table indexed by time (#142): the next firing
+		// may come only past one of the tables' breakpoints.
+		const double startTime = current_time;
+		if(!advanceTimeTables(std::numeric_limits<double>::infinity())) {
+			cout<<"  -Total propensity is zero, no further rxns can fire."<<endl;
+			return;
+		}
+		eventTime = current_time;
+		delta_t = eventTime - startTime;
+	}
+	else if(a_tot>0) {
+		delta_t = -log(rng_.random_open()) / a_tot;
+		eventTime = current_time + delta_t;
+	}
 	else
 	{
 		//Otherwise, we can't react for the rest of this step
@@ -1706,9 +1754,13 @@ void System::singleStep()
 
 	cout<<" -calculated time step is: "<<delta_t<<" seconds";
 	double randElement = getNextRxn();
+	if(nextReaction == 0) {
+		cout<<"  -No reaction can fire."<<endl;
+		return;
+	}
 
 	//Increment time
-	current_time+=delta_t;
+	current_time = eventTime;
 
 	cout<<"  -Firing: "<<endl;
 	nextReaction->printDetails();;
@@ -1752,6 +1804,9 @@ void System::equilibrate(double duration, int statusReports)
 
 void System::addComplexToSpeciesObservables(Complex *c) {
 	if (!useComplex || c == NULL) return;
+	// Without on-the-fly observables a firing counts nothing either: the
+	// counts are made afresh at each output, from the complexes marked here.
+	if (!onTheFlyObservables) { c->setSpeciesObsDirty(); return; }
 	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
 		int matches = speciesObservables[i]->isObservable(c);
 		if (matches > 0) speciesObservables[i]->add(matches);
@@ -1760,6 +1815,7 @@ void System::addComplexToSpeciesObservables(Complex *c) {
 
 void System::removeComplexFromSpeciesObservables(Complex *c) {
 	if (!useComplex || c == NULL) return;
+	if (!onTheFlyObservables) { c->setSpeciesObsDirty(); return; }
 	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
 		int matches = speciesObservables[i]->isObservable(c);
 		if (matches > 0) speciesObservables[i]->subtract(matches);
@@ -1770,6 +1826,9 @@ void System::replenishFixedSpecies() {
 	if (!fixedSpeciesReplenishedInFiring) return;
 	fixedSpeciesReplenishedInFiring = false;
 	invalidateStepToCache();
+	// Replenishment updated observables, so a local function that reads a
+	// system observable is refreshed before the propensities are rebuilt.
+	refreshDirtyGlobalLocalFunctions();
 	recompute_A_tot();
 }
 
@@ -1798,7 +1857,8 @@ bool System::replenishFixedSpeciesInFiring() {
 				: mt->genDefaultMolecule();
 
 			mt->addMoleculeToRunningSystem(fresh);
-			// a free molecule is a complex of its own
+			// a free molecule is a complex of its own. Without complex bookkeeping
+			// the System keeps no complexes, and getComplex() would look one up.
 			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
 			updated = true;
 			current++;
@@ -1866,6 +1926,8 @@ void System::addConcentration(const string& speciesPattern, int count) {
 	for (int i = 0; i < count; i++) {
 		Molecule *mol = mt->genDefaultMolecule(getDefaultCompartment());
 		mt->addMoleculeToRunningSystem(mol);
+		// a new molecule is a complex of its own
+		addComplexToSpeciesObservables(mol->getComplex());
 	}
 	cout << "Added " << count << " copies of " << speciesPattern << endl;
 }
@@ -2488,6 +2550,21 @@ void System::printIndexAndNames()
 
 void System::addLocalFunction(LocalFunction *lf) {
 	localFunctions.push_back(lf);
+	if (lf != 0 && lf->dependsOnGlobalObservable())
+		hasGlobalDependentLocalFunctions = true;
+}
+
+
+void System::refreshDirtyGlobalLocalFunctions() {
+	if (!globalLocalFunctionsDirty) return;
+	// Clear first: evaluateOn() may update DOR propensities, which must not
+	// re-enter this refresh.
+	globalLocalFunctionsDirty = false;
+	for (unsigned int i = 0; i < localFunctions.size(); i++) {
+		LocalFunction *lf = localFunctions.at(i);
+		if (lf != 0 && lf->dependsOnGlobalObservable())
+			lf->refreshTypeIIValues();
+	}
 }
 
 
@@ -2647,7 +2724,111 @@ void System::setParameter(const string& name, double value) {
 		return;
 	}
 	this->paramMap[name]=value;
+	map<string, vector<string> >::const_iterator leftOut = rulesLeftOutAtZeroRate.find(name);
+	if (leftOut != rulesLeftOutAtZeroRate.end() && value != 0) {
+		cout<<"Warning! Parameter '"<<name<<"' is the rate of reaction rule";
+		if (leftOut->second.size() > 1) cout<<"s";
+		for (unsigned int r = 0; r < leftOut->second.size(); r++)
+			cout<<(r == 0 ? " " : ", ")<<"'"<<leftOut->second[r]<<"'";
+		cout<<", left out at load because the rate was zero. The new value does not reach it."<<endl;
+	}
 }
+void System::addRuleLeftOutAtZeroRate(const string& parameterName, const string& ruleName) {
+	rulesLeftOutAtZeroRate[parameterName].push_back(ruleName);
+}
+bool System::setCompartmentSizeParameter(const string& compartmentId, const string& parameterName) {
+	Compartment *comp = getCompartment(compartmentId);
+	if (comp == NULL || paramMap.find(parameterName) == paramMap.end()) return false;
+	comp->setSizeParameterName(parameterName);
+	return true;
+}
+
+set<string> System::functionsReachedFrom(const string& name) const {
+	// Depth-first search through the functions that name references.
+	set<string> visited;
+	vector<string> pending(1, name);
+	while (!pending.empty()) {
+		string current = pending.back();
+		pending.pop_back();
+		if (!visited.insert(current).second) continue;
+		map<string, vector<string> >::const_iterator it = functionReferences.find(current);
+		if (it != functionReferences.end()) {
+			pending.insert(pending.end(), it->second.begin(), it->second.end());
+		}
+	}
+	return visited;
+}
+
+bool System::functionReadsTime(const string& name) const {
+	set<string> reached = functionsReachedFrom(name);
+	for (set<string>::const_iterator it = reached.begin(); it != reached.end(); ++it) {
+		if (timeReadingFunctions.count(*it)) return true;
+	}
+	return false;
+}
+
+void System::addTimeTable(const string& name, const vector<double>& xs, bool linear) {
+	TimeTable table;
+	table.xs = xs;
+	table.linear = linear;
+	table.read = false;
+	timeTables[name] = table;
+}
+
+bool System::functionReadsTimeTable(const string& name) const {
+	set<string> reached = functionsReachedFrom(name);
+	for (set<string>::const_iterator it = reached.begin(); it != reached.end(); ++it) {
+		if (timeTables.count(*it)) return true;
+	}
+	return false;
+}
+
+void System::useTimeTablesReadBy(const string& functionName) {
+	if (timeTables.empty()) return;
+	set<string> reached = functionsReachedFrom(functionName);
+	bool added = false;
+	for (set<string>::const_iterator it = reached.begin(); it != reached.end(); ++it) {
+		map<string, TimeTable>::iterator tt = timeTables.find(*it);
+		if (tt == timeTables.end() || tt->second.read) continue;
+		tt->second.read = true;
+		added = true;
+		const vector<double> &xs = tt->second.xs;
+		// tfun_interpolate_value() reads a table listed in decreasing order,
+		// which only a file can give, from the other side: at one of its x
+		// values a step gives the value from before that time.  Such a table
+		// is read one ulp past each x instead.
+		const bool decreasing = xs.size() > 1 && xs[1] < xs[0];
+		double first = std::numeric_limits<double>::infinity();
+		double last = -first;
+		for (size_t i = 0; i < xs.size(); i++) {
+			const double x = decreasing
+				? std::nextafter(xs[i], std::numeric_limits<double>::infinity()) : xs[i];
+			timeBreakpoints.push_back(x);
+			first = std::min(first, x);
+			last = std::max(last, x);
+		}
+		// A linear table moves between its first and last x, and holds its
+		// end values outside them.
+		if (tt->second.linear && first < last) linearTimeRamps.push_back(std::make_pair(first, last));
+	}
+	if (!added) return;
+	std::sort(timeBreakpoints.begin(), timeBreakpoints.end());
+	timeBreakpoints.erase(std::unique(timeBreakpoints.begin(), timeBreakpoints.end()),
+		timeBreakpoints.end());
+}
+
+void System::updateCompartmentSizesFromParameters() {
+	for (map<string, Compartment*>::iterator it = compartments.begin(); it != compartments.end(); ++it) {
+		Compartment *comp = it->second;
+		if (comp == NULL) continue;
+		const string& name = comp->getSizeParameterName();
+		if (!name.empty()) {
+			map<string, double>::const_iterator param = paramMap.find(name);
+			if (param != paramMap.end()) comp->setSize(param->second);
+		}
+	}
+}
+
 void System::updateSystemWithNewParameters() {
 	invalidateStepToCache();
 
@@ -2670,12 +2851,19 @@ void System::updateSystemWithNewParameters() {
 	}
 
 	this->evaluateAllLocalFunctions();
+	this->updateCompartmentSizesFromParameters();
+	for (unsigned int r = 0; r < allReactions.size(); r++) {
+		allReactions.at(r)->refreshZeroOrderVolumeFactor();
+		allReactions.at(r)->refreshReactantVolumeFactor();
+	}
 
 
 	//Update all reactions
 	unsigned int n_rxns = allReactions.size();
 	for(unsigned int r=0; r<n_rxns; r++) {
 		allReactions.at(r)->resetBaseRateFromSystemParamter();
+		if (allReactions.at(r)->usesZeroOrderVolumeScaling())
+			allReactions.at(r)->update_a();
 	}
 
 

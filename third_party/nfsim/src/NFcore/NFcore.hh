@@ -451,6 +451,11 @@ namespace NFcore
 			static void validateOutputName(const string &name);
 			bool isUsingComplex() { return useComplex; };   // NETGEN -- is this needed?
 			void setUsingComplex(bool val);  // Added to enable auto-enabling complex bookkeeping for Species observables
+			/* Whether a firing can change matches anywhere in a complex, through
+			 * a rule or Molecules observable with a disjoint pattern such as
+			 * A().B(), or a MoveConnected transport, so that traversal of the
+			 * products must not stop at a fixed depth. */
+			bool needsWholeComplexTraversal() const;
 			bool isOutputtingBinary() { return useBinaryOutput; };
 			double getCurrentTime() const { return current_time; };
 			double *getCurrentTimePointer() { return &current_time; };
@@ -461,15 +466,21 @@ namespace NFcore
 			void setHasTimeDependentFunctions(bool val) { hasTimeDependentFunctions = val; }
 			bool getHasTimeDependentFunctions() const { return hasTimeDependentFunctions; }
 
-			// The breakpoints of every table indexed by the time (bngsim GH #892).
-			// stepTo() reads the tables again at each one, whether or not a
-			// reaction has fired since: a table refreshed only when something
-			// fires never turned on a rate that was 0 at the start. A linear
-			// table moves between them too, so where one ramps stepTo()
-			// integrates the propensity across the ramp (bngsim GH #1179).
-			void addTimeBreakpoints(const vector<double> &xs, bool linear);
-			double nextTimeBreakpoint(double t) const;
-			void refreshTimeDependentPropensities();
+			/* Functions that read time(), directly or through another function.
+			   NFinput refuses a rate law that uses one (RuleWorld/nfsim#112). */
+			void markFunctionReadsTime(const string& name) { timeReadingFunctions.insert(name); }
+			void addFunctionReference(const string& name, const string& referenced) {
+				functionReferences[name].push_back(referenced);
+			}
+			bool functionReadsTime(const string& name) const;
+
+			/* Tables (TFUN) indexed by time.  A table changes its value at its
+			   breakpoints whether or not a reaction fires, so for each table a
+			   rate law reads, the simulation loops stop at its breakpoints, and
+			   where a linear one ramps, integrate the propensity (#142). */
+			void addTimeTable(const string& name, const vector<double>& xs, bool linear);
+			bool functionReadsTimeTable(const string& name) const;
+			void useTimeTablesReadBy(const string& functionName);
 
 			int getMolObsCount(int moleculeTypeIndex, int observableIndex) const;
 			Observable * getObservableByName(const string& obsName);
@@ -486,6 +497,7 @@ namespace NFcore
 			/* Compartment management for cBNGL */
 			Compartment * getCompartment(string id) const;
 			void addCompartment(Compartment* comp);
+			bool hasStaticUnitSizedCompartments() const;
 			int getNumCompartments() const { return compartments.size(); }
 			Compartment * getDefaultCompartment() const;  // For backwards compatibility
 
@@ -498,6 +510,7 @@ namespace NFcore
 
 			ReactionClass *getReaction(int rIndex) { return allReactions.at(rIndex); };
 			vector <ReactionClass *> getAllReactions () { return allReactions; };
+			int getNumOfReactions() const { return (int)allReactions.size(); };
 			ReactionClass * getReactionByName(string name);
 
 			MoleculeType * getMoleculeType(int mtIndex) { return allMoleculeTypes.at(mtIndex); };
@@ -588,6 +601,13 @@ namespace NFcore
 			int getNumOfSpeciesObs() const;
 			Observable * getSpeciesObs(int index) const;
 
+			// Count a complex into, or out of, the observables counted per
+			// complex (Species observables, and Molecules observables with a
+			// {MatchOnce} pattern), for a complex added or taken out between
+			// firings. A firing counts its own complexes.
+			void addComplexToSpeciesObservables(Complex *c);
+			void removeComplexFromSpeciesObservables(Complex *c);
+
 			void saveConcentrations();
 			void resetConcentrations();
 			void addConcentration(const string& speciesPattern, int count);
@@ -649,7 +669,10 @@ namespace NFcore
 			 * updateConnectedRxnMembership under -connect).
 			 *
 			 * A reaction whose rate reads no observable is updated as before, and
-			 * a system with no reaction that reads one has no such span. */
+			 * a system with no reaction that reads one has no such span.
+			 *
+			 * Setup and resetConcentrations use the same hold, and end it with
+			 * dropDeferredFiringPropensityUpdates() (issue #162). */
 			void noteObservableDependentReaction() { hasObservableDependentReactions = true; }
 			void beginDeferredFiringPropensityUpdates();
 			bool holdFiringPropensityUpdate(ReactionClass *r) {
@@ -658,20 +681,31 @@ namespace NFcore
 			}
 			void endDeferredFiringPropensityUpdates();
 			/* Setup counts the seed molecules into the observables one at a
-			 * time (MoleculeType::prepareForSimulation), and a restore takes
-			 * every molecule out of them one at a time before setup counts the
-			 * saved ones back (SystemSnapshot::restore). Those counts are of no
-			 * state the system is in either: kb*(A - thr) is negative at A = 1,
-			 * and a model that starts at A = 100 and thr = 50 was refused there
-			 * (RuleWorld/nfsim#162). Both hold the same updates. Setup computes
-			 * every rate from the counted state (recompute_A_tot()), so its
-			 * hold ends here, without computing what it held. */
+			 * time (MoleculeType::prepareForSimulation), and resetConcentrations
+			 * takes every molecule out of them one at a time before setup
+			 * counts the saved ones back (SystemSnapshot::restore). Those
+			 * counts are of no state the system is in either: kb*(A - thr) is
+			 * negative at A = 1, and a model that starts at A = 100 with
+			 * thr = 50 was refused at setup (issue #162). Both hold the same
+			 * updates, and end the hold here, without computing what it held.
+			 * Each held reaction keeps a stale propensity, and so does the
+			 * selector, until setup's recompute_A_tot() computes every rate
+			 * from the counted state; a restore reaches it through the setup
+			 * that follows. So this is safe only where a full recompute, or a
+			 * new selector, comes before the next reaction is selected. */
 			void dropDeferredFiringPropensityUpdates();
 
 
 
 
 			void evaluateAllLocalFunctions();
+			/* Mark cached local-function values stale after a system observable
+			 * they read has changed; the refresh is deferred to the end of the
+			 * current reaction firing (ruleworld/nfsim#104). */
+			void markGlobalLocalFunctionsDirty() {
+				if (hasGlobalDependentLocalFunctions) globalLocalFunctionsDirty = true;
+			}
+			void refreshDirtyGlobalLocalFunctions();
 
 
 			void addObservableForOutput(Observable *o);
@@ -720,15 +754,6 @@ namespace NFcore
 			bool replenishFixedSpeciesInFiring();
 			void replenishFixedSpecies();
 
-			/* Count a complex into, or out of, every Species observable, and
-			 * update (or hold, in a span) the rates that read one. For a
-			 * molecule added to or taken out of a running system outside a
-			 * firing: MoleculeType::addMoleculeToRunningSystem and
-			 * removeMoleculeFromRunningSystem update Molecules observables
-			 * only. Count a complex out before it is changed. */
-			void addComplexToSpeciesObservables(Complex *c);
-			void removeComplexFromSpeciesObservables(Complex *c);
-
 
 			//For moleculeTypes to do a quick lookup and see where a particular reaction
 			//is mapped to.  This is an optimization....
@@ -743,6 +768,16 @@ namespace NFcore
 			double getParameter(const string& name);
 			double* getParameterPtr(const string& name);
 			void setParameter(const string& name, double value);
+			bool setCompartmentSizeParameter(const string& compartmentId, const string& parameterName);
+
+			// Parameters that may be changed after load. A rule whose rate is
+			// zero at load is kept only if its rate is read from one of these;
+			// any other such rule is left out, and recorded so that a later
+			// setParameter of its rate can say that it has no effect.
+			void setChangeableParameters(const set<string>& names) { changeableParameters = names; }
+			bool isChangeableParameter(const string& name) const { return changeableParameters.count(name) > 0; }
+			void addRuleLeftOutAtZeroRate(const string& parameterName, const string& ruleName);
+			void updateCompartmentSizesFromParameters();
 			void updateSystemWithNewParameters();
 			void printAllParameters();
 
@@ -933,17 +968,6 @@ namespace NFcore
 			void setNFsimV1143Compatibility(bool value) { this->nfsimV1143Compatibility = value; }
 			bool getNFsimV1143Compatibility() const { return nfsimV1143Compatibility; }
 
-			// When true, reaction rules whose base rate is exactly zero at parse
-			// time are still registered with the System (instead of being dropped
-			// by NFinput). Their propensity is zero, so trajectories are
-			// unchanged — but keeping the reaction means a later setParameter()
-			// that raises the rate can activate it. bngsim's stateful session API
-			// (set_param after initialize) relies on this; the upstream default of
-			// dropping zero-rate rules assumes rates never change at runtime. See
-			// bngsim GH #44.
-			void setKeepZeroRateReactions(bool value) { this->keepZeroRateReactions = value; }
-			bool getKeepZeroRateReactions() const { return keepZeroRateReactions; }
-
 			void setMaxCpuTime(double time) { max_cpu_time = time; };
 
 			clock_t start,finish;
@@ -993,20 +1017,28 @@ namespace NFcore
 		    bool outputEventCounter; /*< set to true to output the cumulative number of events at each output step */
 
 			bool hasTimeDependentFunctions;
-			vector<double> timeBreakpoints; /*< sorted, distinct; see addTimeBreakpoints() */
-			vector< pair<double,double> > linearTimeRamps; /*< first and last breakpoint of each linear table indexed by the time */
+			set<string> timeReadingFunctions; /* functions whose expression reads time() */
+			set<string> changeableParameters; /* parameters that may be changed after load */
+			map<string, vector<string> > rulesLeftOutAtZeroRate; /* rate parameter -> rules left out at load */
+			map<string, vector<string> > functionReferences; /* function -> functions it references */
+			set<string> functionsReachedFrom(const string& name) const;
+			struct TimeTable { vector<double> xs; bool linear; bool read; };
+			map<string, TimeTable> timeTables; /* every table indexed by time, by function name */
+			vector<double> timeBreakpoints; /* sorted, distinct: the breakpoints of the tables rate laws read */
+			vector< pair<double,double> > linearTimeRamps; /* the first and last breakpoint of each linear one */
+			double nextTimeBreakpoint(double t) const;
 			double timeTablePanelCap(double t, double nextBreak) const;
 			double timeTablePropensityAt(double t);
-			double nextTimeTableEvent(double &hazardLeft, double tLim, double readEnd, double hmax);
+			double nextTimeTableFiring(double &hazardLeft, double tLim, double readEnd, double hmax);
+			bool advanceTimeTables(double tStop);
 		    bool anyRxnTagged; /*< sets whether any reaction is tagged for output when it fires */
 		    bool connectivityFlag; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
 		    bool nfsimV1143Compatibility = false; /* Preserve NFsim v1.14.3 selector double-draw behavior */
-		    bool keepZeroRateReactions = false; /* Keep zero-base-rate rules in the System so a later setParameter can activate them (bngsim GH #44) */
-		    bool trackConnected; /* Whether to track connected reactions after each reaction firing. Useful for debugging */
-		    bool printConnected; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
+		    bool trackConnected = false; /* Whether to track connected reactions after each reaction firing. Useful for debugging */
+		    bool printConnected = false; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
 			bool outputMoleculeTypesFile; /* Output molecule types (default: false) */
 			bool outputRxnFiringCountsFile; /* Output reaction firing counts (default: false) */
-		    bool trackRxnNumber; /* Whether to track reaction numbers instead of names for minimizing file size */
+		    bool trackRxnNumber = false; /* Whether to track reaction numbers instead of names for minimizing file size */
 		    double lastRxnTime; /* Time when the last reaction was fired */
 			bool reactionTrackingEnabled = false; /* tells if reaction tracking is on, for rxnlog argument */
 
@@ -1048,6 +1080,8 @@ namespace NFcore
 			//vector <FunctionReference *> functionReferences;
 			vector <GlobalFunction *> globalFunctions;    /*!< container of all global functions available to the system */
 			vector <LocalFunction *> localFunctions;      /*!< container of all local functions available to the system */
+			bool hasGlobalDependentLocalFunctions = false;
+			bool globalLocalFunctionsDirty = false;
 			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
 
 			vector <CompositeFunction *> compositeFunctions;
@@ -1063,7 +1097,7 @@ namespace NFcore
 			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
 			double pendingStepEventTime = 0.0; /*< absolute event time for cached stepTo() draw */
 			double pendingStepHazard = 0.0; /*< where a linear time table ramps, the cached draw's hazard still to spend */
-			double timeTableHazardStep = 0.0; /*< the last integration panel's length there; 0 starts at the cap */
+			double timeTablePanel = 0.0; /*< the last integration panel's length there; 0 starts at the cap */
 			// max CPU time for simulation
 			double max_cpu_time;
 
@@ -1454,6 +1488,13 @@ namespace NFcore
 
 			vector <ReactionClass *> reactions; /* List of reactions that this type can be involved with */
 			vector <int> reactionPositions;   /* the position in the reaction for this type of molecule */
+			/* For each fired reaction (by rxnId), the indices into 'reactions' of the
+			 * entries connected to it, in native order. Built on first use by
+			 * updateConnectedRxnMembership so that -connect visits only connected
+			 * reactions while keeping the order of a full membership refresh. */
+			vector < vector <int> > connectedReactionIndices;
+			vector <char> connectedReactionIndicesBuilt;
+			unsigned int connectedReactionIndicesSize = 0;
 			vector <int> reactionMappingIndices;
 			int reactionMappingCount;
 			vector <CompactPartnerPool *> compactPartnerPools;
@@ -1542,7 +1583,7 @@ namespace NFcore
 			
 			/* Compartment accessors for cBNGL */
 			Compartment* getCompartment() const { return compartment; }
-			void setCompartment(Compartment* comp) { compartment = comp; }
+			void setCompartment(Compartment* comp);
 			string getCompartmentId() const;
 
 			////////////////////////////////////////////////////////////////////////
@@ -1603,12 +1644,6 @@ namespace NFcore
 					return emptyMappingSet;
 				}
 				return rxnListMappingId2[mappingIndex];
-			}
-
-			/* How many mapping sets in reaction list rxnIndex are rooted at this
-			 * molecule, without the copy getRxnListMappingSet() makes. */
-			int getRxnListMappingCount(int rxnIndex) const {
-				return (int)rxnListMappingId2[rxnIndex].size();
 			}
 
 			bool setRxnListMappingId(int rxnIndex, int rxnListMappingId) {
@@ -1944,12 +1979,17 @@ namespace NFcore
 			string getName() const { return name; };
 			int getFireCounter() const { return fireCounter; };
 			double getBaseRate() const { return baseRate; };
+			string getBaseRateParameterName() const { return baseRateParameterName; };
 			int getRxnType() const { return reactionType; };
 
 			MoleculeType *getMoleculeTypeOfReactantTemplate(int pos) const;
 			void setBaseRate(double newBaseRate,string newBaseRateName);
-			void scaleBaseRate(double factor);
 			virtual void resetBaseRateFromSystemParamter();
+			void applyZeroOrderVolumeScaling(Compartment* productCompartment);
+			void refreshZeroOrderVolumeFactor();
+			void setReactantVolumeCompartments(const vector<Compartment*>& compartments);
+			void refreshReactantVolumeFactor();
+			bool usesZeroOrderVolumeScaling() const { return zeroOrderVolumeScaling; }
 
 			void setTraversalLimit(int limit) { this->traversalLimit = limit; };
 
@@ -2135,9 +2175,29 @@ namespace NFcore
 				return (reactantIndex < n_reactants) ? contextCountsPerComplex[reactantIndex] : false;
 			}
 
-			/* How many of this reaction's matches for reactant `reactantIndex` are
-			 * rooted in the complex that holds molecule m; see deletesWholeComplex. */
+			/* How many of this reaction's matches for reactant `reactantIndex`
+			 * lie in the complex that holds molecule m; see deletesWholeComplex. */
 			int countMatchesInComplex(unsigned int reactantIndex, Molecule *m);
+
+			/* The list or tree that holds the matches of reactant r. */
+			virtual ReactantContainer *getReactantContainer(unsigned int r) const { return 0; }
+
+			/* NFinput splits a rule with a symmetric component in its reaction
+			 * centre into one reaction per permutation (name_sym1, _sym2, ...).
+			 * Each holds its own share of the matches of a reactant whose
+			 * components it permutes, so fire() counts such a reactant over the
+			 * permutations that differ from this one in that reactant alone:
+			 * siblings[k] lists them for reactant k (this reaction not among
+			 * them). */
+			void setPermutationSiblings(const vector < vector <ReactionClass *> > &siblings) {
+				permutationSiblings = siblings;
+			}
+
+			/* Whether fire() may thin a reactant counted once per match back to
+			 * once per complex (see deletesWholeComplex).  Thinning gives each
+			 * complex the rate of one match only when the rate law is linear in
+			 * the reactant's count; a Michaelis-Menten law is not. */
+			virtual bool canThinToOncePerComplex() const { return true; }
 
 
 			void setRxnId(int rxnId) { this->rxnId = rxnId; };
@@ -2178,6 +2238,21 @@ namespace NFcore
 			// Called from within Transformation Set to check connectivity
 			bool areMoleculeTypeAndComponentPresent(MoleculeType * mt, int cIndex);
 			bool isTemplateCompatible(TemplateMolecule * t);
+			bool isTemplateCompatibleWithSharedComponent(TemplateMolecule * t);
+			/* Whether this rule's matches or reactant counts depend on which
+			 * complex each molecule is in, not only on the molecule's neighbors. */
+			bool dependsOnComplexMembership() const;
+			/* Whether the rule's propensity depends on bonds inside a complex,
+			 * not only on which complex each molecule is in. */
+			bool dependsOnComplexTopology() const;
+			/* Whether a reactant pattern joins molecules with '.' but no bond,
+			 * as in A().B(). */
+			bool hasDisjointReactantPattern() const;
+			/* Whether the rule has reactants but no recorded templates, so the
+			 * connectivity matrix cannot reason about it. */
+			bool lacksConnectivityTemplates() const;
+			/* Whether the rule moves a whole complex to another compartment. */
+			bool hasMoveConnectedTransform() const;
 			bool isDirectProductMolecule(Molecule *molecule,
 					bool compactDirectProducts) const;
 
@@ -2199,6 +2274,13 @@ namespace NFcore
 
 			double baseRate;
 			string baseRateParameterName;
+			Compartment* zeroOrderCompartment = 0;
+			bool zeroOrderVolumeScaling = false;
+			double zeroOrderUnscaledBaseRate = 0.0;
+			double reactantVolumeConversionFactor = 1.0;
+			double reactantUnscaledBaseRate = 0.0;
+			bool reactantVolumeScaling = false;
+			vector<Compartment*> reactantVolumeCompartments;
 			double a;
 			unsigned int fireCounter;
 			unsigned long long deferredMembershipUpdateGeneration = 0;
@@ -2263,15 +2345,27 @@ namespace NFcore
 			 * complex id -1 and there is no way to tell the cases apart. */
 			bool *contextCountsPerComplex;
 
-			/* True for a reactant the rule deletes as a whole species (no
-			 * DeleteMolecules), which removes the complex the match sits in.
-			 * BioNetGen gives that one reaction per complex at the rule's rate, however
+			/* True for a reactant the rule deletes as a whole species (a Delete
+			 * with no DeleteMolecules), which removes the complex its match sits
+			 * in.  BioNetGen counts such a reactant once per complex, however
 			 * many matches the complex holds, since every match deletes the same
-			 * species.  The reactant list holds one mapping set per match, so the
-			 * propensity counts such a complex once per match; fire() thins it back
-			 * to once per complex, as it does a MatchOnce reactant.  Counted by
-			 * traversal, so it does not need complex bookkeeping (bngsim #1525). */
+			 * species; MatchOnce asks for the same counting.  The reactant list
+			 * holds one mapping set per match, so the propensity counts a complex
+			 * once per match, and fire() thins a pick back to once per complex;
+			 * see thinsToOncePerComplex(). */
 			bool *deletesWholeComplex;
+
+			/* Per reactant, the other reactions NFinput made from this one's
+			 * rule that permute only that reactant; see setPermutationSiblings(). */
+			vector < vector <ReactionClass *> > permutationSiblings;
+
+			/* Whether fire() thins a pick of reactant r to once per complex: it
+			 * is deleted whole or carries MatchOnce, and is not already counted
+			 * per complex (contextCountsPerComplex) or a population. */
+			bool thinsToOncePerComplex(unsigned int r) const {
+				return (deletesWholeComplex[r] || matchOncePerReactant[r]) &&
+						!contextCountsPerComplex[r] && !isPopulationType[r];
+			}
 
 			/* if population reactants are identical, this is the discrete
 			 * count correction for calculating the ratelaw
@@ -2283,6 +2377,20 @@ namespace NFcore
 			*/
 			vector<MappingSet*> symmetricMappingSet;
 			bool comparisonResult;
+
+			/* Per reactant, whether a molecule can match its pattern in more than
+			 * one way that the rule tells apart, at a symmetric component (see
+			 * TemplateMolecule::compareAll()). */
+			vector<bool> reactantMayFork;
+
+			/* Maps m onto reactant reactantPos in every way the rule tells apart,
+			 * and leaves rl holding one mapping set per match: those m held
+			 * already are kept, and the rest go. */
+			void updateListMatches(Molecule *m, unsigned int reactantPos,
+					ReactantList *rl, int rxnIndex);
+
+			/* Takes every match m holds at rxnIndex out of rc. */
+			void removeAllMatches(Molecule *m, int rxnIndex, ReactantContainer *rc);
 			/* Compact EnergyPattern reactions have a tiny endpoint set; keep that
 			 * set contiguous and retain the hash set for large connected products. */
 			vector<Molecule *> directProductMoleculeList;

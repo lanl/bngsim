@@ -9,6 +9,26 @@
 using namespace std;
 using namespace NFcore;
 
+
+// The mapping a local function of species scope is read at: the head's.  The
+// function's value is kept on the molecules of the head template's type (see
+// the calls to addTypeIMoleculeDependency() below).  When it changes, each of
+// them is given the new value and then re-evaluates the matches it heads
+// (Molecule::updateDORRxnValues), so the head's copy is current when its
+// matches are re-evaluated and another molecule's copy may not be.  Since #171
+// the head is a template the rule changes, and one the rule only tags is
+// passed over (#165), so the tag can be on another molecule than the head.
+// Read at the tag, the function threw a LocalFunctionException at every
+// evaluation when the tagged molecule was of another type, which DORRxnClass
+// caught and DOR2RxnClass did not, and gave a stale rate when it was not
+// (#173).  Every map generator of the head maps the head molecule, which is in
+// the species the tag names.
+static int speciesScopeMapping(TemplateMolecule *head, int tagMapping)
+{
+	if(head->getN_mapGenerators()==0) return tagMapping;
+	return (int)head->getMapGenerator(0)->getMappingIndex();
+}
+
 namespace {
 
 /* Species are loaded before reaction rules, so compact EnergyPattern rules
@@ -121,6 +141,9 @@ DORRxnClass::DORRxnClass(
 					argIndexIntoMappingSet[i] =  k;
 					argMappedMolecule[i] = 0;
 					argScope[i] = lfr->getFunctionScope();
+					if(argScope[i]==LocalFunction::SPECIES) {
+						argIndexIntoMappingSet[i] = speciesScopeMapping(reactantTemplates[DORreactantIndex],k);
+					}
 
 					hasMatched[k]=true;
 					match=true;
@@ -267,36 +290,16 @@ void DORRxnClass::remove(Molecule *m, unsigned int reactantPos)
 {
 	if(reactantPos==(unsigned)this->DORreactantIndex) {
 
-		// handle the DOR reactant
+		// handle the DOR reactant; m can hold more than one match
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			reactantTree->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,reactantTree);
 	} else {
 
 		// handle it normally...
 		ReactantList *rl = reactantLists[reactantPos];
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,rl);
 	}
-}
-
-int DORRxnClass::checkForCollision(Molecule *m, MappingSet* ms, int rxnIndex){
-	
-	const MappingIdSet& tempSet = m->getRxnListMappingSet(rxnIndex);
-	for(MappingIdSet::const_iterator it= tempSet.begin();it!= tempSet.end(); ++it){
-		MappingSet* ms2 = reactantTree->getMappingSet(*it);
-		if(MappingSet::checkForEquality(ms,ms2)){
-			return *it;
-		}
-	}
-	return -1;
-
-
 }
 
 bool DORRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
@@ -316,126 +319,21 @@ bool DORRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 
 
 		if(reactantTree->getHasClonedMappings()) {
-			while(m->getRxnListMappingId(rxnIndex)>=0) {
-				reactantTree->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->deleteRxnListMappingId(rxnIndex,m->getRxnListMappingId(rxnIndex));
-			}
+			removeAllMatches(m,rxnIndex,reactantTree);
 		}
-		//JJT: keep a list containing those mapping sets that will be deleted
+		//The matches m held go, and each match found now goes in with its rate
+		//factor evaluated afresh, a match m already held included: a tag on a
+		//molecule other than m may read a value that has changed since
 		MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
-		symmetricMappingSet.clear();
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			/* JJT: this branch contains those reactions for which a reaction and a molecule had been mapped together before
-			*  in a previous cycle. However it is not sufficient to just check if they still mapped, it is necessary to see if 
-			*  they still map the same way
-			*  or whether some of the mappings are still valid (or there are new mappings to this reation from molecule <m>)
-			*/
-			
-			MappingSet *ms = reactantTree->pushNextAvailableMappingSet();
-
-			comparisonResult = reactantTemplates[reactantPos]->compare(m,reactantTree,ms,false,&symmetricMappingSet);
-
-			if(!comparisonResult) {
-				reactantTree->removeMappingSet(ms->getId());
-				//JJT: removes any symmetric mapping sets that might have been added since we are not using them
-				for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
-					reactantTree->removeMappingSet((*it)->getId());
-				}
-			} else {
-				//JJT: checking if the mapping set we found is new 
-				if (symmetricMappingSet.size() >0){
-					//JJT: delete ms since symmetricMappingSet contains all the mapping information we need
-					reactantTree->removeMappingSet(ms->getId());
-					for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
-						int mapIndex = checkForCollision(m,*it,rxnIndex);
-						if(mapIndex >= 0){
-							//JJT: the agent already contains this mapping, so keep  the old one
-							deleteMs.erase(mapIndex);
-							reactantTree->removeMappingSet((*it)->getId());
-						}
-						else{
-							//JJT: new mapping and we are keeping it, so evaluate the function and confirm the push
-							double localFunctionValue = this->evaluateLocalFunctions(*it);
-
-							reactantTree->confirmPush((*it)->getId(),localFunctionValue);
-							m->setRxnListMappingId(rxnIndex,(*it)->getId());
-						}
-
-					}
-
-
-				}
-				else{
-					/*int mapIndex = checkForCollision(m,ms,rxnIndex);
-					if(mapIndex >= 0){
-						deleteMs.erase(mapIndex);
-						reactantTree->removeMappingSet(ms->getId());
-						if (deleteMs.size() == 0)
-							break;
-					}
-					else{*/
-						//m->setRxnListMappingId(rxnIndex,-1);
-						//JJT: If instead the mapping information is a single mapping contained in <ms>...
-						double localFunctionValue = this->evaluateLocalFunctions(ms);
-						reactantTree->confirmPush(ms->getId(),localFunctionValue);
-						m->setRxnListMappingId(rxnIndex,ms->getId());
-						//deleteMs.clear()
-					}
-				
-			}
-
-			for(MappingIdSet::iterator it=deleteMs.begin();it!=deleteMs.end(); ++it){
-				m->deleteRxnListMappingId(rxnIndex,*it);
-				reactantTree->removeMappingSet(*it);
-			}
-
-				//if(!comparisonResult.second)
-				//	break;
-
-			
-			//delete all mappings that were no longer found to match between a molecule and a species
-
-		} else {
-			MappingSet *ms = reactantTree->pushNextAvailableMappingSet();
-
-			comparisonResult = reactantTemplates[reactantPos]->compare(m,reactantTree,ms,false,&symmetricMappingSet);
-			if(!comparisonResult) {
-				reactantTree->removeMappingSet(ms->getId());
-			} else {
-				if (symmetricMappingSet.size() >0){
-					reactantTree->removeMappingSet(ms->getId());
-					for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
-						int mapIndex = checkForCollision(m,*it,rxnIndex);
-						if(mapIndex >= 0){
-							//the agent already contains this mapping
-							reactantTree->removeMappingSet((*it)->getId());		
-						}
-						else{
-							//we are keeping it, so evaluate the function and confirm the push
-							double localFunctionValue = this->evaluateLocalFunctions(*it);
-							reactantTree->confirmPush((*it)->getId(),localFunctionValue);
-							m->setRxnListMappingId(rxnIndex,(*it)->getId());
-						}
-
-					}
-				}
-				else{
-					double localFunctionValue = this->evaluateLocalFunctions(ms);
-					reactantTree->confirmPush(ms->getId(),localFunctionValue);
-					m->setRxnListMappingId(rxnIndex,ms->getId());
-					
-				}
-
-				//if(!comparisonResult.second)
-				//	break;
-
-				//m->printDetails();
-				//we are keeping it, so evaluate the function and confirm the push
-				//double localFunctionValue = this->evaluateLocalFunctions(ms);
-				//reactantTree->confirmPush(ms->getId(),localFunctionValue);
-				//m->setRxnListMappingId(rxnIndex,ms->getId());
-			}
-
+		comparisonResult = reactantTemplates[reactantPos]->compareAll(m,reactantTree,symmetricMappingSet);
+		for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
+			double localFunctionValue = this->evaluateLocalFunctions(*it);
+			reactantTree->confirmPush((*it)->getId(),localFunctionValue);
+			m->setRxnListMappingId(rxnIndex,(*it)->getId());
+		}
+		for(MappingIdSet::iterator it=deleteMs.begin();it!=deleteMs.end(); ++it){
+			m->deleteRxnListMappingId(rxnIndex,*it);
+			reactantTree->removeMappingSet(*it);
 		}
 	} else {
 
@@ -444,19 +342,15 @@ bool DORRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
 
 		if(rl->getHasClonedMappings()) {
-			/*if(m->getRxnListMappingId(rxnIndex)>=0) {
-				rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-			}*/
-			//JJT: accounting for the fact that we can now have multiple mappings
-			while(m->getRxnListMappingId(rxnIndex)>=0) {
-				rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->deleteRxnListMappingId(rxnIndex,m->getRxnListMappingId(rxnIndex));
-			}
+			removeAllMatches(m,rxnIndex,rl);
 		}
 
 		//Here we get the standard update...
-		if(m->getRxnListMappingId(rxnIndex)>=0) //If we are in this reaction...
+		if(reactantMayFork[reactantPos]) {
+			//m can hold more than one match (see BasicRxnClass::tryToAdd())
+			updateListMatches(m,reactantPos,rl,rxnIndex);
+		}
+		else if(m->getRxnListMappingId(rxnIndex)>=0) //If we are in this reaction...
 		{
 			if(!reactantTemplates[reactantPos]->compare(m)) {
 				rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
@@ -504,11 +398,11 @@ int DORRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 		         : reactantTree->size();
 	}
 
-	// contextCountsPerComplex counts a reactant the rule never transforms once per
-	// complex, which is how BNG counts one.  A MatchOnce reactant is counted per
-	// match, like any other, and fire() thins it to once per complex: this count
-	// never collapsed it, since a list is only noted as able to share a complex
-	// for a context reactant (bngsim issue #1525).
+	// contextCountsPerComplex counts a reactant the rule never transforms once
+	// per complex, which is how BNG counts one.  A MatchOnce reactant is counted
+	// once per match like any other, and fire() thins a pick of it back to once
+	// per complex.  (This count never collapsed it: a list notes that its matches
+	// may share a complex only for a context reactant.)
 	if (contextCountsPerComplex[reactantIndex] && !isPopulationType[reactantIndex]) {
 		return countDistinctComplexes(reactantLists[reactantIndex]);
 	}
@@ -1623,7 +1517,7 @@ void EnergyRxnClass::pickMappingSets(double random_A_number) const
 
 	int partnerCount = partnerPool == 0 ? 0 : partnerPool->size();
 	if (partnerCount == 0) return;
-	int partnerIndex = NFutil::RANDOM_INT(0, partnerCount);
+	int partnerIndex = system->getRNG().random_int(0, partnerCount);
 	compactPartnerMappingSet->set(
 			0, partnerPool->getByIndex(static_cast<unsigned int>(partnerIndex)));
 	mappingSet[1] = compactPartnerMappingSet;
@@ -1842,6 +1736,9 @@ DOR2RxnClass::DOR2RxnClass(
 					argIndexIntoMappingSet1[i] =  k;
 					argMappedMolecule1[i] = 0;
 					argScope1[i] = lfr->getFunctionScope();
+					if(argScope1[i]==LocalFunction::SPECIES) {
+						argIndexIntoMappingSet1[i] = speciesScopeMapping(reactantTemplates[DORreactantIndex1],k);
+					}
 
 					hasMatched1[k]=true;
 					match=true;
@@ -1903,6 +1800,9 @@ DOR2RxnClass::DOR2RxnClass(
 					argIndexIntoMappingSet2[i] =  k;
 					argMappedMolecule2[i] = 0;
 					argScope2[i] = lfr->getFunctionScope();
+					if(argScope2[i]==LocalFunction::SPECIES) {
+						argIndexIntoMappingSet2[i] = speciesScopeMapping(reactantTemplates[DORreactantIndex2],k);
+					}
 
 					hasMatched2[k]=true;
 					match=true;
@@ -2007,29 +1907,20 @@ void DOR2RxnClass::remove(Molecule *m, unsigned int reactantPos)
 {
 	// removing molecule from a DOR!!
 	if(reactantPos==(unsigned)this->DORreactantIndex1){
-		// handle the DOR reactant1
+		// handle the DOR reactant1; m can hold more than one match
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			reactantTree1->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,reactantTree1);
 	}
 	else if (reactantPos==(unsigned)this->DORreactantIndex2){
 		// handle the DOR reactant2
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			reactantTree2->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,reactantTree2);
 	}
 	else {
 		// handle it normally...
 		ReactantList *rl = reactantLists[reactantPos];
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
-			rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-			m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-		}
+		removeAllMatches(m,rxnIndex,rl);
 	}
 }
 
@@ -2045,13 +1936,25 @@ bool DOR2RxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
 
 		if(reactantTree1->getHasClonedMappings()) {
-			if(m->getRxnListMappingId(rxnIndex)>=0) {
-				reactantTree1->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-			}
+			removeAllMatches(m,rxnIndex,reactantTree1);
 		}
 
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
+		if(reactantMayFork[reactantPos]) {
+			// m can hold more than one match, each with its rate factor
+			// evaluated afresh (see DORRxnClass::tryToAdd())
+			MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
+			comparisonResult = reactantTemplates[reactantPos]->compareAll(m,reactantTree1,symmetricMappingSet);
+			for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
+				double localFunctionValue = evaluateLocalFunctions1(*it);
+				reactantTree1->confirmPush((*it)->getId(),localFunctionValue);
+				m->setRxnListMappingId(rxnIndex,(*it)->getId());
+			}
+			for(MappingIdSet::iterator it=deleteMs.begin();it!=deleteMs.end(); ++it){
+				m->deleteRxnListMappingId(rxnIndex,*it);
+				reactantTree1->removeMappingSet(*it);
+			}
+		}
+		else if(m->getRxnListMappingId(rxnIndex)>=0) {
 			// was in the tree, so checking if we should remove
 			if(!reactantTemplates[reactantPos]->compare(m)) {
 				// removing
@@ -2079,13 +1982,25 @@ bool DOR2RxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
 
 		if(reactantTree2->getHasClonedMappings()) {
-			if(m->getRxnListMappingId(rxnIndex)>=0) {
-				reactantTree2->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-			}
+			removeAllMatches(m,rxnIndex,reactantTree2);
 		}
 
-		if(m->getRxnListMappingId(rxnIndex)>=0) {
+		if(reactantMayFork[reactantPos]) {
+			// m can hold more than one match, each with its rate factor
+			// evaluated afresh (see DORRxnClass::tryToAdd())
+			MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
+			comparisonResult = reactantTemplates[reactantPos]->compareAll(m,reactantTree2,symmetricMappingSet);
+			for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
+				double localFunctionValue = this->evaluateLocalFunctions2(*it);
+				reactantTree2->confirmPush((*it)->getId(),localFunctionValue);
+				m->setRxnListMappingId(rxnIndex,(*it)->getId());
+			}
+			for(MappingIdSet::iterator it=deleteMs.begin();it!=deleteMs.end(); ++it){
+				m->deleteRxnListMappingId(rxnIndex,*it);
+				reactantTree2->removeMappingSet(*it);
+			}
+		}
+		else if(m->getRxnListMappingId(rxnIndex)>=0) {
 			// was in the tree, so checking if we should remove
 			if(!reactantTemplates[reactantPos]->compare(m)) {
 				// removing
@@ -2113,14 +2028,15 @@ bool DOR2RxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 		int rxnIndex = m->getMoleculeType()->getRxnIndex(this,reactantPos);
 
 		if(rl->getHasClonedMappings()) {
-			if(m->getRxnListMappingId(rxnIndex)>=0) {
-				rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
-				m->setRxnListMappingId(rxnIndex,Molecule::NOT_IN_RXN);
-			}
+			removeAllMatches(m,rxnIndex,rl);
 		}
 
 		//Here we get the standard update...
-		if(m->getRxnListMappingId(rxnIndex)>=0) //If we are in this reaction...
+		if(reactantMayFork[reactantPos]) {
+			//m can hold more than one match (see BasicRxnClass::tryToAdd())
+			updateListMatches(m,reactantPos,rl,rxnIndex);
+		}
+		else if(m->getRxnListMappingId(rxnIndex)>=0) //If we are in this reaction...
 		{
 			if(!reactantTemplates[reactantPos]->compare(m)) {
 				rl->removeMappingSet(m->getRxnListMappingId(rxnIndex));
@@ -2169,11 +2085,11 @@ int DOR2RxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 		         ? countDistinctComplexes(reactantTree2) : reactantTree2->size();
 	}
 
-	// contextCountsPerComplex counts a reactant the rule never transforms once per
-	// complex, which is how BNG counts one.  A MatchOnce reactant is counted per
-	// match, like any other, and fire() thins it to once per complex: this count
-	// never collapsed it, since a list is only noted as able to share a complex
-	// for a context reactant (bngsim issue #1525).
+	// contextCountsPerComplex counts a reactant the rule never transforms once
+	// per complex, which is how BNG counts one.  A MatchOnce reactant is counted
+	// once per match like any other, and fire() thins a pick of it back to once
+	// per complex.  (This count never collapsed it: a list notes that its matches
+	// may share a complex only for a context reactant.)
 	if (contextCountsPerComplex[reactantIndex] && !isPopulationType[reactantIndex]) {
 		return countDistinctComplexes(reactantLists[reactantIndex]);
 	}

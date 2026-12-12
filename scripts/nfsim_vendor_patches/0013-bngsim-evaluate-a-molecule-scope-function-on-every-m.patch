@@ -1,8 +1,8 @@
-From 6d0a18a004c34ddeba2080ba9f0dc6f2212e203d Mon Sep 17 00:00:00 2001
+From 83d3a6caf3dd90c6d8cb789218896563e4eae95e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:46:29 -0700
-Subject: [PATCH] bngsim: evaluate a molecule-scope function on every molecule
- of a complex
+Subject: [PATCH 13/18] bngsim: evaluate a molecule-scope function on every
+ molecule of a complex
 
 NFsim refreshes local functions in two places by evaluating each one on
 a single molecule of a complex, with species scope:
@@ -46,10 +46,10 @@ unflagged function on every molecule of the set.
  2 files changed, 41 insertions(+), 9 deletions(-)
 
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 7648a80..2da9553 100755
+index 2b13b5b..bb98c72 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -903,8 +903,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1106,8 +1106,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
  
  					for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
  						MoleculeType * mt = *typeII_iter;
@@ -71,7 +71,7 @@ index 7648a80..2da9553 100755
  					}
  				}
  			}
-@@ -931,8 +942,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1134,8 +1145,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
  						// evaluate typeII local functions on this connected set
  						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
  							MoleculeType * mt = *typeII_iter;
@@ -94,10 +94,10 @@ index 7648a80..2da9553 100755
  					}
  				}
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index abb2d3e..a781a1f 100644
+index c9cc701..32f9737 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -2517,12 +2517,22 @@ void System::evaluateAllLocalFunctions() {
+@@ -2583,12 +2583,22 @@ void System::evaluateAllLocalFunctions() {
  				mol->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
  
  				//Evaluate all local functions on this complex

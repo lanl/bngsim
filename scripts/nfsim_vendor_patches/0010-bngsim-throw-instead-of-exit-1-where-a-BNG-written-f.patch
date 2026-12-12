@@ -1,8 +1,8 @@
-From 54fe9bb0d937265cff365390a6222edbc66050e6 Mon Sep 17 00:00:00 2001
+From a99ed34ccf4189a89c89b88a15f957984b015933 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Thu, 15 Oct 2026 13:18:27 -0600
-Subject: [PATCH] bngsim: throw instead of exit(1) where a BNG-written function
- cannot be built
+Subject: [PATCH 10/18] bngsim: throw instead of exit(1) where a BNG-written
+ function cannot be built
 
 NFsim called exit(1) when it could not build a function or a rule that
 reads one, so a model NFsim cannot run killed the host process with no
@@ -49,7 +49,7 @@ three after DORRxnClass is built, whose destructor then frees it.
  4 files changed, 33 insertions(+), 29 deletions(-)
 
 diff --git a/src/NFcore/observable.cpp b/src/NFcore/observable.cpp
-index de3901e..2eb644c 100644
+index 3285f8c..e3d0617 100644
 --- a/src/NFcore/observable.cpp
 +++ b/src/NFcore/observable.cpp
 @@ -1,5 +1,6 @@
@@ -59,7 +59,7 @@ index de3901e..2eb644c 100644
  
  
  using namespace std;
-@@ -61,7 +62,7 @@ void Observable::subtract()
+@@ -62,7 +63,7 @@ void Observable::subtract()
  	if(count==0){
  		cerr << "Error in observable count!! Removing from an empty observable!"
  		     << "Observable named: " << obsName << "\n";
@@ -68,7 +68,7 @@ index de3901e..2eb644c 100644
  	}
  
  	count--;
-@@ -76,7 +77,7 @@ void Observable::subtract( int n_matches )
+@@ -77,7 +78,7 @@ void Observable::subtract( int n_matches )
  	{
  		cerr << "Error in observable count!! Removing " << n_matches << " matches will result in a negative match count!"
  		     << "Observable named: " << obsName << "\n";
@@ -77,7 +77,7 @@ index de3901e..2eb644c 100644
  	}
  
  	count -= n_matches;
-@@ -439,7 +440,7 @@ SpeciesObservable::~SpeciesObservable()
+@@ -488,7 +489,7 @@ SpeciesObservable::~SpeciesObservable()
  Observable * SpeciesObservable::clone() {
  	vector <TemplateMolecule *> tmList;
  	cout<<"in clone species observable, this is not yet updated to handle stoch observables.  fix me."<< "\n";
@@ -86,7 +86,7 @@ index de3901e..2eb644c 100644
  	for(int t=0; t<n_templates; t++)
  		tmList.push_back(templateMolecules[t]);
  	return 0; //new SpeciesObservable(obsName+"_clone",tmList);
-@@ -449,7 +450,7 @@ int SpeciesObservable::isObservable(Molecule *m) const
+@@ -498,7 +499,7 @@ int SpeciesObservable::isObservable(Molecule *m) const
  {
  	cerr<<"Comparing a Species observable '"<<obsName<<"' to a molecule!"<< "\n";
  	cerr<<"You can only compare Species observable to a complexes!  Quitting."<< "\n";
@@ -96,7 +96,7 @@ index de3901e..2eb644c 100644
  }
  
 diff --git a/src/NFfunction/localFunction.cpp b/src/NFfunction/localFunction.cpp
-index ba7ea0b..fcbe1a9 100644
+index 7516b52..fd35887 100644
 --- a/src/NFfunction/localFunction.cpp
 +++ b/src/NFfunction/localFunction.cpp
 @@ -7,6 +7,7 @@
@@ -122,7 +122,7 @@ index ba7ea0b..fcbe1a9 100644
  	}
  
  	//Do the basics first...
-@@ -218,7 +219,7 @@ void LocalFunction::prepareForSimulation(System *s) {
+@@ -225,7 +226,7 @@ void LocalFunction::prepareForSimulation(System *s) {
  		cout<<"Error creating local function "<<name<<" in class LocalFunction!!  This is what happened:"<<endl;
  		cout<< "  "<<e.GetMsg() << endl;
  		cout<<"Quitting."<<endl;
@@ -132,7 +132,7 @@ index ba7ea0b..fcbe1a9 100644
  }
  
 diff --git a/src/NFinput/parseFuncXML.cpp b/src/NFinput/parseFuncXML.cpp
-index 5cea4ce..4c63f9e 100644
+index 435af34..7c7c22d 100644
 --- a/src/NFinput/parseFuncXML.cpp
 +++ b/src/NFinput/parseFuncXML.cpp
 @@ -4,6 +4,7 @@
@@ -153,7 +153,7 @@ index 5cea4ce..4c63f9e 100644
  	}
  
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index 1b128ad..417397a 100644
+index f488f70..9d6ad70 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
 @@ -2,6 +2,7 @@
@@ -164,7 +164,7 @@ index 1b128ad..417397a 100644
  
  
  
-@@ -59,7 +60,7 @@ DORRxnClass::DORRxnClass(
+@@ -79,7 +80,7 @@ DORRxnClass::DORRxnClass(
  					{   // DOR reactant is a population!
  						cout<<"Error when creating DORRxnClass: "<<name<<endl;
  						cout<<"DOR reactant cannot be a population type."<<endl;
@@ -173,7 +173,7 @@ index 1b128ad..417397a 100644
  					}
  
  					DORreactantIndex=r;
-@@ -68,7 +69,7 @@ DORRxnClass::DORRxnClass(
+@@ -88,7 +89,7 @@ DORRxnClass::DORRxnClass(
  					cout<<"Error when creating DORRxnClass: "<<name<<endl;
  					cout<<"DOR reactions currently only support one DOR reactant.  This means that you can"<<endl;
  					cout<<"only have a pointer to one or the other of the two reactants, but not both."<<endl;
@@ -182,7 +182,7 @@ index 1b128ad..417397a 100644
  				}
  			}
  		}
-@@ -77,7 +78,7 @@ DORRxnClass::DORRxnClass(
+@@ -97,7 +98,7 @@ DORRxnClass::DORRxnClass(
  		cout<<"Error when creating DORRxnClass: "<<name<<endl;
  		cout<<"You don't have any pointers onto the Molecules or Species, so you can't have a local function!"<<endl;
  		cout<<"That means that this is not a DOR reaction at all!"<<endl;
@@ -191,7 +191,7 @@ index 1b128ad..417397a 100644
  	}
  
  
-@@ -93,7 +94,7 @@ DORRxnClass::DORRxnClass(
+@@ -113,7 +114,7 @@ DORRxnClass::DORRxnClass(
  	if((unsigned)function->getNumOfArgs()!=lfArgumentPointerNameList.size()) {
  		cout<<"Error when creating DORRxnClass: "<<name<<endl;
  		cout<<"Number of arguments and LocalFunctionArgumentPointerNameList size do not match!"<<endl;
@@ -200,7 +200,7 @@ index 1b128ad..417397a 100644
  	}
  
  
-@@ -130,7 +131,7 @@ DORRxnClass::DORRxnClass(
+@@ -153,7 +154,7 @@ DORRxnClass::DORRxnClass(
  			cout<<"Error when creating DOR reaction: "<<name<<endl;
  			cout<<"Could not find a match in the templateMolecules for the pointer reference to species/molecule: ";
  			cout<<lfArgumentPointerNameList.at(i)<<endl;
@@ -209,7 +209,7 @@ index 1b128ad..417397a 100644
  		}
  	}
  
-@@ -204,13 +205,13 @@ DORRxnClass::DORRxnClass(
+@@ -227,13 +228,13 @@ DORRxnClass::DORRxnClass(
  	if (dorReactantIndex < 0 || dorReactantIndex >= (int)n_reactants) {
  		cerr << "Invalid weighted reactant index when creating DOR reaction: "
  		     << name << endl;
@@ -225,7 +225,7 @@ index 1b128ad..417397a 100644
  	}
  
  	this->reactionType = ReactionClass::DOR_RXN;
-@@ -549,7 +550,7 @@ double DORRxnClass::pickLocalFunctionParameter(MappingSet* ms, int index, Molecu
+@@ -444,7 +445,7 @@ double DORRxnClass::pickLocalFunctionParameter(MappingSet* ms, int index, Molecu
  		}
  		// there is truly no possible mapping. User mistake prob, the error message could use somem improvement
  		cout<<"Internal error in LocalFunction::evaluateOn()! Trying to evaluate a function with unknown scope."<<endl;
@@ -234,7 +234,7 @@ index 1b128ad..417397a 100644
  
  }
  //This function takes a given mappingset and looks up the value of its local
-@@ -815,7 +816,7 @@ void DORRxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int rx
+@@ -710,7 +711,7 @@ void DORRxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int rx
  	} else {
  		cout<<"Internal Error in DORRxnClass::notifyRateFactorChange!!  : trying to change a rate\n";
  		cout<<"factor of a non-DOR reactant.  That means this function was called in error!\n";
@@ -243,7 +243,7 @@ index 1b128ad..417397a 100644
  	}
  }
  
-@@ -902,7 +903,7 @@ EnergyRxnClass::EnergyRxnClass(
+@@ -797,7 +798,7 @@ EnergyRxnClass::EnergyRxnClass(
  	 * forward two-reactant rule and the reverse connected rule. */
  	if (dorReactantIndex != 0 || context.conditions.empty()) {
  		cerr << "Invalid compact energy reaction context for " << name << endl;
@@ -252,7 +252,7 @@ index 1b128ad..417397a 100644
  	}
  
  	MoleculeType *weightedType = reactantTemplates[dorReactantIndex]->getMoleculeType();
-@@ -910,13 +911,13 @@ EnergyRxnClass::EnergyRxnClass(
+@@ -805,13 +806,13 @@ EnergyRxnClass::EnergyRxnClass(
  			weightedType->getName() != context.conditions.front().molType) {
  		cerr << "Compact energy reaction weighted template does not match its "
  			 << "context molecule type for " << name << endl;
@@ -268,7 +268,7 @@ index 1b128ad..417397a 100644
  		}
  		conditionComponentIndices.push_back(
  			weightedType->getCompIndexFromName(condition.compName));
-@@ -1765,7 +1766,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1660,7 +1661,7 @@ DOR2RxnClass::DOR2RxnClass(
  					{   // DOR reactant is a population!
  						cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  						cout<<"DOR reactant1 cannot be a population type."<<endl;
@@ -277,7 +277,7 @@ index 1b128ad..417397a 100644
  					}
  
  					DORreactantIndex1 = r;
-@@ -1778,7 +1779,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1673,7 +1674,7 @@ DOR2RxnClass::DOR2RxnClass(
  						// DOR reactant is a population!
  						cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  						cout<<"DOR reactant2 cannot be a population type."<<endl;
@@ -286,7 +286,7 @@ index 1b128ad..417397a 100644
  					}
  
  					DORreactantIndex2 = r;
-@@ -1789,7 +1790,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1684,7 +1685,7 @@ DOR2RxnClass::DOR2RxnClass(
  				else {
  					cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  					cout<<"DOR2 reactions only support two DOR reactants."<<endl;
@@ -295,7 +295,7 @@ index 1b128ad..417397a 100644
  				}
  			}
  		}
-@@ -1798,7 +1799,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1693,7 +1694,7 @@ DOR2RxnClass::DOR2RxnClass(
  	if (DORreactantIndex1==-1 || DORreactantIndex2==-1) {
  		cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  		cout<<"DOR2RxnClass requires pointers into two different reactant patterns, but fewer than 2 were found!"<<endl;
@@ -304,7 +304,7 @@ index 1b128ad..417397a 100644
  	}
  
  
-@@ -1817,7 +1818,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1712,7 +1713,7 @@ DOR2RxnClass::DOR2RxnClass(
  	if((unsigned)function1->getNumOfArgs()!=lfArgumentPointerNameList1.size()) {
  		cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  		cout<<"Number of arguments in function1 and LocalFunctionArgumentPointerList1 size do not match!"<<endl;
@@ -313,7 +313,7 @@ index 1b128ad..417397a 100644
  	}
  
  	n_argMolecules1=lfArgumentPointerNameList1.size();
-@@ -1850,7 +1851,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1748,7 +1749,7 @@ DOR2RxnClass::DOR2RxnClass(
  			cout<<"Error when creating DOR2 reaction: "<<name<<endl;
  			cout<<"Could not find a match in the templateMolecules for a pointer reference to species/molecule: ";
  			cout<<lfArgumentPointerNameList1.at(i)<<endl;
@@ -322,7 +322,7 @@ index 1b128ad..417397a 100644
  		}
  	}
  
-@@ -1878,7 +1879,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1776,7 +1777,7 @@ DOR2RxnClass::DOR2RxnClass(
  	if((unsigned)function2->getNumOfArgs()!=lfArgumentPointerNameList2.size()) {
  		cout<<"Error when creating DOR2RxnClass: "<<name<<endl;
  		cout<<"Number of arguments in function2 and LocalFunctionArgumentPointerList2 size do not match!"<<endl;
@@ -331,7 +331,7 @@ index 1b128ad..417397a 100644
  	}
  
  	n_argMolecules2=lfArgumentPointerNameList2.size();
-@@ -1911,7 +1912,7 @@ DOR2RxnClass::DOR2RxnClass(
+@@ -1812,7 +1813,7 @@ DOR2RxnClass::DOR2RxnClass(
  			cout<<"Error when creating DOR2 reaction: "<<name<<endl;
  			cout<<"Could not find a match in the templateMolecules for a pointer reference to species/molecule: ";
  			cout<<lfArgumentPointerNameList2.at(i)<<endl;
@@ -340,7 +340,7 @@ index 1b128ad..417397a 100644
  		}
  	}
  
-@@ -2490,7 +2491,7 @@ void DOR2RxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int r
+@@ -2408,7 +2409,7 @@ void DOR2RxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int r
  	else {
  		cout<<"Internal Error in DORRxnClass::notifyRateFactorChange!!  : trying to change a rate\n";
  		cout<<"factor of a non-DOR reactant.  That means this function was called in error!\n";

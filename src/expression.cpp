@@ -567,13 +567,23 @@ std::string expr_compat::exact_literals(const std::string &expr) {
     const auto digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
     std::string out;
     out.reserve(expr.size());
+    // What the last token copied was, spaces between tokens aside: a number
+    // (`true` and `false` among them, which ExprTk reads as numbers), or a
+    // name ExprTk multiplies against a number after it, which is any but its
+    // reserved words.
+    enum class Last { other, number, name };
+    Last last = Last::other;
     std::size_t i = 0;
     while (i < expr.size()) {
         const char c = expr[i];
         if (letter(c) || c == '_') {
             // A symbol, copied whole so its digits are never read as a number.
             const std::size_t j = symbol_token_end(expr, i);
-            out.append(expr, i, j - i);
+            const std::string name = expr.substr(i, j - i);
+            out += name;
+            last = name == "true" || name == "false"         ? Last::number
+                   : exprtk::details::is_reserved_word(name) ? Last::other
+                                                             : Last::name;
             i = j;
             continue;
         }
@@ -589,24 +599,36 @@ std::string expr_compat::exact_literals(const std::string &expr) {
             double read = 0.0;
             // Below the normal range ExprTk reads nothing at all (it refuses
             // the exponent), where strtod and the C compiler give the subnormal.
+            // ExprTk's lexer multiplies a number against a bracket after it,
+            // but refuses two numbers in a row: `2 0.45723577511449437`,
+            // respelled `2 (8236827465704387/4503599627370496/4)`, would read as
+            // the product, where the text as written is refused. Such a literal
+            // is left as written, for ExprTk to refuse.
             if (end == token.c_str() + token.size() && std::isfinite(v) &&
-                !(exprtk_reads(token, read) && read == v)) {
+                !(exprtk_reads(token, read) && read == v) && last != Last::number) {
                 const std::string spelled = exact_spelling(v);
                 // ExprTk's lexer multiplies a closing bracket against the number
                 // after it, but not against a bracket: after a call that opens a
                 // second statement (issue #1415). `abs(B)0.49999999999999997`
                 // came back the literal alone, so the product is written out.
-                const std::size_t last = out.find_last_not_of(" \t\n\v\f\r");
-                if (spelled[0] == '(' && last != std::string::npos &&
-                    (out[last] == ')' || out[last] == ']' || out[last] == '}')) {
+                // So it is after a name: a bracket after a function's name
+                // would call it, where `exp 0.49999999999999997` is refused as
+                // `exp*0.49999999999999997`, as `exp 0.5` is.
+                const std::size_t at = out.find_last_not_of(" \t\n\v\f\r");
+                if (spelled[0] == '(' && at != std::string::npos &&
+                    (out[at] == ')' || out[at] == ']' || out[at] == '}' || last == Last::name)) {
                     out += '*';
                 }
                 out += spelled;
             } else {
                 out += token;
             }
+            last = Last::number;
             i = j;
             continue;
+        }
+        if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+            last = Last::other;
         }
         out += c;
         ++i;

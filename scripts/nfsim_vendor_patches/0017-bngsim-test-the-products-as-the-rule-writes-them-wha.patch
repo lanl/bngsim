@@ -1,0 +1,266 @@
+From 3f95aad93242e3c21081bfec9cc664c8fd2d86ee Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 15:39:07 -0700
+Subject: [PATCH 17/18] bngsim: test the products as the rule writes them
+ whatever complex bookkeeping says
+
+A rule whose products are written apart (A.B -> A + B) may fire only
+where the molecules it acts on end up in different complexes, and one
+whose products are written joined only where they stay in one; a rule
+whose product pattern is never joined by a bond does not fire at all.
+BioNetGen's network applies all three. Upstream runs these product-side
+tests only under complex bookkeeping (RuleWorld/nfsim#103, #138, #139):
+-no-bscb turns them off together with the reactant-side test that two
+reactant patterns match two complexes, so that a run given neither flag
+behaves as it did before strict became the default.
+
+bngsim's block_same_complex_binding=False is that switch, and it promises
+the product side whatever it says: False lets a binding rule close a
+ring inside a complex, and nothing more. With the product side off, a
+dissociation rule breaks a bond inside a ring with no error. Seven of
+bngsim's tests in test_nfsim_molecularity.py fail at 1c45c85 with False,
+each a rule firing where BioNetGen gives no reaction: a single-bond ring
+break, a bimolecular split on a ring, three products on a ring, a ring
+broken the long way round, a split the rule's own new bond joins back,
+a split onto a created molecule that bridges the products, and a split
+beside a second reactant in the same complex. All pass with True.
+
+checkMolecularity() now runs deletedBondsMatchProducts(), and refuses a
+rule whose products cannot form, however complex bookkeeping is set; the
+reactant-side test still follows it. The test walks bonds only and reads
+no complex, so it needs no bookkeeping.
+
+Upstream's loader places no molecule of a reactant pattern the rule
+leaves whole: under bookkeeping that pattern matches a complex of its
+own, apart from the rest. Without bookkeeping it may be bonded to them,
+so for a rule that deletes a bond or a molecule the loader now places it
+too, and finalize() maps it through that reactant's first
+transformation, the empty transform it gives a reactant the rule does
+not transform or a local function's reference, which adds no mapping. That is the
+split beside a second reactant above: A(b!1).B(a!1) + C(x) -> A(b) +
+B(a) + C(x) matched C bonded to B, and C stayed bonded to product B. A
+rule that deletes nothing, such as a catalysis rule with both reactants
+in one complex, is not tested, as on the 9b00d42 base.
+
+canChangeComplexMembership() is
+left as upstream has it: without bookkeeping it says a rule that keeps
+two molecules connected may change complex membership, which only costs
+updates. The load-time warning for a rule whose products cannot form no
+longer says -no-bscb turns the refusal off. The command-line help for
+-no-bscb, in NFsim.cpp, which bngsim does not build, still says it does.
+
+On the 9b00d42 base this was bngsim/carry-product-molecularity, a test
+of bngsim's own for any number of reactants; upstream's test covers
+every one of its cases with complex bookkeeping on (bngsim GH #519).
+---
+ src/NFinput/NFinput.cpp                       | 34 ++++++++++--
+ .../transformations/transformationSet.cpp     | 53 ++++++++++++++++---
+ .../transformations/transformationSet.hh      | 11 ++++
+ 3 files changed, 85 insertions(+), 13 deletions(-)
+
+diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
+index 97d7762..456e626 100644
+--- a/src/NFinput/NFinput.cpp
++++ b/src/NFinput/NFinput.cpp
+@@ -732,11 +732,14 @@ static bool placeProductPatterns(TiXmlElement *pRxnRule, map <string,TemplateMol
+ 	// the reactant patterns in which the rule deletes or adds a bond or deletes
+ 	// a molecule
+ 	set <int> touched;
++	// bngsim: whether the rule deletes a bond or a molecule (see below)
++	bool deletes = false;
+ 	TiXmlElement *pListOfOperations = pRxnRule->FirstChildElement("ListOfOperations");
+ 	for (TiXmlElement *pOp = pListOfOperations ? pListOfOperations->FirstChildElement() : NULL;
+ 			pOp != NULL; pOp = pOp->NextSiblingElement())
+ 	{
+ 		string op = pOp->Value();
++		if (op == "DeleteBond" || op == "Delete") deletes = true;
+ 		if (op == "DeleteBond" || op == "AddBond")
+ 		{
+ 			const char *sites[2] = { pOp->Attribute("site1"), pOp->Attribute("site2") };
+@@ -776,10 +779,20 @@ static bool placeProductPatterns(TiXmlElement *pRxnRule, map <string,TemplateMol
+ 			members.push_back(source);
+ 			memberPatterns.insert(reactantPatternOfMolecule[source]);
+ 		}
++		// bngsim: a reactant pattern the rule leaves whole is apart from the rest
++		// when the reactant patterns match different complexes, as they do under
++		// complex bookkeeping. Without it, it may be bonded to them, and where the
++		// rule deletes a bond or a molecule it is placed too, so that the products
++		// come apart as the rule writes them. finalize() maps it.
++		bool untouchedWhole = false;
+ 		if (memberPatterns.size() == 1)
+ 		{
+ 			int r = *memberPatterns.begin();
+-			if (!touched.count(r) && members.size() == moleculesOfReactantPattern[r].size()) continue;
++			if (!touched.count(r) && members.size() == moleculesOfReactantPattern[r].size())
++			{
++				if (ts->getComplexBookkeeping() || !deletes) continue;
++				untouchedWhole = true;
++			}
+ 		}
+ 
+ 		// a molecule of the part that the rule already maps
+@@ -790,7 +803,14 @@ static bool placeProductPatterns(TiXmlElement *pRxnRule, map <string,TemplateMol
+ 			if (t == reactantTemplates.end() || t->second->getMoleculeType()->isPopulationType()) continue;
+ 			if (t->second->getN_mapGenerators() > 0) placedTemplate = t->second;
+ 		}
+-		if (placedTemplate == NULL) continue;
++		TemplateMolecule *untouchedTemplate = NULL;
++		if (placedTemplate == NULL && untouchedWhole)
++		{
++			map <string,TemplateMolecule *>::iterator t = reactantTemplates.find(members[0]);
++			if (t != reactantTemplates.end() && !t->second->getMoleculeType()->isPopulationType())
++				untouchedTemplate = t->second;
++		}
++		if (placedTemplate == NULL && untouchedTemplate == NULL) continue;
+ 
+ 		string group = unionFindRoot(groupParent, productMolecules[m]);
+ 		if (!groupNumber.count(group))
+@@ -798,7 +818,12 @@ static bool placeProductPatterns(TiXmlElement *pRxnRule, map <string,TemplateMol
+ 			int next = (int)groupNumber.size();
+ 			groupNumber[group] = next;
+ 		}
+-		if (!ts->addProductPlacement(placedTemplate, patternOfProductMolecule[productMolecules[m]], groupNumber[group]))
++		if (placedTemplate == NULL)
++		{
++			if (!ts->addUntouchedReactantPlacement(untouchedTemplate, patternOfProductMolecule[productMolecules[m]], groupNumber[group]))
++				return false;
++		}
++		else if (!ts->addProductPlacement(placedTemplate, patternOfProductMolecule[productMolecules[m]], groupNumber[group]))
+ 			return false;
+ 	}
+ 	return true;
+@@ -2508,8 +2533,7 @@ bool NFinput::initReactionRulePermutation(
+ 					ts->setProductsCannotForm(true);
+ 					cout<<"\nWarning!! ReactionRule "<<rxnName<<" writes molecules in one product pattern that it"<<endl;
+ 					cout<<"never joins by a bond, so they cannot end up in one complex as the rule says."<<endl;
+-					cout<<"BioNetGen generates no reactions for such a rule.  NFsim will not fire it either,"<<endl;
+-					cout<<"unless the molecularity checks are turned off with -no-bscb.\n"<<endl;
++					cout<<"BioNetGen generates no reactions for such a rule, and NFsim will not fire it either.\n"<<endl;
+ 				}
+ 
+ 				// Are we using a symmetry factor?
+diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
+index 661e88c..e95875b 100644
+--- a/src/NFreactions/transformations/transformationSet.cpp
++++ b/src/NFreactions/transformations/transformationSet.cpp
+@@ -524,6 +524,26 @@ bool TransformationSet::addProductPlacement(TemplateMolecule *t, int productPatt
+ }
+ 
+ 
++bool TransformationSet::addUntouchedReactantPlacement(TemplateMolecule *t, int productPattern, int group)
++{
++	if(finalized) {
++		cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl;
++		return false;
++	}
++	int reactantIndex = find(t);
++	if(reactantIndex<0 || reactantIndex>=(int)n_reactants) {
++		cerr<<"Couldn't find the template you gave me!  In transformation set - addUntouchedReactantPlacement!"<<endl;
++		return false;
++	}
++	ProductPlacement placement;
++	placement.reactantIndex = (unsigned int)reactantIndex;
++	placement.mappingIndex = 0;  // finalize() sets it
++	placement.productPattern = productPattern;
++	placement.group = group;
++	untouchedPlacements.push_back(placement);
++	return true;
++}
++
+ bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected)
+ {
+ 	if(finalized) { cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl; exit(1); }
+@@ -1164,8 +1184,10 @@ bool TransformationSet::placedMoleculesMatchProducts( MappingSet ** mappingSets,
+ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ {
+ 	// A rule that writes molecules into one product pattern without ever
+-	// joining them cannot satisfy its own "." and so never fires.
+-	if ( complex_bookkeeping && productsCannotForm )
++	// joining them cannot satisfy its own "." and so never fires. bngsim: the
++	// product side holds whatever complex bookkeeping says; only the
++	// reactant-side test below follows it.
++	if ( productsCannotForm )
+ 		return false;
+ 
+ 	// Separate reactant species can interact only when they all have a
+@@ -1185,7 +1207,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ 		// separates the molecules into different complexes, and that
+ 		// "A.B -> A.B" with a bond deleted should only fire if it does not.
+ 		// Issue #48: NFsim does not enforce product molecularity for unimolecular unbinding rules
+-		if ( n_reactants == 1 && complex_bookkeeping && hasProductSideCheck )
++		if ( n_reactants == 1 && hasProductSideCheck )
+ 			return deletedBondsMatchProducts( mappingSets );
+ 		return true;
+ 	}
+@@ -1233,12 +1255,12 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ 				return false;
+ 			}
+ 		}
+-		return true;
+-	}
+-	else
+-	{   // do nothing
+-		return true;
+ 	}
++	// Without complex bookkeeping two reactant patterns may match one complex,
++	// but the products must still come apart as the rule writes them (bngsim).
++	if ( hasProductSideCheck )
++		return deletedBondsMatchProducts( mappingSets );
++	return true;
+ }
+ 
+ 
+@@ -1457,6 +1479,21 @@ void TransformationSet::finalize()
+ 		}
+ 	}
+ 
++	// bngsim: a reactant pattern the rule leaves whole, placed in its product
++	// pattern (addUntouchedReactantPlacement()). The rule does not transform it,
++	// so its first transformation is the empty transform above, or a local
++	// function's reference, which maps the molecule it is read on. Either
++	// mapping will do: the pattern is whole and the rule changes none of its
++	// bonds, so any of its molecules reaches the rest.
++	for(unsigned int u=0; u<untouchedPlacements.size(); u++) {
++		ProductPlacement placement = untouchedPlacements[u];
++		if(transformations[placement.reactantIndex].empty()) continue;
++		placement.mappingIndex = 0;
++		productPlacements.push_back(placement);
++	}
++	untouchedPlacements.clear();
++	if(productPlacements.size() > 1) hasProductSideCheck = true;
++
+ 	// Determine if we need to do any reactant center overlap checks.
+ 	// Currently we check a necessary (but not sufficient) condition for the
+ 	//   possibility of reactant center overlap: are there a common molecule types in
+diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
+index a558890..c225778 100644
+--- a/src/NFreactions/transformations/transformationSet.hh
++++ b/src/NFreactions/transformations/transformationSet.hh
+@@ -172,6 +172,15 @@ namespace NFcore
+ 			*/
+ 			bool addProductPlacement(TemplateMolecule *t, int productPattern, int group);
+ 
++			/*! bngsim: place a reactant pattern the rule leaves whole, t a molecule
++				of it, in a product pattern, for a rule that deletes a bond or a
++				molecule without complex bookkeeping, where the pattern may be
++				bonded to the others.  The rule does not transform it, so finalize()
++				maps it through that reactant's first transformation: the empty
++				transform finalize() gives it, or a local function's reference.
++			*/
++			bool addUntouchedReactantPlacement(TemplateMolecule *t, int productPattern, int group);
++
+ 
+ 			/*!
+ 				Adds a delete rule to the given TemplateMolecule.
+@@ -543,6 +552,8 @@ namespace NFcore
+ 				int group;
+ 			};
+ 			std::vector< ProductPlacement > productPlacements;
++			/*! bngsim: placements finalize() maps; see addUntouchedReactantPlacement(). */
++			std::vector< ProductPlacement > untouchedPlacements;
+ 
+ 			/*! Kept between calls of placedMoleculesMatchProducts(), so that it
+ 			    allocates nothing once they have grown. */
+-- 
+2.53.0
+

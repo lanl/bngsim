@@ -5,6 +5,8 @@
 
 
 #include <algorithm>
+#include <cmath>
+#include <climits>
 #include <unordered_set>
 
 
@@ -12,7 +14,78 @@ using namespace NFinput;
 using namespace std;
 using namespace NFcore;
 
+namespace {
+static bool isReverseArrheniusStateDirection(TiXmlElement *rule);
+static bool isPairedArrheniusUnbindingDirection(TiXmlElement *rule);
 
+// BNG writes a component's post-state-change value into the product pattern
+// as well as into the StateChange operation.  For an integer component the
+// operation's PLUS/MINUS is relative, so the product annotation is not an
+// absolute allowed state and cannot be used as a template constraint.  Accept
+// it only when the rule has the matching StateChange; the operation remains
+// responsible for the actual state change.
+static bool isRelativeProductStateAnnotation(TiXmlElement *component,
+		MoleculeType *moltype)
+{
+	if (!component || !moltype || !component->Attribute("id") ||
+			!component->Attribute("name") || !component->Attribute("state"))
+		return false;
+	const string state = component->Attribute("state");
+	if (state != "PLUS" && state != "MINUS") return false;
+	if (!moltype->isIntegerComponent(string(component->Attribute("name"))))
+		return false;
+
+	TiXmlNode *node = component->Parent();
+	bool inProductPattern = false;
+	while (node && !(node->ToElement() &&
+			string(node->ToElement()->Value()) == "ReactionRule")) {
+		if (node->ToElement() &&
+				string(node->ToElement()->Value()) == "ProductPattern")
+			inProductPattern = true;
+		node = node->Parent();
+	}
+	if (!node || !inProductPattern) return false;
+	TiXmlElement *rule = node->ToElement();
+
+	// The StateChange names the reactant site, so find the mapped source of
+	// this product component before comparing.
+	TiXmlElement *map = rule->FirstChildElement("Map");
+	string sourceSite;
+	for (TiXmlElement *item = map ? map->FirstChildElement("MapItem") : NULL;
+			item; item = item->NextSiblingElement("MapItem")) {
+		if (item->Attribute("targetID") && item->Attribute("sourceID") &&
+				string(item->Attribute("targetID")) == component->Attribute("id")) {
+			sourceSite = item->Attribute("sourceID");
+			break;
+		}
+	}
+	if (sourceSite.empty()) return false;
+
+	TiXmlElement *ops = rule->FirstChildElement("ListOfOperations");
+	for (TiXmlElement *op = ops ? ops->FirstChildElement("StateChange") : NULL;
+			op; op = op->NextSiblingElement("StateChange")) {
+		if (op->Attribute("site") && op->Attribute("finalState") &&
+				string(op->Attribute("site")) == sourceSite &&
+				string(op->Attribute("finalState")) == state)
+			return true;
+	}
+	return false;
+}
+}
+
+
+
+// Pattern compartments default molecule compartments (RuleWorld/nfsim#106).
+static bool resolvePatternCompartment(TiXmlNode *node, System *system,
+                                      Compartment *&compartment) {
+    TiXmlElement *pattern = node ? node->ToElement() : NULL;
+    if (!pattern || !pattern->Attribute("compartment")) return true;
+    const string name = pattern->Attribute("compartment");
+    compartment = system->getCompartment(name);
+    if (compartment) return true;
+    cerr << "Error: pattern refers to unknown compartment '" << name << "'." << endl;
+    return false;
+}
 
 component::component(TemplateMolecule *t, string name)
 {
@@ -67,6 +140,746 @@ static bool modelHasSpeciesObservable(TiXmlElement *pModel)
 }
 
 
+// Returns true if the molecules listed under pListOfMols are not all joined by
+// the pattern's own bonds, as in A().B(). readPattern() links such molecules
+// with connectedTo and asks for complex bookkeeping. This makes the same test on
+// the XML, so the answer is known before the System is constructed.
+static bool patternIsDisjoint(TiXmlElement *pListOfMols)
+{
+	if (pListOfMols == NULL) return false;
+
+	// every molecule starts in its own set; remember which molecule owns each component
+	vector <int> setOfMolecule;
+	map <string,int> moleculeOfComponent;
+	for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+			pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+	{
+		int molIndex = (int)setOfMolecule.size();
+		setOfMolecule.push_back(molIndex);
+		TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+		if (pListOfComps == NULL) continue;
+		for (TiXmlElement *pComp = pListOfComps->FirstChildElement("Component");
+				pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+		{
+			const char *compId = pComp->Attribute("id");
+			if (compId != NULL) moleculeOfComponent[compId] = molIndex;
+		}
+	}
+	if (setOfMolecule.size() < 2) return false;
+
+	// merge the sets of the two molecules at the ends of each bond
+	TiXmlElement *pListOfBonds = pListOfMols->NextSiblingElement("ListOfBonds");
+	if (pListOfBonds != NULL)
+	{
+		for (TiXmlElement *pBond = pListOfBonds->FirstChildElement("Bond");
+				pBond != NULL; pBond = pBond->NextSiblingElement("Bond"))
+		{
+			const char *site1 = pBond->Attribute("site1");
+			const char *site2 = pBond->Attribute("site2");
+			if (site1 == NULL || site2 == NULL) continue;
+			map <string,int>::iterator mol1 = moleculeOfComponent.find(site1);
+			map <string,int>::iterator mol2 = moleculeOfComponent.find(site2);
+			if (mol1 == moleculeOfComponent.end() || mol2 == moleculeOfComponent.end()) continue;
+			int keep = setOfMolecule[mol1->second];
+			int drop = setOfMolecule[mol2->second];
+			if (keep == drop) continue;
+			for (unsigned int i = 0; i < setOfMolecule.size(); ++i)
+				if (setOfMolecule[i] == drop) setOfMolecule[i] = keep;
+		}
+	}
+
+	for (unsigned int i = 1; i < setOfMolecule.size(); ++i)
+		if (setOfMolecule[i] != setOfMolecule[0]) return true;
+	return false;
+}
+
+
+// Returns true if any child of pParent with the given tag holds a disjoint pattern.
+static bool anyPatternIsDisjoint(TiXmlElement *pParent, const char *patternTag)
+{
+	if (pParent == NULL) return false;
+	for (TiXmlElement *pPattern = pParent->FirstChildElement(patternTag);
+			pPattern != NULL; pPattern = pPattern->NextSiblingElement(patternTag))
+	{
+		if (patternIsDisjoint(pPattern->FirstChildElement("ListOfMolecules"))) return true;
+	}
+	return false;
+}
+
+
+// Returns true if an observable pattern is marked {MatchOnce} (matchOnce="1").
+static bool patternIsMatchOnce(TiXmlElement *pPattern)
+{
+	const char *moVal = pPattern->Attribute("matchOnce");
+	if (moVal == NULL) return false;
+	string value = moVal;
+	return value == "1" || value == "true" || value == "True";
+}
+
+
+// Returns true if the model holds anything else that makes the reader ask for
+// complex bookkeeping while it is loading: a Molecules observable with a
+// stoichiometric constraint or a {MatchOnce} pattern, or a disjoint pattern in
+// an observable, a reactant pattern or an include/exclude filter.
+//
+// The reader used to switch bookkeeping on at the point where it met one of
+// these, by which time the seed molecules already existed. System::setUsingComplex
+// then gave every one of them a complex of its own and left their cached
+// useComplex flag false, so the System believed it was tracking complexes that
+// were never merged. Complex-scoped local functions were evaluated on single
+// molecules as a result, and a model's kinetics changed when such a pattern was
+// added to it. Deciding here, before the System is constructed, removes the late
+// switch.
+//
+// Product patterns are deliberately left out. They are never matched against
+// molecules, so they cannot need bookkeeping; see readTemplatePattern().
+static bool modelNeedsComplexBookkeepingForPatterns(TiXmlElement *pModel)
+{
+	if (pModel == NULL) return false;
+
+	TiXmlElement *pListOfObservables = pModel->FirstChildElement("ListOfObservables");
+	if (pListOfObservables != NULL)
+	{
+		for (TiXmlElement *pObs = pListOfObservables->FirstChildElement("Observable");
+				pObs != NULL; pObs = pObs->NextSiblingElement("Observable"))
+		{
+			TiXmlElement *pListOfPatterns = pObs->FirstChildElement("ListOfPatterns");
+			if (pListOfPatterns == NULL) continue;
+			for (TiXmlElement *pPattern = pListOfPatterns->FirstChildElement("Pattern");
+					pPattern != NULL; pPattern = pPattern->NextSiblingElement("Pattern"))
+			{
+				if (pPattern->Attribute("relation")) return true;
+				// counted per complex (issue #163)
+				if (patternIsMatchOnce(pPattern)) return true;
+			}
+			if (anyPatternIsDisjoint(pListOfPatterns, "Pattern")) return true;
+		}
+	}
+
+	TiXmlElement *pListOfReactionRules = pModel->FirstChildElement("ListOfReactionRules");
+	if (pListOfReactionRules != NULL)
+	{
+		static const char * const filterLists[] = {
+			"ListOfExcludeReactants", "ListOfIncludeReactants",
+			"ListOfExcludeProducts", "ListOfIncludeProducts" };
+		for (TiXmlElement *pRxnRule = pListOfReactionRules->FirstChildElement("ReactionRule");
+				pRxnRule != NULL; pRxnRule = pRxnRule->NextSiblingElement("ReactionRule"))
+		{
+			if (anyPatternIsDisjoint(pRxnRule->FirstChildElement("ListOfReactantPatterns"),
+					"ReactantPattern")) return true;
+			for (unsigned int f = 0; f < 4; ++f)
+			{
+				for (TiXmlElement *pFilter = pRxnRule->FirstChildElement(filterLists[f]);
+						pFilter != NULL; pFilter = pFilter->NextSiblingElement(filterLists[f]))
+				{
+					if (anyPatternIsDisjoint(pFilter, "Pattern")) return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+
+// Returns the id of the reactant molecule that owns a component of a rule, or
+// an empty string if no reactant molecule does.
+static string reactantMoleculeOfComponent(TiXmlElement *pRxnRule, const string &compId)
+{
+	if (pRxnRule == NULL) return "";
+	TiXmlElement *pListOfReactantPatterns = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+	if (pListOfReactantPatterns == NULL) return "";
+	for (TiXmlElement *pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern");
+			pReactant != NULL; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+	{
+		TiXmlElement *pListOfMols = pReactant->FirstChildElement("ListOfMolecules");
+		if (pListOfMols == NULL) continue;
+		for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+				pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+		{
+			const char *molId = pMol->Attribute("id");
+			TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+			if (molId == NULL || pListOfComps == NULL) continue;
+			for (TiXmlElement *pComp = pListOfComps->FirstChildElement("Component");
+					pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+			{
+				const char *id = pComp->Attribute("id");
+				if (id != NULL && compId == id) return molId;
+			}
+		}
+	}
+	return "";
+}
+
+
+// Follows a reactant molecule through a rule's Map and returns the position,
+// among the rule's product patterns, of the one it lands in. Returns -1 if the
+// rule deletes the molecule or its Map gives no target, as in XML written by
+// old versions of BioNetGen.
+static int productPatternOfReactantMolecule(TiXmlElement *pRxnRule, const string &molId)
+{
+	if (pRxnRule == NULL || molId.empty()) return -1;
+
+	string target;
+	TiXmlElement *pMap = pRxnRule->FirstChildElement("Map");
+	if (pMap == NULL) return -1;
+	for (TiXmlElement *pItem = pMap->FirstChildElement("MapItem");
+			pItem != NULL; pItem = pItem->NextSiblingElement("MapItem"))
+	{
+		const char *source = pItem->Attribute("sourceID");
+		const char *targetId = pItem->Attribute("targetID");
+		if (source != NULL && targetId != NULL && molId == source) target = targetId;
+	}
+	if (target.empty()) return -1;
+
+	TiXmlElement *pListOfProductPatterns = pRxnRule->FirstChildElement("ListOfProductPatterns");
+	if (pListOfProductPatterns == NULL) return -1;
+	int index = 0;
+	for (TiXmlElement *pProduct = pListOfProductPatterns->FirstChildElement("ProductPattern");
+			pProduct != NULL; pProduct = pProduct->NextSiblingElement("ProductPattern"), ++index)
+	{
+		TiXmlElement *pListOfMols = pProduct->FirstChildElement("ListOfMolecules");
+		if (pListOfMols == NULL) continue;
+		for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+				pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+		{
+			const char *id = pMol->Attribute("id");
+			if (id != NULL && target == id) return index;
+		}
+	}
+	return -1;
+}
+
+
+// Says how a rule writes the two molecules joined by a bond it deletes: in
+// different product patterns ("+" between them), in the same one ("." between
+// them, or one molecule bonded to itself), or neither. site1 and site2 are the
+// component ids from the rule's DeleteBond operation.
+//
+// This follows each molecule through the rule's Map to the product pattern it
+// lands in. It does not rely on the ensureConnected attribute, which older
+// versions of BioNetGen do not write. A molecule the rule deletes has no product
+// pattern, and such a bond gets no product-side condition.
+static const int PRODUCTS_UNKNOWN = 0;
+static const int PRODUCTS_SEPARATE = 1;
+static const int PRODUCTS_TOGETHER = 2;
+static int deleteBondProductRelation(TiXmlElement *pRxnRule, const string &site1, const string &site2)
+{
+	int pattern1 = productPatternOfReactantMolecule(pRxnRule, reactantMoleculeOfComponent(pRxnRule, site1));
+	int pattern2 = productPatternOfReactantMolecule(pRxnRule, reactantMoleculeOfComponent(pRxnRule, site2));
+	if (pattern1 < 0 || pattern2 < 0) return PRODUCTS_UNKNOWN;
+	return (pattern1 != pattern2) ? PRODUCTS_SEPARATE : PRODUCTS_TOGETHER;
+}
+
+
+// A rule that deletes a molecule also deletes every bond that molecule holds, so
+// the molecules it was holding together are in the same position as the two
+// ends of a deleted bond: where the rule writes "+" between them they must end
+// up in different complexes, and where it writes "." they must still be in one.
+//
+// For the molecule a Delete operation removes, this finds each molecule it is
+// bonded to in the reactant pattern that the rule keeps, and records it with the
+// TransformationSet together with the product pattern it lands in. Deleted
+// molecules bonded to one another get the same cluster number, so that what a
+// chain of them leaves behind is judged together.
+static bool recordSurvivorsOfDeletedMolecule(TiXmlElement *pRxnRule, const string &deletedMolId,
+		TransformationSet *ts, map <string,component> &comps)
+{
+	if (pRxnRule == NULL) return true;
+
+	// every molecule this rule deletes one at a time
+	vector <string> deletedMols;
+	TiXmlElement *pListOfOperations = pRxnRule->FirstChildElement("ListOfOperations");
+	if (pListOfOperations == NULL) return true;
+	for (TiXmlElement *pDelete = pListOfOperations->FirstChildElement("Delete");
+			pDelete != NULL; pDelete = pDelete->NextSiblingElement("Delete"))
+	{
+		const char *id = pDelete->Attribute("id");
+		const char *keyword = pDelete->Attribute("DeleteMolecules");
+		if (id != NULL && keyword != NULL && string(keyword) != "0") deletedMols.push_back(id);
+	}
+
+	// the reactant pattern that holds the molecule, and its bonds
+	TiXmlElement *pListOfReactantPatterns = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+	if (pListOfReactantPatterns == NULL) return true;
+	TiXmlElement *pListOfBonds = NULL;
+	for (TiXmlElement *pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern");
+			pReactant != NULL && pListOfBonds == NULL; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+	{
+		TiXmlElement *pListOfMols = pReactant->FirstChildElement("ListOfMolecules");
+		if (pListOfMols == NULL) continue;
+		for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+				pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+		{
+			const char *id = pMol->Attribute("id");
+			if (id != NULL && deletedMolId == id) { pListOfBonds = pListOfMols->NextSiblingElement("ListOfBonds"); break; }
+		}
+	}
+	if (pListOfBonds == NULL) return true;
+
+	// each bond as the pair of molecules it joins
+	vector <string> bondMol1, bondMol2;
+	for (TiXmlElement *pBond = pListOfBonds->FirstChildElement("Bond");
+			pBond != NULL; pBond = pBond->NextSiblingElement("Bond"))
+	{
+		const char *site1 = pBond->Attribute("site1");
+		const char *site2 = pBond->Attribute("site2");
+		if (site1 == NULL || site2 == NULL) continue;
+		bondMol1.push_back(reactantMoleculeOfComponent(pRxnRule, site1));
+		bondMol2.push_back(reactantMoleculeOfComponent(pRxnRule, site2));
+	}
+
+	// the cluster: this molecule and every deleted molecule reachable from it
+	// through bonds between deleted molecules. It is numbered by the position
+	// of its first member in the rule's list of deleted molecules.
+	vector <string> cluster;
+	cluster.push_back(deletedMolId);
+	for (unsigned int next = 0; next < cluster.size(); ++next)
+	{
+		for (unsigned int b = 0; b < bondMol1.size(); ++b)
+		{
+			string other;
+			if (bondMol1[b] == cluster[next]) other = bondMol2[b];
+			else if (bondMol2[b] == cluster[next]) other = bondMol1[b];
+			else continue;
+			if (std::find(deletedMols.begin(), deletedMols.end(), other) == deletedMols.end()) continue;
+			if (std::find(cluster.begin(), cluster.end(), other) == cluster.end()) cluster.push_back(other);
+		}
+	}
+	int clusterNumber = (int)deletedMols.size();
+	for (unsigned int i = 0; i < deletedMols.size(); ++i)
+	{
+		if (std::find(cluster.begin(), cluster.end(), deletedMols[i]) != cluster.end()) { clusterNumber = (int)i; break; }
+	}
+
+	// each molecule this one holds that the rule keeps
+	for (unsigned int b = 0; b < bondMol1.size(); ++b)
+	{
+		string other;
+		if (bondMol1[b] == deletedMolId) other = bondMol2[b];
+		else if (bondMol2[b] == deletedMolId) other = bondMol1[b];
+		else continue;
+		if (other == deletedMolId) continue;
+		int productPattern = productPatternOfReactantMolecule(pRxnRule, other);
+		if (productPattern < 0) continue;
+
+		map <string,component>::iterator survivor = comps.find(other);
+		if (survivor == comps.end()) continue;
+		if (!ts->addSurvivorOfDeletedMolecule(survivor->second.t, clusterNumber, productPattern)) return false;
+	}
+	return true;
+}
+
+
+// Returns false if a rule writes two molecules in one product pattern that it
+// can never bring into one complex: they come from different reactant patterns,
+// or one of them is created by the rule, and no bond the rule adds joins them,
+// directly or through other molecules. "A(s~0) + B(a) -> A(s~1).B(a)" is such a
+// rule. BioNetGen generates no reactions for it.
+//
+// Returns true when the Map gives no targets, as in XML written by old versions
+// of BioNetGen, because there is then no telling where a molecule comes from.
+static bool productPatternsCanForm(TiXmlElement *pRxnRule)
+{
+	if (pRxnRule == NULL) return true;
+	TiXmlElement *pListOfReactantPatterns = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+	TiXmlElement *pListOfProductPatterns = pRxnRule->FirstChildElement("ListOfProductPatterns");
+	TiXmlElement *pMap = pRxnRule->FirstChildElement("Map");
+	if (pListOfProductPatterns == NULL || pMap == NULL) return true;
+
+	// Every molecule starts in a group: its reactant pattern, or a group of its
+	// own if the rule creates it. A component belongs to its molecule's group.
+	map <string,string> groupOfReactantMolecule;
+	map <string,string> groupOfComponent;
+	if (pListOfReactantPatterns != NULL)
+	{
+		for (TiXmlElement *pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern");
+				pReactant != NULL; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+		{
+			const char *patternId = pReactant->Attribute("id");
+			TiXmlElement *pListOfMols = pReactant->FirstChildElement("ListOfMolecules");
+			if (patternId == NULL || pListOfMols == NULL) continue;
+			for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+					pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+			{
+				const char *molId = pMol->Attribute("id");
+				if (molId == NULL) continue;
+				groupOfReactantMolecule[molId] = patternId;
+				TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+				if (pListOfComps == NULL) continue;
+				for (TiXmlElement *pComp = pListOfComps->FirstChildElement("Component");
+						pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+				{
+					const char *compId = pComp->Attribute("id");
+					if (compId != NULL) groupOfComponent[compId] = patternId;
+				}
+			}
+		}
+	}
+
+	map <string,string> sourceOfProductMolecule;
+	bool mapHasTargets = false;
+	for (TiXmlElement *pItem = pMap->FirstChildElement("MapItem");
+			pItem != NULL; pItem = pItem->NextSiblingElement("MapItem"))
+	{
+		const char *source = pItem->Attribute("sourceID");
+		const char *target = pItem->Attribute("targetID");
+		if (source == NULL || target == NULL) continue;
+		mapHasTargets = true;
+		sourceOfProductMolecule[target] = source;
+	}
+	if (!mapHasTargets && !groupOfReactantMolecule.empty()) return true;
+
+	// the group each product molecule starts in, pattern by pattern
+	vector < vector <string> > groupsInPattern;
+	for (TiXmlElement *pProduct = pListOfProductPatterns->FirstChildElement("ProductPattern");
+			pProduct != NULL; pProduct = pProduct->NextSiblingElement("ProductPattern"))
+	{
+		vector <string> groups;
+		TiXmlElement *pListOfMols = pProduct->FirstChildElement("ListOfMolecules");
+		if (pListOfMols != NULL)
+		{
+			for (TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule");
+					pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+			{
+				const char *molId = pMol->Attribute("id");
+				if (molId == NULL) continue;
+				string group = molId;   // created by the rule: a group of its own
+				map <string,string>::iterator source = sourceOfProductMolecule.find(molId);
+				if (source != sourceOfProductMolecule.end())
+				{
+					map <string,string>::iterator g = groupOfReactantMolecule.find(source->second);
+					if (g == groupOfReactantMolecule.end()) continue;   // nothing to go on
+					group = g->second;
+				}
+				groups.push_back(group);
+				TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+				if (pListOfComps == NULL) continue;
+				for (TiXmlElement *pComp = pListOfComps->FirstChildElement("Component");
+						pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+				{
+					const char *compId = pComp->Attribute("id");
+					if (compId != NULL) groupOfComponent[compId] = group;
+				}
+			}
+		}
+		groupsInPattern.push_back(groups);
+	}
+
+	// every bond the rule adds merges the groups of the two molecules it joins
+	map <string,string> mergedInto;
+	TiXmlElement *pListOfOperations = pRxnRule->FirstChildElement("ListOfOperations");
+	if (pListOfOperations != NULL)
+	{
+		for (TiXmlElement *pAddBond = pListOfOperations->FirstChildElement("AddBond");
+				pAddBond != NULL; pAddBond = pAddBond->NextSiblingElement("AddBond"))
+		{
+			const char *site1 = pAddBond->Attribute("site1");
+			const char *site2 = pAddBond->Attribute("site2");
+			if (site1 == NULL || site2 == NULL) continue;
+			map <string,string>::iterator g1 = groupOfComponent.find(site1);
+			map <string,string>::iterator g2 = groupOfComponent.find(site2);
+			if (g1 == groupOfComponent.end() || g2 == groupOfComponent.end()) continue;
+			string root1 = g1->second, root2 = g2->second;
+			while (mergedInto.find(root1) != mergedInto.end()) root1 = mergedInto[root1];
+			while (mergedInto.find(root2) != mergedInto.end()) root2 = mergedInto[root2];
+			if (root1 != root2) mergedInto[root2] = root1;
+		}
+	}
+
+	// the molecules of one product pattern must all be in one merged group
+	for (unsigned int p = 0; p < groupsInPattern.size(); ++p)
+	{
+		string first;
+		for (unsigned int m = 0; m < groupsInPattern[p].size(); ++m)
+		{
+			string root = groupsInPattern[p][m];
+			while (mergedInto.find(root) != mergedInto.end()) root = mergedInto[root];
+			if (m == 0) first = root;
+			else if (root != first) return false;
+		}
+	}
+	return true;
+}
+
+
+// The root of x in a union-find kept as a map from each element to its parent.
+static string unionFindRoot(map <string,string> &parent, const string &x)
+{
+	string root = x;
+	while (parent[root] != root) root = parent[root];
+	return root;
+}
+
+
+// For a rule with several product patterns, places molecules of its reactant
+// patterns in its product patterns (TransformationSet::addProductPlacement), so
+// that checkMolecularity() can require "+" between every two product patterns
+// and "." within each.
+//
+// A product pattern is cut into parts: the molecules its bonds hold together
+// without going through a molecule the rule creates. A part's molecules are
+// bonded to one another once the rule has fired, so one molecule placed for
+// each part stands for the whole part. Parts joined through created molecules
+// share a group, which the check takes as held together.
+//
+// A part that is a whole reactant pattern the rule leaves alone (it deletes and
+// adds no bond there and deletes no molecule) gets no placement: that complex
+// is not changed, and the molecularity checks keep it apart from the other
+// reactants' complexes. Nor does a part with no molecule the rule maps. A
+// mapping added for one would change how the rule counts its matches: a
+// molecule joined to the rest of the reactant pattern by "." alone, such as C
+// in A(b!1).B(a!1).C(), would make each C in the complex a match of its own.
+//
+// Places nothing when the Map gives no targets, as in XML written by old
+// versions of BioNetGen; the checks then fall back on the bonds the rule deletes.
+static bool placeProductPatterns(TiXmlElement *pRxnRule, map <string,TemplateMolecule *> &reactantTemplates,
+		TransformationSet *ts)
+{
+	if (pRxnRule == NULL || ts->getNumProductPatterns() < 2) return true;
+	TiXmlElement *pListOfReactantPatterns = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+	TiXmlElement *pListOfProductPatterns = pRxnRule->FirstChildElement("ListOfProductPatterns");
+	TiXmlElement *pMap = pRxnRule->FirstChildElement("Map");
+	if (pListOfReactantPatterns == NULL || pListOfProductPatterns == NULL || pMap == NULL) return true;
+
+	// the reactant pattern of each reactant molecule, and of each component
+	map <string,int> reactantPatternOfMolecule;
+	map <string,string> moleculeOfReactantComponent;
+	vector < vector <string> > moleculesOfReactantPattern;
+	for (TiXmlElement *pReactant = pListOfReactantPatterns->FirstChildElement("ReactantPattern");
+			pReactant != NULL; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+	{
+		vector <string> molecules;
+		TiXmlElement *pListOfMols = pReactant->FirstChildElement("ListOfMolecules");
+		for (TiXmlElement *pMol = pListOfMols ? pListOfMols->FirstChildElement("Molecule") : NULL;
+				pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+		{
+			const char *molId = pMol->Attribute("id");
+			if (molId == NULL) continue;
+			reactantPatternOfMolecule[molId] = (int)moleculesOfReactantPattern.size();
+			molecules.push_back(molId);
+			TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+			for (TiXmlElement *pComp = pListOfComps ? pListOfComps->FirstChildElement("Component") : NULL;
+					pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+			{
+				const char *compId = pComp->Attribute("id");
+				if (compId != NULL) moleculeOfReactantComponent[compId] = molId;
+			}
+		}
+		moleculesOfReactantPattern.push_back(molecules);
+	}
+
+	// the reactant molecule each product molecule comes from
+	map <string,string> sourceOfProductMolecule;
+	for (TiXmlElement *pItem = pMap->FirstChildElement("MapItem");
+			pItem != NULL; pItem = pItem->NextSiblingElement("MapItem"))
+	{
+		const char *source = pItem->Attribute("sourceID");
+		const char *target = pItem->Attribute("targetID");
+		if (source == NULL || target == NULL) continue;
+		if (reactantPatternOfMolecule.find(source) == reactantPatternOfMolecule.end()) continue;
+		sourceOfProductMolecule[target] = source;
+	}
+	if (sourceOfProductMolecule.empty()) return true;
+
+	// product molecules in order, the pattern of each, and the parts and groups
+	// their bonds make
+	vector <string> productMolecules;
+	map <string,int> patternOfProductMolecule;
+	map <string,string> moleculeOfProductComponent;
+	map <string,string> partParent, groupParent;
+	int patternIndex = 0;
+	for (TiXmlElement *pProduct = pListOfProductPatterns->FirstChildElement("ProductPattern");
+			pProduct != NULL; pProduct = pProduct->NextSiblingElement("ProductPattern"), ++patternIndex)
+	{
+		TiXmlElement *pListOfMols = pProduct->FirstChildElement("ListOfMolecules");
+		for (TiXmlElement *pMol = pListOfMols ? pListOfMols->FirstChildElement("Molecule") : NULL;
+				pMol != NULL; pMol = pMol->NextSiblingElement("Molecule"))
+		{
+			const char *molId = pMol->Attribute("id");
+			if (molId == NULL) continue;
+			productMolecules.push_back(molId);
+			patternOfProductMolecule[molId] = patternIndex;
+			partParent[molId] = molId;
+			groupParent[molId] = molId;
+			TiXmlElement *pListOfComps = pMol->FirstChildElement("ListOfComponents");
+			for (TiXmlElement *pComp = pListOfComps ? pListOfComps->FirstChildElement("Component") : NULL;
+					pComp != NULL; pComp = pComp->NextSiblingElement("Component"))
+			{
+				const char *compId = pComp->Attribute("id");
+				if (compId != NULL) moleculeOfProductComponent[compId] = molId;
+			}
+		}
+		TiXmlElement *pListOfBonds = pProduct->FirstChildElement("ListOfBonds");
+		for (TiXmlElement *pBond = pListOfBonds ? pListOfBonds->FirstChildElement("Bond") : NULL;
+				pBond != NULL; pBond = pBond->NextSiblingElement("Bond"))
+		{
+			const char *site1 = pBond->Attribute("site1");
+			const char *site2 = pBond->Attribute("site2");
+			if (site1 == NULL || site2 == NULL) continue;
+			map <string,string>::iterator m1 = moleculeOfProductComponent.find(site1);
+			map <string,string>::iterator m2 = moleculeOfProductComponent.find(site2);
+			if (m1 == moleculeOfProductComponent.end() || m2 == moleculeOfProductComponent.end()) continue;
+			string g1 = unionFindRoot(groupParent, m1->second), g2 = unionFindRoot(groupParent, m2->second);
+			if (g1 != g2) groupParent[g2] = g1;
+			if (sourceOfProductMolecule.count(m1->second) && sourceOfProductMolecule.count(m2->second))
+			{
+				string p1 = unionFindRoot(partParent, m1->second), p2 = unionFindRoot(partParent, m2->second);
+				if (p1 != p2) partParent[p2] = p1;
+			}
+		}
+	}
+
+	// the reactant patterns in which the rule deletes or adds a bond or deletes
+	// a molecule
+	set <int> touched;
+	// bngsim: whether the rule deletes a bond or a molecule (see below)
+	bool deletes = false;
+	TiXmlElement *pListOfOperations = pRxnRule->FirstChildElement("ListOfOperations");
+	for (TiXmlElement *pOp = pListOfOperations ? pListOfOperations->FirstChildElement() : NULL;
+			pOp != NULL; pOp = pOp->NextSiblingElement())
+	{
+		string op = pOp->Value();
+		if (op == "DeleteBond" || op == "Delete") deletes = true;
+		if (op == "DeleteBond" || op == "AddBond")
+		{
+			const char *sites[2] = { pOp->Attribute("site1"), pOp->Attribute("site2") };
+			for (int k = 0; k < 2; ++k)
+			{
+				if (sites[k] == NULL) continue;
+				map <string,string>::iterator m = moleculeOfReactantComponent.find(sites[k]);
+				if (m != moleculeOfReactantComponent.end()) touched.insert(reactantPatternOfMolecule[m->second]);
+			}
+		}
+		else if (op == "Delete")
+		{
+			const char *id = pOp->Attribute("id");
+			if (id == NULL) continue;
+			map <string,int>::iterator r = reactantPatternOfMolecule.find(id);
+			if (r != reactantPatternOfMolecule.end()) touched.insert(r->second);
+		}
+	}
+
+	// one placement for each part, in the order of the product molecules
+	map <string,int> groupNumber;
+	set <string> partsDone;
+	for (unsigned int m = 0; m < productMolecules.size(); ++m)
+	{
+		if (!sourceOfProductMolecule.count(productMolecules[m])) continue;
+		string part = unionFindRoot(partParent, productMolecules[m]);
+		if (!partsDone.insert(part).second) continue;
+
+		// the reactant molecules in this part, and their reactant patterns
+		vector <string> members;
+		set <int> memberPatterns;
+		for (unsigned int k = m; k < productMolecules.size(); ++k)
+		{
+			if (!sourceOfProductMolecule.count(productMolecules[k])) continue;
+			if (unionFindRoot(partParent, productMolecules[k]) != part) continue;
+			string source = sourceOfProductMolecule[productMolecules[k]];
+			members.push_back(source);
+			memberPatterns.insert(reactantPatternOfMolecule[source]);
+		}
+		// bngsim: a reactant pattern the rule leaves whole is apart from the rest
+		// when the reactant patterns match different complexes, as they do under
+		// complex bookkeeping. Without it, it may be bonded to them, and where the
+		// rule deletes a bond or a molecule it is placed too, so that the products
+		// come apart as the rule writes them. finalize() maps it.
+		bool untouchedWhole = false;
+		if (memberPatterns.size() == 1)
+		{
+			int r = *memberPatterns.begin();
+			if (!touched.count(r) && members.size() == moleculesOfReactantPattern[r].size())
+			{
+				if (ts->getComplexBookkeeping() || !deletes) continue;
+				untouchedWhole = true;
+			}
+		}
+
+		// a molecule of the part that the rule already maps
+		TemplateMolecule *placedTemplate = NULL;
+		for (unsigned int k = 0; k < members.size() && placedTemplate == NULL; ++k)
+		{
+			map <string,TemplateMolecule *>::iterator t = reactantTemplates.find(members[k]);
+			if (t == reactantTemplates.end() || t->second->getMoleculeType()->isPopulationType()) continue;
+			if (t->second->getN_mapGenerators() > 0) placedTemplate = t->second;
+		}
+		TemplateMolecule *untouchedTemplate = NULL;
+		if (placedTemplate == NULL && untouchedWhole)
+		{
+			map <string,TemplateMolecule *>::iterator t = reactantTemplates.find(members[0]);
+			if (t != reactantTemplates.end() && !t->second->getMoleculeType()->isPopulationType())
+				untouchedTemplate = t->second;
+		}
+		if (placedTemplate == NULL && untouchedTemplate == NULL) continue;
+
+		string group = unionFindRoot(groupParent, productMolecules[m]);
+		if (!groupNumber.count(group))
+		{
+			int next = (int)groupNumber.size();
+			groupNumber[group] = next;
+		}
+		if (placedTemplate == NULL)
+		{
+			if (!ts->addUntouchedReactantPlacement(untouchedTemplate, patternOfProductMolecule[productMolecules[m]], groupNumber[group]))
+				return false;
+		}
+		else if (!ts->addProductPlacement(placedTemplate, patternOfProductMolecule[productMolecules[m]], groupNumber[group]))
+			return false;
+	}
+	return true;
+}
+
+
+namespace {
+
+// A composite rate law that reads reactant_N() reads the count of the rule's
+// Nth reactant. A rule with fewer than N reactants has no such count: the
+// function was evaluated with the counts it had, reading past them, and a
+// zero-order rule, which has none, crashed the run.
+bool refuseReactantCountBeyondRule(System *s, const string &rxnName, const string &functionName,
+		TransformationSet *ts)
+{
+	CompositeFunction *cf = s->getCompositeFunctionByName(functionName);
+	if (cf == NULL || cf->getNumOfReactantCounts() <= (int)ts->getNreactants()) return false;
+	cerr << "Error!! The rate law of ReactionRule " << rxnName << " uses function '"
+	     << functionName << "', which reads reactant_" << cf->getNumOfReactantCounts()
+	     << "(), but the rule has " << ts->getNreactants() << " reactant(s)." << endl;
+	return true;
+}
+
+// RuleWorld/nfsim#112: NFsim draws each waiting time from the rates at the
+// last event and keeps it until the event fires.  A rate that reads time()
+// would only be re-read when some reaction fires, so a rate that starts at
+// zero never fires and a switch takes effect late.  Until waiting times are
+// drawn against a time-varying rate, refuse such a rate law at load.
+bool refuseTimeDependentRateLaw(System *s, const string &rxnName, const string &functionName)
+{
+	if (!s->functionReadsTime(functionName)) return false;
+	cerr << "Error!! The rate law of ReactionRule " << rxnName << " uses function '"
+	     << functionName << "', which reads time()." << endl;
+	cerr << "  NFsim does not yet follow a rate as time() changes it between events, so the" << endl;
+	cerr << "  results would be wrong (RuleWorld/nfsim#112).  A function that reads time()" << endl;
+	cerr << "  can still be output with -ogf." << endl;
+	return true;
+}
+
+// A rate law with arguments is evaluated for each reactant, and the value is
+// kept until that reactant changes, so it would not follow a table of time
+// between those changes (#142).  A rate law without arguments is read again
+// at each of the table's breakpoints (System::advanceTimeTables).
+bool refuseLocalTimeTableRateLaw(System *s, const string &rxnName, const string &functionName)
+{
+	if (!s->functionReadsTimeTable(functionName)) return false;
+	cerr << "Error!! The rate law of ReactionRule " << rxnName << " uses function '"
+	     << functionName << "', which takes arguments and reads a table function of time." << endl;
+	cerr << "  NFsim keeps such a rate for each reactant until that reactant changes, so it" << endl;
+	cerr << "  would not follow the table, and the results would be wrong (#142).  A rate" << endl;
+	cerr << "  law without arguments can read the table." << endl;
+	return true;
+}
+
+} // namespace
+
 System * NFinput::initializeFromXML(
 		string filename,
 		bool blockSameComplexBinding,
@@ -75,7 +888,7 @@ System * NFinput::initializeFromXML(
 		int &suggestedTraversalLimit,
 		bool evaluateComplexScopedLocalFunctions,
 		bool connectivityFlag,
-		bool keepZeroRateReactions)
+		const set<string> &changeableParameters)
 {
 	if(!verbose) cout<<"reading xml file ("+filename+")  \n\t[";
 	if(verbose) cout<<"\tTrying to read xml model specification file: \t\n'"<<filename<<"'"<<endl;
@@ -95,19 +908,23 @@ System * NFinput::initializeFromXML(
 		TiXmlElement *pModel = hDoc.FirstChildElement().Node()->FirstChildElement("model");
 		if(!pModel) { cout<<"\tNo 'model' tag found.  Quitting."; return NULL; }
 
-		// Decide whether the System must track complexes (useComplex). Two
+		// Decide whether the System must track complexes (useComplex). Three
 		// independent needs require it:
-		//   1. the caller's complex-aware reaction-matching flag (-cb/-bscb):
-		//      the same-complex binding / molecularity policy needs membership.
+		//   1. the caller's molecularity policy (on unless -no-bscb is given):
+		//      the same-complex binding / molecularity checks need membership.
 		//   2. any Species-typed observable: those are counted by iterating
 		//      complexes, and their incremental count is only correct if complex
 		//      tracking is on from System construction (before molecules and
 		//      observables are built). Species observables can therefore require
-		//      complex tracking even when no complex-aware reaction flag was passed.
-		// The CLI passes either -cb or -bscb through this parameter, so the same
-		// effective policy controls both System tracking and TransformationSet
-		// molecularity checks.
-		bool useComplex = blockSameComplexBinding || modelHasSpeciesObservable(pModel);
+		//      complex tracking even when the molecularity checks are turned off.
+		//   3. a stoichiometric Molecules observable or a disjoint pattern, for
+		//      which the reader asks for complex tracking as it loads. That too
+		//      has to be on from System construction.
+		// The CLI passes true through this parameter unless -no-bscb is given, so
+		// the same effective policy controls both System tracking and
+		// TransformationSet molecularity checks.
+		bool useComplex = blockSameComplexBinding || modelHasSpeciesObservable(pModel)
+				|| modelNeedsComplexBookkeepingForPatterns(pModel);
 
 		//Make sure the basics are there
 		string modelName;
@@ -134,10 +951,9 @@ System * NFinput::initializeFromXML(
 		// set inferring and using reaction connectivity flag
 		s->useConnectivityFlag(connectivityFlag);
 
-		// keep zero-base-rate reaction rules in the System (bngsim GH #44) so a
-		// later setParameter() can activate them. Must be set before
-		// initReactionRules() below, where the guard is applied.
-		s->setKeepZeroRateReactions(keepZeroRateReactions);
+		// the parameters the caller may change after load, which decide
+		// whether a rule whose rate is zero at load is kept
+		s->setChangeableParameters(changeableParameters);
 
 		//Read the key lists needed for the simulation and make sure they exist...
 		TiXmlElement *pListOfParameters = pModel->FirstChildElement("ListOfParameters");
@@ -298,6 +1114,12 @@ bool NFinput::initCompartments(TiXmlElement *pListOfCompartments, System *s, boo
 
 		Compartment *c = new Compartment(id, spatialDimensions, size);
 		s->addCompartment(c);
+		if (pCompElement->Attribute("sizeParameter") &&
+			!s->setCompartmentSizeParameter(id, pCompElement->Attribute("sizeParameter"))) {
+			cerr << "Compartment '" << id << "' refers to unknown size parameter '"
+			     << pCompElement->Attribute("sizeParameter") << "'." << endl;
+			return false;
+		}
 
 		// Record outside compartment for second pass
 		if (pCompElement->Attribute("outside")) {
@@ -775,34 +1597,36 @@ static bool processSingleSpecies(
 				specCount = pSpec->Attribute("concentration");
 			}
 
-			//Try to parse out the number of this species, or look it up in the parameter map
-			int specCountInteger=0;
+			//Read the number of this species: a number (19.703, 2e4) or the name of a parameter.
+			double specCountValue=0;
 			try {
-				specCountInteger = NFutil::convertToInt(specCount);
+				specCountValue = NFutil::convertToDouble(specCount);
 			} catch (std::runtime_error &e1) {
-
-				// if we cannot get it as an integer, try as a double (for instance, for notation
-				// such as 2e4).  We cast it as an int, which will always round the number down
-				// to the nearest whole integer.
-				try {
-					specCountInteger = (int) NFutil::convertToDouble(specCount);
-
-				} catch (std::runtime_error &e1) {
-					// if we cannot get it as an integer, try as a double (for instance, for notation
-					// such as 2e4).  We cast it as an int, which will always round the number down
-					// to the nearest whole integer.
-					try {
-						specCountInteger = (int) NFutil::convertToDouble(specCount);
-					} catch (std::runtime_error &e1) {
-						if(parameter.find(specCount)==parameter.end()) {
-							cerr<<"Could not find parameter: "<<specCount<<" when creating species "<<speciesName<<". Quitting"<<endl;
-							// AS2023 - fails now return empty strings
-							return false;
-						}
-						specCountInteger = (int)parameter.find(specCount)->second;
-					}
-
+				if(parameter.find(specCount)==parameter.end()) {
+					cerr<<"Could not find parameter: "<<specCount<<" when creating species "<<speciesName<<". Quitting"<<endl;
+					// AS2023 - fails now return empty strings
+					return false;
 				}
+				specCountValue = parameter.find(specCount)->second;
+			}
+
+			//Round to the nearest whole number, halves up, as BioNetGen's SSA (run_network)
+			//does, so that simulate_nf and simulate({method=>"ssa"}) start from the same
+			//counts. NFsim used to truncate (#160).
+			if(specCountValue >= (double)INT_MAX) {
+				cerr<<"The amount of species "<<speciesName<<" ("<<specCount<<") is too large. Quitting"<<endl;
+				return false;
+			}
+			double specCountRounded = floor(specCountValue + 0.5);
+			int specCountInteger = (int)specCountRounded;
+			if(specCountValue >= 0 && specCountRounded != specCountValue) {
+				cout<<"Warning: the amount of species ";
+				if(pSpec->Attribute("name")) cout<<pSpec->Attribute("name");
+				else cout<<speciesName;
+				cout<<" ("<<specCount;
+				if(parameter.find(specCount)!=parameter.end())
+					cout<<" = "<<specCountValue;
+				cout<<") is not a whole number; rounded to "<<specCountInteger<<"."<<endl;
 			}
 
 			//Make sure we didn't try to create a negative number of molecules
@@ -849,6 +1673,8 @@ static bool processSingleSpecies(
 			// Now loop through the molecules
 			bool found_population = false;
 			bool found_particle = false;
+			Compartment *fixedCompartment = speciesCompartment;
+			bool firstMolecule = true;
 			TiXmlElement *pMol;
 			for ( pMol = pListOfMol->FirstChildElement("Molecule"); pMol != 0; pMol = pMol->NextSiblingElement("Molecule"))
 			{
@@ -870,6 +1696,22 @@ static bool processSingleSpecies(
 				} else {
 					molName = pMol->Attribute("name");
 					molUid = pMol->Attribute("id");
+				}
+
+				Compartment *moleculeCompartment = speciesCompartment;
+				if (pMol->Attribute("compartment")) {
+					string compartmentId = pMol->Attribute("compartment");
+					moleculeCompartment = s->getCompartment(compartmentId);
+					if (!moleculeCompartment) {
+						cerr << "!!!Error. Seed molecule '" << molUid
+						     << "' refers to unknown compartment '" << compartmentId
+						     << "'. Quitting" << endl;
+						return false;
+					}
+				}
+				if (firstMolecule) {
+					fixedCompartment = moleculeCompartment;
+					firstMolecule = false;
 				}
 
 				//Skip anything that is null or trash molecule
@@ -1023,7 +1865,7 @@ static bool processSingleSpecies(
 				{
 					for(int m=0; m<specCountInteger; m++)
 					{
-						Molecule *mol = mt->genDefaultMolecule(speciesCompartment);
+						Molecule *mol = mt->genDefaultMolecule(moleculeCompartment);
 						// AS2023 - storing what has been generated, we need both the ID of the 
 						// molecule type as well as the global ID that's assigned to the instance
 						mids.push_back(mol->getMoleculeType()->getTypeID());
@@ -1054,7 +1896,7 @@ static bool processSingleSpecies(
 				// handle population case (only create one instance of this molecule type) --Justin
 				else
 				{
-					Molecule *mol = mt->genDefaultMolecule(speciesCompartment);
+					Molecule *mol = mt->genDefaultMolecule(moleculeCompartment);
 					// set population
 					mol->setPopulation( specCountInteger );
 
@@ -1151,7 +1993,7 @@ static bool processSingleSpecies(
 						string moleculeTypeName = pFirstMol->Attribute("name");
 						MoleculeType *mt = s->getMoleculeTypeByName(moleculeTypeName);
 						if (mt != nullptr) {
-							mt->setFixed(true, specCountInteger, speciesCompartment);
+							mt->setFixed(true, specCountInteger, fixedCompartment);
 							if (verbose) {
 								cout << "\t\tSpecies '" << moleculeTypeName
 									 << "' marked as FIXED with count " << specCountInteger << endl;
@@ -1337,6 +2179,7 @@ bool NFinput::initReactionRulePermutation(
 				map <string, component> comps;
 				// points to TemplateMolecules for Reactants
 				vector <TemplateMolecule *> templates;
+				vector <Compartment *> reactantCompartments;
 				// map reactant ids to positional indexes
 				map <string, int> reactantIndexMap;
 				// points to TemplateMolecules for AddMoleculeTransforms
@@ -1378,6 +2221,23 @@ bool NFinput::initReactionRulePermutation(
 
 					TiXmlElement *pListOfMols = pReactant->FirstChildElement("ListOfMolecules");
 					if(pListOfMols) {
+						Compartment *reactantCompartment = NULL;
+						if (!resolvePatternCompartment(pReactant, s, reactantCompartment)) return false;
+						if (!reactantCompartment) {
+							for (TiXmlElement *molecule = pListOfMols->FirstChildElement("Molecule"); molecule;
+								 molecule = molecule->NextSiblingElement("Molecule")) {
+							if (!molecule->Attribute("compartment")) continue;
+							Compartment *candidate = s->getCompartment(molecule->Attribute("compartment"));
+							if (!candidate) {
+								cerr << "Error: reaction " << rxnName << " refers to unknown reactant compartment '"
+									 << molecule->Attribute("compartment") << "'." << endl;
+								return false;
+							}
+							if (!reactantCompartment || candidate->getSpatialDimensions() < reactantCompartment->getSpatialDimensions())
+								reactantCompartment = candidate;
+						}
+						}
+						reactantCompartments.push_back(reactantCompartment);
 						/* At this point, only the first reactant molecule is sent back as a template - rasi */
 						TemplateMolecule *tm = readPattern(pListOfMols, s, parameter, allowedStates, reactantName, reactants, comps, symMap, verbose, suggestedTraversalLimit);
 						if(tm==NULL) return false;
@@ -1579,8 +2439,6 @@ bool NFinput::initReactionRulePermutation(
 
 				TiXmlElement *pProduct;
 				unsigned int numProductPatterns = 0;
-				// product molecule id -> index of the product pattern it is in
-				map <string, int> productPatternOfMolecule;
 				for ( pProduct = pListOfProductPatterns->FirstChildElement("ProductPattern"); pProduct != 0; pProduct = pProduct->NextSiblingElement("ProductPattern"))
 				{
 					numProductPatterns++;
@@ -1594,9 +2452,7 @@ bool NFinput::initReactionRulePermutation(
 					TiXmlElement *pListOfMols = pProduct->FirstChildElement("ListOfMolecules");
 					if(pListOfMols) {
 						/* At this point, only the first reactant molecule is sent back as a template - rasi */
-						readTemplatePattern(pListOfMols, s, allowedStates, productName, products, comps, symMap, verbose);
-						for ( TiXmlElement *pMol = pListOfMols->FirstChildElement("Molecule"); pMol != 0; pMol = pMol->NextSiblingElement("Molecule") )
-							if ( pMol->Attribute("id") ) productPatternOfMolecule[ pMol->Attribute("id") ] = numProductPatterns - 1;
+						if (!readTemplatePattern(pListOfMols, s, allowedStates, productName, products, comps, symMap, verbose)) return false;
 					}
 					else {
 						cerr<<"Product pattern "<<productName <<" in reaction "<<rxnName<<" without a valid 'ListOfMolecules'!  Quiting."<<endl;
@@ -1614,9 +2470,6 @@ bool NFinput::initReactionRulePermutation(
 				}
 				TiXmlElement *pMap;
 				string reactantId, productId;
-				// reactant template molecule -> product pattern it maps to, for the
-				// product-side molecularity test (TransformationSet::productsSeparate)
-				map <TemplateMolecule *, int> productPatternOfReactant;
 				for ( pMap = pListOfMaps->FirstChildElement("MapItem"); pMap != 0; pMap = pMap->NextSiblingElement("MapItem"))
 				{
 					// sourceID and targetID might be absent for molecules being created or degraded
@@ -1638,9 +2491,6 @@ bool NFinput::initReactionRulePermutation(
 						reactantIt->second->setMappedPartner(productIt->second);
 						productIt->second->setMappedPartner(reactantIt->second);
 					}
-					map <string, int>::const_iterator patternIt = productPatternOfMolecule.find(productId);
-					if ( reactantIt != reactants.end() && patternIt != productPatternOfMolecule.end() )
-						productPatternOfReactant[ reactantIt->second ] = patternIt->second;
 				}
 
 
@@ -1676,9 +2526,15 @@ bool NFinput::initReactionRulePermutation(
 				// Should we use complex bookkeeping?
 				ts->setComplexBookkeeping( blockSameComplexBinding );
 				ts->setNumProductPatterns(numProductPatterns);
-				for ( map <TemplateMolecule *, int>::const_iterator pr = productPatternOfReactant.begin();
-						pr != productPatternOfReactant.end(); ++pr )
-					ts->setProductPatternOf( pr->first, pr->second );
+
+				// A rule that says its products are one complex but never joins them.
+				if ( !productPatternsCanForm(pRxnRule) )
+				{
+					ts->setProductsCannotForm(true);
+					cout<<"\nWarning!! ReactionRule "<<rxnName<<" writes molecules in one product pattern that it"<<endl;
+					cout<<"never joins by a bond, so they cannot end up in one complex as the rule says."<<endl;
+					cout<<"BioNetGen generates no reactions for such a rule, and NFsim will not fire it either.\n"<<endl;
+				}
 
 				// Are we using a symmetry factor?
 				if (useSymmetryFactor)
@@ -1770,8 +2626,12 @@ bool NFinput::initReactionRulePermutation(
 
 				//Next extract out the state changes
 				TiXmlElement *pStateChange;
+			int arrheniusStateChangeCount = 0;
+			MoleculeType *arrheniusStateMolecule = NULL;
+			string arrheniusStateComponent, arrheniusStateFrom, arrheniusStateTo;
 				for ( pStateChange = pListOfOperations->FirstChildElement("StateChange"); pStateChange != 0; pStateChange = pStateChange->NextSiblingElement("StateChange"))
 				{
+					++arrheniusStateChangeCount;
 					//Make sure all the information about the state change is here
 					string site, finalState;
 					if(!pStateChange->Attribute("site") || !pStateChange->Attribute("finalState")) {
@@ -1787,6 +2647,28 @@ bool NFinput::initReactionRulePermutation(
 					component *c;
 					int finalStateInt = 0;
 					if(!lookup(c, site, comps, symMap)) return false;
+					arrheniusStateMolecule = c->t->getMoleculeType();
+					arrheniusStateComponent = c->symPermutationName;
+					// component::stateConstraintLabel is not populated by the XML
+					// reader. Resolve the source state directly from the operation's
+					// reactant site so state-change energy expansion has its ΔG sign.
+					TiXmlElement *stateReactants = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+					for (TiXmlElement *pattern = stateReactants ? stateReactants->FirstChildElement("ReactantPattern") : NULL;
+						 pattern && arrheniusStateFrom.empty(); pattern = pattern->NextSiblingElement("ReactantPattern")) {
+						TiXmlElement *molecules = pattern->FirstChildElement("ListOfMolecules");
+						for (TiXmlElement *molecule = molecules ? molecules->FirstChildElement("Molecule") : NULL;
+							 molecule && arrheniusStateFrom.empty(); molecule = molecule->NextSiblingElement("Molecule")) {
+							TiXmlElement *components = molecule->FirstChildElement("ListOfComponents");
+							for (TiXmlElement *component = components ? components->FirstChildElement("Component") : NULL;
+								 component; component = component->NextSiblingElement("Component")) {
+								if (component->Attribute("id") && site == component->Attribute("id") && component->Attribute("state")) {
+									arrheniusStateFrom = component->Attribute("state");
+									break;
+								}
+							}
+						}
+					}
+					arrheniusStateTo = finalState;
 
 					// Check if this is modifying a population (illegal!)
 					if ( c->t->getMoleculeType()->isPopulationType() )
@@ -1851,6 +2733,9 @@ bool NFinput::initReactionRulePermutation(
 				//would give you an error!)
 				// Capture binding site names for Arrhenius rule expansion (eBNGL)
 				string addBondSite1, addBondSite2;
+				string deleteBondSite1, deleteBondSite2;
+				MoleculeType *deleteBondType1 = NULL, *deleteBondType2 = NULL;
+				int deleteBondCount = 0, addBondCount = 0;
 				TiXmlElement *pDeleteBond;
 				for ( pDeleteBond = pListOfOperations->FirstChildElement("DeleteBond");
 						pDeleteBond != 0;  pDeleteBond = pDeleteBond->NextSiblingElement("DeleteBond") )
@@ -1878,16 +2763,37 @@ bool NFinput::initReactionRulePermutation(
 					component *c2;
 					if(!lookup(c1, site1, comps, symMap)) return false;
 					if(!lookup(c2, site2, comps, symMap)) return false;
+					++deleteBondCount;
+					deleteBondSite1 = c1->symPermutationName;
+					deleteBondSite2 = c2->symPermutationName;
+					deleteBondType1 = c1->t->getMoleculeType();
+					deleteBondType2 = c2->t->getMoleculeType();
 
 					//Even though we had to make sure both ends exist, and we really only need one transformation
 					//we give both templates so we can check for symmetric unbinding
 					// Arvind Rasi Subramaniam: Modified the method below to create
 					// an extra empty transformation for the binding partner
 					// for inferring connectivity later on.
-					if(!ts->addUnbindingTransform(c1->t, c1->symPermutationName, c2->t, c2->symPermutationName)) return false;
+					// Does the rule write "+" or "." between the two molecules this
+					// bond joins? With "+" it may fire only if they really come apart,
+					// with "." only if they do not.
+					int productRelation = deleteBondProductRelation(pRxnRule, site1, site2);
+					if (productRelation == PRODUCTS_UNKNOWN && ts->getNreactants() == 1 && numProductPatterns > 1) {
+						// The rule's Map does not say where these molecules go. XML written
+						// by old versions of BioNetGen gives its MapItems no targetID at all.
+						// Fall back on the rule NFsim used before it read the Map: a rule with
+						// one reactant pattern and several product patterns separates the two
+						// molecules of every bond it deletes.
+						productRelation = PRODUCTS_SEPARATE;
+					}
+					bool separatesProducts = (productRelation == PRODUCTS_SEPARATE);
+					bool keepsProductsConnected = (productRelation == PRODUCTS_TOGETHER);
+					if(!ts->addUnbindingTransform(c1->t, c1->symPermutationName, c2->t, c2->symPermutationName, separatesProducts, keepsProductsConnected)) return false;
 					if(verbose) {
 						cout<<"\t\t\t***Identified unbinding of site: "+c1->t->getMoleculeTypeName()+"("+c1->symPermutationName + ")";
 						cout<<" to site " + c2->t->getMoleculeTypeName()+"("+c2->symPermutationName<<")"<<endl;
+						if(separatesProducts) cout<<"\t\t\t   (the two molecules must end up in different complexes)"<<endl;
+						if(keepsProductsConnected) cout<<"\t\t\t   (the two molecules must stay in one complex)"<<endl;
 					}
 
 				}
@@ -1897,6 +2803,7 @@ bool NFinput::initReactionRulePermutation(
 				for ( pAddBond = pListOfOperations->FirstChildElement("AddBond");
 						pAddBond != 0;  pAddBond = pAddBond->NextSiblingElement("AddBond") )
 				{
+					++addBondCount;
 					string site1, site2;
 					if( !pAddBond->Attribute("site1") || !pAddBond->Attribute("site2") )
 					{
@@ -2111,6 +3018,8 @@ bool NFinput::initReactionRulePermutation(
 									else
 									{
 										if(!ts->addDeleteMolecule(c.t,TransformationFactory::DELETE_MOLECULES)) return false;
+										// What the rule says about the molecules this one was holding.
+										if(!recordSurvivorsOfDeletedMolecule(pRxnRule, id, ts, comps)) return false;
 									}
 								}
 							}
@@ -2175,6 +3084,11 @@ bool NFinput::initReactionRulePermutation(
 				}
 
 
+				// For a rule with several product patterns, place its molecules in
+				// them, for the product-side checks.
+				if (!placeProductPatterns(pRxnRule, reactants, ts)) return false;
+
+
 				///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 				// With the transforations now set, Let's actually create the reaction (remember to finalize the TransformationSet!
 				//We can't finalize the transformation set here anymore! we have to do it just before we create
@@ -2184,24 +3098,19 @@ bool NFinput::initReactionRulePermutation(
 				bool totalRateFlag=false;
 
 				double volumeConversion = 1.0;
+				Compartment *productComp = NULL;
 				if (ts->getNreactants() == 0) {
-					Compartment *productComp = NULL;
-					bool allSameCompartment = true;
 					for (size_t i = 0; i < productCompartments.size(); i++) {
 						Compartment *c = productCompartments[i];
 						if (c != NULL) {
-							if (productComp == NULL) {
+							if (productComp == NULL ||
+								c->getSpatialDimensions() < productComp->getSpatialDimensions()) {
 								productComp = c;
-							} else if (productComp != c) {
-								allSameCompartment = false;
-								cerr << "Warning: zero-order synthesis (" << rxnName
-								     << ") with products in different compartments. Volume scaling may be incorrect." << endl;
-								break;
 							}
 						}
 					}
 
-					if (productComp != NULL && allSameCompartment) {
+					if (productComp != NULL) {
 						volumeConversion = productComp->getSize();
 						double npqu = s->getNumberPerQuantityUnit();
 						if (npqu > 0.0) {
@@ -2260,18 +3169,6 @@ bool NFinput::initReactionRulePermutation(
 						// Energy-based rule: expand into multiple BasicRxnClass instances
 						// using the Sekar rule expansion algorithm.
 						//
-						// BNG2 writeXML() emits two ReactionRule entries per reversible rule:
-						//   forward (_R1):         has AddBond op  -> addBondSite1/2 populated
-						//   reverse (_reverse__R1): has DeleteBond  -> addBondSite1/2 empty
-						// The forward expansion creates BOTH directions, so skip the reverse.
-						if (addBondSite1.empty()) {
-							if(verbose)
-								cout << "\t\t\tSkipping reverse Arrhenius rule '" << rxnName
-								     << "' -- reverse already created by forward expansion." << endl;
-							delete ts;
-							return true;
-						}
-
 						ts->finalize();
 
 						// Read the activation energy (Ea0) from the rate constant
@@ -2318,20 +3215,61 @@ bool NFinput::initReactionRulePermutation(
 						}
 
 
-						// Validate: must be a 2-reactant binding rule
-						if(ts->getNreactants() != 2) {
-							cerr << "Arrhenius binding rules must have exactly 2 reactants. "
-							     << rxnName << " has " << ts->getNreactants() << endl;
+						TiXmlElement *firstOperation = pListOfOperations->FirstChildElement();
+						if (!firstOperation || firstOperation->NextSiblingElement()) {
+							cerr << "Arrhenius rule " << rxnName
+							     << " must contain exactly one supported reaction-center operation." << endl;
+							delete ts;
 							return false;
 						}
 
-						MoleculeType *mt1 = ts->getTemplateMolecule(0)->getMoleculeType();
-						MoleculeType *mt2 = ts->getTemplateMolecule(1)->getMoleculeType();
-
-						if(!NFinput::createExpandedBindingReactions(
+						bool expanded = false;
+						if (addBondCount == 1 && deleteBondCount == 0 &&
+							arrheniusStateChangeCount == 0 &&
+							string(firstOperation->Value()) == "AddBond") {
+							if (ts->getNreactants() != 2) {
+								cerr << "Arrhenius binding rule " << rxnName
+								     << " must have exactly two reactants." << endl;
+								delete ts;
+								return false;
+							}
+							MoleculeType *mt1 = ts->getTemplateMolecule(0)->getMoleculeType();
+							MoleculeType *mt2 = ts->getTemplateMolecule(1)->getMoleculeType();
+							expanded = NFinput::createExpandedBindingReactions(
 								rxnName, rule_phi, Ea0, mt1, addBondSite1, mt2, addBondSite2,
-								s, parameter, allowedStates, blockSameComplexBinding, verbose, reaction_count))
-						{
+								s, parameter, allowedStates, blockSameComplexBinding, verbose,
+								reaction_count, true, false);
+						} else if (deleteBondCount == 1 && addBondCount == 0 &&
+							arrheniusStateChangeCount == 0 &&
+							string(firstOperation->Value()) == "DeleteBond") {
+							// The reverse half emitted for a reversible binding rule uses
+							// BNG2's (1-phi) convention. A user-authored one-way
+							// unbinding rule instead applies phi to its own ΔG; map it
+							// through the reverse expansion's parameterization.
+							if (!isPairedArrheniusUnbindingDirection(pRxnRule))
+								rule_phi = 1.0 - rule_phi;
+							expanded = NFinput::createExpandedBindingReactions(
+								rxnName, rule_phi, Ea0, deleteBondType1, deleteBondSite1,
+								deleteBondType2, deleteBondSite2, s, parameter, allowedStates,
+								blockSameComplexBinding, verbose, reaction_count, false, true);
+						} else if (arrheniusStateChangeCount == 1 && addBondCount == 0 &&
+							deleteBondCount == 0 &&
+							string(firstOperation->Value()) == "StateChange") {
+							if (isReverseArrheniusStateDirection(pRxnRule))
+								rule_phi = 1.0 - rule_phi;
+							expanded = NFinput::createExpandedStateChangeReactions(
+								rxnName, rule_phi, Ea0, arrheniusStateMolecule,
+								arrheniusStateComponent, arrheniusStateFrom, arrheniusStateTo,
+								s, blockSameComplexBinding, verbose, reaction_count, true, false);
+						} else {
+							cerr << "Arrhenius rule " << rxnName
+							     << " has an unsupported or ambiguous reaction-center operation." << endl;
+							delete ts;
+							return false;
+						}
+						if (!expanded) {
+							cerr << "Could not expand Arrhenius rule " << rxnName << "." << endl;
+							delete ts;
 							return false;
 						}
 
@@ -2400,6 +3338,17 @@ bool NFinput::initReactionRulePermutation(
 								if(usedParam) cout<<" (has value: "<<rate<<")";
 								cout<<endl;
 							}
+							// bngsim: a rule at a negative rate was left out below as if
+							// its rate were zero, so a later setParameter never reached
+							// it; kept, its negative propensity would lower the total
+							// every other rule is drawn from. A rate law that is a
+							// function is refused when it is negative, and so is this.
+							if(!(rate>=0)) {
+								cerr<<"Elementary rate law for "<<rxnName<<" has rate constant "<<rateValue;
+								if(usedParam) cerr<<" = "<<rate;
+								cerr<<", and a rate constant cannot be negative or not a number.  Quitting"<<endl;
+								return false;
+							}
 
 							r->setBaseRate(rate,rateValueParameterName);
 						}
@@ -2415,6 +3364,10 @@ bool NFinput::initReactionRulePermutation(
 						//make sure the function has a name
 						if(!pRateLaw->Attribute("name")) {
 							cerr<<"!!Error:: ReactionRule "<<rxnName<<" rate law specification Function: cannot read 'name' attribute!"<<endl;
+							return false;
+						}
+						if (refuseTimeDependentRateLaw(s, rxnName, pRateLaw->Attribute("name"))) {
+							delete ts;
 							return false;
 						}
 
@@ -2477,6 +3430,7 @@ bool NFinput::initReactionRulePermutation(
 						if(isGlobal)
 						{
 							string functionName = pRateLaw->Attribute("name");
+							s->useTimeTablesReadBy(functionName);
 							GlobalFunction *gf = s->getGlobalFunctionByName(functionName);
 							if(gf!=NULL) {
 								ts->finalize();
@@ -2486,6 +3440,10 @@ bool NFinput::initReactionRulePermutation(
 								if(cf==NULL) {
 									cerr<<"When parsing reaction: '"<<rxnName<<"', could not identify function: '"<<functionName<<"' in\n";
 									cerr<<"the system.  Therefore, I must abort."<<endl;
+									return false;
+								}
+								if (refuseReactantCountBeyondRule(s, rxnName, functionName, ts)) {
+									delete ts;
 									return false;
 								}
 								ts->finalize();
@@ -2500,12 +3458,20 @@ bool NFinput::initReactionRulePermutation(
 							}
 
 							string functionName = pRateLaw->Attribute("name");
+							if (refuseLocalTimeTableRateLaw(s, rxnName, functionName)) {
+								delete ts;
+								return false;
+							}
 							LocalFunction *lf = s->getLocalFunctionByName(functionName);
 							if(lf!=NULL) {
 								cout<<"Error!! call a local function through a composite function always!"<<endl;
 								cout<<"DOR rxn should never directly call a local function."<<endl;
 								throw std::runtime_error("DOR rxn should never directly call a local function");
 							} else {
+								if (refuseReactantCountBeyondRule(s, rxnName, functionName, ts)) {
+									delete ts;
+									return false;
+								}
 
 								ts->finalize();
 
@@ -2618,6 +3584,17 @@ bool NFinput::initReactionRulePermutation(
 						}
 
 
+						if (refuseTimeDependentRateLaw(s, rxnName, pRateLaw->Attribute("name1")) ||
+							refuseTimeDependentRateLaw(s, rxnName, pRateLaw->Attribute("name2"))) {
+							delete ts;
+							return false;
+						}
+						if (refuseLocalTimeTableRateLaw(s, rxnName, pRateLaw->Attribute("name1")) ||
+							refuseLocalTimeTableRateLaw(s, rxnName, pRateLaw->Attribute("name2"))) {
+							delete ts;
+							return false;
+						}
+
 						string functionName1 = pRateLaw->Attribute("name1");
 						LocalFunction *lf1 = s->getLocalFunctionByName(functionName1);
 						if(lf1 != NULL) {
@@ -2634,6 +3611,11 @@ bool NFinput::initReactionRulePermutation(
 							throw std::runtime_error("DOR rxn should never directly call a local function");
 						}
 
+						if (refuseReactantCountBeyondRule(s, rxnName, functionName1, ts) ||
+							refuseReactantCountBeyondRule(s, rxnName, functionName2, ts)) {
+							delete ts;
+							return false;
+						}
 						ts->finalize();
 						CompositeFunction *cf1 = s->getCompositeFunctionByName(functionName1);
 						CompositeFunction *cf2 = s->getCompositeFunctionByName(functionName2);
@@ -2650,10 +3632,10 @@ bool NFinput::initReactionRulePermutation(
 						} else {
 							double kcat=0;
 							double Km=0;
-							// The parameters each was read from, so a later
-							// setParameter() refreshes them. bngsim GH #854.
-							string kcatParam="";
-							string KmParam="";
+							// The parameters kcat and Km are read from, so that a
+							// later setParameter reaches them.
+							string kcatParameterName="";
+							string KmParameterName="";
 
 							//We should always get the catalytic rate (kcat) first!
 							TiXmlElement *pRateConstant = pListOfRateConstants->FirstChildElement("RateConstant");
@@ -2678,7 +3660,7 @@ bool NFinput::initReactionRulePermutation(
 										}
 										kcat = parameter.find(kcatName)->second;
 										usedParam = true;
-										kcatParam = kcatName;
+										kcatParameterName = kcatName;
 									}
 									if(verbose) {
 										cout<<"\t\t\t\t...setting kcat rate to be: "<<kcatName;
@@ -2711,7 +3693,7 @@ bool NFinput::initReactionRulePermutation(
 										}
 										Km = parameter.find(KmName)->second;
 										usedParam = true;
-										KmParam = KmName;
+										KmParameterName = KmName;
 									}
 									if(verbose) {
 										cout<<"\t\t\t\t...setting Km rate to be: "<<KmName;
@@ -2723,7 +3705,7 @@ bool NFinput::initReactionRulePermutation(
 
 							//Finally, we can make the actual reaction
 							ts->finalize();
-							r = new MMRxnClass(rxnName,kcat,Km,ts,s,kcatParam,KmParam);
+							r = new MMRxnClass(rxnName,kcat,Km,ts,s,kcatParameterName,KmParameterName);
 							
 						}
 					}
@@ -2739,12 +3721,15 @@ bool NFinput::initReactionRulePermutation(
 					////  by its name.
 
 					else {
-						cerr<<"!! I cannot yet interpret a Rate Law of 'type': "<<rateLawType<<".\n";
-						cerr<<"  Remember, an elementry reaction needs to be specified as 'Ele' (case sensitive),"<<endl;
-						cerr<<"  a Michaelis-Menten reaction should be specified as 'MM', and"<<endl;
-						cerr<<"  a functional reaction should be specified as 'Functional'."<<endl;
+						// Issue #134: this used to print "Quitting." and go on, dropping
+						// the rule and running the model without it.
+						cerr<<"!! I cannot interpret a Rate Law of 'type': "<<rateLawType
+							<<" for ReactionRule "<<rxnName<<"."<<endl;
+						cerr<<"  NFsim implements the rate law types 'Ele', 'MM', 'Function' and"<<endl;
+						cerr<<"  'FunctionProduct' (case sensitive), and 'Arrhenius' through energy patterns."<<endl;
 						cerr<<"Quitting."<<endl;
-					//	return false;
+						delete ts;
+						return false;
 					}
 				} // end to the else statement that parses the rate law.
 
@@ -2758,9 +3743,9 @@ bool NFinput::initReactionRulePermutation(
                 if (matchOnceList[i]) hasMatchOnce = true;
             }
 
-            // A MatchOnce reactant is thinned to once per complex as the rule
-            // fires (ReactionClass::fire), whatever the rate law, so a DOR rule
-            // takes it as any other; it was ignored there (bngsim issue #1525).
+            // ReactionClass::fire() thins a MatchOnce reactant to once per
+            // complex whatever the rate law, so a local-function (DOR) rule
+            // takes it as any other rule does.
             if (hasMatchOnce) {
                 unsigned int nReactants = r->getNumOfReactants();
                 for (unsigned int i = 0; i < nReactants; i++) {
@@ -2770,33 +3755,78 @@ bool NFinput::initReactionRulePermutation(
                 }
             }
 
-						// Apply zero-order volume conversion
-						if (ts->getNreactants() == 0) {
-							r->volumeConversionFactor = volumeConversion;
-							if (r->getRxnType() != ReactionClass::OBS_DEPENDENT_RXN) {
-								// Scale the rate in place. setBaseRate() would
-								// apply the symmetry factor a second time, and an
-								// empty name would make a later setParameter()
-								// skip this rule; the refresh reapplies the
-								// conversion itself. bngsim GH #854.
-								r->scaleBaseRate(volumeConversion);
+						// BNG2 anchors one reactant in the lowest-dimensional space and
+						// converts each remaining reactant's concentration to counts.
+						if (ts->getNreactants() > 1 && s->getNumCompartments() > 0) {
+							const bool hasWildcardCompartment =
+								reactantCompartments.size() != static_cast<size_t>(ts->getNreactants()) ||
+								std::find(reactantCompartments.begin(), reactantCompartments.end(), static_cast<Compartment *>(NULL)) != reactantCompartments.end();
+							if (hasWildcardCompartment && !s->hasStaticUnitSizedCompartments()) {
+								cerr << "Error: reaction " << rxnName << " has wildcard reactant compartments; "
+									 << "NFsim cannot preserve its volume-dependent rate conversion unless all "
+									 << "compartments are static unit size." << endl;
+								return false;
+							}
+							if (hasWildcardCompartment) {
+								// Unit size and unit NPQU prove the rate factor is one for
+								// every runtime placement admitted by this wildcard.
+							} else {
+							vector<Compartment *> surfaceCompartments, volumeCompartments;
+							for (size_t i = 0; i < reactantCompartments.size(); ++i) {
+								if (reactantCompartments[i]->getSpatialDimensions() == 2) surfaceCompartments.push_back(reactantCompartments[i]);
+								else if (reactantCompartments[i]->getSpatialDimensions() == 3) volumeCompartments.push_back(reactantCompartments[i]);
+								else {
+									cerr << "Error: reaction " << rxnName << " uses a reactant compartment dimension "
+										 << reactantCompartments[i]->getSpatialDimensions() << " unsupported for volume conversion." << endl;
+									return false;
+								}
+							}
+							vector<Compartment *> convertedCompartments;
+							if (!surfaceCompartments.empty()) {
+								convertedCompartments.insert(convertedCompartments.end(), surfaceCompartments.begin() + 1, surfaceCompartments.end());
+								convertedCompartments.insert(convertedCompartments.end(), volumeCompartments.begin(), volumeCompartments.end());
+							} else if (!volumeCompartments.empty()) {
+								convertedCompartments.insert(convertedCompartments.end(), volumeCompartments.begin() + 1, volumeCompartments.end());
+							}
+							for (size_t i = 0; i < convertedCompartments.size(); ++i) {
+								double size = convertedCompartments[i]->getSize();
+								if (s->getNumberPerQuantityUnit() > 0.0) size *= s->getNumberPerQuantityUnit();
+								if (!std::isfinite(size) || size <= 0.0) {
+									cerr << "Error: reaction " << rxnName << " has a non-positive or non-finite compartment size." << endl;
+									return false;
+								}
+							}
+							r->setReactantVolumeCompartments(convertedCompartments);
 							}
 						}
 
-					//Finally, add the completed rxn rule to the system.
-					//Normally rules with a zero base rate are dropped (they can
-					//never fire), but when the System is told to keep them
-					//(bngsim GH #44) we register them anyway: their propensity is
-					//zero so the trajectory is unchanged, yet a later
-					//setParameter() that raises the rate can activate the rule
-					//(NFsim's stateful "equilibrate, then switch a rate on"
-					//protocol). A dropped rule is gone for good — no parameter
-					//write can resurrect it.
-					if (r->getBaseRate() > 0 || s->getKeepZeroRateReactions()) {
+						// Apply zero-order volume conversion
+						if (ts->getNreactants() == 0 && productComp != NULL)
+							r->applyZeroOrderVolumeScaling(productComp);
+						else if (ts->getNreactants() == 0)
+							r->volumeConversionFactor = volumeConversion;
+
+					//Finally, add the completed rxn rule to the system. A rule
+					//whose base rate is zero can fire only after a setParameter
+					//raises it, so it is kept only when its rate is read from a
+					//parameter the caller may change (one an RNF script sets).
+					//Any other is left out: it would cost the upkeep of its
+					//reactant lists, and a pattern such as A().B() would lift
+					//the traversal limit, all for a rule that never fires.
+					string rateParameterName = r->getBaseRateParameterName();
+					bool keptAtZeroRate = r->getBaseRate() == 0 && !rateParameterName.empty()
+							&& s->isChangeableParameter(rateParameterName);
+					if (r->getBaseRate() > 0 || keptAtZeroRate) {
 						s->addReaction(r);
 						reaction_name_id_map[rxnName] = reaction_count;
 						reaction_count++;
+						if (keptAtZeroRate && verbose) {
+							cout << "\nRate Law " << r->getName() << " has a zero base rate. It is kept,"
+									<< " because parameter '" << rateParameterName << "' may change.\n" << endl;
+						}
 					} else {
+						if (r->getBaseRate() == 0 && !rateParameterName.empty())
+							s->addRuleLeftOutAtZeroRate(rateParameterName, r->getName());
 						if (verbose) {
 							cout << "\n!! Warning !! Rate Law " << r->getName() <<
 									" not simulated due to zero base rate!!\n" << endl;
@@ -2816,6 +3846,161 @@ bool NFinput::initReactionRulePermutation(
 
 	return true;
 }
+namespace {
+static bool isReverseArrheniusStateDirection(TiXmlElement *rule);
+
+struct ArrheniusStateDirection {
+	string moleculeType;
+	string component;
+	string fromState;
+	string toState;
+	string phi;
+	string activationEnergy;
+};
+
+static bool getArrheniusStateDirection(TiXmlElement *rule,
+		ArrheniusStateDirection &direction)
+{
+	TiXmlElement *operations = rule ? rule->FirstChildElement("ListOfOperations") : NULL;
+	TiXmlElement *stateChange = operations ? operations->FirstChildElement("StateChange") : NULL;
+	if (!stateChange || stateChange->NextSiblingElement() ||
+		!stateChange->Attribute("site") || !stateChange->Attribute("finalState")) return false;
+
+	const string siteId = stateChange->Attribute("site");
+	direction.toState = stateChange->Attribute("finalState");
+	TiXmlElement *reactants = rule->FirstChildElement("ListOfReactantPatterns");
+	if (!reactants) return false;
+	for (TiXmlElement *pattern = reactants->FirstChildElement("ReactantPattern"); pattern;
+		 pattern = pattern->NextSiblingElement("ReactantPattern")) {
+		TiXmlElement *molecules = pattern->FirstChildElement("ListOfMolecules");
+		for (TiXmlElement *molecule = molecules ? molecules->FirstChildElement("Molecule") : NULL;
+			 molecule; molecule = molecule->NextSiblingElement("Molecule")) {
+			TiXmlElement *components = molecule->FirstChildElement("ListOfComponents");
+			for (TiXmlElement *component = components ? components->FirstChildElement("Component") : NULL;
+				 component; component = component->NextSiblingElement("Component")) {
+				if (!component->Attribute("id") || siteId != component->Attribute("id")) continue;
+				if (!molecule->Attribute("name") || !component->Attribute("name") ||
+					!component->Attribute("state")) return false;
+				direction.moleculeType = molecule->Attribute("name");
+				direction.component = component->Attribute("name");
+				direction.fromState = component->Attribute("state");
+				goto found_source;
+			}
+		}
+	}
+	return false;
+
+found_source:
+	TiXmlElement *rateLaw = rule->FirstChildElement("RateLaw");
+	if (!rateLaw || !rateLaw->Attribute("type") ||
+		string(rateLaw->Attribute("type")) != "Arrhenius") return false;
+	TiXmlElement *constants = rateLaw->FirstChildElement("ListOfRateConstants");
+	TiXmlElement *phi = constants ? constants->FirstChildElement("RateConstant") : NULL;
+	TiXmlElement *energy = phi ? phi->NextSiblingElement("RateConstant") : NULL;
+	if (!phi || !energy || !phi->Attribute("value") || !energy->Attribute("value")) return false;
+	direction.phi = phi->Attribute("value");
+	direction.activationEnergy = energy->Attribute("value");
+	return true;
+}
+
+static bool isReverseArrheniusStateDirection(TiXmlElement *rule)
+{
+	ArrheniusStateDirection current;
+	if (!getArrheniusStateDirection(rule, current)) return false;
+	TiXmlElement *list = rule->Parent() ? rule->Parent()->ToElement() : NULL;
+	if (!list) return false;
+	for (TiXmlElement *candidate = list->FirstChildElement("ReactionRule");
+		 candidate && candidate != rule; candidate = candidate->NextSiblingElement("ReactionRule")) {
+		ArrheniusStateDirection previous;
+		const string reverseName = rule->Attribute("name") ? rule->Attribute("name") : "";
+		const string forwardName = candidate->Attribute("name") ? candidate->Attribute("name") : "";
+		if (reverseName == "_reverse_" + forwardName &&
+			getArrheniusStateDirection(candidate, previous) &&
+			previous.moleculeType == current.moleculeType &&
+			previous.component == current.component &&
+			previous.fromState == current.toState &&
+			previous.toState == current.fromState &&
+			previous.phi == current.phi &&
+			previous.activationEnergy == current.activationEnergy)
+			return true;
+	}
+	return false;
+}
+
+struct ArrheniusBondDirection {
+	string molecule1, component1, molecule2, component2;
+	string phi, activationEnergy;
+};
+
+static bool getArrheniusBondDirection(TiXmlElement *rule, const string &operation,
+		ArrheniusBondDirection &direction)
+{
+	TiXmlElement *operations = rule ? rule->FirstChildElement("ListOfOperations") : NULL;
+	TiXmlElement *bond = operations ? operations->FirstChildElement(operation.c_str()) : NULL;
+	if (!bond || bond->NextSiblingElement() || !bond->Attribute("site1") || !bond->Attribute("site2")) return false;
+	TiXmlElement *rateLaw = rule->FirstChildElement("RateLaw");
+	if (!rateLaw || !rateLaw->Attribute("type") || string(rateLaw->Attribute("type")) != "Arrhenius") return false;
+	TiXmlElement *constants = rateLaw->FirstChildElement("ListOfRateConstants");
+	TiXmlElement *phi = constants ? constants->FirstChildElement("RateConstant") : NULL;
+	TiXmlElement *energy = phi ? phi->NextSiblingElement("RateConstant") : NULL;
+	if (!phi || !energy || !phi->Attribute("value") || !energy->Attribute("value")) return false;
+	direction.phi = phi->Attribute("value");
+	direction.activationEnergy = energy->Attribute("value");
+	string *moleculeNames[] = {&direction.molecule1, &direction.molecule2};
+	string *componentNames[] = {&direction.component1, &direction.component2};
+	const char *sites[] = {bond->Attribute("site1"), bond->Attribute("site2")};
+	for (int endpoint = 0; endpoint < 2; ++endpoint) {
+		bool found = false;
+		TiXmlElement *reactants = rule->FirstChildElement("ListOfReactantPatterns");
+		for (TiXmlElement *pattern = reactants ? reactants->FirstChildElement("ReactantPattern") : NULL;
+				pattern && !found; pattern = pattern->NextSiblingElement("ReactantPattern")) {
+			TiXmlElement *molecules = pattern->FirstChildElement("ListOfMolecules");
+			for (TiXmlElement *molecule = molecules ? molecules->FirstChildElement("Molecule") : NULL;
+					molecule && !found; molecule = molecule->NextSiblingElement("Molecule")) {
+				TiXmlElement *components = molecule->FirstChildElement("ListOfComponents");
+				for (TiXmlElement *component = components ? components->FirstChildElement("Component") : NULL;
+						component; component = component->NextSiblingElement("Component")) {
+					if (component->Attribute("id") && string(sites[endpoint]) == component->Attribute("id") &&
+						molecule->Attribute("name") && component->Attribute("name")) {
+						*moleculeNames[endpoint] = molecule->Attribute("name");
+						*componentNames[endpoint] = component->Attribute("name");
+						found = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!found) return false;
+	}
+	return true;
+}
+
+static bool isPairedArrheniusUnbindingDirection(TiXmlElement *rule)
+{
+	ArrheniusBondDirection current;
+	if (!getArrheniusBondDirection(rule, "DeleteBond", current)) return false;
+	TiXmlElement *list = rule->Parent() ? rule->Parent()->ToElement() : NULL;
+	if (!list) return false;
+	for (TiXmlElement *candidate = list->FirstChildElement("ReactionRule");
+			candidate && candidate != rule; candidate = candidate->NextSiblingElement("ReactionRule")) {
+		ArrheniusBondDirection previous;
+		const string reverseName = rule->Attribute("name") ? rule->Attribute("name") : "";
+		const string forwardName = candidate->Attribute("name") ? candidate->Attribute("name") : "";
+		if (reverseName != "_reverse_" + forwardName ||
+			!getArrheniusBondDirection(candidate, "AddBond", previous) ||
+			previous.phi != current.phi || previous.activationEnergy != current.activationEnergy) continue;
+		bool sameOrder = previous.molecule1 == current.molecule1 &&
+			previous.component1 == current.component1 && previous.molecule2 == current.molecule2 &&
+			previous.component2 == current.component2;
+		bool reverseOrder = previous.molecule1 == current.molecule2 &&
+			previous.component1 == current.component2 && previous.molecule2 == current.molecule1 &&
+			previous.component2 == current.component1;
+		if (sameOrder || reverseOrder) return true;
+	}
+	return false;
+}
+} // namespace
+
 bool NFinput::initReactionRules(
 		TiXmlElement * pListOfReactionRules,
 		System * s,
@@ -2857,6 +4042,7 @@ bool NFinput::initReactionRules(
 
 			unsigned int n_permutations = permutations.size();
 
+			int firstOfRule = s->getNumOfReactions();
 			for( unsigned int p=0; p<n_permutations; p++)
 			{
 				if (!initReactionRulePermutation(
@@ -2865,6 +4051,45 @@ bool NFinput::initReactionRules(
 						reaction_count, permutations, p))
 				{
 					return false;
+				}
+			}
+
+			// Each permutation holds its share of the matches of a reactant whose
+			// symmetric components it permutes.  A reactant counted once per
+			// complex (MatchOnce) has to be counted over the permutations that
+			// differ from one another in that reactant's components alone; tell
+			// each reaction which those are.  Only where each permutation made
+			// one reaction, so that permutation p is reaction firstOfRule + p.
+			int endOfRule = s->getNumOfReactions();
+			if (n_permutations > 1 && endOfRule - firstOfRule == (int)n_permutations)
+			{
+				vector <string> prefixes;
+				TiXmlElement *pReactants = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+				for (TiXmlElement *pReactant = pReactants ? pReactants->FirstChildElement("ReactantPattern") : 0;
+						pReactant != 0; pReactant = pReactant->NextSiblingElement("ReactantPattern"))
+					prefixes.push_back(string(pReactant->Attribute("id") ? pReactant->Attribute("id") : "") + "_");
+
+				// signature[p][r]: the components permutation p gives reactant r
+				vector < vector <string> > signature(n_permutations, vector <string>(prefixes.size()));
+				for (unsigned int p = 0; p < n_permutations; p++)
+					for (map <string, component>::iterator it = permutations[p].begin(); it != permutations[p].end(); ++it)
+						for (unsigned int r = 0; r < prefixes.size(); r++)
+							if (it->first.compare(0, prefixes[r].size(), prefixes[r]) == 0)
+								signature[p][r] += it->first + "=" + it->second.symPermutationName + ";";
+
+				for (unsigned int p = 0; p < n_permutations; p++)
+				{
+					vector < vector <ReactionClass *> > siblings(prefixes.size());
+					for (unsigned int r = 0; r < prefixes.size(); r++)
+						for (unsigned int q = 0; q < n_permutations; q++)
+						{
+							if (q == p || signature[q][r] == signature[p][r]) continue;
+							bool othersAlike = true;
+							for (unsigned int r2 = 0; r2 < prefixes.size(); r2++)
+								if (r2 != r && signature[q][r2] != signature[p][r2]) othersAlike = false;
+							if (othersAlike) siblings[r].push_back(s->getReaction(firstOfRule + q));
+						}
+					s->getReaction(firstOfRule + p)->setPermutationSiblings(siblings);
 				}
 			}
 
@@ -2887,6 +4112,7 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 		vector <TemplateMolecule *> &tmList,
 		vector <string> &stochRelation,
 		vector <int> &stochQuantity,
+		vector <bool> &matchOnce,
 		System *s,
 		map <string,double> &parameter,
 		map<string,int> &allowedStates,
@@ -2934,12 +4160,16 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 			}
 		}
 
+		// A {MatchOnce} pattern counts a complex once, however many ways it
+		// matches there (issue #163).
+		bool patternMatchOnce = patternIsMatchOnce(pPattern);
+
 		TiXmlElement *pListOfMols = pPattern->FirstChildElement("ListOfMolecules");
 		if(pListOfMols) {
 
 			//We only need to create a new template molecule for each case of symmetry
-			//if the observable is a Molecules type
-			if(obsType==Observable::MOLECULES)
+			//if the observable is a Molecules type and counts every match
+			if(obsType==Observable::MOLECULES && !patternMatchOnce)
 			{
 				map <string, component> comps;
 				map <string, component> symComps;
@@ -2964,6 +4194,7 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 
 					stochRelation.push_back(relation);
 					stochQuantity.push_back(quantity);
+					matchOnce.push_back(false);
 					if(verbose && !relation.empty()) {
 						cout<<"\t\t\t\t\tHas stoichiometric constraint: '"<<relation<<" "<<quantity<<"'"<<endl;
 					}
@@ -2971,7 +4202,8 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 			}
 
 			//Otherwise, we only have to match once, so we do this for species
-			else if(obsType==Observable::SPECIES) {
+			//and for a {MatchOnce} Molecules pattern
+			else if(obsType==Observable::SPECIES || obsType==Observable::MOLECULES) {
 
 				map <string,TemplateMolecule *> allTemplatesMap;
 				map <string, component> comps;
@@ -2982,6 +4214,7 @@ bool NFinput::readObservableForTemplateMolecules(TiXmlElement *pObs,
 				tmList.push_back(tm);
 				stochRelation.push_back(relation);
 				stochQuantity.push_back(quantity);
+				matchOnce.push_back(patternMatchOnce);
 				if(verbose && !relation.empty()) {
 					cout<<"\t\t\t\t\tHas stoichiometric constraint: '"<<relation<<" "<<quantity<<"'"<<endl;
 				}
@@ -3047,7 +4280,8 @@ bool NFinput::initObservables(
 				vector <TemplateMolecule *> tmList;
 				vector <string> stochRelation;
 				vector <int> stochQuantity;
-				if(!readObservableForTemplateMolecules(pObs,observableName,tmList,stochRelation,stochQuantity,s,parameter,allowedStates,Observable::MOLECULES,verbose,suggestedTraversalLimit)) {return false;}
+				vector <bool> matchOnce;
+				if(!readObservableForTemplateMolecules(pObs,observableName,tmList,stochRelation,stochQuantity,matchOnce,s,parameter,allowedStates,Observable::MOLECULES,verbose,suggestedTraversalLimit)) {return false;}
 
 				//Check if there are stoichiometric constraints
 				bool hasStoichiometricConstraints = false;
@@ -3070,16 +4304,23 @@ bool NFinput::initObservables(
 				} else {
 					mo = new MoleculesObservable(observableName, tmList);
 				}
+				mo->setMatchOnce(matchOnce);
 
 				//Add the observable to each molecule type that will have to check in with this observable
 				//Generally, there is just one - but if there are multiple patterns, then we have to match
 				//each one separately...
+				//
+				//A {MatchOnce} pattern counts a complex, not a molecule, so such an observable is
+				//counted per complex instead, as a Species observable is (issue #163). The System
+				//has complex bookkeeping on for it: see modelNeedsComplexBookkeepingForPatterns().
+				if (!mo->countsPerComplex()) {
 					unordered_set <MoleculeType *> addedMolTypes;
 					for(unsigned int k=0; k<tmList.size(); k++) {
 						if (addedMolTypes.insert(tmList.at(k)->getMoleculeType()).second) {
 							tmList.at(k)->getMoleculeType()->addMolObs(mo);
 						}
 					}
+				}
 
 				//Finally, add the observable to the system so that we can keep track of it for output
 				s->addObservableForOutput(mo);
@@ -3101,7 +4342,8 @@ bool NFinput::initObservables(
 				vector <TemplateMolecule *> tmList;
 				vector <string> stochRelation;
 				vector <int> stochQuantity;
-				if(!readObservableForTemplateMolecules(pObs,observableName,tmList,stochRelation,stochQuantity,s,parameter,allowedStates,Observable::SPECIES,verbose, suggestedTraversalLimit)) {return false;}
+				vector <bool> matchOnce;
+				if(!readObservableForTemplateMolecules(pObs,observableName,tmList,stochRelation,stochQuantity,matchOnce,s,parameter,allowedStates,Observable::SPECIES,verbose, suggestedTraversalLimit)) {return false;}
 
 				SpeciesObservable *so = new SpeciesObservable(observableName,tmList,stochRelation,stochQuantity);
 				s->addObservableForOutput(so);
@@ -3145,8 +4387,10 @@ TemplateMolecule *NFinput::readPattern(
 		map <string, component> &comps,
 		map <string, component> &symMap,
 		bool verbose,
-		int &suggestedTraversalLimit)
+		int &suggestedTraversalLimit,
+		Compartment *defaultCompartment)
 {
+	if (!resolvePatternCompartment(pListOfMol->Parent(), s, defaultCompartment)) return NULL;
 	try {
 
 		//A vector to hold each template molecule as we compose the entire template molecule
@@ -3212,6 +4456,11 @@ TemplateMolecule *NFinput::readPattern(
 					cerr << "!!!Error. Pattern '" << patternName << "' refers to unknown compartment '" << compartmentId << "' in molecule '" << molUid << "'. Quitting" << endl;
 					return NULL;
 				}
+			} else if (defaultCompartment != NULL) {
+				// Species-level Pattern/@compartment (e.g. `@EC:A()`): an explicit
+				// Molecule/@compartment keeps precedence (molecule wins, as in the
+				// direct AST/compiled lowering); otherwise inherit the default.
+				tempmol->setCompartment(defaultCompartment);
 			}
 			if(verbose) cout<<"\t\t\t\tIncluding Molecule of type: "<<molName<<" with local id: " << molUid<<endl;
 
@@ -3621,8 +4870,10 @@ bool NFinput::readProductPattern(
 		vector <MoleculeType *> &productMoleculeTypes,
 		vector < vector <int> > &stateInformation,
 		vector < vector <int> > &bindingSiteInformation,
-		bool verbose)
+		bool verbose,
+		Compartment *defaultCompartment)
 {
+	if (!resolvePatternCompartment(pListOfMol->Parent(), s, defaultCompartment)) return false;
 	try {
 
 		//Variables to remember the index of things
@@ -3686,6 +4937,14 @@ bool NFinput::readProductPattern(
 				continue;
 			}
 
+			// This legacy overload records only molecule types, so a per-molecule
+			// compartment is unrepresentable here: fail closed rather than
+			// silently ignoring it.
+			if (pMol->Attribute("compartment") || defaultCompartment) {
+				cerr << "!!!Error. Product pattern '" << patternName << "' molecule '" << molUid << "' carries a compartment that readProductPattern cannot represent. Quitting" << endl;
+				return false;
+			}
+
 			//Retrieve the moleculeType and remember it
 			MoleculeType *moltype = s->getMoleculeTypeByName(molName);
 			productMoleculeTypes.push_back(moltype);
@@ -3719,7 +4978,9 @@ bool NFinput::readProductPattern(
 						string compStateValue = pComp->Attribute("state");
 
 						//Make sure the given state is allowed
-						if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
+						if(isRelativeProductStateAnnotation(pComp, moltype)) {
+							// The StateChange operation applies PLUS/MINUS.
+						} else if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
 							cerr<<"You are trying to give a pattern of type '"<<molName<<"', but you gave an "<<endl;
 							cerr<<"invalid state! The state you gave was: '"<<compStateValue<<"'.  Quitting now."<<endl;
 							return false;
@@ -3866,8 +5127,10 @@ bool NFinput::readProductMolecule(
 		vector <MoleculeCreator *> & moleculeCreatorsList,
 		map <string, component> & comps,
 		vector <Compartment *> & productCompartments,
-		bool verbose )
+		bool verbose,
+		Compartment *defaultCompartment)
 {
+	if (!resolvePatternCompartment(pMol->Parent()->Parent(), s, defaultCompartment)) return false;
 	try
 	{
 		// this will hold the template molecule
@@ -3924,6 +5187,14 @@ bool NFinput::readProductMolecule(
 				cerr << "!!!Error. Pattern '" << patternName << "' refers to unknown compartment '" << compartmentId << "' in product molecule '" << molUid << "'. Quitting" << endl;
 				return false;
 			}
+		} else if (defaultCompartment != NULL) {
+			// Species-level ProductPattern/@compartment (e.g. `@EC:A()`): an
+			// explicit Molecule/@compartment keeps precedence (molecule wins,
+			// as in the direct AST/compiled lowering); otherwise inherit the
+			// default and record it for zero-order volume conversion.
+			comp = defaultCompartment;
+			tempmol->setCompartment(comp);
+			productCompartments.push_back(comp);
 		}
 
 		// Create a component object for this molecule
@@ -4032,6 +5303,11 @@ bool NFinput::readProductMolecule(
 					compStateValue = pComp->Attribute("state");
 
 					//Make sure the given state is allowed
+					if( isRelativeProductStateAnnotation(pComp, moltype) )
+					{
+						// The StateChange operation applies PLUS/MINUS.
+						continue;
+					}
 					if( allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end() )
 					{
 						cerr << "Attempt to assign invalid component state value '" << compStateValue
@@ -4096,8 +5372,10 @@ int NFinput::readTemplatePattern(
 		map <string , TemplateMolecule *> &templates,
 		map <string, component> &comps,
 		map <string, component> &symMap,
-		bool verbose)
+		bool verbose,
+		Compartment *defaultCompartment)
 {
+	if (!resolvePatternCompartment(pListOfMol->Parent(), s, defaultCompartment)) return 0;
 	try {
 
 		//A vector to hold each template molecule as we compose the entire template molecule
@@ -4167,6 +5445,11 @@ int NFinput::readTemplatePattern(
 					cerr << "!!!Error. Pattern '" << patternName << "' refers to unknown compartment '" << compartmentId << "' in molecule '" << molUid << "'. Quitting" << endl;
 					return 0;
 				}
+			} else if (defaultCompartment != NULL) {
+				// Species-level Pattern/@compartment (e.g. `@EC:A()`): an explicit
+				// Molecule/@compartment keeps precedence (molecule wins, as in the
+				// direct AST/compiled lowering); otherwise inherit the default.
+				tempmol->setCompartment(defaultCompartment);
 			}
 			if(verbose) cout<<"\t\t\t\tIncluding Molecule of type: "<<molName<<" with local id: " << molUid<<endl;
 
@@ -4206,7 +5489,9 @@ int NFinput::readTemplatePattern(
 						if(pComp->Attribute("state")) {
 							string compStateValue = pComp->Attribute("state");
 							if(compStateValue!="*" && compStateValue!="?") {
-								if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
+								if(isRelativeProductStateAnnotation(pComp, moltype)) {
+									// The StateChange operation applies PLUS/MINUS.
+								} else if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
 									cerr<<"You are trying to give a pattern of type '"<<molName<<"', but you gave an "<<endl;
 									cerr<<"invalid state! The state you gave was: '"<<compStateValue<<"'.  Quitting now."<<endl;
 									return 0;
@@ -4265,7 +5550,9 @@ int NFinput::readTemplatePattern(
 
 							//Make sure the given state is allowed (we allow for wildcards...)
 							if(compStateValue!="*" && compStateValue!="?") {
-								if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
+								if(isRelativeProductStateAnnotation(pComp, moltype)) {
+									// The StateChange operation applies PLUS/MINUS.
+								} else if(allowedStates.find(molName+"_"+compName+"_"+compStateValue)==allowedStates.end()) {
 									cerr<<"You are trying to give a pattern of type '"<<molName<<"', but you gave an "<<endl;
 									cerr<<"invalid state! The state you gave was: '"<<compStateValue<<"'.  Quitting now."<<endl;
 									return 0;
@@ -4480,15 +5767,13 @@ int NFinput::readTemplatePattern(
 
 
 		if(setCount>1) {
-			// Auto-enable complex bookkeeping for disjoint patterns
-			if(!s->isUsingComplex()) {
-				cout<<"Auto-enabling complex bookkeeping for disjoint pattern support."<<endl;
-				s->setUsingComplex(true);
-			}
-
-			cout<<"\nFound disjoint sets in a pattern. (As in A().B(), with no explicit connection through components)\n";
-			cout<<"Warning!  These type of patterns can be dangerous!!  They also make NFsim run slower!\n";
-			cout<<"If you can express this pattern without this syntax, it is highly advised!\n"<<endl;
+			// This is a product pattern, and BioNetGen writes one like this for
+			// any rule that deletes a bond and joins its products with ".", as
+			// in A(x!1).B(x!1) -> A(x).B(x): the products stay in one complex
+			// through bonds the rule does not mention.  A product pattern is
+			// never matched against molecules, so it needs no complex bookkeeping
+			// and earns no warning.  Switching bookkeeping on here would also
+			// come too late: see modelNeedsComplexBookkeepingForPatterns().
 
 			//Add the connected-to connections
 			int tm1=0; int tm2=0;

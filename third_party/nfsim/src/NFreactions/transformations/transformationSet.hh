@@ -134,10 +134,52 @@ namespace NFcore
 
 
 			/*!
-				Adds an unbinding reaction at the given site of the given TemplateMolecule
+				Adds an unbinding reaction at the given site of the given TemplateMolecule.
+				Pass separatesProducts=true when the rule writes "+" between the two
+				molecules the bond joins, so that checkMolecularity() refuses to fire
+				the rule on a bond whose removal would leave them connected.  Pass
+				keepsProductsConnected=true when it writes "." between them, so that
+				the rule is refused when they would come apart.
 				@author Michael Sneddon
 			*/
-			bool addUnbindingTransform(TemplateMolecule *t, string bSiteName, TemplateMolecule *t2, string bSiteName2);
+			bool addUnbindingTransform(TemplateMolecule *t, string bSiteName, TemplateMolecule *t2, string bSiteName2, bool separatesProducts=false, bool keepsProductsConnected=false);
+
+			/*!
+				Records a molecule that the rule keeps but that is bonded, in the
+				reactant pattern, to a molecule the rule deletes.  productPattern is the
+				number of the product pattern the rule writes it in.  Deleting a molecule
+				deletes its bonds, so checkMolecularity() can then require the molecules
+				left behind to end up in different complexes where the rule writes "+"
+				between them, and in one complex where it writes ".".  Deleted molecules
+				that are bonded to one another in the reactant pattern share a cluster
+				number, because what they leave behind has to be judged together.
+			*/
+			bool addSurvivorOfDeletedMolecule(TemplateMolecule *survivor, int cluster, int productPattern);
+
+			/*!
+				Places the molecule matched by t, a molecule of a reactant pattern, in
+				product pattern productPattern, for a rule with several product
+				patterns.  checkMolecularity() then requires molecules placed in
+				different product patterns to end up in different complexes ("+"),
+				and molecules placed in one product pattern to end up in one
+				complex (".").  group numbers the part of the product pattern that
+				the rule's own bonds hold together, through molecules it creates
+				too: molecules placed with one group need no test between them.
+				The loader places one molecule for each part that the bonds hold
+				together without a created molecule, since the others stay bonded
+				to it.  t must be a molecule the rule already maps: a mapping added
+				for placement would change how the rule counts its matches.
+			*/
+			bool addProductPlacement(TemplateMolecule *t, int productPattern, int group);
+
+			/*! bngsim: place a reactant pattern the rule leaves whole, t a molecule
+				of it, in a product pattern, for a rule that deletes a bond or a
+				molecule without complex bookkeeping, where the pattern may be
+				bonded to the others.  The rule does not transform it, so finalize()
+				maps it through that reactant's first transformation: the empty
+				transform finalize() gives it, or a local function's reference.
+			*/
+			bool addUntouchedReactantPlacement(TemplateMolecule *t, int productPattern, int group);
 
 
 			/*!
@@ -231,14 +273,14 @@ namespace NFcore
 			void setNumProductPatterns( unsigned int val ) { n_product_patterns = val; };
 
 			/*!
-				Record the product pattern (0-based) that a reactant template molecule
-				maps to, from the rule's reactant-product map. finalize() reads it to
-				tell a deleted bond between two product patterns, which must separate
-				its ends, from one inside a single product pattern, which need not.
-				A template with no entry (a deleted molecule, or a rule loaded without
-				a map) counts as mapped apart from its partner.
+				Marks a rule whose product patterns can never form: it writes two
+				molecules in one product pattern, which says they end up in one complex,
+				but they start in different reactants and no bond the rule adds joins
+				them.  BioNetGen generates no reactions for such a rule, and
+				checkMolecularity() refuses every firing of it.
 			*/
-			void setProductPatternOf( TemplateMolecule * t, int productPattern ) { productPatternOfTemplate[t] = productPattern; };
+			bool getProductsCannotForm() const { return productsCannotForm; };
+			void setProductsCannotForm( bool val ) { productsCannotForm = val; };
 
 
 			/*!
@@ -259,9 +301,11 @@ namespace NFcore
 			/*!
 				After selecting mappingSets, call this to check if the molecularity of the reactants
 				is correct.  Returns true if molecularity is correct, false otherwise.  If complex
-				bookkeeping is enabled, this is a simple check for unique complex IDs.  Otherwise,
-				we only check for collisions at the reaction center and cannot guarantee that
-				molecularity is valid.
+				bookkeeping is enabled, the reactant patterns must match distinct complexes, and
+				every bond the rule deletes must leave its two molecules in different complexes
+				if the rule writes "+" between them, or in one complex if it writes ".".
+				Otherwise, we only check for collisions at the reaction center and cannot
+				guarantee that molecularity is valid.
 				@author JustinHogg
 			*/
 			bool checkMolecularity( MappingSet ** mappingSets );
@@ -294,6 +338,17 @@ namespace NFcore
 			*/
 			bool hasSymUnbindingTransform() const { return hasSymUnbinding; };
 			bool hasTopologyChangingTransform() const { return topologyChanging; };
+			/* Whether a firing can split or join complexes, or add molecules to or
+			 * remove them from a complex. Bonds made or broken inside one complex
+			 * that is required to stay connected do neither. */
+			bool canChangeComplexMembership() const;
+			bool hasMoveConnectedTransform() const;
+			/* Whether a firing must pass product-side molecularity checks. */
+			bool hasProductSideChecks() const { return hasProductSideCheck; };
+			/* Whether this rule changes molecules it does not map: DeleteMolecules
+			 * frees the sites the deleted molecule's partners were bound to, and
+			 * MoveConnected carries the whole complex to another compartment. */
+			bool changesUnmappedMolecules() const;
 
 			/*!
 				Called by reaction class to determine if the rate of a rule must be adjusted to
@@ -342,9 +397,9 @@ namespace NFcore
 			bool isPureContextReactant(unsigned int reactantIndex) const;
 
 			/*!
-				True if the rule deletes reactant `reactantIndex` as a whole species
-				(a COMPLETE_SPECIES_REMOVAL delete: no DeleteMolecules keyword), which
-				removes every molecule connected to the match.
+				True if the rule deletes reactant `reactantIndex` as a whole species:
+				a Delete with no DeleteMolecules keyword, which removes every
+				molecule connected to the match.
 			*/
 			bool deletesWholeSpecies(unsigned int reactantIndex) const;
 
@@ -374,60 +429,41 @@ namespace NFcore
 
 			/*!
 				Helper method to check if two molecules remain connected through alternative paths
-				when a set of bonds and molecules is removed. This is used to enforce
-				product-side molecularity (Issue #48). The full set of bonds that the firing
+				when a set of bonds is removed. This is used to enforce product-side molecularity
+				for unimolecular unbinding rules (Issue #48). The full set of bonds that the firing
 				rule will delete is excluded at once, so multi-bond ring-opening dissociations are
-				judged on the post-reaction graph rather than one bond in isolation. It searches
-				from both ends in turn, so it costs the smaller side when they are apart.
+				judged on the post-reaction graph rather than one bond in isolation.
 				@param mol1 The molecule containing the binding site
 				@param mol2 The bonded partner molecule
 				@param excludedBonds The bonds to exclude, each recorded as both of its
 				       (molecule, component-index) half-edges
-				@param deletedMolecules The molecules the rule deletes, which a search does not enter
+				@param addedBonds Bonds the rule is about to create, each as the pair of
+				       molecules it will join; they are walked as if already there
 				@return true if mol1 can be reached from mol2 through alternative paths, false otherwise
 				@author Fix for Issues #48 and #61
 			*/
 			bool canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 				const std::vector< std::pair<Molecule *, int> > &excludedBonds,
-				const std::vector< Molecule * > &deletedMolecules);
+				const std::vector< std::pair<Molecule *, Molecule *> > *addedBonds = 0);
 
 			/*!
-				Product-side molecularity: no two molecules the rule acts on that map
-				to different product patterns may stay connected once the rule's
-				deleted bonds and molecules are gone (the bonds it adds join molecules of
-				one pattern, so they need not be counted). BioNetGen rejects such a match (a "+" that cannot hold); so must we,
-				whatever the number of reactants and whatever block_same_complex_binding
-				says. Returns false when the products would not separate.
+				Product-side molecularity.  Looks at the graph as the rule will leave
+				it, with every bond and molecule it deletes gone and every bond it adds
+				in place.  Returns false if two molecules the rule writes "+" between
+				would still be connected, or two it writes "." between would not be.
 			*/
-			bool productsSeparate( MappingSet ** mappingSets );
+			bool deletedBondsMatchProducts(MappingSet ** mappingSets);
 
-			/*!	A molecule the rule acts on (a transformation maps it) and the product
-			 *   pattern it maps to, recorded by finalize() for productsSeparate. */
-			struct ProductRep {
-				unsigned int reactant;
-				unsigned int transform;
-				int pattern;
-			};
-			vector <ProductRep> productReps;
-
-			/*!	The (reactant, transformation) of each molecule the rule deletes, short of
-			 *   a whole species. BioNetGen writes no DeleteBond for its bonds. */
-			vector < pair<unsigned int, unsigned int> > deletedMolecules;
-
-			/*!	A bond the rule deletes: the reactant and transformation index of its
-			 *   UnbindingTransform, the template molecules at its two ends (the second
-			 *   is null when the partner is not in the pattern), and the product
-			 *   patterns they map to (-1 when unknown), resolved by finalize(). */
-			struct DeletedBond {
-				unsigned int reactant;
-				unsigned int transform;
-				TemplateMolecule * t1;
-				TemplateMolecule * t2;
-				int pattern1;
-				int pattern2;
-			};
-			vector <DeletedBond> deletedBonds;
-			map <TemplateMolecule *, int> productPatternOfTemplate;
+			/*!
+				The product-side test for a rule whose molecules are placed in its
+				product patterns (addProductPlacement()), on the graph a firing leaves:
+				excludedBonds gone, addedBonds in place.  One walk covers all the
+				placed molecules in one connected piece, so k placed molecules take at
+				most k - 1 walks.
+			*/
+			bool placedMoleculesMatchProducts(MappingSet ** mappingSets,
+				const std::vector< std::pair<Molecule *, int> > &excludedBonds,
+				const std::vector< std::pair<Molecule *, Molecule *> > &addedBonds);
 
 			/*!	Remembers if the finalize function has been called	*/
 			bool finalized;
@@ -483,6 +519,47 @@ namespace NFcore
 
 			/*! Whether this rule can change molecular connectivity. */
 			bool topologyChanging;
+			bool changesComplexMembership;
+			/* Unbindings whose two molecules must stay in one complex, and bonds
+			 * the rule makes inside one reactant pattern; see
+			 * canChangeComplexMembership(). */
+			vector < pair <TemplateMolecule *, TemplateMolecule *> > keptConnectedUnbindings;
+			vector < pair <TemplateMolecule *, TemplateMolecule *> > bondsWithinReactant;
+
+			/*! Whether any bond this rule deletes has a product-side condition: its two
+			    molecules must separate ("+") or must stay in one complex ("."). */
+			bool hasProductSideCheck;
+
+			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */
+			bool productsCannotForm;
+
+			/*! One molecule left behind by a molecule this rule deletes; see
+			    addSurvivorOfDeletedMolecule(). */
+			struct DeletedMoleculeLink {
+				TemplateMolecule * survivor;
+				unsigned int reactantIndex;   // which reactant the survivor is in
+				unsigned int transformIndex;  // the empty transform that maps it
+				int cluster;
+				int productPattern;
+			};
+			std::vector< DeletedMoleculeLink > deletedMoleculeLinks;
+
+			/*! A molecule placed in a product pattern; see addProductPlacement(). */
+			struct ProductPlacement {
+				unsigned int reactantIndex;   // which reactant the molecule is in
+				unsigned int mappingIndex;    // the mapping that finds it
+				int productPattern;
+				int group;
+			};
+			std::vector< ProductPlacement > productPlacements;
+			/*! bngsim: placements finalize() maps; see addUntouchedReactantPlacement(). */
+			std::vector< ProductPlacement > untouchedPlacements;
+
+			/*! Kept between calls of placedMoleculesMatchProducts(), so that it
+			    allocates nothing once they have grown. */
+			std::vector< Molecule * > placedMolecules;
+			std::vector< int > placedWalk;
+			std::vector< Molecule * > walkVisited;
 
 			/*! are we using the new general method for symmetry handling	*/
 			bool   useSymmetryFactor;

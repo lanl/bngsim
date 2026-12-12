@@ -981,17 +981,20 @@ struct NfsimSimulator::Impl {
         };
         try {
             const ScopedCNumericLocale c_numbers;
+            // Every parameter may change after the load: NFsim leaves out a rule
+            // whose rate is zero at the load unless its rate parameter is named
+            // here, and then a set_param() that switches the rate on reaches no
+            // rule (GH #44; RuleWorld/nfsim#140). push_overrides_to_system
+            // rewrites dependents such as _rateLawN as well as the parameters a
+            // user sets, so every name in the XML is passed.
+            const std::set<std::string> changeable_parameters =
+                bngsim::paramxml::xml_parameter_names(xml_to_load.string());
             system = NFinput::initializeFromXML(
                 xml_to_load.string(),
                 /*blockSameComplexBinding=*/block_same_complex_binding, molecule_limit,
                 /*verbose=*/false, suggestedTraversalLimit,
                 /*evaluateComplexScopedLocalFunctions=*/true,
-                /*connectivityFlag=*/connectivity_flag,
-                // Keep zero-base-rate rules so a post-init set_param can activate a
-                // rule that loaded with rate 0 (e.g. equilibrate then switch a rate
-                // on). Without this NFsim drops such rules at parse and the write is
-                // silently a no-op (GH #44).
-                /*keepZeroRateReactions=*/true);
+                /*connectivityFlag=*/connectivity_flag, changeable_parameters);
         } catch (const std::exception &e) {
             throw failed(e.what());
         } catch (...) {

@@ -1,0 +1,96 @@
+From afc4a3e8ce668f3e2816e5199919c8933339296b Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 18:13:51 -0700
+Subject: [PATCH 18/18] bngsim: refuse a rate constant that is negative or not
+ a number
+
+Upstream keeps a rule at load only if its base rate is above zero, or is
+zero and read from a parameter the caller may change. A rule whose rate
+constant is negative fails both tests, so it is left out as if its rate
+were zero, and is not recorded as a rule left out at a zero rate either:
+a later setParameter that raises the rate never reaches it, and nothing
+says so. A rule given a negative rate by setParameter after load is
+kept, and its negative propensity lowers the total every other rule is
+drawn from. With 100 A(s~0) -> A(s~1) at k = -1 beside C() -> 0 at
+kc = 1, 1000 C, 430 C were left at t = 1 where 1000/e = 368 should be.
+
+A rate law that is a function is already refused when it evaluates
+negative (FunctionalRxnClass prints the offending function and throws).
+This refuses a negative rate constant in the same spirit: NFinput's
+elementary rate law reader prints why and returns false, as its other
+refusals do, and resetBaseRateFromSystemParamter() throws before it
+stores a negative value. At load the reader refuses a rate constant that
+is not a number too, which upstream also leaves out without a word. One
+that a setParameter makes not a number is stored, as before: the total
+propensity is then not finite, and the embedding host reports it after
+the step (bngsim/carry-exact-total-propensity), so a write that passes
+through such a value (V = 0 where kv = 1/(NA*V)) still goes through. A
+rate constant of zero is unchanged: kept or left out as upstream
+decides. bngsim's RuleMonkey refuses a negative rate at load the same
+way.
+---
+ src/NFcore/reactionClass.cpp | 18 ++++++++++++++++++
+ src/NFinput/NFinput.cpp      | 11 +++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index 21f8914..1cb034c 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -4,6 +4,9 @@
+ #include "NFcore.hh"
+ #include "compartment.hh"
+ #include <unordered_set>
++#include <iomanip>
++#include <sstream>
++#include <stdexcept>
+ 
+ 
+ using namespace std;
+@@ -477,6 +480,21 @@ void ReactionClass::setBaseRate(double newBaseRate,string newBaseRateName) {
+ void ReactionClass::resetBaseRateFromSystemParamter() {
+ 
+ 	if(!this->baseRateParameterName.empty()) {
++		// bngsim: NFinput refuses a negative rate constant at load. One that
++		// becomes negative here is refused too, before it is stored: its
++		// propensity would lower the total every other rule is drawn from, as a
++		// rate law that is a function would were it not refused. One that is
++		// not a number is stored, as before: the total that is then not finite
++		// is the host's to report after the step, and a write that passes
++		// through one (V = 0 in kph*kv*NA*V, kv = 1/(NA*V)) goes through.
++		double newRate = system->getParameter(this->baseRateParameterName);
++		if (newRate < 0) {
++			std::ostringstream msg;
++			msg << std::setprecision(17) << "ReactionRule " << name << " has rate constant "
++			    << this->baseRateParameterName << " = " << newRate
++			    << ", and a rate constant cannot be negative.";
++			throw std::runtime_error(msg.str());
++		}
+ 		if ( transformationSet->usingSymmetryFactor() ) {
+ 			this->baseRate = transformationSet->getSymmetryFactor() * system->getParameter(this->baseRateParameterName);
+ 		}
+diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
+index 456e626..8f4fb55 100644
+--- a/src/NFinput/NFinput.cpp
++++ b/src/NFinput/NFinput.cpp
+@@ -3338,6 +3338,17 @@ bool NFinput::initReactionRulePermutation(
+ 								if(usedParam) cout<<" (has value: "<<rate<<")";
+ 								cout<<endl;
+ 							}
++							// bngsim: a rule at a negative rate was left out below as if
++							// its rate were zero, so a later setParameter never reached
++							// it; kept, its negative propensity would lower the total
++							// every other rule is drawn from. A rate law that is a
++							// function is refused when it is negative, and so is this.
++							if(!(rate>=0)) {
++								cerr<<"Elementary rate law for "<<rxnName<<" has rate constant "<<rateValue;
++								if(usedParam) cerr<<" = "<<rate;
++								cerr<<", and a rate constant cannot be negative or not a number.  Quitting"<<endl;
++								return false;
++							}
+ 
+ 							r->setBaseRate(rate,rateValueParameterName);
+ 						}
+-- 
+2.53.0
+

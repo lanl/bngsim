@@ -14,8 +14,9 @@ That did two kinds of harm:
   (RuleWorld/nfsim#124). In ``pick_bias.xml``, A(t~0) and A(t~1) bound about 7
   and 166 by t = 0.1, where both should be about 87.
 
-NFsim carry 27 draws every pick from the System's generator, as upstream NFsim
-has since v2.0.0 (9a2b938). The pinned rows below are NFsim's own output, not
+The vendored NFsim draws every pick from the System's generator, as upstream
+NFsim has since v2.0.0 (9a2b938); bngsim carried the change until the refresh
+to 1c45c85. The pinned rows below are NFsim's own output, not
 bngsim's. Each was run as ``NFsim -xml <model>.xml -sim <t_end> -oSteps <n - 1>
 -cb -seed <seed>``: NFsim 2.0.1 (BioNetGen 2.9.5) for the default selector, and
 NFsim 1.14.3 (BioNetGen 2.9.3) for ``v1143_compat=True``. 1.14.3 drew every

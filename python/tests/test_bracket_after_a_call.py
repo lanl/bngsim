@@ -135,29 +135,65 @@ def test_an_unknown_name_is_left_to_exprtk(tmp_path):
     assert "drops the call" not in str(caught.value)
 
 
+def _nfsim_column(data_dir, tmp_path, body, references=""):
+    """The value of a function of *body* in an NFsim run of exprtk_shim_parity.xml,
+    reading what *references* (``<Reference>`` elements) names."""
+    from bngsim._bngsim_core import NfsimSimulator, TimeSpec
+
+    fixture = (data_dir / "nfsim" / "exprtk_shim_parity.xml").read_text()
+    function = (
+        f'<Function id="probe"><ListOfReferences>{references}</ListOfReferences>'
+        f"<Expression> {body} </Expression></Function>\n"
+    )
+    path = tmp_path / "m.xml"
+    # On a line of its own, as BNG2.pl writes each function.
+    path.write_text(fixture.replace("<ListOfFunctions>", "<ListOfFunctions>\n" + function, 1))
+    times = TimeSpec()
+    times.t_start, times.t_end, times.n_points = 0.0, 1.0, 2
+    result = NfsimSimulator(str(path)).run(times, 1)
+    row = np.asarray(result.expression_data[0]).ravel()
+    return float(row[list(result.expression_names).index("probe")])
+
+
 @pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
 def test_an_nfsim_function_is_refused_too(data_dir, tmp_path):
     """NFsim compiles its XML's functions through a parser of its own, which
     read ``3*exp(0)(2)`` as 2, for 6."""
-    from bngsim._bngsim_core import NfsimSimulator, TimeSpec
-
-    def column(body):
-        fixture = (data_dir / "nfsim" / "exprtk_shim_parity.xml").read_text()
-        function = (
-            '<Function id="probe"><ListOfReferences></ListOfReferences>'
-            f"<Expression> {body} </Expression></Function>\n"
-        )
-        path = tmp_path / "m.xml"
-        # On a line of its own, as BNG2.pl writes each function.
-        path.write_text(fixture.replace("<ListOfFunctions>", "<ListOfFunctions>\n" + function, 1))
-        times = TimeSpec()
-        times.t_start, times.t_end, times.n_points = 0.0, 1.0, 2
-        result = NfsimSimulator(str(path)).run(times, 1)
-        row = np.asarray(result.expression_data[0]).ravel()
-        return float(row[list(result.expression_names).index("probe")])
-
-    assert column("3*exp(0)*(2)") == 6.0
+    assert _nfsim_column(data_dir, tmp_path, "3*exp(0)*(2)") == 6.0
     with pytest.raises(
         RuntimeError, match=r"the call 'exp\(0\)'.*drops the call and everything before it"
     ):
-        column("3*exp(0)(2)")
+        _nfsim_column(data_dir, tmp_path, "3*exp(0)(2)")
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_two_numbers_in_a_row_are_refused_when_the_second_is_respelled(data_dir, tmp_path):
+    """ExprTk refuses two numbers in a row, and the engine's respelling of the
+    second must not join them: 0.45723577511449437, which ExprTk misreads, is
+    respelled as a bracketed quotient, and a number before a bracket is a
+    product, so NFsim read ``2 0.45723577511449437`` as 0.914. The engine's
+    grammar refuses it, and so does upstream NFsim (its funcParser self-test
+    10)."""
+    literal = "0.45723577511449437"
+    assert _nfsim_column(data_dir, tmp_path, f"2*{literal}") == 2 * float(literal)
+    with pytest.raises(RuntimeError, match=r"ExprTk compilation failed for '2 0\.457"):
+        _nfsim_column(data_dir, tmp_path, f"2 {literal}")
+    with pytest.raises(bngsim.ModelError, match="where the text should end"):
+        _model(tmp_path, f"2 {literal}")
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_a_name_before_a_literal_respelled_in_brackets_is_no_call(data_dir, tmp_path):
+    """ExprTk refuses ``exp 0.5``, a function's name with no argument, and the
+    respelling must not make the bracket it writes an argument list:
+    ``exp 0.49999999999999997`` ran as exp(0.49999999999999994). A variable
+    before such a literal is the product either way: the fixture's observable
+    ``frac`` is 7."""
+    with pytest.raises(RuntimeError, match="ExprTk compilation failed"):
+        _nfsim_column(data_dir, tmp_path, "exp 0.5")
+    with pytest.raises(RuntimeError, match="ExprTk compilation failed"):
+        _nfsim_column(data_dir, tmp_path, "exp 0.49999999999999997")
+    frac = '<Reference name="frac" type="Observable"/>'
+    assert _nfsim_column(data_dir, tmp_path, "frac 0.49999999999999997", frac) == (
+        7 * 0.49999999999999994
+    )

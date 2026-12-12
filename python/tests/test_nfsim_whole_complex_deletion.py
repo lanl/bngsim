@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import math
 import statistics
+import subprocess
+import sys
 from pathlib import Path
 
 import bngsim
@@ -262,6 +264,89 @@ def test_a_site_the_type_repeats_is_free_only_if_every_copy_is():
     xml = DATA / "per_complex_refusal_edges.xml"
     assert mm_rules_counted_per_complex(xml) == ["Sb_mm"]
     assert local_functions_on_one_match(xml) == []
+
+
+def test_match_once_on_a_component_the_type_repeats_flips_one_per_molecule():
+    """{MatchOnce}S(b~0) -> S(b~1) at k on S(b~0~1,b~0~1)
+    (match_once_repeated_component.bngl): S(b~0,b~0) holds two matches on one
+    molecule, and BNG2.pl's network flips its first b at k, then the second at k.
+    Sb1 counts b~1 sites: X0*(P(S01) + 2*P(S11)), with P(S01) = t*exp(-t) and
+    P(S11) = 1 - exp(-t) - t*exp(-t) at k = 1: 483.7 at t = 0.5. NFsim before the
+    refresh to upstream 1c45c85 counted the rule once per match there, at 2k on
+    S(b~0,b~0), with no error: 787.6 (40 seeds). Upstream counts MatchOnce
+    across a molecule's own components since RuleWorld/nfsim#149 (issue #519)."""
+    t, x0 = 0.5, 1000.0
+    one, two = t * math.exp(-t), 1.0 - math.exp(-t) - t * math.exp(-t)
+    expected = x0 * (one + 2.0 * two)
+    xml = DATA / "match_once_repeated_component.xml"
+    sb1 = []
+    for seed in range(1, 201):
+        with NfsimSession(str(xml)) as nf:
+            nf.initialize(seed=seed)
+            sb1.append(float(nf.simulate(0.0, t, 2).observables["Sb1"][-1]))
+    se = statistics.stdev(sb1) / math.sqrt(len(sb1))
+    assert statistics.fmean(sb1) == pytest.approx(expected, abs=5 * se)
+
+
+def test_two_matches_on_one_molecule_are_refused():
+    """{MatchOnce}S(p~u) on S(q,p,p), which no bond touches: S(p~u,p~u) is a
+    complex of its own that holds two matches, one at each p, so Rep_mm is
+    refused. Once_mm's S(q~u) names q, which S has once, and is not named."""
+    from bngsim._network_free_checks import mm_rules_counted_per_complex
+
+    xml = DATA / "mm_match_once_repeated_site.xml"
+    assert mm_rules_counted_per_complex(xml) == ["Rep_mm"]
+    with pytest.raises(ModelError, match=r"rules 'Rep_mm'\. NFsim counts each match") as exc:
+        NfsimSession(str(xml))
+    assert "unless one molecule can match it twice" in " ".join(str(exc.value).split())
+
+
+def test_every_copy_named_alike_is_one_match_and_runs():
+    """Del_mm deletes S(p~u,p~u), and Full_mm flips q on {MatchOnce}T(q~u,p~u,p~u):
+    each names every p alike, so a molecule matches it once, and neither is
+    refused. NFsim agrees: its stop for a complex holding two matches of the
+    pattern never fires, and both rules fire."""
+    from bngsim._network_free_checks import mm_rules_counted_per_complex
+
+    xml = DATA / "mm_match_once_every_copy.xml"
+    assert mm_rules_counted_per_complex(xml) == []
+    deleted = flipped = 0.0
+    for seed in range(1, 21):
+        with NfsimSession(str(xml)) as nf:
+            nf.initialize(seed=seed)
+            obs = nf.simulate(0.0, 5.0, 2).observables
+            deleted += 50.0 - float(obs["Stot"][-1])
+            flipped += float(obs["Tq"][-1])
+    assert deleted > 0 and flipped > 0
+
+
+def test_two_matches_the_refusal_misses_stop_the_run_not_the_process():
+    """Behind the refusal: since the refresh to upstream 1c45c85, NFsim stops a
+    Michaelis-Menten rule that picks a complex holding two matches
+    (RuleWorld/nfsim#149). Upstream calls exit(1) there; the vendored NFsim
+    throws, so a model the refusal misses fails the run with an error (issue
+    #519). In a child process, with the refusal switched off: an exit(1) would
+    end this test run, not fail one test."""
+    xml = DATA / "mm_match_once_repeated_site.xml"
+    script = (
+        "import sys, bngsim\n"
+        "import bngsim._network_free_checks as checks\n"
+        "checks.refuse_nfsim_rate_laws = lambda path: None\n"
+        "s = bngsim.NfsimSession(sys.argv[1])\n"
+        "try:\n"
+        "    s.initialize(seed=1)\n"
+        "    s.simulate(0.0, 5.0, 2)\n"
+        "except bngsim.BngsimError as e:\n"
+        "    print('RAISED', type(e).__name__, ' '.join(str(e).split()))\n"
+        "else:\n"
+        "    print('RAN')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(xml)], capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.startswith("RAISED SimulationError"), proc.stdout
+    assert "but a complex holds 2 matches of that pattern" in proc.stdout, proc.stdout
 
 
 def test_a_local_function_on_one_match_of_a_deleted_complex_is_refused():

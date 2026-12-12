@@ -17,8 +17,9 @@ Within one molecule the observables are counted one after another too, so a
 rate written as a difference of two of them (``kb*(Xtot - Xu)``, the count of
 X(s~P)) was negative between the two whenever no X was phosphorylated.
 
-The vendored NFsim holds those updates now (carry 28, RuleWorld/nfsim#162), as
-it holds them while a firing is applied (carry 25), and the host holds them
+The vendored NFsim holds those updates now (RuleWorld/nfsim#162, fixed by
+#166), as it holds them while a firing is applied (RuleWorld/nfsim#117), and the
+host holds them
 for a session edit. A rate negative at the state the model is in is still
 refused.
 """
