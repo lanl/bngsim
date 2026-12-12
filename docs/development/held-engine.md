@@ -304,11 +304,13 @@ the model given, so it stays put when what it was derived from moves. Writing
 the expression's value back derives it again. A derived parameter can read a
 branch slot, where its expression holds a switch on parameters alone (`kd =
 if(on > 0.5, 3*k, k)`, or BioNetGen's `if(1 > 0, 3*k, k)` for a local
-function), so the slots are set to the sides the model given takes before the
-derived values are compared: a slot left at 0 would read another branch, and
-the value carried over it would pin the parameter, and drop its column's chain
-rule. The initial-value seeds are read on the model given once it stands where
-the held copy does, since `start="initial"` resets the copy.
+function). A write pins or derives by the expression's value at the time, so
+the slots are set to the sides the model given takes and what still differs is
+written again, until the held copy and the model its probes read hold the
+model given's values and overrides: a slot left on the other side would pin the
+parameter at the value carried over it, and drop its column's chain rule. The
+initial-value seeds are read on the model given once it stands where the held
+copy does, since `start="initial"` resets the copy.
 
 The simulator's other calls are refused with `held.not_supported` for now:
 `auto_atol`, `run_batch`, `run_replicates`, `parameter_scan`, `bifurcate`,

@@ -443,18 +443,35 @@ class HeldEngine:
 
     def sync_in(self) -> None:
         """Carry what was set on the model given since the last run into the
-        held copy: its parameters, and where it stands (its state, its clock,
-        the initial conditions a ``save_concentrations`` set, and the flags
-        and dx/dθ seeds that go with them).
-
-        A derived parameter given a value on the model given is no longer
-        derived there while the value differs from its expression's (an
-        override, issue #188), and the held copy is given the same value, so
-        it stays put when what it was derived from moves. One that is derived
-        again (written back to its expression's value) is written so here too,
-        once the parameters it reads are carried, which lifts the override."""
+        held copy: its parameters (:meth:`_carry_params`), and where it stands
+        (its state, its clock, the initial conditions a
+        ``save_concentrations`` set, and the flags and dx/dθ seeds that go
+        with them)."""
         src, dst = self.source._core, self.model._core
-        params = [
+        self._carry_params()
+        dst.copy_run_state_from(src)
+        self.model._last_run_end = self.source._last_run_end
+        self.model._conc_set = _copied(self.source._conc_set)
+        self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+
+    def _carry_params(self) -> None:
+        """The model given's parameter values, and which of its derived
+        parameters follow their expressions, on the held copy and on the
+        model its probes read.
+
+        A derived parameter given a value is no longer derived while the
+        value differs from its expression's (an override, issue #188), and
+        derived again once written back to it: a write decides by the
+        expression's value at the time. On the held copy that value can read
+        a branch slot, where the expression holds a switch on parameters
+        alone (``kd = if(on > 0.5, 3*k, k)``), and the slot's side reads the
+        parameters being written. So the slots are set to the sides the model
+        given takes and what still differs is written again, until both
+        models hold what the model given holds, or a pass changes nothing: a
+        slot left on the other side would pin ``kd`` at the value carried
+        over it, and drop its column's chain rule."""
+        src = self.source._core
+        want = [
             (name, bool(derived), float(v))
             for name, internal, derived, v in zip(
                 src.param_names,
@@ -465,32 +482,45 @@ class HeldEngine:
             )
             if not internal
         ]
-        derived_here = dict(zip(dst.param_names, dst.param_is_expression, strict=True))
-        # The parameters set here, then those given a value since, once what
-        # they are derived from is carried, then those derived again. A
-        # derived parameter can read a branch slot (a switch on parameters
-        # alone), so the slots are set to the sides the model given takes
-        # before any derived value is compared: at 0, the copy's `if(on > 0.5,
-        # 3*k, k)` reads k where the model given's reads 3*k, and writing 3*k
-        # would pin it, its column's chain rule with it.
-        for here in (False, True):
-            if here:
-                self._fill_slots()
-            for name, derived, v in params:
-                if (
-                    not derived
-                    and bool(derived_here[name]) == here
-                    and not _same(float(dst.get_param(name)), v)
-                ):
-                    self.held.set_param(name, v)
-        self._fill_slots()
-        for name, derived, v in params:
-            if derived and not _same(float(dst.get_param(name)), v):
+        # The parameters set, then the derived ones, so that a derived
+        # parameter is written once what it reads is.
+        want.sort(key=lambda w: w[1])
+        cores = (self.model._core, self.held._live)
+
+        def held() -> list[dict[str, tuple[bool, float]]]:
+            return [
+                {
+                    n: (bool(d), float(v))
+                    for n, d, v in zip(
+                        c.param_names, c.param_is_expression, c.get_param_values(), strict=True
+                    )
+                }
+                for c in cores
+            ]
+
+        def same(a, b) -> bool:
+            return all(
+                x.keys() == y.keys()
+                and all(x[n][0] == y[n][0] and _same(x[n][1], y[n][1]) for n in x)
+                for x, y in zip(a, b, strict=True)
+            )
+
+        before = None
+        for _ in range(len(want) + 2):
+            self._fill_slots()
+            now = held()
+            if before is not None and same(now, before):
+                return
+            stale = [
+                (name, v)
+                for name, derived, v in want
+                if any(h[name][0] != derived or not _same(h[name][1], v) for h in now)
+            ]
+            if not stale:
+                return
+            for name, v in stale:
                 self.held.set_param(name, v)
-        dst.copy_run_state_from(src)
-        self.model._last_run_end = self.source._last_run_end
-        self.model._conc_set = _copied(self.source._conc_set)
-        self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+            before = now
 
     def _fill_slots(self) -> None:
         """Set every slot to the side today's comparison gives where the

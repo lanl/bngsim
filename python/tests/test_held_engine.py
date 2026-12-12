@@ -1127,9 +1127,11 @@ def test_a_derived_parameter_set_to_the_value_its_other_branch_gives_stays_set(t
 
 def test_a_switch_on_a_parameter_set_since_reads_its_new_value(tmp_path):
     """on = on0 = 1, set to 0: an override (issue #188), and kd's switch on it
-    now takes kd = k. X = exp(-k·t) and dX/dk = -t·exp(-k·t), as on today's
-    engine: the slot is read again once the override is carried, or kd is
-    pinned at k's value and the column is 0."""
+    takes kd = k: X = exp(-k·t) and dX/dk = -t·exp(-k·t). Written back to 1,
+    on is derived again, and so is kd = 3k: dX/dk = -3t·exp(-3k·t). Each run
+    gives today's columns: the slot is read again once the parameters are
+    carried, or kd is pinned at the value carried over it and its column is
+    0."""
     text = _SWITCHED_RATE.format(kd="if(on>0.5,3*k,k)").replace(
         "    2 on 1\n", "    2 on0 1\n    4 on on0\n"
     )
@@ -1137,16 +1139,21 @@ def test_a_switch_on_a_parameter_set_since_reads_its_new_value(tmp_path):
     for switches in ("live", "held"):
         model = _load(tmp_path, text, name=switches)
         sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["k"])
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model.set_param("on", 0.0)
-        runs[switches] = sim.run(**ROWS, **EXACT)
-    held = runs["held"]
-    t = np.asarray(held.time)
-    np.testing.assert_allclose(
-        np.asarray(held.sensitivities)[:, 0, 0], -t * np.exp(-0.1 * t), rtol=1e-9, atol=1e-13
-    )
-    assert np.array_equal(np.asarray(held.sensitivities), np.asarray(runs["live"].sensitivities))
+        runs[switches] = []
+        for on in (0.0, 1.0):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model.set_param("on", on)
+            runs[switches].append(sim.run(**ROWS, start="initial", **EXACT))
+    t = np.asarray(runs["held"][0].time)
+    for held, live, rate in zip(runs["held"], runs["live"], (0.1, 0.3), strict=True):
+        np.testing.assert_allclose(
+            np.asarray(held.sensitivities)[:, 0, 0],
+            -(rate / 0.1) * t * np.exp(-rate * t),
+            rtol=1e-9,
+            atol=1e-13,
+        )
+        assert np.array_equal(np.asarray(held.sensitivities), np.asarray(live.sensitivities))
 
 
 def test_a_column_not_finite_on_the_branch_just_set_is_refused_by_name(tmp_path):
