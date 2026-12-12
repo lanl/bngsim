@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -26,6 +27,25 @@ class SparseJacobianUnavailable : public std::runtime_error {
 class TimeSpanOutOfReach : public std::invalid_argument {
   public:
     explicit TimeSpanOutOfReach(const std::string &what) : std::invalid_argument(what) {}
+};
+
+// A traversal limit (NFsim's -utl) below the one NFsim's command line sets for
+// the model, or any where NFsim looks at whole complexes: past the limit, the
+// matches a firing changes are left out of date, and the counts come out wrong
+// with no error. Thrown where NFsim loads the model, so no run starts under one.
+// A std::invalid_argument, which the pybind11 layer maps to `bngsim.UsageError`
+// with the code usage.invalid_argument and the two limits as details.
+class TraversalLimitRefused : public std::invalid_argument {
+  public:
+    TraversalLimitRefused(const std::string &what, int limit, std::optional<int> automatic)
+        : std::invalid_argument(what), limit_(limit), automatic_(automatic) {}
+    int limit() const { return limit_; }
+    /// NFsim's own limit for the model; std::nullopt where it sets none.
+    std::optional<int> automatic_limit() const { return automatic_; }
+
+  private:
+    int limit_;
+    std::optional<int> automatic_;
 };
 
 } // namespace bngsim

@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -277,10 +278,33 @@ class NfsimSimulator {
     /// across products) is made either way.
     void set_block_same_complex_binding(bool enabled);
 
-    /// Set the universal traversal limit (NFsim CLI ``-utl N``).
-    /// Negative values use NFsim's auto-computed suggested limit
-    /// (``ReactionClass::NO_LIMIT``). Default: -1 (auto).
+    /// Set the universal traversal limit (NFsim CLI ``-utl N``): after a firing,
+    /// NFsim looks for the matches the firing may have changed only within
+    /// N - 1 bonds of the molecules it changed. Negative (the default, -1) uses
+    /// the limit NFsim's command line sets when ``-utl`` is not given; see
+    /// automatic_traversal_limit(). A smaller limit leaves matches past it out of
+    /// date, so the counts can be wrong with no error: a load of the model under
+    /// one throws TraversalLimitRefused, as does a limit where NFsim sets none.
     void set_traversal_limit(int limit);
+
+    /// The traversal limit NFsim's command line sets for this model when
+    /// ``-utl`` is not given: one more than the molecules in its largest
+    /// pattern, or none (std::nullopt) where a rule or a Molecules observable
+    /// has a pattern that joins molecules with '.' and no bond (``A().B()``,
+    /// which can match molecules any distance apart in a complex), a rule
+    /// moves a whole complex (MoveConnected), or the model has no pattern.
+    /// Loads the XML the first time it is called, unless a run or a session
+    /// has loaded it already.
+    std::optional<int> automatic_traversal_limit();
+
+    /// Throw TraversalLimitRefused if the limit set_traversal_limit() set is one
+    /// a load of the model refuses (see set_traversal_limit()). Loads the XML as
+    /// automatic_traversal_limit() does; a load that fails throws as run() would.
+    void check_traversal_limit();
+
+    /// For tests: set_traversal_limit(limit) with no refusal, to show what a
+    /// refused limit does to a run. set_traversal_limit() restores the check.
+    void set_traversal_limit_unchecked(int limit);
 
     // ─── Accessors ───────────────────────────────────────────────────────────
 

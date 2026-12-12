@@ -143,7 +143,7 @@ int main(int argc, char* argv[]) {
         std::filesystem::path xml_abs = std::filesystem::absolute(options.xml_path);
         CwdGuard cwd_guard(xml_abs.parent_path());
 
-        int suggested_traversal_limit = -1;
+        int suggested_traversal_limit = ReactionClass::NO_LIMIT; // the command line's seed
         std::unique_ptr<System> system(NFinput::initializeFromXML(
             xml_abs.string(),
             /*blockSameComplexBinding=*/true,
@@ -156,6 +156,11 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("initializeFromXML returned nullptr");
         }
 
+        // As NFsim's command line sets it without -utl: no limit where a pattern
+        // can match molecules any distance apart in a complex (upstream 8d64624).
+        if (system->needsWholeComplexTraversal()) {
+            suggested_traversal_limit = ReactionClass::NO_LIMIT;
+        }
         system->setUniversalTraversalLimit(suggested_traversal_limit);
         system->setNFsimV1143Compatibility(options.nfsim_v1143_compat);
         if (!options.connected_log_path.empty()) {

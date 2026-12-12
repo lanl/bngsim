@@ -1322,6 +1322,25 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 py::module_::import("bngsim._exceptions").attr("SparseJacobianUnavailableError");
             py::object exc = cls(py::str(e.what()));
             PyErr_SetObject(cls.ptr(), exc.ptr());
+        } catch (const bngsim::TraversalLimitRefused &e) {
+            // A traversal limit NFsim would run wrong under, refused where the
+            // model loads: an argument the call cannot take.
+            py::module_ exceptions = py::module_::import("bngsim._exceptions");
+            py::dict details;
+            details["argument"] = "traversal_limit";
+            details["value"] = e.limit();
+            details["automatic_limit"] =
+                e.automatic_limit() ? py::cast(*e.automatic_limit()) : py::object(py::none());
+            py::dict remedy;
+            remedy["kind"] = "pass_argument";
+            remedy["argument"] = "traversal_limit";
+            remedy["value"] = py::none();
+            py::list remedies;
+            remedies.append(remedy);
+            py::object cls = exceptions.attr("UsageError");
+            py::object exc = cls(py::str(e.what()), py::arg("code") = "usage.invalid_argument",
+                                 py::arg("details") = details, py::arg("remedies") = remedies);
+            PyErr_SetObject(cls.ptr(), exc.ptr());
         } catch (const bngsim::TimeSpanOutOfReach &e) {
             // Issue #1838: a span an ODE run cannot step through, an argument
             // the run cannot take, typed as Python's own refusals of a span are.
@@ -4198,7 +4217,32 @@ PYBIND11_MODULE(_bngsim_core, m) {
              &bngsim::NfsimSimulator::set_block_same_complex_binding, py::arg("enabled"),
              "Block same-complex binding (NFsim CLI -bscb). Default: false.")
         .def("set_traversal_limit", &bngsim::NfsimSimulator::set_traversal_limit, py::arg("limit"),
-             "Set the universal traversal limit (NFsim CLI -utl N). Negative = auto.")
+             "Set the universal traversal limit (NFsim CLI -utl N). Negative = the limit "
+             "NFsim's command line sets without -utl (automatic_traversal_limit()).")
+        .def(
+            "automatic_traversal_limit",
+            [](bngsim::NfsimSimulator &self) {
+                py::gil_scoped_release release;
+                return self.automatic_traversal_limit();
+            },
+            "The traversal limit NFsim's command line sets for this model without -utl: one "
+            "more than the molecules in its largest pattern, or None (no limit) where a rule "
+            "or Molecules observable joins molecules with '.' and no bond, a rule moves a "
+            "whole complex, or the model has no pattern. Loads the XML the first time unless "
+            "a run or session has.")
+        .def(
+            "check_traversal_limit",
+            [](bngsim::NfsimSimulator &self) {
+                py::gil_scoped_release release;
+                self.check_traversal_limit();
+            },
+            "Raise UsageError if a load of the model refuses the limit set_traversal_limit() "
+            "set: a limit below automatic_traversal_limit(), or any where NFsim looks at whole "
+            "complexes. Loads the XML as automatic_traversal_limit() does.")
+        .def("_set_traversal_limit_unchecked",
+             &bngsim::NfsimSimulator::set_traversal_limit_unchecked, py::arg("limit"),
+             "For tests: set_traversal_limit(limit) with no refusal, to show what a refused "
+             "limit does to a run. set_traversal_limit() restores the check.")
         .def_property_readonly("xml_path", &bngsim::NfsimSimulator::xml_path,
                                "Path to the XML file")
         // ── Session API (stateful, multi-action workflows) ──────────────

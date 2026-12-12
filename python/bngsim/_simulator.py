@@ -1049,8 +1049,25 @@ class Simulator:
 
     traversal_limit : int, optional
         Only used for ``method="nf"`` / ``"nf_reject"`` / ``"nfsim"``.
-        NFsim ``-utl N``: universal traversal limit. ``None`` (default)
-        lets NFsim auto-compute a suggested limit from the XML.
+        NFsim ``-utl N``: after a firing, NFsim looks for the matches the firing
+        may have changed only within ``N - 1`` bonds of the molecules it changed.
+        ``None`` (the default) is the limit NFsim's command line sets without
+        ``-utl``: one more than the molecules in the model's largest pattern,
+        or no limit where a rule or a ``Molecules`` observable has a pattern
+        that joins molecules with ``.`` and no bond (``A().B()``), which can
+        match molecules any distance apart in a complex. A smaller limit
+        leaves the matches past it out of date, and the counts come out wrong
+        with no error: on a ring-forming model with the rule
+        ``L(r).R(l) -> L(r!1).R(l!1)``, ``-utl 5`` bound several times the
+        ligand an exact SSA does. So a value below that limit raises
+        :class:`~bngsim.UsageError`, as does any value where NFsim sets no
+        limit for such a pattern, and any value below 1. The check loads the
+        model, so the constructor raises it, or the first run where the model does
+        not load as it stands. A larger value runs, only slower. With no
+        limit, a model that forms large complexes runs slower too (the
+        ring-forming model above about 25 times); ``method="rm"`` may run it
+        faster. bngsim never takes ``-utl`` from a BNGL action's ``param=>``,
+        where models written for older NFsim often pass it.
 
     codegen : bool, optional
         For ``method="ode"``: when true, use a compiled C RHS, generated from
@@ -1694,6 +1711,7 @@ class Simulator:
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
+                set_nfsim_traversal_limit,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
 
@@ -1718,7 +1736,7 @@ class Simulator:
             # on both sides).
             self._sim.set_block_same_complex_binding(bool(block_same_complex_binding))
             if traversal_limit is not None:
-                self._sim.set_traversal_limit(int(traversal_limit))
+                set_nfsim_traversal_limit(self._sim, traversal_limit)
         elif dispatch == "rulemonkey":
             from bngsim._bngsim_core import HAS_RULEMONKEY
 
