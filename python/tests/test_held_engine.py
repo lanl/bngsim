@@ -1125,6 +1125,30 @@ def test_a_derived_parameter_set_to_the_value_its_other_branch_gives_stays_set(t
     assert np.array_equal(np.asarray(held.species), np.asarray(runs["live"].species))
 
 
+def test_a_switch_on_a_parameter_set_since_reads_its_new_value(tmp_path):
+    """on = on0 = 1, set to 0: an override (issue #188), and kd's switch on it
+    now takes kd = k. X = exp(-k·t) and dX/dk = -t·exp(-k·t), as on today's
+    engine: the slot is read again once the override is carried, or kd is
+    pinned at k's value and the column is 0."""
+    text = _SWITCHED_RATE.format(kd="if(on>0.5,3*k,k)").replace(
+        "    2 on 1\n", "    2 on0 1\n    4 on on0\n"
+    )
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["k"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.set_param("on", 0.0)
+        runs[switches] = sim.run(**ROWS, **EXACT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    np.testing.assert_allclose(
+        np.asarray(held.sensitivities)[:, 0, 0], -t * np.exp(-0.1 * t), rtol=1e-9, atol=1e-13
+    )
+    assert np.array_equal(np.asarray(held.sensitivities), np.asarray(runs["live"].sensitivities))
+
+
 def test_a_column_not_finite_on_the_branch_just_set_is_refused_by_name(tmp_path):
     """k1·sqrt(p) at p = 0 is finite, and its p column's right-hand side is
     not: it is refused where the branch is set, naming the column and the
