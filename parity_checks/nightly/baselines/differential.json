@@ -4,7 +4,7 @@
   "kind": "core",
   "source": {"config": {"checks": ["sens_runs", "sens_vs_plain", "ajac_vs_fdjac", "klu_vs_dense", "cc_vs_interp", "cc_vs_mir", "locale", "grid", "steady_vs_run", "newton_vs_run", "sparsity_covers_jacobian", "jacobian_values", "backend_as_asked", "ssa_cc_vs_interp", "ssa_backend_as_asked", "nf_reject_vs_exact", "reorder", "rename", "split", "rescale_time", "restart", "reuse", "batch", "stable"], "drift_factor": 10.0, "locale": "de_DE.UTF-8", "max_points": 101, "max_species": 200, "path_rtol_factor": 1000.0}, "cpu": "AMD EPYC 9V74 80-Core Processor", "elapsed_sec": 3512.46, "event": "schedule", "generated": "2026-12-08T21:58:12", "git_rev": "8603cc9", "regime": "path_agreement", "run_id": "48153030782", "sha": "8603cc92cdb3c2aeddd752d08f5278ba3eb6e3c3", "suite": "differential", "versions": {"bngsim": "0.19.0", "bngsim_paths": null, "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43", "python": "3.12.16"}},
   "n_cases": 28949,
-  "tally": {"DIFF": 14, "EXCEPTION": 3, "PASS": 23589, "SKIP": 4579, "UNSUPPORTED": 764},
+  "tally": {"DIFF": 15, "EXCEPTION": 3, "PASS": 23588, "SKIP": 4579, "UNSUPPORTED": 764},
   "bngsim_phases": ["io_sec", "parse_sec", "interpret_sec", "load_sec", "jac_derive_sec", "codegen_sec", "integrate_cold_sec", "ensemble_sec", "setup_sec"],
   "bngsim_phases_seen": [],
   "cases": {
@@ -26073,7 +26073,7 @@
     "MODEL2001200002|split": {"outcome": "PASS", "subclass": null},
     "MODEL2001200002|ssa_backend_as_asked": {"note": "the default ran interpreted as well: compiled propensities serve exact SSA on mass-action models without events, up to a size, on a machine with a compiler", "outcome": "SKIP", "subclass": null},
     "MODEL2001200002|ssa_cc_vs_interp": {"note": "the default ran interpreted as well: compiled propensities serve exact SSA on mass-action models without events, up to a size, on a machine with a compiler", "outcome": "SKIP", "subclass": null},
-    "MODEL2001200002|stable": {"outcome": "PASS", "subclass": null},
+    "MODEL2001200002|stable": {"note": "contested: the answer jumps past its allowance (times it) under n_points-1, from which the run fails (solver.failed; Simulation failed: CVODE integration failed at t=100.000000 with flag=-10 (CV_RE...", "outcome": "DIFF", "subclass": null},
     "MODEL2001200002|steady_vs_run": {"note": "steady_state(method='integration') did not converge (residual nan)", "outcome": "SKIP", "subclass": null},
     "MODEL2001310001|ajac_vs_fdjac": {"note": "the base run: SimulationError: Simulation failed: CVODE integration failed at t=44.000000 with flag=-4 (CV_CONV_FAILURE). The compiled RHS returned a non-finite value at t=43.5864. Non-finite there...", "outcome": "SKIP", "subclass": null},
     "MODEL2001310001|backend_as_asked": {"note": "the base run: SimulationError: Simulation failed: CVODE integration failed at t=44.000000 with flag=-4 (CV_CONV_FAILURE). The compiled RHS returned a non-finite value at t=43.5864. Non-finite there...", "outcome": "SKIP", "subclass": null},
