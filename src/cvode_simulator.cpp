@@ -20254,8 +20254,7 @@ static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOpt
     else if (plan.branches.size() != model.branch_values().size())
         what = "a plan whose branches do not match the model's slots";
     if (what != nullptr)
-        throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what +
-                                    " (issue #2052)");
+        throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what);
 }
 
 Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts,

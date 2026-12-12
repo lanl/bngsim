@@ -366,25 +366,29 @@ _REFUSED = {
     "clock": (
         lambda p: _load(p, _net("if(Tobs>c,k1,0)", reactions="    3 0 3 k1\n")),
         "held.clock_switch",
-        "#2054",
+        "a switch on a counter clock",
     ),
-    "state": (lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")), "held.state_switch", "#2055"),
+    "state": (
+        lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
+        "held.state_switch",
+        "a switch on the state",
+    ),
     "time_root": (
         lambda p: _load(p, _net("if(sin(time())+sin(1.4142135623730951*time())>0.8,k1,0)")),
         "held.time_root",
-        "#2055",
+        "a root would have to find them",
     ),
-    "event": (lambda p: _event_model(), "held.event", "#2056"),
+    "event": (lambda p: _event_model(), "held.event", "a model with events"),
 }
 
 
 @pytest.mark.parametrize("kind", sorted(_REFUSED))
 def test_what_the_engine_does_not_take_is_refused_by_name(tmp_path, kind):
-    make, code, issue = _REFUSED[kind]
+    make, code, what = _REFUSED[kind]
     with pytest.raises(NotSupportedError) as e:
         _held(make(tmp_path))
     assert e.value.code == code
-    assert issue in str(e.value)
+    assert what in str(e.value)
     assert "Leave switches out" in str(e.value)
 
 

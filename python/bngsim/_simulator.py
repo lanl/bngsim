@@ -14387,9 +14387,8 @@ class HeldSimulator(Simulator):
 def _not_on_the_held_engine(name: str):
     def refuse(self, *args: Any, **kwargs: Any) -> NoReturn:
         raise NotSupportedError(
-            f"Simulator.{name}() does not run on the held engine yet (switches='held', "
-            f"issue #2052 builds its plain runs first). Call run(), or build the "
-            f"Simulator without switches='held'.",
+            f"Simulator.{name}() does not run on the held engine yet (switches='held'). "
+            f"Call run(), or build the Simulator without switches='held'.",
             code="held.not_supported",
             details={"call": name},
         )

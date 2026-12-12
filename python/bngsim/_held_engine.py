@@ -128,8 +128,8 @@ class HeldEngine:
         if sensitivity_params or sensitivity_ic:
             raise _refuse(
                 "held.not_supported",
-                "switches='held' does not compute forward sensitivities yet (issue #2052 "
-                "builds its plain runs first). Leave switches out for a sensitivity run.",
+                "switches='held' does not compute forward sensitivities yet. Leave switches "
+                "out for a sensitivity run.",
             )
         if jacobian == "jax":
             raise _refuse(
@@ -140,7 +140,7 @@ class HeldEngine:
         if core.n_events:
             raise _refuse(
                 "held.event",
-                f"switches='held' does not run a model with events yet (issue #2056); "
+                f"switches='held' does not run a model with events yet; "
                 f"this model has {core.n_events}. Leave switches out.",
                 events=int(core.n_events),
             )
@@ -167,22 +167,22 @@ class HeldEngine:
             if s.where.startswith("event"):
                 raise _refuse(
                     "held.event",
-                    f"switches='held' does not run a model with events yet (issue #2056): "
+                    f"switches='held' does not run a model with events yet: "
                     f"{self_desc} is in an event.",
                     switch=s.id,
                 )
             if s.reads == "clock":
                 raise _refuse(
                     "held.clock_switch",
-                    f"switches='held' does not take a switch on a counter clock yet (issue "
-                    f"#2054): {self_desc} reads one. Leave switches out.",
+                    f"switches='held' does not take a switch on a counter clock yet: "
+                    f"{self_desc} reads one. Leave switches out.",
                     switch=s.id,
                     owner=s.owner,
                 )
             if s.reads == "state":
                 raise _refuse(
                     "held.state_switch",
-                    f"switches='held' does not take a switch on the state yet (issue #2055): "
+                    f"switches='held' does not take a switch on the state yet: "
                     f"{self_desc} reads the state. Leave switches out.",
                     switch=s.id,
                     owner=s.owner,
@@ -204,7 +204,7 @@ class HeldEngine:
                     f"switches='held' cannot place the crossings of switch {sw.switch_id} "
                     f"({sw.construct} in {sw.where} {sw.owner!r}) on the time ahead of the run "
                     f"({sw.reason or 'no closed form'}); a root would have to find them, "
-                    f"which the engine does not do yet (issue #2055). Leave switches out.",
+                    f"which the engine does not do yet. Leave switches out.",
                     switch=sw.switch_id,
                     owner=sw.owner,
                 )

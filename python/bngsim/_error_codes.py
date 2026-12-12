@@ -272,21 +272,21 @@ _CODES = (
         "held.event",
         "NotSupportedError",
         "``switches='held'`` was asked of a model with events, which the held engine "
-        "does not run yet (issue #2056).",
+        "does not run yet.",
         "Leave ``switches`` out, to run the model on today's engine.",
     ),
     ErrorCode(
         "held.clock_switch",
         "NotSupportedError",
         "``switches='held'`` was asked of a model with a switch on a counter clock, a "
-        "species that keeps time, which the held engine does not take yet (issue #2054).",
+        "species that keeps time, which the held engine does not take yet.",
         "Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.",
     ),
     ErrorCode(
         "held.state_switch",
         "NotSupportedError",
         "``switches='held'`` was asked of a model with a switch on the state, which the "
-        "held engine does not take yet (issue #2055).",
+        "held engine does not take yet.",
         "Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.",
     ),
     ErrorCode(
@@ -294,7 +294,7 @@ _CODES = (
         "NotSupportedError",
         "``switches='held'`` was asked of a model with a switch on the time whose "
         "crossings cannot be placed ahead of the run, so that a root would have to find "
-        "them, which the held engine does not do yet (issue #2055).",
+        "them, which the held engine does not do yet.",
         "Leave ``switches`` out. ``details['switch']`` names the switch.",
     ),
     ErrorCode(
