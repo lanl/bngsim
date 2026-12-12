@@ -870,6 +870,8 @@ void System::prepareForSimulation()
 	//this->selector = new LogClassSelector(allReactions);
 
 	this->evaluateAllLocalFunctions();
+	this->resetGlobalLocalFunctionRefresh();  // bngsim
+	this->refusePendingNegativeRateFactors();  // bngsim
 
   	recompute_A_tot();
 
@@ -1860,6 +1862,7 @@ bool System::replenishFixedSpeciesInFiring() {
 			// a free molecule is a complex of its own. Without complex bookkeeping
 			// the System keeps no complexes, and getComplex() would look one up.
 			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
+			evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
 			updated = true;
 			current++;
 		}
@@ -2556,17 +2559,94 @@ void System::addLocalFunction(LocalFunction *lf) {
 
 
 void System::refreshDirtyGlobalLocalFunctions() {
-	if (!globalLocalFunctionsDirty) return;
+	if (!globalLocalFunctionsDirty) {
+		// bngsim: no count a function reads changed since the last refresh,
+		// so every value taken since then was taken at the counts there are.
+		globalLocalFunctionEvaluatedSinceRefresh = false;
+		refusePendingNegativeRateFactors();
+		return;
+	}
 	// Clear first: evaluateOn() may update DOR propensities, which must not
 	// re-enter this refresh.
 	globalLocalFunctionsDirty = false;
-	for (unsigned int i = 0; i < localFunctions.size(); i++) {
-		LocalFunction *lf = localFunctions.at(i);
-		if (lf != 0 && lf->dependsOnGlobalObservable())
-			lf->refreshTypeIIValues();
+	// bngsim: a firing takes each molecule it changes out of every observable
+	// and counts it in again before it evaluates any function, so every firing
+	// marks the functions stale, even where no count a function reads ends
+	// where it began. Walk them only if such a count moved since the last
+	// refresh, or changed after a value was taken (noteFunctionReadCountChanged).
+	// Walking at every firing, a local function that read Atot = A(), a total
+	// no rule changes, outside its argument took 125 s with 10000 A and B,
+	// where it took 0.06 s before the refresh (ruleworld/nfsim#104).
+	bool walk = globalLocalFunctionsMustWalk || !refreshCountsTaken;
+	globalLocalFunctionsMustWalk = false;
+	if (!refreshCountsTaken) {
+		for (unsigned int i = 0; i < obsToOutput.size(); i++) {
+			if (obsToOutput.at(i)->isReadByLocalFunction()) {
+				refreshReadObservables.push_back(obsToOutput.at(i));
+				refreshReadCounts.push_back(obsToOutput.at(i)->getCount());
+			}
+		}
+		refreshCountsTaken = true;
+	} else {
+		for (unsigned int i = 0; i < refreshReadObservables.size(); i++) {
+			const int c = refreshReadObservables.at(i)->getCount();
+			if (c != refreshReadCounts.at(i)) {
+				refreshReadCounts.at(i) = c;
+				walk = true;
+			}
+		}
 	}
+	if (walk) {
+		for (unsigned int i = 0; i < localFunctions.size(); i++) {
+			LocalFunction *lf = localFunctions.at(i);
+			if (lf != 0 && lf->dependsOnGlobalObservable())
+				lf->refreshTypeIIValues();
+		}
+	}
+	globalLocalFunctionEvaluatedSinceRefresh = false;
+	refusePendingNegativeRateFactors();  // bngsim
 }
 
+
+// bngsim: see NFcore.hh. Every rule's list is cleared before the first
+// refusal is thrown.
+void System::refusePendingNegativeRateFactors() {
+	if (pendingNegativeRateRxns.empty()) return;
+	vector <ReactionClass *> rxns;
+	rxns.swap(pendingNegativeRateRxns);
+	string refusal;
+	for (unsigned int i = 0; i < rxns.size(); i++) {
+		string why = rxns.at(i)->takePendingNegativeRateFactors();
+		if (refusal.empty()) refusal = why;
+	}
+	if (!refusal.empty()) throw std::runtime_error(refusal);
+}
+
+
+void System::evaluateLocalFunctionsOnNewComplex(Molecule *mol) {
+	if (localFunctions.empty() || mol == 0) return;
+	list <Molecule *> members;
+	mol->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
+	// One species-scope evaluation sets the value on every molecule of the
+	// complex that holds it.
+	vector <LocalFunction *> speciesScopeDone;
+	for (list <Molecule *>::iterator it = members.begin(); it != members.end(); it++) {
+		MoleculeType *mt = (*it)->getMoleculeType();
+		for (int i = 0; i < mt->getNumOfTypeIFunctions(); i++) {
+			LocalFunction *lf = mt->getTypeILocalFunction(i);
+			if (!lf->getEvaluateComplexScope()) {
+				lf->evaluateOn(*it, LocalFunction::MOLECULE);
+				continue;
+			}
+			bool done = false;
+			for (unsigned int d = 0; d < speciesScopeDone.size(); d++)
+				if (speciesScopeDone[d] == lf) done = true;
+			if (done) continue;
+			speciesScopeDone.push_back(lf);
+			lf->evaluateOn(*it, members);
+		}
+	}
+}
 
 void System::evaluateAllLocalFunctions() {
 
@@ -2869,6 +2949,9 @@ void System::updateSystemWithNewParameters() {
 
 	//Update Atot (the total propensity of the system)
 	this->recompute_A_tot();
+	// bngsim: the counts are settled, so a parameter that makes a local
+	// function's rate negative is refused here, at the write that made it.
+	this->refusePendingNegativeRateFactors();
 
 }
 void System::printAllParameters() {

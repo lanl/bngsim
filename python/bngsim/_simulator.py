@@ -1692,7 +1692,6 @@ class Simulator:
                 refuse_context_tags,
                 refuse_nfsim_compartments,
                 refuse_nfsim_rate_laws,
-                refuse_nfsim_stale_local_functions,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
             )
@@ -1701,7 +1700,6 @@ class Simulator:
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
-            refuse_nfsim_stale_local_functions(xml_path)
             refuse_nfsim_compartments(xml_path)
             refuse_nfsim_two_bonds(xml_path)
             self._sim = NfsimSimulator(xml_path)

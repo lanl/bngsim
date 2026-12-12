@@ -1,0 +1,34 @@
+# bngsim GH #519 fixture: local_function_fixed_species_rate with Xtot read in
+# the local function itself, tagged on the molecule. At molecule scope NFsim
+# evaluates fC afresh for each rate it computes, so the rate C is put back into
+# its reactions with is taken at Xtot = 49 before X is topped back up, as
+# there. Written with BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 0.01
+  k2 0.002
+end parameters
+begin molecule types
+  X(a)
+  A(c)
+  C(s~0~1)
+end molecule types
+begin seed species
+  $X(a) 50
+  A(c) 10
+  C(s~0) 200
+end seed species
+begin observables
+  Molecules Xtot X()
+  Molecules AC A(c)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))*(1+10*(50-Xtot))
+end functions
+begin reaction rules
+  C%x(s~0) -> C(s~1) fC(x)
+  X(a) + C(s~1) -> C(s~0) k2
+end reaction rules
+end model
+writeXML()

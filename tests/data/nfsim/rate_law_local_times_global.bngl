@@ -1,6 +1,7 @@
 # bngsim GH #1062 fixture: the rate law fB(x)*g() multiplies a local function
 # by a global g() that reads MAB. BNG2.pl writes it as a function _rateLaw1(x)
-# that calls g(), and NFsim leaves g's value stale the same way (z = -11).
+# that calls g(), and NFsim left g's value stale the same way (z = -11), and
+# bngsim refused it, until bngsim/carry-local-function-refresh (GH #519).
 begin model
 begin parameters
   k 0.001

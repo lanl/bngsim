@@ -1,6 +1,7 @@
 # bngsim GH #1062 fixture: fA(x) reads AEC = A()@EC outside its argument. No
 # rule adds or deletes an A, but transport moves A out of EC, so AEC changes
-# and NFsim leaves it stale (z = +39): refused.
+# and NFsim left it stale (z = +39). bngsim refuses every compartment model on
+# NFsim (GH #1067); this one waits for that refusal to be lifted.
 begin model
 begin parameters
   k 0.0005

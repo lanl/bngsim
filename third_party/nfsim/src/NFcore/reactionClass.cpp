@@ -3,6 +3,7 @@
 
 #include "NFcore.hh"
 #include "compartment.hh"
+#include <iterator>
 #include <unordered_set>
 #include <iomanip>
 #include <sstream>
@@ -906,6 +907,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	}
 
 	// Add newly created molecules to the list of products
+	// bngsim: they go at the end; note where, to evaluate their local functions.
+	const size_t productsBeforeAdded = products.size();
 	this->transformationSet->getListOfAddedMolecules(mappingSet,products,traversalLimit);
 
 	// Track molecules that were explicitly mapped by this firing when either
@@ -1186,6 +1189,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
 				}
 			}
 		}
+	}
+
+	// bngsim: the loop above evaluates local functions only on complexes that
+	// hold a molecule their observables count, so a molecule this firing
+	// created that only holds a value had none (0 -> C(s~0) with
+	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
+	if (products.size() > productsBeforeAdded) {
+		list <Molecule *>::iterator added = products.begin();
+		std::advance(added, productsBeforeAdded);
+		for ( ; added != products.end(); ++added)
+			if ((*added)->isAlive())
+				this->system->evaluateLocalFunctionsOnNewComplex(*added);
 	}
 
 	// A system observable that some local function reads may have moved during

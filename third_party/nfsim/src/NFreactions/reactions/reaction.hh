@@ -158,6 +158,7 @@ namespace NFcore
 			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
 
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
+			virtual string takePendingNegativeRateFactors();  // bngsim
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
 			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
@@ -182,6 +183,10 @@ namespace NFcore
 			mutable vector<pair<int, int> > validPairsBuffer;
 
 			virtual double evaluateLocalFunctions(MappingSet *ms);
+			// bngsim: a reactant was given a negative rate factor since the
+			// counts were last settled (System::notePendingNegativeRateFactor)
+			bool negativeRateFactorPending = false;
+			void notePendingNegativeRateFactor();
 
 			virtual void pickMappingSets(double randNumber) const;
 
@@ -385,6 +390,12 @@ namespace NFcore
 
 			virtual double evaluateLocalFunctions1(MappingSet *ms);
 			virtual double evaluateLocalFunctions2(MappingSet *ms);
+			// bngsim: as DORRxnClass's
+			bool negativeRateFactorPending = false;
+			void notePendingNegativeRateFactor();
+		public:
+			virtual string takePendingNegativeRateFactors();
+		protected:
 
 			virtual void pickMappingSets(double randNumber) const;
 

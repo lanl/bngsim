@@ -1,0 +1,27 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k            0.01  # Constant
+    2 kb           0.001  # Constant
+    3 kr           0.1  # Constant
+end parameters
+begin functions
+    1 __R3_local1() ((k*(1+0))*(1+(0.01*MAB)))
+end functions
+begin species
+    1 A(b,c) 100
+    2 B(a) 100
+    3 C(s~0) 100
+    4 A(b!1,c).B(a!1) 0
+    5 C(s~1) 0
+end species
+begin reactions
+    1 1,2 4 kb #_R1
+    2 3 5 __R3_local1 #_R3
+    3 4 1,2 kr #_R2
+end reactions
+begin groups
+    1 AB                   4
+    2 AC                   1,4
+    3 MAB                  4
+    4 C1                   5
+end groups

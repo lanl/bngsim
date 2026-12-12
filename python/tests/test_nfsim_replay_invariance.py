@@ -51,8 +51,13 @@ SEED = 1
 # 1c45c85: the 88 of the 139 before it that ran then too, and two of the three
 # fixtures it adds. mm_match_once_every_copy and products_split_or_stay_joined
 # run, and mm_match_once_repeated_site, which the refreshed NFsim stops mid-run,
-# is refused.
-FIXTURES_THAT_RUN = 90
+# is refused. 111 of 157 once NFsim runs a function with an argument that
+# reads an observable outside it (#1062, under #519): seven of the nine
+# fixtures that refusal stopped run (the compartment one stays refused for its
+# compartments, and NFsim refuses the table of time itself), and 14 of the 15
+# fixtures added with it run (NFsim refuses local_function_negative_rate when
+# its rate goes negative).
+FIXTURES_THAT_RUN = 111
 
 
 def _observables(result) -> np.ndarray:

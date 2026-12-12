@@ -1,0 +1,34 @@
+# bngsim GH #1062 fixture: local_function_tag_type_not_observed with the tag on
+# the molecule (C%x), read with molecule scope.
+begin model
+begin parameters
+  k 0.01
+  kb 0.001
+  kr 0.1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(s~0~1)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+  C(s~0) 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c)
+  Molecules MAB A(b!1).B(a!1)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))*(1+0.01*MAB)
+end functions
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) kb
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+  C%x(s~0) -> C%x(s~1) fC(x)
+end reaction rules
+end model
+writeXML()

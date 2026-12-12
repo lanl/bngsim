@@ -1,0 +1,32 @@
+# bngsim GH #519 fixture: a created molecule that holds a local function.
+# fC(x) is tagged on C, and its observable Aloc counts A, so a firing
+# evaluates it only on complexes that hold an A. NFsim evaluated it on no C
+# that 0 -> C(s~0) created, so none turned over: C1 at t = 10 was 0.0, where
+# the network gives 21.8. bngsim/carry-new-molecule-local-functions
+# evaluates it when the C is created, and bngsim's session edits do the same
+# for the molecules they add. Written with BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 0.05
+  ksyn 10
+end parameters
+begin molecule types
+  A(c)
+  C(s~0~1)
+end molecule types
+begin seed species
+  A(c) 10
+end seed species
+begin observables
+  Molecules C0 C(s~0)
+  Molecules C1 C(s~1)
+  Molecules Aloc A()
+end observables
+begin functions
+  fC(x) = k*(1+Aloc(x))
+end functions
+begin reaction rules
+  0 -> C(s~0) ksyn
+  %x:C(s~0) -> C(s~1) fC(x)
+end reaction rules
+end model

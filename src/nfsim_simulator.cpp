@@ -1739,6 +1739,11 @@ static void add_molecule_to_running_system(::NFcore::System *system, ::NFcore::M
     if (system->isUsingComplex()) {
         system->addComplexToSpeciesObservables(mol->getComplex());
     }
+    // addMoleculeToRunningSystem gives the molecule no value for the local
+    // functions it holds, so a rule whose rate reads one never fired on it:
+    // adding 100 A at t = 5 raised AB at t = 10 by 0.7, where RuleMonkey
+    // raised it by 26.5 (bngsim/carry-new-molecule-local-functions).
+    system->evaluateLocalFunctionsOnNewComplex(mol);
 }
 
 // The species calls take out free molecules only (resolve_exact_single_molecule_
@@ -1767,6 +1772,10 @@ static void edit_with_held_observable_rates(::NFcore::System *system,
             throw;
         }
         system->endDeferredFiringPropensityUpdates();
+        // The counts are settled: take again the local-function values an
+        // edit left behind, and refuse a rate one leaves negative here, at
+        // the edit (bngsim/carry-negative-local-rate), not at the next step.
+        system->refreshDirtyGlobalLocalFunctions();
     });
 }
 

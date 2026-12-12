@@ -1,6 +1,7 @@
 # bngsim GH #1062 fixture: fB(x) reads Xtot = X() outside its argument. No rule
 # adds or deletes an X, but X is a fixed ($) seed species that NFsim tops back
-# up as X binds, so Xtot grows and goes stale (z = -28): refused.
+# up as X binds, so Xtot grew and went stale (z = -28), and bngsim refused it,
+# until upstream 1c45c85 (GH #519).
 begin model
 begin parameters
   k 2e-5

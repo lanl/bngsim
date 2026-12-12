@@ -410,6 +410,78 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-local-function-refresh",
+        "kind": "local",
+        "status": (
+            "Refresh a local function's value on every molecule that holds it: walk the type I "
+            "molecules, not the type II ones, and mark the local functions of a composite rate law "
+            "that reads a global function or a table counter that can change. "
+            "ruleworld/nfsim#104's fix left both stale: a function tagged on a type its "
+            "observables do not count, and fB(x)*g() or fB(x)*tfun(..., MAB). Lets bngsim run a "
+            "local function that reads a changing observable outside its argument (#1062)."
+        ),
+        "commits": [
+            {
+                "commit": "6b13c1293761365b9a053ce928040afe6b56a01b",
+                "summary": "bngsim: refresh every molecule that holds a local function's value",
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-local-function-refresh-trigger",
+        "kind": "local",
+        "status": (
+            "Walk the local functions that read a count outside their argument only when a count "
+            "such a function depends on (read directly, or through the global functions and table "
+            "counter of a composite rate law) moved since the last refresh, or changed after a "
+            "value that reads one was taken, as a firing takes rates before it puts a fixed "
+            "species back at its count; setup, and with it a snapshot restore, takes the counts "
+            "again. ruleworld/nfsim#104's fix walked every molecule at every firing, since a "
+            "firing takes each molecule it changes out of every observable and counts it back: a "
+            "local function that read a constant total took 125 s with 10000 A and B, where it "
+            "took 0.06 s before the refresh."
+        ),
+        "commits": [
+            {
+                "commit": "ba634971358787a570ac62702d88904b451c44a4",
+                "summary": "bngsim: refresh local functions only when a count they read changes",
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-new-molecule-local-functions",
+        "kind": "local",
+        "status": (
+            "Evaluate the local functions a molecule holds when it is added after setup: by a rule "
+            "that creates it, by the fixed-species top-up, or by an embedding program (bngsim's "
+            "session edits call System::evaluateLocalFunctionsOnNewComplex). Without it a rule "
+            "whose rate reads one never fired on such a molecule: with 0 -> C(s~0) and %x:C(s~0) "
+            "-> C(s~1) fC(x), C(s~1) stayed at 0 where the network gives 21.8 at t = 10."
+        ),
+        "commits": [
+            {
+                "commit": "1017964136bdb98343a076119fe41799f3578969",
+                "summary": "bngsim: give a molecule added to a running system its local-function values",
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-negative-local-rate",
+        "kind": "local",
+        "status": (
+            "Refuse a rate factor a local function gives a reactant that makes the rule's "
+            "propensity negative, as a negative rate law that is a global function is refused. It "
+            "went into the rule's sum as it was, and once the total propensity fell to zero or "
+            "below the run jumped to its end with no error. Keep it until upstream refuses one."
+        ),
+        "commits": [
+            {
+                "commit": "cf7a4fd732fbbb4be94ce88c42e70579ade76056",
+                "summary": "bngsim: refuse a local function that gives a reactant a negative rate",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

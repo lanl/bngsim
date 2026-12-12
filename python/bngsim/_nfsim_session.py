@@ -20,13 +20,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import re
 from pathlib import Path
 from typing import NoReturn
 
 from bngsim._exceptions import (
     BngsimError,
-    ModelError,
     ParameterError,
     SimulationError,
     SimulationTimeout,
@@ -129,7 +127,6 @@ class NfsimSession:
         "_initialized",
         "_destroyed",
         "_seed",
-        "_constant_read_types",
     )
 
     def __init__(
@@ -161,11 +158,9 @@ class NfsimSession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
-            constant_read_types,
             refuse_context_tags,
             refuse_nfsim_compartments,
             refuse_nfsim_rate_laws,
-            refuse_nfsim_stale_local_functions,
             refuse_nfsim_two_bonds,
             refuse_time_dependent_rate_laws,
         )
@@ -173,12 +168,8 @@ class NfsimSession:
         refuse_time_dependent_rate_laws(self._xml_path, "nfsim")
         refuse_nfsim_rate_laws(self._xml_path)
         refuse_context_tags(self._xml_path, "nfsim")
-        refuse_nfsim_stale_local_functions(self._xml_path)
         refuse_nfsim_compartments(self._xml_path)
         refuse_nfsim_two_bonds(self._xml_path)
-        # Reads let through only because no rule can change their observable
-        # (GH #1062): a count edit of one of these types would make them stale.
-        self._constant_read_types = constant_read_types(self._xml_path)
         self._core = NfsimSimulator(self._xml_path)
         if molecule_limit is not None:
             self._core.set_molecule_limit(int(molecule_limit))
@@ -572,23 +563,6 @@ class NfsimSession:
         self._require_initialized()
         return self._core.get_molecule_count(mol_type)
 
-    def _refuse_edit_of_constant_reads(self, method: str, what: str) -> None:
-        """Refuse a count edit that would change an observable a function with
-        an argument reads outside it, allowed to run only because no rule can
-        change that observable (GH #1062)."""
-        names = set(re.findall(r"([A-Za-z_]\w*)\s*\(", what)) or {what.strip()}
-        for name in sorted(names & set(self._constant_read_types)):
-            reads = self._constant_read_types[name]
-            raise ModelError(
-                f"NfsimSession.{method} cannot change the count of {name!r}: "
-                + ", ".join(f"{f!r} reads {o!r}" for f, o in reads)
-                + " outside its argument, which runs only because no rule can change "
-                "that count. NFsim re-evaluates such a function only on the complexes a "
-                "reaction produces, so after this edit the term would go stale on every "
-                "other molecule, without an error. Simulate the network BNG2.pl generates with "
-                "method='ode' or method='ssa' to change counts during a run."
-            )
-
     def add_molecules(self, mol_type: str, count: int) -> None:
         """Add molecules of a given type in their default (unbound) state.
 
@@ -612,7 +586,6 @@ class NfsimSession:
             refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
-        self._refuse_edit_of_constant_reads("add_molecules", mol_type)
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(
@@ -674,7 +647,6 @@ class NfsimSession:
             refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
-        self._refuse_edit_of_constant_reads("add_species", pattern)
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
@@ -703,7 +675,6 @@ class NfsimSession:
             refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
-        self._refuse_edit_of_constant_reads("remove_species", pattern)
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
@@ -722,7 +693,6 @@ class NfsimSession:
         :meth:`add_species` and :meth:`remove_species` do.
         """
         self._require_initialized()
-        self._refuse_edit_of_constant_reads("set_species_count", pattern)
         count = round_half_up(count)
         if count < 0:
             raise UsageError(f"count must be nonnegative, got {count}")

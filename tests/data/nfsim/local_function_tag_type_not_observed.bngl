@@ -1,0 +1,37 @@
+# bngsim GH #1062 fixture: fC(x) is tagged on C, but its observables count only
+# A and B, and no C shares a complex with either. NFsim's refresh of the outside
+# MAB term walked the types the observables count, so it never reached C
+# (C1 at t = 50 was 38.9 against 49.5 on the network) until bngsim's carry
+# bngsim/carry-local-function-refresh.
+begin model
+begin parameters
+  k 0.01
+  kb 0.001
+  kr 0.1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(s~0~1)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+  C(s~0) 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c)
+  Molecules MAB A(b!1).B(a!1)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))*(1+0.01*MAB)
+end functions
+begin reaction rules
+  A(b) + B(a) -> A(b!1).B(a!1) kb
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+  %x:C(s~0) -> C(s~1) fC(x)
+end reaction rules
+end model
+writeXML()

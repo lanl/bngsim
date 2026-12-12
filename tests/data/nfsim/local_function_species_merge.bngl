@@ -1,7 +1,7 @@
 # bngsim GH #1062 fixture: fB(x) reads the Species observable SpSrc outside its
 # argument. Src is named in no rule, but its complexes merge when A(d)+A(d)
-# binds, so SpSrc falls; NFsim leaves the term stale (z = +75 against SSA),
-# so bngsim refuses it.
+# binds, so SpSrc falls; NFsim left the term stale (z = +75 against SSA), and
+# bngsim refused it, until upstream 1c45c85 (GH #519).
 begin model
 begin parameters
   k 0.000005

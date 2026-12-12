@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture: local_function_rate_negative_between_counts with
+# the fixed count read by a global function beside the local one, fC(x)*g(),
+# g() = 2*(Xtot-49.5). A firing of the second rule puts C back into its
+# reactions with g() = -1, at Xtot = 49, before it tops X back up. The first
+# check of a negative rate refused this model at t = 9.0; NFsim checks once
+# the counts are settled (bngsim/carry-negative-local-rate). Written with
+# BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 0.01
+  k2 0.002
+end parameters
+begin molecule types
+  X(a)
+  A(c)
+  C(s~0~1)
+end molecule types
+begin seed species
+  $X(a) 50
+  A(c) 10
+  C(s~0) 200
+end seed species
+begin observables
+  Molecules Xtot X()
+  Molecules AC A(c)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))
+  g() = (Xtot-49.5)*2
+end functions
+begin reaction rules
+  %x:C(s~0) -> C(s~1) fC(x)*g()
+  X(a) + C(s~1) -> C(s~0) k2
+end reaction rules
+end model
+writeXML()

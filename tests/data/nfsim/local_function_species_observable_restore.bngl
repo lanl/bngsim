@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture: a local function that reads a Species observable
+# outside its argument, run across a snapshot restore. The two S dimerize, so
+# Dimer goes from 0 to 1. A restore to t = 0 counts Dimer back at 0 without
+# noting the change, and the refresh, which still had Dimer at 1, took the
+# next dimerization as no change: fC kept its value at Dimer = 0 (C1 0.2 at
+# t = 10 after the restore, against 314 on the network). Setup now takes the
+# counts again (bngsim/carry-local-function-refresh-trigger). Written with
+# BioNetGen 2.9.3.
+begin model
+begin parameters
+  k 1e-4
+  kon 10
+end parameters
+begin molecule types
+  S(a)
+  A(c)
+  C(s~0~1)
+end molecule types
+begin seed species
+  S(a) 2
+  A(c) 10
+  C(s~0) 500
+end seed species
+begin observables
+  Species Dimer S(a!1).S(a!1)
+  Molecules AC A(c)
+  Molecules C1 C(s~1)
+end observables
+begin functions
+  fC(x) = k*(1+AC(x))*(1+1000*Dimer)
+end functions
+begin reaction rules
+  S(a) + S(a) -> S(a!1).S(a!1) kon
+  %x:C(s~0) -> C(s~1) fC(x)
+end reaction rules
+end model
+writeXML()
