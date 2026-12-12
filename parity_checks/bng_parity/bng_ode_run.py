@@ -500,9 +500,26 @@ def _ode_comment(v: dict, n_sp: int, *, multiseg: bool) -> str:
                 f"NO SIGNAL: no species moves in either trajectory ({n_sp} species, "
                 f"{scope}{extra}), so agreement says nothing about the dynamics."
             )
+        worst = f"worst error {v.get('max_err_over_movement', 0.0):.1e} of a species' movement."
+        n_judged = v.get("n_cols_judged", n_sp)
+        if n_judged < n_sp:
+            # Issue #1907: a species under the significance floor in size, and either
+            # still beside its own peak or moving by under the floor of the largest
+            # movement, is not held to its own size, and one under the near-zero
+            # floor throughout is read as underflow, so the match says nothing
+            # about either.
+            return (
+                f"Matches run_network within tolerance on the {n_judged} of {n_sp} species "
+                f"large enough to judge, {scope}{extra}; the rest ({n_sp - n_judged}) were "
+                f"checked only for a non-finite value: each is under "
+                f"{differ.SIGNIF_FLOOR:g} of the largest species' peak and moves by under "
+                f"{differ.REL_TOL:g} of its own peak or under {differ.SIGNIF_FLOOR:g} of "
+                f"the largest movement, or stays under the larger of 1e-12 and "
+                f"{differ.NEAR_ZERO_FLOOR_REL:g} of the largest species' peak throughout; {worst}"
+            )
         return (
             f"Matches run_network within tolerance across all {n_sp} species, {scope}{extra}; "
-            f"worst error {v.get('max_err_over_movement', 0.0):.1e} of a species' movement."
+            f"{worst}"
         )
     n_bad = v["n_hard_fail"] or v["n_fail"]
     return (
