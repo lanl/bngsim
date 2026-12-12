@@ -72,7 +72,7 @@ whose code says why:
 | `held.state_switch` | a switch on the state | #2055 |
 | `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`) | #2055, which brings roots |
 | `held.event` | a model with events, or a switch in an event | #2056 |
-| `held.not_supported` | the rest: a method other than `ode`, sensitivities, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, sensitivities, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing, is refused with `solver.branch_not_finite`
@@ -90,7 +90,9 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 - **instants**: each time a slot's value changes, with the values the slots take
   just after it (G7 step 2); the flips of one instant are one batch;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
-  the solver must not step over a pulse narrower than its step.
+  the solver must not step over a pulse narrower than its step. The run
+  restarts at each, as today's engine does, so the fall after the peak is taken
+  from a first step.
 
 A slot's crossings split the run into stretches it is constant on. Its value on
 a stretch is read off its probe (`bngsim._held`) at the stretch's middle, never
@@ -129,7 +131,9 @@ contract's terms:
   restart is owed the same way (#1646), unless the model moves over that gap by
   more than its tolerance, which today's engine refuses too.
 
-The loop stops on every instant and pulse stop it reaches. It never hands a run
+The loop stops on every instant and pulse stop it reaches. The run's
+`timeout=` covers the whole run, the plan included: the plan reads the clock as
+it is worked out, and the loop at each row and each stop. It never hands a run
 to today's engine, and today's `CvodeSimulator::run()` has no mode for it: both
 engines call the same setup, row and teardown helpers, which were moved out of
 the warm run for this.
@@ -179,6 +183,9 @@ state, its clock and its flags. After the run, raised or returned, the run's
 end is left on the model given, so a second run continues the first as it does
 on today's engine.
 
+A held run's record names its engine (`record["run"]["switches"]`), so
+`Result.rerun()` and `Result.check()` make it again on the held engine.
+
 A value set on a derived parameter overrides it (#188), on the held copy as on
 the model given, so it stays put when what it was derived from moves. Writing
 the expression's value back derives it again.
@@ -195,8 +202,9 @@ The simulator's other calls are refused with `held.not_supported` for now:
 The engine adds no number of its own to the [tolerance table](tolerance-table.md).
 Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. `_held_engine._NAMED` is how many
-of the run's starting branches a refusal names: a message length, not a
-decision.
+of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
+pieces of a slot's run the plan works out between two looks at the clock: a
+message's length and a clock's cadence, not decisions about a result.
 
 ## Checks
 

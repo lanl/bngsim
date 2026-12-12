@@ -38,7 +38,7 @@ class Host {
     // name where it is not finite, before the integrator is handed it.
     virtual void require_finite(double t, const double *x, const double *f) = 0;
 
-    // Called once per row: the run's time budget.
+    // Called once per row and once per stop: the run's time budget.
     virtual void tick() = 0;
 };
 

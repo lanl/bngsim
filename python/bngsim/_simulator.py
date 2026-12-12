@@ -1287,6 +1287,10 @@ class Simulator:
         "ds",
     }
 
+    #: The engine this class runs, as ``switches=`` names it; each run's
+    #: record keeps it, so a rerun is made on the same engine (issue #2052).
+    _SWITCHES = "live"
+
     __slots__ = (
         "_reaction_stats",
         "_strict_ssa",
@@ -4984,6 +4988,7 @@ class Simulator:
             reaction_stats=self._reaction_stats,
             attachment=_record.attachment(self._model if model is None else model),
             record=record,
+            switches=self._SWITCHES,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -14343,6 +14348,7 @@ class HeldSimulator(Simulator):
     leaves ``model`` where the run ended. What the engine does not take yet is
     refused by name, never run on today's engine."""
 
+    _SWITCHES = "held"
     __slots__ = ("_held",)
 
     def __init__(self, model: Model, method: str = "ode", *, switches: str = "held", **kwargs):

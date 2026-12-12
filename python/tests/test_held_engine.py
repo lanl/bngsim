@@ -34,7 +34,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim import NotSupportedError, SimulationError, UsageError
+from bngsim import NotSupportedError, SimulationError, SimulationTimeout, UsageError
 from bngsim._simulator import HeldSimulator
 
 
@@ -174,6 +174,25 @@ def test_a_narrow_pulse_is_stopped_on(tmp_path):
     assert np.asarray(res.species)[-1, 1] == pytest.approx(0.5, rel=1e-8)
 
 
+def test_a_pulse_stop_restarts_the_run_as_today(tmp_path):
+    """A smooth pulse's stop restarts the run, as today's engine restarts it
+    (#1286): the fall after the peak is taken from a first step, not from the
+    step that reached the peak. With no switch beside the pulse, the held run
+    takes today's steps; carried on from the peak instead, it took 19 fewer."""
+    text = _net(
+        "kx*exp(-((time()-c25)/w)^2)",
+        params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
+    )
+    runs = []
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        sim = bngsim.Simulator(model, method="ode", switches=switches)
+        runs.append(sim.run(t_span=(0.0, 30.0), n_points=31, rtol=1e-8, atol=1e-11))
+    live, held = runs
+    assert held.solver_stats == live.solver_stats
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-12, atol=1e-13)
+
+
 # ── Rows on and near instants ───────────────────────────────────────────────
 
 
@@ -303,6 +322,17 @@ def test_a_simulator_the_engine_does_not_take_is_refused(tmp_path, kwargs):
     assert e.value.code == "held.not_supported"
 
 
+def test_a_model_with_no_species_is_refused(tmp_path):
+    """A model whose outputs are its rules alone is not run on the held
+    engine yet, and is refused by name before the run."""
+    model = bngsim.Model.from_antimony_string(
+        "model m\n p = 1; q := piecewise(2, time > 1, 1)*p\nend"
+    )
+    with pytest.raises(NotSupportedError) as e:
+        _held(model)
+    assert e.value.code == "held.not_supported"
+
+
 @pytest.mark.parametrize(
     "call",
     [
@@ -363,6 +393,18 @@ def test_a_value_set_on_a_derived_parameter_reaches_the_held_run(tmp_path):
         np.testing.assert_allclose(live, held, rtol=0, atol=1e-9)
 
 
+def test_the_timeout_covers_the_plan(tmp_path):
+    """timeout= is the whole run's: a switch that flips 100,000 times takes
+    the plan over a second to work out, and the run is stopped there as today's
+    would be, not after the plan and a loop that each fit the budget alone."""
+    model = _load(tmp_path, _net("if(time()-1e-6*floor(time()/1e-6)<5e-7,k1,0)"))
+    with pytest.raises(SimulationTimeout) as e:
+        _held(model).run(t_span=(0.0, 0.05), n_points=3, timeout=0.1)
+    assert e.value.code == "run.timeout"
+    assert e.value.timeout == 0.1
+    assert e.value.elapsed > 0.1
+
+
 # ── No SymPy in a run ───────────────────────────────────────────────────────
 
 
@@ -401,6 +443,47 @@ def test_a_parameter_set_on_the_model_reaches_the_held_run(tmp_path):
     res = sim.run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
     z = np.asarray(res.species)[:, 1]
     np.testing.assert_allclose(z, [0, 0, 0, 0, 0, 1, 2], rtol=0, atol=1e-12)
+
+
+def test_a_reset_or_a_concentration_set_on_the_model_reaches_the_held_run(tmp_path):
+    """The held run starts where the model given stands: a reset between runs
+    puts it back at its start, and a concentration set on it is read."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    sim = _held(model)
+    first = sim.run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
+    model.reset()
+    again = sim.run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
+    assert _same(again.species, first.species)
+    model.reset()
+    model.set_concentration("Z()", 5.0)
+    res = sim.run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
+    z = np.asarray(res.species)[:, 1]
+    exact = 5.0 + 2.0 * np.maximum(np.linspace(0.0, 3.0, 7) - 1.5, 0.0)
+    np.testing.assert_allclose(z, exact, rtol=0, atol=1e-12)
+
+
+def test_a_held_result_is_made_again_on_the_held_engine(tmp_path, monkeypatch):
+    """The run's record names its engine, so Result.rerun() and Result.check()
+    make a held run again on the held engine, never on today's, which steps
+    over the crossing and leaves Z(1.5) at 1.6e-11 where it is 0."""
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    first = _held(model).run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
+    assert first.record["run"]["switches"] == "held"
+    live = bngsim.Simulator(_load(tmp_path, _net("k1"), name="live"), method="ode")
+    assert live.run(t_span=(0.0, 1.0), n_points=2).record["run"]["switches"] == "live"
+
+    todays = []
+    run_on_today = bngsim.Simulator._core_run
+
+    def counted(self, *args, **kwargs):
+        todays.append(type(self).__name__)
+        return run_on_today(self, *args, **kwargs)
+
+    monkeypatch.setattr(bngsim.Simulator, "_core_run", counted)
+    again = first.rerun()
+    assert _same(again.species, first.species)
+    first.check()
+    assert todays == []
 
 
 def test_the_run_leaves_its_end_on_the_model_and_the_next_run_continues_it(tmp_path):

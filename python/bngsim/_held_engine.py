@@ -30,11 +30,12 @@ import copy
 import functools
 import math
 import re
+import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ._exceptions import NotSupportedError, SimulationError
+from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
 
 if TYPE_CHECKING:
     from ._model import Model
@@ -45,6 +46,10 @@ SWITCHES = ("live", "held")
 #: How many of the branches a run starts on its refusal of a right-hand side
 #: that is not finite there names: a message, not a decision.
 _NAMED = 8
+
+#: How many pieces of a slot's run the plan works out between two looks at the
+#: run's clock (``timeout=``): a look costs a clock read, a piece about 5 µs.
+_CHECK_EVERY = 4096
 
 #: The constructs whose slot holds 1 or 0, by side (bngsim._held).
 _TWO_STATE = frozenset(("compare", "truth", "equal", "not_equal"))
@@ -132,6 +137,12 @@ class HeldEngine:
                 f"this model has {core.n_events}. Leave switches out.",
                 events=int(core.n_events),
             )
+        if core.n_species == 0:
+            raise _refuse(
+                "held.not_supported",
+                "switches='held' does not run a model with no species yet: this model's "
+                "outputs are its rules alone. Leave switches out.",
+            )
         with warnings.catch_warnings():
             # The table's own notes (an unread name, say) are today's engine's
             # to give, and the run gives them.
@@ -203,9 +214,17 @@ class HeldEngine:
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
-    def plan(self, t_start: float, t_end: float, state: Sequence[float]):
+    def plan(
+        self,
+        t_start: float,
+        t_end: float,
+        state: Sequence[float],
+        check: Callable[[], None] = lambda: None,
+    ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
-        :class:`bngsim._bngsim_core.HeldPlan`."""
+        :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
+        is worked out, so the run's ``timeout=`` covers it: it raises
+        :class:`SimulationTimeout` once the run's budget is spent."""
         from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
 
         out = HeldPlan()
@@ -224,6 +243,7 @@ class HeldEngine:
             include_triggers=False,
             include_touches=True,
         )
+        check()
         self._refuse_over_budget(ev, t_start, t_end)
         out.stops = [float(t) for t in ev.pulses]
         if n == 0:
@@ -260,6 +280,8 @@ class HeldEngine:
             bounds = [t_start, *ts]
             values: list[float] = []
             for j, a in enumerate(bounds):
+                if j % _CHECK_EVERY == 0:
+                    check()
                 if j + 1 < len(bounds):
                     b, crossing = bounds[j + 1], True
                 elif ts and ts[-1] == t_end:
@@ -273,6 +295,7 @@ class HeldEngine:
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start
         instants = []
+        check()
         for t in sorted(changes):
             instants.append(
                 HeldInstant(t, [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in changes[t]])
@@ -425,10 +448,27 @@ class HeldEngine:
                 "held.not_supported",
                 "switches='held' does not take steady_state=True yet. Leave switches out.",
             )
+        # The run's timeout= covers its plan too: the plan's time is spent
+        # from the budget the loop is given, and a timeout either side names
+        # the whole run's.
+        limit = float(opts.timeout_seconds)
+        began = time.monotonic()
+
+        def check() -> None:
+            spent = time.monotonic() - began
+            if limit > 0.0 and spent > limit:
+                raise _timed_out(limit, spent)
+
         state = self.model._core.get_state()
-        plan = self.plan(float(times.t_start), float(times.t_end), state)
+        plan = self.plan(float(times.t_start), float(times.t_end), state, check)
+        check()
+        planned = time.monotonic() - began
+        if limit > 0.0:
+            opts.timeout_seconds = limit - planned
         try:
             return sim.run_held(times, opts, plan)
+        except SimulationTimeout as e:
+            raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
             if e.code != "solver.branch_not_finite":
                 raise
@@ -438,6 +478,8 @@ class HeldEngine:
                 details=e.details,
                 remedies=e.remedies,
             ) from e
+        finally:
+            opts.timeout_seconds = limit
 
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
@@ -458,6 +500,16 @@ class HeldEngine:
                 listed += f", and {len(start) - _NAMED} more"
             out = out.replace("the run starts on", f"the run starts on ({listed})", 1)
         return out
+
+
+def _timed_out(limit: float, spent: float) -> SimulationTimeout:
+    """The timeout of a held run that spent ``spent`` seconds of ``limit``,
+    in the words today's engine gives it."""
+    return SimulationTimeout(
+        f"Simulation exceeded wall-clock timeout: elapsed {spent:g}s > limit {limit:g}s",
+        timeout=limit,
+        elapsed=spent,
+    )
 
 
 def _copied(value):

@@ -8,7 +8,8 @@
 // * G2: a time crossing is a stop hit exactly. The integrator never steps past
 //   the next stop, and returns on it at the double the plan gives.
 // * G4: the run restarts exactly at (t*, x(t*)), on the new branches, and the
-//   restart takes its first step.
+//   restart takes its first step. It restarts at a smooth pulse's stop too,
+//   where no branch flips, as today's engine does (#1286).
 // * G6, D1 (a): a row asked at t reports the solution at t, and a row exactly
 //   on an instant the side after it: the instants at or before a row are
 //   applied before the row is recorded.
@@ -31,11 +32,12 @@ namespace bngsim::held {
 
 namespace {
 
-// One place the run stops: an instant of the plan, or a smooth-pulse stop on
-// no instant.
+// One place the run stops: an instant of the plan, a smooth-pulse stop, or
+// both on one double.
 struct Stop {
     double t;
     const HeldInstant *instant;
+    bool pulse;
 };
 
 std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
@@ -47,7 +49,7 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
             throw std::invalid_argument(
                 "run_held: the plan's instants must be after the start and ascending, got " +
                 std::to_string(in.t) + " after " + std::to_string(last));
-        out.push_back({in.t, &in});
+        out.push_back({in.t, &in, false});
         last = in.t;
     }
     std::vector<double> pulses(plan.stops);
@@ -55,16 +57,23 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
     for (double t : pulses) {
         if (!(t > t_start))
             continue;
-        out.push_back({t, nullptr});
+        out.push_back({t, nullptr, true});
     }
-    // An instant and a pulse stop on one double are the instant.
+    // An instant and a pulse stop on one double are one stop: the instant,
+    // restarted as a pulse stop is.
     std::stable_sort(out.begin(), out.end(), [](const Stop &a, const Stop &b) {
         return a.t < b.t || (a.t == b.t && a.instant != nullptr && b.instant == nullptr);
     });
-    out.erase(std::unique(out.begin(), out.end(),
-                          [](const Stop &a, const Stop &b) { return a.t == b.t; }),
-              out.end());
-    return out;
+    std::vector<Stop> merged;
+    merged.reserve(out.size());
+    for (const Stop &s : out) {
+        if (!merged.empty() && merged.back().t == s.t) {
+            merged.back().pulse = merged.back().pulse || s.pulse;
+            continue;
+        }
+        merged.push_back(s);
+    }
+    return merged;
 }
 
 } // namespace
@@ -93,6 +102,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // Every instant at or before the row, in time order, each as one
         // batch (G7), before the row is recorded (D1 (a)).
         for (; k < stops.size() && stops[k].t <= tout; ++k) {
+            host.tick();
             const Stop &s = stops[k];
             if (integ.too_close(s.t)) {
                 // D2 (a): a double, or a few, after a restart, which the
@@ -101,17 +111,21 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             } else {
                 integ.advance(s.t, s.t);
             }
-            if (s.instant == nullptr || s.instant->flips.empty())
-                continue;
-            host.flip(s.instant->flips);
-            integ.parameters_changed();
-            const bool restart = std::any_of(s.instant->flips.begin(), s.instant->flips.end(),
-                                             [](const HeldFlip &fl) { return fl.in_rhs; });
-            if (!restart)
-                continue;
-            integ.flows(s.t, integ.state(), f.data());
-            host.require_finite(s.t, integ.state(), f.data());
-            integ.restart(s.t, integ.state());
+            // A smooth pulse's stop restarts the run, as today's engine does
+            // (#1286): the fall after the peak is taken from a first step.
+            bool restart = s.pulse;
+            if (s.instant != nullptr && !s.instant->flips.empty()) {
+                host.flip(s.instant->flips);
+                integ.parameters_changed();
+                if (std::any_of(s.instant->flips.begin(), s.instant->flips.end(),
+                                [](const HeldFlip &fl) { return fl.in_rhs; })) {
+                    integ.flows(s.t, integ.state(), f.data());
+                    host.require_finite(s.t, integ.state(), f.data());
+                    restart = true;
+                }
+            }
+            if (restart)
+                integ.restart(s.t, integ.state());
         }
         if (tout == integ.time()) {
             // A row on the time the run stands at: a restart's row (D1 (a)),
