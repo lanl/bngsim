@@ -743,15 +743,24 @@ def test_initial_value_columns_carry_through_an_instant(tmp_path):
     )
 
 
-def test_two_switches_at_one_instant_whose_order_does_not_matter_have_columns(tmp_path):
+@pytest.mark.parametrize("k1, k2", [(2.0, 0.25), (0.1, 0.2)], ids=["exact", "rounded"])
+def test_two_switches_at_one_instant_whose_order_does_not_matter_have_columns(tmp_path, k1, k2):
     """G7: if(t > c, k1, 0) + if(t > e, k2, 0) with c = e, one batch at 1.5.
     Which crosses first does not change the sum, and both columns are owed:
-    -k1 and -k2 from 1.5 on (coincident_sum)."""
+    -k1 and -k2 from 1.5 on (coincident_sum), with Z = (k1 + k2)·(t - 1.5).
+    With k1 = 0.1 and k2 = 0.2 the two orders agree only to within their
+    rounding (0.2 - (0.1 + 0.2) is not -0.1 in doubles), which is agreement."""
     model = _load(tmp_path, _net("if(time()>c,k1,0)+if(time()>e,k2,0)", params="    4 e 1.5\n"))
+    model.set_param("k1", k1)
+    model.set_param("k2", k2)
     res = _columns(model, ("c", "e")).run(**ROWS, **EXACT)
-    on = _after(np.asarray(res.time), 1.5)
+    t = np.asarray(res.time)
+    on = _after(t, 1.5)
     S = np.asarray(res.sensitivities)[:, 1, :]
-    np.testing.assert_allclose(S, np.column_stack([-2.0 * on, -0.25 * on]), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(S, np.column_stack([-k1 * on, -k2 * on]), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(res.species)[:, 1], (k1 + k2) * np.maximum(t - 1.5, 0.0), rtol=0, atol=1e-12
+    )
 
 
 @pytest.mark.parametrize(
@@ -977,6 +986,35 @@ def test_a_flip_whose_tau_does_not_fit_the_columns_is_refused(tmp_path, monkeypa
         _columns(model, ("c", "k1")).run(**ROWS)
 
 
+def test_a_flip_whose_tau_is_not_finite_refuses_that_column(tmp_path, monkeypatch):
+    """A crossing time with no finite derivative in a column (τ NaN, as the
+    plan gives where two crossings of one slot at one instant disagree) has
+    no jump to give: that column is refused by code, naming it, and the
+    others are not."""
+    from bngsim._held_engine import HeldEngine
+
+    plan = HeldEngine.plan
+
+    def nan_for_c(self, *args, **kwargs):
+        out = plan(self, *args, **kwargs)
+        for instant in out.instants:
+            flips = instant.flips
+            for flip in flips:
+                flip.tau = [float("nan"), *list(flip.tau)[1:]]
+            instant.flips = flips
+        return out
+
+    monkeypatch.setattr(HeldEngine, "plan", nan_for_c)
+    model = _load(tmp_path, _net("if(time()>c,k1,0)"))
+    with pytest.raises(SensitivityRefusedForParametersError) as err:
+        _columns(model, ("c", "k1")).run(**ROWS)
+    assert err.value.code == "sens.refused_for_parameters"
+    assert (
+        "at t = 1.5 for the column of c: the time a switch crosses there has no finite "
+        "derivative with respect to it. The other columns may be run without this one."
+    ) in str(err.value)
+
+
 def test_the_kink_refusal_is_asked_of_the_model_given(tmp_path):
     """#1332: 10*abs(q) at q = 0 has no derivative in q. The held copy reads
     the abs through a branch slot, so the model given is asked, and the
@@ -1073,3 +1111,46 @@ def test_a_baseline_saved_mid_trajectory_keeps_its_columns_as_today(tmp_path):
     )
     assert "carried-over species state" in refused["held"]
     assert refused["held"] == refused["live"]
+
+
+def test_a_baseline_saved_from_a_run_without_columns_is_refused_from_initial_as_today(tmp_path):
+    """#1528: a state a run advanced without columns, saved as the baseline,
+    has an unknown dx/dθ. A run with columns from it (start="initial", which
+    resets the held copy to that baseline) is refused as on today's engine,
+    not started from a zero seed."""
+    refused = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, _net("if(time()>c,k1,0)"), name=switches)
+        bngsim.Simulator(model, method="ode", switches=switches).run(**ROWS, **EXACT)
+        model.save_concentrations()
+        sim = bngsim.Simulator(
+            model, method="ode", switches=switches, sensitivity_params=["c", "k1"]
+        )
+        with pytest.raises(SimulationError) as e:
+            sim.run(**ROWS, start="initial", **EXACT)
+        refused[switches] = str(e.value)
+    assert "carried-over species state" in refused["held"]
+    assert refused["held"] == refused["live"]
+
+
+def test_a_species_set_off_its_initial_value_has_no_column_when_the_value_moves_onto_it(
+    tmp_path,
+):
+    """#2120: X(0) = A0, X set to 3, then A0 set to 3. X keeps the value set,
+    which A0 no longer reaches: dX/dA0 = 0 and X = 3·exp(-k2·t), as on today's
+    engine, though X now equals its initial value."""
+    text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
+    runs = {}
+    for switches in ("live", "held"):
+        model = _load(tmp_path, text, name=switches)
+        model.set_concentration("X()", 3.0)
+        model.set_param("A0", 3.0)
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=["A0"])
+        runs[switches] = sim.run(**ROWS, **EXACT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    np.testing.assert_allclose(
+        np.asarray(held.species)[:, 0], 3.0 * np.exp(-0.25 * t), rtol=1e-10, atol=0
+    )
+    assert list(np.asarray(held.sensitivities)[:, 0, 0]) == [0.0] * len(t)
+    np.testing.assert_allclose(held.sensitivities, runs["live"].sensitivities, rtol=0, atol=0)
