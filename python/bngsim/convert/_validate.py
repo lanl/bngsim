@@ -298,8 +298,11 @@ def _scale_aware_verdict(a: np.ndarray, b: np.ndarray, *, atol: float | None = N
     is combined with a peak-relative dynamic-range gate: a failing cell in a
     column that is either below the model's dynamic range (peak < SIGNIF_FLOOR·
     file-peak) or never diverges past the relative ceiling at its own peak scale
-    is forgiven, matching the #214 scale-aware verdict. A cell where exactly one
-    side is non-finite is an unconditional hard fail.
+    is forgiven, matching the #214 scale-aware verdict. A cell touching a
+    non-finite value is decided first (issue #2304): the same blow-up on both
+    sides (both NaN, or the same signed infinity) agrees, with a difference of 0,
+    and any other (finite on one side only, the two infinities, NaN against an
+    infinity) is an unconditional fail.
 
     The movement gate of issue #873 holds every column that moves, on either
     side, to ``_MOVE_CEILING`` of its range over time, so a conversion that
@@ -323,10 +326,16 @@ def _scale_aware_verdict(a: np.ndarray, b: np.ndarray, *, atol: float | None = N
             "n_fail": -1,
         }
 
-    both_nan = np.isnan(a) & np.isnan(b)
-    one_side_nonfinite = np.isfinite(a) != np.isfinite(b)
-    absd = np.where(both_nan, 0.0, np.abs(a - b))
-    absd_clean = np.where(np.isnan(absd), np.inf, absd)  # one-side NaN → flag
+    # A cell touching a non-finite value, decided before any difference is taken
+    # (issue #2304; the rule of differ.nonfinite_cells in the parity kernel).
+    # ``a == b`` holds for an infinity against itself, and is False for NaN and
+    # for an infinity against a finite number.
+    touched = ~(np.isfinite(a) & np.isfinite(b))
+    same_blowup = touched & ((np.isnan(a) & np.isnan(b)) | (a == b))
+    nonfinite_disagree = touched & ~same_blowup
+    with np.errstate(invalid="ignore"):  # inf - inf, decided above
+        absd = np.where(same_blowup, 0.0, np.abs(a - b))
+    absd_clean = np.where(nonfinite_disagree, np.inf, absd)  # a disagreement → flag
 
     finite_mag = np.concatenate([np.abs(a).ravel(), np.abs(b).ravel()])
     finite_mag = finite_mag[np.isfinite(finite_mag)]
@@ -342,12 +351,12 @@ def _scale_aware_verdict(a: np.ndarray, b: np.ndarray, *, atol: float | None = N
     cell_tol = _ABS_TOL_FILE * scale + _ABS_TOL_COL * col_peak[np.newaxis, :] + _REL_TOL * colmag
     fail_mask = absd_clean > cell_tol
 
-    reld_peak = np.where(np.isnan(absd), np.inf, absd_clean / col_peak_denom[np.newaxis, :])
+    reld_peak = np.where(nonfinite_disagree, np.inf, absd_clean / col_peak_denom[np.newaxis, :])
     col_reldiv_peak = reld_peak.max(axis=0) if reld_peak.size else np.zeros(0)
     col_significant = col_peak > _SIGNIF_FLOOR * scale
     col_is_real = (col_reldiv_peak > _HARD_REL_CEILING) & col_significant
 
-    below_dyn_range = fail_mask & (~col_is_real)[np.newaxis, :] & ~one_side_nonfinite
+    below_dyn_range = fail_mask & (~col_is_real)[np.newaxis, :] & ~nonfinite_disagree
 
     # Movement gate (issue #873), as in differ: each column's range over time on
     # whichever side moves more; a column moves past REL_TOL of its peak, and is
@@ -373,12 +382,12 @@ def _scale_aware_verdict(a: np.ndarray, b: np.ndarray, *, atol: float | None = N
             absd_clean / np.where(col_range > 0.0, col_range, 1.0)[np.newaxis, :],
             0.0,
         )
-    move_exempt = (colmag < zero_floor) & ~one_side_nonfinite
+    move_exempt = (colmag < zero_floor) & ~nonfinite_disagree
     if atol is not None:
         move_exempt |= absd_clean <= _MOVE_ATOL_FACTOR * float(atol)
     move_fail = (err_over_move > _MOVE_CEILING) & ~move_exempt
 
-    effective_fail = (fail_mask & ~below_dyn_range) | move_fail | one_side_nonfinite
+    effective_fail = (fail_mask & ~below_dyn_range) | move_fail | nonfinite_disagree
     n_fail = int(np.sum(effective_fail))
 
     max_rel = float(np.max(reld_peak[effective_fail])) if n_fail else 0.0

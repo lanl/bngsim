@@ -20,10 +20,10 @@ The count could not be fixed where it lived. ``sens_verdict`` computed the mask
 intersect against. The forgiving happens inside ``differ``:
 
     effective_fail = (fail_mask & ~(forgive | near_zero_mask | below_dyn_range))
-                     | one_side_nonfinite
+                     | nonfinite_disagree
 
 so "rescued by this mask" means: failing, cleared by the mask, and cleared by
-nothing else — a one-side-non-finite cell is re-added unconditionally, and a cell
+nothing else — a non-finite disagreement is re-added unconditionally, and a cell
 the near-zero backstop or the dynamic-range gate already forgave owes the mask
 nothing.
 

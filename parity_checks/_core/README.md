@@ -35,8 +35,8 @@ regenerates our golden references imports from here so reports stay comparable.
   noise on a species resting near zero as large relative drift.
 
 Both are asked about a run that already disagrees, so a **blow-up** gets the
-same treatment `differ` gives a one-side-non-finite cell — never forgiven
-(issue #572). The three modes hash to three different `checksum`s (`+inf`,
+same treatment `differ` gives a non-finite disagreement (issue #2304) — never
+forgiven (issue #572). The three modes hash to three different `checksum`s (`+inf`,
 `-inf` and `NaN` are three different outcomes, not one), and a stat that is
 non-finite on exactly one side, or a *different* non-finite on each side,
 scores `inf` from `fingerprint_distance` and `fingerprint_max_rel` — above

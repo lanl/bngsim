@@ -335,7 +335,7 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
 - **Judgment** is the shared `_core.differ.ensemble_verdict` over the `.gdat`
   observables (aligned by name): each ensemble is reduced to per-cell (mean, sem)
   and compared with a per-cell K=3σ frac-pass test; **PASS** iff ≥ 99% of cells
-  pass. Outcome attribution is per-engine: agree → `PASS`; disagree → `DIFF`; bngsim
+  pass and none disagrees on a non-finite mean (issue #2304). Outcome attribution is per-engine: agree → `PASS`; disagree → `DIFF`; bngsim
   raised, legacy ran → `EXCEPTION`; bngsim ran, legacy raised → `REFERENCE_FAILED`;
   a clean `validate_for_ssa` refusal → `UNSUPPORTED`; build failed / both raised →
   `BAD_TEST`; no resolvable horizon → `SKIP`; wall-cap → `TIMEOUT`.
