@@ -8,6 +8,6 @@
   does. A model with such a pattern that forms large complexes runs right but
   slower: RuleMonkey's ring-forming `rm_tlbr_rings` takes about 25 times as
   long, and `method="rm"` runs it right in less time than the old, wrong run.
-  A `traversal_limit` below NFsim's limit, or any where it sets none, now
-  raises a `UsageError`: on `rm_tlbr_rings`, `traversal_limit=5` bound 3 to 5
-  times the ligand an exact SSA does.
+  A `traversal_limit` below 1, below NFsim's limit, or any where it sets none
+  for such a pattern, now raises a `UsageError`: on `rm_tlbr_rings`,
+  `traversal_limit=5` bound 3 to 5 times the ligand an exact SSA does.

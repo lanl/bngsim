@@ -96,13 +96,18 @@ date, so the counts come out wrong with no error.
 
 from __future__ import annotations
 
+import decimal
+import numbers
+import operator
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from bngsim._error_codes import pass_argument
-from bngsim._exceptions import BngsimError, ModelError, UsageError
+from bngsim._exceptions import ArgumentTypeError, BngsimError, ModelError, UsageError
 
 # `time()` or a bare `time`: the engine binds the clock under both spellings.
 _TIME_REF = re.compile(r"(?<![A-Za-z0-9_])time(?![A-Za-z0-9_])")
@@ -1102,6 +1107,88 @@ def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
     )
 
 
+# The engines take a molecule limit and a traversal limit as a C++ int.
+_C_INT_MIN = -(2**31)
+_C_INT_MAX = 2**31 - 1
+
+
+def int_argument(argument: str, value: object) -> int:
+    """*value*, an argument the NFsim or RuleMonkey engine takes as a C++ int
+    (a molecule limit, a traversal limit), as an int: refused by name where it
+    is not a whole number in that int's range.
+
+    These were taken with ``int()``, which dropped a fraction
+    (``traversal_limit=4.9`` was refused as 4, and 5.9 ran as 5), read a string
+    (``"6"``), and passed a value past the int to the bindings, where pybind11
+    raised its ``TypeError: incompatible function arguments``. A float, a
+    ``Fraction`` or a ``Decimal`` that is a whole number (``gml=1e6``) is taken
+    as that number, and so is a 0-d array or an object with ``__index__``.
+    Wholeness is decided exactly, not after a round to a float:
+    ``Decimal("4.9999999999999999999")`` is refused, not taken as 5.
+    """
+
+    def wrong_type() -> ArgumentTypeError:
+        return ArgumentTypeError(
+            f"{argument} takes a whole number, not {type(value).__name__} {value!r}.",
+            details={"argument": argument},
+        )
+
+    def refused(number: int | None = None) -> UsageError:
+        shown: object = number if number is not None else str(value)
+        return UsageError(
+            f"{argument} must be a whole number from {_C_INT_MIN} to {_C_INT_MAX}, "
+            f"got {number if number is not None else repr(value)}.",
+            code="usage.invalid_argument",
+            details={"argument": argument, "value": shown},
+        )
+
+    # A 0-d array (``np.asarray(5)``, an xarray ``.values``) holds one number.
+    # Only a number's: ``.item()`` of a datetime or timedelta in ns is an int.
+    if isinstance(value, np.ndarray):
+        if value.ndim != 0 or value.dtype.kind not in "iuf":
+            raise wrong_type()
+        value = value.item()
+    # A timedelta64 registers as Integral; in ns it would pass as its count.
+    if isinstance(value, (bool, np.bool_, np.timedelta64, np.datetime64)):
+        raise wrong_type()
+    if isinstance(value, numbers.Integral) or (
+        not isinstance(value, (numbers.Real, decimal.Decimal))
+        and hasattr(type(value), "__index__")
+    ):
+        try:
+            number = operator.index(value)  # type: ignore[arg-type]
+        except TypeError:
+            raise wrong_type() from None
+    elif isinstance(value, (numbers.Real, decimal.Decimal)):
+        # The range first, so a huge Decimal is never expanded to its digits.
+        # A NaN compares False, or raises for a Decimal.
+        try:
+            in_range = _C_INT_MIN <= value <= _C_INT_MAX  # type: ignore[operator]
+        except (ArithmeticError, TypeError):
+            in_range = False
+        if not in_range:
+            raise refused()
+        if isinstance(value, decimal.Decimal):
+            # Exact, and quick: as_integer_ratio() of 1E-100000000 would build
+            # its 10**100000000 denominator.
+            if value != value.to_integral_value():
+                raise refused()
+            numerator, denominator = int(value), 1
+        else:
+            try:
+                numerator, denominator = value.as_integer_ratio()  # type: ignore[attr-defined]
+            except AttributeError:  # a Real with no exact ratio of its own
+                numerator, denominator = float(value).as_integer_ratio()
+        if denominator != 1:
+            raise refused()
+        number = int(numerator)
+    else:
+        raise wrong_type()
+    if not _C_INT_MIN <= number <= _C_INT_MAX:
+        raise refused(number)
+    return number
+
+
 def set_nfsim_traversal_limit(core: Any, traversal_limit: int) -> None:
     """Set *traversal_limit* (NFsim's ``-utl``) on *core*, an ``NfsimSimulator``,
     and raise :class:`~bngsim.UsageError` now if the model refuses it.
@@ -1125,7 +1212,7 @@ def set_nfsim_traversal_limit(core: Any, traversal_limit: int) -> None:
     run) fails at its first run or ``initialize()`` as it did before, and that
     load makes the check.
     """
-    limit = int(traversal_limit)
+    limit = int_argument("traversal_limit", traversal_limit)
     if limit < 1:
         raise UsageError(
             f"traversal_limit must be 1 or more, got {limit}. Leave it out for the limit "

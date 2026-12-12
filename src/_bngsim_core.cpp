@@ -4235,8 +4235,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "The traversal limit NFsim's command line sets for this model without -utl: one "
             "more than the molecules in its largest pattern, or None (no limit) where a rule "
             "or Molecules observable joins molecules with '.' and no bond, a rule moves a "
-            "whole complex, or the model has no pattern. Loads the XML the first time unless "
-            "a run or session has.")
+            "whole complex, or the model has no pattern. Such a '.' or move in a rule whose rate "
+            "parameter is 0 at the load counts here, where the command line drops the rule, "
+            "since set_param can switch it on. Loads the XML the first time unless a run or "
+            "session has.")
         .def(
             "check_traversal_limit",
             [](bngsim::NfsimSimulator &self) {
