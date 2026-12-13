@@ -323,19 +323,22 @@ def test_what_the_arrhenius_refusal_keeps_out(monkeypatch, data_dir: Path):
 
 
 @pytest.mark.parametrize("block_same_complex_binding", [True, False])
+@pytest.mark.parametrize("name", ["ring_two_bonds", "ring_two_bonds_context"])
 def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
-    monkeypatch, data_dir: Path, block_same_complex_binding: bool
+    monkeypatch, data_dir: Path, name: str, block_same_complex_binding: bool
 ):
     """With the refusal lifted, the reverse half of A(b) + B(a) <-> A(b!1).B(a!1)
     breaks b only where that leaves A and B in two complexes, so a dimer also
     joined by c is never opened, and Ring stays 100 at every sample, as on
     BNG2's network. NFsim's loader built the reverse half without that check
     and opened every ring at rate 1 (issue #1615); upstream's fix came in with
-    the refresh to 1c45c85. A refresh that loses it fails here. The rule does
-    fire: the dimers joined by b alone come apart, so ABb falls from 200 toward
-    the network's 190.5."""
+    the refresh to 1c45c85, marking both ways the loader builds the halves:
+    ring_two_bonds_context has an energy pattern with a context, which sends
+    the rule down the other. A refresh that loses either fails here. The rule
+    does fire: the dimers joined by b alone come apart, so ABb falls from 200
+    toward the network's 190.5."""
     monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
-    xml = data_dir / "nfsim" / "arrhenius" / "ring_two_bonds.xml"
+    xml = data_dir / "nfsim" / "arrhenius" / f"{name}.xml"
     for seed in (1, 2, 3):
         with bngsim.NfsimSession(
             str(xml), block_same_complex_binding=block_same_complex_binding

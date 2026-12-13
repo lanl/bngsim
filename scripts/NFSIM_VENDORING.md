@@ -396,7 +396,7 @@ brings in the upstream fix, `test_what_the_refusal_keeps_out` in
 and move its fixture's pools into the test of what runs. Arrhenius (energy-based) rules are refused. Upstream's fix for the `RT` and
 one-way faults they were first refused for (RuleWorld/nfsim#102) is vendored,
 but NFsim still misreads rule and energy-pattern contexts (RuleWorld/nfsim#183):
-on 1c45c85, 13 of the 22 models in `tests/data/nfsim/arrhenius` disagree with
+on 1c45c85, 13 of the 24 models in `tests/data/nfsim/arrhenius` disagree with
 their networks under SSA, `misread/samectx` does not load, and `arrhenius_coop`
 and `arrhenius_coop_rt` settle off their exact equilibrium (BC z = 15 over 200
 seeds). A `set_param` of `phi`, `Ea0` or an energy after `initialize()` changes
