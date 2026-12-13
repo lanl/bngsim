@@ -14,13 +14,16 @@ column, from the schedule's exact derivative trees, and the loop jumps the
 columns there (contract G5).
 
 What it takes is switches on the time and on parameters, in functions and
-derived parameters, in plain runs and with columns. Everything else is refused
-by name, each with a code of its own, before the run: a switch on a counter
-clock (``held.clock_switch``, #2054), on the state (``held.state_switch``,
-#2055), on the time where the schedule cannot place its crossings and a root
-would have to find them (``held.time_root``, #2055), an event (``held.event``,
-#2056), and what the engine does not take yet (``held.not_supported``). The engine never steps over
-a switch and never hands a run to today's engine.
+derived parameters, in plain runs and with columns, and switches on a counter
+clock in plain runs: a clock is followed from where the run starts at its rate
+there (contract D7). Everything else is refused by name, each with a code of
+its own, before the run: columns on a model with a switch on a counter clock
+(``held.clock_switch``, #2054), a switch on the state (``held.state_switch``,
+#2055), on the time or a clock where the schedule cannot place its crossings
+and a root would have to find them (``held.time_root``, #2055), an event
+(``held.event``, #2056), and what the engine does not take yet
+(``held.not_supported``). The engine never steps over a switch and never hands
+a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -173,14 +176,6 @@ class HeldEngine:
                     f"{self_desc} is in an event.",
                     switch=s.id,
                 )
-            if s.reads == "clock":
-                raise _refuse(
-                    "held.clock_switch",
-                    f"switches='held' does not take a switch on a counter clock yet: "
-                    f"{self_desc} reads one. Leave switches out.",
-                    switch=s.id,
-                    owner=s.owner,
-                )
             if s.reads == "state":
                 raise _refuse(
                     "held.state_switch",
@@ -200,12 +195,15 @@ class HeldEngine:
                 )
         self.source = model
         self.held = held
+        #: The switches on a counter clock, whose columns the engine does not
+        #: give yet (:meth:`run_core`).
+        self._clock_switches = tuple(s for s in table if s.reads == "clock")
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
         self.slots = held.slots
-        self._slot_of = {s.switch: k for k, s in enumerate(held.slots)}
+        self._slots_of = _slots_crossed(table, held.slots)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
@@ -334,28 +332,36 @@ class HeldEngine:
         # parameters, or a touch the column moves). A bend gives no jump
         # (G5), and takes none.
         taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
+        # The times among them that are the slot's own switch's crossings, not
+        # only those of a switch its expression holds.
+        own: list[set[float]] = [set() for _ in range(n)]
         for c in ev.crossings:
-            k = self._slot_of.get(c.switch_id)
-            if k is None:
-                continue
-            if columns and c.kind == "jump":
-                derivs = c.total_derivs
-                taus[k].setdefault(float(c.time), []).append(
-                    tuple(math.nan if p in c.kinks else float(derivs.get(p, 0.0)) for p in columns)
-                )
-            if not times[k] or times[k][-1] != c.time:
-                times[k].append(float(c.time))
-                touch[k][float(c.time)] = bool(c.touch)
-            else:
-                touch[k][float(c.time)] = touch[k][float(c.time)] and bool(c.touch)
+            for k in self._slots_of.get(c.switch_id, ()):
+                t = float(c.time)
+                if columns and c.kind == "jump":
+                    derivs = c.total_derivs
+                    taus[k].setdefault(t, []).append(
+                        tuple(
+                            math.nan if p in c.kinks else float(derivs.get(p, 0.0))
+                            for p in columns
+                        )
+                    )
+                if self.slots[k].switch == c.switch_id:
+                    own[k].add(t)
+                if not times[k] or times[k][-1] != t:
+                    times[k].append(t)
+                    touch[k][t] = bool(c.touch)
+                else:
+                    touch[k][t] = touch[k][t] and bool(c.touch)
         beyond = self._next_after_end(live, y, t_start, t_end, times)
 
+        at = self._state_at(live, t_start, y)
         probes: dict[float, list[float]] = {}
 
         def probe(t: float, k: int) -> float:
             got = probes.get(t)
             if got is None:
-                got = list(live._evaluate_probes(t, y))
+                got = list(live._evaluate_probes(t, at(t)))
                 probes[t] = got
             return float(got[k])
 
@@ -375,7 +381,9 @@ class HeldEngine:
                     b, crossing = beyond[k], beyond[k] > t_end
                 else:
                     b, crossing = t_end, False
-                values.append(self._value_on(k, a, b, crossing, j, values, touch[k], probe))
+                values.append(
+                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe)
+                )
             start.append(values[0])
             for j, t in enumerate(ts):
                 if not _same(values[j + 1], values[j]) or (
@@ -399,6 +407,25 @@ class HeldEngine:
         out.instants = instants
         return out
 
+    def _state_at(self, live, t_start: float, y: list[float]) -> Callable[[float], list[float]]:
+        """The state a slot's probe reads at ``t``: the run's start ``y``,
+        with each counter clock where it stands at ``t``,
+        ``x_i(t_start) + r_i·(t - t_start)`` (contract D7). A probe reads the
+        time, the parameters and the clocks, and no other part of the state:
+        a switch on the state is refused."""
+        rates = self.schedule.clock_rates(live, t_start, y) if self.schedule.clocks else {}
+        moving = [(i, r) for i, r in rates.items() if r != 0.0]
+        if not moving:
+            return lambda t: y
+
+        def at(t: float) -> list[float]:
+            z = list(y)
+            for i, r in moving:
+                z[i] = y[i] + r * (t - t_start)
+            return z
+
+        return at
+
     def _refresh_schedule(self) -> None:
         """Work the schedule out again where a derived parameter has been set
         on the model given, or derived again, since it was (issue #188): its
@@ -412,10 +439,11 @@ class HeldEngine:
             self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
             self._plans.clear()
 
-    def _value_on(self, k, a, b, crossing, j, values, touches, probe) -> float:
+    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
         slot's probe inside the piece, never on a crossing nor on the run's end.
+        ``own`` holds the times that are the slot's own switch's crossings.
 
         It is read at the two points of ``_READ_AT``, not at the piece's middle
         or its end: MODEL1708310001's `0 < r - floor(r)` is false at each whole
@@ -446,16 +474,22 @@ class HeldEngine:
             # The run's start and the slot's first crossing: the start is all
             # there is of the piece, and the slot is read there.
             return probe(a, k)
-        if touches.get(a, False):
-            return values[j - 1]
-        if self._two_state[k]:
-            return 1.0 - values[j - 1] if values[j - 1] in (0.0, 1.0) else values[j - 1]
+        if a in own:
+            if touches.get(a, False):
+                return values[j - 1]
+            if self._two_state[k]:
+                return 1.0 - values[j - 1] if values[j - 1] in (0.0, 1.0) else values[j - 1]
         sw = self.held.table[self.slots[k].switch]
+        why = (
+            "the switch takes more than two values"
+            if a in own
+            else f"a switch its expression holds crosses at t = {a!r}, which need not change it"
+        )
         raise _refuse(
             "held.not_supported",
             f"switches='held' cannot tell the value switch {sw.id} ({sw.construct} in "
             f"{sw.where} {sw.owner!r}) takes between its crossings at t = {a!r} and "
-            f"t = {b!r}: they are a double apart, and the switch takes more than two values.",
+            f"t = {b!r}: they are a double apart, and {why}.",
             switch=sw.id,
         )
 
@@ -468,7 +502,10 @@ class HeldEngine:
         on_end = [k for k in range(n) if times[k] and times[k][-1] == t_end]
         if not on_end:
             return out
-        wanted = frozenset(self.slots[k].switch for k in on_end)
+        ends = frozenset(on_end)
+        wanted = frozenset(
+            sid for sid, slots in self._slots_of.items() if not ends.isdisjoint(slots)
+        )
         # Looked for over a span as long as the run's, halved while a slot's
         # switch crosses past the schedule's budget there: any time after the
         # end and before the next crossing reads the side after the end.
@@ -502,9 +539,9 @@ class HeldEngine:
             span /= 2
         nxt: dict[int, float] = {}
         for c in ev.crossings:
-            k = self._slot_of.get(c.switch_id)
-            if k is not None and k not in nxt and c.time > t_end:
-                nxt[k] = float(c.time)
+            for k in self._slots_of.get(c.switch_id, ()):
+                if k in ends and k not in nxt and c.time > t_end:
+                    nxt[k] = float(c.time)
         for k in on_end:
             out[k] = nxt.get(k, far)
         return out
@@ -649,6 +686,16 @@ class HeldEngine:
                 "held.not_supported",
                 "switches='held' does not take steady_state=True yet. Leave switches out.",
             )
+        if (columns or n_ic) and self._clock_switches:
+            s = self._clock_switches[0]
+            raise _refuse(
+                "held.clock_switch",
+                f"switches='held' does not give sensitivity columns on a model with a switch "
+                f"on a counter clock yet: switch {s.id} ({s.construct} in {s.where} "
+                f"{s.owner!r}) reads one. Run without sensitivities, or leave switches out.",
+                switch=s.id,
+                owner=s.owner,
+            )
         # The run's timeout= covers its plan too: the plan's time is spent
         # from the budget the loop is given, and a timeout either side names
         # the whole run's.
@@ -705,6 +752,27 @@ class HeldEngine:
         return out
 
 
+def _slots_crossed(table, slots) -> dict[int, tuple[int, ...]]:
+    """By switch, the slots its crossings can change: its own, and each slot
+    whose switch's expression holds it. A truth read off an ``if`` (SBML's
+    nested ``piecewise``) holds its value until a switch inside it crosses,
+    where nothing of its own crosses: the schedule places no crossing of its
+    own for it."""
+    out: dict[int, list[int]] = {}
+    for k, slot in enumerate(slots):
+        outer = table[slot.switch]
+        depth = len(outer.path)
+        for s in table:
+            if s.id == outer.id or (
+                s.where == outer.where
+                and s.owner == outer.owner
+                and len(s.path) > depth
+                and s.path[:depth] == outer.path
+            ):
+                out.setdefault(s.id, []).append(k)
+    return {sid: tuple(ks) for sid, ks in out.items()}
+
+
 def _schedule_of(model: Model, table):
     """The crossing schedule of ``model``, whose switch table is ``table``.
     Refuses a switch whose crossings it cannot place on the time ahead of a
@@ -731,7 +799,9 @@ def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
     parameters whose values its schedule and its probes read, and whether
     they read the state. ``None`` where the schedule reads a value no
     parameter gives and that the plan does not set first: a function's, an
-    observable's or a species' as it stands, or a delay.
+    observable's or a species' as it stands, or a delay. A counter clock's,
+    and an observable of clocks alone, are read at the run's start, which a
+    plan's key holds (:meth:`HeldEngine._plan_key`).
 
     The probes are each switch's condition, read with the functions and
     observables evaluated at the time and state they are read at, and the
@@ -751,6 +821,19 @@ def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
     bodies = {n: e for n, e in functions.items() if e}
     tables = {f"tfun_{t.name}": t for t in text.tables}
     symbols = frozenset(names) | observables | frozenset(functions)
+    # A counter clock, and an observable of clocks alone, are read at the
+    # run's start, which the plan's key holds wherever the model has a clock
+    # (HeldEngine._plan_key); the schedule follows them from there.
+    clocks = schedule.clocks
+    clock_names = (
+        frozenset(c.name for c in clocks.values())
+        | frozenset(o for c in clocks.values() for o in c.observables)
+        | frozenset(
+            n
+            for n, entries in text.observables
+            if entries and all(i in clocks for i, _ in entries)
+        )
+    ) - frozenset(position)
 
     def read(tree) -> tuple[set[str], bool]:
         """The names a tree reads, and whether it holds what reads as state."""
@@ -765,16 +848,24 @@ def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
 
     def stands(name: str) -> bool:
         """Whether a name's value is read as it stands: a function's, an
-        observable's or a species', which the schedule does not set first."""
+        observable's or a species', which the schedule does not set first,
+        other than a clock's."""
+        if name in clock_names:
+            return False
         return name in functions or name not in position and name not in tables
 
     todo: list[str] = []
+    reads_state = False
     for _, tree in schedule.all_trees():
         found, other = read(tree)
         if other or any(stands(n) for n in found):
             return None
+        reads_state |= not found.isdisjoint(clock_names)
+        todo.extend(n for n in found if n not in clock_names)
+    for c in clocks.values():
+        # An amount-valued clock's observable reads its compartment's volume.
+        found, _ = read(c.amount_factor)
         todo.extend(found)
-    reads_state = False
     for s in table:
         for tree in (s.node, s.residual):
             found, other = read(tree)

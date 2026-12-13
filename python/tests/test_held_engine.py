@@ -18,7 +18,8 @@ checked here, by the contract's numbers
 * the comment from PR #2302 on #2052: a right-hand side that is not finite on
   the branches just set is refused by name;
 * what the engine does not take yet is refused by name, each with its code:
-  clock switches (#2054), state switches (#2055), events (#2056);
+  state switches (#2055), events (#2056), and the columns on a clock switch
+  (#2054, whose plain runs are in ``test_held_clock_switches.py``);
 * a run reads no SymPy;
 * what is set on the model given reaches the held run, and the run's end is
   left on the model given, its saved initial conditions and its carried
@@ -387,11 +388,6 @@ def _event_model() -> bngsim.Model:
 
 
 _REFUSED = {
-    "clock": (
-        lambda p: _load(p, _net("if(Tobs>c,k1,0)", reactions="    3 0 3 k1\n")),
-        "held.clock_switch",
-        "a switch on a counter clock",
-    ),
     "state": (
         lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
         "held.state_switch",
