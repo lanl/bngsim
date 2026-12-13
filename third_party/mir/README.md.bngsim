@@ -2,7 +2,7 @@
 
 This is a pruned vendor copy of [MIR](https://github.com/vnmakarov/mir) by
 Vladimir Makarov, pinned at commit `b1360f38` (MIT-licensed; see `LICENSE`),
-with two local carries, one for issue #1215 and one for issue #1575 (see
+with three local carries, one each for issues #1215, #1575 and #2319 (see
 `bngsim/scripts/MIR_VENDORING.md`).
 MIR's own `README.md` is preserved alongside this file.
 

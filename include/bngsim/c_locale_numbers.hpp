@@ -35,6 +35,9 @@
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include <xlocale.h>
 #endif
+#if !defined(_WIN32)
+#include <pthread.h> // pthread_atfork: a forked child's own locale (issue #2319)
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define BNGSIM_PRINTF_FORMAT(fmt, args) __attribute__((format(printf, fmt, args)))
@@ -51,10 +54,26 @@ inline _locale_t c_numeric_locale() {
     return loc;
 }
 #else
-inline locale_t c_numeric_locale() {
-    static const locale_t loc = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
+// The locale, in a slot a forked child refills (issue #2319). macOS locks a
+// locale object while strtod or vsnprintf reads or writes a number in it, and
+// a process forked while another of its threads held that lock has it locked
+// for good: the child's first number in it ended the child (SIGILL). So a
+// child makes a "C" locale of its own (the parent's stays, unused, in its
+// copy of memory).
+inline locale_t &c_numeric_locale_slot() {
+    static locale_t loc = [] {
+        pthread_atfork(nullptr, nullptr, [] {
+            c_numeric_locale_slot() = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
+        });
+        return newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
+    }();
     return loc;
 }
+inline locale_t c_numeric_locale() { return c_numeric_locale_slot(); }
+// Made as the library loads, on the one thread loading it. Made first on a
+// thread while another forked, it would be half made in the child for good,
+// and the child's first number would wait for it.
+inline const locale_t c_numeric_locale_at_load = c_numeric_locale();
 #endif
 } // namespace detail
 
