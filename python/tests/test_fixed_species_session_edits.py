@@ -112,3 +112,14 @@ def test_a_restored_state_holds_the_count_it_holds(engine, tmp_path):
         restore(s)
         assert s.get_species_count("C(s~0)") == 100
         np.testing.assert_array_equal(_c0(s.simulate(t, t + 9.0, n_points=10)), 100.0)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_add_molecules_of_an_unknown_type_raises_simulation_error(engine):
+    """Both sessions raise SimulationError for an edit the engine refuses.
+    RuleMonkey's add_molecules let the core's RuntimeError through (found in
+    review of issue #2327, whose hold step runs after it)."""
+    with getattr(bngsim, engine)(XML) as s:
+        s.initialize(seed=1)
+        with pytest.raises(bngsim.SimulationError, match="add_molecules failed"):
+            s.add_molecules("Nope", 5)

@@ -584,7 +584,10 @@ class RuleMonkeySession:
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
         self._start_unset = False
-        self._core.add_molecules(mol_type, count)
+        try:
+            self._core.add_molecules(mol_type, count)
+        except RuntimeError as e:
+            raise SimulationError(f"RuleMonkey add_molecules failed: {e}") from e
         self._hold_fixed_species()
 
     def get_parameter(self, name: str) -> float:
@@ -1020,7 +1023,12 @@ class RuleMonkeySession:
         amounts = self._core.seed_amounts()
         hold = {}
         for sid, pattern in self._fixed.items():
-            count = float(self._core.get_species_count(pattern))
+            try:
+                count = float(self._core.get_species_count(pattern))
+            except RuntimeError as e:
+                raise SimulationError(
+                    f"RuleMonkey could not count the fixed species {pattern!r}: {e}"
+                ) from e
             if amounts.get(sid) != count:
                 hold[sid] = count
         if hold:
