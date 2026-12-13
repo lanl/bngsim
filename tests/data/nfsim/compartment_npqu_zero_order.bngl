@@ -1,0 +1,23 @@
+# bngsim GH #519 fixture (the compartment refusal, GH #1067): NumberPerQuantityUnit
+# on zero-order synthesis. BioNetGen applies the option to rules with two or more
+# reactants only, so 0 -> A()@EC runs at ks*V = 10 (A 100 at t = 10). NFsim
+# multiplies by the option as well, 3 times faster (A 300).
+setOption("NumberPerQuantityUnit",3)
+begin model
+begin parameters
+  ks 2.5
+end parameters
+begin compartments
+  EC 3 4
+end compartments
+begin molecule types
+  A()
+end molecule types
+begin observables
+  Molecules Aec A()@EC
+end observables
+begin reaction rules
+  0 -> A()@EC ks
+end reaction rules
+end model
+writeXML()

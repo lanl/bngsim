@@ -1,7 +1,8 @@
 # bngsim GH #1067 fixture: BioNetGen's Validate/univ_synth.bngl. A -> A + C()
 # creates C with no compartment written; BNG places it in A's compartment, NFsim
-# in none, so C@EC() counts 0 against 86.5 at t = 20. Refused
+# in none, so C@EC() counts 0 against 86.5 at t = 20
 # (RuleWorld/nfsim#109).
+# Fixed upstream and vendored with GH #519; refused like every compartment model.
 # example of universal synthesis
 begin model
 begin parameters

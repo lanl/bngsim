@@ -1,6 +1,7 @@
 # bngsim GH #1067 fixture: the observable AECp = @EC:A() carries a species-level
 # compartment on its pattern, which NFsim ignores: it counted all 300 A where
-# the network counts the 200 in EC. Refused (RuleWorld/nfsim#106).
+# the network counts the 200 in EC (RuleWorld/nfsim#106).
+# Fixed upstream and vendored with GH #519; refused like every compartment model.
 begin model
 begin parameters
   kd 0.5

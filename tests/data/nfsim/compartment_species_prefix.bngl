@@ -1,0 +1,34 @@
+# bngsim GH #519 fixture (the compartment refusal, GH #1067): a species-level
+# compartment on a pattern that matches a complex spanning a membrane. L sits in
+# EC and R on PM, so the complex is a PM species (BioNetGen gives a complex the
+# surface it touches). @PM:L().R() and @PM:L() count all 200 and @EC:L() none at
+# t = 0, and the unbinding rule runs at koff. NFsim reads @PM: as "every molecule
+# in PM": it counts 0, 0 and 200, and the rule never fires (LR 200 at t = 20
+# against 3.7 on the network).
+begin model
+begin parameters
+  koff 0.2
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  L(r)
+  R(l)
+end molecule types
+begin seed species
+  L(r!1)@EC.R(l!1)@PM 200
+end seed species
+begin observables
+  Species SLRpm @PM:L().R()
+  Molecules MLpm @PM:L()
+  Species SLec @EC:L()
+  Molecules LR L(r!1).R(l!1)
+end observables
+begin reaction rules
+  @PM:L(r!1).R(l!1) -> @EC:L(r) + @PM:R(l) koff
+end reaction rules
+end model
+writeXML()
