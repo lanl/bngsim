@@ -299,6 +299,7 @@ def bn_sens(
     sens_params: list[str],
     method: str,
     max_steps: int = DEFAULT_SENS_MAX_STEPS,
+    switches: str = "live",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str], dict]:
     """One bngsim forward-sensitivity run.
 
@@ -324,9 +325,13 @@ def bn_sens(
     the whole suite rests on them being solved under identical conditions, so
     raising it for one and not the other would hand a budget to one engine that
     the other does not get.
+
+    ``switches`` is the engine for the model's switches, ``Simulator(switches=...)``
+    (``_core.switches``, issue #2053).
     """
     import bngsim
     import bngsim._sbml_loader as sbml_loader
+    from _core.switches import simulator_kwargs
     from _core.work import work_counters
 
     t0 = time.perf_counter()
@@ -345,6 +350,7 @@ def bn_sens(
         method="ode",
         sensitivity_params=list(sens_params),
         sensitivity_method=method,
+        **simulator_kwargs(switches),
     )
     sens_setup_sec = time.perf_counter() - t1
 

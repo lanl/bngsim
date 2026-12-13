@@ -8,21 +8,24 @@ Each was found by a one-off probe. This runs those probes for any model.
 
 One model, one plain run (the *base*), and each check against it:
 
-=====================  ========================================  =====================
-check                  path                                      reference
-=====================  ========================================  =====================
-``sens_vs_plain``      the state of a sensitivity run            the base
-``ajac_vs_fdjac``      ``jacobian="fd"``                         the base (``"auto"``)
-``klu_vs_dense``       ``force_sparse_linear_solver=True``       the base (dense)
-``cc_vs_interp``       ``codegen=True``                          ``codegen=False``
-``cc_vs_mir``          ``BNGSIM_CODEGEN_JIT=mir``                ``codegen=True`` (cc)
-``locale``             the run under a comma-decimal locale      the base, under ``C``
-``grid``               the run at 8x the output points, read     the base
-                       at the base's own sample times
-``steady_vs_run``      ``steady_state()``                        a run to equilibrium
-                                                                 from the same state
-``newton_vs_run``      ``steady_state(method="newton")``         the same run
-=====================  ========================================  =====================
+=======================  ========================================  ========================
+check                    path                                      reference
+=======================  ========================================  ========================
+``sens_vs_plain``        the state of a sensitivity run            the base
+``ajac_vs_fdjac``        ``jacobian="fd"``                         the base (``"auto"``)
+``klu_vs_dense``         ``force_sparse_linear_solver=True``       the base (dense)
+``cc_vs_interp``         ``codegen=True``                          ``codegen=False``
+``cc_vs_mir``            ``BNGSIM_CODEGEN_JIT=mir``                ``codegen=True`` (cc)
+``locale``               the run under a comma-decimal locale      the base, under ``C``
+``grid``                 the run at 8x the output points, read     the base
+                         at the base's own sample times
+``steady_vs_run``        ``steady_state()``                        a run to equilibrium
+                                                                   from the same state
+``newton_vs_run``        ``steady_state(method="newton")``         the same run
+``held_vs_live``         ``switches="held"``                       the base (today's engine)
+``held_sens_vs_live``    the sensitivity columns under             today's engine's columns
+                         ``switches="held"``
+=======================  ========================================  ========================
 
 and three rules for bugs whose answers are right, which no comparison of
 answers sees:
@@ -37,6 +40,19 @@ answers sees:
 * ``backend_as_asked``: ``codegen=False`` runs the interpreter, and
   ``codegen=True`` compiled code (#1213: ``codegen=False`` was ignored on MIR
   builds; same answers either way).
+
+The last two run the model again on the held engine (#1781's phase 3, issue
+#2053, ``_held_check``). ``held_vs_live`` judges its plain run against the
+base, and ``held_sens_vs_live`` its sensitivity columns against today's
+engine's, each column of each species on its own scale (the floors
+``Result.check_sensitivities`` uses), past how far today's columns move
+themselves at a tenfold tighter tolerance. The columns are those of the
+parameters a crossing of the model's switches moves, where the two engines
+work differently, then the sensitivity checks' own. A refusal of what the held
+engine does not take yet, by name, is UNSUPPORTED, and its code is the row's
+subclass: a ``NotSupportedError``, a sensitivity refusal, or a branch the
+integrator contract lets it refuse. Any other failure where today's engine
+ran is an exception, a finding.
 
 Each returns a :class:`Verdict`: ``pass``, ``diff`` (a finding, with its size),
 ``unsupported`` (the path declined by type: not a wrong answer), ``skip`` (the
@@ -133,6 +149,10 @@ COMMA_LOCALES = ("de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf
 #: by, which :func:`check_all` sets: None outside it, or with no cap.
 _DEADLINE: float | None = None
 
+#: The held engine against today's (#2053, ``_held_check``), plain and with
+#: columns: last of every model's checks.
+HELD_CHECKS = ("held_vs_live", "held_sens_vs_live")
+
 CHECKS = (
     "sens_runs",
     "sens_vs_plain",
@@ -163,6 +183,8 @@ CHECKS = (
     "batch",
     # #1309: the base's answer under a jittered grid and tolerance.
     "stable",
+    # #2053: the held engine against today's (_held_check), last.
+    *HELD_CHECKS,
 )
 
 
@@ -393,6 +415,10 @@ class Base:
         # attribution can run it on the other one (#1309).
         self.linear_solver = int(result.solver_stats.get("linear_solver", 0))
         self.backend = sim.codegen_backend
+        self.n_steps = result.solver_stats.get("n_steps")
+        # Today's sensitivity runs of this model, by their columns: a Result,
+        # or the failure that refused them (check_sens's, held_sens_vs_live's).
+        self.sens_runs: dict[tuple[str, ...], object] = {}
         # Each species' atol as the run applied it: a scalar is a ceiling, each
         # species taking at most rtol of its own scale (#1420), and judged past
         # the ceiling, a species at 1e-12 has nothing to fail.
@@ -641,6 +667,7 @@ def check_sens(base: Base) -> dict[str, Verdict]:
         if _timed_out(e):
             v = _verdict_of(e)
             return {"sens_runs": v, "sens_vs_plain": v}
+        base.sens_runs[tuple(params)] = e
         # Where the plain run completes and the sensitivity run does not: a
         # refusal by name, or a derivative that does not exist at the start
         # (a power of a species at 0), or a crash. The rule records it; the
@@ -649,6 +676,7 @@ def check_sens(base: Base) -> dict[str, Verdict]:
         skip = Verdict("skip", note="the sensitivity run did not complete")
         why = f"{type(e).__name__}: {_first_line(e)}"
         return {"sens_runs": Verdict("unsupported", None, why), "sens_vs_plain": skip}
+    base.sens_runs[tuple(params)] = result
     rhs = "analytic" if sim.has_analytic_sens_rhs else "difference_quotient"
     extra = {"sens_rhs": rhs, "params": params}
     if not sim.has_analytic_sens_rhs:
@@ -2457,4 +2485,13 @@ def _check_all(job: Job, locale_name: str | None, checks, on_verdict) -> dict[st
     # is left once the DIFFs are attributed (a stable row carries no trajectory).
     if "stable" in checks:
         out["stable"] = spent() or check_stable(base)
+    # After every check main runs (#2053), in what is left of the model's cap:
+    # the held engine against today's, so that past the cap only its own rows
+    # are TIMEOUT.
+    if set(checks) & set(HELD_CHECKS):
+        import _held_check as H
+
+        for name, fn in zip(HELD_CHECKS, (H.check_held, H.check_held_sens), strict=True):
+            if name in checks:
+                out[name] = spent() or _guard(lambda fn=fn: fn(base))
     return {c: out[c] for c in checks if c in out}

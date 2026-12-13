@@ -354,8 +354,11 @@ def bn_ode(
     rtol: float,
     atol: float,
     force_dense_linear_solver: bool = False,
+    switches: str = "live",
 ) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
     """One deterministic bngsim run. Returns (time, values[n_time,n_sp], names, timing).
+    ``switches`` is the engine for the model's switches, ``Simulator(switches=...)``
+    (``_core.switches``, issue #2053).
 
     ``t_span=(t_start, t_end)`` integrates from ``t_start`` (the model's initial
     state applied there) and samples ``n_points`` uniformly over ``[t_start,
@@ -384,6 +387,7 @@ def bn_ode(
     from pathlib import Path
 
     import bngsim
+    from _core.switches import simulator_kwargs
     from _core.work import work_counters
 
     # 1. File I/O (if xml is a path; SBML text itself can be too long for a
@@ -406,7 +410,10 @@ def bn_ode(
     model = sbml_loader.load_sbml_string(xml_string)
 
     sim = bngsim.Simulator(
-        model, method="ode", force_dense_linear_solver=force_dense_linear_solver
+        model,
+        method="ode",
+        force_dense_linear_solver=force_dense_linear_solver,
+        **simulator_kwargs(switches),
     )
 
     # 3. Integrate: a single run (the .so / ExprTk RHS is already prepared at load,

@@ -18,7 +18,9 @@
 #      committed baseline records as the same verdict (issue #1599; verdicts.py
 #      reads which side each night ran from the two files). Wall seconds the
 #      baseline re-recorded past the wall rule, on the same CPU model, scale that
-#      night's on those rows (#2167).
+#      night's on those rows (#2167). A night that ran bngsim under other switches
+#      (PARITY_SWITCHES, recorded in each verdict file's source) is passed over:
+#      its verdicts are another engine's (#2053).
 #
 # Both Markdown reports go to $GITHUB_STEP_SUMMARY. Exit 1 on any alert or on a
 # missing report; a missing baseline is an alert unless ALLOW_MISSING_BASELINE is set
@@ -50,8 +52,9 @@ for report in "${reports[@]}"; do
   i=$((i + 1))
 done
 
-prov=$(printf '{"run_id": "%s", "sha": "%s", "event": "%s"}' \
-  "${GITHUB_RUN_ID:-local}" "${GITHUB_SHA:-}" "${GITHUB_EVENT_NAME:-local}")
+switches=${PARITY_SWITCHES:-live}
+prov=$(printf '{"run_id": "%s", "sha": "%s", "event": "%s", "switches": "%s"}' \
+  "${GITHUB_RUN_ID:-local}" "${GITHUB_SHA:-}" "${GITHUB_EVENT_NAME:-local}" "$switches")
 if ! python3 "$here/verdicts.py" extract --kind "$kind" --suite "$suite" \
   "${extract_args[@]}" --out "$out/verdicts.json" --provenance "$prov"; then
   echo "::error::$suite: could not extract verdicts from ${reports[*]}"
@@ -96,6 +99,12 @@ if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
     prev=$(mktemp -d)
     if gh run download "$id" -R "$GITHUB_REPOSITORY" -n "nightly-$suite" -D "$prev" >/dev/null 2>&1 &&
       [ -f "$prev/verdicts.json" ]; then
+      if reason=$(python3 "$here/verdicts.py" other-switches \
+        --file "$prev/verdicts.json" --switches "$switches"); then
+        echo "$suite: run $id is not compared to: $reason"
+        printf '_Not compared to run %s: %s_\n\n' "$id" "$reason" >>"$summary"
+        continue
+      fi
       # The committed baseline now, and as of that night's commit (a shallow checkout
       # fetches it); without that night's, every change between the two nights but
       # an archive gap after a live night is judged as before.

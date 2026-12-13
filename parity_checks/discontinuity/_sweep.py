@@ -572,15 +572,17 @@ def _ratio(r: Row) -> float | None:
     return max(r.extra["state_ratio"], r.extra.get("sens_ratio") or 0.0)
 
 
-def run_row(case: Case, row: tuple, *, on_point=None) -> list[Row]:
+def run_row(case: Case, row: tuple, *, on_point=None, options: Options | None = None) -> list[Row]:
     """Every point of one parameter row, then its convergence rows. Each
     column set is compiled first, untimed, so a point's time is its run's and
-    not the compiler's."""
-    warm(case, row)
+    not the compiler's. ``options`` go to every point but the diffrax ones,
+    which take no bngsim options (``Options.check``): the nightly's
+    ``--switches held`` passes ``Options(sim={"switches": "held"})``."""
+    warm(case, row, options)
     points = case.points(row)
     rows = []
     for p in points:
-        r = run_point(case, p)
+        r = run_point(case, p, options=None if p.engine == "diffrax" else options)
         rows.append(r)
         if on_point:
             on_point(r)

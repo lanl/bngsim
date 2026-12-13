@@ -110,6 +110,7 @@ from _core import (  # noqa: E402
     versions,
     write_report,
 )
+from _core.switches import add_switches_arg  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
 ODE_JOBS = HERE / "ode_jobs.json"
@@ -723,6 +724,7 @@ def _worker(spec: dict, q) -> None:
             p["rtol"],
             p["atol"],
             force_dense_linear_solver=spec.get("force_dense", False),
+            switches=spec.get("switches", "live"),
         )
         bn_wall = time.perf_counter() - t0
         # bn_ode now returns (time, species, names, timing)
@@ -950,6 +952,7 @@ def _bngsim_config_meta(args) -> dict:
         "codegen_threshold": int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", "256")),
         "env": env,
         "force_dense_linear_solver": bool(spec["force_dense"]),
+        "switches": getattr(args, "switches", "live"),
         "rtol": args.rtol,
         "atol": args.atol,
     }
@@ -1019,6 +1022,7 @@ def main() -> int:
         help="Job spec manifest to run (default ode_jobs.json). Point at "
         "smoke/ode_jobs_smoke.json to run the committed hermetic subset (no materialize).",
     )
+    add_switches_arg(ap)
     args = ap.parse_args()
     if args.reference_archive and args.write_reference_archive:
         ap.error("--reference-archive replays an archive; --write-reference-archive records one")
@@ -1090,6 +1094,7 @@ def main() -> int:
                 "cap": float(cap),
                 "config_env": dict(combo_spec["env"]),
                 "force_dense": bool(combo_spec["force_dense"]),
+                "switches": args.switches,
                 "reference_archive": args.reference_archive or None,
                 "write_reference_archive": args.write_reference_archive or None,
             }
@@ -1108,7 +1113,7 @@ def main() -> int:
     rr_label = (
         f"from archive {args.reference_archive}" if args.reference_archive else ver["roadrunner"]
     )
-    print(f"  bngsim {ver['bngsim']}   roadrunner {rr_label}")
+    print(f"  bngsim {ver['bngsim']}   roadrunner {rr_label}   switches {args.switches}")
     print(
         f"  ODE integration tol (both engines): rtol={args.rtol:g} atol={args.atol:g}   protocol: _core.differ"
     )

@@ -81,6 +81,7 @@ from _core import (  # noqa: E402
     versions,
     write_report,
 )
+from _core.switches import add_switches_arg  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
 JOBS = HERE / "jobs.json"
@@ -897,6 +898,7 @@ def _worker(spec: dict, q) -> None:
                     seed=None,
                     poplevel=0.0,
                     codegen=spec.get("codegen", False),
+                    switches=spec.get("switches", "live"),
                 )
                 bn_wall = time.perf_counter() - t0
                 bn = (
@@ -976,6 +978,7 @@ def _worker(spec: dict, q) -> None:
                     ode["rtol"],
                     ode["atol"],
                     codegen=spec.get("codegen", False),
+                    switches=spec.get("switches", "live"),
                 )
                 bn_wall = time.perf_counter() - t0
                 bn = (t, v, n)
@@ -1224,6 +1227,7 @@ def main() -> int:
         "models bngsim would compile by default since #825. The compiled path is what every "
         "sensitivity run uses, and #689/#699 existed only there. Needs a C compiler (GH #702).",
     )
+    add_switches_arg(ap)
     ap.add_argument(
         "--write-reference-archive",
         default="",
@@ -1326,6 +1330,7 @@ def main() -> int:
                 "run_network_bin": run_network_bin,
                 "inject": bc.injected_action_block(j.overrides),
                 "codegen": bool(args.codegen),
+                "switches": args.switches,
                 "reference_archive": args.reference_archive or None,
                 "write_reference_archive": args.write_reference_archive or None,
                 "archive_bng_version": archive_bng_version,
@@ -1342,6 +1347,7 @@ def main() -> int:
         print("  bngsim RHS: compiled C (--codegen), not the ExprTk interpreter")
     else:
         print("  bngsim RHS: ExprTk interpreter on every job (codegen=False)")
+    print(f"  bngsim's switches: {args.switches}")
     print(f"  bngsim {ver['bngsim']}   BNG {ver.get('bng')}   run_network: {run_network_bin}")
     print(
         f"  ODE tol (both engines): rtol={args.rtol:g} atol={args.atol:g}   protocol: _core.differ"
@@ -1422,6 +1428,7 @@ def main() -> int:
         "config": {
             "bngsim_method": "ode",
             "codegen_forced": bool(args.codegen),
+            "switches": args.switches,
             "rtol": args.rtol,
             "atol": args.atol,
             "tol_overridden_jobs": n_tol_ov,

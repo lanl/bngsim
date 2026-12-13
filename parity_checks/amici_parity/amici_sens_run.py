@@ -110,6 +110,7 @@ from _core import (  # noqa: E402
     versions,
     write_report,
 )
+from _core.switches import add_switches_arg  # noqa: E402
 from _core.versions import git_rev  # noqa: E402
 
 LOCAL_JOBS = HERE / "amici_ode_jobs.json"
@@ -850,6 +851,7 @@ def _worker(spec: dict, q) -> None:
             [bn_by_id[i] for i in shared_ids],
             method,
             max_steps=max_steps,
+            switches=spec.get("switches", "live"),
         )
         bn_wall = time.perf_counter() - t0
         bn, bn_timing = out[:4], out[4]
@@ -1059,6 +1061,7 @@ def _bngsim_config_meta(args) -> dict:
         "param_cap": args.param_cap,
         "param_budget": args.param_budget,
         "max_steps": args.max_steps,
+        "switches": getattr(args, "switches", "live"),
     }
 
 
@@ -1145,6 +1148,7 @@ def main() -> int:
     ap.add_argument("--models", default="", help="Comma-separated model_id filter.")
     ap.add_argument("--include", default="")
     ap.add_argument("--exclude", default="")
+    add_switches_arg(ap)
     args = ap.parse_args()
     if args.reference_archive and args.write_reference_archive:
         ap.error("--reference-archive replays an archive; --write-reference-archive records one")
@@ -1188,6 +1192,8 @@ def main() -> int:
     )
 
     specs = _with_archive(specs, args)
+    for s in specs:
+        s["switches"] = args.switches
 
     ver = versions.stamp("amici")
     ver["sundials"] = asens.sundials_version()
@@ -1200,6 +1206,7 @@ def main() -> int:
     )
     am_label = f"from archive {args.reference_archive}" if args.reference_archive else ver["amici"]
     print(f"  bngsim {ver['bngsim']}   amici {am_label}   manifest {manifest.name}")
+    print(f"  bngsim's switches: {args.switches}")
     print(
         f"  param budget: {args.param_budget or 'none'} coupled states"
         f"   extra cap: {args.param_cap or 'none'}   "

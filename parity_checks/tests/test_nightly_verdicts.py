@@ -588,6 +588,84 @@ def test_compare_sh_hands_the_committed_baseline_to_the_night_to_night_diff(tmp_
     assert json.loads((out / "rr_ssa" / "diff-baseline.json").read_text())["n_alerts"] == 0
 
 
+@pytest.mark.skipif(not shutil.which("bash"), reason="compare.sh is a bash script")
+@pytest.mark.parametrize(
+    ("tonight", "then", "compared"),
+    [
+        ("live", None, True),  # a night from before compare.sh recorded switches
+        ("live", "live", True),
+        ("live", "held", False),
+        ("held", None, False),
+        ("held", "held", True),
+    ],
+)
+def test_compare_sh_compares_only_nights_that_ran_the_same_switches(
+    tmp_path, tonight, then, compared
+):
+    # Issue #2053: a manual run under switches: held is the held engine's
+    # verdicts. A live night is never compared to it, nor it to a live night.
+    here = tmp_path / "nightly"
+    (here / "baselines").mkdir(parents=True)
+    for name in ("compare.sh", "verdicts.py"):
+        shutil.copy(Path(V.__file__).with_name(name), here / name)
+    (here / "flaky.json").write_text("{}")
+    report = tmp_path / "report.json"
+    write_report(report, [_jr("M1", "PASS")], meta={})
+    prev = tmp_path / "prev.json"
+    V.dump_verdicts(
+        {**V.extract("core", report, "t"), "source": {} if then is None else {"switches": then}},
+        prev,
+    )
+    V.dump_verdicts(V.extract("core", report, "t"), here / "baselines" / "t.json")
+
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    _stub(bin_ / "python3", f'exec "{sys.executable}" "$@"\n')
+    _stub(
+        bin_ / "gh",
+        'case "$1 $2" in\n'
+        '  "run list") echo "111 0123abcd" ;;\n'
+        '  "run download") while [ $# -gt 0 ]; do [ "$1" = -D ] && d=$2; shift; done\n'
+        f'    cp "{prev}" "$d/verdicts.json" ;;\n'
+        "  *) exit 2 ;;\nesac\n",
+    )
+    _stub(bin_ / "git", "exit 1\n")
+    out, summary = tmp_path / "out", tmp_path / "summary.md"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
+        "GH_TOKEN": "x",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "222",
+        "NIGHTLY_OUT": str(out),
+        "NOT_PREVIOUS_NIGHTS": str(tmp_path / "absent.json"),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "PARITY_SWITCHES": tonight,
+    }
+    proc = subprocess.run(
+        ["bash", str(here / "compare.sh"), "t", "core", str(report)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    fresh = json.loads((out / "t" / "verdicts.json").read_text())
+    assert fresh["source"]["switches"] == tonight == V.switches_of(fresh)
+    assert (out / "t" / "diff-prev.json").exists() is compared
+    passed_over = f"_Not compared to run 111: it ran bngsim with switches={then or 'live'}"
+    assert (passed_over in summary.read_text()) is not compared
+
+
+def test_a_verdict_file_without_switches_was_a_live_run(tmp_path, capsys):
+    path = tmp_path / "v.json"
+    path.write_text(json.dumps({"source": {}}))
+    assert V.switches_of({}) == V.switches_of({"source": {}}) == "live"
+    assert V.main(["other-switches", "--file", str(path), "--switches", "live"]) == 1
+    assert V.main(["other-switches", "--file", str(path), "--switches", "held"]) == 0
+    assert "switches=live" in capsys.readouterr().out
+
+
 def test_cli_reads_the_flaky_file_for_its_suite(tmp_path):
     base = _write(tmp_path, "base.json", BASE)
     worse = _write(tmp_path, "worse.json", fresh_with(A_ode=rec("TIMEOUT")))

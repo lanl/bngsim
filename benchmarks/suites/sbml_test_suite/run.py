@@ -65,7 +65,7 @@ _BENCH_ROOT = Path(__file__).resolve().parents[2]  # bngsim/benchmarks
 sys.path.insert(0, str(_BENCH_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # this suite dir (_grading/_engines)
 from _effort import add_effort_arg, effort_allows  # noqa: E402
-from _engines import ADAPTERS  # noqa: E402
+from _engines import ADAPTERS, SWITCHES  # noqa: E402
 from _grading import parse_results_csv, parse_settings, read_sbml_entities  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -161,7 +161,7 @@ def find_sbml_file(case_dir, case_id):
     return None
 
 
-def run_case(case_dir, case_id, engines, *, sbml_test_suite=False) -> dict:
+def run_case(case_dir, case_id, engines, *, sbml_test_suite=False, switches="live") -> dict:
     """Run one suite case across the requested engines. Returns a result dict
     with a flat ``tags`` list (for emit) plus, per engine, ``<eng>_status`` /
     ``<eng>_error`` / ``<eng>_max_err`` / ``<eng>_wall_s``. ``bngsim`` is also
@@ -178,6 +178,8 @@ def run_case(case_dir, case_id, engines, *, sbml_test_suite=False) -> dict:
 
     ``sbml_test_suite`` is the conventions bngsim loads the case in (GH #2177):
     the run's, said in its results, never the environment's case by case.
+    ``switches`` is the engine bngsim runs the case's switches on (issue #2053),
+    the run's too.
     """
     try:
         desc = parse_model_desc(case_dir / f"{case_id}-model.m")
@@ -228,7 +230,11 @@ def run_case(case_dir, case_id, engines, *, sbml_test_suite=False) -> dict:
         t0 = time.perf_counter()
         tb = None
         try:
-            extra = {"sbml_test_suite": sbml_test_suite} if eng == "bngsim" else {}
+            extra = (
+                {"sbml_test_suite": sbml_test_suite, "switches": switches}
+                if eng == "bngsim"
+                else {}
+            )
             res = ADAPTERS[eng](case_id, sbml_path, settings, exp_data, ent, **extra)
         except Exception as e:  # crash isolation: one bad engine must not abort the case
             error, tb = _describe(e)
@@ -337,6 +343,11 @@ def generate_markdown(payload: dict, outpath: Path) -> None:
             if payload.get("sbml_test_suite") is not None
             else []
         ),
+        *(
+            [f"- bngsim's switches: `{payload['switches']}`"]
+            if payload.get("switches", "live") != "live"
+            else []
+        ),
         f"- cases run: {payload['n_cases']}  (in-scope TimeCourse denominator, identical per engine)",
         "",
         "## Engine compatibility (correctness gate)",
@@ -427,6 +438,14 @@ def main():
         help="load every case into bngsim in the SBML Test Suite's conventions (the "
         "spec's Avogadro constant, GH #2177); also on where BNGSIM_SBML_TEST_SUITE=1",
     )
+    parser.add_argument(
+        "--switches",
+        choices=SWITCHES,
+        default="live",
+        help="the engine for the model's switches in bngsim's runs, Simulator(switches=...): "
+        "'live' (the default) today's engine, 'held' the held engine, which refuses by name "
+        "what it does not take yet (issue #2053)",
+    )
     add_effort_arg(parser)
     args = parser.parse_args()
     results_dir = args.results_dir
@@ -489,6 +508,7 @@ def main():
     print(f"Engines: {', '.join(ENGINE_LABELS.get(e, e) for e in engines)}")
     if "bngsim" in engines:
         print(f"bngsim's conventions: {_conventions(suite)}")
+        print(f"bngsim's switches: {args.switches}")
 
     results = []
     tag_pass = defaultdict(int)
@@ -500,7 +520,9 @@ def main():
     for i, case_dir in enumerate(case_dirs):
         case_id = case_dir.name
         try:
-            r = run_case(case_dir, case_id, engines, sbml_test_suite=bool(suite))
+            r = run_case(
+                case_dir, case_id, engines, sbml_test_suite=bool(suite), switches=args.switches
+            )
         except Exception as e:  # run_case records its own failures; this is the last net
             r = harness_error_result(case_id, engines, e)
         results.append(r)
@@ -585,6 +607,7 @@ def main():
         "effort": args.effort,
         "engines": engines,
         "sbml_test_suite": suite,
+        "switches": args.switches,
         "n_cases": len(results),
         "n_in_scope": n_scope,
         "n_out_of_scope": n_skip,
