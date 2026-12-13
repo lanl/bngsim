@@ -38,12 +38,25 @@ alone change no rate, so only the rate law is refused. So is a rate-law type
 NFsim does not implement: BNG2.pl writes ``Hill`` into the XML, and NFsim drops
 such a rule with a message only its captured log holds, so the rule never fires.
 
-A compartment model is refused on NFsim (issue #1067): NFsim ignores pattern-level
-compartments, misses volume factors and compartment adjacency, misplaces seed
-complexes and created molecules, and mishandles MoveConnected, and BNG2.pl's
-writeXML drops NumberPerQuantityUnit (RuleWorld/nfsim#106, #108, #109, #110,
-RuleWorld/bionetgen#348). A narrower envelope kept missing cases, one of them
-invisible in the XML, so every compartment model is refused.
+A compartment model is refused on NFsim (issues #1067 and #519). The vendored
+NFsim carries upstream's fixes for the faults it was first refused for
+(RuleWorld/nfsim#106, #108, #109, #110: pattern compartments, volume factors,
+created molecules, seed complexes, compartment adjacency and MoveConnected), and
+BioNetGen 2.9.4 writes NumberPerQuantityUnit into the XML
+(RuleWorld/bionetgen#348), so every case in #1067's table now agrees with
+BioNetGen's network. NFsim still runs other compartment models wrong with no
+error. It reads a species-level compartment on a pattern (``@PM:``) as the
+compartment of every molecule, so on a complex that spans a membrane it counts
+the wrong species, and a rule written with such a prefix on that complex never
+fires. Species transport (``@PM:R() -> @EM:R()``) leaves a bound partner in the
+old compartment, and molecule transport moves a molecule bound to one in a
+compartment its new one does not touch, where BioNetGen makes no reaction. It
+multiplies zero-order synthesis by NumberPerQuantityUnit, which BioNetGen does
+not, and gives zero-order synthesis into two compartments one compartment's
+volume, where BioNetGen applies none. A narrower envelope kept missing cases
+before, so every compartment model stays refused. Drop this refusal when the
+vendored NFsim gets those right; ``test_what_the_compartment_refusal_keeps_out``
+fails first, and ``scripts/NFSIM_VENDORING.md`` lists the rest of the lift.
 
 A local function tagged on a molecule the rule does not change is refused on
 both engines where the molecules the rule changes do not fix which molecule the
@@ -743,7 +756,8 @@ def refuse_rulemonkey_unbonded_context(xml_path: str | Path) -> None:
 
 def refuse_nfsim_compartments(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* declares compartments. NFsim only:
-    its compartment support is wrong in ways no check of the XML can bound."""
+    it still runs compartment models wrong in ways a narrower check kept missing
+    (issue #519)."""
     comps = compartments(xml_path)
     if not comps:
         return
@@ -751,14 +765,17 @@ def refuse_nfsim_compartments(xml_path: str | Path) -> None:
     raise ModelError(
         f"{label} cannot run a compartment model (compartments "
         + ", ".join(f"'{c}'" for c in comps)
-        + "). NFsim's compartment support runs such models wrong without an error: it "
-        "ignores a species-level compartment on a pattern (@EC:A()), applies no volume "
-        "factor to a rule with two or more reactants, gives no compartment to a molecule "
-        "a rule creates with none written, puts every molecule of a seed complex in the "
-        "species' compartment, binds across compartments that do not touch, and moves a "
-        "whole complex on MoveConnected; and BNG2.pl's writeXML drops "
-        "NumberPerQuantityUnit. Simulate the "
-        "network BNG2.pl generates with method='ode' or method='ssa'."
+        + "). NFsim still runs such models wrong without an error: it reads a "
+        "species-level compartment on a pattern (@PM:L().R()) as the compartment of "
+        "every molecule, so on a complex that spans a membrane it counts the wrong "
+        "species, and a rule written with such a prefix on that complex never fires; "
+        "species transport (@PM:R() -> @EM:R()) leaves a bound partner in the old "
+        "compartment; molecule transport moves a molecule bound to one in a compartment "
+        "its new one does not touch, where BioNetGen makes no reaction; it multiplies "
+        "zero-order synthesis by NumberPerQuantityUnit, which BioNetGen does not; and it "
+        "gives zero-order synthesis into two compartments one compartment's volume, "
+        "where BioNetGen applies none. "
+        "Simulate the network BNG2.pl generates with method='ode' or method='ssa'."
     )
 
 

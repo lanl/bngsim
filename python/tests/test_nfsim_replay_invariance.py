@@ -56,7 +56,8 @@ SEED = 1
 # fixtures that refusal stopped run (the compartment one stays refused for its
 # compartments, and NFsim refuses the table of time itself), and 14 of the 15
 # fixtures added with it run (NFsim refuses local_function_negative_rate when
-# its rate goes negative).
+# its rate goes negative). The four compartment fixtures #519 adds for the
+# compartment refusal's tripwire are refused.
 FIXTURES_THAT_RUN = 111
 
 

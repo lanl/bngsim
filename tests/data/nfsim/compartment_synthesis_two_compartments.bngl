@@ -1,0 +1,26 @@
+# bngsim GH #519 fixture (the compartment refusal, GH #1067): zero-order synthesis
+# of products in two compartments. BioNetGen warns that it does not know how to
+# handle this and applies no volume, so 0 -> C()@EC + D()@CP runs at ks (C 25 at
+# t = 10). NFsim applies EC's volume, 4 (C 100).
+begin model
+begin parameters
+  ks 2.5
+end parameters
+begin compartments
+  EC 3 4
+  PM 2 2 EC
+  CP 3 3 PM
+end compartments
+begin molecule types
+  C()
+  D()
+end molecule types
+begin observables
+  Molecules Cec C()@EC
+  Molecules Dcp D()@CP
+end observables
+begin reaction rules
+  0 -> C()@EC + D()@CP ks
+end reaction rules
+end model
+writeXML()

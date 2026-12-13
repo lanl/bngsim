@@ -100,7 +100,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 
 | Model feature | NFsim (`nf`) | RuleMonkey (`rm`) |
 |---|---|---|
-| Compartments | refused | refused |
+| Compartments | refused (below) | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
 | `Arrhenius` (energy) rate law | refused (below) | runs, with limits (below) |
@@ -111,6 +111,22 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
 | A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
+
+NFsim refuses a model that declares compartments, naming them. It now runs the
+cases it was first refused for as BioNetGen's network does: a compartment on a
+pattern, volume factors, molecules a rule creates, seed complexes, compartments
+that do not touch, and `MoveConnected`. It still runs other compartment models
+wrong, with no error. It reads a species-level compartment such as `@PM:` as the
+compartment of every molecule, so on a complex that spans a membrane it counts
+the wrong species, and a rule written with such a prefix on that complex never
+fires: a binding rule written `@EC:L(r) + @PM:R(l) <-> @PM:L(r!1).R(l!1)` never
+unbinds. Moving a complex with `@PM:R() -> @EM:R()` leaves its ligand behind in
+the old compartment, and moving one molecule moves it even while it is bound to
+a molecule in a compartment the new one does not touch. It also multiplies
+zero-order synthesis by `NumberPerQuantityUnit`, which BioNetGen does not, and
+gives synthesis into two compartments one compartment's volume, where BioNetGen
+applies none. Simulate a compartment model's generated network with
+`method="ode"` or `method="ssa"`.
 
 NFsim refuses an `Arrhenius` rule because its expansion of energy rules gives
 rates BioNetGen does not, with no error. It drops a rule's own reactant context,
