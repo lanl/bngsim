@@ -308,9 +308,11 @@ def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch)
     """kd = 2·k1 times the switch. k1 moved is written, and kd, derived again
     from it on both models, is not; kd pinned on the model given (issue #188)
     is written, and k1 moved under it leaves it pinned; kd written back to
-    its expression's value is written, and follows k1 again. After each run
-    both models the held run reads hold what the model given holds, and Z is
-    kd·(t - c)⁺. (On main kd was written whenever k1 moved.)"""
+    its expression's value is written, and follows k1 again. u, read by
+    nothing, set to NaN is written once: the NaN both hold is not a value
+    that differs. After each run both models the held run reads hold what
+    the model given holds, and Z is kd·(t - c)⁺. (On main kd was written
+    whenever k1 moved.)"""
     from bngsim._held import HeldModel
 
     written: list[str] = []
@@ -321,7 +323,7 @@ def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch)
         return set_param(self, name, value)
 
     monkeypatch.setattr(HeldModel, "set_param", counted)
-    runs = _Runs(tmp_path, _net("if(time()>c,kd,0)", params="    4 kd 2*k1\n"))
+    runs = _Runs(tmp_path, _net("if(time()>c,kd,0)", params="    4 kd 2*k1\n    5 u 1\n"))
     runs.run()
     steps = [
         ({"k1": 3.0}, ["k1"], 6.0),
@@ -330,6 +332,8 @@ def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch)
         ({"k1": 4.0}, ["k1"], 7.0),
         ({"kd": 8.0}, ["kd"], 8.0),
         ({"k1": 1.0}, ["k1"], 2.0),
+        ({"u": float("nan")}, ["u"], 2.0),
+        ({}, [], 2.0),
     ]
     for settings, writes, kd in steps:
         written.clear()
