@@ -125,8 +125,12 @@ def test_the_cells_handed_to_sympy_never_have_one_value_twice_in_a_row(tmp_path,
     """The cheap guard, and the one that fails on main at once: neighbouring
     cells with one value are joined before ``Piecewise`` sees them. On main the
     gated law hands it a run of 0 at every window, and this fails at the first."""
+    from bngsim import _codegen as cg
     from sympy.functions.elementary.piecewise import Piecewise
 
+    # A cache of its own: the suite's persists across runs, and a library built
+    # by an earlier run is loaded without the plan ever reaching the join.
+    monkeypatch.setattr(cg, "CACHE_DIR", tmp_path / "cache")
     handed: list[list] = []
     new = Piecewise.__new__
 
