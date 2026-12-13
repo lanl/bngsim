@@ -1,0 +1,27 @@
+# GH #2310: a fixed species whose molecule has two equivalent sites. C(s~0,s~1)
+# is fixed at 100; the first rule makes C(s~1,s~1) at 0.05*100 = 5 per unit
+# time, and the second turns either s~1 of one back at 0.2 each (0.4 per
+# molecule). C11(t) is Poisson with mean 12.5*(1 - exp(-0.4*t)), and C01 stays
+# at 100: a C whose sites hold (s~1, s~0) is the species C(s~0,s~1) too.
+begin model
+begin parameters
+  kf 0.05
+  kr 0.2
+end parameters
+begin molecule types
+  C(s~0~1,s~0~1)
+end molecule types
+begin seed species
+  $C(s~0,s~1) 100
+end seed species
+begin observables
+  Species C01 C(s~0,s~1)
+  Species C11 C(s~1,s~1)
+  Species C00 C(s~0,s~0)
+end observables
+begin reaction rules
+  C(s~0,s~1) -> C(s~1,s~1) kf
+  C(s~1,s~1) -> C(s~0,s~1) kr
+end reaction rules
+end model
+writeXML()

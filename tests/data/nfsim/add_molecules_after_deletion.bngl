@@ -1,0 +1,20 @@
+# NfsimSession.add_molecules adds molecules in their default state. NFsim hands
+# back a molecule a rule deleted, in the states it had then: after the 20
+# C(s~1) are deleted (at 100 each, all gone by t = 1), add_molecules("C", 5)
+# added C(s~1), not C(s~0).
+begin model
+begin molecule types
+  C(s~0~1)
+end molecule types
+begin seed species
+  C(s~1) 20
+end seed species
+begin observables
+  Molecules C0 C(s~0)
+  Molecules C1 C(s~1)
+end observables
+begin reaction rules
+  C(s~1) -> 0 100 DeleteMolecules
+end reaction rules
+end model
+writeXML()

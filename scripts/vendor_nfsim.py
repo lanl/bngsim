@@ -482,6 +482,26 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-fixed-species-by-species",
+        "kind": "local",
+        "status": (
+            "Hold a fixed ($) species as a species: the free molecules of its type in its "
+            "states, made in those states and taken out only when over its count, several per "
+            "type. NFsim held the type, counting a free molecule in any state, and kept one "
+            "count per type: with $C(s~0) 100 and C(s~0) -> C(s~1), C(s~0) fell to 61.1 at "
+            "t = 10 where the network holds it at 100, and a seeded C(s~1) beside it was taken "
+            "out at the first firing. The top-up also made molecules in the states of one a "
+            "rule had taken out. A fixed species with a bond is refused at load. Keep it until "
+            "upstream holds a fixed species by its states."
+        ),
+        "commits": [
+            {
+                "commit": "962c97797982d6308b87f4cf401033a1e26f5d40",
+                "summary": "bngsim: hold a fixed species as a species, not by its molecule type",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

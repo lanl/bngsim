@@ -1,0 +1,21 @@
+# GH #2310: a fixed species whose molecule is bonded to itself. NFsim holds a
+# fixed species by counting and making free molecules, so it cannot hold this
+# one: it put 100 unbonded A(s~0) back at the first firing (A0 191 at t = 1,
+# where the network holds it at 100). NFsim refuses it at load, as it refuses
+# a fixed species of more than one molecule.
+begin model
+begin molecule types
+  A(a,b,s~0~1)
+end molecule types
+begin seed species
+  $A(a!1,b!1,s~0) 100
+end seed species
+begin observables
+  Molecules A0 A(s~0)
+  Molecules A1 A(s~1)
+end observables
+begin reaction rules
+  A(s~0) -> A(s~1) 0.05
+end reaction rules
+end model
+writeXML()

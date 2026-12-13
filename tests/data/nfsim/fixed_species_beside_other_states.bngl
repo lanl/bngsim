@@ -1,0 +1,34 @@
+# GH #2310: free molecules of the fixed species' type in other states. C(s~0)
+# is fixed at 100. C(s~1), seeded at 50, is made from C(s~0) at 0.05*100 = 5
+# per unit time and deleted at 0.1 each, so its mean stays at 5/0.1 = 50.
+# 0 -> C(s~2) makes C(s~2) at 5: C2(t) is Poisson with mean 5*t. NFsim held
+# the type C at 100 free molecules in any state, so the first firing took the
+# 50 C(s~1) out, each C(s~2) made was taken out again, and a C(s~0) turned
+# into C(s~1) was not put back: at t = 10, C0 61.0, C1 39.0 and C2 0. The
+# deletions leave C(s~1) molecules for NFsim to hand back when it puts a
+# C(s~0) back, in the states they had.
+begin model
+begin parameters
+  k    0.05
+  kdel 0.1
+  ksyn 5
+end parameters
+begin molecule types
+  C(s~0~1~2)
+end molecule types
+begin seed species
+  $C(s~0) 100
+  C(s~1) 50
+end seed species
+begin observables
+  Molecules C0 C(s~0)
+  Molecules C1 C(s~1)
+  Molecules C2 C(s~2)
+end observables
+begin reaction rules
+  C(s~0) -> C(s~1) k
+  C(s~1) -> 0 kdel DeleteMolecules
+  0 -> C(s~2) ksyn
+end reaction rules
+end model
+writeXML()

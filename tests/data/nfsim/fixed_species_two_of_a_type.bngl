@@ -1,0 +1,26 @@
+# GH #2310: two fixed species of one molecule type. C(s~0) is fixed at 100 and
+# C(s~1) at 50, and the rules turn each into the other: both stay at their
+# counts. NFsim kept one fixed count per type, the last one read (50), so the
+# first firing took 100 of the 150 free C out: at t = 10, C0 31.9 and C1 18.1.
+begin model
+begin parameters
+  k01 0.05
+  k10 0.02
+end parameters
+begin molecule types
+  C(s~0~1)
+end molecule types
+begin seed species
+  $C(s~0) 100
+  $C(s~1) 50
+end seed species
+begin observables
+  Molecules C0 C(s~0)
+  Molecules C1 C(s~1)
+end observables
+begin reaction rules
+  C(s~0) -> C(s~1) k01
+  C(s~1) -> C(s~0) k10
+end reaction rules
+end model
+writeXML()

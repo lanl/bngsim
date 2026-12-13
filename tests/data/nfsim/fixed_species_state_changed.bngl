@@ -1,0 +1,24 @@
+# GH #2310: a rule changes the fixed species' state. C(s~0) is fixed at 100,
+# so C(s~0) -> C(s~1) makes C(s~1) at 0.05*100 = 5 per unit time: C1(t) is
+# Poisson with mean 5*t, and C0 stays at 100. NFsim held the molecule type C:
+# a C that turned into C(s~1) was still a free C, so nothing was put back, and
+# C0 fell to 61.1 at t = 10 (C1 38.9).
+begin model
+begin parameters
+  k 0.05
+end parameters
+begin molecule types
+  C(s~0~1)
+end molecule types
+begin seed species
+  $C(s~0) 100
+end seed species
+begin observables
+  Molecules C0 C(s~0)
+  Molecules C1 C(s~1)
+end observables
+begin reaction rules
+  C(s~0) -> C(s~1) k
+end reaction rules
+end model
+writeXML()
