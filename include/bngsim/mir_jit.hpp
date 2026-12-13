@@ -40,7 +40,9 @@
 #include <malloc.h> // malloc_usable_size, or _msize on Windows (issue #2190)
 #endif
 #ifndef _WIN32
-#include <dlfcn.h> // dlsym(RTLD_DEFAULT) — POSIX import resolver
+#include <dlfcn.h>   // dlsym(RTLD_DEFAULT) — POSIX import resolver
+#include <mutex>     // the message stream's lock, held across fork (issue #2319)
+#include <pthread.h> // pthread_atfork
 #else
 // VirtualFree, for mir_release_code (issue #2106), with the guards of
 // bngsim/dynamic_library.hpp (GH #150).
@@ -163,6 +165,23 @@ inline void *mir_import_resolver(const char *name) {
 }
 #endif
 
+#ifndef _WIN32
+// Held while a DiagStream opens or closes its stream, and by a fork while it
+// copies the process (issue #2319). macOS's libc hands out FILE structures
+// under a lock of its own, which open_memstream and fclose take, and a process
+// forked while another of its threads held it never gets it back: the child
+// waits for it forever when it opens a stream, as its first MIR compile does.
+// With this lock, no thread's compile is in either call when the process forks.
+inline std::mutex &diag_stream_lock() {
+    static std::mutex *const lock = [] {
+        pthread_atfork([] { diag_stream_lock().lock(); }, [] { diag_stream_lock().unlock(); },
+                       [] { diag_stream_lock().unlock(); });
+        return new std::mutex; // never destroyed: a stream can close at exit
+    }();
+    return *lock;
+}
+#endif
+
 // Portable capture of c2mir's diagnostic stream into a std::string. POSIX has
 // open_memstream (a growable in-memory FILE*); MSVC's CRT does not, so on
 // Windows we fall back to a tmpfile() read back after compilation. Diagnostics
@@ -174,12 +193,17 @@ class DiagStream {
 #ifdef _WIN32
         file_ = std::tmpfile();
 #else
+        std::lock_guard<std::mutex> held(diag_stream_lock());
         file_ = open_memstream(&buf_, &len_);
 #endif
     }
     ~DiagStream() {
-        if (file_ != nullptr)
+        if (file_ != nullptr) {
+#ifndef _WIN32
+            std::lock_guard<std::mutex> held(diag_stream_lock());
+#endif
             std::fclose(file_);
+        }
 #ifndef _WIN32
         if (buf_ != nullptr)
             std::free(buf_);

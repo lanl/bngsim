@@ -81,8 +81,9 @@ def test_mir_vendor_metadata_shape():
 def test_mir_local_carries_are_still_applied():
     """Every declared local carry must still be present in the vendored file.
 
-    Two carries today: issue #1215's accessor for the default code allocator
-    in mir.c, and issue #1575's far branches in mir-gen-aarch64.c. Issue #413's
+    Three carries today: issue #1215's accessor for the default code allocator
+    in mir.c, issue #1575's far branches in mir-gen-aarch64.c, and issue
+    #2319's clock that c2mir.c no longer reads. Issue #413's
     was dropped when upstream merged it (vnmakarov/mir#468), and at b1360f38
     three more were: #1215's c2mir.c checks (vnmakarov/mir#501), #1216's
     loop-padding NOPs (vnmakarov/mir#497) and #1575's link register in leaf

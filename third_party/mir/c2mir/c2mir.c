@@ -2183,12 +2183,15 @@ static void pre_init (c2m_ctx_t c2m_ctx) {
 
   c2m_ctx->pre_ctx = pre_ctx = c2mir_calloc (c2m_ctx, sizeof (struct pre_ctx));
   no_out_p = skip_if_part_p = FALSE;
-  t = time (&time_loc);
-#if defined(_WIN32)
-  tm = localtime (&t);
-#else
-  tm = localtime_r (&t, &tm_loc);
-#endif
+  /* BNGsim local carry (lanl/bngsim#2319): the clock is not read.  macOS's
+     localtime_r holds the time zone's lock, and a process forked while
+     another of its threads held it never gets it back: a child of a process
+     whose threads were compiling waited for it forever in its own first
+     compile.  BNGsim's generated C uses neither __DATE__ nor __TIME__, so they
+     read as when the clock cannot be read.  Upstream's code was:
+       t = time (&time_loc);
+       tm = localtime_r (&t, &tm_loc);   (localtime (&t) on _WIN32) */
+  tm = NULL;
   if (tm == NULL) {
     strcpy (date_str_repr, "\"Unknown date\"");
     strcpy (time_str_repr, "\"Unknown time\"");

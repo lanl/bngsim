@@ -41,7 +41,7 @@
       "sha256": "654016e40336e7616284e3f3598e6333e1ff9c6473380ab114bae8948df292ca"
     },
     "c2mir/c2mir.c": {
-      "sha256": "9f3e2138721507cc253f3be46525456b135e167fa7ff5ddc771ac255d8ae7337"
+      "sha256": "a76f9768b28d2d73f80c7510b0d12d699101a69bccd1f129dac757c1f3ddd1e0"
     },
     "mir.h": {
       "sha256": "ac0923852ce510ab28ee6c182c5bba9279414e3db62e42dab69764cf63d78632"
@@ -97,6 +97,17 @@
       "reapply": "If upstream has merged https://github.com/vnmakarov/mir/pull/503 (mir-gen-aarch64.c then defines check_label_refs_reach, and target_translate calls it before the & 0x7ffff / & 0x3ffffff masks, which stay), drop this entry and keep python/tests/test_mir_equivalence.py's #1575 tests, which run on the macOS arm64 MIR leg, and test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles. Otherwise, if upstream's target_translate still sets label offsets with a bare & 0x7ffff / & 0x3ffffff, re-apply the carry (search the marker in the carrying commit). If upstream relaxes or checks them another way, compare with the carry, drop this entry if it covers the same cases, and keep the same tests. test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles fails if a refresh encodes a label on an insn the carry does not know.",
       "upstream_file_sha256": "5ad9599d5c01624dddae7081edac658f99bdb5add6ed19df3122cbd8b58cb5d7",
       "upstream_file_sha256_note": "sha256 of mir-gen-aarch64.c as vendored from the pinned commit, before the carry. A refresh whose file matches it can re-apply the carry verbatim; one that doesn't means upstream rewrote the file, so read target_translate first."
+    },
+    {
+      "file": "c2mir/c2mir.c",
+      "function": "pre_init",
+      "issue": "https://github.com/lanl/bngsim/issues/2319",
+      "marker": "BNGsim local carry (lanl/bngsim#2319)",
+      "summary": "pre_init reads the clock (time, then localtime_r, or localtime on Windows) at the start of every c2mir_compile, for __DATE__ and __TIME__. On macOS localtime_r holds the time zone's lock, and a process forked while another of its threads held it never gets it back, so a child of a process whose threads were compiling waited for it forever in its own first compile (the forked-child test in test_mir_build_cache.py hung on the macOS arm64 leg). The carry does not read the clock: tm is NULL, so __DATE__ and __TIME__ read \"Unknown date\" and \"Unknown time\", c2mir's own answer when the clock cannot be read. BNGsim's generated C uses neither.",
+      "reapply": "A refresh rewrites c2mir.c from upstream and drops the carry; --check and test_mir_vendoring.py then fail while the marker is absent. If pre_init still reads the clock with localtime_r (or localtime), replace that with tm = NULL and the marked comment again. test_mir_build_cache.py::test_a_child_forked_while_a_thread_reads_the_clock_compiles is the behavioral regression: it fails on macOS while c2mir reads the clock in a compile.",
+      "upstream_file_sha256": "9f3e2138721507cc253f3be46525456b135e167fa7ff5ddc771ac255d8ae7337",
+      "upstream_file_sha256_note": "sha256 of c2mir/c2mir.c as vendored from the pinned commit, before the carry. A refresh whose file matches it can re-apply the carry verbatim; one that does not means upstream rewrote the file, so read pre_init first.",
+      "upstream_status": "not reported: reading the clock for __DATE__ and __TIME__ is right for a C compiler, and the lock is macOS's; the carry stays while BNGsim forks with compiles under way. Upstream master b1360f38 (2026-12-02), the pin, reads it in pre_init."
     }
   ],
   "notes": [

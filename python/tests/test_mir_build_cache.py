@@ -469,6 +469,53 @@ def test_a_forked_child_keeps_the_modules_and_forgets_compiles_under_way(tmp_pat
     assert done.stdout.strip().splitlines()[-1] == str([0] * 12), done.stdout
 
 
+_CLOCK_FORK_PROBE = textwrap.dedent(
+    """
+    import os, signal, threading, time, warnings
+    from bngsim import _bngsim_core as core
+
+    warnings.simplefilter("ignore", DeprecationWarning)  # fork() with a thread running
+    source = "double probe(double x) { return 2.0 * x; }"
+    core._mir_jit_compile(source)
+    reader = threading.Thread(target=core._read_local_time, args=(2.0,))
+    reader.start()
+    time.sleep(0.1)  # in its loop, without Python's lock
+    children = []
+    for _ in range(12):
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(20)  # a child that waits forever ends, and fails
+            code = 9
+            try:
+                core._mir_jit_compile(source)
+                code = 0
+            finally:
+                os._exit(code)
+        children.append(pid)
+    print([os.waitpid(pid, 0)[1] for pid in children])
+    reader.join()
+    """
+)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX-specific: needs fork()")
+def test_a_child_forked_while_a_thread_reads_the_clock_compiles():
+    """A child forked while another thread of its parent read the local time
+    compiles. On macOS that thread held the time zone's lock, which the child
+    never gets back, and c2mir read the clock (for __DATE__ and __TIME__) in
+    every compile, so the child waited for the lock forever (here, until its
+    alarm ended it). A thread starting a compile reads the clock too, which is
+    how the test above hung now and then (issue #2319)."""
+    done = subprocess.run(
+        [sys.executable, "-c", _CLOCK_FORK_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == str([0] * 12), done.stdout
+
+
 # ── The default route without a C compiler (issue #2167) ─────────────────────
 
 

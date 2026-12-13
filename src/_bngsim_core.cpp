@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstdint> // uintptr_t (_MirJit.address, issue #1575)
 #include <cstring>
+#include <ctime> // localtime_r, for _read_local_time (issue #2319)
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -4667,6 +4668,33 @@ PYBIND11_MODULE(_bngsim_core, m) {
         },
         "Free the MIR builds in the process-wide cache that no simulator holds, and return how "
         "many (issue #2190). Internal.");
+    // Issue #2319: a thread that reads the local time, for a test to fork
+    // beside. On macOS, localtime_r holds the time zone's lock, which a child
+    // forked while another thread held it never gets back.
+    //
+    // Internal — the leading underscore is the contract.
+    m.def(
+        "_read_local_time",
+        [](double seconds) {
+            py::gil_scoped_release unlocked;
+            const auto end =
+                std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+            long long reads = 0;
+            while (std::chrono::steady_clock::now() < end) {
+                const std::time_t now = std::time(nullptr);
+                std::tm local{};
+#ifdef _WIN32
+                localtime_s(&local, &now);
+#else
+                localtime_r(&now, &local);
+#endif
+                ++reads;
+            }
+            return reads;
+        },
+        py::arg("seconds"),
+        "Read the local time over and over for `seconds`, without Python's lock, and return how "
+        "many times: a thread for a test to fork beside (issue #2319). Internal.");
     py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
         m, "_LoadedLibrary",
         "A compiled model library loaded from a path and kept loaded while this object lives, "

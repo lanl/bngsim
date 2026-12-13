@@ -1954,6 +1954,10 @@ def _print_through_tree(on: bool) -> bool:
     """
     For the oracle and tests that compare the two readings: with False, ExprTkEvaluator::compile() reads text with the engine's own reading, as a program without Python does, in place of the tree's print; with True, through the tree again. Returns whether it was printing through the tree. Not synchronized with compiles on other threads.
     """
+def _read_local_time(seconds: typing.SupportsFloat | typing.SupportsIndex) -> int:
+    """
+    Read the local time over and over for `seconds`, without Python's lock, and return how many times: a thread for a test to fork beside (issue #2319). Internal.
+    """
 def _refuse_nonfinite_sensitivities(data: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], times: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], col_names: collections.abc.Sequence[str], axis: str = 'parameter column') -> None:
     """
     Raise RuntimeError if any cell of a (n_times, n_species, n_cols) sensitivity tensor is non-finite, naming the first affected output point, every column implicated there, and how those cells split between inf and nan (GH #394); return None otherwise. The guard CvodeSimulator applies to every forward-sensitivity run (GH #384), exposed so it can be tested on a synthesized tensor rather than on a model that happens to blow up (GH #389). Internal.

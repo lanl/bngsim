@@ -236,9 +236,10 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   name (an import or an export too), so the scan stays.
 - **Single-maintainer upstream.** MIR is effectively single-maintainer and pinned
   to an immutable commit. Refresh deliberately.
-- **Local carries: two** (see "Current carries" below): one for issue
-  #1215, `mir.c`'s accessor for the default code allocator, and one for issue
-  #1575, `mir-gen-aarch64.c`'s branches to labels out of reach. `VENDOR.json` →
+- **Local carries: three** (see "Current carries" below): one for issue
+  #1215, `mir.c`'s accessor for the default code allocator, one for issue
+  #1575, `mir-gen-aarch64.c`'s branches to labels out of reach, and one for
+  issue #2319, `c2mir.c`'s reading of the clock. `VENDOR.json` →
   `local_carries` records each deliberate BNGsim edit, and both
   `vendor_mir.py --check` and `test_mir_vendoring.py` verify every recorded
   carry is *still applied* — see "Local Carries" below.
@@ -325,6 +326,25 @@ The second is issue #1575's, marked `BNGsim local carry (lanl/bngsim#1575)`.
   and backward, against the closed form on the macOS arm64 MIR leg, and
   `test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles`
   fails if a refresh encodes a label on an insn the carry does not know.
+
+The third is issue #2319's, marked `BNGsim local carry (lanl/bngsim#2319)`.
+
+- **`c2mir/c2mir.c` — `pre_init` reads no clock (issue #2319), carried from
+  2026-12-13.** `pre_init` reads the local time at the start of every
+  `c2mir_compile`, for `__DATE__` and `__TIME__`. On macOS `localtime_r` holds
+  the time zone's lock, and a process forked while another of its threads
+  held it never gets it back: a child of a process whose threads were
+  compiling waited for it forever in its own first compile, which is how
+  `test_mir_build_cache.py`'s forked-child test hung now and then on the macOS
+  arm64 leg. The carry leaves `tm` NULL, so the two macros read `"Unknown
+  date"` and `"Unknown time"`, c2mir's own answer when the clock cannot be
+  read; BNGsim's generated C uses neither. It is not reported upstream:
+  reading the clock is right for a C compiler, and the lock is macOS's.
+  `test_a_child_forked_while_a_thread_reads_the_clock_compiles` in the same
+  file fails on macOS while a compile reads the clock. The same issue's other
+  half is BNGsim's own: `MirJit` opens and closes c2mir's message stream
+  (`open_memstream`, `fclose`, which take macOS's lock on its list of
+  `FILE`s) under a lock that a fork waits for.
 
 ### Past carries
 
