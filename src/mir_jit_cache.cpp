@@ -120,6 +120,11 @@ Registry &registry() {
     return *made;
 }
 
+// Made as the library loads, on the one thread loading it. Made first on a
+// thread while another forked, it would be half made in the child for good,
+// and the child's first lookup would wait for it (issue #2319).
+[[maybe_unused]] Registry &registry_at_load = registry();
+
 bool unused(const Entry &e) { return e.module != nullptr && e.lease.expired(); }
 
 // Take out of the map, into `freed` (which the caller lets go of once it has

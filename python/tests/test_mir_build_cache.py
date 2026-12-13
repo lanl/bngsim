@@ -471,13 +471,14 @@ def test_a_forked_child_keeps_the_modules_and_forgets_compiles_under_way(tmp_pat
 
 _CLOCK_FORK_PROBE = textwrap.dedent(
     """
-    import os, signal, threading, time, warnings
+    import os, signal, sys, threading, time, warnings
     from bngsim import _bngsim_core as core
 
     warnings.simplefilter("ignore", DeprecationWarning)  # fork() with a thread running
     source = "double probe(double x) { return 2.0 * x; }"
     core._mir_jit_compile(source)
-    reader = threading.Thread(target=core._read_local_time, args=(2.0,))
+    # Reads until the probe ends, past the last fork however slow the forks.
+    reader = threading.Thread(target=core._read_local_time, args=(600.0,), daemon=True)
     reader.start()
     time.sleep(0.1)  # in its loop, without Python's lock
     children = []
@@ -493,7 +494,8 @@ _CLOCK_FORK_PROBE = textwrap.dedent(
                 os._exit(code)
         children.append(pid)
     print([os.waitpid(pid, 0)[1] for pid in children])
-    reader.join()
+    sys.stdout.flush()
+    os._exit(0)  # the reader is still reading
     """
 )
 

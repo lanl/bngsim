@@ -180,6 +180,10 @@ inline std::mutex &diag_stream_lock() {
     }();
     return *lock;
 }
+// Made as the library loads, on the one thread loading it. Made first on a
+// thread while another forked, it would be half made in the child for good,
+// and the child's first compile would wait for it.
+inline std::mutex &diag_stream_lock_at_load = diag_stream_lock();
 #endif
 
 // Portable capture of c2mir's diagnostic stream into a std::string. POSIX has
