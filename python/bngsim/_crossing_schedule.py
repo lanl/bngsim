@@ -460,9 +460,13 @@ class CrossingSchedule:
         include_triggers: bool = True,
         include_touches: bool | None = None,
         stop_budget: int = _STOP_BUDGET,
+        switch_ids: frozenset[int] | None = None,
     ) -> EvaluatedSchedule:
         """Evaluate every scheduled crossing and smooth pulse on ``(t_start, t_end]``
         numerically in C++ ExprTk at ``model``'s live parameter values and state.
+        ``switch_ids`` limits the crossings and the budget's overruns to those
+        switches: each switch is evaluated on its own, so theirs are as they are
+        without it.
 
         Performs zero symbolic work and never imports SymPy.
         """
@@ -478,6 +482,7 @@ class CrossingSchedule:
             include_triggers=include_triggers,
             include_touches=include_touches,
             stop_budget=stop_budget,
+            switch_ids=switch_ids,
         )
 
 
@@ -5030,6 +5035,7 @@ def _evaluate_schedule(
     include_triggers: bool,
     include_touches: bool | None,
     stop_budget: int,
+    switch_ids: frozenset[int] | None = None,
 ) -> EvaluatedSchedule:
     if not (math.isfinite(t_start) and math.isfinite(t_end)) or t_end <= t_start:
         return EvaluatedSchedule(crossings=(), pulses=(), root_on_t=(), over_budget=())
@@ -5061,6 +5067,7 @@ def _evaluate_schedule(
             include_triggers=include_triggers,
             include_touches=include_touches,
             stop_budget=stop_budget,
+            switch_ids=switch_ids,
         )
     finally:
         if saved_conc is not None:
@@ -5080,6 +5087,7 @@ def _evaluate_schedule_inner(
     include_triggers: bool,
     include_touches: bool | None,
     stop_budget: int,
+    switch_ids: frozenset[int] | None = None,
 ) -> EvaluatedSchedule:
     ev = _ExprTkEval(sched, core, t_ref)
     wanted_params: frozenset[str] | None = (
@@ -5115,6 +5123,8 @@ def _evaluate_schedule_inner(
     over_budget: list[OverBudget] = []
 
     for sw in sched.switches:
+        if switch_ids is not None and sw.switch_id not in switch_ids:
+            continue
         is_trigger = sw.where == "event trigger"
         if not sw.in_rhs:
             if is_trigger:
