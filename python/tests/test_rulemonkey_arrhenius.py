@@ -314,3 +314,12 @@ def test_a_pair_pattern_on_a_bivalent_ligand_matches_its_closed_form():
     q = np.exp(-2 * math.exp(-0.9) * np.asarray(T))
     z = (full.mean(axis=0)[1:] - 1000 * q[1:]) / np.sqrt(1000 * q[1:] * (1 - q[1:]) / N_RM)
     assert np.all(np.abs(z) < 4.5), z
+
+
+def test_the_reverse_half_of_an_energy_rule_leaves_a_ring_closed():
+    """The reverse half of A(b) + B(a) <-> A(b!1).B(a!1) has "+" between its
+    products, so it never breaks b in a dimer that c also joins: Ring stays
+    100 at every sample, as on BNG2's network (issue #1615's model, where
+    NFsim's loader once opened every ring)."""
+    ring = _runs("session", "ring_two_bonds", 3, ("Ring",))
+    np.testing.assert_array_equal(ring, 100.0)

@@ -322,6 +322,27 @@ def test_what_the_arrhenius_refusal_keeps_out(monkeypatch, data_dir: Path):
     assert counts(write=True) == counts(write=False)  # BNG: CD 91, not 51
 
 
+@pytest.mark.parametrize("block_same_complex_binding", [True, False])
+def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
+    monkeypatch, data_dir: Path, block_same_complex_binding: bool
+):
+    """With the refusal lifted, the reverse half of A(b) + B(a) <-> A(b!1).B(a!1)
+    breaks b only where that leaves A and B in two complexes, so a dimer also
+    joined by c is never opened, and Ring stays 100 at every sample, as on
+    BNG2's network. NFsim's loader built the reverse half without that check
+    and opened every ring at rate 1 (issue #1615); upstream's fix came in with
+    the refresh to 1c45c85. A refresh that loses it fails here."""
+    monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
+    xml = data_dir / "nfsim" / "arrhenius" / "ring_two_bonds.xml"
+    for seed in (1, 2, 3):
+        with bngsim.NfsimSession(
+            str(xml), block_same_complex_binding=block_same_complex_binding
+        ) as s:
+            s.initialize(seed=seed)
+            ring = s.simulate(0.0, 10.0, n_points=11).observables["Ring"]
+        np.testing.assert_array_equal(np.asarray(ring, dtype=float), 100.0)
+
+
 def test_a_rate_law_nfsim_does_not_implement_is_refused(data_dir: Path, simple_decay_net):
     # BNG2.pl writes Hill into the XML; NFsim dropped the rule and P stayed at 0.
     xml = data_dir / "nfsim" / "hill_rate_law.xml"

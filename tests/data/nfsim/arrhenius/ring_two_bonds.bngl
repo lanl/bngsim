@@ -1,0 +1,36 @@
+# The reverse half of A(b) + B(a) <-> A(b!1).B(a!1) has "+" between its
+# products, so it fires only where breaking b leaves A and B in two complexes
+# (issue #1615). 100 dimers are joined by b and c, and 100 by b alone. BNG2
+# gives the doubly bonded dimer no reaction: Ring stays 100, and ABb settles
+# at 190.5. NFsim's loader once built the reverse half without that check and
+# opened every ring at rate 1 (Ring 37 at t = 1, 0 by t = 10), while ABb,
+# rebound across complexes, stayed near 190.
+begin model
+begin parameters
+  Ea0 0
+  phi 0.5
+  Gf_AB 0
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+end molecule types
+begin seed species
+  A(b!1,c!2).B(a!1,c!2) 100
+  A(b!1,c).B(a!1,c) 100
+end seed species
+begin observables
+  Molecules ABb A(b!1).B(a!1)
+  Molecules ABc A(c!1).B(c!1)
+  Species Ring A(b!1,c!2).B(a!1,c!2)
+  Species Opened A(b,c!1).B(a,c!1)
+end observables
+begin energy patterns
+  A(b!1).B(a!1) Gf_AB
+end energy patterns
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()
