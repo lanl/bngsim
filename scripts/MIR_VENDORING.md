@@ -338,8 +338,11 @@ The third is issue #2319's, marked `BNGsim local carry (lanl/bngsim#2319)`.
   `test_mir_build_cache.py`'s forked-child test hung now and then on the macOS
   arm64 leg. The carry leaves `tm` NULL, so the two macros read `"Unknown
   date"` and `"Unknown time"`, c2mir's own answer when the clock cannot be
-  read; BNGsim's generated C uses neither. It is not reported upstream:
-  reading the clock is right for a C compiler, and the lock is macOS's.
+  read; BNGsim's generated C uses neither. It was reported upstream on
+  2026-12-13 as [vnmakarov/mir#504](https://github.com/vnmakarov/mir/issues/504),
+  suggesting c2mir read the clock only when one of the macros is first
+  expanded; if upstream does, drop the carry at the next refresh and keep
+  the test.
   `test_a_child_forked_while_a_thread_reads_the_clock_compiles` in the same
   file fails on macOS while a compile reads the clock. The rest of the issue
   is BNGsim's own: `MirJit` opens and closes c2mir's message stream
