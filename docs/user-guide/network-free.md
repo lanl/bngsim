@@ -494,7 +494,7 @@ with RuleMonkeySession(xml_path) as rm:
   loads the state back; the pool, the clock, the event count and the random
   stream go across unchanged. `clear_param_overrides()` works the same way.
   A seed amount the parameter reaches moves only the next `initialize()`: a
-  fixed (`$`) species stays at the amount it was seeded with, as in BNG2.pl's
+  fixed (`$`) species stays at the count it has, as in BNG2.pl's
   network SSA, and a first `simulate` that moves an unset start keeps the seed
   state `initialize()` made.
 - On both, `solver_stats["n_steps"]` counts the events since `initialize`, not

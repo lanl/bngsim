@@ -6,6 +6,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -32,6 +33,13 @@ from bngsim._sample_times import (
 )
 
 logger = logging.getLogger("bngsim")
+
+
+def _molecule_type(species: str) -> str:
+    """The molecule type of a one-molecule species pattern, ``$`` and spaces
+    dropped: ``"C"`` for ``"$C(s~0)"``. Empty if it names none."""
+    match = re.match(r"\s*\$?\s*([A-Za-z_]\w*)", species)
+    return match.group(1) if match else ""
 
 
 def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
@@ -169,6 +177,7 @@ class RuleMonkeySession:
         "_start_unset",
         "_held_seeds",
         "_fixed",
+        "_fixed_types",
         "_offset",
         "_t0",
         "_eval_symbols",
@@ -244,6 +253,9 @@ class RuleMonkeySession:
         # The fixed ($) seed species, by <Species id=>, each as a pattern the
         # core counts (see _hold_fixed_species).
         self._fixed = fixed_species(self._xml_path)
+        # Their molecule types: an edit of no other type moves none (see
+        # _edits_a_fixed_type).
+        self._fixed_types = {_molecule_type(name) for name in self._fixed.values()}
 
         logger.debug("RuleMonkeySession created: %s", self._xml_path)
 
@@ -583,12 +595,15 @@ class RuleMonkeySession:
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
-        self._start_unset = False
         try:
             self._core.add_molecules(mol_type, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey add_molecules failed: {e}") from e
-        self._hold_fixed_species()
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
+        self._start_unset = False
+        if mol_type in self._fixed_types:
+            self._hold_fixed_species()
 
     def get_parameter(self, name: str) -> float:
         """Return a parameter value from the loaded XML plus overrides."""
@@ -662,7 +677,8 @@ class RuleMonkeySession:
         # After the call: one RuleMonkey refuses changes nothing, and leaves
         # an unset start as it was (see _place_segment).
         self._start_unset = False
-        self._hold_fixed_species()
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def remove_species(self, pattern: str, count: int) -> None:
         """Remove exact BNGL species instances from the live RuleMonkey session.
@@ -686,12 +702,15 @@ class RuleMonkeySession:
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
-        self._start_unset = False
         try:
             self._core.remove_species(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey remove_species failed: {e}") from e
-        self._hold_fixed_species()
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
+        self._start_unset = False
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def set_species_count(self, pattern: str, count: int) -> None:
         """Set the live count for an exact BNGL species pattern.
@@ -718,7 +737,8 @@ class RuleMonkeySession:
         # After the call: one RuleMonkey refuses changes nothing, and leaves
         # an unset start as it was (see _place_segment).
         self._start_unset = False
-        self._hold_fixed_species()
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def evaluate(self, expr: str, overrides: dict[str, float] | None = None) -> float:
         """Evaluate a BNG expression against the live session's current state.
@@ -1009,6 +1029,17 @@ class RuleMonkeySession:
                         "session is no longer initialized: call initialize() to start it "
                         "again."
                     ) from e
+
+    def _edits_a_fixed_type(self, pattern: str) -> bool:
+        """Whether an edit of the species *pattern* can move a fixed species'
+        count. A fixed species is one free molecule (RuleMonkey refuses any
+        other), so an edit of a complex, of a molecule bonded to itself, or of
+        a molecule of another type cannot. :meth:`_hold_fixed_species` counts
+        each fixed species over the whole pool, which in a large pool costs
+        more than the edit itself."""
+        if not self._fixed_types or "." in pattern or "!" in pattern:
+            return False
+        return _molecule_type(pattern) in self._fixed_types
 
     def _hold_fixed_species(self) -> None:
         """Hold each fixed (``$``) species from now on at the count it has now,
