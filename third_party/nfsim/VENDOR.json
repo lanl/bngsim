@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "55921b7947974f0d805878b947057162132a7906",
+    "commit": "89e246ce11a701b234ed6d2929626bbae50e0b49",
     "base_ref": "origin/master",
     "base_commit": "1c45c85bb23b454faefcd022d3b643f475d6d707"
   },
-  "imported_at_utc": "2026-12-13T07:37:41+00:00",
+  "imported_at_utc": "2026-12-13T19:47:49+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -272,10 +272,10 @@
     {
       "topic": "bngsim/carry-fixed-species-by-species",
       "kind": "local",
-      "status": "Hold a fixed ($) species as a species: the free molecules of its type in its states, made in those states and taken out only when over its count, several per type. NFsim held the type, counting a free molecule in any state, and kept one count per type: with $C(s~0) 100 and C(s~0) -> C(s~1), C(s~0) fell to 61.1 at t = 10 where the network holds it at 100, and a seeded C(s~1) beside it was taken out at the first firing. The top-up also made molecules in the states of one a rule had taken out. A fixed species with a bond, or of a population type, is refused at load. Keep it until upstream holds a fixed species by its states.",
+      "status": "Hold a fixed ($) species as a species: the free molecules of its type in its states, made in those states and taken out only when over its count, several per type. NFsim held the type, counting a free molecule in any state, and kept one count per type: with $C(s~0) 100 and C(s~0) -> C(s~1), C(s~0) fell to 61.1 at t = 10 where the network holds it at 100, and a seeded C(s~1) beside it was taken out at the first firing. The top-up also made molecules in the states of one a rule had taken out. A fixed species with a bond, or of a population type, is refused at load. holdFixedSpeciesAtTheirCounts() lets bngsim's session edits and restores set the count held, as the network keeps a fixed species at a count an action sets. Keep it until upstream holds a fixed species by its states.",
       "commits": [
         {
-          "commit": "55921b7947974f0d805878b947057162132a7906",
+          "commit": "89e246ce11a701b234ed6d2929626bbae50e0b49",
           "summary": "bngsim: hold a fixed species as a species, not by its molecule type"
         }
       ]

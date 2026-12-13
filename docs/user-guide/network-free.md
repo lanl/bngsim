@@ -170,7 +170,13 @@ refused on the way.
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state
-takes nothing from it, and a rule that makes more of it adds nothing. The
+takes nothing from it, and a rule that makes more of it adds nothing. In a
+session, an edit sets the count held from then on, as `set_concentration` does
+on the network: after `set_species_count`, `add_species`, `remove_species` or
+`add_molecules` changes a fixed species, it is held at the count the edit
+leaves, and after a restore of a saved state (`restore_concentrations`,
+`load_state`), at the count the state holds. The next `initialize()` seeds it
+at its seeded count again. The
 species is held in its own states: a free molecule of the same type in another
 state is a species of its own and is not held. On NFsim a type may have two
 fixed species in different states; RuleMonkey refuses that. Both hold only a

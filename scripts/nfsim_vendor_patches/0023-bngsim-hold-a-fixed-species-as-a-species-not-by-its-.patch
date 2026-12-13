@@ -1,4 +1,4 @@
-From 55921b7947974f0d805878b947057162132a7906 Mon Sep 17 00:00:00 2001
+From 89e246ce11a701b234ed6d2929626bbae50e0b49 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 13 Dec 2026 00:09:59 -0700
 Subject: [PATCH 23/23] bngsim: hold a fixed species as a species, not by its
@@ -35,20 +35,27 @@ molecules, so a rule drained $P() 100 to 62 at t = 10. An equivalency
 class index that names no component, which addEquivalentComponents
 keeps out of indexToEqClass, is skipped where states are compared.
 
+holdFixedSpeciesAtTheirCounts() makes the count of each fixed species
+of a type the count of its free molecules now, for a caller that edits
+a running system. The network keeps a fixed species at a count an
+action sets, but the top-up put an edited one back at its seeded count
+at the next firing: with $C(s~0) 100, setting C(s~0) to 50 between two
+runs read 100 again at t = 1 (lanl/bngsim#2327).
+
 A model whose fixed species are the only free species their types can
 form runs as it did, seed for seed.
 ---
- src/NFcore/NFcore.hh        | 34 +++++++++++------
- src/NFcore/moleculeType.cpp | 62 +++++++++++++++++++++++++++---
+ src/NFcore/NFcore.hh        | 40 +++++++++++++------
+ src/NFcore/moleculeType.cpp | 72 ++++++++++++++++++++++++++++++++---
  src/NFcore/system.cpp       | 76 ++++++++++++++++++-------------------
  src/NFinput/NFinput.cpp     | 34 ++++++++++++++++-
- 4 files changed, 148 insertions(+), 58 deletions(-)
+ 4 files changed, 164 insertions(+), 58 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 5925ee5..46906c0 100644
+index 5925ee5..422081d 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1496,14 +1496,27 @@ namespace NFcore
+@@ -1496,14 +1496,33 @@ namespace NFcore
  			void setUpLocalFunctionListForMolecules();
  
  			//Fixed Species methods
@@ -81,10 +88,16 @@ index 5925ee5..46906c0 100644
 +			// (if f names one), and in f's states, the states of each
 +			// equivalency class compared as a multiset
 +			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
++			// hold each fixed species from now on at the count of its free
++			// molecules now: an edit of a running system, such as bngsim's
++			// add_species() or a restore of saved concentrations, sets the
++			// count held, as the network keeps a fixed species at a count an
++			// action sets
++			void holdFixedSpeciesAtTheirCounts();
  
  		protected:
  
-@@ -1530,9 +1543,8 @@ namespace NFcore
+@@ -1530,9 +1549,8 @@ namespace NFcore
  			bool *isIntegerCompState;
  			const bool population_type;
  
@@ -97,7 +110,7 @@ index 5925ee5..46906c0 100644
  			//set of variables to keep track of equivalent (aka symmetric) components
  			int n_eqComp;
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index 5d4169c..b029576 100644
+index 5d4169c..9ca3283 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
 @@ -1,5 +1,6 @@
@@ -152,7 +165,7 @@ index 5d4169c..b029576 100644
  {
  	init(name, compName, defaultCompState, possibleCompStates, isIntegerComponent, system);
  }
-@@ -406,6 +407,57 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
+@@ -406,6 +407,67 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
  
  
  
@@ -204,6 +217,16 @@ index 5d4169c..b029576 100644
 +		}
 +	}
 +	return true;
++}
++
++void MoleculeType::holdFixedSpeciesAtTheirCounts()
++{
++	for (FixedSpecies &f : fixedSpecies_) {
++		int current = 0;
++		for (int j = 0; j < getMoleculeCount(); j++)
++			if (isOfFixedSpecies(getMolecule(j), f)) current++;
++		f.count = current;
++	}
 +}
 +
 +

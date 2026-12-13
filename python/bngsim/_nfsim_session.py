@@ -618,6 +618,12 @@ class NfsimSession:
             law negative at the state the edit leaves (issue #2236).
             NFsim's state is then not that of its molecules, so the session
             refuses to advance until :meth:`initialize`.
+
+        Notes
+        -----
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -679,6 +685,12 @@ class NfsimSession:
             law negative at the state the edit leaves (issue #2236).
             NFsim's state is then not that of its molecules, so the session
             refuses to advance until :meth:`initialize`.
+
+        Notes
+        -----
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -707,6 +719,12 @@ class NfsimSession:
             leaves (issue #2236).
             NFsim's state is then not that of its molecules, so the session
             refuses to advance until :meth:`initialize`.
+
+        Notes
+        -----
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -725,6 +743,10 @@ class NfsimSession:
         rounded to the nearest integer (round-half-up, GH #51). An edit NFsim
         refuses raises :class:`SimulationError` and stops the session, as
         :meth:`add_species` and :meth:`remove_species` do.
+
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -852,7 +874,9 @@ class NfsimSession:
         Rewinds the live session to the snapshotted state (counts, component
         states, and bonds), discarding any simulation progress since the
         snapshot. Mirrors the BNG ``resetConcentrations()`` /
-        ``resetConcentrations("name")`` action.
+        ``resetConcentrations("name")`` action. A fixed (``$``) species is held
+        from then on at the count the snapshot holds, as after an edit (issue
+        #2327).
 
         Parameters
         ----------

@@ -457,6 +457,16 @@ bool MoleculeType::isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const
 	return true;
 }
 
+void MoleculeType::holdFixedSpeciesAtTheirCounts()
+{
+	for (FixedSpecies &f : fixedSpecies_) {
+		int current = 0;
+		for (int j = 0; j < getMoleculeCount(); j++)
+			if (isOfFixedSpecies(getMolecule(j), f)) current++;
+		f.count = current;
+	}
+}
+
 
 Molecule *MoleculeType::genDefaultMolecule(Compartment *c)
 {
