@@ -1496,14 +1496,27 @@ namespace NFcore
 			void setUpLocalFunctionListForMolecules();
 
 			//Fixed Species methods
-			void setFixed(bool fixed, int count, Compartment *comp = nullptr) {
-				isFixed_ = fixed;
-				fixedCount_ = count;
-				fixedCompartment_ = comp;
-			}
-			bool isFixed() const { return isFixed_; }
-			int getFixedCount() const { return fixedCount_; }
-			Compartment *getFixedCompartment() const { return fixedCompartment_; }
+			/* bngsim: a fixed ($) species is held as the species it is: the
+			 * free molecules of this type (in its compartment, if it names
+			 * one) whose components are in its states. A type may hold
+			 * several. Holding the type instead, as NFsim did, counted a
+			 * free molecule of the type in any state, so a rule that changed
+			 * the fixed species' state left it off its count, and a free
+			 * molecule in another state was taken out to make room. */
+			struct FixedSpecies {
+				// a state for each component; within an equivalency class
+				// the states are sorted, in the class's component order
+				vector <int> states;
+				int count;
+				Compartment *compartment;
+			};
+			void addFixedSpecies(const vector <int> &states, int count, Compartment *comp = nullptr);
+			bool isFixed() const { return !fixedSpecies_.empty(); }
+			const vector <FixedSpecies> &getFixedSpecies() const { return fixedSpecies_; }
+			// true when mol is alive, bonded to nothing, in f's compartment
+			// (if f names one), and in f's states, the states of each
+			// equivalency class compared as a multiset
+			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
 
 		protected:
 
@@ -1530,9 +1543,8 @@ namespace NFcore
 			bool *isIntegerCompState;
 			const bool population_type;
 
-			bool isFixed_;
-			int fixedCount_;
-			Compartment *fixedCompartment_;
+			vector <FixedSpecies> fixedSpecies_;
+			mutable vector <int> fixedClassStates_;  // scratch for isOfFixedSpecies()
 
 			//set of variables to keep track of equivalent (aka symmetric) components
 			int n_eqComp;

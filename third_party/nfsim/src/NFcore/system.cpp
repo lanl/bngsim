@@ -1840,51 +1840,47 @@ bool System::replenishFixedSpeciesInFiring() {
 		MoleculeType *mt = allMoleculeTypes[i];
 		if (!mt->isFixed()) continue;
 
-		int current = 0;
-		// Count only free molecules in the assigned compartment
-		for (int j = 0; j < mt->getMoleculeCount(); j++) {
-			Molecule *m = mt->getMolecule(j);
-			if (m->isAlive() && m->getDegree() == 0 &&
-				(mt->getFixedCompartment() == nullptr || m->getCompartment() == mt->getFixedCompartment())) {
+		// bngsim: each fixed species is held as a species: its free molecules
+		// in its states, not the free molecules of its type in any state.
+		for (const MoleculeType::FixedSpecies &f : mt->getFixedSpecies()) {
+			int current = 0;
+			for (int j = 0; j < mt->getMoleculeCount(); j++) {
+				if (mt->isOfFixedSpecies(mt->getMolecule(j), f)) current++;
+			}
+
+			// Replenish: create molecules of the fixed species.
+			// genDefaultMolecule() may hand back a molecule a rule took out,
+			// in the states it had then, so every state is set.
+			while (current < f.count) {
+				Molecule *fresh = mt->genDefaultMolecule(f.compartment);
+				for (int c = 0; c < mt->getNumOfComponents(); c++)
+					fresh->setComponentState(c, f.states[c]);
+
+				mt->addMoleculeToRunningSystem(fresh);
+				// a free molecule is a complex of its own. Without complex bookkeeping
+				// the System keeps no complexes, and getComplex() would look one up.
+				if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
+				evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
+				updated = true;
 				current++;
 			}
-		}
 
-		int target = mt->getFixedCount();
-
-		// Replenish: create new default-state molecules
-		while (current < target) {
-			Molecule *fresh = (mt->getFixedCompartment() != nullptr)
-				? mt->genDefaultMolecule(mt->getFixedCompartment())
-				: mt->genDefaultMolecule();
-
-			mt->addMoleculeToRunningSystem(fresh);
-			// a free molecule is a complex of its own. Without complex bookkeeping
-			// the System keeps no complexes, and getComplex() would look one up.
-			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
-			evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
-			updated = true;
-			current++;
-		}
-
-		// Suppress: remove excess molecules if a reaction created more
-		while (current > target) {
-			bool removed = false;
-			// Find a free molecule to remove
-			for (int j = mt->getMoleculeCount() - 1; j >= 0; j--) {
-				Molecule *excess = mt->getMolecule(j);
-				if (excess->isAlive() && excess->getDegree() == 0 &&
-					(mt->getFixedCompartment() == nullptr || excess->getCompartment() == mt->getFixedCompartment())) {
-					if (useComplex) removeComplexFromSpeciesObservables(excess->getComplex());
-					mt->removeMoleculeFromRunningSystem(excess);
-					removed = true;
-					updated = true;
-					current--;
-					break;
+			// Suppress: remove molecules of the fixed species a reaction created
+			while (current > f.count) {
+				bool removed = false;
+				for (int j = mt->getMoleculeCount() - 1; j >= 0; j--) {
+					Molecule *excess = mt->getMolecule(j);
+					if (mt->isOfFixedSpecies(excess, f)) {
+						if (useComplex) removeComplexFromSpeciesObservables(excess->getComplex());
+						mt->removeMoleculeFromRunningSystem(excess);
+						removed = true;
+						updated = true;
+						current--;
+						break;
+					}
 				}
+				if (!removed) break;
 			}
-			// If we couldn't find a free one to remove, break the loop
-			if (!removed) break;
 		}
 	}
 

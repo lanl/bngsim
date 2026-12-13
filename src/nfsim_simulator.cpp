@@ -1912,6 +1912,12 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
     auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = mt->genDefaultMolecule();
+            // genDefaultMolecule() may hand back a molecule a rule took out,
+            // in the states it had then: after C(s~1) -> 0, add_molecules("C")
+            // added C(s~1). Put every component in its default state.
+            for (int c = 0; c < mt->getNumOfComponents(); ++c) {
+                mol->setComponentState(c, mt->getDefaultComponentState(c));
+            }
             add_molecule_to_running_system(system, mt, mol);
         }
     };

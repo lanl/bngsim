@@ -1,0 +1,30 @@
+# GH #2310: a fixed species not in its type's default state, which no rule
+# changes. C(b,s~1) is fixed at 100 and binds A reversibly. Each A is bound
+# with probability 0.5*(1 - exp(-0.2*t)) (on at 0.001*100, off at 0.1), so AC
+# is binomial, with mean 100*(1 - exp(-2)) = 86.5 at t = 10; free C(b,s~1)
+# stays at 100 and there is no C(s~0). NFsim put a bound C back with a new
+# molecule in the default state, C(b,s~0), which no rule binds: free C(s~1)
+# fell to 44.6 at t = 10 and AC to 55.4.
+begin model
+begin parameters
+  kon  0.001
+  koff 0.1
+end parameters
+begin molecule types
+  A(c)
+  C(b,s~0~1)
+end molecule types
+begin seed species
+  A(c) 200
+  $C(b,s~1) 100
+end seed species
+begin observables
+  Molecules C0free C(b,s~0)
+  Molecules C1free C(b,s~1)
+  Molecules AC A(c!+)
+end observables
+begin reaction rules
+  A(c) + C(b,s~1) <-> A(c!1).C(b!1,s~1) kon, koff
+end reaction rules
+end model
+writeXML()

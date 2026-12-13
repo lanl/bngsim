@@ -111,6 +111,8 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
 | A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
+| A fixed (`$`) species of more than one molecule, of one molecule bonded to itself, or of a `population` molecule type | refused when the run starts | refused when the XML is read |
+| Two fixed (`$`) species of one molecule type | runs | refused when the XML is read |
 
 NFsim refuses a model that declares compartments, naming them. It now runs the
 cases it was first refused for as BioNetGen's network does: a compartment on a
@@ -165,6 +167,19 @@ b = 2, with `d = sqrt(b - a)`, the point a = 5, b = 10 runs, though a = 5 alone
 would make d NaN. In a `RuleMonkeySession`, set such parameters together with
 `set_params`: one `set_param` at a time is checked after each call, and can be
 refused on the way.
+
+Both engines hold a fixed (`$`) species at the count it was seeded with, as
+BioNetGen's network does: a rule that consumes it, binds it or changes its state
+takes nothing from it, and a rule that makes more of it adds nothing. The
+species is held in its own states: a free molecule of the same type in another
+state is a species of its own and is not held. On NFsim a type may have two
+fixed species in different states; RuleMonkey refuses that. Both hold only a
+species of one particle molecule with no bonds, and refuse any other fixed
+species.
+RuleMonkey compares the states of
+equivalent components in the order the species writes them, so it tops up a
+fixed species such as `$C(s~0,s~1)` past its count once rules make molecules
+that hold them as `(s~1, s~0)`; run such a model on NFsim.
 
 ### Functions that read an observable outside their argument
 

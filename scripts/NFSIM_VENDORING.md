@@ -353,6 +353,30 @@ Current carry topics:
   next, and a firing puts its products in before it tops a fixed species back
   up, so a rate such as `2*(Xtot-49.5)` with `$X(a) 50` is negative there and
   positive in every state. Keep it until upstream refuses one
+- a fixed species held as a species (bngsim/carry-fixed-species-by-species,
+  GH #2310). NFinput marked the species' molecule type fixed, with one count
+  per type (a second fixed species of the type overwrote the first's), and
+  `replenishFixedSpeciesInFiring()` counted the free molecules of the type in
+  any state, made new ones with `genDefaultMolecule()`, and took out free ones
+  in any state when the type was over the count. So a fixed species was off
+  its count wherever a free molecule of its type could be in another state,
+  with no error: with `$C(s~0) 100` and `C(s~0) -> C(s~1)` at 0.05, C(s~0)
+  was 61.1 at t = 10 where the network holds it at 100; a seeded `C(s~1) 50`
+  beside it was taken out at the first firing of any rule; `0 -> C(s~2)` made
+  nothing that stayed. `genDefaultMolecule()` also hands back a molecule a
+  rule took out, in the states it had then (`MoleculeList::create()`), so the
+  top-up made default-state molecules only while it had none: a fixed
+  `C(b,s~1)` that A binds was put back as `C(b,s~0)`. A `MoleculeType` now
+  keeps a list of fixed species, each with a state for every component, a
+  count and a compartment; the top-up counts the free molecules in exactly
+  those states, the states of an equivalency class compared as a multiset,
+  sets every state of a molecule it makes, and takes out only molecules of
+  the species. NFinput refuses a fixed species with a bond, or of a
+  population molecule type (one molecule carries the whole count, so a rule
+  drained `$P() 100` to 62), as it refuses one of more than one molecule. The
+  fixtures are `fixed_species_*.bngl` under
+  `tests/data/nfsim/`. Upstream `master` (`1c45c85`) holds the type. Keep it
+  until upstream holds a fixed species by its states
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
