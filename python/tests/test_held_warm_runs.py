@@ -243,16 +243,23 @@ def test_a_derived_parameter_pinned_where_a_plan_was_kept_has_a_plan_of_its_own(
     was derived to in a run whose plan was kept, reads the same parameter
     values as that run, but its schedule's dT/dc is 0, not 2: the plans
     kept are dropped where which derived parameters follow their
-    expressions changes."""
+    expressions changes. d pinned and moved to 1.75 moves the crossing."""
     text = _net("if(time()>d,k1,0)", params="    4 d 2*c\n").replace("1 c 1.5", "1 c 0.8")
     runs = _Runs(tmp_path, text, columns=("c",))
-    for settings, d, dd_dc in (({}, 1.6, 2.0), ({"c": 0.85}, 1.7, 2.0), ({"d": 1.6}, 1.6, 0.0)):
+    steps = (
+        ({}, 1.6, 2.0),
+        ({"c": 0.85}, 1.7, 2.0),
+        ({"d": 1.6}, 1.6, 0.0),
+        ({"d": 1.75}, 1.75, 0.0),
+    )
+    for settings, d, dd_dc in steps:
         res = runs.run(settings)
         assert float(runs.model.get_param("d")) == d
         t = np.asarray(res.time)
+        np.testing.assert_allclose(_z(res), 2.0 * np.maximum(t - d, 0.0), rtol=1e-10, atol=1e-12)
         S = np.asarray(res.sensitivities)
         np.testing.assert_allclose(S[:, 1, 0], -2.0 * dd_dc * (t >= d), rtol=0, atol=1e-12)
-    assert worked(runs.sim) == 3
+    assert worked(runs.sim) == 4
 
 
 def test_each_span_keeps_a_plan_of_its_own(tmp_path, worked):
@@ -285,6 +292,16 @@ def test_a_run_from_where_the_last_ended_has_a_plan_of_its_own(tmp_path, worked)
     assert worked(runs.sim) == 2
     assert list(_z(first)) == [0.0, 0.0, 0.0]
     np.testing.assert_allclose(_z(second), [0.0, 0.0, 1.0], rtol=1e-10, atol=1e-12)
+
+
+def test_a_span_ending_where_another_ends_has_a_plan_of_its_own(tmp_path, worked):
+    """(2, 4] ends where (0, 4] ends, but starts past its crossing at c =
+    1.5: from the initial state there, Z = k1·(t - 2) from its first row."""
+    runs = _Runs(tmp_path, _net("if(time()>c,k1,0)"))
+    runs.run(t_span=(0.0, 4.0))
+    res = runs.run(t_span=(2.0, 4.0), n_points=3)
+    assert worked(runs.sim) == 2
+    np.testing.assert_allclose(_z(res), [0.0, 2.0, 4.0], rtol=1e-10, atol=1e-12)
 
 
 def test_columns_from_a_plan_kept_are_the_plan_worked_out(tmp_path, worked):
