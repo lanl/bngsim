@@ -143,8 +143,9 @@ def _compare_ode(
     leaving them out changed is read off the whole grid, with those rows forgiven
     through ``differ``'s ``forgive_mask``: ``rescued``, the failing cells on
     them, and ``DECISIVE`` when the whole grid is a DIFF and the judged rows are
-    not. A row with a cell that is finite on one side only is judged anyway: no
-    reading of a jump puts a NaN or an inf on one engine. With no onsets the
+    not. A row with a non-finite disagreement (a cell finite on one side only,
+    or a different blow-up on each) is judged anyway: no reading of a jump puts a
+    NaN or an inf on one engine. With no onsets the
     comparison is the one it always was.
     """
     bn_t, bn_v, bn_n = bn

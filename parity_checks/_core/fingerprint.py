@@ -99,8 +99,9 @@ def fingerprint_max_rel(a: dict, b: dict, abs_floor: float = 1e-9) -> float:
     unambiguous divergence and returns inf: one side NaN/inf while the other is
     a finite number (one engine or platform blew up where the other produced a
     value), or two *different* blow-ups (+inf vs -inf, inf vs NaN). That is the
-    treatment ``differ.deterministic_verdict`` gives a one-side-non-finite cell,
-    which it makes an unconditional hard fail.
+    treatment ``differ.deterministic_verdict`` gives such a cell
+    (``differ.nonfinite_cells``, issue #2304), which it makes an unconditional
+    hard fail.
 
     Left to the ratio, every one of those scored 0.0 -- a perfect match. ``max``
     here is Python's builtin, which keeps its first argument when the comparison

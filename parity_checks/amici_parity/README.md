@@ -217,8 +217,10 @@ other rows. The row comment says what leaving them out changed:
 
 `rescued` counts the failing cells on those rows, read off the whole grid with the
 rows forgiven through `differ`'s `forgive_mask`. `DECISIVE` means the whole grid is
-a `DIFF` and the judged rows are not. A row with a cell finite on one side only is
-judged anyway, since no reading of a jump puts a NaN or an inf on one engine. The
+a `DIFF` and the judged rows are not. A row with a cell that disagrees on a
+non-finite value (finite on one side only, or a different blow-up on each) is judged
+anyway, since no reading of a jump puts a NaN or an inf on one engine, or a different
+one on each. The
 matrix says the same in plain English, and keeps quiet about an onset that cleared
 nothing on a `PASS`.
 

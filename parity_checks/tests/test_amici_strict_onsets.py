@@ -271,6 +271,55 @@ def test_a_one_sided_non_finite_onset_cell_is_never_forgiven():
     assert " | " not in comment  # nothing was left out
 
 
+def test_onset_rows_keeps_a_row_with_any_non_finite_disagreement():
+    """``onset_rows`` on the grid 0, 0.1, ..., 1 with an onset at 0.5 (row 5), and
+    one cell of that row set on each side. Oracle: the rule of
+    ``fingerprint_max_rel`` (the same blow-up agrees, any other cell touching a
+    non-finite value is a divergence), and that no reading of a jump puts a
+    different blow-up on each engine. Before #2304 only a cell finite on one side
+    kept its row, so inf against -inf and NaN against an infinity were left out.
+    In a second pair, and in a 3-D one (a sensitivity tensor), the same."""
+    nan, inf = np.nan, np.inf
+    cases = [
+        # A non-finite disagreement keeps the row judged: it is not left out.
+        (nan, 0.4, []),
+        (0.4, inf, []),
+        (inf, -inf, []),
+        (-inf, inf, []),
+        (nan, inf, []),
+        (inf, nan, []),
+        (nan, -inf, []),
+        (-inf, nan, []),
+        # The same blow-up on both sides is no disagreement: the row is left out.
+        (nan, nan, [5]),
+        (inf, inf, [5]),
+        (-inf, -inf, [5]),
+        (1.0, 0.4, [5]),  # the finite jump the onset is there for
+    ]
+    flat = np.linspace(1.0, 2.0, len(_T))
+    plain = np.column_stack([flat, flat])
+    assert ac.onset_rows(_T, [0.5], (plain, plain)) == [5]
+    for bn_v, am_v, left_out in cases:
+        bn, am = plain.copy(), plain.copy()
+        bn[5, 1], am[5, 1] = bn_v, am_v
+        assert ac.onset_rows(_T, [0.5], (bn, am)) == left_out, (bn_v, am_v)
+        assert ac.onset_rows(_T, [0.5], (plain, plain), (bn, am)) == left_out, (bn_v, am_v)
+        assert ac.onset_rows(_T, [0.5], (bn[:, :, None], am[:, :, None])) == left_out, (bn_v, am_v)
+
+
+@pytest.mark.parametrize("bn_v, am_v", [(np.inf, -np.inf), (np.nan, np.inf), (-np.inf, np.nan)])
+def test_a_two_sided_non_finite_onset_cell_is_never_forgiven(bn_v, am_v):
+    """As for NaN on one side: the row is judged, the ODE job is a DIFF, and
+    nothing is named as left out. Before #2304 the row was left out and passed."""
+    bn_col, am_col = _step(0.5, 1.0, 0.4, closed=False), _step(0.5, 1.0, 0.4, closed=True)
+    bn_col, am_col = bn_col.astype(float), am_col.astype(float)
+    bn_col[5], am_col[5] = bn_v, am_v
+    bn, am = _pair(bn_col=bn_col, am_col=am_col)
+    status, value, comment, _, _ = ar._compare_ode(bn, am, atol=1e-12, onsets=[0.5])
+    assert status == "diff" and value == np.inf
+    assert " | " not in comment  # nothing was left out
+
+
 def test_movement_only_at_an_onset_is_no_signal():
     """BIOMD0000000563's shape: the onset is the last sample, and the jump there
     is all that moves on AMICI's grid. Left out, nothing moves in the rows that
@@ -508,6 +557,18 @@ def test_the_sens_job_judges_an_onset_row_with_a_one_sided_non_finite_cell():
     bn_s = bn_col.copy()
     bn_s[5] = np.nan
     bn, am = _sens_pair(bn_col=bn_col, am_col=am_col, bn_s=bn_s)
+    got = asr._compare(bn, am, onsets=[0.5], **_SENS)
+    assert got["status"] == "diff" and " | " not in got["comment"]
+
+
+def test_the_sens_job_judges_an_onset_row_with_a_two_sided_non_finite_cell():
+    """inf against -inf in a sensitivity on the onset row: judged, a DIFF, and
+    nothing named as left out, as for a one-sided cell. Before #2304 the row was
+    left out of both verdicts and the job passed."""
+    bn_col, am_col = _step(0.5, 1.0, 0.4, closed=False), _step(0.5, 1.0, 0.4, closed=True)
+    bn_s, am_s = bn_col.astype(float), am_col.astype(float)
+    bn_s[5], am_s[5] = np.inf, -np.inf
+    bn, am = _sens_pair(bn_col=bn_col, am_col=am_col, bn_s=bn_s, am_s=am_s)
     got = asr._compare(bn, am, onsets=[0.5], **_SENS)
     assert got["status"] == "diff" and " | " not in got["comment"]
 

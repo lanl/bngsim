@@ -591,6 +591,11 @@ def _compare_stoch(bn, leg) -> tuple[str, float, str, str, float]:
         f"points across {len(common)} observables; worst point {v['max_z']:.0f}σ apart "
         f"(gate {k:.1f}σ, scaled √(N/10))."
     )
+    if v["n_nonfinite_diff"]:
+        comment += (
+            f" {v['n_nonfinite_diff']} point(s) disagree on a non-finite mean, each "
+            "counted as a point outside tolerance (issue #2304)."
+        )
     return status, float(v["frac_pass"]), comment, metric, tol
 
 

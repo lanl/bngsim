@@ -356,6 +356,82 @@ def test_l3_verdict_fails_a_conversion_that_lets_the_reservoir_drift() -> None:
     assert not _scale_aware_verdict(src, drift)["passed"]
 
 
+# ─── L3 decides a non-finite cell before any tolerance (issue #2304) ────────
+# The rule of the parity kernel's fingerprint comparison: the same blow-up on
+# both sides (both NaN, or the same signed infinity) is agreement, and any other
+# cell touching a non-finite value is a divergence.
+
+_INF, _NAN = np.inf, np.nan
+_TWO_SIDED = [
+    (_INF, -_INF),
+    (-_INF, _INF),
+    (_NAN, _INF),
+    (_INF, _NAN),
+    (_NAN, -_INF),
+    (-_INF, _NAN),
+]
+
+
+def _pool_and_riser(pool: float) -> np.ndarray:
+    """A pool at ``pool`` beside a species rising to 99.3 over 11 points. Beside
+    1e6 the species is under the significance floor (99.3 < 1e-3 x 1e6)."""
+    t = np.linspace(0.0, 1.0, 11)[:, None]
+    return np.hstack([np.full_like(t, pool), 1e2 * (1.0 - np.exp(-5.0 * t))])
+
+
+@pytest.mark.parametrize("va, vb", _TWO_SIDED)
+def test_l3_verdict_fails_two_different_nonfinite_values_below_the_dynamic_range(va, vb) -> None:
+    """One cell of a sub-significant column, non-finite on both sides but
+    differently: a fail of exactly that cell (every other cell is identical).
+    Before #2304 only a cell finite on one side was held, and this one was
+    forgiven as below the dynamic range."""
+    a, b = _pool_and_riser(1e6), _pool_and_riser(1e6)
+    a[-1, 1], b[-1, 1] = va, vb
+    v = _scale_aware_verdict(a, b)
+    assert not v["passed"]
+    assert v["n_fail"] == 1 and v["max_abs"] == np.inf
+
+
+@pytest.mark.parametrize("va, vb", [(_INF, -_INF), (_NAN, _INF)])
+def test_l3_verdict_fails_a_column_of_different_nonfinite_values_throughout(va, vb) -> None:
+    """A column non-finite on both sides at every point, differently: its peak
+    over finite cells is 0, and each of its 11 cells fails on the non-finite rule
+    alone. Before #2304 the verdict passed."""
+    a, b = _pool_and_riser(1e3), _pool_and_riser(1e3)
+    a[:, 1], b[:, 1] = va, vb
+    v = _scale_aware_verdict(a, b)
+    assert not v["passed"]
+    assert v["n_fail"] == 11
+
+
+@pytest.mark.parametrize("same", [_INF, -_INF])
+def test_l3_verdict_reads_the_same_infinity_on_both_sides_as_both_nan(same) -> None:
+    """Metamorphic: a cell the two runs report as the same blow-up carries no
+    difference, so NaN/NaN swapped for the same signed infinity changes no key of
+    the verdict, and with every other cell identical it passes with no failing
+    cell. The column is significant (99.3 beside 1e3). Before #2304 inf against
+    inf had a difference of NaN, read as inf, and failed.
+
+    Nor does such a cell hide a divergence beside it: a species held at 20 that
+    the other side has at 24 in every row, beside a pool at 1e3, is 1/6 of its
+    peak apart (past the 0.05 ceiling) in a significant column, so its 10 finite
+    cells fail with the 11th NaN/NaN or the same infinity alike."""
+    a, b = _pool_and_riser(1e3), _pool_and_riser(1e3)
+    a[-1, 1] = b[-1, 1] = np.nan
+    v_nan = _scale_aware_verdict(a, b)
+    assert v_nan["passed"] and v_nan["n_fail"] == 0
+    a[-1, 1] = b[-1, 1] = same
+    assert _scale_aware_verdict(a, b) == v_nan
+
+    a = np.column_stack([np.full(11, 1e3), np.full(11, 20.0)])
+    b = np.column_stack([np.full(11, 1e3), np.full(11, 24.0)])
+    a[7, 1] = b[7, 1] = np.nan
+    v_nan = _scale_aware_verdict(a, b)
+    assert not v_nan["passed"] and v_nan["n_fail"] == 10
+    a[7, 1] = b[7, 1] = same
+    assert _scale_aware_verdict(a, b) == v_nan
+
+
 @pytest.mark.skipif(not _SMITH.is_file(), reason="Smith2013 benchmark not present")
 def test_strict_refusal_returns_failed_report_not_exception() -> None:
     # Under strict mode the converter refuses an unfaithful conversion; the
@@ -471,3 +547,109 @@ def test_cli_missing_file_exit_two(capsys: pytest.CaptureFixture) -> None:
     rc = validate_main(["/no/such/model.net"])
     assert rc == 2
     assert "no such file" in capsys.readouterr().err
+
+
+# Issue #2304, from the pre-merge review: validate_conversion end to end on a
+# conversion whose source and reload blow up alike.
+_MATHML_2304 = 'xmlns="http://www.w3.org/1998/Math/MathML"'
+_TIME_2304 = (
+    '<csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol>'
+)
+_STEP_2304 = f"<apply><floor/><apply><divide/>{_TIME_2304}<cn>5</cn></apply></apply>"
+_SBML_2304 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+ <model id="late_start">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="X" compartment="c" initialAmount="5" hasOnlySubstanceUnits="true"
+            boundaryCondition="false" constant="false"/>
+   <species id="P" compartment="c" initialAmount="0" hasOnlySubstanceUnits="true"
+            boundaryCondition="false" constant="false"/>
+   <species id="Inv" compartment="c" initialAmount="0" hasOnlySubstanceUnits="true"
+            boundaryCondition="false" constant="false"/>
+   <species id="Lg" compartment="c" initialAmount="0" hasOnlySubstanceUnits="true"
+            boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters><parameter id="k" value="0.3" constant="true"/></listOfParameters>
+  <listOfRules>
+   <assignmentRule variable="Inv"><math {_MATHML_2304}>
+    <apply><divide/><cn>1</cn>{_STEP_2304}</apply>
+   </math></assignmentRule>
+   <assignmentRule variable="Lg"><math {_MATHML_2304}>
+    <apply><ln/>{_STEP_2304}</apply>
+   </math></assignmentRule>
+  </listOfRules>
+  <listOfReactions>
+   <reaction id="deg" reversible="false" fast="false">
+    <listOfReactants>
+     <speciesReference species="X" stoichiometry="1" constant="true"/>
+    </listOfReactants>
+    <listOfProducts>
+     <speciesReference species="P" stoichiometry="1" constant="true"/>
+    </listOfProducts>
+    <kineticLaw><math {_MATHML_2304}>
+     <apply><times/><ci>k</ci><ci>X</ci></apply>
+    </math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>
+"""
+
+
+def test_a_lossless_conversion_passes_l3_where_source_and_reload_blow_up_alike(tmp_path) -> None:
+    """``validate_conversion`` end to end, SBML to .net, on real trajectories.
+
+    X decays to P; Inv = 1 / floor(t / 5) and Lg = ln(floor(t / 5)) are species
+    under assignment rules. floor(t / 5) is 0 for t < 5, 1 on [5, 10) and 2 at
+    t = 10, so on the grid 0, 1, ..., 10 Inv is +inf in rows 0-4, 1 in rows 5-9
+    and 0.5 in row 10, and Lg is -inf, 0 and ln 2: significant columns (peak 1
+    and ln 2 beside a file peak of 5) with five infinite cells each.
+
+    Oracle, independent of the verdict: (a) those analytic values, checked on
+    the source run; (b) the conversion is lossless here, which the test
+    establishes itself by simulating the source and the written .net and
+    comparing them cell by cell: the same NaN / +inf / -inf pattern and every
+    finite cell within 1e-9 relative. A validator must then report L3 as passed.
+
+    Before #2304 L3 failed with "10 species·time cell(s) diverge ... max rel
+    |Δ| = inf": the 10 cells that are the same infinity on both sides.
+    """
+    src = tmp_path / "late_start.xml"
+    src.write_text(_SBML_2304)
+    out_dir = tmp_path / "converted"
+
+    with np.errstate(all="ignore"):
+        report = validate_conversion(src, t_span=(0.0, 10.0), n_points=11, out_dir=out_dir)
+    l3 = report.level("L3")
+    assert l3 is not None and l3.ran
+
+    def run(path):
+        model = bngsim.Model.load(str(path))
+        result = bngsim.Simulator(model, method="ode").run(t_span=(0.0, 10.0), n_points=11)
+        names = list(result.species_names)
+        return np.asarray(result.species, dtype=float), names
+
+    a, names = run(src)
+    inv, lg = names.index("Inv"), names.index("Lg")
+    # (a) the analytic values of the two rule species
+    assert np.all(np.isposinf(a[:5, inv])) and np.all(np.isneginf(a[:5, lg]))
+    np.testing.assert_allclose(a[5:10, inv], 1.0, rtol=1e-12)
+    np.testing.assert_allclose(a[10, inv], 0.5, rtol=1e-12)
+    np.testing.assert_allclose(a[5:10, lg], 0.0, atol=1e-12)
+    np.testing.assert_allclose(a[10, lg], np.log(2.0), rtol=1e-12)
+    x = names.index("X")
+    np.testing.assert_allclose(a[:, x], 5.0 * np.exp(-0.3 * np.arange(11.0)), rtol=1e-5)
+
+    # (b) the conversion is lossless, established without the verdict
+    nets = sorted(out_dir.glob("*.net"))
+    assert len(nets) == 1, nets
+    b, names_b = run(nets[0])
+    assert b.shape == a.shape and names_b == names
+    for test in (np.isnan, np.isposinf, np.isneginf):
+        assert np.array_equal(test(a), test(b))
+    fin = np.isfinite(a)
+    np.testing.assert_allclose(b[fin], a[fin], rtol=1e-9, atol=1e-12)
+
+    assert l3.status == "pass", l3.detail
+    assert l3.metrics["n_fail"] == 0 and l3.metrics["n_cells"] == 44
