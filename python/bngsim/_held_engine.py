@@ -597,12 +597,16 @@ class HeldEngine:
                 # given's value, following its expression: written that value
                 # it would be left as it is, and it is passed over. Up to the
                 # first that still differs: written, it may move the ones
-                # after it.
-                held = np.ones(len(then), dtype=bool)
-                for c in cores:
-                    held &= np.asarray(c.param_is_expression, dtype=bool)[then]
-                    held &= c.get_param_values()[then] == values[then]
-                then = then[int(np.argmin(held)) :] if not held.all() else then[:0]
+                # after it. (Read one by one: few are, and an array of the
+                # flags would cost more than the writes it saves.)
+                (f0, v0), (f1, v1) = ((c.param_is_expression, c.get_param_values()) for c in cores)
+                passed = 0
+                for i in then:
+                    want = values[i]
+                    if not (f0[i] and f1[i] and v0[i] == want and v1[i] == want):
+                        break
+                    passed += 1
+                then = then[passed:]
             for i in then:
                 self.held.set_param(self._param_names[i], float(values[i]))
             before = now
