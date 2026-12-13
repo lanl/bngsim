@@ -139,11 +139,14 @@ kept instead of working one out (#2059). A fit or a sampler runs one Simulator
 again and again, at new parameter values each run. What a plan reads is
 `HeldEngine._plan_key`:
 
-- the run's span and its columns;
+- the run's span and its columns, of parameters and of initial values;
 - the values of the parameters the schedule's trees and the switches' probes
   read, followed through functions and table indexes, on the model the probes
   read. A derived parameter is read as the value it holds;
-- the start, where the schedule follows a clock or a probe reads the state.
+- the start, where the schedule follows a clock or a probe reads the state;
+  and, where a column reads a crossing's derivative in a species' initial
+  value, the start and the initial state, so a run is given that plan only
+  while it still starts from that value.
 
 A run that moves only parameters the plan does not read, as a fit moves its
 rate constants, is given the plan kept. Where the schedule reads a value no
