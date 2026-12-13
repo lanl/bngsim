@@ -9990,6 +9990,38 @@ def _clock_guard_cells(expr, clock_names: set[str], sp) -> list[tuple]:
     return out
 
 
+def _piecewise_over_cells(pieces: list[tuple], sp):
+    """``[(value, condition)]`` over the cells of :func:`_clock_guard_cells` as one
+    expression: the value of the first cell whose condition holds, and the last
+    cell's value wherever none does.
+
+    Neighbouring cells with the same value are joined here, before sympy sees
+    them (issue #2047). ``Piecewise`` joins them as well, but it puts the ``Or`` of
+    their conditions into conjunctive normal form, and every condition is an
+    ``And`` over all of the law's guards, so that form grows exponentially with
+    the number of cells joined. A law of BioModels' MODEL1112110002 whose 93 time
+    guards cut it into 94 cells, every one of them 0, never came back from it.
+
+    A run that ends at the last cell becomes the default, as sympy would make it,
+    so a law that is one value on every cell is that value. Any other run is one
+    piece under the ``Or`` of its cells' conditions, which is the condition sympy
+    starts from before rewriting it. Where no two neighbouring cells share a
+    value, sympy gets the pieces exactly as before.
+    """
+    runs: list[tuple] = []
+    for value, cond in pieces:
+        if runs and runs[-1][0] == value:
+            runs[-1][1].append(cond)
+        else:
+            runs.append((value, [cond]))
+    if len(runs) == 1:
+        return runs[0][0]
+    return sp.Piecewise(
+        *[(value, conds[0] if len(conds) == 1 else sp.Or(*conds)) for value, conds in runs[:-1]],
+        (runs[-1][0], True),
+    )
+
+
 def _split_shared_scale(expr, clock_names: set[str], sp):
     """Write ``(N/D)^e`` as ``N^e·D^(-e)`` for each singular power whose scale
     ``D`` is a parameter expression that its numerator ``N`` reads too (issue
@@ -10865,10 +10897,7 @@ def _functional_comoving_plan(
                 ):
                     eligible = True
                 pieces.append((moved, cond))
-            if len(pieces) == 1:
-                whole = pieces[0][0]
-            else:
-                whole = sp.Piecewise(*pieces[:-1], (pieces[-1][0], True))
+            whole = _piecewise_over_cells(pieces, sp)
             law_c[text] = None if whole == 0 else emit_sympy_c(whole, resolve_symbol)
             if whole != 0 and law_c[text] is None:
                 return False, law_c
