@@ -331,7 +331,9 @@ def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
     joined by c is never opened, and Ring stays 100 at every sample, as on
     BNG2's network. NFsim's loader built the reverse half without that check
     and opened every ring at rate 1 (issue #1615); upstream's fix came in with
-    the refresh to 1c45c85. A refresh that loses it fails here."""
+    the refresh to 1c45c85. A refresh that loses it fails here. The rule does
+    fire: the dimers joined by b alone come apart, so ABb falls from 200 toward
+    the network's 190.5."""
     monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
     xml = data_dir / "nfsim" / "arrhenius" / "ring_two_bonds.xml"
     for seed in (1, 2, 3):
@@ -339,8 +341,9 @@ def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
             str(xml), block_same_complex_binding=block_same_complex_binding
         ) as s:
             s.initialize(seed=seed)
-            ring = s.simulate(0.0, 10.0, n_points=11).observables["Ring"]
-        np.testing.assert_array_equal(np.asarray(ring, dtype=float), 100.0)
+            result = s.simulate(0.0, 10.0, n_points=11)
+        np.testing.assert_array_equal(np.asarray(result.observables["Ring"], dtype=float), 100.0)
+        assert result.observables["ABb"][-1] < 200
 
 
 def test_a_rate_law_nfsim_does_not_implement_is_refused(data_dir: Path, simple_decay_net):

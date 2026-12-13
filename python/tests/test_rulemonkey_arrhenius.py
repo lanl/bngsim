@@ -320,6 +320,8 @@ def test_the_reverse_half_of_an_energy_rule_leaves_a_ring_closed():
     """The reverse half of A(b) + B(a) <-> A(b!1).B(a!1) has "+" between its
     products, so it never breaks b in a dimer that c also joins: Ring stays
     100 at every sample, as on BNG2's network (issue #1615's model, where
-    NFsim's loader once opened every ring)."""
-    ring = _runs("session", "ring_two_bonds", 3, ("Ring",))
+    NFsim's loader once opened every ring). The rule does fire: the dimers
+    joined by b alone come apart, so ABb falls from 200 toward 190.5."""
+    ring, abb = _runs("session", "ring_two_bonds", 3, ("Ring", "ABb")).transpose(1, 0, 2)
     np.testing.assert_array_equal(ring, 100.0)
+    assert np.all(abb[:, -1] < 200), abb[:, -1]
