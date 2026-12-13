@@ -414,14 +414,21 @@ void MoleculeType::addFixedSpecies(const vector <int> &states, int count, Compar
 	f.states = states;
 	f.count = count;
 	f.compartment = comp;
+	// an index that names no component (addEquivalentComponents keeps
+	// such a one out of indexToEqClass) is skipped here and when matching
 	vector <int> classStates;
 	for (int e = 0; e < n_eqComp; e++) {
 		classStates.clear();
-		for (int k = 0; k < eqCompSizes[e]; k++)
-			classStates.push_back(f.states.at(eqCompIndex[e][k]));
+		for (int k = 0; k < eqCompSizes[e]; k++) {
+			int c = eqCompIndex[e][k];
+			if (c >= 0 && c < numOfComponents) classStates.push_back(f.states.at(c));
+		}
 		sort(classStates.begin(), classStates.end());
-		for (int k = 0; k < eqCompSizes[e]; k++)
-			f.states.at(eqCompIndex[e][k]) = classStates[k];
+		unsigned int next = 0;
+		for (int k = 0; k < eqCompSizes[e]; k++) {
+			int c = eqCompIndex[e][k];
+			if (c >= 0 && c < numOfComponents) f.states.at(c) = classStates[next++];
+		}
 	}
 	fixedSpecies_.push_back(f);
 }
@@ -436,11 +443,16 @@ bool MoleculeType::isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const
 	}
 	for (int e = 0; e < n_eqComp; e++) {
 		fixedClassStates_.clear();
-		for (int k = 0; k < eqCompSizes[e]; k++)
-			fixedClassStates_.push_back(mol->getComponentState(eqCompIndex[e][k]));
+		for (int k = 0; k < eqCompSizes[e]; k++) {
+			int c = eqCompIndex[e][k];
+			if (c >= 0 && c < numOfComponents) fixedClassStates_.push_back(mol->getComponentState(c));
+		}
 		sort(fixedClassStates_.begin(), fixedClassStates_.end());
-		for (int k = 0; k < eqCompSizes[e]; k++)
-			if (fixedClassStates_[k] != f.states[eqCompIndex[e][k]]) return false;
+		unsigned int next = 0;
+		for (int k = 0; k < eqCompSizes[e]; k++) {
+			int c = eqCompIndex[e][k];
+			if (c >= 0 && c < numOfComponents && fixedClassStates_[next++] != f.states[c]) return false;
+		}
 	}
 	return true;
 }

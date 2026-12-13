@@ -2009,6 +2009,14 @@ static bool processSingleSpecies(
 						 << " has a bond, which is not supported in NFsim."
 						 << " Only single-molecule fixed species with no bonds are supported." << endl;
 					return false;
+				} else if (found_population) {
+					// bngsim: one molecule carries a population species' whole
+					// count, and the top-up counts molecules, so it cannot hold one.
+					cerr << "ERROR: Fixed species '" << speciesName << "'"
+						 << (pSpec->Attribute("name") ? string(" (") + pSpec->Attribute("name") + ")" : string())
+						 << " is of a population molecule type, which is not supported in NFsim."
+						 << " Only fixed species of particle molecule types are supported." << endl;
+					return false;
 				} else {
 					TiXmlElement *pFirstMol = pListOfMol->FirstChildElement("Molecule");
 					if (pFirstMol && pFirstMol->Attribute("name")) {

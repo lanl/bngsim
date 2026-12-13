@@ -1,4 +1,4 @@
-From 962c97797982d6308b87f4cf401033a1e26f5d40 Mon Sep 17 00:00:00 2001
+From 55921b7947974f0d805878b947057162132a7906 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 13 Dec 2026 00:09:59 -0700
 Subject: [PATCH 23/23] bngsim: hold a fixed species as a species, not by its
@@ -29,16 +29,20 @@ molecule it makes, and takes out only molecules of the species when a
 rule made one more. NFinput refuses a fixed species with a bond (a
 molecule bonded to itself), as it refuses one of more than one
 molecule: the top-up counts and makes free molecules, so it cannot
-hold one.
+hold one. It refuses a fixed species of a population molecule type too:
+one molecule carries the whole population, and the top-up counts
+molecules, so a rule drained $P() 100 to 62 at t = 10. An equivalency
+class index that names no component, which addEquivalentComponents
+keeps out of indexToEqClass, is skipped where states are compared.
 
 A model whose fixed species are the only free species their types can
 form runs as it did, seed for seed.
 ---
  src/NFcore/NFcore.hh        | 34 +++++++++++------
- src/NFcore/moleculeType.cpp | 50 +++++++++++++++++++++---
+ src/NFcore/moleculeType.cpp | 62 +++++++++++++++++++++++++++---
  src/NFcore/system.cpp       | 76 ++++++++++++++++++-------------------
- src/NFinput/NFinput.cpp     | 26 ++++++++++++-
- 4 files changed, 128 insertions(+), 58 deletions(-)
+ src/NFinput/NFinput.cpp     | 34 ++++++++++++++++-
+ 4 files changed, 148 insertions(+), 58 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
 index 5925ee5..46906c0 100644
@@ -93,7 +97,7 @@ index 5925ee5..46906c0 100644
  			//set of variables to keep track of equivalent (aka symmetric) components
  			int n_eqComp;
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index 5d4169c..91ef5ed 100644
+index 5d4169c..b029576 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
 @@ -1,5 +1,6 @@
@@ -148,7 +152,7 @@ index 5d4169c..91ef5ed 100644
  {
  	init(name, compName, defaultCompState, possibleCompStates, isIntegerComponent, system);
  }
-@@ -406,6 +407,45 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
+@@ -406,6 +407,57 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
  
  
  
@@ -159,14 +163,21 @@ index 5d4169c..91ef5ed 100644
 +	f.states = states;
 +	f.count = count;
 +	f.compartment = comp;
++	// an index that names no component (addEquivalentComponents keeps
++	// such a one out of indexToEqClass) is skipped here and when matching
 +	vector <int> classStates;
 +	for (int e = 0; e < n_eqComp; e++) {
 +		classStates.clear();
-+		for (int k = 0; k < eqCompSizes[e]; k++)
-+			classStates.push_back(f.states.at(eqCompIndex[e][k]));
++		for (int k = 0; k < eqCompSizes[e]; k++) {
++			int c = eqCompIndex[e][k];
++			if (c >= 0 && c < numOfComponents) classStates.push_back(f.states.at(c));
++		}
 +		sort(classStates.begin(), classStates.end());
-+		for (int k = 0; k < eqCompSizes[e]; k++)
-+			f.states.at(eqCompIndex[e][k]) = classStates[k];
++		unsigned int next = 0;
++		for (int k = 0; k < eqCompSizes[e]; k++) {
++			int c = eqCompIndex[e][k];
++			if (c >= 0 && c < numOfComponents) f.states.at(c) = classStates[next++];
++		}
 +	}
 +	fixedSpecies_.push_back(f);
 +}
@@ -181,11 +192,16 @@ index 5d4169c..91ef5ed 100644
 +	}
 +	for (int e = 0; e < n_eqComp; e++) {
 +		fixedClassStates_.clear();
-+		for (int k = 0; k < eqCompSizes[e]; k++)
-+			fixedClassStates_.push_back(mol->getComponentState(eqCompIndex[e][k]));
++		for (int k = 0; k < eqCompSizes[e]; k++) {
++			int c = eqCompIndex[e][k];
++			if (c >= 0 && c < numOfComponents) fixedClassStates_.push_back(mol->getComponentState(c));
++		}
 +		sort(fixedClassStates_.begin(), fixedClassStates_.end());
-+		for (int k = 0; k < eqCompSizes[e]; k++)
-+			if (fixedClassStates_[k] != f.states[eqCompIndex[e][k]]) return false;
++		unsigned int next = 0;
++		for (int k = 0; k < eqCompSizes[e]; k++) {
++			int c = eqCompIndex[e][k];
++			if (c >= 0 && c < numOfComponents && fixedClassStates_[next++] != f.states[c]) return false;
++		}
 +	}
 +	return true;
 +}
@@ -287,7 +303,7 @@ index 6a7b9db..c595cbd 100644
  	}
  
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index 8f4fb55..3bfd83f 100644
+index 8f4fb55..1f8ac26 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
 @@ -1674,6 +1674,7 @@ static bool processSingleSpecies(
@@ -316,7 +332,7 @@ index 8f4fb55..3bfd83f 100644
  
  				//loop to create the actual molecules of this type
  				vector <Molecule *> currentM;
-@@ -1983,19 +1995,29 @@ static bool processSingleSpecies(
+@@ -1983,19 +1995,37 @@ static bool processSingleSpecies(
  				for (TiXmlElement *m = pListOfMol->FirstChildElement("Molecule"); m != nullptr; m = m->NextSiblingElement("Molecule")) {
  					molCount++;
  				}
@@ -333,6 +349,14 @@ index 8f4fb55..3bfd83f 100644
 +						 << (pSpec->Attribute("name") ? string(" (") + pSpec->Attribute("name") + ")" : string())
 +						 << " has a bond, which is not supported in NFsim."
 +						 << " Only single-molecule fixed species with no bonds are supported." << endl;
++					return false;
++				} else if (found_population) {
++					// bngsim: one molecule carries a population species' whole
++					// count, and the top-up counts molecules, so it cannot hold one.
++					cerr << "ERROR: Fixed species '" << speciesName << "'"
++						 << (pSpec->Attribute("name") ? string(" (") + pSpec->Attribute("name") + ")" : string())
++						 << " is of a population molecule type, which is not supported in NFsim."
++						 << " Only fixed species of particle molecule types are supported." << endl;
 +					return false;
  				} else {
  					TiXmlElement *pFirstMol = pListOfMol->FirstChildElement("Molecule");

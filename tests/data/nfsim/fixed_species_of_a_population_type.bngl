@@ -1,0 +1,27 @@
+# A fixed species of a population molecule type (the form a hybrid
+# particle-population model takes). NFsim keeps a population species' whole
+# count on one molecule, and its top-up of a fixed species counts molecules,
+# so it cannot hold one: NFsim refuses it when the XML is read. Before: the
+# rule drained it, P 81 at t = 1 and 62 at t = 10 for seed 1, where the
+# network holds it at 100.
+begin model
+begin parameters
+  k 0.05
+end parameters
+begin molecule types
+  P() population
+  B()
+end molecule types
+begin seed species
+  $P() 100
+  B() 0
+end seed species
+begin observables
+  Molecules Pn P()
+  Molecules Bn B()
+end observables
+begin reaction rules
+  P() -> B() k
+end reaction rules
+end model
+writeXML()

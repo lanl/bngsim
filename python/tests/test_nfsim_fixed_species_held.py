@@ -149,17 +149,29 @@ def test_a_fixed_species_is_held_without_complex_bookkeeping(
     assert np.all(runs["events"] > 0)
 
 
-def test_a_fixed_species_with_a_bond_is_refused(data_dir: Path) -> None:
-    # $A(a!1,b!1,s~0): a molecule bonded to itself. The top-up counts and
-    # makes free molecules, so it cannot hold it. Before: 100 unbonded A(s~0)
-    # were put back at the first firing (A0 191 at t = 1).
+@pytest.mark.parametrize(
+    ("fixture", "species", "why"),
+    [
+        # $A(a!1,b!1,s~0): a molecule bonded to itself. The top-up counts and
+        # makes free molecules, so it cannot hold it. Before: 100 unbonded
+        # A(s~0) were put back at the first firing (A0 191 at t = 1).
+        ("fixed_species_with_a_bond", "A(a!1,b!1,s~0)", "has a bond"),
+        # $P() 100 of a population type: one molecule carries the whole
+        # count, and the top-up counts molecules. Before: P() -> B() drained
+        # it to 62 at t = 10 (seed 1), where the network holds it at 100.
+        ("fixed_species_of_a_population_type", "P()", "population molecule type"),
+    ],
+)
+def test_a_fixed_species_the_top_up_cannot_hold_is_refused(
+    data_dir: Path, fixture: str, species: str, why: str
+) -> None:
     with (
-        NfsimSession(_xml(data_dir, "fixed_species_with_a_bond")) as nf,
+        NfsimSession(_xml(data_dir, fixture)) as nf,
         pytest.raises(SimulationError) as err,
     ):
         nf.initialize(seed=1)
     text = " ".join(str(err.value).split())
-    assert "A(a!1,b!1,s~0)" in text and "has a bond" in text, text
+    assert species in text and why in text, text
 
 
 def test_add_molecules_adds_them_in_the_default_state(data_dir: Path) -> None:

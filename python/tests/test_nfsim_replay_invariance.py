@@ -57,9 +57,9 @@ SEED = 1
 # compartments, and NFsim refuses the table of time itself), and 14 of the 15
 # fixtures added with it run (NFsim refuses local_function_negative_rate when
 # its rate goes negative). The four compartment fixtures #519 adds for the
-# compartment refusal's tripwire are refused. 119 of 170 with the seven
+# compartment refusal's tripwire are refused. 119 of 171 with the eight
 # fixtures for #2310's fixed species (113 of 163 before them): six run, and
-# fixed_species_with_a_bond is refused.
+# fixed_species_with_a_bond and fixed_species_of_a_population_type are refused.
 FIXTURES_THAT_RUN = 119
 
 

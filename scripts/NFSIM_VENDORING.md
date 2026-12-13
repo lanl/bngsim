@@ -371,8 +371,10 @@ Current carry topics:
   count and a compartment; the top-up counts the free molecules in exactly
   those states, the states of an equivalency class compared as a multiset,
   sets every state of a molecule it makes, and takes out only molecules of
-  the species. NFinput refuses a fixed species with a bond, as it refuses one
-  of more than one molecule. The fixtures are `fixed_species_*.bngl` under
+  the species. NFinput refuses a fixed species with a bond, or of a
+  population molecule type (one molecule carries the whole count, so a rule
+  drained `$P() 100` to 62), as it refuses one of more than one molecule. The
+  fixtures are `fixed_species_*.bngl` under
   `tests/data/nfsim/`. Upstream `master` (`1c45c85`) holds the type. Keep it
   until upstream holds a fixed species by its states
 
