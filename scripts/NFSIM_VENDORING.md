@@ -397,7 +397,8 @@ at sizes other than 1, `univ_synth`, and `test_compartment_XML` at volume 1), an
 so do binding between a volume and a membrane or within a membrane, function and
 local-function rate laws in a compartment, and a `set_param` of a rate constant
 before or after `initialize()`. Five kinds of case still run wrong, with the same
-numbers on upstream's own CLI:
+numbers on upstream's own CLI (RuleWorld/nfsim#184 for the first three,
+RuleWorld/nfsim#185 for the last two):
 
 - a species-level compartment (`@PM:`) on a pattern that matches a complex
   spanning a membrane is read as every molecule's compartment:
@@ -416,19 +417,20 @@ numbers on upstream's own CLI:
   know how and applies none.
 
 `test_what_the_compartment_refusal_keeps_out` in `test_nfsim_compartments.py`
-pins one fixture per kind; when a refresh makes it fail, run those fixtures and
-#1067's cases against BNG's network. The lift then requires a BioNetGen that
-writes `NumberPerQuantityUnit`, deletes the refusal, turns #1067's cases and the
-Validate models into value tests, and moves #854's compartment tests back to
-`NfsimSession`. It must settle two more things. NFsim refuses at load a rule of
-two reactants with no compartment written unless every compartment has size 1
-and no size parameter, and `NumberPerQuantityUnit` is unset or 1
-(`localfunc_endocytosis`, `test_compartment_XML` at volume 2), which reaches the
-user as a `SimulationError` from `initialize()`. And a `set_param` of a
-compartment's size reaches no volume factor in an `NfsimSession`
-(RuleWorld/bionetgen#347, RuleWorld/nfsim#105): `univ_synth` at volEC 20 gives
-B 86 against 174, so refuse that write. `Motivating_example_cBNGL` stays refused
-after the lift, for its two-bond components.
+pins one fixture per kind, so a refresh that brings in a fix for either upstream
+issue fails it; then run those fixtures and #1067's cases against BNG's network.
+The lift then requires a BioNetGen that writes `NumberPerQuantityUnit`, deletes
+the refusal, turns #1067's cases and the Validate models into value tests, and
+moves #854's compartment tests back to `NfsimSession`. It must settle two more
+things. NFsim refuses at load a rule of two reactants with no compartment
+written unless every compartment has size 1 and no size parameter, and
+`NumberPerQuantityUnit` is unset or 1 (`localfunc_endocytosis`,
+`test_compartment_XML` at volume 2), which reaches the user as a
+`SimulationError` from `initialize()`. And a `set_param` of a compartment's size
+reaches no volume factor in an `NfsimSession` (RuleWorld/bionetgen#347,
+RuleWorld/nfsim#105): `univ_synth` at volEC 20 gives B 86 against 174, so refuse
+that write. `Motivating_example_cBNGL` stays refused after the lift, for its
+two-bond components.
 
 Dropped carries that are now upstream include connectivity determinism,
 observable-output accessors, NFsim's library-build/export toggles, the old

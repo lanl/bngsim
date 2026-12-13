@@ -53,10 +53,11 @@ old compartment, and molecule transport moves a molecule bound to one in a
 compartment its new one does not touch, where BioNetGen makes no reaction. It
 multiplies zero-order synthesis by NumberPerQuantityUnit, which BioNetGen does
 not, and gives zero-order synthesis into two compartments one compartment's
-volume, where BioNetGen applies none. A narrower envelope kept missing cases
-before, so every compartment model stays refused. Drop this refusal when the
-vendored NFsim gets those right; ``test_what_the_compartment_refusal_keeps_out``
-fails first, and ``scripts/NFSIM_VENDORING.md`` lists the rest of the lift.
+volume, where BioNetGen applies none (RuleWorld/nfsim#184,
+RuleWorld/nfsim#185). A narrower envelope kept missing cases before, so every
+compartment model stays refused. Drop this refusal when the vendored NFsim
+carries fixes for those; ``test_what_the_compartment_refusal_keeps_out`` fails
+first, and ``scripts/NFSIM_VENDORING.md`` lists the rest of the lift.
 
 A local function tagged on a molecule the rule does not change is refused on
 both engines where the molecules the rule changes do not fix which molecule the

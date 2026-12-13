@@ -19,6 +19,9 @@ BioNetGen 2.9.4 writes NumberPerQuantityUnit into the XML
 * zero-order synthesis into two compartments runs at one compartment's volume,
   where BNG applies none.
 
+Reported upstream as RuleWorld/nfsim#184 (the first two) and
+RuleWorld/nfsim#185 (the last two).
+
 So NfsimSession and Simulator(method='nf') still refuse every model that
 declares compartments, naming them. #854's zero-order volume refresh is still
 tested through the core NfsimSimulator (test_nfsim_session.py,
