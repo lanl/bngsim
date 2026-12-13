@@ -33,7 +33,7 @@ from pathlib import Path
 
 import bngsim
 import pytest
-from bngsim import NfsimSession, UsageError
+from bngsim import ArgumentTypeError, NfsimSession, UsageError
 
 pytestmark = pytest.mark.skipif(
     not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
@@ -193,6 +193,28 @@ def test_a_limit_below_one_is_refused(entry, limit):
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(
+    ("limit", "error"), [(4.9, UsageError), ("6", ArgumentTypeError)], ids=["fraction", "string"]
+)
+def test_a_limit_that_is_not_a_whole_number_is_refused(entry, limit, error):
+    """Taken with int(), 4.9 was refused as a limit of 4, never passed, 5.9 ran
+    as 5, and "6" as 6."""
+    xml = str(CHAIN.with_suffix(".xml"))
+    with pytest.raises(error, match="traversal_limit"):
+        if entry == "session":
+            NfsimSession(xml, traversal_limit=limit)
+        else:
+            model = bngsim.Model.load(str(CHAIN.with_suffix(".net")))
+            bngsim.Simulator(model, method="nf", xml_path=xml, traversal_limit=limit)
+
+
+def test_a_whole_float_limit_is_that_limit():
+    with NfsimSession(str(CHAIN.with_suffix(".xml")), traversal_limit=5.0) as nf:
+        nf.initialize(seed=1)
+        assert nf.initialized
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize("limit", [5, 50])
 def test_a_limit_at_or_above_the_automatic_one_runs(entry, limit):
     assert ENTRIES[entry](CHAIN, traversal_limit=limit) == pytest.approx(_network(CHAIN), abs=BAND)
@@ -222,6 +244,21 @@ def test_a_model_that_does_not_load_fails_at_its_run_as_before():
     )
     with pytest.raises(bngsim.SimulationError):
         sim.run(t_span=(0, T_END), n_points=2, seed=1)
+
+
+def test_a_simulator_whose_model_loads_only_at_its_run_is_refused_there():
+    """The constructor's load stops at the molecule limit, below the XML's 200
+    complexes, so the run's load, at 40, makes the check. The run wraps a plain
+    RuntimeError in SimulationError and passes the UsageError up as it is,
+    though a UsageError is a RuntimeError too."""
+    model = bngsim.Model.load(str(CHAIN.with_suffix(".net")))
+    sim = bngsim.Simulator(
+        model, method="nf", xml_path=str(CHAIN.with_suffix(".xml")), gml=100, traversal_limit=4
+    )
+    model.set_concentration("A(c!1,s~U).B(c!2,t~0).C(l!1,r!3).C(l!3,r!2)", 40)
+    with pytest.raises(UsageError, match="below the limit NFsim sets for this model, 5") as info:
+        sim.run(t_span=(0, T_END), n_points=2, seed=1)
+    assert info.value.details["automatic_limit"] == 5
 
 
 def test_a_model_with_no_pattern_takes_any_limit(nfsim_empty_model_xml):

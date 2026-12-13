@@ -1080,6 +1080,14 @@ struct NfsimSimulator::Impl {
         // where the network gives 60 with A and B six bonds apart, and
         // rm_tlbr_rings binding several times the ligand an exact SSA does.
         // A suggestion still at its seed of -1 means the model has no pattern.
+        // NFsim drops a rule whose rate is 0 at the load, unless its rate is a
+        // parameter the caller may change; every parameter is changeable here
+        // (see changeable_parameters), since set_param can switch the rule on.
+        // So a '.' pattern or MoveConnected in a rule whose rate parameter is
+        // 0 sets no limit here, where the command line drops the rule and may
+        // set one; the limit such a rule needs must not be set without it.
+        // The size of every rule's pattern counts on both, whatever its rate:
+        // readPattern raises the suggestion before a rule is dropped.
         // The System is owned from here, so a refused limit does not leak it.
         std::unique_ptr<::NFcore::System> owner(system);
         whole_complex_traversal = system->needsWholeComplexTraversal();

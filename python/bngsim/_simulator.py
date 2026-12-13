@@ -1055,9 +1055,12 @@ class Simulator:
         ``-utl``: one more than the molecules in the model's largest pattern,
         or no limit where a rule or a ``Molecules`` observable has a pattern
         that joins molecules with ``.`` and no bond (``A().B()``), which can
-        match molecules any distance apart in a complex. A smaller limit
-        leaves the matches past it out of date, and the counts come out wrong
-        with no error: on a ring-forming model with the rule
+        match molecules any distance apart in a complex. Such a pattern in a
+        rule whose rate parameter is 0 at the load counts here, where the
+        command line drops the rule, since a parameter change can switch it
+        on. A smaller limit leaves the matches past it out of date, and the
+        counts come out wrong with no error: on a ring-forming model with the
+        rule
         ``L(r).R(l) -> L(r!1).R(l!1)``, ``-utl 5`` bound several times the
         ligand an exact SSA does. So a value below that limit raises
         :class:`~bngsim.UsageError`, as does any value where NFsim sets no
@@ -1708,6 +1711,7 @@ class Simulator:
                 )
             from bngsim._bngsim_core import NfsimSimulator
             from bngsim._network_free_checks import (
+                int_argument,
                 refuse_context_tags,
                 refuse_nfsim_compartments,
                 refuse_nfsim_rate_laws,
@@ -1729,7 +1733,7 @@ class Simulator:
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
             if gml is not None:
-                self._sim.set_molecule_limit(int(gml))
+                self._sim.set_molecule_limit(int_argument("gml", gml))
             if connectivity is not None:
                 self._sim.set_connectivity(bool(connectivity))
             if nfsim_v1143_compat:
@@ -1761,6 +1765,7 @@ class Simulator:
                 )
             from bngsim._bngsim_core import RuleMonkeySimulator
             from bngsim._network_free_checks import (
+                int_argument,
                 refuse_context_tags,
                 refuse_rulemonkey_compartments,
                 refuse_rulemonkey_unbonded_context,
@@ -1802,7 +1807,7 @@ class Simulator:
             warn_rulemonkey_diagnostics(self._sim, stacklevel=2)
             self._sim.set_reads_clock(reads_clock and not self._rm_clock_offset)
             if gml is not None:
-                self._sim.set_molecule_limit(int(gml))
+                self._sim.set_molecule_limit(int_argument("gml", gml))
             self._sim.set_block_same_complex_binding(bool(block_same_complex_binding))
         # Default solver options (ODE only)
         self._rtol = 1e-8

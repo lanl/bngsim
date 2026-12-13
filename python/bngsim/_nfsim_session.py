@@ -93,9 +93,12 @@ class NfsimSession:
         ``-utl``: one more than the molecules in the model's largest pattern,
         or no limit where a rule or a ``Molecules`` observable has a pattern
         that joins molecules with ``.`` and no bond (``A().B()``), which can
-        match molecules any distance apart in a complex. A smaller limit
-        leaves the matches past it out of date, and the counts come out wrong
-        with no error: on a ring-forming model with the rule
+        match molecules any distance apart in a complex. Such a pattern in a
+        rule whose rate parameter is 0 at the load counts here, where the
+        command line drops the rule, since a parameter change can switch it
+        on. A smaller limit leaves the matches past it out of date, and the
+        counts come out wrong with no error: on a ring-forming model with the
+        rule
         ``L(r).R(l) -> L(r!1).R(l!1)``, ``-utl 5`` bound several times the
         ligand an exact SSA does. So a value below that limit raises
         :class:`~bngsim.UsageError`, as does any value where NFsim sets no
@@ -175,6 +178,7 @@ class NfsimSession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
+            int_argument,
             refuse_context_tags,
             refuse_nfsim_compartments,
             refuse_nfsim_rate_laws,
@@ -190,7 +194,7 @@ class NfsimSession:
         refuse_nfsim_two_bonds(self._xml_path)
         self._core = NfsimSimulator(self._xml_path)
         if molecule_limit is not None:
-            self._core.set_molecule_limit(int(molecule_limit))
+            self._core.set_molecule_limit(int_argument("molecule_limit", molecule_limit))
         if connectivity is not None:
             self._core.set_connectivity(bool(connectivity))
         if v1143_compat:
@@ -226,8 +230,10 @@ class NfsimSession:
         limit : int
             Maximum number of molecules per molecule type.
         """
+        from bngsim._network_free_checks import int_argument
+
         self._require_alive()
-        self._core.set_molecule_limit(int(limit))
+        self._core.set_molecule_limit(int_argument("limit", limit))
 
     def set_param(self, name: str, value: float) -> None:
         """Set a parameter value and propagate to dependents.

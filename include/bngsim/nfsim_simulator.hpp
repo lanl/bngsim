@@ -293,6 +293,9 @@ class NfsimSimulator {
     /// has a pattern that joins molecules with '.' and no bond (``A().B()``,
     /// which can match molecules any distance apart in a complex), a rule
     /// moves a whole complex (MoveConnected), or the model has no pattern.
+    /// Such a '.' or MoveConnected in a rule whose rate parameter is 0 at the
+    /// load counts here, where the command line drops the rule, since
+    /// set_param() can switch it on.
     /// Loads the XML the first time it is called, unless a run or a session
     /// has loaded it already.
     std::optional<int> automatic_traversal_limit();

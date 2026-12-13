@@ -199,6 +199,7 @@ class RuleMonkeySession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
+            int_argument,
             refuse_context_tags,
             refuse_rulemonkey_compartments,
             refuse_rulemonkey_unbonded_context,
@@ -226,7 +227,7 @@ class RuleMonkeySession:
         refuse_rulemonkey_mixed_scope(self._core)
         warn_rulemonkey_diagnostics(self._core, stacklevel=2)
         if molecule_limit is not None:
-            self._core.set_molecule_limit(int(molecule_limit))
+            self._core.set_molecule_limit(int_argument("molecule_limit", molecule_limit))
         self._core.set_block_same_complex_binding(bool(block_same_complex_binding))
 
         self._core.set_reads_clock(bool(self._clock_readers) and not self._offset)
@@ -249,8 +250,10 @@ class RuleMonkeySession:
 
     def set_molecule_limit(self, limit: int) -> None:
         """Set the global molecule limit before initialization."""
+        from bngsim._network_free_checks import int_argument
+
         self._require_alive()
-        self._core.set_molecule_limit(int(limit))
+        self._core.set_molecule_limit(int_argument("limit", limit))
 
     def set_param(self, name: str, value: float) -> None:
         """Set a parameter value, before or after :meth:`initialize`.
