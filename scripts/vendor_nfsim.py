@@ -493,11 +493,13 @@ CARRY_QUEUE = (
             "t = 10 where the network holds it at 100, and a seeded C(s~1) beside it was taken "
             "out at the first firing. The top-up also made molecules in the states of one a "
             "rule had taken out. A fixed species with a bond, or of a population type, is "
-            "refused at load. Keep it until upstream holds a fixed species by its states."
+            "refused at load. holdFixedSpeciesAtTheirCounts() lets bngsim's session edits and "
+            "restores set the count held, as the network keeps a fixed species at a count an "
+            "action sets. Keep it until upstream holds a fixed species by its states."
         ),
         "commits": [
             {
-                "commit": "55921b7947974f0d805878b947057162132a7906",
+                "commit": "89e246ce11a701b234ed6d2929626bbae50e0b49",
                 "summary": "bngsim: hold a fixed species as a species, not by its molecule type",
             },
         ],

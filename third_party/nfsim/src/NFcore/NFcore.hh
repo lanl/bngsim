@@ -1517,6 +1517,12 @@ namespace NFcore
 			// (if f names one), and in f's states, the states of each
 			// equivalency class compared as a multiset
 			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
+			// hold each fixed species from now on at the count of its free
+			// molecules now: an edit of a running system, such as bngsim's
+			// add_species() or a restore of saved concentrations, sets the
+			// count held, as the network keeps a fixed species at a count an
+			// action sets
+			void holdFixedSpeciesAtTheirCounts();
 
 		protected:
 

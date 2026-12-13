@@ -239,7 +239,7 @@ Parameters and counts:
   session saves its state, takes the value and loads the state back, since
   RuleMonkey takes a parameter only while no session is live (issue #1482). The
   seed amounts are kept too, until the next `initialize()`: a
-  fixed (`$`) species stays at the amount it was seeded with (issue #2193).
+  fixed (`$`) species stays at the count it has (issue #2193).
   Refused, with nothing set, if the value is NaN or makes a parameter NaN
 - **`set_params(values)`** — Set several parameters from a mapping of names to
   values as one change, before or after initialization, in the same way. The

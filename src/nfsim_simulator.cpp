@@ -1873,6 +1873,18 @@ static void remove_molecule_from_running_system(::NFcore::System *system,
     mt->removeMoleculeFromRunningSystem(mol);
 }
 
+// An edit sets the count each fixed ($) species is held at from then on: the
+// count of its free molecules the edit leaves. The network keeps a fixed
+// species at a value set_concentration gives it; NFsim held one at its seeded
+// count and put an edited one back there at the next firing, so
+// set_species_count("C(s~0)", 50) on $C(s~0) 100 read 100 again at t = 1
+// (issue #2327, bngsim/carry-fixed-species-by-species).
+static void hold_fixed_species_at_their_counts(::NFcore::System *system) {
+    for (int i = 0; i < system->getNumOfMoleculeTypes(); ++i) {
+        system->getMoleculeType(i)->holdFixedSpeciesAtTheirCounts();
+    }
+}
+
 template <typename Edit>
 static void edit_with_held_observable_rates(::NFcore::System *system,
                                             std::optional<NfsimSessionStop> *stop, const char *call,
@@ -1920,6 +1932,7 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
             }
             add_molecule_to_running_system(system, mt, mol);
         }
+        hold_fixed_species_at_their_counts(system);
     };
     edit_with_held_observable_rates(system, &impl_->session_stopped_at, "add_molecules()",
                                     impl_->session_logical_time, suppress, edit);
@@ -1970,6 +1983,7 @@ void NfsimSimulator::Impl::add_species_as(const char *call, const std::string &p
             }
             add_molecule_to_running_system(session_system, resolved.mt, mol);
         }
+        hold_fixed_species_at_their_counts(session_system);
     };
     edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
                                     suppress, edit);
@@ -1992,6 +2006,7 @@ void NfsimSimulator::Impl::remove_species_as(const char *call, const std::string
             ::NFcore::Molecule *mol = matches[static_cast<size_t>(i)];
             remove_molecule_from_running_system(session_system, resolved.mt, mol);
         }
+        hold_fixed_species_at_their_counts(session_system);
     };
     edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
                                     suppress, edit);
@@ -2098,9 +2113,12 @@ void NfsimSimulator::restore_concentrations(const std::string &label) {
     // simulate()/step_to() re-samples (NFcore::System::resetConcentrations does
     // this too; SystemSnapshot::restore() alone does not).
     impl_->session_system->invalidateStepToCache();
+    // The state's counts are held from then on, as after an edit.
     nfsim_session_change(&impl_->session_stopped_at, "restore_concentrations()",
-                         impl_->session_logical_time, suppress,
-                         [&] { it->second->restore(impl_->session_system); });
+                         impl_->session_logical_time, suppress, [&] {
+                             it->second->restore(impl_->session_system);
+                             hold_fixed_species_at_their_counts(impl_->session_system);
+                         });
 }
 
 bool NfsimSimulator::has_saved_concentrations(const std::string &label) const {

@@ -658,6 +658,22 @@ def compartments(xml_path: str | Path) -> list[str]:
     ]
 
 
+def fixed_species(xml_path: str | Path) -> dict[str, str]:
+    """The fixed (``$``) seed species of *xml_path*: each one's ``<Species
+    id=>``, and its name without the ``$``. Empty when the file cannot be
+    parsed."""
+    root = _parse(xml_path)
+    if root is None:
+        return {}
+    return {
+        sp.get("id") or "": (sp.get("name") or "").lstrip("$")
+        for lst in root.iter()
+        if _local(lst.tag) == "ListOfSpecies"
+        for sp in _children(lst, "Species")
+        if _truthy_flag(sp.get("Fixed"))
+    }
+
+
 def refuse_rulemonkey_compartments(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* declares compartments.
 

@@ -6,6 +6,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -32,6 +33,13 @@ from bngsim._sample_times import (
 )
 
 logger = logging.getLogger("bngsim")
+
+
+def _molecule_type(species: str) -> str:
+    """The molecule type of a one-molecule species pattern, ``$`` and spaces
+    dropped: ``"C"`` for ``"$C(s~0)"``. Empty if it names none."""
+    match = re.match(r"\s*\$?\s*([A-Za-z_]\w*)", species)
+    return match.group(1) if match else ""
 
 
 def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
@@ -168,6 +176,8 @@ class RuleMonkeySession:
         "_clock_readers",
         "_start_unset",
         "_held_seeds",
+        "_fixed",
+        "_fixed_types",
         "_offset",
         "_t0",
         "_eval_symbols",
@@ -199,6 +209,7 @@ class RuleMonkeySession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
+            fixed_species,
             int_argument,
             refuse_context_tags,
             refuse_rulemonkey_compartments,
@@ -239,6 +250,12 @@ class RuleMonkeySession:
         # The seed amounts a change on the live session pinned where it moved
         # them, by <Species id=>, as the session was seeded (see _carry_across).
         self._held_seeds: dict[str, float] = {}
+        # The fixed ($) seed species, by <Species id=>, each as a pattern the
+        # core counts (see _hold_fixed_species).
+        self._fixed = fixed_species(self._xml_path)
+        # Their molecule types: an edit of no other type moves none (see
+        # _edits_a_fixed_type).
+        self._fixed_types = {_molecule_type(name) for name in self._fixed.values()}
 
         logger.debug("RuleMonkeySession created: %s", self._xml_path)
 
@@ -272,7 +289,7 @@ class RuleMonkeySession:
         random stream go across unchanged, and :attr:`seed` still reads the
         seed :meth:`initialize` used. So do the seed amounts, until the next
         :meth:`initialize` (issue #2193): a fixed (``$``) species stays held at
-        the amount it was seeded with, as on NFsim and in BNG2.pl's network
+        the count it has, as on NFsim and in BNG2.pl's network
         SSA, also through a :meth:`save_state` and :meth:`load_state` on this
         session, and a start that :meth:`initialize` left unset moves the seed
         state it made.
@@ -569,13 +586,24 @@ class RuleMonkeySession:
 
         A fractional *count* is rounded to the nearest integer (round-half-up,
         GH #51), matching bngsim SSA and the cold-start seed.
+
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
+        try:
+            self._core.add_molecules(mol_type, count)
+        except RuntimeError as e:
+            raise SimulationError(f"RuleMonkey add_molecules failed: {e}") from e
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
         self._start_unset = False
-        self._core.add_molecules(mol_type, count)
+        if mol_type in self._fixed_types:
+            self._hold_fixed_species()
 
     def get_parameter(self, name: str) -> float:
         """Return a parameter value from the loaded XML plus overrides."""
@@ -631,6 +659,12 @@ class RuleMonkeySession:
         count : int
             Number of instances to add. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51).
+
+        Notes
+        -----
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -643,6 +677,8 @@ class RuleMonkeySession:
         # After the call: one RuleMonkey refuses changes nothing, and leaves
         # an unset start as it was (see _place_segment).
         self._start_unset = False
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def remove_species(self, pattern: str, count: int) -> None:
         """Remove exact BNGL species instances from the live RuleMonkey session.
@@ -655,16 +691,26 @@ class RuleMonkeySession:
             Number of instances to remove. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51). Raises if
             fewer than *count* copies are live.
+
+        Notes
+        -----
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
-        self._start_unset = False
         try:
             self._core.remove_species(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey remove_species failed: {e}") from e
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
+        self._start_unset = False
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def set_species_count(self, pattern: str, count: int) -> None:
         """Set the live count for an exact BNGL species pattern.
@@ -675,6 +721,10 @@ class RuleMonkeySession:
         :meth:`bngsim.NfsimSession.set_species_count`; PyBioNetGen's
         ``_apply_nfsim_concentration_changes`` probes this method via
         ``getattr`` to propagate ``setConcentration`` to ``rm`` runs.
+
+        A fixed (``$``) species is held from then on at the count the edit
+        leaves, as the network keeps one at a value ``set_concentration``
+        gives it (issue #2327).
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -687,6 +737,8 @@ class RuleMonkeySession:
         # After the call: one RuleMonkey refuses changes nothing, and leaves
         # an unset start as it was (see _place_segment).
         self._start_unset = False
+        if self._edits_a_fixed_type(pattern):
+            self._hold_fixed_species()
 
     def evaluate(self, expr: str, overrides: dict[str, float] | None = None) -> float:
         """Evaluate a BNG expression against the live session's current state.
@@ -846,9 +898,10 @@ class RuleMonkeySession:
 
         Notes
         -----
-        RuleMonkey holds a fixed (``$``) species at its seed amount, which it
-        reads again here from the session's parameters, or from the amounts a
-        change after :meth:`initialize` kept (see :meth:`set_param`).
+        A fixed (``$``) species is held from then on at the count the snapshot
+        holds, as after an edit (issue #2327). RuleMonkey holds one at its seed
+        amount, which it reads again here, so the session pins the amount of
+        each whose count differs.
         """
         self._require_alive()
         try:
@@ -877,6 +930,7 @@ class RuleMonkeySession:
         self._initialized = True
         self._seed = None
         self._start_unset = False
+        self._hold_fixed_species()
         logger.debug("RuleMonkeySession state loaded from %s", path)
 
     @property
@@ -917,7 +971,9 @@ class RuleMonkeySession:
         else:
             self._core.initialize(seed, t_start if self._clock_readers else 0.0)
 
-    def _carry_across(self, change: Callable[[], None]) -> None:
+    def _carry_across(
+        self, change: Callable[[], None], hold: dict[str, float] | None = None
+    ) -> None:
         """Make *change*, which RuleMonkey takes only while no session is live,
         on the live session: save its state, close it, make the change, and load
         the state back (issue #1482). The state is the core's, on the core's
@@ -931,6 +987,9 @@ class RuleMonkeySession:
         next event. And a start that initialize() left unset seeds again at the
         first segment's start (_place_segment), which must give the seed state
         initialize() made. :meth:`_seed_afresh` releases them.
+
+        *hold* pins more seed amounts, by ``<Species id=>``: the counts
+        :meth:`_hold_fixed_species` holds fixed species at.
 
         The file is checked before the session is closed, and a failed load
         leaves no session behind: the session is then uninitialized, with the
@@ -954,10 +1013,11 @@ class RuleMonkeySession:
                         for sid, amount in seeded.items()
                         if math.isfinite(amount) and amount >= 0.0 and now.get(sid) != amount
                     }
-                    if moved:
+                    if moved or hold:
                         # Only those: each pin costs every later change a pass
                         # over the parameters.
                         self._held_seeds.update(moved)
+                        self._held_seeds.update(hold or {})
                         self._core.set_species_amounts(self._held_seeds)
                     self._core.load_state(state)
                 except Exception as e:
@@ -969,6 +1029,41 @@ class RuleMonkeySession:
                         "session is no longer initialized: call initialize() to start it "
                         "again."
                     ) from e
+
+    def _edits_a_fixed_type(self, pattern: str) -> bool:
+        """Whether an edit of the species *pattern* can move a fixed species'
+        count. A fixed species is one free molecule (RuleMonkey refuses any
+        other), so an edit of a complex, of a molecule bonded to itself, or of
+        a molecule of another type cannot. :meth:`_hold_fixed_species` counts
+        each fixed species over the whole pool, which in a large pool costs
+        more than the edit itself."""
+        if not self._fixed_types or "." in pattern or "!" in pattern:
+            return False
+        return _molecule_type(pattern) in self._fixed_types
+
+    def _hold_fixed_species(self) -> None:
+        """Hold each fixed (``$``) species from now on at the count it has now,
+        after an edit or a load (issue #2327), as the network keeps a fixed
+        species at a value ``set_concentration`` gives it. RuleMonkey holds one
+        at its seed amount, which it reads at every load, and put an edited
+        one back at that amount at the next event. So the seed amount of each
+        fixed species whose count is not its amount is pinned at its count,
+        and the state carried across (see :meth:`_carry_across`)."""
+        if not self._fixed:
+            return
+        amounts = self._core.seed_amounts()
+        hold = {}
+        for sid, pattern in self._fixed.items():
+            try:
+                count = float(self._core.get_species_count(pattern))
+            except RuntimeError as e:
+                raise SimulationError(
+                    f"RuleMonkey could not count the fixed species {pattern!r}: {e}"
+                ) from e
+            if amounts.get(sid) != count:
+                hold[sid] = count
+        if hold:
+            self._carry_across(lambda: None, hold)
 
     def _advance_failed(self, what: str, e: RuntimeError) -> SimulationError:
         """The error for a segment or step that the core raised in. RuleMonkey
