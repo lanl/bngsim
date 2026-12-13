@@ -322,8 +322,9 @@ def _worker_row(tmp_path, monkeypatch, stem=STEM, bn_raises=None, rn_raises=None
         out.write_text("# faked\n")
         return out, 0.01, ""
 
-    def bn_ode_net(net_path, t_start, t_end, n_points, rtol, atol, codegen=None):
+    def bn_ode_net(net_path, t_start, t_end, n_points, rtol, atol, codegen=None, switches="live"):
         assert (t_start, t_end, n_points) == (0.0, 150.0, 301)
+        assert switches == "live"  # a spec that names no switches runs today's engine
         if bn_raises is not None:
             raise bngsim.SimulationError(bn_raises)
         return (*bn, {"config": {"codegen": False}})
