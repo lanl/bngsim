@@ -341,10 +341,12 @@ The third is issue #2319's, marked `BNGsim local carry (lanl/bngsim#2319)`.
   read; BNGsim's generated C uses neither. It is not reported upstream:
   reading the clock is right for a C compiler, and the lock is macOS's.
   `test_a_child_forked_while_a_thread_reads_the_clock_compiles` in the same
-  file fails on macOS while a compile reads the clock. The same issue's other
-  half is BNGsim's own: `MirJit` opens and closes c2mir's message stream
+  file fails on macOS while a compile reads the clock. The rest of the issue
+  is BNGsim's own: `MirJit` opens and closes c2mir's message stream
   (`open_memstream`, `fclose`, which take macOS's lock on its list of
-  `FILE`s) under a lock that a fork waits for.
+  `FILE`s) under a lock that a fork waits for, and a forked child makes its
+  own "C" locale for the numbers c2mir reads (`strtod` locks the locale
+  object; `include/bngsim/c_locale_numbers.hpp`).
 
 ### Past carries
 

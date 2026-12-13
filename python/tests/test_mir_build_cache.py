@@ -469,7 +469,7 @@ def test_a_forked_child_keeps_the_modules_and_forgets_compiles_under_way(tmp_pat
     assert done.stdout.strip().splitlines()[-1] == str([0] * 12), done.stdout
 
 
-_CLOCK_FORK_PROBE = textwrap.dedent(
+_NEIGHBOR_FORK_PROBE = textwrap.dedent(
     """
     import os, signal, sys, threading, time, warnings
     from bngsim import _bngsim_core as core
@@ -477,12 +477,12 @@ _CLOCK_FORK_PROBE = textwrap.dedent(
     warnings.simplefilter("ignore", DeprecationWarning)  # fork() with a thread running
     source = "double probe(double x) { return 2.0 * x; }"
     core._mir_jit_compile(source)
-    # Reads until the probe ends, past the last fork however slow the forks.
-    reader = threading.Thread(target=core._read_local_time, args=(600.0,), daemon=True)
-    reader.start()
-    time.sleep(0.1)  # in its loop, without Python's lock
+    # They read until the probe ends, past the last fork however slow the forks.
+    for _ in range(2):
+        threading.Thread(target=getattr(core, sys.argv[1]), args=(600.0,), daemon=True).start()
+    time.sleep(0.1)  # in their loops, without Python's lock
     children = []
-    for _ in range(12):
+    for _ in range(32):
         pid = os.fork()
         if pid == 0:
             signal.alarm(20)  # a child that waits forever ends, and fails
@@ -495,27 +495,30 @@ _CLOCK_FORK_PROBE = textwrap.dedent(
         children.append(pid)
     print([os.waitpid(pid, 0)[1] for pid in children])
     sys.stdout.flush()
-    os._exit(0)  # the reader is still reading
+    os._exit(0)  # the readers are still reading
     """
 )
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX-specific: needs fork()")
-def test_a_child_forked_while_a_thread_reads_the_clock_compiles():
-    """A child forked while another thread of its parent read the local time
-    compiles. On macOS that thread held the time zone's lock, which the child
-    never gets back, and c2mir read the clock (for __DATE__ and __TIME__) in
-    every compile, so the child waited for the lock forever (here, until its
-    alarm ended it). A thread starting a compile reads the clock too, which is
-    how the test above hung now and then (issue #2319)."""
+@pytest.mark.parametrize("reader", ["_read_local_time", "_read_numbers"])
+def test_a_child_forked_while_a_thread_reads_compiles(reader):
+    """A child forked while another thread of its parent read the local time,
+    or read a number in bngsim's "C" locale, compiles. On macOS that thread
+    held a lock the child never gets back: the time zone's, which c2mir took
+    in every compile (for __DATE__ and __TIME__), so the child waited for it
+    forever (here, until its alarm ended it); or the locale's, which c2mir
+    takes for each number it reads, so the child's first number ended it
+    (SIGILL). A thread starting a compile reads both, which is how the test
+    above hung now and then (issue #2319)."""
     done = subprocess.run(
-        [sys.executable, "-c", _CLOCK_FORK_PROBE],
+        [sys.executable, "-c", _NEIGHBOR_FORK_PROBE, reader],
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert done.returncode == 0, done.stderr[-2000:]
-    assert done.stdout.strip().splitlines()[-1] == str([0] * 12), done.stdout
+    assert done.stdout.strip().splitlines()[-1] == str([0] * 32), done.stdout
 
 
 # ── The default route without a C compiler (issue #2167) ─────────────────────

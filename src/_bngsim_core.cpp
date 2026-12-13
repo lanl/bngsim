@@ -4695,6 +4695,29 @@ PYBIND11_MODULE(_bngsim_core, m) {
         py::arg("seconds"),
         "Read the local time over and over for `seconds`, without Python's lock, and return how "
         "many times: a thread for a test to fork beside (issue #2319). Internal.");
+    // Issue #2319: a thread that reads numbers in bngsim's "C" locale, for a
+    // test to fork beside. macOS locks a locale object while strtod reads a
+    // number in it, and a child forked while another thread held that lock has
+    // it locked for good.
+    //
+    // Internal — the leading underscore is the contract.
+    m.def(
+        "_read_numbers",
+        [](double seconds) {
+            py::gil_scoped_release unlocked;
+            const auto end =
+                std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+            long long reads = 0;
+            while (std::chrono::steady_clock::now() < end) {
+                volatile double read = bngsim::c_strtod("0.1", nullptr);
+                (void)read;
+                ++reads;
+            }
+            return reads;
+        },
+        py::arg("seconds"),
+        "Read a number in the \"C\" locale over and over for `seconds`, without Python's lock, and "
+        "return how many times: a thread for a test to fork beside (issue #2319). Internal.");
     py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
         m, "_LoadedLibrary",
         "A compiled model library loaded from a path and kept loaded while this object lives, "
