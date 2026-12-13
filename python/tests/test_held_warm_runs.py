@@ -221,6 +221,40 @@ def test_a_run_moving_a_parameter_its_plan_reads_works_its_plan_out(tmp_path, wo
         assert worked(runs.sim) == plans
 
 
+def test_a_pulse_moved_is_stopped_on_where_it_now_is(tmp_path, worked):
+    """A Gaussian pulse narrower than the solver's step is stopped on at its
+    centre, which no switch reads, only the schedule's stops. Moved from 25
+    to 30, the plan is worked out again and the run stops on it there: Z
+    takes the pulse's whole area, 0.5, in each run."""
+    text = _net(
+        "0.5*kx/((w/4)*sqrt(_pi))*exp(-((time()-c25)/(w/4))^2)",
+        params="    4 kx 1\n    5 w 0.003\n    6 c25 25\n",
+    )
+    runs = _Runs(tmp_path, text)
+    for centre, plans in ((25.0, 1), (30.0, 2), (25.0, 2)):
+        res = runs.run({"c25": centre}, t_span=(0.0, 50.0), n_points=3, rtol=1e-10, atol=1e-12)
+        assert _z(res)[-1] == pytest.approx(0.5, rel=1e-8)
+        assert worked(runs.sim) == plans
+
+
+def test_a_derived_parameter_pinned_where_a_plan_was_kept_has_a_plan_of_its_own(tmp_path, worked):
+    """d = 2c times the switch: dZ/dc = -2·k1 from d on while d follows c,
+    and 0 once set_param pins it (issue #188). d pinned at 1.6, the value it
+    was derived to in a run whose plan was kept, reads the same parameter
+    values as that run, but its schedule's dT/dc is 0, not 2: the plans
+    kept are dropped where which derived parameters follow their
+    expressions changes."""
+    text = _net("if(time()>d,k1,0)", params="    4 d 2*c\n").replace("1 c 1.5", "1 c 0.8")
+    runs = _Runs(tmp_path, text, columns=("c",))
+    for settings, d, dd_dc in (({}, 1.6, 2.0), ({"c": 0.85}, 1.7, 2.0), ({"d": 1.6}, 1.6, 0.0)):
+        res = runs.run(settings)
+        assert float(runs.model.get_param("d")) == d
+        t = np.asarray(res.time)
+        S = np.asarray(res.sensitivities)
+        np.testing.assert_allclose(S[:, 1, 0], -2.0 * dd_dc * (t >= d), rtol=0, atol=1e-12)
+    assert worked(runs.sim) == 3
+
+
 def test_each_span_keeps_a_plan_of_its_own(tmp_path, worked):
     """Runs alternating between two spans are each given their span's plan.
     Eight plans are kept: a ninth span's plan takes the place of the
