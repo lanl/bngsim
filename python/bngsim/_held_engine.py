@@ -33,10 +33,13 @@ import copy
 import functools
 import math
 import re
+import struct
 import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
 
@@ -66,6 +69,11 @@ _TWO_STATE = frozenset(("compare", "truth", "equal", "not_equal"))
 
 #: Where a slot holds a switch (bngsim._held._HELD_WHERE).
 _HELD_WHERE = ("function", "parameter")
+
+#: How many plans an engine keeps for reuse: a fit that runs one Simulator
+#: over several protocols (each its own span or start) alternates between as
+#: many.
+_PLANS_KEPT = 8
 
 #: The Python-side state of a Model that describes how its rows are reported
 #: and where it stands, carried from the model given to its held copy: the
@@ -202,6 +210,21 @@ class HeldEngine:
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
         _carry(model, self.model)
+        # The held copy and the model its probes read are copies of the model
+        # given: its parameters in its order, the held copy's slots after them.
+        src = model._core
+        self._param_names = tuple(src.param_names)
+        n = len(self._param_names)
+        for core in (self.model._core, held._live):
+            if tuple(core.param_names[:n]) != self._param_names:
+                raise RuntimeError("the held copy's parameters are not the model's, in its order")
+        self._carried = ~np.asarray(src.param_is_internal, dtype=bool)
+        self._passes = int(self._carried.sum()) + 2
+        #: The order the carried parameters are written in, for the flags it
+        #: was made for (:meth:`_carry_params`).
+        self._order: tuple[list[bool], np.ndarray, int] | None = None
+        self._plan_reads = _plan_reads(src, table, self.schedule)
+        self._plans: dict[tuple, Any] = {}
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
@@ -224,17 +247,68 @@ class HeldEngine:
         ``n_ic`` initial-value columns after them. Each flip of a switch the
         right-hand side reads then carries its crossing's τ = ∂t*/∂p per
         column, from the schedule's exact derivative trees (contract G5): the
-        jump of the columns there is ``(f⁻ - f⁺)·τ``."""
+        jump of the columns there is ``(f⁻ - f⁺)·τ``.
+
+        A plan is worked out once for what it reads (:meth:`_plan_key`) and
+        kept: a run that reads the same is given the plan kept."""
+        self._refresh_schedule()
+        y = [float(v) for v in state]
+        columns = list(columns)
+        key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic)
+        kept = self._plans.get(key) if key is not None else None
+        if kept is not None:
+            return kept
+        out = self._work_out(t_start, t_end, y, check, columns, n_ic)
+        if key is not None:
+            if len(self._plans) >= _PLANS_KEPT:
+                del self._plans[next(iter(self._plans))]
+            self._plans[key] = out
+        return out
+
+    def _plan_key(self, t_start, t_end, y, columns, n_ic) -> tuple | None:
+        """What a plan reads, as bytes where it is numbers: the run's span, its
+        columns, and the values of the parameters the plan reads
+        (:func:`_plan_reads`) on the model its schedule and probes are read
+        on; the state where it reads that. ``None`` where the plan reads what
+        it cannot name, and is worked out every run. The same bytes are the
+        same doubles, -0.0 and each NaN apart, so two runs with one key are
+        given one plan. Which derived parameters follow their expressions is
+        not in it: where that changes, the schedule is worked out again and
+        the plans kept are dropped (:meth:`_refresh_schedule`)."""
+        reads = self._plan_reads
+        if reads is None:
+            return None
+        positions, reads_state = reads
+        live = self.held._live
+        key: tuple = (
+            struct.pack("dd", t_start, t_end),
+            live.get_param_values()[positions].tobytes(),
+            tuple(columns),
+            int(n_ic),
+        )
+        schedule = self.schedule
+        if reads_state or schedule.clocks:
+            key += (np.asarray(y, dtype=float).tobytes(),)
+        if columns and schedule.ic_derivs:
+            # Where the schedule reads a crossing's derivative in a species'
+            # initial value: whether the start is still that value.
+            key += (
+                np.asarray(y, dtype=float).tobytes(),
+                np.asarray(live.get_initial_state(), dtype=float).tobytes(),
+                bool(getattr(live, "ic_baseline_saved", False)),
+                tuple(int(i) for i in getattr(live, "ic_superseded_species", ())),
+            )
+        return key
+
+    def _work_out(self, t_start, t_end, y, check, columns, n_ic):
+        """The plan of a run, worked out (:meth:`plan`)."""
         from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
 
         out = HeldPlan()
         n = len(self.slots)
-        self._refresh_schedule()
         if n == 0 and not self.schedule.pulses:
             return out
         live = self.held._live
-        y = [float(v) for v in state]
-        columns = list(columns)
         ev = self.schedule.evaluate(
             live,
             t_start,
@@ -335,6 +409,8 @@ class HeldEngine:
         if now != self._schedule_for:
             self.schedule = _schedule_of(self.source, self.held.table)
             self._schedule_for = now
+            self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
+            self._plans.clear()
 
     def _value_on(self, k, a, b, crossing, j, values, touches, probe) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
@@ -392,16 +468,15 @@ class HeldEngine:
         on_end = [k for k in range(n) if times[k] and times[k][-1] == t_end]
         if not on_end:
             return out
-        wanted = {self.slots[k].switch for k in on_end}
+        wanted = frozenset(self.slots[k].switch for k in on_end)
         # Looked for over a span as long as the run's, halved while a slot's
         # switch crosses past the schedule's budget there: any time after the
         # end and before the next crossing reads the side after the end.
+        # Only those slots' switches are evaluated.
         span = t_end - t_start
-        while True:
-            far = t_end + span
-            if not math.isfinite(far) or not far > t_end:
-                far = math.nextafter(t_end, math.inf)
-            ev = self.schedule.evaluate(
+
+        def evaluate(far: float, switch_ids: frozenset[int] | None):
+            return self.schedule.evaluate(
                 live,
                 t_end,
                 far,
@@ -410,12 +485,20 @@ class HeldEngine:
                 include_non_rhs=True,
                 include_triggers=False,
                 include_touches=True,
+                switch_ids=switch_ids,
             )
+
+        while True:
+            far = t_end + span
+            if not math.isfinite(far) or not far > t_end:
+                far = math.nextafter(t_end, math.inf)
+            ev = evaluate(far, wanted)
             over = {ob.switch_id for ob in ev.over_budget} & wanted
             if not over:
                 break
             if far == math.nextafter(t_end, math.inf):
-                self._refuse_over_budget(ev, t_end, far)
+                # Refused by the first switch over the budget there, of all.
+                self._refuse_over_budget(evaluate(far, None), t_end, far)
             span /= 2
         nxt: dict[int, float] = {}
         for c in ev.crossings:
@@ -469,58 +552,76 @@ class HeldEngine:
         given takes and what still differs is written again, until both
         models hold what the model given holds, or a pass changes nothing: a
         slot left on the other side would pin ``kd`` at the value carried
-        over it, and drop its column's chain rule."""
+        over it, and drop its column's chain rule.
+
+        The three models hold one list of parameters in one order (the held
+        copy's slots after it), so each is read whole and compared by
+        position, and only the parameters that differ are written. A derived
+        parameter that differs only until what it reads is written is passed
+        over: written, it would be left as it is."""
         src = self.source._core
-        want = [
-            (name, bool(derived), float(v))
-            for name, internal, derived, v in zip(
-                src.param_names,
-                src.param_is_internal,
-                src.param_is_expression,
-                src.get_param_values(),
-                strict=True,
-            )
-            if not internal
-        ]
-        # The parameters set, then the derived ones, so that a derived
-        # parameter is written once what it reads is.
-        want.sort(key=lambda w: w[1])
+        values = src.get_param_values()
+        flags = src.param_is_expression
+        n = len(values)
+        at_nan = np.isnan(values)
+        nan = at_nan if at_nan.any() else None
+        order, n_set = self._write_order(flags)
         cores = (self.model._core, self.held._live)
-
-        def held() -> list[dict[str, tuple[bool, float]]]:
-            return [
-                {
-                    n: (bool(d), float(v))
-                    for n, d, v in zip(
-                        c.param_names, c.param_is_expression, c.get_param_values(), strict=True
-                    )
-                }
-                for c in cores
-            ]
-
-        def same(a, b) -> bool:
-            return all(
-                x.keys() == y.keys()
-                and all(x[n][0] == y[n][0] and _same(x[n][1], y[n][1]) for n in x)
-                for x, y in zip(a, b, strict=True)
-            )
-
         before = None
-        for _ in range(len(want) + 2):
+        for _ in range(self._passes):
             self._fill_slots()
-            now = held()
-            if before is not None and same(now, before):
+            now = [(c.param_is_expression, c.get_param_values()) for c in cores]
+            stale = np.zeros(n, dtype=bool)
+            for f, v in now:
+                differs = v[:n] != values
+                if nan is not None:
+                    differs &= ~(nan & np.isnan(v[:n]))
+                if f[:n] != flags:
+                    differs |= np.asarray(f[:n], dtype=bool) != np.asarray(flags, dtype=bool)
+                stale |= differs
+            stale &= self._carried
+            if not stale.any():
                 return
-            stale = [
-                (name, v)
-                for name, derived, v in want
-                if any(h[name][0] != derived or not _same(h[name][1], v) for h in now)
-            ]
-            if not stale:
+            if before is not None and all(
+                f == bf and np.array_equal(v, bv, equal_nan=True)
+                for (f, v), (bf, bv) in zip(now, before, strict=True)
+            ):
                 return
-            for name, v in stale:
-                self.held.set_param(name, v)
+            first = order[:n_set][stale[order[:n_set]]]
+            then = order[n_set:][stale[order[n_set:]]]
+            for i in first:
+                self.held.set_param(self._param_names[i], float(values[i]))
+            if len(first) and len(then):
+                # A derived parameter that reads what was just written is
+                # derived again on both models, and may now hold the model
+                # given's value, following its expression: written that value
+                # it would be left as it is, and it is passed over. Up to the
+                # first that still differs: written, it may move the ones
+                # after it. (Read one by one: few are, and an array of the
+                # flags would cost more than the writes it saves.)
+                (f0, v0), (f1, v1) = ((c.param_is_expression, c.get_param_values()) for c in cores)
+                passed = 0
+                for i in then:
+                    want = values[i]
+                    if not (f0[i] and f1[i] and v0[i] == want and v1[i] == want):
+                        break
+                    passed += 1
+                then = then[passed:]
+            for i in then:
+                self.held.set_param(self._param_names[i], float(values[i]))
             before = now
+
+    def _write_order(self, flags: list[bool]) -> tuple[np.ndarray, int]:
+        """The positions of the parameters carried in the order they are
+        written, and how many lead it: the parameters set, then the derived
+        ones, so that a derived parameter is written once what it reads is.
+        Kept for the model given's ``flags``."""
+        if self._order is None or self._order[0] != flags:
+            derived = np.asarray(flags, dtype=bool)
+            set_first = np.flatnonzero(self._carried & ~derived)
+            order = np.concatenate((set_first, np.flatnonzero(self._carried & derived)))
+            self._order = (list(flags), order, len(set_first))
+        return self._order[1], self._order[2]
 
     def _fill_slots(self) -> None:
         """Set every slot to the side today's comparison gives where the
@@ -625,9 +726,104 @@ def _schedule_of(model: Model, table):
     return schedule
 
 
-def _attachment(core) -> tuple[bool, ...]:
+def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
+    """What a plan of a run on ``core``'s model reads: the positions of the
+    parameters whose values its schedule and its probes read, and whether
+    they read the state. ``None`` where the schedule reads a value no
+    parameter gives and that the plan does not set first: a function's, an
+    observable's or a species' as it stands, or a delay.
+
+    The probes are each switch's condition, read with the functions and
+    observables evaluated at the time and state they are read at, and the
+    schedule's trees are read at the parameters' values. So what they read
+    is followed through every function and table index to the parameters
+    and the state. A derived parameter is read as the value it holds, which
+    the model the plan is read on derives again as what it reads is set
+    (:meth:`HeldEngine._carry_params`)."""
+    from ._expr_tree import Call, Delay, ExpressionSyntaxError, Sym, parse
+    from ._switch_table import ModelText
+
+    text = ModelText.of(core)
+    names = list(core.param_names)
+    position = {n: i for i, n in enumerate(names)}
+    functions = dict(text.functions)
+    observables = frozenset(n for n, _ in text.observables)
+    bodies = {n: e for n, e in functions.items() if e}
+    tables = {f"tfun_{t.name}": t for t in text.tables}
+    symbols = frozenset(names) | observables | frozenset(functions)
+
+    def read(tree) -> tuple[set[str], bool]:
+        """The names a tree reads, and whether it holds what reads as state."""
+        found: set[str] = set()
+        other = False
+        for node in _walk_once(tree):
+            if isinstance(node, Delay) or isinstance(node, Call) and node.args:
+                other = True
+            elif isinstance(node, (Sym, Call)):
+                found.add(node.name)
+        return found, other
+
+    def stands(name: str) -> bool:
+        """Whether a name's value is read as it stands: a function's, an
+        observable's or a species', which the schedule does not set first."""
+        return name in functions or name not in position and name not in tables
+
+    todo: list[str] = []
+    for _, tree in schedule.all_trees():
+        found, other = read(tree)
+        if other or any(stands(n) for n in found):
+            return None
+        todo.extend(found)
+    reads_state = False
+    for s in table:
+        for tree in (s.node, s.residual):
+            found, other = read(tree)
+            reads_state |= other
+            todo.extend(found)
+    seen_names: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        body = bodies.get(name)
+        if body:
+            try:
+                tree = parse(body, symbols=symbols)
+            except ExpressionSyntaxError:
+                return None
+            found, other = read(tree)
+            reads_state |= other
+            todo.extend(found)
+        if name in tables:
+            index = tables[name].index
+            if index is not None:
+                todo.append(index)
+        elif name not in position and name not in functions:
+            # An observable, a species, or a name the model does not declare.
+            reads_state = True
+    positions = sorted(position[n] for n in seen_names if n in position and n not in functions)
+    return np.asarray(positions, dtype=np.intp), reads_state
+
+
+def _walk_once(tree):
+    """Every node of ``tree``, a subtree it holds more than once read once:
+    an inlined tree shares its subtrees, and is walked in time linear in its
+    nodes."""
+    seen: set[int] = set()
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        stack.extend(node.children)
+
+
+def _attachment(core) -> list[bool]:
     """Which of ``core``'s parameters follow their expressions, as it is now."""
-    return tuple(bool(x) for x in core.param_is_expression)
+    return list(core.param_is_expression)
 
 
 def _tau(found: Sequence[tuple[float, ...]] | None, n_ic: int) -> list[float]:

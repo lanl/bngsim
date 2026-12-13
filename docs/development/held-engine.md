@@ -125,13 +125,37 @@ two values and no double between its crossings is refused.
 
 A crossing on the run's last row is followed past the end, over a span as long
 as the run's, so the row reads the side after it (D1 (a)). The span is halved
-while a switch crosses past the schedule's budget there.
+while a switch crosses past the schedule's budget there. Only the switches
+crossing on the end are evaluated there.
 
 The plan reads no SymPy. The schedule is evaluated in ExprTk, its τ included,
 and the probes are the live model's own evaluations. `test_held_engine.py` runs
 held runs, plain and with columns, with SymPy's every call counted, and there
 are none. (The kink check that refuses a sensitivity run before it, above,
 reads the model given's rate laws with SymPy, as on today's engine.)
+
+A run's plan is kept, and a later run that reads the same is given the plan
+kept instead of working one out (#2059). A fit or a sampler runs one Simulator
+again and again, at new parameter values each run. What a plan reads is
+`HeldEngine._plan_key`:
+
+- the run's span and its columns, of parameters and of initial values;
+- the values of the parameters the schedule's trees and the switches' probes
+  read, followed through functions and table indexes, on the model the probes
+  read. A derived parameter is read as the value it holds;
+- the start, where the schedule follows a clock or a probe reads the state;
+  and, where a column reads a crossing's derivative in a species' initial
+  value, the start and the initial state, so a run is given that plan only
+  while it still starts from that value.
+
+A run that moves only parameters the plan does not read, as a fit moves its
+rate constants, is given the plan kept. Where the schedule reads a value no
+parameter gives as it stands (a function's, an observable's or a species'), or
+a delay, the plan is worked out every run. Eight plans are kept, the oldest
+dropped first. All of them are dropped where which derived parameters follow
+their expressions changes, since the schedule is then made again.
+`test_held_warm_runs.py` checks each warm run to the bit against the same run
+on a Simulator built for it alone.
 
 ## The run loop
 
@@ -157,7 +181,8 @@ contract's terms:
 
 The loop stops on every instant and pulse stop it reaches. The run's
 `timeout=` covers the whole run, the plan included: the plan reads the clock as
-it is worked out, and the loop at each row and each stop. It never hands a run
+it is worked out (a plan kept is not worked out again), and the loop at each row
+and each stop. It never hands a run
 to today's engine, and today's `CvodeSimulator::run()` has no mode for it: both
 engines call the same setup, row and teardown helpers, which were moved out of
 the warm run for this.
@@ -318,7 +343,11 @@ function). A write pins or derives by the expression's value at the time, so
 the slots are set to the sides the model given takes and what still differs is
 written again, until the held copy and the model its probes read hold the
 model given's values and overrides: a slot left on the other side would pin the
-parameter at the value carried over it, and drop its column's chain rule. The
+parameter at the value carried over it, and drop its column's chain rule.
+Only what differs is written: the three models hold one list of parameters in
+one order, so each is read whole and compared by position. A derived parameter
+that differs only until what it reads is written, and is then derived again to
+the model given's value, is not written. The
 initial-value seeds are read on the model given once it stands where the held
 copy does, since `start="initial"` resets the copy.
 
