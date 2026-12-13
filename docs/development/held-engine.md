@@ -319,6 +319,9 @@ What later parts add to the interface:
   (`event_moves`).
 - **IDAS** (#2032, #2033). An integrator over the residual form, with its
   algebraic variables made consistent at each `restart`.
+- **Delays** (#525, #505). A record of past states that the integrator fills at
+  each step and keeps across `restart`, and that the right-hand side reads at
+  `t − τ_d` (the contract's "Beyond phase 3").
 
 ## The simulator
 

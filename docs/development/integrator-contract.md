@@ -924,7 +924,8 @@ right-hand side is infinite where it starts or ends, as `((t - on)/D)^0.1` and
 ## Beyond phase 3: delays and algebraic constraints
 
 Both are out of #1781's scope. The contract names what they will ask of the
-crossing handling, so that phase 3 does not shut them out.
+crossing handling and of the integrator's interface, so that phase 3 does not
+shut them out.
 
 **Delays** (#525 for SBML's `delay()`, #505 for BNGL; the SBML loader refuses
 `delay()` today, in `_check_unsupported_constructs`). A jump at `t*` in a delayed
@@ -932,6 +933,36 @@ input comes back at `t* + τ_d`, `t* + 2τ_d` and so on: a delay solver's breaki
 points. They are scheduled stops added during the run, which G2's scheduler must
 take, as it takes a stop an event moves. #1922 marks a switch that reads a
 delayed value.
+
+A delayed read also needs the solution at earlier times, which the interface
+does not give today: `restart` drops the solver's own step history (G4), and
+CVODES' dense output (`CVodeGetDky`) reaches back only over its last step. So a
+delay solver needs a record of past states:
+
+- each step the solver takes adds its interpolant, at the step's own order, so
+  that `x(t − τ_d)` is read to the run's accuracy. The record reaches back as
+  far as the largest delay, and older steps can be dropped;
+- a restart keeps the record. A crossing ends the solver's step history, not
+  the run's past;
+- where an instant jumps the state (an event's assignment), the record holds
+  both sides, `x⁻` and `x⁺`, at `t*`. A read at exactly `t*` takes the side of
+  the stretch it is made in: the stretch that ends at `t* + τ_d` reads `x⁻`,
+  and the one that starts there reads `x⁺`. So the jump comes back as a jump,
+  and that breaking point is a crossing in its own right, whose time moves with
+  `∂t*/∂p + ∂τ_d/∂p`;
+- the record holds the columns too, with both sides of each jump G5 gives them.
+  A column's equation gains a term in `s(t − τ_d)`, and where `τ_d` is itself a
+  column's parameter, one in `−ẋ(t − τ_d)·∂τ_d/∂p` (#525's second stage);
+- before the run's start, the record gives the model's value there (the initial
+  value, as the SBML test suite's references take it). A run that continues
+  another reads the earlier run's record, or is refused by name; it never reads
+  the initial value in its place.
+
+Only the integrator sees each step, so the record is the integrator's to keep,
+and the right-hand side reads it. This is a sketch for #525 and #505 to derive
+and test, not a guarantee. What phase 3 owes now is to leave room for it: the
+interface can gain the call that reads the record, and nothing in the run loop
+may take a restart to forget the past.
 
 **Algebraic constraints** (#2032 for SBML's algebraic rules and fast reactions on
 IDAS, #2033 for BNGL; lanl/ssys's GMA and S-system recasts need them too; bngsim
