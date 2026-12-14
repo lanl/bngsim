@@ -185,32 +185,34 @@ REFUSED = {
         for check in D.STEADY_METHODS
     },
 }
-# The held engine refuses these shapes by name (#2053, _held_check), plain and
-# with columns, until the phase-3 step that takes each: a switch on the counter
-# clock the triangles' and ramps' Tobs is, a switch on the state, and events.
+# The held engine refuses these shapes by name (#2053, _held_check) until the
+# phase-3 step that takes each: a switch on the state and events, plain and with
+# columns, and the columns on a switch on the counter clock the triangles' and
+# ramps' Tobs is, whose plain runs it takes (#2054).
+_CLOCK_SHAPES = (
+    "triangle-maxabs",
+    "triangle-maxabs-narrow",
+    "triangle-clamp",
+    "triangle-clamp-narrow",
+    "triangle-if",
+    "triangle-if-narrow",
+    "ramp-clamp",
+    "ramp-clamp-narrow",
+)
 HELD_REFUSED = {
+    **{(shape, "held_sens_vs_live"): "held.clock_switch" for shape in _CLOCK_SHAPES},
     **{
-        shape: "held.clock_switch"
-        for shape in (
-            "triangle-maxabs",
-            "triangle-maxabs-narrow",
-            "triangle-clamp",
-            "triangle-clamp-narrow",
-            "triangle-if",
-            "triangle-if-narrow",
-            "ramp-clamp",
-            "ramp-clamp-narrow",
-        )
+        (shape, check): "held.state_switch"
+        for shape in ("equality-dwell",)
+        for check in D.HELD_CHECKS
     },
-    "equality-dwell": "held.state_switch",
     **{
-        shape: "held.event"
+        (shape, check): "held.event"
         for shape in ("event-at-a-sample", "pulse-width-event", "pulse-width-event-midpulse")
+        for check in D.HELD_CHECKS
     },
 }
-REFUSED.update(
-    {(shape, check): "unsupported" for shape in HELD_REFUSED for check in D.HELD_CHECKS}
-)
+REFUSED.update(dict.fromkeys(HELD_REFUSED, "unsupported"))
 # Empty since #1254 was fixed (KLU's colored difference quotient steps on the
 # error weights); a newly found bug goes here.
 OPEN: dict[tuple[str, str], str] = {}
@@ -244,7 +246,7 @@ def test_each_path_gives_the_same_answer(shape, check):
     if expected is not None:
         assert v.status == expected, v
         if check in D.HELD_CHECKS:
-            assert v.extra["code"] == HELD_REFUSED[shape], v
+            assert v.extra["code"] == HELD_REFUSED[shape, check], v
     else:
         assert v.status in ("pass", "skip"), f"{v.status}: {v.note}"
 

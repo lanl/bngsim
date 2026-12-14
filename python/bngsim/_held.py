@@ -381,7 +381,9 @@ class _Build:
                 out = self._held_node(node, kids, parts)
             if truth is not None:
                 out = _slot(self.slots[truth.id].name)
-            if isinstance(node, If) and path in deciding:
+            elif isinstance(node, If) and path in deciding:
+                # An `if` its truth slot stands for reads neither arm, and
+                # has none to clamp.
                 out = self._clamp_arms(out, deciding[path])
             return out
 

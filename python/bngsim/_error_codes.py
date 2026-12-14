@@ -278,9 +278,11 @@ _CODES = (
     ErrorCode(
         "held.clock_switch",
         "NotSupportedError",
-        "``switches='held'`` was asked of a model with a switch on a counter clock, a "
-        "species that keeps time, which the held engine does not take yet.",
-        "Leave ``switches`` out. ``details['switch']`` and ``details['owner']`` name the switch.",
+        "A run on ``switches='held'`` asked for sensitivity columns on a model with a "
+        "switch on a counter clock, a species that keeps time. The held engine runs such "
+        "a model without columns, and does not give its columns yet.",
+        "Run without ``sensitivity_params`` and ``sensitivity_ic``, or leave ``switches`` "
+        "out. ``details['switch']`` and ``details['owner']`` name the switch.",
     ),
     ErrorCode(
         "held.state_switch",

@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each time switch's branch between crossings and stops on each one; its plan, its run loop, its forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each time and clock switch's branch between crossings and stops on each one; its plan, its run loop, its forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -14,9 +14,10 @@ exactly, flips the branch there and restarts the solver. The default,
 evaluation and finds crossings by root finding.
 
 It takes ODE runs, plain or with forward-sensitivity columns, of models whose
-switches read the time and the parameters. Switches on a clock or on the state,
-and events, come in later parts. What the engine does not take yet is refused
-by name, never run on today's engine in its place.
+switches read the time and the parameters, and plain runs of models whose
+switches read a counter clock (#2054). The columns on a clock switch, switches
+on the state, and events come in later parts. What the engine does not take
+yet is refused by name, never run on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -60,7 +61,9 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 
 The held engine takes a model whose switches, in functions and derived
 parameters, read the time and the parameters only, with or without
-forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`). A model
+forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`). It takes
+a switch on a counter clock (#1922's: a species no reaction consumes, made at
+constant rates) in plain runs. A model
 with no switch at all runs on it as on today's engine, to the bit: the same
 rows, the same columns and the same solver counts.
 
@@ -69,9 +72,9 @@ whose code says why:
 
 | code | what | where it will be taken |
 |---|---|---|
-| `held.clock_switch` | a switch on a counter clock | #2054 |
+| `held.clock_switch` | sensitivity columns on a model with a switch on a counter clock, refused when the run is asked for | #2054's second part |
 | `held.state_switch` | a switch on the state | #2055 |
-| `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`) | #2055, which brings roots |
+| `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`, and a switch whose nested conditions split into more branch combinations than the schedule takes apart) | #2055, which brings roots |
 | `held.event` | a model with events, or a switch in an event | #2056 |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
@@ -123,6 +126,37 @@ stretch is read at the start; a crossing that only touches its surface keeps
 the value; a switch with two sides takes the other one. A switch with more than
 two values and no double between its crossings is refused.
 
+A switch on a counter clock is placed as a time switch is (contract D7): the
+schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
++ r_i·(t − t_start)`, with its rate `r_i` read at the start
+(`CrossingSchedule.clock_rates`), and a probe reads each clock there at the
+time it is read. The branch flips on the stop whatever value the integrated
+clock holds there, so nothing nudges the clock onto its threshold.
+
+A probe reads a clock rounded once more than the schedule's crossing time is,
+so a crossing a few ulps before the run's end can leave the last stretch with
+its two reads on either side of the threshold, or both on the side before it.
+Where that stretch starts within one instant of the run's end, or the clocks
+move across it and each stays within one instant of its value at the end
+(both measured as `_switch_sensitivity._same_instant` measures two values of
+one counter clock, #737), the plan reads the stretch over the span to the
+slot's next crossing after the end, which is how it reads a crossing on the
+last row. On a model with no counter clock the probes read the time exactly,
+and the stretch is read where it is. Two reads that differ anywhere else are
+a crossing the schedule missed, and the run is refused.
+
+A switch can hold another in its expression: SBML's nested piecewise reads
+`piecewise(true, x >= 0.49, false)` as a truth, which holds its value until
+`x >= 0.49` crosses and has no crossing of its own, so the schedule calls it
+constant. A slot's stretches are split by its own switch's crossings and by
+those of every switch its expression holds; at a crossing that changes nothing,
+nothing flips. The same goes on the time alone: `floor(if(time()>p,1.5,0.5))`
+changes where its `if` crosses, at `t = p`, and nowhere else. A flip at an inner
+switch's crossing carries that crossing's τ, so `max(if(time()>1,1,0),
+if(time()>p,2,0))` gives its column in `p` there. Where two such crossings are a
+double apart and one of them is not the slot's own, the plan cannot tell the
+value between them and the run is refused.
+
 A crossing on the run's last row is followed past the end, over a span as long
 as the run's, so the row reads the side after it (D1 (a)). The span is halved
 while a switch crosses past the schedule's budget there. Only the switches
@@ -143,15 +177,17 @@ again and again, at new parameter values each run. What a plan reads is
 - the values of the parameters the schedule's trees and the switches' probes
   read, followed through functions and table indexes, on the model the probes
   read. A derived parameter is read as the value it holds;
-- the start, where the schedule follows a clock or a probe reads the state;
+- the start, where the schedule follows a clock or a probe reads the state
+  (the clocks, read where the run starts);
   and, where a column reads a crossing's derivative in a species' initial
   value, the start and the initial state, so a run is given that plan only
   while it still starts from that value.
 
 A run that moves only parameters the plan does not read, as a fit moves its
 rate constants, is given the plan kept. Where the schedule reads a value no
-parameter gives as it stands (a function's, an observable's or a species'), or
-a delay, the plan is worked out every run. Eight plans are kept, the oldest
+parameter gives as it stands (a function's, an observable's or a species',
+other than a counter clock's, which it reads at the run's start), or a delay,
+the plan is worked out every run. Eight plans are kept, the oldest
 dropped first. All of them are dropped where which derived parameters follow
 their expressions changes, since the schedule is then made again.
 `test_held_warm_runs.py` checks each warm run to the bit against the same run
@@ -319,6 +355,9 @@ What later parts add to the interface:
   (`event_moves`).
 - **IDAS** (#2032, #2033). An integrator over the residual form, with its
   algebraic variables made consistent at each `restart`.
+- **Delays** (#525, #505). A record of past states that the integrator fills at
+  each step and keeps across `restart`, and that the right-hand side reads at
+  `t − τ_d` (the contract's "Beyond phase 3").
 
 ## The simulator
 

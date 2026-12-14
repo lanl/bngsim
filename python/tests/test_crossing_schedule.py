@@ -1644,3 +1644,95 @@ def test_tracked_corpus_oracle() -> None:
         assert not row["emitter_errors"], f"{row['name']}: {row['emitter_errors']}"
         assert not row["times"]["missing"], f"{row['name']}: missing {row['times']['missing']}"
         assert not row["sens"]["mismatches"], f"{row['name']}: sens {row['sens']['mismatches']}"
+
+
+# ─── A residual past the branch cap (SIR_v5's yearly window) ─────────────────
+
+
+def _yearly_window(deep: bool) -> str:
+    """Z is made while ``time() <= t_start() + duration()``, the end of a
+    window SIR_v5 opens once a year, its start and its length each a
+    piecewise of the time: five pieces each (four-deep), or two each."""
+    if deep:
+        dur = "if(time()<t1,D1,if(time()<t2,D2,if(time()<t3,D3,if(time()<t4,D4,D4))))"
+        start = (
+            "if(time()<t1,t0+dt1,if(time()<t2,t1+dt2,if(time()<t3,t2+dt3,"
+            "if(time()<t4,t3+dt4,dt4))))"
+        )
+    else:
+        dur = "if(time()<t1,D1,D2)"
+        start = "if(time()<t1,t0+dt1,t1+dt2)"
+    return f"""\
+begin parameters
+    1 t0 0
+    2 t1 365
+    3 t2 730
+    4 t3 1096
+    5 t4 1461
+    6 dt1 118
+    7 dt2 101
+    8 dt3 132
+    9 dt4 140
+    10 D1 222.3
+    11 D2 237.6
+    12 D3 210.6
+    13 D4 202.5
+end parameters
+begin functions
+    1 duration() {dur}
+    2 t_start() {start}
+    3 w() if(time()<=(t_start()+duration()),1,0)
+end functions
+begin species
+    1 Z() 0
+end species
+begin reactions
+    1 0 1 w
+end reactions
+"""
+
+
+def test_a_residual_past_the_branch_cap_is_a_root_not_a_partial_schedule() -> None:
+    """Four-deep bounds split the window's residual into 25 branch
+    combinations, past the cap of 16. The residual was then solved unsplit, as
+    one smooth piece: the schedule gave the first time the window shuts,
+    t = 340.3, and none of the jumps where the year turns nor the later ends,
+    and called the switch placed, so the held engine held the window open. It
+    is now a root (``root_on_t``), which the held engine refuses by name.
+    Two-deep bounds (4 combinations) are split, and every crossing is placed:
+    the window shuts at 340.3, opens again where the year turns at 365 (its
+    end jumps to 703.6), and shuts at 703.6."""
+    deep = crossing_schedule(_load_net(_yearly_window(deep=True)))
+    (sw,) = [s for s in deep.switches if s.owner == "w"]
+    assert sw.form == "root_on_t"
+    assert "branch combinations" in sw.reason
+    assert sw.switch_id in deep.root_on_t
+
+    model = _load_net(_yearly_window(deep=False))
+    sched = crossing_schedule(model)
+    (sw,) = [s for s in sched.switches if s.owner == "w"]
+    assert sw.form != "root_on_t"
+    ev = sched.evaluate(model, 0.0, 1000.0, include_non_rhs=True)
+    times = sorted(float(c.time) for c in ev.crossings if c.switch_id == sw.switch_id)
+    assert times == pytest.approx([340.3, 365.0, 703.6], rel=1e-12)
+
+
+def test_jumps_not_collected_past_the_branch_cap_make_a_root(monkeypatch) -> None:
+    """Past the cap, ``_collect_if_jumps`` says the jumps are not known
+    (``None``), not that there are none (an empty list), and a switch whose
+    jumps are not known is a root. The two splits count branches alike, so
+    within the cap of the first the second never gives up; this guards a
+    change to one of them."""
+    from bngsim import _crossing_schedule as cs
+    from bngsim._expr_tree import parse
+
+    t = cs._T_VAR
+    node = parse(f"if({t}<10,1,if({t}<20,2,3)) - {t}")
+    assert cs._collect_if_jumps(node, t) is not None
+    assert cs._collect_if_jumps(node, t, max_branches=2) is None
+
+    model = _load_net(_yearly_window(deep=False))
+    monkeypatch.setattr(cs, "_collect_if_jumps", lambda *args, **kwargs: None)
+    (sw,) = [s for s in crossing_schedule(model).switches if s.owner == "w"]
+    assert sw.form == "root_on_t"
+    assert "branch combinations" in sw.reason

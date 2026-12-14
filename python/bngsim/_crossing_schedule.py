@@ -21,6 +21,7 @@ Nothing in the integrator reads this yet; phase 3.5 (#2052), 3.7 (#2054),
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -484,6 +485,26 @@ class CrossingSchedule:
             stop_budget=stop_budget,
             switch_ids=switch_ids,
         )
+
+    def clock_rates(
+        self, model, t_ref: float, state: Sequence[float] | None = None
+    ) -> dict[int, float]:
+        """Each made clock's rate ``r_i`` at ``(t_ref, state)``, by species
+        index, in stored species units: from there the clock follows
+        ``x_i(t) = x_i(t_ref) + r_i · (t − t_ref)`` until an event moves it
+        (contract D7). A held clock's rate is 0, and it is left out.
+
+        Evaluated in C++ ExprTk at ``model``'s live parameter values, as
+        :meth:`evaluate` is: a rate that reads a held clock reads it at
+        ``state`` (the live state where ``state`` is None)."""
+        made = [(i, c.rate) for i, c in sorted(self.clocks.items()) if c.made]
+        if not made:
+            return {}
+        core = getattr(model, "_core", model)
+        t_ref = float(t_ref)
+        with _observables_at(self, core, t_ref, state):
+            ev = _ExprTkEval(self, core, t_ref)
+            return {i: ev.scalar(rate) for i, rate in made}
 
 
 def _iter_switch_trees(sw: SwitchSchedule, prefix: str) -> Iterator[tuple[str, Node]]:
@@ -2162,10 +2183,12 @@ def _has_table_or_delay(node: Node, table_names: Mapping[str, TableSpec]) -> boo
 
 def _collect_if_jumps(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
-) -> list[tuple[Node, Node, Node, Node | None]]:
+) -> list[tuple[Node, Node, Node, Node | None]] | None:
     """Collect ``(cond_residual, expr_then, expr_else, outer_guard)`` triples for
     each ``If`` node split by :func:`_split_branches` whose branches may jump
-    across zero at the condition boundary."""
+    across zero at the condition boundary. ``None`` where splitting would
+    exceed ``max_branches``: the jumps are then not known, and an empty list
+    would say there are none."""
     jumps: list[tuple[Node, Node, Node, Node | None]] = []
     branches: list[tuple[Node, Node | None]] = [(node, None)]
     while True:
@@ -2225,7 +2248,7 @@ def _collect_if_jumps(
             for val, cond in pieces:
                 next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
             if len(next_branches) > max_branches:
-                return []
+                return None
         branches = next_branches
         if not changed:
             break
@@ -2239,7 +2262,8 @@ def _split_branches(
     into ``[(branch_expr, branch_guard_in_var), ...]``.
 
     If splitting would exceed ``max_branches``, returns ``[(node, None)]``
-    unsplit so downstream D11/root_on_t handles it cleanly.
+    unsplit, which still holds a split site: the caller makes such a residual
+    a root (``root_on_t``), since solving it as one piece misses its jumps.
     """
     branches: list[tuple[Node, Node | None]] = [(node, None)]
     while True:
@@ -4071,11 +4095,35 @@ def _schedule_zero_expr(
         eff_holds = "=="
     branches = _split_branches(expanded, _T_VAR)
 
+    def root_on_t(reason: str) -> SwitchSchedule:
+        return SwitchSchedule(
+            switch_id=switch_meta.id,
+            surface_id=switch_meta.surface,
+            where=switch_meta.where,
+            owner=switch_meta.owner,
+            construct=switch_meta.construct,
+            reads=switch_meta.reads,
+            kind=switch_meta.kind,
+            surfaces=switch_meta.surfaces,
+            holds=holds,
+            in_rhs=switch_meta.in_rhs,
+            clocks=switch_meta.clocks,
+            names=switch_meta.names,
+            form="root_on_t",
+            root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
+            reason=reason,
+        )
+
+    # A residual left unsplit still holds a piecewise part that reads the time:
+    # solved as one piece, it would give the crossings of a smooth stretch and
+    # none where a part jumps, and call the switch placed.
+    if len(branches) == 1 and _find_split_site(branches[0][0], _T_VAR) is not None:
+        return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
+
     all_terms: list[CrossingTerm] = []
     all_periodic: list[PeriodicFamily] = []
     all_sub_periodic: list[SubPeriodicFamily] = []
     all_numerical: list[NumericalBracket] = []
-    root_reason = ""
 
     for i, (b_expr, b_guard) in enumerate(branches):
         b_label = f"{label}b{i}" if len(branches) > 1 else label
@@ -4083,24 +4131,7 @@ def _schedule_zero_expr(
             ctx, b_expr, use_dt, uses_shift, eff_holds, b_guard, depth, switch_meta, b_label
         )
         if status == "root_on_t":
-            root_reason = reason
-            return SwitchSchedule(
-                switch_id=switch_meta.id,
-                surface_id=switch_meta.surface,
-                where=switch_meta.where,
-                owner=switch_meta.owner,
-                construct=switch_meta.construct,
-                reads=switch_meta.reads,
-                kind=switch_meta.kind,
-                surfaces=switch_meta.surfaces,
-                holds=holds,
-                in_rhs=switch_meta.in_rhs,
-                clocks=switch_meta.clocks,
-                names=switch_meta.names,
-                form="root_on_t",
-                root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
-                reason=root_reason,
-            )
+            return root_on_t(reason)
         all_terms.extend(terms)
         all_periodic.extend(per)
         all_sub_periodic.extend(subp)
@@ -4109,7 +4140,10 @@ def _schedule_zero_expr(
     # Also schedule jumps across zero at split boundaries of any `If` inside the
     # residual (e.g. `piecewise(t - 2, t > 5, t - 8) > 0` jumps -3 -> +3 at t=5).
     if len(branches) > 1 and eff_holds not in ("==", "!=") and depth < _MAX_BRACKET_DEPTH:
-        for ji, (cres, e_then, e_else, outer_g) in enumerate(_collect_if_jumps(expanded, _T_VAR)):
+        jumps = _collect_if_jumps(expanded, _T_VAR)
+        if jumps is None:
+            return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
+        for ji, (cres, e_then, e_else, outer_g) in enumerate(jumps):
             if eff_holds in (">", "<="):
                 flip = _or(
                     Logic("and", Compare(">", e_then, _ZERO), Compare("<=", e_else, _ZERO)),
@@ -4125,23 +4159,7 @@ def _schedule_zero_expr(
                 ctx, cres, use_dt, uses_shift, ">", jump_g, depth + 1, switch_meta, f"{label}j{ji}"
             )
             if status == "root_on_t":
-                return SwitchSchedule(
-                    switch_id=switch_meta.id,
-                    surface_id=switch_meta.surface,
-                    where=switch_meta.where,
-                    owner=switch_meta.owner,
-                    construct=switch_meta.construct,
-                    reads=switch_meta.reads,
-                    kind=switch_meta.kind,
-                    surfaces=switch_meta.surfaces,
-                    holds=holds,
-                    in_rhs=switch_meta.in_rhs,
-                    clocks=switch_meta.clocks,
-                    names=switch_meta.names,
-                    form="root_on_t",
-                    root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
-                    reason=reason,
-                )
+                return root_on_t(reason)
             all_terms.extend(terms)
             all_periodic.extend(per)
             all_sub_periodic.extend(subp)
@@ -5041,20 +5059,7 @@ def _evaluate_schedule(
         return EvaluatedSchedule(crossings=(), pulses=(), root_on_t=(), over_budget=())
 
     core = getattr(model, "_core", model)
-    # Refresh observables at (t_ref, state) if any clock exists in the model,
-    # restoring live model observables afterward when an explicit `state` is given.
-    saved_conc: list[float] | None = None
-    saved_t = float(getattr(core, "current_time", 0.0))
-    if sched.clocks:
-        live_conc = list(core.get_state())
-        if state is None and t_ref == saved_t:
-            conc = live_conc
-        else:
-            saved_conc = live_conc
-            conc = live_conc if state is None else [float(x) for x in state]
-        core._eval_functions(t_ref, conc)
-
-    try:
+    with _observables_at(sched, core, t_ref, state):
         return _evaluate_schedule_inner(
             sched,
             core,
@@ -5069,6 +5074,28 @@ def _evaluate_schedule(
             stop_budget=stop_budget,
             switch_ids=switch_ids,
         )
+
+
+@contextlib.contextmanager
+def _observables_at(
+    sched: CrossingSchedule, core, t_ref: float, state: Sequence[float] | None
+) -> Iterator[None]:
+    """``core``'s observables and functions evaluated at ``(t_ref, state)``
+    while the block runs, where the model has a clock (a schedule's trees read
+    the clocks' observables as the core holds them), and put back after
+    where ``state`` was given or ``t_ref`` is not where the core stands."""
+    saved_conc: list[float] | None = None
+    saved_t = float(getattr(core, "current_time", 0.0))
+    if sched.clocks:
+        live_conc = list(core.get_state())
+        if state is None and t_ref == saved_t:
+            conc = live_conc
+        else:
+            saved_conc = live_conc
+            conc = live_conc if state is None else [float(x) for x in state]
+        core._eval_functions(t_ref, conc)
+    try:
+        yield
     finally:
         if saved_conc is not None:
             core._eval_functions(saved_t, saved_conc)
