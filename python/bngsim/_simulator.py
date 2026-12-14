@@ -1259,12 +1259,14 @@ class Simulator:
         #2052, phase 3.5 of the integrator refactor #1781): it holds each
         switch's branch between the instants where the switch flips, stops on
         each instant exactly, sets the branch that holds just after it, and
-        restarts there. It takes switches on the time and on parameters, in
-        functions and derived parameters, for plain runs and runs with
-        forward-sensitivity columns, which jump at each instant by how its
-        time moves with each parameter; a model or a call it does not take
-        yet (events, switches on the state or on a counter clock, batches) is
-        refused by name, a
+        restarts there. It takes switches on the time, on parameters and on
+        a counter clock (a species no reaction consumes, made at constant
+        rates), in functions and derived parameters, in plain runs. It also
+        gives forward-sensitivity columns, which jump at each instant by how
+        its time moves with each parameter, except on a model with a switch
+        on a counter clock. A model or a call it does not take yet (events,
+        switches on the state, columns on a model with a counter clock's
+        switch, batches) is refused by name, a
         :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each

@@ -138,9 +138,12 @@ A switch can hold another in its expression: SBML's nested piecewise reads
 `x >= 0.49` crosses and has no crossing of its own, so the schedule calls it
 constant. A slot's stretches are split by its own switch's crossings and by
 those of every switch its expression holds; at a crossing that changes nothing,
-nothing flips. Where two such crossings are a double apart and one of them is
-not the slot's own, the plan cannot tell the value between them and the run is
-refused.
+nothing flips. The same goes on the time alone: `floor(if(time()>p,1.5,0.5))`
+changes where its `if` crosses, at `t = p`, and nowhere else. A flip at an inner
+switch's crossing carries that crossing's τ, so `max(if(time()>1,1,0),
+if(time()>p,2,0))` gives its column in `p` there. Where two such crossings are a
+double apart and one of them is not the slot's own, the plan cannot tell the
+value between them and the run is refused.
 
 A crossing on the run's last row is followed past the end, over a span as long
 as the run's, so the row reads the side after it (D1 (a)). The span is halved

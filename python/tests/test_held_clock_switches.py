@@ -15,7 +15,8 @@ integrated clock holds. What is checked here:
 * SBML's nested piecewise, whose truth holds its value until the comparison
   inside it crosses (SBML test suite 01199, 01201 and 01204, here as models of
   the same form), on the run's end too; a switch beside another in one
-  function takes none of its crossings;
+  function takes none of its crossings; and the same on the time alone: a
+  switch whose value only a switch inside it changes, plain and with columns;
 * the columns on a clock switch are refused by name, and only there; a clock
   switch the schedule cannot place is refused as a time root;
 * a clock's rate is read at the state given, where it reads a clock nothing
@@ -349,6 +350,78 @@ def test_a_truth_crossing_on_the_runs_end_reports_the_side_after_it():
         exact = np.where((t >= 0.49) & (t < 0.6), 1.0, 0.0)
         np.testing.assert_array_equal(np.asarray(res.expressions["z"]), exact)
         assert exact[-1] == (1.0 if span[1] == 0.49 else 0.0)
+
+
+# ── A switch inside another, on the time alone ─────────────────────────────
+
+
+def _on_time(law: str) -> str:
+    """Z made at f(), a law on the time alone: no clock in the model."""
+    return f"""begin parameters
+    1 p 2.5
+    2 k1 3
+end parameters
+begin functions
+    1 f() {law}
+end functions
+begin species
+    1 Z() 0
+end species
+begin reactions
+    1 0 1 f
+end reactions
+begin groups
+    1 Zobs 1
+end groups
+"""
+
+
+@pytest.mark.parametrize(
+    ("law", "exact"),
+    [
+        # floor's argument is 0.5, then 1.5 from t = p: f = k1, then k1 + 1.
+        ("floor(if(time()>p,1.5,0.5))+k1", lambda t: 3.0 * t + np.maximum(t - 2.5, 0.0)),
+        # The outer if reads the inner one as its truth.
+        ("if(if(time()>p,1,0),k1,0)", lambda t: 3.0 * np.maximum(t - 2.5, 0.0)),
+    ],
+    ids=["floor", "truth"],
+)
+def test_a_switch_whose_value_only_a_switch_inside_it_changes(tmp_path, law, exact):
+    """The outer switch has no crossing of its own: its value changes where
+    the ``if`` inside it crosses, at t = p. The plan splits the outer slot's
+    stretches there, as for SBML's nested piecewise, so each row is the
+    closed form and today's engine's to its tolerance. Before, the held
+    engine read the floor's value once and held it over the whole run, and
+    the truth raised a bare AssertionError."""
+    runs = {}
+    for switches in ("held", "live"):
+        model = _load(tmp_path, _on_time(law), switches)
+        runs[switches] = _sim(model, switches).run(t_span=(0.0, 8.0), n_points=17, **TIGHT)
+    t = np.asarray(runs["held"].time)
+    np.testing.assert_allclose(_col(runs["held"], 0), exact(t), rtol=0, atol=1e-11)
+    np.testing.assert_allclose(_col(runs["live"], 0), _col(runs["held"], 0), rtol=0, atol=TODAY)
+
+
+def test_columns_where_a_bend_holds_a_jump(tmp_path):
+    """``max(if(t>1,1,0), if(t>p,2,0))`` jumps from 1 to 2 at t = p, where
+    the max takes its second argument: the max's flip there carries the
+    inner jump's τ, so dZ/dp is the closed form, -1 after p and 0 before.
+    Before, the two flips at one instant disagreed, and the run was refused."""
+    law = "max(if(time()>1,1,0),if(time()>p,2,0))"
+    runs = {}
+    for switches in ("held", "live"):
+        model = _load(tmp_path, _on_time(law), switches)
+        sim = _sim(model, switches, sensitivity_params=["p"])
+        runs[switches] = sim.run(t_span=(0.0, 8.0), n_points=17, **TIGHT)
+    held = runs["held"]
+    t = np.asarray(held.time)
+    z = np.where(t > 2.5, 2.0 * t - 3.5, np.maximum(t - 1.0, 0.0))
+    np.testing.assert_allclose(_col(held, 0), z, rtol=0, atol=1e-11)
+    dz = np.asarray(held.sensitivities)[:, 0, 0]
+    np.testing.assert_allclose(dz, np.where(t >= 2.5, -1.0, 0.0), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(
+        np.asarray(runs["live"].sensitivities)[:, 0, 0], dz, rtol=0, atol=TODAY
+    )
 
 
 # ── Refusals ────────────────────────────────────────────────────────────────
