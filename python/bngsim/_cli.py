@@ -378,7 +378,8 @@ def _build_parser() -> argparse.ArgumentParser:
 _SBML_TEST_SUITE_HELP = (
     "load an SBML or Antimony MODEL in the SBML Test Suite's conventions, as "
     "BNGSIM_SBML_TEST_SUITE=1 does: the avogadro csymbol is the SBML spec's "
-    "6.02214179e23, not the SI 6.02214076e23. The record says sbml_test_suite: true"
+    "6.02214179e23, not the SI 6.02214076e23, and every AlgebraicRule is "
+    "refused, even an empty one. The record says sbml_test_suite: true"
 )
 
 #: The commands that load a MODEL, and so take ``--sbml-test-suite``.

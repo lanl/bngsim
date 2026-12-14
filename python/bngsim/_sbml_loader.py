@@ -1054,8 +1054,10 @@ def _law_is_nonnegative(node, lookup, env: dict | None = None, _seen: set | None
     return False
 
 
-def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
-    """Refuse ``delay()`` and ``AlgebraicRule`` models loud-by-default (GH #113).
+def _check_unsupported_constructs(
+    sbml_model, func_defs: dict, *, sbml_test_suite: bool = False
+) -> None:
+    """Refuse ``delay()`` and ``AlgebraicRule`` models loud-by-default.
 
     Scans every math container that feeds the integrated system — rate /
     assignment rules, reaction kinetic laws, initial assignments, and event
@@ -1065,12 +1067,22 @@ def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
     ``BNGSIM_ALLOW_UNSUPPORTED_CONSTRUCTS=1`` is set, in which case it logs a
     warning per offender and restores the legacy silent approximation.
 
+    In the SBML Test Suite's conventions (``sbml_test_suite``) an empty
+    ``AlgebraicRule`` is refused too. The suite's manifest declares the whole
+    ``AlgebraicRule`` tag unsupported, and its official runner cannot tell a
+    no-op empty rule from a real DAE constraint, so the strict refusal is what
+    makes the declaration match the loader. Outside those conventions an empty
+    rule remains a no-op.
+
     ``fast="true"`` is intentionally *not* handled here — it stays a loadable
     SSA issue and is refused at Simulator construction under ODE.
     """
     import os
 
     offenders: list[tuple[str, str]] = []  # (construct, location)
+    # Empty algebraic rules are a no-op bngsim can simulate, but the suite's
+    # conventions refuse them so its tag-level declaration is exact.
+    strict_empty_algebraic: list[str] = []
 
     def _scan_delay(math, where: str) -> None:
         if _math_has_unsupported_delay(math, func_defs):
@@ -1083,11 +1095,16 @@ def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
             if m is None:
                 # An AlgebraicRule with no MathML (``<algebraicRule/>``) states
                 # ``0 = ∅`` — no constraint at all, so it is a no-op, not a DAE.
-                # Refusing it declines a model bngsim can trivially simulate (SBML
-                # suite 01244: a lone variable parameter that just holds its initial
-                # value). Skip, mirroring the no-math event-assignment / rate-rule
-                # handling. A non-empty algebraic rule is still a real DAE constraint
-                # and is refused below.
+                # Outside the suite's conventions, refusing it would decline a
+                # model bngsim can trivially simulate (SBML suite 01244: a lone
+                # variable parameter that just holds its initial value).
+                if not sbml_test_suite:
+                    continue
+                # The official runner classifies by the suite's tags, which have
+                # no "empty AlgebraicRule" refinement: with AlgebraicRule declared
+                # unsupported, a delivered CSV would be CannotSolve, not Match.
+                # Refuse it so the case is Unsupported, as the declaration says.
+                strict_empty_algebraic.append("empty algebraicRule (no MathML)")
                 continue
             formula = libsbml.formulaToL3String(m)
             offenders.append((_sbml_unsupported.ALGEBRAIC_RULE, f"0 = {formula}"))
@@ -1140,7 +1157,7 @@ def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
             if ea.isSetMath():
                 _scan_delay(ea.getMath(), f"event:{eid}:assignment:{ea.getVariable()}")
 
-    if not offenders:
+    if not offenders and not strict_empty_algebraic:
         return
 
     from bngsim._exceptions import ModelError
@@ -1155,9 +1172,30 @@ def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
                 where,
                 _ALLOW_UNSUPPORTED_ENV,
             )
+        for where in strict_empty_algebraic:
+            logger.warning(
+                "%s is a no-op bngsim can simulate; the SBML Test Suite's "
+                "conventions refuse it (%s=1 lets it load).",
+                where,
+                _ALLOW_UNSUPPORTED_ENV,
+            )
         return
 
-    bullets = "\n".join(f"  - {construct} [{where}]" for construct, where in offenders)
+    strict = [(_sbml_unsupported.ALGEBRAIC_RULE, where) for where in strict_empty_algebraic]
+    details = {"constructs": [{"construct": c, "where": w} for c, w in offenders + strict]}
+    if strict and not offenders:
+        raise ModelError(
+            "Model contains an empty AlgebraicRule. bngsim can simulate it as a "
+            "no-op, but the SBML Test Suite's conventions refuse every "
+            "AlgebraicRule: the suite's manifest declares the tag unsupported "
+            "and its official runner cannot distinguish an empty rule from a "
+            "DAE constraint. Load without sbml_test_suite=True (or "
+            "BNGSIM_SBML_TEST_SUITE=1) to run it.",
+            code="model.unsupported_construct",
+            details=details,
+        )
+
+    bullets = "\n".join(f"  - {construct} [{where}]" for construct, where in offenders + strict)
     raise ModelError(
         "Model contains constructs bngsim cannot faithfully simulate under ODE "
         "(no DDE/DAE solver):\n"
@@ -1168,7 +1206,7 @@ def _check_unsupported_constructs(sbml_model, func_defs: dict) -> None:
         f"trajectory. To restore the legacy silent-approximation behavior, set "
         f"{_ALLOW_UNSUPPORTED_ENV}=1.",
         code="model.unsupported_construct",
-        details={"constructs": [{"construct": c, "where": w} for c, w in offenders]},
+        details=details,
     )
 
 
@@ -1990,9 +2028,11 @@ import math as _math  # noqa: E402  (kept near its only consumer below)
 # the older 6.02214179e23 into their references, so the cases that probe the
 # avogadro magnitude to full precision (00960/00961/01323) sit 1.7e-7 off our
 # value and stay failing — a deliberate physical-correctness choice, not a bug.
-# A load in the SBML Test Suite conventions (``sbml_test_suite=True``, issue
-# #2177) folds the csymbol to the spec's value instead. ``_NA`` never changes:
-# no SBML document reads it.
+# A load in the SBML Test Suite conventions (``sbml_test_suite=True``)
+# folds the csymbol to the spec's value instead. Those conventions also
+# refuse an empty ``AlgebraicRule``, which is otherwise a no-op, so the suite's
+# tag-level ``AlgebraicRule`` declaration is exact. ``_NA`` never changes: no
+# SBML document reads it.
 _AVOGADRO = 6.02214076e23
 _AVOGADRO_SBML_SPEC = 6.02214179e23
 
@@ -2003,7 +2043,7 @@ _AVOGADRO_IN_EFFECT: contextvars.ContextVar[float] = contextvars.ContextVar(
 )
 
 #: The environment variable that turns the SBML Test Suite conventions on for
-#: every SBML load that does not pass ``sbml_test_suite=`` (issue #2177).
+#: every SBML load that does not pass ``sbml_test_suite=``.
 SBML_TEST_SUITE_ENV = "BNGSIM_SBML_TEST_SUITE"
 
 
@@ -6805,7 +6845,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
     # Fail fast — before any further processing — on delay() / AlgebraicRule,
     # which bngsim would otherwise drop silently and integrate as a different
     # mathematical system. (fast="true" is handled at Simulator construction.)
-    _check_unsupported_constructs(sbml_model, func_defs)
+    _check_unsupported_constructs(sbml_model, func_defs, sbml_test_suite=sbml_test_suite)
 
     # ── 0b. Diagnose a bare <ci>time</ci> with no declared `time` symbol ──
     # (GH #96) — replace the opaque core compile failure (ERR239) with a

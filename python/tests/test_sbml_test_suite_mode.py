@@ -1,4 +1,4 @@
-"""The SBML Test Suite's conventions, off by default (issue #2177).
+"""The SBML Test Suite's conventions, off by default.
 
 BNGsim reads SBML's ``avogadro`` csymbol as the SI value, 6.02214076e23. The
 SBML Level 3 specification (§3.4.6) and the SBML Test Suite's references use
@@ -10,7 +10,10 @@ every file a result saves. These tests pin both values, BNGL's ``_NA`` (the SI
 value either way: no SBML document reads it), the record, and that the mode
 leaves the seeded random order of simultaneous events alone: the suite's
 ``RandomEventExecution`` cases assume a random choice, which is BNGsim's
-default.
+default. The mode also refuses every ``AlgebraicRule``, including the empty
+no-MathML form that is otherwise a no-op, so the suite's tag-level unsupported
+declaration matches the loader and the official runner reports ``Unsupported``
+rather than ``CannotSolve``.
 """
 
 from __future__ import annotations
@@ -50,6 +53,17 @@ AVOGADRO_SBML = (
     "</listOfInitialAssignments><listOfRules>"
     f'<rateRule variable="x">{_MATH}<apply><times/>{_AVO}<cn>1e-24</cn></apply>'
     "</math></rateRule>"
+    "</listOfRules></model></sbml>"
+)
+
+#: ``0 = ∅``: no constraint at all. bngsim loads it as a no-op in its own
+#: conventions; the suite's conventions refuse it because the manifest declares
+#: the whole ``AlgebraicRule`` tag unsupported.
+EMPTY_ALGEBRAIC_RULE = (
+    f'{_HDR}<model id="m"><listOfParameters>'
+    '<parameter id="p" value="3" constant="false"/>'
+    "</listOfParameters><listOfRules>"
+    "<algebraicRule/>"
     "</listOfRules></model></sbml>"
 )
 
@@ -175,6 +189,28 @@ def test_a_keyword_that_is_not_a_bool_is_refused():
         bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=1)
 
 
+# ─── The empty algebraic rule ────────────────────────────────────────────────
+
+
+def test_an_empty_algebraic_rule_is_a_noop_except_in_the_suites_conventions():
+    # Default: no constraint, so the parameter simply holds its value.
+    m = bngsim.Model.from_sbml_string(EMPTY_ALGEBRAIC_RULE)
+    assert m.get_param("p") == 3
+    # Suite conventions: the tag is declared unsupported as a whole, so the
+    # loader refuses even this no-op. The official runner then says Unsupported
+    # rather than CannotSolve.
+    with pytest.raises(bngsim.ModelError, match="AlgebraicRule") as info:
+        bngsim.Model.from_sbml_string(EMPTY_ALGEBRAIC_RULE, sbml_test_suite=True)
+    assert info.value.code == "model.unsupported_construct"
+    assert "empty algebraicRule" in info.value.details["constructs"][0]["where"]
+
+
+def test_the_variable_refuses_an_empty_algebraic_rule_too(monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    with pytest.raises(bngsim.ModelError, match="AlgebraicRule"):
+        bngsim.Model.from_sbml_string(EMPTY_ALGEBRAIC_RULE)
+
+
 # ─── What records the mode ───────────────────────────────────────────────────
 
 
@@ -296,6 +332,17 @@ def test_the_command_runs_in_bngsims_conventions_without_it(sbml_file):
     assert d["record"]["run"]["parameters"]["p"] == SI
 
 
+def test_the_command_refuses_an_empty_algebraic_rule_in_suite_mode(tmp_path):
+    path = tmp_path / "empty-algebraic.xml"
+    path.write_text(EMPTY_ALGEBRAIC_RULE)
+    run = _bngsim("--sbml-test-suite", "inspect", str(path), "--json")
+    assert run.returncode == 3, run.stderr
+    error = json.loads(run.stderr)
+    assert error["code"] == "model.unsupported_construct"
+    assert [c["construct"] for c in error["details"]["constructs"]] == ["AlgebraicRule"]
+    assert "empty algebraicRule" in error["details"]["constructs"][0]["where"]
+
+
 def test_inspect_says_so(sbml_file):
     run = _bngsim("--sbml-test-suite", "inspect", sbml_file)
     assert run.returncode == 0, run.stderr
@@ -372,6 +419,24 @@ def one_case_suite(tmp_path: Path) -> Path:
     return case.parent
 
 
+@pytest.fixture
+def empty_algebraic_suite(tmp_path: Path) -> Path:
+    """Case 01244 in miniature: the empty rule is a no-op, but its
+    ``AlgebraicRule`` tag is declared unsupported."""
+    case = tmp_path / "suite" / "01244"
+    case.mkdir(parents=True)
+    (case / "01244-sbml-l3v2.xml").write_text(EMPTY_ALGEBRAIC_RULE)
+    (case / "01244-model.m").write_text(
+        "componentTags: AlgebraicRule, Parameter\ntestTags: NoMathML\ntestType: TimeCourse\n"
+    )
+    (case / "01244-settings.txt").write_text(
+        "start: 0\nduration: 10\nsteps: 2\nvariables: p\n"
+        "absolute: 1e-12\nrelative: 1e-12\namount:\nconcentration:\n"
+    )
+    (case / "01244-results.csv").write_text("time,p\n0,3\n5,3\n10,3\n")
+    return case.parent
+
+
 def _script(runner: Path, name: str, *args: str) -> subprocess.CompletedProcess:
     import os
 
@@ -400,6 +465,35 @@ def test_score_grades_in_the_conventions_it_names(one_case_suite, tmp_path, flag
     assert ("SBML Test Suite (avogadro = 6.02214179e23)" in run.stdout) is bool(flag)
 
 
+@pytest.mark.parametrize(
+    ("flag", "outcome"),
+    [((), "CannotSolve"), (("--sbml-test-suite",), "Unsupported")],
+)
+def test_score_refuses_an_empty_algebraic_rule_in_the_suites_conventions(
+    empty_algebraic_suite, tmp_path, flag, outcome
+):
+    """The one case the official runner cannot classify from the manifest
+    alone: in bngsim's own conventions the empty rule is a no-op and its CSV is
+    set aside as CannotSolve; in the suite's conventions the loader refuses it,
+    so no CSV is written and the declared AlgebraicRule tag makes it
+    Unsupported."""
+    runner = _testrunner()
+    out = tmp_path / "score.json"
+    run = _script(
+        runner,
+        "score.py",
+        "--suite-dir",
+        str(empty_algebraic_suite),
+        "--json",
+        str(out),
+        *flag,
+    )
+    assert run.returncode == 0, run.stderr
+    d = json.loads(out.read_text())
+    assert d["sbml_test_suite"] is bool(flag)
+    assert d["counts"] == {outcome: 1}
+
+
 @pytest.mark.parametrize("flag", [(), ("--sbml-test-suite",)])
 def test_export_writes_the_conventions_it_used(one_case_suite, tmp_path, flag):
     runner = _testrunner()
@@ -423,7 +517,7 @@ def test_export_writes_the_conventions_it_used(one_case_suite, tmp_path, flag):
     assert float(last[1]) == pytest.approx((SPEC if flag else SI) * 1e-24, rel=1e-10)
 
 
-# ─── What follows the run's conventions, and what says so (issue #2196) ──────
+# ─── What follows the run's conventions, and what says so ────────────────────
 
 #: S = avogadro*1e-23 at the start, decaying at k = 0.5: it starts at 6.02214076
 #: or 6.02214179.
@@ -534,6 +628,21 @@ def test_the_harness_says_which_conventions_it_graded_in(
     assert d["sbml_test_suite"] is suite_mode
     assert d["cases"][0]["bngsim_status"] == status
     assert ("6.02214179e23" in run.stdout) is suite_mode
+
+
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [((), "pass"), (("--sbml-test-suite",), "load_fail")],
+    ids=["own", "suite"],
+)
+def test_the_fair_harness_refuses_an_empty_algebraic_rule_in_the_suites_conventions(
+    empty_algebraic_suite, tmp_path, args, status
+):
+    runner = _testrunner()
+    run = _suite_runner(runner, empty_algebraic_suite, tmp_path / "out", *args)
+    assert run.returncode == 0, run.stdout + run.stderr
+    d = json.loads((tmp_path / "out" / "sbml_test_suite_results.json").read_text())
+    assert d["cases"][0]["bngsim_status"] == status
 
 
 def test_the_harness_refuses_a_value_of_the_variable_bngsim_does_not_take(

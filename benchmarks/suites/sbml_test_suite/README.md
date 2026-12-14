@@ -90,9 +90,12 @@ python run.py --sbml-test-suite     # bngsim in the suite's conventions
 
 bngsim loads every case in its own conventions, where the `avogadro` csymbol
 is the SI value, unless `--sbml-test-suite` or `BNGSIM_SBML_TEST_SUITE=1` asks
-for the suite's (testrunner/README.md §F). The run prints which, and its
-results record it (`"sbml_test_suite"`). `ci/sbml_suite_gate.py` always runs in
-bngsim's own conventions, the baseline's, and leaves the variable out of its run.
+for the suite's (testrunner/README.md §F). In the suite's conventions an empty
+`AlgebraicRule` is refused too, although it is otherwise a no-op, so the
+manifest's tag-level declaration is exact. The run prints which conventions it
+used, and its results record them (`"sbml_test_suite"`).
+`ci/sbml_suite_gate.py` always runs in bngsim's own conventions, the baseline's,
+and leaves the variable out of its run.
 
 The `--effort` tiers are deterministic strided samples so a cheap run still
 spans the whole feature range: `low` = case number divisible by 20 (~5%),

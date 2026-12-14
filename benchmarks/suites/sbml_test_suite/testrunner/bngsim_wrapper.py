@@ -31,12 +31,12 @@ error, the wrapper writes **no CSV** and exits 0 — never a fabricated or parti
 guess.
 
 The runner's argument template has no room for an option, so the SBML Test
-Suite's conventions (GH #2177: the spec's Avogadro constant) are turned on for
-results to submit by ``BNGSIM_SBML_TEST_SUITE=1`` in the runner's environment,
-which every load here follows. Any other value but ``0`` or nothing stops the
-wrapper, with bngsim's message and exit 2, before it runs the case (GH #2196):
-failed closed, it left every case without a CSV and said nothing. A variable
-bngsim cannot report is simply omitted from the CSV; the official grader's
+Suite's conventions (the spec's Avogadro constant, and refusal of every
+AlgebraicRule including an empty one) are turned on for results to submit by
+``BNGSIM_SBML_TEST_SUITE=1`` in the runner's environment, which every load here
+follows. Any other value but ``0`` or nothing stops the wrapper, with bngsim's
+message and exit 2, before it runs the case; failing closed instead would leave
+every case without a CSV and say nothing. A variable bngsim cannot report is simply omitted from the CSV; the official grader's
 ``requireAllColumns`` then turns the gap into a ``NoMatch``, which is the correct
 honest outcome (bngsim ran but could not report the value).
 
