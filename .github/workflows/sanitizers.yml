@@ -106,6 +106,14 @@ jobs:
       # CMake (3.17+) takes CMAKE_<LANG>_COMPILER_LAUNCHER from the environment
       # when it configures a new build directory and keeps it in the cache, so
       # the build step below needs no export.
+      #
+      # -g1 and three compiles at once, as the python job builds, for the same
+      # reason: memory. With full -g and four at once this build ran the 16 GB
+      # runner out of memory every night once the vendored NFsim moved to
+      # upstream master. One ExprTk-heavy compile held 8 GB from the start, three
+      # more held 2.5 GB each, and 13 minutes in the runner had 100 MB free and
+      # 3 GB in swap; at 18 minutes it was shut down ("The runner has received a
+      # shutdown signal", exit 143). -g1 keeps the line tables a report needs.
       - name: Configure (sanitizers; tests ON; NFsim ON; KLU / RuleMonkey OFF)
         run: |
           set -euxo pipefail
@@ -113,6 +121,8 @@ jobs:
           SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG" \
+            "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG" \
             -DBNGSIM_BUILD_TESTS=ON \
             -DBNGSIM_ENABLE_KLU=OFF \
             -DBNGSIM_REQUIRE_KLU=OFF \
@@ -125,7 +135,7 @@ jobs:
       - name: Build the test suite
         run: |
           set -euxo pipefail
-          cmake --build build -j"$(nproc)"
+          cmake --build build -j3
           if command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - name: Guard against an uninstrumented build
