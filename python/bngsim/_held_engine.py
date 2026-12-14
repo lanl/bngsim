@@ -222,7 +222,7 @@ class HeldEngine:
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
         self.slots = held.slots
-        self._slots_of = _slots_crossed(table, held.slots)
+        self._slots_of = _slots_crossed(table, held.slots, model._core)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
@@ -862,22 +862,49 @@ class HeldEngine:
         return out
 
 
-def _slots_crossed(table, slots) -> dict[int, tuple[int, ...]]:
-    """By switch, the slots its crossings can change: its own, and each slot
-    whose switch's expression holds it. A truth read off an ``if`` (SBML's
-    nested ``piecewise``) holds its value until a switch inside it crosses,
-    where nothing of its own crosses: the schedule places no crossing of its
-    own for it."""
+def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
+    """By switch, the slots its crossings can change: its own, each slot
+    whose switch's expression holds it, and each slot whose switch's
+    expression reads the function or derived parameter that holds it, those
+    it reads followed. A truth read off an ``if`` (SBML's nested
+    ``piecewise``), or off a function that holds one (``if(g(), k1, 0)``
+    with ``g() = if(time() > c, 1, 0)``), holds its value until a switch
+    inside it crosses, where nothing of its own crosses: the schedule places
+    no crossing of its own for it. ``core`` is the model the table was read
+    off."""
+    from ._expr_tree import Call, Sym
+    from ._switch_table import ModelText, _Model
+
+    model = _Model(ModelText.of(core))
+
+    def bodies_read(tree) -> set[str]:
+        """The functions and derived parameters ``tree`` reads, those they
+        read followed."""
+        seen: set[str] = set()
+        todo = [n.name for n in _walk_once(tree) if isinstance(n, (Sym, Call))]
+        while todo:
+            name = todo.pop()
+            if name in seen or not model.has_body(name):
+                continue
+            seen.add(name)
+            todo.extend(model.names_in_body(name))
+        return seen
+
     out: dict[int, list[int]] = {}
     for k, slot in enumerate(slots):
         outer = table[slot.switch]
         depth = len(outer.path)
+        read = bodies_read(outer.node)
         for s in table:
-            if s.id == outer.id or (
-                s.where == outer.where
-                and s.owner == outer.owner
-                and len(s.path) > depth
-                and s.path[:depth] == outer.path
+            if (
+                s.id == outer.id
+                or (
+                    s.where == outer.where
+                    and s.owner == outer.owner
+                    and len(s.path) > depth
+                    and s.path[:depth] == outer.path
+                )
+                or s.owner in read
             ):
                 out.setdefault(s.id, []).append(k)
     return {sid: tuple(ks) for sid, ks in out.items()}

@@ -228,6 +228,29 @@ def test_a_time_switch_in_sbml_is_held(tmp_path):
     np.testing.assert_allclose(z, [0, 0, 0, 0, 1, 2, 3], rtol=0, atol=1e-13)
 
 
+_THROUGH_A_FUNCTION = {
+    "truth": "if(g(),k1,0)",
+    "not_equal": "if(g()!=0,k1,0)",
+    "equal": "if(g()==1,k1,0)",
+    "not": "if(not(g()),0,k1)",
+    "two_functions_deep": "if(h(),k1,0)",
+}
+_G_AND_H = "    2 g() if(time()>c,1,0)\n    3 h() g()\n"
+
+
+@pytest.mark.parametrize("law", sorted(_THROUGH_A_FUNCTION))
+def test_a_value_read_off_a_function_that_switches_takes_each_side(tmp_path, law):
+    """`if(g(), k1, 0)` with g() = if(time() > c, 1, 0): the truth of g() has
+    no crossing of its own, and changes only where g's switch crosses, in
+    another function. It was held true over the whole run, read at two
+    points both past c, and Z rose from t = 0."""
+    text = _net(_THROUGH_A_FUNCTION[law], functions=_G_AND_H)
+    res = _held(_load(tmp_path, text)).run(t_span=(0.0, 6.0), n_points=13, **TIGHT)
+    t = np.asarray(res.time)
+    z = np.asarray(res.species)[:, 1]
+    np.testing.assert_allclose(z, 2.0 * np.maximum(t - 1.5, 0.0), rtol=0, atol=1e-12)
+
+
 def test_a_narrow_pulse_is_stopped_on(tmp_path):
     """A Gaussian pulse narrower than a step the solver would take from 0 to
     50 is stopped on at its centre, as today's engine stops on it (#1286):
@@ -688,6 +711,21 @@ def test_columns_jump_at_each_instant_by_the_schedules_tau(tmp_path, shape):
     np.testing.assert_allclose(np.asarray(res.species)[:, 1], z, rtol=1e-10, atol=1e-12)
     S = np.asarray(res.sensitivities)
     for j, name in enumerate(names):
+        np.testing.assert_allclose(S[:, 1, j], cols[name], rtol=1e-10, atol=1e-12, err_msg=name)
+
+
+@pytest.mark.parametrize("law", sorted(_THROUGH_A_FUNCTION))
+def test_columns_jump_where_the_function_a_value_is_read_off_switches(tmp_path, law):
+    """The step of test_a_value_read_off_a_function_that_switches_takes_each_side
+    has the step's columns: dZ/dc jumps to -k1 at c, where g's switch
+    crosses."""
+    model = _load(tmp_path, _net(_THROUGH_A_FUNCTION[law], functions=_G_AND_H))
+    res = _columns(model, ("c", "k1")).run(t_span=(0.0, 6.0), n_points=13, **EXACT)
+    t = np.asarray(res.time)
+    z, cols = _step(t, {"c": 1.5, "k1": 2.0})
+    np.testing.assert_allclose(np.asarray(res.species)[:, 1], z, rtol=1e-10, atol=1e-12)
+    S = np.asarray(res.sensitivities)
+    for j, name in enumerate(("c", "k1")):
         np.testing.assert_allclose(S[:, 1, j], cols[name], rtol=1e-10, atol=1e-12, err_msg=name)
 
 
