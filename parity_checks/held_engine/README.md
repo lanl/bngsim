@@ -150,8 +150,11 @@ value, as a share of the species' largest value.
   about 0.09 off from the pulse's end on, 13% of the column of `on` there, at
   rtol 1e-6 and, in `close_time`, at 1e-8; in `v_1.1_time_lt_0` with the columns
   of `on` and `D` alone it stops with `solver.stalled` at 1e-8, and in both at
-  1e-10. #2054 is to fix it. Central differences are no reference on the row at the pulse's
-  end itself, where they miss by half the column.
+  1e-10. Central differences are no reference on the row at the pulse's end
+  itself, where they miss by half the column. Since #2054 the held engine
+  carries these columns across the pulse's end in a frame that moves with it,
+  as today's engine does: `close_time`'s columns are today's to the bit, and
+  `v_1.1_time_lt_0`'s are within 1.4e-6 of today's relatively.
 
 **Columns today's engine refuses.** Today's engine refuses the initial-value
 columns of 129 models: codegen declines their analytic sensitivity right-hand
@@ -181,7 +184,9 @@ parameters on its threshold.
   tolerances `var_A_literal_distinct`'s are within 7e-6 of its own run at rtol
   1e-12, and they agree with central differences away from the rows on a
   pulse's start or end, where the differences miss by as much as half the
-  column. The held engine's refusal is a gap #2054 is to close.
+  column. Since #2054 the held engine runs all three, with the same frame:
+  `var_B_periodic_tau`'s columns are today's to the bit, and the two
+  `var_A_literal` models' are within 8.3e-7 of today's relatively.
 
 **What the corpus found.** A run of this check before review, at `45e47e69`,
 gave 16 more models whose columns differed from today's: a derived parameter
