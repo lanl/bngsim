@@ -20929,6 +20929,17 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         return true;
     }
 
+    // Whether column `column` is in a frame whose c is `rate`, as run()
+    // matches a crossing to a frame (same_rate).
+    bool frame_owns(int column, double rate) const override {
+        const ComovingFrames &frames = sens_.comoving;
+        if (!frames.enabled || column < 0 || column >= sens_.n_p)
+            return false;
+        const auto c = static_cast<std::size_t>(column);
+        return c < frames.plist.size() && c < frames.c.size() && frames.plist[c] >= 0 &&
+               same_rate(frames.c[c], rate);
+    }
+
     // The right-hand sides read the parameters from the run's nominal point
     // (sync_sens_params): a slot set is a new nominal point, every copy of
     // which is set to the model's.

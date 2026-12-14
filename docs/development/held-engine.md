@@ -252,6 +252,22 @@ switch, and its τ is 0. A flip that only bends the right-hand side (a switch
 whose sides meet) has no jump (G5), and a flip only an output reads moves no
 column.
 
+A bend on the edge of a singular power is the one exception, where the
+integrator carries a column across it in a frame (below). The run stops on
+the double t\* the schedule gives, and that double can fall short of the edge
+by part of an ulp: a pulse that closes as `(1 − (t − on)/D)^0.2` at `on + D`
+reads `1 − (t* − on)/D` as 2.2e-16, not 0, at `on = 0.3, D = 0.6`. Its column
+rises over that sliver as `(t_edge − t*)^0.2`, by about 1e-3 here, so the
+column after the bend misses it unless the run takes it. The loop jumps such
+a column at the bend as at a jump, by the flows of the bend's own flips, with
+the frame's c as its τ (`Jump::jump_tau`): the term is 0 in exact arithmetic,
+and that rise in floating point. Without it the columns of `on` and `D` are
+about 1e-3 off at every row after this edge, with no warning; today's engine
+gives them right. The bend is a bend in the plan only where the power is
+written as a number: where it is a parameter, `(1 − s)^(a − 1)`, the plan
+cannot tell that the law goes to 0 at the edge, takes the close for a jump,
+and its τ takes the rise already.
+
 **τ on a clock** (#2054). A clock crossing is at `t* = t_start + (c −
 x_i(t_start))/r_i` (D7), so it moves with each column that moves its threshold,
 the clock's rate, or where the clock starts. The schedule's `dT/dp` holds the
@@ -405,13 +421,15 @@ and nothing else, so that CVODES and IDAS can both sit under it. Today
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
+| `frame_owns(column, rate)` | whether the integrator carries the column, as it stands, in a frame of its own whose edge moves at `rate`; the loop jumps it at such a bend (above). One with no frames carries none |
 
 The tolerances, step limits, linear solver and Jacobian are the integrator's
 own, the columns' included. They are given when it is built and fixed for the
 run; the loop sets none of them. The integrator keeps its counts across restarts, and whoever built it
 records them in the result.
 
-A column's frame (above) is the integrator's own, and the loop never sees it:
+A column's frame (above) is the integrator's own, and the loop sees only
+whether one carries a column across a bend (`frame_owns`):
 `advance` takes each frame's stop on its way and never steps past one,
 `restart` leaves every frame and enters those the crossing there starts, and
 the columns it is given and returns are S, never V. `flows` gives a column in

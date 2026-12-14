@@ -25,6 +25,10 @@ What is checked here:
 * a pulse whose right-hand side is infinite at its start, ``s^(a-1)``, or at
   its end, ``(1 - s)^(a-1)``, on the time and on a clock: every column
   against its exact value, and the rows at the edges against today's engine;
+* a window closing as a power written as a number, ``(1 - s)^0.2``, at an end
+  that rounds short of the edge, on the time and on a clock, alone and with a
+  step of its own on the same double: the columns against central
+  differences;
 * a year selection that chooses a pulse's onset (SIR_v4's shape), each column
   alone and all four together, in closed form;
 * where the held copy reads a switch whose threshold is a parameter as a
@@ -376,6 +380,66 @@ def test_the_rows_at_a_pulses_edges_are_todays(tmp_path, clock, shape, a):
     assert held.max() < 1e-6
     edges = [EDGE_TIMES.index(3.0), EDGE_TIMES.index(7.0)]
     assert held[edges].max() <= 2.0 * live[edges].max() + 1e-8
+
+
+#: A window closing as ``(1 - s)^0.2``, the power written as a number. Where it
+#: is a parameter, ``(1 - s)^(a-1)``, the plan cannot tell that the law goes to
+#: 0 at the edge, and takes the close for a jump.
+SHORT_SHAPE = "s()*((1-s())^0.2)"
+#: Away from both edges at either window below.
+SHORT_TIMES = [0.0, 0.1, 0.5, 1.0, 1.5, 1.9]
+
+
+def _rounds_short(tmp_path, clock, on, width, step=False) -> bngsim.Model:
+    text = EDGE_NET.format(a=1.2, clock=clock, shape=SHORT_SHAPE)
+    if step:
+        law, last = f"k1*{SHORT_SHAPE},0),0)", "    7 _rateLaw1 1\n"
+        text = text.replace(last, f"{last}    8 T2 1.0\n    9 k2 0.7\n")
+        text = text.replace(law, f"{law}+if({clock}>T2,k2,0)")
+    model = _load(tmp_path, text, "short")
+    _set(model, on=on, D=width, **({"T2": on + width} if step else {}))
+    return model
+
+
+def _against_differences_short(tmp_path, clock, on, width, names, step=False) -> None:
+    """X's columns in ``names`` on the held engine against central differences
+    of plain runs, on rows away from both edges."""
+    res = _sim(_rounds_short(tmp_path, clock, on, width, step), sensitivity_params=names).run(
+        sample_times=SHORT_TIMES, rtol=1e-10, atol=1e-12
+    )
+    got = np.asarray(res.sensitivities)[:, 0, :]
+    for j, name in enumerate(names):
+        start = _rounds_short(tmp_path, clock, on, width, step).get_param(name)
+
+        def make(value, name=name):
+            model = _rounds_short(tmp_path, clock, on, width, step)
+            _set(model, **{name: value})
+            return model
+
+        want = _differences(make, start, SHORT_TIMES)
+        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=1e-6, err_msg=name)
+
+
+@pytest.mark.parametrize(("on", "width"), [(0.3, 0.6), (0.2, 0.5)])
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_a_singular_close_whose_end_rounds_short_gives_its_columns(tmp_path, clock, on, width):
+    """``on + D`` rounds short of the window's end in floating point: the run
+    stops at that double, where the law's base ``1 - s`` is 2.2e-16 (1.1e-16),
+    not 0. What the column of ``on`` or ``D`` gains over the rest of the way to
+    the edge, about 1e-3, is in no step. The frame that carries the column
+    across the edge has it, as ``c·(f⁻ - f⁺)``, and the column jumps by that
+    there. Without it, both columns came back about 1e-3 off at every row after
+    the edge, with no error; today's engine gives them right."""
+    _against_differences_short(tmp_path, clock, on, width, ["on", "D", "k1"])
+
+
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_a_step_on_the_double_a_singular_close_rounds_to(tmp_path, clock):
+    """A step of its own threshold ``T2`` set to that same double flips at the
+    same instant. The close's jump goes only to the columns in its frame, and
+    the step's only to the column of ``T2``. Today's engine refuses the columns
+    of ``on`` and ``D`` for the shared instant."""
+    _against_differences_short(tmp_path, clock, 0.3, 0.6, ["on", "D", "k1", "T2"], step=True)
 
 
 def _seasons(tmp_path, a=1.2):

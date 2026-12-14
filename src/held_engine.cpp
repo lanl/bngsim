@@ -23,8 +23,12 @@
 //   the columns' as well as the state's.
 // * G5, with the columns: at an instant they jump by crossing::batch_jump,
 //   s⁺ = s⁻ + (f⁻ − f⁺)·τ, reading the flows on either side and the plan's τ
-//   alone. A column no flip moves (τ = 0) does not jump. A row on the instant
-//   reports the jumped columns (D1 (a)), the run's last row included.
+//   alone. A column no flip moves (τ = 0) does not jump, nor at a bend,
+//   except where the integrator carries the column across the bend in a
+//   frame of its own: there the edge of a singular power is a double short of
+//   where the run stops, and the column jumps by the bend's own flows at the
+//   frame's rate (Jump::jump_tau). A row on the instant reports the jumped
+//   columns (D1 (a)), the run's last row included.
 // * D12, with the columns: where a column moves the members of a tie apart
 //   (their τ differ in it), they do not cross together under it. They are
 //   jumped one at a time, through the flows between them, in both orders a
@@ -98,6 +102,12 @@ double tau_of(const HeldFlip &fl, int j) {
     return fl.tau.empty() ? 0.0 : fl.tau[static_cast<std::size_t>(j)];
 }
 
+// How fast flip `fl`'s crossing moves in column `j`, bends too: 0 where the
+// plan gives none.
+double moves_of(const HeldFlip &fl, int j) {
+    return fl.moves.empty() ? 0.0 : fl.moves[static_cast<std::size_t>(j)];
+}
+
 // The columns' jump at one instant (G5, G7 step 6, D12). It reads the flows
 // on either side, and on the branch sets between them for a tie a column
 // moves apart, which it sets on the model and takes back.
@@ -112,16 +122,19 @@ class Jump {
         if (nc_ == 0)
             return false;
         for (const HeldFlip &fl : in_.flips) {
-            if (fl.tau.empty())
-                continue;
-            if (fl.tau.size() != static_cast<std::size_t>(nc_))
+            if (!fl.tau.empty() && fl.tau.size() != static_cast<std::size_t>(nc_))
                 throw std::invalid_argument("run_held: a flip at t = " + std::to_string(in_.t) +
                                             " has " + std::to_string(fl.tau.size()) +
                                             " tau entries for " + std::to_string(nc_) + " columns");
+            if (!fl.moves.empty() && fl.moves.size() != static_cast<std::size_t>(nc_))
+                throw std::invalid_argument("run_held: a flip at t = " + std::to_string(in_.t) +
+                                            " has " + std::to_string(fl.moves.size()) +
+                                            " moves entries for " + std::to_string(nc_) +
+                                            " columns");
             if (!fl.in_rhs)
                 continue;
-            for (double v : fl.tau)
-                if (v != 0.0) // NaN too: refused below
+            for (int j = 0; j < nc_; ++j)
+                if (jump_tau(fl, j) != 0.0) // NaN too: refused below
                     return true;
         }
         return false;
@@ -154,7 +167,7 @@ class Jump {
                 const HeldFlip &fl = in_.flips[k];
                 if (!fl.in_rhs)
                     continue;
-                const double tau = tau_of(fl, j);
+                const double tau = jump_tau(fl, j);
                 finite = finite && std::isfinite(tau);
                 moved = moved || tau != 0.0;
                 if (std::isfinite(tau))
@@ -182,6 +195,21 @@ class Jump {
     }
 
   private:
+    // The τ flip `fl` jumps column `j` by: the plan's, and at a bend that the
+    // integrator carries the column across in a frame of its own, the rate
+    // the bend moves at in it. A frame carries a column across the edge of a
+    // singular power and nothing else, and the run stops on the double t*,
+    // which can fall short of that edge: the column still rises over the
+    // sliver left, as (t_edge − t*)^(a−1), and the frame reads that rise as
+    // (f⁻ − f⁺)·c over the bend's own flips, which is 0 in exact arithmetic.
+    double jump_tau(const HeldFlip &fl, int j) const {
+        const double tau = tau_of(fl, j);
+        if (tau != 0.0)
+            return tau;
+        const double m = moves_of(fl, j);
+        return m != 0.0 && std::isfinite(m) && integ_.frame_owns(j, m) ? m : 0.0;
+    }
+
     // One column's jump over one group: s + (f_a − f_b)·τ.
     std::vector<double> step(const double *s, const std::vector<double> &f_a,
                              const std::vector<double> &f_b, double tau) const {
