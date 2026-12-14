@@ -720,13 +720,17 @@ def remove_children(path: Path) -> None:
 
 
 def copy_tree(source: Path, destination: Path) -> None:
+    # shutil.copy, not copy2: `git archive` stamps every file with the commit's
+    # time, and keeping that stamp makes a file older than an existing build
+    # whenever the commit is, so an incremental build skips it and the old code
+    # stays compiled with no warning. A copy written now is always rebuilt.
     remove_children(destination)
     for child in source.iterdir():
         target = destination / child.name
         if child.is_dir():
-            shutil.copytree(child, target)
+            shutil.copytree(child, target, copy_function=shutil.copy)
         else:
-            shutil.copy2(child, target)
+            shutil.copy(child, target)
 
 
 def remote_url(nfsim_repo: Path, remote: str) -> str | None:

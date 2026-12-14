@@ -7,6 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.2] — 2026-12-14
+
+### Changed
+
+- **A standalone build refuses an XML function that uses `for`, `while`,
+  `repeat`, `switch` or `return` (issue #196).** The vendored BNGsim
+  expression layer moves from lanl/bngsim `c420b55` to `a4f20e2`, which
+  takes ExprTk from `66883f0` to `1e4a80b`, upstream's current master.
+  `1e4a80b` fixes leaks on failed compiles and some vector bounds bugs, and
+  adds a double free (lanl/bngsim#1489): compiling a loop whose body uses
+  `break` or `continue` as an operand, such as `while (1 < 0) { -break }`,
+  aborts the process. BNGsim now turns off ExprTk's loops, `switch` and
+  `return` in every parser it builds (lanl/bngsim#2339), so no `break` or
+  `continue` node is ever built. A standalone build compiled these forms
+  before, and a rate function written with `for`, `while`, `repeat` or
+  `switch` ran (one with `return` evaluated to NaN, which the rate check
+  refuses). It now stops with ExprTk's error, for example `Invalid use of
+  reserved symbol 'while'`, and `rm_driver` exits 1. BNGL has none of these
+  keywords and BNG2.pl never writes them. Inside a BNGsim build RuleMonkey
+  links BNGsim's own expression layer, so the change reaches it from there.
+
+### Fixed
+
+- **A `$` species is held at its count when its copies hold equivalent
+  components' states in another order, or carry a bond between two of
+  their own components (issue #191).** The clamp that holds a Fixed
+  species decided which molecules were copies of it by comparing each
+  component's state in the order the seed writes them, and by the
+  molecule being alone in its complex. With equivalent components it
+  missed copies holding the same states in another order:
+  `$C(s~0,s~1) 100` beside `C(s~1,s~1) -> C(s~0,s~1)`, which makes
+  `C(s~1,s~0)` half the time, rose to 116.8 by t = 10 (mean of seeds 1
+  to 100), where BioNetGen's network holds it at 100. And it counted a
+  molecule whose bond joins two of its own components: `$A(a,b) 100`
+  beside `A(a,b) -> A(a!1,b!1)` at rate 0.1 and `A(a!1,b!1) -> A(a,b)`
+  at 0.2 fell to 68.5 by t = 10 (seeds 1 to 100), where BNG2.pl's ODE
+  holds it at 100. The clamp now takes a copy to carry no bond and to
+  hold each set of equivalent components' states in some order, as
+  BioNetGen identifies a species. A stated component a hand-written
+  seed gives no state is held in its first state, the state seeding
+  gives it, where the clamp took any state (BNG2.pl writes no such
+  seed). New test `fixed_species_identity_test` holds five `$` species
+  exactly at every sample, and checks the species three of them feed
+  against closed forms and a linear ODE.
+
+- **Equivalent components of a molecule type BNG2.pl infers share one
+  state list.** From a model with no `molecule types` block, BNG2.pl
+  lists the states each component is written with, so two components
+  named `s` can get different lists: issue #191's model with its seed
+  written `C(s~1,s~0)` gets `0 1` and `1`. RuleMonkey read a rule or
+  observable pattern's state against the first component's list and a
+  seed's against each component's own, so the seed's `s~1` was read as
+  `s~0`, and `C(s~0,s~1)` read 0 from t = 0 where BioNetGen has 100,
+  with or without the `$`. The loader now gives each component of such
+  a set the union of the set's states. BNG2.pl refuses a declared type
+  whose equivalent components list different states, so a declared type
+  is unaffected. A state file an older build saved from a model whose
+  lists changed is refused on its schema fingerprint, not misread.
+
+- **A pattern component `s1` no longer also matches the molecule type's
+  `s` (issue #193).** The loader resolves the component a pattern names,
+  and strips trailing digits from the name only when the type has no
+  component of the exact name: older XML numbered repeated components
+  `r1`, `r2` for `r`. The rule and observable matcher then ran a name
+  test of its own that stripped the digits whether or not the exact name
+  existed, so with the type `C(s~0~1,s1~0~1)` a pattern naming `s1` also
+  matched `s`. On issue #193's model, `Molecules C(s1~1)` read 150 at
+  t = 0 where BioNetGen reads 50, and the rules on `s1` turned `s` over
+  too: `C(s~1,s1~0)` read 35.4 at t = 10 (mean of seeds 1 to 200) against
+  68.3 in BNG2.pl 2.9.5's ODE. The matcher now reads only the component
+  the loader resolved, and the components that share its name. The eBNGL
+  expansion's patterns, which the loader resolved by the exact name only,
+  now resolve as XML patterns do, and the TotalRate refusal now counts the
+  slots the matcher allows a pattern component. Apart from the new test's
+  fixture, no XML in the repository declares a type with both `x` and
+  `x<digits>` or names a component only through its stripped form; on
+  the other 304, RuleMonkey's output at seed 1 is byte-identical to
+  before. New test `component_name_digits_test` checks issue #193's model
+  and a binding subsystem on `L(r,r,r1)` against closed forms and a
+  birth-death chain's master equation.
+
+- **A standalone build no longer misreads a number written directly after
+  another number or after a function's name.** ExprTk refuses both, so
+  `2 0.5` and `exp 0.5` stop with its error. But the expression layer first
+  respells a literal ExprTk would read off by an ulp, and the respelling is
+  bracketed, so `2 0.45723577511449437` ran as the product 0.914 and
+  `exp 0.49999999999999997` as `exp(0.5)`, 1.649. Both are now refused, as
+  the short forms are. The fix comes in with the re-pin above (lanl/bngsim
+  `a4f20e2`, from its NFsim refresh, lanl/bngsim#519). No XML in the
+  repository reaches it: on all 300, `rm_driver --print-functions` output
+  is byte-identical to before.
+
+- **`harness/perf_baseline.py --nfsim` no longer passes `-utl` to NFsim.**
+  It took each model's `nfsim_flags` from `sim_params.tsv`, which lists
+  `-utl 5` for the ring models. On `rm_tlbr_rings` that run of NFsim 2.0.1
+  is wrong: bound-ligand counts 5 to 9 times the exact SSA reference. The
+  baseline posted on #124 showed NFsim at 1,519 µs per event there;
+  without `-utl` it is about 29,700 µs and agrees with the reference. On
+  `bench_blbr_rings_posner1995`, the other baseline model with `-utl 5`,
+  the flag changes nothing: 20 of 20 seeds give byte-identical output.
+
 ## [3.14.1] — 2026-12-09
 
 ### Added
@@ -4408,7 +4509,8 @@ The legacy implementation, RuleMonkey 2.0.25, was introduced in:
 > RG. *RuleMonkey: software for stochastic simulation of rule-based
 > models.* BMC Bioinformatics 11:404 (2010). PMID: 20673321.
 
-[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.14.1...HEAD
+[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.14.2...HEAD
+[3.14.2]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.2
 [3.14.1]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.1
 [3.14.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.0
 [3.13.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.13.0

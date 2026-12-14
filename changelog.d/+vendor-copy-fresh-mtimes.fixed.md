@@ -1,0 +1,1 @@
+- **`scripts/vendor_rulemonkey.py` and `scripts/vendor_nfsim.py` could leave the old sources compiled after a refresh.** They kept the time `git archive` stamps on each file, the upstream commit's, so a refresh to a commit older than the last build looked unchanged to an incremental build and to bngsim's stale-core guard. They now write every file with the current time.
