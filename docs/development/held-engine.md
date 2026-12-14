@@ -14,9 +14,8 @@ exactly, flips the branch there and restarts the solver. The default,
 evaluation and finds crossings by root finding.
 
 It takes ODE runs, plain or with forward-sensitivity columns, of models whose
-switches read the time and the parameters, and plain runs of models whose
-switches read a counter clock (#2054). The columns on a clock switch, switches
-on the state, and events come in later parts. What the engine does not take
+switches read the time, the parameters and a counter clock (#2054). Switches
+on the state and events come in later parts. What the engine does not take
 yet is refused by name, never run on today's engine in its place.
 
 ```python
@@ -63,7 +62,7 @@ The held engine takes a model whose switches, in functions and derived
 parameters, read the time and the parameters only, with or without
 forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`). It takes
 a switch on a counter clock (#1922's: a species no reaction consumes, made at
-constant rates) in plain runs. A model
+constant rates) the same way. A model
 with no switch at all runs on it as on today's engine, to the bit: the same
 rows, the same columns and the same solver counts.
 
@@ -72,7 +71,6 @@ whose code says why:
 
 | code | what | where it will be taken |
 |---|---|---|
-| `held.clock_switch` | sensitivity columns on a model with a switch on a counter clock, refused when the run is asked for | #2054's second part |
 | `held.state_switch` | a switch on the state | #2055 |
 | `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`, and a switch whose nested conditions split into more branch combinations than the schedule takes apart) | #2055, which brings roots |
 | `held.event` | a model with events, or a switch in an event | #2056 |
@@ -179,9 +177,10 @@ again and again, at new parameter values each run. What a plan reads is
   read. A derived parameter is read as the value it holds;
 - the start, where the schedule follows a clock or a probe reads the state
   (the clocks, read where the run starts);
-  and, where a column reads a crossing's derivative in a species' initial
-  value, the start and the initial state, so a run is given that plan only
-  while it still starts from that value.
+- in a run with columns, each clock's row of the columns where the run starts
+  (below), so a run whose clock is seeded otherwise (set, saved, or carried
+  from another run) is not given that plan, though it starts from the same
+  state.
 
 A run that moves only parameters the plan does not read, as a fit moves its
 rate constants, is given the plan kept. Where the schedule reads a value no
@@ -253,6 +252,42 @@ switch, and its τ is 0. A flip that only bends the right-hand side (a switch
 whose sides meet) has no jump (G5), and a flip only an output reads moves no
 column.
 
+**τ on a clock** (#2054). A clock crossing is at `t* = t_start + (c −
+x_i(t_start))/r_i` (D7), so it moves with each column that moves its threshold,
+the clock's rate, or where the clock starts. The schedule's `dT/dp` holds the
+clock's start fixed (`ScheduledCrossing.derivs`), and gives `dT/dx_i` at the
+start apart (`clock_derivs`). The plan adds the two:
+
+    τ = dT/dp + Σ_i dT/dx_i · s_i(t_start),
+
+where `s_i(t_start)` is clock i's row of the columns the run starts with
+(`HeldEngine._start_columns`): the seeds of the parameters its initial value
+reads (`T0` in `T() T0`), 1 in the clock's own initial-value column, and, with
+`carry_sensitivities=True`, the columns the last run left. A clock set by
+`set_concentration` or saved by `save_concentrations` reads no parameter, and
+its row is 0. The plan hands these rows to the run (`HeldPlan.start_species`,
+`HeldPlan.start_rows`), and the run checks them against the columns it seeds
+before it takes a step: a plan that disagrees is a bug, and the run says so.
+
+**Frames** (#545, #760, #2054). A pulse that opens as `((t − on)/D)^(a−1)` or
+closes as `(1 − (t − on)/D)^(a−1)`, with 1 < a < 2, has a right-hand side
+that is infinite at that edge in the column of each parameter that moves the
+edge: the column is finite and owed, but its forcing is not integrable by a
+step. Today's engine carries such a column across the edge in a frame that
+moves with it, `V = S + c·f`, with `c = ∂t*/∂p` the rate the edge moves at
+(`ComovingFrames`), and the held engine's integrator does the same, with the
+same cases the generator writes (`bngsim_codegen_comoving_case`). A column
+enters its frame at the crossing whose `moves` (the plan's ∂t*/∂p of every
+crossing, bends included) match its case's `c`, or a sixteenth of the stretch
+ahead of a closing edge; it leaves at the next restart. The integrator never
+steps past a frame's stop, and its right-hand side for a column in a frame is
+the comoving one. Where a column moves an edge it has no case for, or
+restarts too close before such an edge to enter, the run is refused as on
+today's engine. A switch on a parameter in the held copy (`if(t < tsw, on,
+on2)`) is a branch slot there, fixed between its crossings; the generator
+splits a law over its slots' sides, so each side is a plain window with a case
+of its own, where today's engine reads the condition and has none.
+
 **An instant with several flips** is one batch (G7). Where every flip the
 right-hand side reads has the same τ in a column, the column jumps once, from
 the flows before the batch to those after it. Where a column's τ differ, the
@@ -297,14 +332,11 @@ switches and the species. With CVODES' difference quotient there is none to
 check, and CVODES reports what it meets.
 The refusal is right where the column itself is not finite (`k1·sqrt(p)` at
 p = 0). Where only its right-hand side is, the column is finite and owed
-(the contract's Refusals table), and two such cases are gaps the held engine
-is to close (#2054). A pulse that starts as `((t − on)/D)^0.1` is refused here,
-though today's engine gives its columns. A pulse that ends as
-`(1 − (t − on)/D)^0.1` is not caught, since its right-hand side is infinite on
-the branch the crossing leaves, and the held engine returns its columns of `on`
-and `D` wrong from the pulse's end on: about 0.09 off, 13% of the column of `on`
-there, at rtol 1e-6 and 1e-8, where today's engine gives them within its
-tolerance.
+(the contract's Refusals table), and is carried in its frame (above), whose
+right-hand side is the one checked: a pulse that starts as `((t − on)/D)^0.1`
+or ends as `(1 − (t − on)/D)^0.1` gives its columns, at the rows on its edges
+too, as today's engine does. Where the state's own right-hand side is infinite
+at an edge (a < 1), the run is refused (D8).
 
 **What is left on the model.** After the run the columns at its end are left on
 the model given as its dx/dθ, as today's engine leaves them, so a second run
@@ -321,6 +353,21 @@ time (`max(c, e)` at c = e), today's engine refuses every column of the run,
 and the held engine the tied parameters' columns alone. The held engine's columns there agree with
 central differences of plain runs, or with the closed forms the tests hold
 them to.
+
+On a clock switch the held engine's columns are within the run's tolerance of
+today's off the crossings. On a row exactly on a clock crossing, today's
+engine reports the columns of the side before it and the held engine those of
+the side after it (D1 (a)), as both do on a time crossing. Where the held copy
+reads a switch on a parameter as a branch slot (Frames, above), the held
+engine gives columns today's engine refuses: an onset chosen by a condition on
+a parameter (`if(t < tsw, on, on2)`), alone or beside a window whose onset no
+condition chooses, and a power's base that a parameter's time switches on
+(`(Ca/S)^m` with `Ca = piecewise(0, time < t0, …)`). A step on a pulse's
+closing edge, which today's engine refuses since its nudged probes read the
+closing power a hair from its zero (#949), is placed from the schedule (G5),
+and its columns are given. A crossing within an instant after an edge a
+column's frame moves is refused on both engines, by another message: on the
+held engine, as a restart too soon after a switch time.
 
 ## The integrator interface
 
@@ -344,6 +391,12 @@ The tolerances, step limits, linear solver and Jacobian are the integrator's
 own, the columns' included. They are given when it is built and fixed for the
 run; the loop sets none of them. The integrator keeps its counts across restarts, and whoever built it
 records them in the result.
+
+A column's frame (above) is the integrator's own, and the loop never sees it:
+`advance` takes each frame's stop on its way and never steps past one,
+`restart` leaves every frame and enters those the crossing there starts, and
+the columns it is given and returns are S, never V. `flows` gives a column in
+a frame its comoving right-hand side.
 
 What later parts add to the interface:
 

@@ -3999,15 +3999,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // ─── The held engine's plan (issue #2052) ───────────────────────────────
     py::class_<bngsim::HeldFlip>(m, "HeldFlip")
         .def(py::init<>())
-        .def(py::init([](int slot, double value, bool in_rhs, std::vector<double> tau) {
-                 return bngsim::HeldFlip{slot, value, in_rhs, std::move(tau)};
+        .def(py::init([](int slot, double value, bool in_rhs, std::vector<double> tau,
+                         std::vector<double> moves) {
+                 return bngsim::HeldFlip{slot, value, in_rhs, std::move(tau), std::move(moves)};
              }),
              py::arg("slot"), py::arg("value"), py::arg("in_rhs") = true,
-             py::arg("tau") = std::vector<double>{})
+             py::arg("tau") = std::vector<double>{}, py::arg("moves") = std::vector<double>{})
         .def_readwrite("slot", &bngsim::HeldFlip::slot)
         .def_readwrite("value", &bngsim::HeldFlip::value)
         .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs)
-        .def_readwrite("tau", &bngsim::HeldFlip::tau);
+        .def_readwrite("tau", &bngsim::HeldFlip::tau)
+        .def_readwrite("moves", &bngsim::HeldFlip::moves);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
         .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips) {
@@ -4020,7 +4022,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
-        .def_readwrite("stops", &bngsim::HeldPlan::stops);
+        .def_readwrite("stops", &bngsim::HeldPlan::stops)
+        .def_readwrite("start_species", &bngsim::HeldPlan::start_species)
+        .def_readwrite("start_rows", &bngsim::HeldPlan::start_rows);
 
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),

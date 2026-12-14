@@ -71,6 +71,9 @@ class Integrator {
     // given columns `s`, theirs into `fs`, where the integrator can evaluate it
     // outside a step: true where it wrote `fs`. One that differences the flow
     // inside its own steps (CVODES' difference quotient) has none to give.
+    // `fs` is the right-hand side of what a restart at (t, x) with `s` would
+    // integrate: an integrator that carries a column in a frame of its own
+    // there (CVODES' comoving frames) gives the frame's.
     virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
 
     // The right-hand side alone.

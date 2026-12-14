@@ -20,8 +20,8 @@ integrated clock holds. What is checked here:
 * a crossing a few ulps before the run's end, where the probe's clock rounds
   to either side of it or to the side before it, is read past the end; a
   crossing the schedule misses on the run's last piece is still refused;
-* the columns on a clock switch are refused by name, and only there; a clock
-  switch the schedule cannot place is refused as a time root;
+* a clock switch the schedule cannot place is refused as a time root (its
+  columns are in ``test_held_clock_columns.py``);
 * a clock's rate is read at the state given, where it reads a clock nothing
   makes;
 * a run's plan is kept for later runs that read the same, a clock model's
@@ -541,30 +541,9 @@ def test_columns_where_a_bend_holds_a_jump(tmp_path):
 # ── Refusals ────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "columns",
-    [{"sensitivity_params": ["c"]}, {"sensitivity_params": ["k1"]}, {"sensitivity_ic": ["T()"]}],
-    ids=["c", "k1", "ic"],
-)
-def test_columns_on_a_clock_switch_are_refused_by_name(tmp_path, columns):
-    """The held engine does not give the columns on a clock switch yet: a run
-    asking for any is refused by name before it integrates, the model given
-    left where it stood."""
-    model = _load(tmp_path, _net("if(Tobs>c,k1,0)"))
-    sim = _sim(model, **columns)
-    with pytest.raises(NotSupportedError) as e:
-        sim.run(t_span=(0.0, 8.0), n_points=5, **TIGHT)
-    assert e.value.code == "held.clock_switch"
-    assert e.value.details == {"switch": 0, "owner": "f"}
-    assert "sensitivity columns" in str(e.value)
-    assert model._core.current_time == 0.0
-    assert list(model._core.get_state()) == [0.5, 0.0, 1.0]
-
-
 def test_columns_beside_a_clock_with_no_switch_on_it_are_given(tmp_path):
-    """The refusal is the clock switch's alone: a model with a clock and a
-    switch on the time gives its columns, Z's column in c the closed form
-    -k1 after the crossing."""
+    """A model with a clock and a switch on the time gives its columns, Z's
+    column in c the closed form -k1 after the crossing."""
     model = _load(tmp_path, _net("if(time()>c/4,k1,0)"))
     res = _sim(model, sensitivity_params=["c"]).run(t_span=(0.0, 4.0), n_points=9, **TIGHT)
     t = np.asarray(res.time)

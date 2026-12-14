@@ -687,3 +687,39 @@ end groups
     # emit_sympy_c resolves keyword-aliased Mapping refs.
     assert sj.emit_c(("var", "time"), lambda n: "p[0]" if n == "x" else None) is None
     assert es.emit_sympy_c(sp.Symbol("_BNG_KW_lambda"), {"_BNG_KW_lambda": "p[0]"}) == "p[0]"
+
+
+# ── A name read as a truth (issue #2054) ─────────────────────────────────────
+
+
+def test_a_name_read_as_a_truth_is_the_number_not_zero():
+    """``if(b, u, v)`` is ``u`` where ``b`` is not 0, as ExprTk reads it, and
+    the same under ``&&`` and ``||``."""
+    b, c, u, v = sp.symbols("b c u v")
+    assert es.parse_to_sympy("if(b, u, v)") == sp.Piecewise((u, sp.Ne(b, 0)), (v, True))
+    assert es.parse_to_sympy("if(b && c, u, v)") == sp.Piecewise(
+        (u, sp.Ne(b, 0) & sp.Ne(c, 0)), (v, True)
+    )
+    assert es.parse_to_sympy("if(b || c, u, v)") == sp.Piecewise(
+        (u, sp.Ne(b, 0) | sp.Ne(c, 0)), (v, True)
+    )
+
+
+def test_a_selection_on_a_name_keeps_both_branches_under_a_condition():
+    """SymPy takes a bare symbol for a Boolean variable and, folding a
+    ``Piecewise`` that holds one into a condition, reads the symbol's truth set
+    as every real: ``Eq((t - if(b, d1, d2))/D, 0)`` in a condition kept the
+    ``d1`` branch and dropped ``d2``. The guard the derivative of a power in
+    its exponent takes at a zero base is such a condition; on the held copy of a
+    model of seasons, whose year selection reads a branch slot, the second
+    season's guard was lost and its column was NaN at that season's onset."""
+    from bngsim._jacobian import _guard_exponent_log_at_zero
+
+    t, d1, d2, D, a = sp.symbols("t d1 d2 D a")
+    s = es.parse_to_sympy("(t - if(b, d1, d2))/D")
+    guarded = _guard_exponent_log_at_zero(sp.diff(s ** (a - 1), a))
+    (zero, where), _rest = guarded.args
+    assert zero == 0
+    for b, start in ((1, d1), (0, d2)):
+        at_onset = {sp.Symbol("b"): b, t: 5, start: 5, a: sp.Rational(3, 2), D: 2}
+        assert where.xreplace(at_onset) == sp.true, (b, where)

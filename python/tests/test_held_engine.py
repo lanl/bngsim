@@ -18,8 +18,7 @@ checked here, by the contract's numbers
 * the comment from PR #2302 on #2052: a right-hand side that is not finite on
   the branches just set is refused by name;
 * what the engine does not take yet is refused by name, each with its code:
-  state switches (#2055), events (#2056), and the columns on a clock switch
-  (#2054, whose plain runs are in ``test_held_clock_switches.py``);
+  state switches (#2055) and events (#2056);
 * a run reads no SymPy;
 * what is set on the model given reaches the held run, and the run's end is
   left on the model given, its saved initial conditions and its carried

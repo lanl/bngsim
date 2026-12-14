@@ -46,7 +46,13 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+        ...
+    @property
+    def moves(self) -> list[float]:
+        ...
+    @moves.setter
+    def moves(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def slot(self) -> int:
@@ -99,6 +105,18 @@ class HeldPlan:
         ...
     @instants.setter
     def instants(self, arg0: collections.abc.Sequence[HeldInstant]) -> None:
+        ...
+    @property
+    def start_rows(self) -> list[float]:
+        ...
+    @start_rows.setter
+    def start_rows(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def start_species(self) -> list[int]:
+        ...
+    @start_species.setter
+    def start_species(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
     @property
     def stops(self) -> list[float]:

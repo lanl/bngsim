@@ -333,8 +333,17 @@ def to_sympy(
         return x
 
     def as_truth(x):
-        """Convert a numeric value used as a condition / logical operand."""
-        if isinstance(x, (sp.Symbol, *truth_types)):
+        """Convert a numeric value used as a condition / logical operand.
+
+        A name read as a truth is a number, true where it is not 0, as ExprTk
+        reads it: ``Ne(x, 0)``. Never the bare ``Symbol``, which SymPy takes for
+        a Boolean variable and folds wrong (issue #2054): a ``Piecewise`` in a
+        condition is rewritten to ``ITE`` through each of its conditions'
+        ``as_set()``, which for a symbol is every real, so
+        ``Eq(if(b, u, v), 0)`` there keeps ``u`` and drops ``v``."""
+        if isinstance(x, sp.Symbol):
+            return sp.Ne(x, 0)
+        if isinstance(x, truth_types):
             return x
         if isinstance(x, sp.Piecewise):
             return x  # _piecewise_of_if converts Piecewise conditions (#540)

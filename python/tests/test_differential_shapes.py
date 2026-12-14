@@ -187,20 +187,9 @@ REFUSED = {
 }
 # The held engine refuses these shapes by name (#2053, _held_check) until the
 # phase-3 step that takes each: a switch on the state and events, plain and with
-# columns, and the columns on a switch on the counter clock the triangles' and
-# ramps' Tobs is, whose plain runs it takes (#2054).
-_CLOCK_SHAPES = (
-    "triangle-maxabs",
-    "triangle-maxabs-narrow",
-    "triangle-clamp",
-    "triangle-clamp-narrow",
-    "triangle-if",
-    "triangle-if-narrow",
-    "ramp-clamp",
-    "ramp-clamp-narrow",
-)
+# columns. It takes the triangles and ramps, whose switches read the counter
+# clock Tobs, plain and with columns (#2054).
 HELD_REFUSED = {
-    **{(shape, "held_sens_vs_live"): "held.clock_switch" for shape in _CLOCK_SHAPES},
     **{
         (shape, check): "held.state_switch"
         for shape in ("equality-dwell",)
