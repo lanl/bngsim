@@ -39,6 +39,21 @@ struct MoleculeType {
     return -1;
   }
 
+  // The component a pattern names `cname`, or -1: the first component of
+  // that exact name, or, only when the type has none, the first named
+  // `cname` without its trailing digits.  Older XML numbered repeated
+  // components (`r1`, `r2` for `r`).  The exact name must win: a type
+  // `C(s,s1)` has both, and a pattern's `s1` is not its `s` (issue #193).
+  int pattern_component_index(const std::string& cname) const {
+    int const exact = comp_index_by_name(cname);
+    if (exact >= 0)
+      return exact;
+    std::string base = cname;
+    while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
+      base.pop_back();
+    return comp_index_by_name(base);
+  }
+
   int state_index(int comp_idx, const std::string& state) const {
     auto& allowed = components[comp_idx].allowed_states;
     for (int i = 0; i < static_cast<int>(allowed.size()); ++i)
@@ -66,12 +81,29 @@ enum class BondConstraint { Free, Bound, BoundTo, Wildcard };
 
 struct PatternComponent {
   std::string name;
-  int comp_type_index = -1;      // index in MoleculeType::components
+  // Index in MoleculeType::components, resolved from `name` at load by
+  // MoleculeType::pattern_component_index; -1 if the type has no such
+  // component.  The rule and observable matcher reads this, not `name`
+  // (pattern_component_fits); the eBNGL expansion's analysis and the exact
+  // Arrhenius path key sites by `name`.
+  int comp_type_index = -1;
   std::string required_state;    // "" = don't care
   int required_state_index = -1; // resolved index, -1 = don't care
   BondConstraint bond_constraint = BondConstraint::Wildcard;
   int bond_label = -1; // for BondTo: label to match with partner
 };
+
+// Whether pattern component `pc`, of a pattern molecule of type `mt`, can map
+// to the type's component `ci`: the component it names, or one of the same
+// name (`P(s,s)` has two `s`).  The name test of count_embeddings_single,
+// the two-molecule fast match, the per-rule relevant masks and the
+// TotalRate refusal's slot count.
+inline bool pattern_component_fits(const MoleculeType& mt, const PatternComponent& pc, int ci) {
+  int const t = pc.comp_type_index;
+  if (t < 0 || t >= static_cast<int>(mt.components.size()))
+    return false;
+  return ci == t || mt.components[ci].name == mt.components[t].name;
+}
 
 struct PatternMolecule {
   std::string type_name;
@@ -664,19 +696,37 @@ inline int seed_copies(double amount, const std::string& species_name) {
 // BNG2 ODE semantics, such a species has d/dt = 0: its population is
 // held at the initial value regardless of which reactions fire on it.
 // Currently-implemented scope is restricted to single-molecule fixed
-// species (no bonds within the pattern); multi-molecule complex-fixed
-// is Tier-0 refused.  Multiple Fixed species of the same MoleculeType
+// species (no bonds within the pattern, so a copy carries no bond at
+// all, not even one between two of its own components); multi-molecule
+// complex-fixed is Tier-0 refused.  Multiple Fixed species of the same MoleculeType
 // are also refused to avoid overlap/precedence ambiguity during
 // replenishment.
 struct FixedSpecies {
   int source_init_idx = -1; // index into Model::initial_species
   int mol_type_idx = -1;    // the single molecule's type
   int target_count = 0;     // clamped population (truncated from concentration)
-  // Per-component required state.  Vector length = MoleculeType::components
-  // size.  Each entry is the state index a matching molecule must hold
-  // on that component, or -1 if any state is acceptable (typeless
-  // component, or unspecified in the seed pattern).
+  // The state a copy holds on each component, in the order the seed
+  // writes them.  Vector length = MoleculeType::components size.  Each
+  // entry is the state index the seed puts on that component (its first
+  // state if the seed names none, as seeding leaves it), or -1 for a
+  // component with no states.  The clamp synthesizes new copies with
+  // exactly these states.
   std::vector<int> required_comp_state;
+
+  // One set of equivalent components: the type's components that share a
+  // name (`s` and `s` in `C(s~0~1,s~0~1)`).  BioNetGen treats them as
+  // interchangeable, so `C(s~1,s~0)` is the species `C(s~0,s~1)`, and a
+  // molecule is a copy of the Fixed species when each set holds the
+  // seed's states in some order: sorted, the states the set's components
+  // hold equal `states`.  The loader gives every component of a set one
+  // state list (unify_equivalent_state_lists), so a state index means the
+  // same state on each of them.  Sets of components with no states are
+  // not kept, and sets of one component come first.
+  struct EquivalentComponents {
+    std::vector<int> comps;  // component indices into MoleculeType::components
+    std::vector<int> states; // required_comp_state over `comps`, sorted ascending
+  };
+  std::vector<EquivalentComponents> match_sets;
 };
 
 // ---- MatchOnce on a transformed reactant (issue #153) ----------------------
@@ -743,16 +793,11 @@ struct BondGraph {
   std::string unresolved;
 };
 
-// The molecule type's own name for a component a pattern names `name`.
-// Older XML numbers repeated components (`r1`, `r2` for `r`); parse_pattern
-// strips the digits the same way.
+// The molecule type's own name for a component a pattern names `name`
+// (MoleculeType::pattern_component_index), or `name` if it has none.
 inline std::string type_component_name(const MoleculeType& mt, const std::string& name) {
-  if (mt.comp_index_by_name(name) >= 0)
-    return name;
-  std::string base = name;
-  while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
-    base.pop_back();
-  return mt.comp_index_by_name(base) >= 0 ? base : name;
+  int const ci = mt.pattern_component_index(name);
+  return ci >= 0 ? mt.components[ci].name : name;
 }
 
 inline int declared_components(const MoleculeType& mt, const std::string& name) {

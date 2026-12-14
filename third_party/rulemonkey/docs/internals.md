@@ -537,9 +537,11 @@ NFSIM_BIN=... python3 harness/perf_baseline.py --nfsim \
 
 `--ref-driver` adds a second driver, such as the merge-base reference
 that `refactor_equivalence.py --build-ref` keeps, and the ratio.
-`--nfsim` adds NFsim with `-bscb` as a yardstick. `--profile-driver`
-takes a driver built with `-DRULEMONKEY_ENABLE_DEV_PROFILES=ON` and
-reports, per event, the (rule, molecule) visits, recounts,
+`--nfsim` adds NFsim with `-bscb` as a yardstick, without the `-utl`
+that `sim_params.tsv` lists for the ring models (see
+`tests/reference/nfsim/PROVENANCE.md`). `--profile-driver` takes a
+driver built with `-DRULEMONKEY_ENABLE_DEV_PROFILES=ON` and reports,
+per event, the (rule, molecule) visits, recounts,
 multi-molecule matches and changed counts from its `[incr_update
 profile]` block. `--models` narrows the list. The report goes to stdout
 and `build/perf_baseline.md`. The script never fails a build.

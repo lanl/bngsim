@@ -569,7 +569,11 @@ The runtime severity model is two-level:
 - Single-molecule `Fixed` species (BNGL `$` prefix) — the engine
   replenishes them after each event so their count is held at the
   initial value (matching BNG2's ODE semantics). The clamp target
-  follows parameter overrides and direct pins.
+  follows parameter overrides and direct pins. The clamp counts a
+  molecule as a copy of the species as BioNetGen identifies species: it
+  carries no bond, not even one between two of its own components, and
+  components that share a name hold the seed's states in any order, so
+  `C(s~1,s~0)` counts toward `$C(s~0,s~1)` (issue #191).
 - `add_molecules(type_name, count)` for live perturbation between
   segments of a stateful session.
 

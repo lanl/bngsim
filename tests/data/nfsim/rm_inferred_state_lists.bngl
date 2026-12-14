@@ -1,0 +1,30 @@
+# Two equivalent components in a model with no molecule types block.
+#
+# BNG2.pl infers the molecule type from how each component is written, so it
+# can list the states of two components named s apart: here `0 1` for the
+# first and `1` for the second, because the seed writes C(s~1,s~0). Through
+# 3.14.1 RuleMonkey read a pattern's state against the first component's list
+# and the seed's against each component's own, so the seed's states were read
+# as other states: C01 read 0 at t = 0 where BioNetGen reads 100.
+#
+# Nothing is fixed. C01 starts at 100 and the two species follow the
+# network's ODE; the reverse rule has the network's symmetry factor 2.
+begin model
+begin parameters
+  kf  0.05
+  kr  0.2
+end parameters
+begin seed species
+  C(s~1,s~0)  100
+end seed species
+begin observables
+  Species C01  C(s~0,s~1)
+  Species C11  C(s~1,s~1)
+end observables
+begin reaction rules
+  C(s~0,s~1) -> C(s~1,s~1) kf
+  C(s~1,s~1) -> C(s~0,s~1) kr
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

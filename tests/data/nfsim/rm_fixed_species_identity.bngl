@@ -1,0 +1,46 @@
+# Fixed ($) species that method="rm" must hold at their counts by BioNetGen's
+# species identity.
+#
+# C01 is $C(s~0,s~1) on two equivalent components. The second rule turns
+# either s~1 of C(s~1,s~1) to s~0, so half the molecules it makes hold
+# (s~1,s~0): the same species. RuleMonkey 3.14.1 compared states in the
+# seed's order, missed those copies, and topped C01 up past 100 (116.8 at
+# t = 10, mean of 100 seeds).
+#
+# A0 is $A(a,b). The first A rule bonds a molecule's two components to each
+# other, which makes it another species. RuleMonkey 3.14.1 still counted such a
+# molecule as a copy of A(a,b), so A0 fell (68.5 at t = 10).
+#
+# BNG2.pl's network holds C01 and A0 at 100 at every time; its ODE gives the
+# means of C11 and A1.
+begin model
+begin parameters
+  kf  0.05
+  kr  0.2
+  ka  0.1
+  kd  0.2
+  N   100
+end parameters
+begin molecule types
+  C(s~0~1,s~0~1)
+  A(a,b)
+end molecule types
+begin seed species
+  $C(s~0,s~1)  N
+  $A(a,b)      N
+end seed species
+begin observables
+  Species C01 C(s~0,s~1)
+  Species C11 C(s~1,s~1)
+  Species A0  A(a,b)
+  Species A1  A(a!1,b!1)
+end observables
+begin reaction rules
+  C(s~0,s~1) -> C(s~1,s~1) kf
+  C(s~1,s~1) -> C(s~0,s~1) kr
+  A(a,b) -> A(a!1,b!1) ka
+  A(a!1,b!1) -> A(a,b) kd
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

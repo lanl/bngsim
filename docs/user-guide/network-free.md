@@ -182,10 +182,9 @@ state is a species of its own and is not held. On NFsim a type may have two
 fixed species in different states; RuleMonkey refuses that. Both hold only a
 species of one particle molecule with no bonds, and refuse any other fixed
 species.
-RuleMonkey compares the states of
-equivalent components in the order the species writes them, so it tops up a
-fixed species such as `$C(s~0,s~1)` past its count once rules make molecules
-that hold them as `(s~1, s~0)`; run such a model on NFsim.
+Both tell which molecules are copies of a fixed species as BioNetGen does: for
+`$C(s~0,s~1)` on equivalent components, a molecule that holds the states as
+`(s~1, s~0)` is a copy and is held with the rest.
 
 ### Functions that read an observable outside their argument
 
@@ -405,8 +404,9 @@ binds free on its reactant (`A(b)`) to bind only a free one.
 **An unchanged reactant joined only by a dot.** In `F().G()` the dot says the
 two molecules are in one complex and names no bond between them. BioNetGen's
 network and `nf` run `A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex
-that holds the pattern. RuleMonkey 3.14.1 never fires it, with no error: 4000 of
-4000 substrates were left at t = 2000 where the network leaves 2426. `rm`
+that holds the pattern. RuleMonkey never fires it, with no error (3.14.1 and
+3.14.2): 4000 of 4000 substrates were left at t = 2000 where the network leaves
+2426. `rm`
 refuses a rule of two reactants where one is a pattern the rule does not modify
 and no bond of the pattern joins its molecules; `F(d!+).G()` and two bonded
 pairs with a dot between them are such patterns too. Run the model on `nf`. A

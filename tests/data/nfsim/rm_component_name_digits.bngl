@@ -1,0 +1,33 @@
+# A component named s1 beside one named s.
+#
+# Older BNG XML numbered repeated components r1, r2 for r, so RuleMonkey's
+# matcher stripped trailing digits from a pattern's component name. Through
+# 3.14.1 it did so even when the type has a component of the exact name, so a
+# pattern naming s1 also matched s: S1on read 150 at t = 0 where BioNetGen
+# reads 50, and the rules on s1 turned s over too.
+#
+# Only s1 changes here, so BNG2.pl's network holds Son at 100 at every time;
+# its ODE gives the mean of S1on.
+begin model
+begin parameters
+  kon   0.1
+  koff  0.05
+end parameters
+begin molecule types
+  C(s~0~1,s1~0~1)
+end molecule types
+begin seed species
+  C(s~1,s1~0)  100
+  C(s~0,s1~1)  50
+end seed species
+begin observables
+  Molecules Son  C(s~1)
+  Molecules S1on C(s1~1)
+end observables
+begin reaction rules
+  C(s1~0) -> C(s1~1) kon
+  C(s1~1) -> C(s1~0) koff
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

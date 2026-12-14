@@ -78,7 +78,7 @@ with two per-model exceptions:
 | Model | Reference | Why |
 |---|---|---|
 | `toy_jim` | hand-rolled Gillespie SSA | NFsim over-counts `K(Y~P)` by ~12% on the disjoint transphosphorylation pattern. SSA confirmed RM is correct (`harness/ssa/toy_jim_ssa.py`). |
-| `rm_tlbr_rings` | hand-rolled Gillespie SSA | NFsim under-counts on disjoint + symmetric ring-closure patterns. SSA confirmed RM is correct (`harness/ssa/rm_tlbr_rings_ssa.py`). |
+| `rm_tlbr_rings` | hand-rolled Gillespie SSA | The NFsim of 2026-04 under-counted on disjoint + symmetric ring-closure patterns (RuleWorld/nfsim#62). SSA confirmed RM is correct (`harness/ssa/rm_tlbr_rings_ssa.py`). NFsim 2.0.1 has the fix and agrees with the SSA without `-utl`; with `-utl 5` it is far off (PROVENANCE.md). |
 
 See [`tests/reference/nfsim/PROVENANCE.md`](https://github.com/richardposner/RuleMonkey/blob/main/tests/reference/nfsim/PROVENANCE.md)
 for the full provenance.

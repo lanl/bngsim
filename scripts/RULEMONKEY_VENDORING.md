@@ -13,10 +13,11 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `v3.14.0`, and commit
-  `bcd931bd41b9419a21256a1fbe7f02ee4eb82c5c`: the RuleMonkey 3.14.0 release
-  tag, vendored with `--ref v3.14.0`. Its ExprTk sync pin, bngsim `b0f0c4e`,
-  already matched this tree, so no upstream re-sync came first.
+  branch `main`, resolved source ref `v3.14.2`, and commit
+  `6852113c26b343681cbf4d4e897a59f7e72885f3`: the RuleMonkey 3.14.2 release
+  tag, vendored with `--ref v3.14.2`. Its ExprTk sync pin, bngsim `a4f20e2`
+  (the merge of GH #2339), already matched this tree, because RuleMonkey
+  re-synced its copy before cutting the release (below).
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
   guard compares RuleMonkey's standalone `third_party/bngsim_expr` copy against
   this tree's `expression.cpp` and friends, and it fails closed. So when
@@ -37,7 +38,12 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   rather than the `v3.13.0` tag. It also grew the copy from four files to
   eight, because `expression.cpp` had come to include four more bngsim
   headers (below). 3.13.0 → 3.14.0 needed no such step: the pin `b0f0c4e`
-  matched this tree.
+  matched this tree. 3.14.0 → 3.14.1 did, after the release:
+  richardposner/RuleMonkey#188 re-synced the copy to bngsim `c420b55`, and
+  this tree vendored that merge (`6f50c5d`). 3.14.1 → 3.14.2 did, before the
+  release: GH #2339 refreshed ExprTk and turned off its loops, `switch` and
+  `return`, and richardposner/RuleMonkey#197 re-synced the copy to `a4f20e2`,
+  so the `v3.14.2` tag itself matched.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.
@@ -161,6 +167,10 @@ Editable-build reminder:
   environment.
 - If Python results disagree with the current C++ source tree, rebuild or
   re-install before trusting the failure.
+- `vendor_rulemonkey.py` writes every file with the current time. It used to
+  keep the time `git archive` gives it, the commit's, so a refresh to a commit
+  older than the last build left the old sources compiled, with no warning
+  from the build or bngsim's stale-core guard.
 - Prefer the wheel smoke above as the packaging truth because it exercises the
   packaged `RuleMonkeySession` flow.
 
@@ -170,8 +180,8 @@ has a test that fails once RuleMonkey runs the rule right, which is when to drop
 the refusal:
 
 - A rule of two reactants, one of them a pattern the rule does not change whose
-  molecules no bond of the pattern joins (`F().G()`): 3.14.1 never fires it
-  (GH #2290). `refuse_rulemonkey_unbonded_context`;
+  molecules no bond of the pattern joins (`F().G()`): 3.14.1 and 3.14.2 never
+  fire it (GH #2290). `refuse_rulemonkey_unbonded_context`;
   `test_what_the_refusal_keeps_out` in
   `test_rulemonkey_unbonded_context_reactant.py` fails as soon as one of the
   fixture's seven rules fires. Drop the refusal only when all seven pools match
