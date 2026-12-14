@@ -22,6 +22,8 @@ Prebuilt wheels are available for:
 
 Wheels for Python 3.14 and 3.15, and for Linux aarch64, start with 0.17.3; an
 earlier release installs from the source distribution there.
+bngsim 0.20.0 is the last release for Python 3.10 and 3.11; on those versions,
+`pip install bngsim` installs it.
 On Linux aarch64 the `antimony` extra cannot be installed, since antimony
 publishes no wheel for it (see the Antimony version note below).
 
