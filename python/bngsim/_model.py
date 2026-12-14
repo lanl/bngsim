@@ -1021,7 +1021,7 @@ class Model:
             is its volume.
         sbml_test_suite : bool, optional
             Load in the SBML Test Suite's conventions, for results to compare
-            with the suite's or to submit to its database (issue #2177): the
+            with the suite's or to submit to its database: the
             ``avogadro`` csymbol is the SBML Level 3 specification's
             6.02214179e23, which the suite's references use, instead of the SI
             value 6.02214076e23. It also refuses every ``AlgebraicRule``, even

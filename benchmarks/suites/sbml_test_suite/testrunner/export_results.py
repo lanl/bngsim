@@ -31,7 +31,7 @@ Usage::
     python export_results.py --out-dir OUT --sbml-test-suite   # for submission
 
 Results for the database are made in the suite's conventions
-(``--sbml-test-suite``, or ``BNGSIM_SBML_TEST_SUITE=1``; GH #2177): the spec's
+(``--sbml-test-suite``, or ``BNGSIM_SBML_TEST_SUITE=1``): the spec's
 Avogadro constant, 6.02214179e23, in place of the SI value, and refusal of every
 AlgebraicRule including an empty one. The summary JSON and the printed
 description say which conventions the CSVs were made in.

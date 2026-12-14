@@ -1,4 +1,4 @@
-"""The SBML Test Suite's conventions, off by default (issue #2177).
+"""The SBML Test Suite's conventions, off by default.
 
 BNGsim reads SBML's ``avogadro`` csymbol as the SI value, 6.02214076e23. The
 SBML Level 3 specification (§3.4.6) and the SBML Test Suite's references use
@@ -517,7 +517,7 @@ def test_export_writes_the_conventions_it_used(one_case_suite, tmp_path, flag):
     assert float(last[1]) == pytest.approx((SPEC if flag else SI) * 1e-24, rel=1e-10)
 
 
-# ─── What follows the run's conventions, and what says so (issue #2196) ──────
+# ─── What follows the run's conventions, and what says so ────────────────────
 
 #: S = avogadro*1e-23 at the start, decaying at k = 0.5: it starts at 6.02214076
 #: or 6.02214179.

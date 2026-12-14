@@ -1057,7 +1057,7 @@ def _law_is_nonnegative(node, lookup, env: dict | None = None, _seen: set | None
 def _check_unsupported_constructs(
     sbml_model, func_defs: dict, *, sbml_test_suite: bool = False
 ) -> None:
-    """Refuse ``delay()`` and ``AlgebraicRule`` models loud-by-default (GH #113).
+    """Refuse ``delay()`` and ``AlgebraicRule`` models loud-by-default.
 
     Scans every math container that feeds the integrated system — rate /
     assignment rules, reaction kinetic laws, initial assignments, and event
@@ -2028,8 +2028,8 @@ import math as _math  # noqa: E402  (kept near its only consumer below)
 # the older 6.02214179e23 into their references, so the cases that probe the
 # avogadro magnitude to full precision (00960/00961/01323) sit 1.7e-7 off our
 # value and stay failing — a deliberate physical-correctness choice, not a bug.
-# A load in the SBML Test Suite conventions (``sbml_test_suite=True``, issue
-# #2177) folds the csymbol to the spec's value instead. Those conventions also
+# A load in the SBML Test Suite conventions (``sbml_test_suite=True``)
+# folds the csymbol to the spec's value instead. Those conventions also
 # refuse an empty ``AlgebraicRule``, which is otherwise a no-op, so the suite's
 # tag-level ``AlgebraicRule`` declaration is exact. ``_NA`` never changes: no
 # SBML document reads it.
@@ -2043,7 +2043,7 @@ _AVOGADRO_IN_EFFECT: contextvars.ContextVar[float] = contextvars.ContextVar(
 )
 
 #: The environment variable that turns the SBML Test Suite conventions on for
-#: every SBML load that does not pass ``sbml_test_suite=`` (issue #2177).
+#: every SBML load that does not pass ``sbml_test_suite=``.
 SBML_TEST_SUITE_ENV = "BNGSIM_SBML_TEST_SUITE"
 
 
