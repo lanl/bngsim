@@ -126,6 +126,32 @@ end groups
 UNSUPPORTED_NET = DATA_DIR / "expr_sens_unsupported.net"
 
 
+# Issue #1939: a law whose slope is infinite at 0, so the emitted source carries
+# the guarded J*v and bngsim_finite_law_term, which test for an infinity.
+SQRT_LAW = """\
+begin parameters
+    1 k 1.0
+    2 q 0.3
+end parameters
+begin functions
+    1 f() k*sqrt(Aobs)
+end functions
+begin species
+    1 S() 1
+    2 A() 0
+    3 X() 10
+    4 Y() 0
+end species
+begin reactions
+    1 1 1,2 q
+    2 3 4 f
+end reactions
+begin groups
+    1 Aobs 2
+end groups
+"""
+
+
 def _model(tmp_path, text, name="m.net"):
     net = tmp_path / name
     net.write_text(text)
@@ -186,6 +212,11 @@ HEADER_NAMES = (
     "DBL_MIN",
     "DBL_EPSILON",
     "SIZE_MAX",
+    # <math.h> classification macros, which the prelude does not supply: the
+    # generated code spells these tests with arithmetic (issue #1939).
+    "isinf",
+    "isfinite",
+    "isnan",
 )
 
 # Names c2mir can supply from a header it bundles in memory, which the prelude
@@ -223,13 +254,19 @@ class TestPreludeSuppliesWhatTheCodegenEmits:
     """Text-level, so it holds on a build without MIR — and fails on the
     pre-#85 prelude for all three names at once."""
 
-    @pytest.mark.parametrize("fixture", ["sir", "no_obs", "unsupported"])
+    @pytest.mark.parametrize("fixture", ["sir", "no_obs", "unsupported", "sqrt_law"])
     def test_every_header_name_in_the_emitted_source(self, tmp_path, prelude, fixture):
         if fixture == "unsupported":
             model = bngsim.Model.from_net(str(UNSUPPORTED_NET))
         else:
-            model = _model(tmp_path, SIR if fixture == "sir" else NO_OBS)
-        used = _names_used(_jit_source_input(model), HEADER_NAMES)
+            text = {"sir": SIR, "no_obs": NO_OBS, "sqrt_law": SQRT_LAW}[fixture]
+            model = _model(tmp_path, text)
+        source = _jit_source_input(model)
+        if fixture == "sqrt_law":
+            # The fixture covers what it is here for: the infinity tests.
+            assert "bngsim_jac_vec_at_infinite_slopes" in source
+            assert "bngsim_finite_law_term(" in source
+        used = _names_used(source, HEADER_NAMES)
         missing = sorted(n for n in used if not _prelude_supplies(prelude, n))
         assert not missing, (
             f"{fixture}: the generated source names {missing}, which MirJit's prelude does "
