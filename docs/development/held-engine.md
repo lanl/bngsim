@@ -133,6 +133,18 @@ schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
 time it is read. The branch flips on the stop whatever value the integrated
 clock holds there, so nothing nudges the clock onto its threshold.
 
+A probe reads a clock rounded once more than the schedule's crossing time is,
+so a crossing a few ulps before the run's end can leave the last stretch with
+its two reads on either side of the threshold, or both on the side before it.
+Where that stretch starts within one instant of the run's end, or the clocks
+move across it and each stays within one instant of its value at the end
+(both measured as `_switch_sensitivity._same_instant` measures two values of
+one counter clock, #737), the plan reads the stretch over the span to the
+slot's next crossing after the end, which is how it reads a crossing on the
+last row. On a model with no counter clock the probes read the time exactly,
+and the stretch is read where it is. Two reads that differ anywhere else are
+a crossing the schedule missed, and the run is refused.
+
 A switch can hold another in its expression: SBML's nested piecewise reads
 `piecewise(true, x >= 0.49, false)` as a truth, which holds its value until
 `x >= 0.49` crosses and has no crossing of its own, so the schedule calls it

@@ -115,6 +115,27 @@ def _same(a: float, b: float) -> bool:
     return a == b or (math.isnan(a) and math.isnan(b))
 
 
+def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
+    """Whether the state the probes read moves between ``x`` and ``z``, and
+    no further than rounding: some counter clock moves, and each stays within
+    one instant of where it was, as ``_switch_sensitivity._same_instant`` reads
+    two values of one counter clock (#737). Nothing else in the state moves.
+
+    The probe reads each clock at x_i(t_start) + r_i·(t - t_start), rounded
+    once more than the schedule's crossing time is, so in the last few ulps
+    after a crossing the reads of a piece can sit on either side of the
+    clock's threshold, or both on the side before it."""
+    from ._switch_sensitivity import _same_instant
+
+    moved = False
+    for u, v in zip(x, z, strict=True):
+        if u != v:
+            if not _same_instant(u, v):
+                return False
+            moved = True
+    return moved
+
+
 class HeldEngine:
     """The held copy of a model, its crossing schedule, and the plans of its
     runs. Raises :class:`NotSupportedError` for a model the engine does not
@@ -301,6 +322,7 @@ class HeldEngine:
     def _work_out(self, t_start, t_end, y, check, columns, n_ic):
         """The plan of a run, worked out (:meth:`plan`)."""
         from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
+        from ._switch_sensitivity import _same_instant
 
         out = HeldPlan()
         n = len(self.slots)
@@ -365,6 +387,21 @@ class HeldEngine:
                 probes[t] = got
             return float(got[k])
 
+        after: dict[int, float] = {}
+        clocks = bool(self.schedule.clocks)
+
+        def past(k: int, a: float) -> float | None:
+            """Where slot ``k``'s last piece, from its crossing at ``a`` to the
+            run's end, ends past the end, where the piece is narrower than the
+            probes can read a side in: within one instant of the end, or with
+            each clock within one instant of where it ends. ``None`` where it
+            is wider."""
+            if not (_same_instant(a, t_end) or _within_clock_rounding(at(a), at(t_end))):
+                return None
+            if k not in after:
+                after.update(self._after_end(live, y, t_start, t_end, [k]))
+            return after[k]
+
         start: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
         for k in range(n):
@@ -381,8 +418,9 @@ class HeldEngine:
                     b, crossing = beyond[k], beyond[k] > t_end
                 else:
                     b, crossing = t_end, False
+                last = (lambda k=k, a=a: past(k, a)) if clocks and j > 0 and not crossing else None
                 values.append(
-                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe)
+                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
             start.append(values[0])
             for j, t in enumerate(ts):
@@ -439,7 +477,7 @@ class HeldEngine:
             self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
             self._plans.clear()
 
-    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe) -> float:
+    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
         slot's probe inside the piece, never on a crossing nor on the run's end.
@@ -448,7 +486,22 @@ class HeldEngine:
         It is read at the two points of ``_READ_AT``, not at the piece's middle
         or its end: MODEL1708310001's `0 < r - floor(r)` is false at each whole
         r and nowhere else, the schedule places no crossing for it, and a run
-        over (0, 10] read at 10 or at 5 held it false throughout."""
+        over (0, 10] read at 10 or at 5 held it false throughout.
+
+        ``past``, given on a model with a counter clock for the run's last
+        piece where it starts on a crossing, says where the piece ends past
+        the run's end, where the piece is narrower than the probes can read a
+        side in. The probe reads the clock rounded once more than the
+        schedule's crossing time is, so its reads of such a piece can sit on
+        either side of the crossing (ATG_model_v14's table on a counter clock
+        from 30 + 3 ulps, crossing 40 a few ulps before t = 10), or both on the
+        side before it (from 30 + 1 ulp, where both read 40). The slot holds
+        one value until its next crossing after the end, and is read over that
+        span instead."""
+        if past is not None:
+            far = past()
+            if far is not None:
+                return self._value_on(k, a, far, True, j, values, touches, own, probe)
         inside = [a + (b - a) * f for f in _READ_AT]
         inside = [t for t in inside if a < t < b]
         if inside:
@@ -500,9 +553,16 @@ class HeldEngine:
         n = len(times)
         out = [t_end] * n
         on_end = [k for k in range(n) if times[k] and times[k][-1] == t_end]
-        if not on_end:
-            return out
-        ends = frozenset(on_end)
+        for k, t in self._after_end(live, y, t_start, t_end, on_end).items():
+            out[k] = t
+        return out
+
+    def _after_end(self, live, y, t_start, t_end, slots) -> dict[int, float]:
+        """For each slot of ``slots``, its next crossing after the run's end,
+        or a time after the end with none in between."""
+        if not slots:
+            return {}
+        ends = frozenset(slots)
         wanted = frozenset(
             sid for sid, slots in self._slots_of.items() if not ends.isdisjoint(slots)
         )
@@ -542,9 +602,7 @@ class HeldEngine:
             for k in self._slots_of.get(c.switch_id, ()):
                 if k not in nxt and c.time > t_end:
                     nxt[k] = float(c.time)
-        for k in on_end:
-            out[k] = nxt.get(k, far)
-        return out
+        return {k: nxt.get(k, far) for k in slots}
 
     def _refuse_over_budget(self, ev, t_start: float, t_end: float) -> None:
         if not ev.over_budget:

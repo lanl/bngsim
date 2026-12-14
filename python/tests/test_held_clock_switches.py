@@ -17,6 +17,9 @@ integrated clock holds. What is checked here:
   the same form), on the run's end too; a switch beside another in one
   function takes none of its crossings; and the same on the time alone: a
   switch whose value only a switch inside it changes, plain and with columns;
+* a crossing a few ulps before the run's end, where the probe's clock rounds
+  to either side of it or to the side before it, is read past the end; a
+  crossing the schedule misses on the run's last piece is still refused;
 * the columns on a clock switch are refused by name, and only there; a clock
   switch the schedule cannot place is refused as a time root;
 * a clock's rate is read at the state given, where it reads a clock nothing
@@ -36,6 +39,7 @@ from __future__ import annotations
 import math
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -350,6 +354,116 @@ def test_a_truth_crossing_on_the_runs_end_reports_the_side_after_it():
         exact = np.where((t >= 0.49) & (t < 0.6), 1.0, 0.0)
         np.testing.assert_array_equal(np.asarray(res.expressions["z"]), exact)
         assert exact[-1] == (1.0 if span[1] == 0.49 else 0.0)
+
+
+# ── A crossing within the clock's rounding of the run's end ────────────────
+
+
+@pytest.mark.parametrize(
+    ("base", "ulps"),
+    [
+        # Both reads of the last piece read 40, the side before the crossing.
+        (30.0, 1),
+        (30.0, 2),
+        # The two reads fall on either side of 40.
+        (30.0, 3),
+        # A clock far from zero: its rounding is wider than an instant of the
+        # time, and the two reads fall on either side of 10040.
+        (10030.0, 1),
+    ],
+    ids=["1 ulp", "2 ulps", "3 ulps", "far from zero"],
+)
+def test_a_crossing_a_few_ulps_before_the_runs_end_is_read_past_the_end(tmp_path, base, ulps):
+    """A clock from ``base`` + a few ulps at rate 1 crosses ``T <= base + 10``
+    a few ulps before t = 10, as ATG_model_v14's table does on a run continued
+    from where another ended (from 30 + 3 ulps). The probe reads the clock at
+    ``T0 + t``, rounded once more than the schedule's crossing time is. From 30
+    + 3 ulps its two reads of the last piece fall on either side of 40, and the
+    run was refused as a crossing the schedule missed; from 30 + 1 or 2 ulps
+    both read 40, and the last row gave the rate before the crossing. The
+    piece is narrower than the probes can read a side in, within one instant
+    of the end, or with the clock within one instant of where it ends, so the
+    plan reads the slot past the run's end instead. Z is made at k1 = 3 until
+    the crossing, and the last row's rate is 0, the side after it."""
+    t0 = base
+    for _ in range(ulps):
+        t0 = math.nextafter(t0, math.inf)
+    c = base + 10.0
+    crossing = c - t0
+    assert crossing < 10.0
+    near = 10.0 - 64 * math.ulp(10.0) < crossing
+    assert near == (base == 30.0)
+    switches = ("held", "live") if near else ("held",)
+    runs = {}
+    for sw in switches:
+        model = _load(tmp_path, _net("if(Tobs<=c,k1,0)", t0=repr(t0)), sw)
+        _set(model, k_clock=1.0, c=c)
+        runs[sw] = _sim(model, sw).run(t_span=(0.0, 10.0), n_points=11, **TIGHT)
+    t = np.asarray(runs["held"].time)
+    exact = 3.0 * np.minimum(t, crossing)
+    np.testing.assert_allclose(_col(runs["held"], 1), exact, rtol=0, atol=1e-11)
+    assert np.asarray(runs["held"].expressions["f"])[-1] == 0.0
+    if near:
+        np.testing.assert_allclose(
+            _col(runs["live"], 1), _col(runs["held"], 1), rtol=0, atol=TODAY
+        )
+        assert np.asarray(runs["live"].expressions["f"])[-1] == 0.0
+
+
+@pytest.mark.parametrize(
+    "on",
+    [
+        # The clock moves 10.5 across the floor's last piece.
+        "clock",
+        # No clock moves at all.
+        "time",
+        # The model has a clock, made at rate 0: none moves.
+        "stopped clock",
+    ],
+)
+def test_a_crossing_missed_on_the_runs_last_piece_is_still_refused(tmp_path, on):
+    """Reading past the run's end is only for a last piece narrower than the
+    probes can read a side in. Here the floor's slot holds two ``if``
+    switches, crossing at t = 4.75 and t = 7 on the clock (at 2.5 and 7 on the
+    time alone, with a clock in the model or none), and the schedule is made
+    to drop every crossing after t = 5: the floor's two reads of its last
+    piece, one before t = 7 and one after it, differ, and the run is refused
+    by name rather than held at the later value from the first crossing on."""
+    if on == "clock":
+        law = "floor(if(Tobs>c,1.5,0.5)+if(Tobs>c2,1,0))*k1"
+        model = _load(tmp_path, _net(law, params="    6 c2 14.5\n"))
+    elif on == "time":
+        law = "floor(if(time()>p,1.5,0.5)+if(time()>7,1,0))*k1"
+        model = _load(tmp_path, _on_time(law))
+    else:
+        law = "floor(if(time()>p,1.5,0.5)+if(time()>7,1,0))*k1"
+        model = _load(tmp_path, _net(law, params="    6 p 2.5\n"))
+        _set(model, k_clock=0.0)
+    sim = _sim(model)
+    floor = [s.id for s in sim._held.held.table if s.construct == "floor"]
+    assert len(floor) == 1
+
+    class Blind:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def evaluate(self, *args, **kwargs):
+            ev = self._inner.evaluate(*args, **kwargs)
+            return SimpleNamespace(
+                crossings=[c for c in ev.crossings if c.time <= 5.0],
+                pulses=ev.pulses,
+                over_budget=ev.over_budget,
+                root_on_t=ev.root_on_t,
+            )
+
+    sim._held.schedule = Blind(sim._held.schedule)
+    with pytest.raises(NotSupportedError) as e:
+        sim.run(t_span=(0.0, 10.0), n_points=3, **TIGHT)
+    assert e.value.code == "held.not_supported"
+    assert f"cannot place every crossing of switch {floor[0]}" in str(e.value)
 
 
 # ── A switch inside another, on the time alone ─────────────────────────────
