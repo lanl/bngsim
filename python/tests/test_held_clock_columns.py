@@ -594,6 +594,11 @@ RUN_ON = (
     .replace("    7 on2   6.0", "    7 on2   2.0")
     .replace("    8 D2    1.0", "    8 D2    5.0")
 )
+#: RUN_ON with a switch at t = 5 that only an output reads: the run does not
+#: restart there, and the frame entered at 3 runs on through it to 7.
+RUN_ON_PAST_AN_OUTPUT = RUN_ON.replace(
+    "    8 D2    5.0\n", "    8 D2    5.0\n    9 tout  5.0\n"
+).replace("    3 prod() ", "    3 outf() if(time()>tout,1,0)\n    4 prod() ")
 #: OPEN_ON_CLOSE on a counter clock ``T`` made at rate 1 from 0, where the
 #: generator cannot ask a power's base at a crossing.
 CLOCK_OPEN_ON_CLOSE = (
@@ -650,6 +655,7 @@ def _against_central_differences(tmp_path, text, names) -> None:
         (SINGULAR_OPEN_ON_CLOSE, "on"),
         (CLOCK_OPEN_ON_CLOSE, "D"),
         (RUN_ON, "on"),
+        (RUN_ON_PAST_AN_OUTPUT, "on"),
     ],
     ids=[
         "D2",
@@ -661,6 +667,7 @@ def _against_central_differences(tmp_path, text, names) -> None:
         "singular-opening-on",
         "clock-D",
         "run-on-on",
+        "run-on-past-an-output-on",
     ],
 )
 def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text, param):
@@ -681,7 +688,9 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text
     whose frame, entered where it opens through a singular power, runs on to
     its regular close, which it moves at its rate, where the other window
     closes through a singular power: unrefused, that run makes no progress
-    short of t = 7."""
+    short of t = 7. A switch between the two that only an output reads does
+    not end that frame: unrefused, the column came back 18% off after t = 7,
+    with no error."""
     sim = _sim(_load(tmp_path, text, "two_edges"), sensitivity_params=["k1", param])
     with pytest.raises(
         bngsim.SensitivityRefusedForParametersError,
