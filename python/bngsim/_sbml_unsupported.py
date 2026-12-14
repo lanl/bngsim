@@ -42,6 +42,11 @@ Deliberate NON-declarations (documented, not gamed — see the boundary notes in
   ``NoMatch``, which is again an honest numeric outcome, not a capability gap.
   The suite's references assume this random choice, and every attempted case
   matches at the default seed.
+
+An empty ``AlgebraicRule`` is a no-op outside the suite's conventions. In them
+(``sbml_test_suite=True``) the loader refuses it as well, so the manifest's
+tag-level declaration is exact and the official runner reports ``Unsupported``
+rather than ``CannotSolve`` for case 01244.
 """
 
 from __future__ import annotations

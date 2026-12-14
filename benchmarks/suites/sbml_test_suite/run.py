@@ -425,7 +425,8 @@ def main():
         "--sbml-test-suite",
         action="store_true",
         help="load every case into bngsim in the SBML Test Suite's conventions (the "
-        "spec's Avogadro constant, GH #2177); also on where BNGSIM_SBML_TEST_SUITE=1",
+        "spec's Avogadro constant and refusal of every AlgebraicRule, GH #2177); "
+        "also on where BNGSIM_SBML_TEST_SUITE=1",
     )
     add_effort_arg(parser)
     args = parser.parse_args()

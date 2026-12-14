@@ -49,7 +49,7 @@ cannot faithfully simulate, and does not attempt flux-balance test types:
 | tag(s) | why unsupported |
 |--------|-----------------|
 | `CSymbolDelay` | `delay()` ⇒ delay-differential equation; no DDE solver |
-| `AlgebraicRule` | non-empty algebraic rule ⇒ DAE constraint; no DAE solver |
+| `AlgebraicRule` | non-empty algebraic rule ⇒ DAE constraint; no DAE solver. Suite conventions also refuse an empty no-op rule, so the tag declaration is exact |
 | `FastReaction`, `MultipleFastReactions` | `fast="true"` ⇒ fast-equilibrium constraint; no such solver |
 | `fbc` | flux-balance cases are `FluxBalanceSteadyState`, not `TimeCourse` |
 
@@ -143,19 +143,26 @@ sweep is a few minutes; results go to `score_results.json`.
 - Reconciliation vs the fair harness (`run.py`, which reported bngsim 1578):
   **1822/1823 agree**, one difference — `01244`.
 
-**Why `01244` is `CannotSolve`, not `Match`.** `01244` is a no-op *empty*
-`<algebraicRule/>` (states `0 = ∅`, no constraint), which bngsim loads and
-simulates correctly — so the fair harness grades it `pass`. But because it
-carries the `AlgebraicRule` component tag, the official runner **ignores** its
-output and scores it `CannotSolve` once we declare `AlgebraicRule` unsupported.
-The SBML Test Suite has no finer "trivial-AlgebraicRule" sub-tag, so declaring
-the tag (which correctly excuses 124 real DAE cases) forfeits this one solvable
-case. This is the honest, inherent cost of tag-granular declaration — not a bug,
-and not something to game away by dropping the tag (which would turn 124 real
-refusals into `Error`).
+**Why `01244` is `CannotSolve` in bngsim's own conventions, not `Match`.**
+`01244` is a no-op *empty* `<algebraicRule/>` (states `0 = ∅`, no constraint),
+which bngsim loads and simulates correctly by default — so the fair harness
+grades it `pass`. But because it carries the `AlgebraicRule` component tag, the
+official runner **ignores** its output and scores it `CannotSolve` once we
+declare `AlgebraicRule` unsupported. The SBML Test Suite has no finer
+"trivial-AlgebraicRule" sub-tag, so declaring the tag (which correctly excuses
+124 real DAE cases) forfeits this one solvable case. This is the honest,
+inherent cost of tag-granular declaration — not a bug, and not something to
+game away by dropping the tag (which would turn 124 real refusals into `Error`).
 
-The authoritative bngsim number is therefore **1577 Match**; the fair harness's
-1578 differs only by `01244`, fully accounted for above.
+The suite's conventions (`--sbml-test-suite`, §F) close that gap: they refuse
+every `AlgebraicRule`, empty ones included, so 01244 writes no CSV and is
+`Unsupported` in the official score and `load_fail` in the fair harness. The
+default, non-suite behavior is unchanged.
+
+The authoritative bngsim-conventions number is therefore **1577 Match**; the
+fair harness's 1578 differs only by `01244`, fully accounted for above. In the
+suite's conventions (§F) the official score is **1580 Match, 0 NoMatch, 0
+CannotSolve**.
 
 ---
 
@@ -176,22 +183,28 @@ Each loads every case with `Model.from_sbml(..., sbml_test_suite=True)`. Both
 scripts print the conventions they used and record them
 (`"sbml_test_suite": true` in `score_results.json` and `_export_summary.json`),
 and the export's printed description names them. So does the fair harness,
-`../run.py --sbml-test-suite`, in `sbml_test_suite_results.json`. Nothing else changes:
-simultaneous events of equal priority keep bngsim's seeded random draw, which is
-what the suite's `RandomEventExecution` models check for (each tests its own
-record of the draws, and an order fixed in advance fails them). All 13 such
-cases bngsim attempts match at the default seed, either way.
+`../run.py --sbml-test-suite`, in `sbml_test_suite_results.json`. These
+conventions also refuse an empty `AlgebraicRule`, although it is otherwise a
+no-op, so the manifest's tag-level declaration is exact (§E). Simultaneous
+events of equal priority keep bngsim's seeded random draw, which is what the
+suite's `RandomEventExecution` models check for (each tests its own record of
+the draws, and an order fixed in advance fails them). All 13 such cases bngsim
+attempts match at the default seed, either way.
 
 | outcome | bngsim's conventions | the suite's |
 |---------|------:|------:|
 | Match | 1577 | **1580** |
 | NoMatch | 3 | 0 |
-| CannotSolve | 1 | 1 |
-| Unsupported | 242 | 242 |
+| CannotSolve | 1 | **0** |
+| Unsupported | 242 | **243** |
 | Error | 0 | 0 |
 
 In the suite's conventions the Avogadro trio (`00960`, `00961`, `01323`) match,
-and **every attempted case matches (1580 / 1580)**. No other outcome changes;
-eleven more cases that read `avogadro` (`01316`, `01641`, `01664`, `01665`,
-`01722`, `01723`, `01762`, `01763`, `01775`, `01776`, `01777`) match more
-closely. Measured on the pinned suite (`SUITE_PIN.json`).
+and **every attempted case matches (1580 / 1580)**. `01244` is `Unsupported`,
+not `CannotSolve`, because the strict loader refuses its empty algebraic rule.
+The fair harness, which does not use the manifest, grades 1580 `pass`, 176
+`load_fail`, 33 `sim_fail` and no value mismatch in these conventions; 01244 is
+the extra `load_fail`. No other outcome changes; eleven more cases that read
+`avogadro` (`01316`, `01641`, `01664`, `01665`, `01722`, `01723`, `01762`,
+`01763`, `01775`, `01776`, `01777`) match more closely. Measured on the pinned
+suite (`SUITE_PIN.json`).
