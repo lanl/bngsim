@@ -944,7 +944,8 @@ static bool test_function_product_runs(const string & /*xml_path*/) {
     const int left = prod->getCount();
     delete s;
     if (left < 3500 || left > 3950) {
-        cout << "FAILED (" << left << " substrates left at t = 200, not 3619 to 3805)" << endl;
+        cout << "FAILED (" << left << " substrates left at t = 200, outside 3500 to 3950)"
+             << endl;
         return false;
     }
     cout << "OK (" << left << " left)" << endl;
