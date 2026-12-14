@@ -9,9 +9,11 @@ Vendored upstream `exprtk.hpp` used by `bngsim` expression evaluation.
 - Canonical branch for refreshes: `master`
 - Authoritative pinned provenance for the current vendored copy: `VENDOR.json`
 
-BNGsim uses the author-maintained GitHub mirror as its vendoring input because
-it provides immutable commits and a restartable checkout workflow. The Partow
-site remains the upstream project homepage and official download location.
+BNGsim uses the author-maintained GitHub mirror as its vendoring input and pins
+a commit of it. Upstream amends its newest commit on master in place, so the
+pinned commit may no longer be on master; GitHub still serves it by hash (see
+`bngsim/scripts/EXPRTK_VENDORING.md`). The Partow site remains the upstream
+project homepage and official download location.
 
 ## Ownership Boundary
 

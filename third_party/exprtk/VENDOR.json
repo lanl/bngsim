@@ -12,15 +12,15 @@
     "local_upstream_remote": null,
     "fork_remote": null,
     "branch_or_ref": "origin/master",
-    "commit": "66883f0ddb034371ef38f2799f772c05bc904571",
+    "commit": "1e4a80b5ec9b4832ed59c6faa65f625a01b18ef0",
     "tags": []
   },
-  "imported_at_utc": "2026-05-18T19:02:27+00:00",
+  "imported_at_utc": "2026-12-14T02:06:42+00:00",
   "files": {
     "header": {
       "path": "bngsim/third_party/exprtk/exprtk.hpp",
-      "sha256": "a9e3f431a2d0855bb1c264caf5c1fe124213fcfcb179c58f680f65bac654ab56",
-      "bytes": 1657173
+      "sha256": "a056126bb009b5676a0aade83f86035d384ea8fd4392037380e4774353871218",
+      "bytes": 1661427
     }
   },
   "guardrails": {
@@ -172,7 +172,7 @@
   "local_carries": [],
   "notes": [
     "The Partow site is ExprTk's official project homepage and download location.",
-    "BNGsim pins the author-maintained GitHub mirror because it provides immutable commits for restartable vendoring.",
+    "BNGsim pins a commit of the author-maintained GitHub mirror. Upstream amends its newest commit on master in place, so the pinned commit can drop off master; fetch it by hash to check it.",
     "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp.",
     "Refresh third_party/exprtk only through bngsim/scripts/vendor_exprtk.py."
   ]

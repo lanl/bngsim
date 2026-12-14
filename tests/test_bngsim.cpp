@@ -2948,6 +2948,47 @@ int test_word_against_empty_call_refused() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Issue #1489: ExprTk 1e4a80b frees a break or continue used as an operand in a
+// loop body twice, so compiling `while (0 > 1) { -break }` aborted the process,
+// a heap-use-after-free under AddressSanitizer. The evaluator's parsers turn off
+// the control structures BNG has no use for (for, while and repeat loops,
+// switch, return), so each is refused with an error that names it. A break or
+// continue outside a loop was refused before, so none is left to free. if()
+// still compiles: it is BNGL's if().
+// ═══════════════════════════════════════════════════════════════════════════════
+
+int test_control_structures_refused() {
+    const char *const refused[][2] = {
+        {"while", "while (0 > 1) { -break }"},
+        {"while", "while (0 > 1) { -continue }"},
+        {"for", "for (var i := 0; i < 1; i += 1) { -(break) }"},
+        {"repeat", "repeat -break until (1 > 0)"},
+        {"switch", "switch { case 1 > 0 : 2; default : 3; }"},
+        {"return", "return [1]"},
+    };
+    for (const auto &entry : refused) {
+        const std::string keyword = entry[0];
+        const std::string text = entry[1];
+        bngsim::ExprTkEvaluator ev;
+        bool threw = false;
+        std::string msg;
+        try {
+            ev.compile(text);
+        } catch (const std::exception &e) {
+            threw = true;
+            msg = e.what();
+        }
+        CHECK(threw, "refused: " + text);
+        CHECK(msg.find("'" + keyword + "'") != std::string::npos,
+              "the refusal names '" + keyword + "': " + msg);
+    }
+    bngsim::ExprTkEvaluator ev;
+    const int id = ev.compile("if(1 > 0, 2, 3)");
+    CHECK_CLOSE(ev.evaluate(id), 2.0, 0.0, "if() still compiles and reads 2");
+    return 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Issue #42 follow-up: surface a one-time warning when any custom function
 // registered with the expression evaluator returns nan/inf. The symptom in
 // #42 was silent nan propagation; without this diagnostic the next mratio-
@@ -3374,6 +3415,7 @@ int main() {
     RUN_TEST(test_reserved_call_form_ambiguity);
     RUN_TEST(test_u_constant_key_collision);
     RUN_TEST(test_word_against_empty_call_refused);
+    RUN_TEST(test_control_structures_refused);
 
     // Issue #42 follow-up: nan/inf return diagnostic for custom functions
     RUN_TEST(test_nonfinite_return_warning);

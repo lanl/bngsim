@@ -69,7 +69,7 @@ Modified:      Yes: two local changes, in mir.c and mir-gen-aarch64.c, each
 ExprTk — C++ Mathematical Expression Toolkit Library
 --------------------------------------------------------------------------------
 Upstream:      https://github.com/ArashPartow/exprtk
-Version:       66883f0d
+Version:       1e4a80b5
 License:       MIT — Copyright (c) 1999-2025 Arash Partow
 In repository: third_party/exprtk/exprtk.hpp
 License text:  third_party/exprtk/LICENSE (also stated in the exprtk.hpp header)

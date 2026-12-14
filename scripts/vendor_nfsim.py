@@ -118,8 +118,11 @@ CARRY_QUEUE = (
             "(GH #49): the leading-underscore remap and reserved-symbol mangle (DefineFun "
             "registers through them too), mratio() (which upstream's shim lacks), rint() (GH "
             "#771), literals read with the locale-independent strtod and a subnormal literal "
-            "respelled (GH #1013, #1235), and a bracket after a call refused with the host's "
-            "message (GH #1415). Upstream's copies (6347f13, 5a84aa3, 1a40608) go; its "
+            "respelled (GH #1013, #1235), a bracket after a call refused with the host's "
+            "message (GH #1415), and ExprTk's loops, switch and return turned off through the "
+            "host's disable_non_bngl_control_structures() (GH #1489: ExprTk 1e4a80b frees a "
+            "break or continue in a loop body twice). Upstream's copies (6347f13, 5a84aa3, "
+            "1a40608) go; its "
             "one-statement check (9e41755, RuleWorld/nfsim#155) is kept after the host's. On the "
             "9b00d42 base this was six carries (reserved-symbol-remap, mratio-builtin, "
             "shim-rint-single-source, shim-exact-literals, shim-bracket-after-call, "
@@ -128,7 +131,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "4ad742674422812c715402d0ad8ac2244704c613",
+                "commit": "e6b9ad1dda389349537b366d9960cb6267e0bf74",
                 "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source",
             },
         ],

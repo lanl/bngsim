@@ -1,4 +1,4 @@
-From 4ad742674422812c715402d0ad8ac2244704c613 Mon Sep 17 00:00:00 2001
+From e6b9ad1dda389349537b366d9960cb6267e0bf74 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 15:09:11 -0700
 Subject: [PATCH 05/18] bngsim: forward the ExprTk shim's BNG compatibility to
@@ -42,13 +42,19 @@ replaces all six, and replaces upstream's copies with the host's:
   or a ';' after a complete expression, as the host's grammar check
   refuses it at load.
 
+- The parser turns off ExprTk's loops, switch and return through the
+  host's disable_non_bngl_control_structures(), as the host's parsers
+  do (bngsim issue #1489). None is BNG, and ExprTk 1e4a80b frees a break
+  or continue used as an operand in a loop body twice, which aborted the
+  process on a function such as `while (1 < 0) { -break }`.
+
 Keep it while the host owns these.
 ---
- src/NFfunction/nfsim_funcparser.h | 476 +++++++++++++-----------------
- 1 file changed, 206 insertions(+), 270 deletions(-)
+ src/NFfunction/nfsim_funcparser.h | 479 +++++++++++++-----------------
+ 1 file changed, 209 insertions(+), 270 deletions(-)
 
 diff --git a/src/NFfunction/nfsim_funcparser.h b/src/NFfunction/nfsim_funcparser.h
-index a4d08be..c49084c 100644
+index a4d08be..b8942ba 100644
 --- a/src/NFfunction/nfsim_funcparser.h
 +++ b/src/NFfunction/nfsim_funcparser.h
 @@ -14,13 +14,44 @@
@@ -555,15 +561,18 @@ index a4d08be..c49084c 100644
          expression_ = exprtk::expression<double>();  // reset
          expression_.register_symbol_table(symbol_table_);
  
-@@ -417,7 +325,6 @@ private:
+@@ -417,7 +325,9 @@ private:
          // Increase max stack depth for deeply nested if() expressions.
          // ExprTk default is 400 (~200 nested if()), muParser handled 2000.
          parser.settings().set_max_stack_depth(4096);
 -
++        // No loops, switch or return, as in the host's parsers: not BNG, and a
++        // loop is where ExprTk 1e4a80b frees a node twice (bngsim issue #1489).
++        bngsim::expr_compat::disable_non_bngl_control_structures(parser);
          if (!parser.compile(expr_string_, expression_)) {
              throw exception_type(
                  "ExprTk compilation failed for '" + original_expr_string_ +
-@@ -425,15 +332,6 @@ private:
+@@ -425,15 +335,6 @@ private:
                  parser.error());
          }
  
@@ -579,7 +588,7 @@ index a4d08be..c49084c 100644
          exprtk::expression<double> whole;
          whole.register_symbol_table(symbol_table_);
          if (!parser.compile("(" + expr_string_ + "\n)", whole)) {
-@@ -444,11 +342,44 @@ private:
+@@ -444,11 +345,44 @@ private:
                  "or a ';'). ExprTk would keep only the last statement's value; "
                  "muParser refuses the expression. Write the missing operator.");
          }
@@ -625,7 +634,7 @@ index a4d08be..c49084c 100644
              compile();
          }
      }
-@@ -463,13 +394,18 @@ private:
+@@ -463,13 +397,18 @@ private:
      // Internal storage for "constants" (mutable via DefineConst after SetExpr)
      std::unordered_map<std::string, std::unique_ptr<double>> const_storage_;
  

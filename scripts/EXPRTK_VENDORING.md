@@ -30,11 +30,38 @@ carry is explicitly documented in `VENDOR.json`.
 - `bngsim/third_party/exprtk/VENDOR.json`: authoritative record of the
   vendored commit, header checksum, and wrapper-sensitive guardrails
 
-BNGsim intentionally pins the author-maintained GitHub mirror rather than a
-moving raw download because vendoring must be restartable, reviewable, and
+BNGsim intentionally pins a commit of the author-maintained GitHub mirror
+rather than a moving raw download because vendoring must be reviewable and
 machine-independent. The Partow site remains the upstream project homepage and
 official download location; the Git checkout is the canonical vendoring
 transport for BNGsim.
+
+## Upstream Amends Master In Place
+
+Upstream's commits are not immutable. Master holds one commit per year, each
+dated January 1, and the author amends the newest one and force-pushes it. So
+the commit `VENDOR.json` pins can drop off master: `66883f0`, vendored on
+2026-05-18, was replaced by `1e4a80b`, a sibling with the same parent
+(`cc1b800`). The fixed dates mean `git log` cannot tell you when that happened.
+
+- A fresh clone of master does not contain a pin that has dropped off, and
+  `git log <pin>..origin/master` fails with "bad object". To see whether
+  upstream has moved, compare commits and header checksums instead:
+  `--summary` prints both.
+- GitHub still serves such a commit by hash. To check the vendored copy
+  against its own pin:
+
+  ```sh
+  git -C /tmp/exprtk-vendor-candidate fetch origin <pinned commit>
+  python3 bngsim/scripts/vendor_exprtk.py \
+    --exprtk-repo /tmp/exprtk-vendor-candidate \
+    --ref <pinned commit> \
+    --check
+  ```
+
+- An amend can add bugs as well as fix them: `1e4a80b` added a double free
+  that the wrapper guard under "Wrapper Ownership" keeps out of reach
+  (GH #1489). Read the open ExprTk issues before a refresh.
 
 ## Safe Workspace Policy
 
@@ -70,12 +97,13 @@ git -C /tmp/exprtk-vendor-candidate checkout -B master origin/master
 git -C /tmp/exprtk-vendor-candidate status --short --branch
 ```
 
-Refresh an existing candidate checkout safely:
+Refresh an existing candidate checkout safely. Upstream amends master in place
+(see "Upstream Amends Master In Place" below), so `pull --ff-only` can refuse;
+reset the local branch to the fetched master instead:
 
 ```sh
 git -C /tmp/exprtk-vendor-candidate fetch origin --prune
-git -C /tmp/exprtk-vendor-candidate checkout master
-git -C /tmp/exprtk-vendor-candidate pull --ff-only origin master
+git -C /tmp/exprtk-vendor-candidate checkout -B master origin/master
 git -C /tmp/exprtk-vendor-candidate status --short --branch
 ```
 
@@ -163,6 +191,13 @@ vendored header:
   `exprtk_disable_rtl_io_file`,
   `exprtk_disable_rtl_vecops`,
   `exprtk_disable_caseinsensitivity`
+- the control structures BNG has no use for (`for`, `while` and `repeat`
+  loops, `switch`, `return`) turned off on every parser, the vendored NFsim
+  shim's included, through
+  `bngsim::expr_compat::disable_non_bngl_control_structures()`. `1e4a80b`
+  frees a `break` or `continue` used as an operand in a loop body twice, which
+  aborts the process on `while (1 < 0) { -break }`; with loops off, no such
+  node is ever built (GH #1489)
 - BNG-compatible aliases: `ln`, `rint`, `sign`, `mratio`, `time()`
 - BNG identifier adaptation: underscore-prefixed names, reserved-name mangling,
   and zero-arg observable-call normalization

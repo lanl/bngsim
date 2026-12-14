@@ -325,6 +325,9 @@ private:
         // Increase max stack depth for deeply nested if() expressions.
         // ExprTk default is 400 (~200 nested if()), muParser handled 2000.
         parser.settings().set_max_stack_depth(4096);
+        // No loops, switch or return, as in the host's parsers: not BNG, and a
+        // loop is where ExprTk 1e4a80b frees a node twice (bngsim issue #1489).
+        bngsim::expr_compat::disable_non_bngl_control_structures(parser);
         if (!parser.compile(expr_string_, expression_)) {
             throw exception_type(
                 "ExprTk compilation failed for '" + original_expr_string_ +

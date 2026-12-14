@@ -1714,6 +1714,9 @@ struct ExprTkEvaluator::Impl {
         p.settings().set_max_stack_depth(4096);
         // `round` resolves to RoundFunction in the symbol table (issue #684).
         p.settings().disable_base_function(Parser::settings_t::e_bf_round);
+        // No loops, switch or return: not BNG, and a loop is where ExprTk
+        // 1e4a80b frees a node twice (issue #1489).
+        expr_compat::disable_non_bngl_control_structures(p);
     }
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
@@ -2687,6 +2690,7 @@ template <class D> struct DualEvaluatorImpl {
             parser = std::make_unique<Parser>();
             parser->settings().set_max_stack_depth(4096);
             parser->settings().disable_base_function(Parser::settings_t::e_bf_round);
+            expr_compat::disable_non_bngl_control_structures(*parser);
         }
         return *parser;
     }
