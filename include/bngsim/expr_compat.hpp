@@ -107,5 +107,30 @@ bool is_exprtk_reserved(const std::string &name);
 // ("X" → "r_X"). Identity if neither applies.
 std::string compute_registration_name(const std::string &name);
 
+// Turns off the ExprTk control structures a BNG expression has no use for: for,
+// while and repeat loops, switch, and return. An expression that spells one is
+// then refused, with `while` (say) a reserved symbol used as a name. `if` stays
+// on, since it is BNGL's if(). BNG2.pl's grammar has none of these, and under
+// Python bngsim's expression printer refuses them before ExprTk sees a text, but
+// text the printer does not read first was compiled with all of them on: a
+// BioNetGen XML function in NFsim's shim, or any text when bngsim runs without
+// Python. ExprTk 1e4a80b frees a break or continue used as an operand
+// inside a loop body twice (`while (1 < 0) { -break }` aborts the process,
+// issue #1489); with loops off, no break or continue node is ever built, since
+// one outside a loop is refused as it was. ExprTk has no setting for its `[*]`
+// multi-switch or its `~` statement blocks, so those still compile here; neither
+// builds a loop. Every ExprTk parser bngsim builds,
+// the host's and the vendored NFsim shim's, goes through this. A template, so
+// this header still need not include exprtk.hpp: `Parser` is exprtk::parser<T>.
+template <class Parser> void disable_non_bngl_control_structures(Parser &parser) {
+    using settings_t = typename Parser::settings_t;
+    parser.settings()
+        .disable_control_structure(settings_t::e_ctrl_for_loop)
+        .disable_control_structure(settings_t::e_ctrl_while_loop)
+        .disable_control_structure(settings_t::e_ctrl_repeat_loop)
+        .disable_control_structure(settings_t::e_ctrl_switch)
+        .disable_control_structure(settings_t::e_ctrl_return);
+}
+
 } // namespace expr_compat
 } // namespace bngsim

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Refresh or summarize the vendored ExprTk header from a Git checkout.
 
-BNGsim treats the author-maintained GitHub mirror as the canonical vendoring
-input because it provides immutable commits and a restartable checkout-based
-workflow. The official project homepage and download remain on partow.net.
+BNGsim vendors from the author-maintained GitHub mirror and pins a commit of
+it. Upstream keeps master as one commit per year and amends the newest one in
+place, so a pinned commit can drop off master: a fresh clone of master no longer
+has it, but GitHub still serves it by hash (``git fetch origin <commit>``), and
+``--check --ref <commit>`` then checks the vendored copy against it. The
+official project homepage and download remain on partow.net.
 """
 
 from __future__ import annotations
@@ -333,7 +336,7 @@ def build_vendor_metadata(
         "local_carries": [],
         "notes": [
             "The Partow site is ExprTk's official project homepage and download location.",
-            "BNGsim pins the author-maintained GitHub mirror because it provides immutable commits for restartable vendoring.",
+            "BNGsim pins a commit of the author-maintained GitHub mirror. Upstream amends its newest commit on master in place, so the pinned commit can drop off master; fetch it by hash to check it.",
             "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp.",
             "Refresh third_party/exprtk only through bngsim/scripts/vendor_exprtk.py.",
         ],
