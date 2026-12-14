@@ -56,11 +56,15 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-import test_comoving_closing_edge as closing
-import test_power_edge_without_a_case as no_case
-import test_sens_comoving_onset as onset
 from bngsim import _held_engine
-from test_held_clock_switches import _load, _net, _set, _sim
+
+# The suite imports test modules by path (--import-mode=importlib), so their
+# directory is not on sys.path for the sibling modules this one reuses.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_comoving_closing_edge as closing  # noqa: E402
+import test_power_edge_without_a_case as no_case  # noqa: E402
+import test_sens_comoving_onset as onset  # noqa: E402
+from test_held_clock_switches import _load, _net, _set, _sim  # noqa: E402
 
 TIGHT = {"rtol": 1e-10, "atol": 1e-12}
 NAMES = ["c", "k1", "k_clock", "T0"]
