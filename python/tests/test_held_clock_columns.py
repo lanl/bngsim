@@ -581,6 +581,31 @@ end groups
 #: The second window opens at t = 7 instead, where the first closes, as
 #: ``s2·(1 - s2)^(a - 1)``: a power that is regular at its opening.
 OPEN_ON_CLOSE = TWO_EDGES.replace("    7 on2   6.0", "    7 on2   7.0")
+#: The second window opens at t = 7 as the standard pulse ``s2^(a - 1)·(1 - s2)``
+#: instead: a power singular at its opening, where the first closes.
+SINGULAR_OPEN_ON_CLOSE = OPEN_ON_CLOSE.replace(
+    "k1*s2()*((1-s2())^(a-1))", "k1*(s2()^(a-1))*(1-s2())"
+)
+#: The first window as the standard pulse, singular where it opens at t = 3
+#: and regular where it closes at 7, and the second over (2, 7), singular
+#: where it closes at 7: nothing crosses between 3 and 7.
+RUN_ON = (
+    TWO_EDGES.replace("k1*s()*((1-s())^(a-1))", "k1*(s()^(a-1))*(1-s())")
+    .replace("    7 on2   6.0", "    7 on2   2.0")
+    .replace("    8 D2    1.0", "    8 D2    5.0")
+)
+#: OPEN_ON_CLOSE on a counter clock ``T`` made at rate 1 from 0, where the
+#: generator cannot ask a power's base at a crossing.
+CLOCK_OPEN_ON_CLOSE = (
+    OPEN_ON_CLOSE.replace("time()", "Tobs")
+    .replace("    8 D2    1.0\n", "    8 D2    1.0\n    9 kc    1.0\n")
+    .replace("    1 X() 0.2\n", "    1 T() 0\n    2 X() 0.2\n")
+    .replace(
+        "    1 0 1 prod\n    2 1 0 kdeg\n",
+        "    1 0 1 kc\n    2 0 2 prod\n    3 2 0 kdeg\n",
+    )
+    .replace("    1 Xobs 1\n", "    1 Tobs 1\n    2 Xobs 2\n")
+)
 TWO_EDGES_T = [0.0, 2.0, 2.5, 3.5, 5.0, 6.5, 6.9, 7.5, 7.9, 8.5, 10.0]
 
 
@@ -621,8 +646,22 @@ def _against_central_differences(tmp_path, text, names) -> None:
         (TWO_EDGES, "D"),
         (TWO_EDGES, "on"),
         (OPEN_ON_CLOSE, "on2"),
+        (SINGULAR_OPEN_ON_CLOSE, "D"),
+        (SINGULAR_OPEN_ON_CLOSE, "on"),
+        (CLOCK_OPEN_ON_CLOSE, "D"),
+        (RUN_ON, "on"),
     ],
-    ids=["D2", "on2", "D", "on", "opening-on2"],
+    ids=[
+        "D2",
+        "on2",
+        "D",
+        "on",
+        "opening-on2",
+        "singular-opening-D",
+        "singular-opening-on",
+        "clock-D",
+        "run-on-on",
+    ],
 )
 def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text, param):
     """A column of one window's parameter is in that window's frame at t = 7,
@@ -632,7 +671,17 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text
     at a closing edge that shares its instant with another switch. So is the
     column of the second window's onset where it opens on the first's close:
     its case is entered ahead of the opening, which moves at that case's rate,
-    and keeps the closing power (today's engine makes no progress there)."""
+    and keeps the closing power (today's engine makes no progress there). And
+    so are the closing window's columns where the second window opens on its
+    close through a singular power: their frame is entered again at t = 7, and
+    runs on after it with the opening power in it. On a counter clock the
+    generator cannot ask a power's base at the crossing, and takes the second
+    window's regular power to be at its edge there too; today's engine
+    refuses that column as well. And so is the column of a window's onset
+    whose frame, entered where it opens through a singular power, runs on to
+    its regular close, which it moves at its rate, where the other window
+    closes through a singular power: unrefused, that run makes no progress
+    short of t = 7."""
     sim = _sim(_load(tmp_path, text, "two_edges"), sensitivity_params=["k1", param])
     with pytest.raises(
         bngsim.SensitivityRefusedForParametersError,
@@ -653,6 +702,16 @@ def test_a_regular_opening_on_a_singular_close_keeps_the_frame(tmp_path):
     keep nothing unbounded: they are given, and right. Today's engine refuses
     them for the shared instant."""
     _against_central_differences(tmp_path, OPEN_ON_CLOSE, ["D", "on", "k1"])
+
+
+def test_a_singular_opening_on_a_singular_close_gives_the_opening_columns(tmp_path):
+    """Where the second window opens on the first's close through a power
+    singular there, the column of its onset enters its frame at t = 7 and runs
+    in it after the instant, where the first window's closing power is off:
+    the frame keeps nothing unbounded, and the column is given, and right.
+    Today's engine fails it, with a right-hand side that is not finite at
+    t = 7."""
+    _against_central_differences(tmp_path, SINGULAR_OPEN_ON_CLOSE, ["on2", "k1"])
 
 
 # ── A law over many branch slots ───────────────────────────────────────────

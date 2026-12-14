@@ -5141,18 +5141,19 @@ def _emit_sens_rhs_body(
         if not comoving_slot_powers:
             return
         _emit("")
-        _emit("/* Whether branch slot iP of a held copy switches a power of the time, or of a")
+        _emit("/* Where branch slot iP of a held copy switches a power of the time, or of a")
         _emit("   counter, that is singular at these parameter values (an exponent under 1) on")
-        _emit("   or off, and the crossing at the time t is that power's edge: its base is 0")
-        _emit("   there to rounding, or cannot be asked (it reads a counter or a state). 1, or")
-        _emit("   0. A column in a frame that moves with another switch on the same instant")
-        _emit("   keeps this power's unbounded forcing. (Issue #2054) */")
+        _emit("   or off, and the crossing at the time t is that power's edge (its base is 0")
+        _emit("   there to rounding, or cannot be asked: it reads a counter or a state), the")
+        _emit("   sides of t such powers are on, as bits: 1 before, 2 after. 0 where there is")
+        _emit("   none. A column in a frame on that side, at another switch's rate on the")
+        _emit("   same instant, keeps this power's unbounded forcing. (Issue #2054) */")
         _emit("BNGSIM_EXPORT int bngsim_codegen_slot_power(int iP, double t, const double* p) {")
         _emit("    (void)t;")
         _emit("    (void)p;")
         _emit("    switch (iP) {")
         for slot_idx, tests in comoving_slot_powers:
-            _emit(f"    case {int(slot_idx)}: return ({' || '.join(tests)}) ? 1 : 0;")
+            _emit(f"    case {int(slot_idx)}: return {' | '.join(f'({x})' for x in tests)};")
         _emit("    default: return 0;")
         _emit("    }")
         _emit("}")
@@ -10121,10 +10122,12 @@ class _ComovingPlan(NamedTuple):
     # crossing or is 0·∞ there (issue #958). Every case has an entry.
     approach: tuple[tuple[int, tuple[str, ...], str, tuple[str, ...]], ...] = ()
     # In a held copy (issue #2054): each branch slot that switches a singular
-    # power on or off, with the C tests, over the time ``t`` and ``p[]``, of
-    # that power being singular at the run's values and at its edge at ``t``.
-    # A frame removes the powers whose edge moves at its own c; one whose edge
-    # is crossed on the same instant at another rate is left in the column.
+    # power on or off, with C expressions over the time ``t`` and ``p[]``, one
+    # for each such power: 0 where it is not singular at the run's values or
+    # ``t`` is not its edge, else the side of ``t`` it is on (1 before, 2
+    # after, 3 both). A frame removes the powers whose edge moves at its own c;
+    # one on the frame's side of the same instant, crossed at another rate, is
+    # left in the column.
     slot_powers: tuple[tuple[int, tuple[str, ...]], ...] = ()
 
 
@@ -11467,17 +11470,24 @@ def _functional_comoving_plan(
 
 def _slot_powers(parsed_laws, scope, clock_names, over_parameters, time_and_parameters, sp):
     """``_ComovingPlan.slot_powers`` (issue #2054): the branch slots of a held
-    copy that switch a singular power on or off, each with the C tests of such a
-    power being singular at the run's values and at its edge at the time ``t``.
+    copy that switch a singular power on or off, each with C expressions over
+    the time ``t`` and ``p[]``, one for each such power: 0 where the power is
+    not singular at the run's values or the crossing at ``t`` is not its edge,
+    and otherwise the side of the crossing the power is on, as bits: 1 before
+    it (a closing edge), 2 after it (an opening edge), 3 where that is not
+    worked out.
 
     A slot switches a power where it is read in the condition of a selection
     the power is a value of, at any depth, or in a factor the power is
-    multiplied by. A power whose base cannot be asked at ``t`` (it reads a
-    counter or a state) is taken to be at its edge at every crossing of its
-    slots. Where this cannot be worked out, every slot is taken to switch such
-    a power at every crossing: what that refuses is a column that would
-    otherwise come back wrong."""
-    from bngsim._jacobian import _DerivationBudgetExceeded
+    multiplied by. The power is on the side of its edge where its base is
+    positive, as a fractional power of a negative number is not a number: the
+    side the base rises into, or falls into. A power whose base cannot be
+    asked at ``t`` (it reads a counter or a state) is taken to be at its edge at
+    every crossing of its slots, on both sides. Where this cannot be worked
+    out, every slot is taken to switch such a power at every crossing, on both
+    sides: what that refuses is a column that would otherwise come back
+    wrong."""
+    from bngsim._jacobian import _TIME_SYM, _DerivationBudgetExceeded
 
     slots = frozenset(scope.slots)
     if not slots:
@@ -11518,15 +11528,24 @@ def _slot_powers(parsed_laws, scope, clock_names, over_parameters, time_and_para
                     continue
                 test = " || ".join(under_one)
                 at_zero = _base_is_zero_at(node.base, time_and_parameters, sp)
+                side = "3"
                 if at_zero != "1":
                     test = at_zero if test == "1" else f"(({test}) && {at_zero})"
+                    # Where the base is 0 at t, its rate there says which side
+                    # it is positive on; at a rate of 0, or one not written
+                    # out, both.
+                    clock = [x for x in node.base.free_symbols if x.name == _TIME_SYM]
+                    rising = time_and_parameters(sp.diff(node.base, clock[0])) if clock else None
+                    if rising is not None:
+                        side = f"(({rising}) > 0.0 ? 2 : ({rising}) < 0.0 ? 1 : 3)"
+                each = side if test == "1" else f"(({test}) ? {side} : 0)"
                 for alias in around:
-                    found.setdefault(index[alias], []).append(test)
+                    found.setdefault(index[alias], []).append(each)
     except _DerivationBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001 - taken the safe way round
         logger.debug("the slots that switch a singular power were not worked out: %s", exc)
-        return tuple((idx, ("1",)) for idx in sorted(set(index.values())))
+        return tuple((idx, ("3",)) for idx in sorted(set(index.values())))
     return tuple((idx, tuple(dict.fromkeys(found[idx]))) for idx in sorted(found))
 
 
