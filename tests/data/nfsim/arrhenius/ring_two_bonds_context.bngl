@@ -1,0 +1,36 @@
+# ring_two_bonds with a second energy pattern, one with a context (c bound),
+# at no energy: BNG2's network is the same (the ring has no reaction, Ring
+# stays 100, ABb settles at 190.5), but NFsim builds the rule's two halves
+# another way when an energy pattern has a context, and that way needed the
+# same mark that the reverse half's products must separate (issue #1615).
+begin model
+begin parameters
+  Ea0 0
+  phi 0.5
+  Gf_AB 0
+  Gf_ctx 0
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+end molecule types
+begin seed species
+  A(b!1,c!2).B(a!1,c!2) 100
+  A(b!1,c).B(a!1,c) 100
+end seed species
+begin observables
+  Molecules ABb A(b!1).B(a!1)
+  Molecules ABc A(c!1).B(c!1)
+  Species Ring A(b!1,c!2).B(a!1,c!2)
+  Species Opened A(b,c!1).B(a,c!1)
+end observables
+begin energy patterns
+  A(b!1).B(a!1) Gf_AB
+  A(b!1,c!+).B(a!1) Gf_ctx
+end energy patterns
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()
