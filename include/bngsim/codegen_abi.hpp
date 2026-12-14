@@ -165,6 +165,18 @@ using CodegenCounterPowerFn = int (*)(int k, const double *p);
 // without it refuses nothing.
 using CodegenEdgeWithoutCaseFn = int (*)(int iP, double t, const double *p);
 
+// Issue #2054: whether branch slot iP of a held copy (the index of its
+// parameter) switches a power of the time, or of a counter, that is singular
+// at the parameter values p (an exponent under 1) on or off, and the crossing
+// at the time t is that power's edge: its base is 0 there to rounding, or
+// cannot be asked (it reads a counter or a state). 1, or 0. A comoving frame
+// removes from its column the powers whose edge moves at its own c, so a
+// column in a frame at an instant where another slot flips such a power, and
+// moves it at another rate, keeps that power's unbounded forcing. Emitted with
+// the comoving cases of a held copy. Resolved with try_symbol; a .so without
+// it refuses nothing.
+using CodegenSlotPowerFn = int (*)(int iP, double t, const double *p);
+
 // Dense analytical Jacobian into an n×n COLUMN-MAJOR buffer
 // (jac[j*n + i] = ∂f_i/∂x_j). The emitted C memsets the buffer itself.
 using CodegenJacFn = int (*)(double t, double *y, double *jac_colmajor, void *user_data);

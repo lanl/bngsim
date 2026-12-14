@@ -6260,6 +6260,7 @@ struct CvodeSimulator::Impl {
     CodegenComovingApproachFn codegen_comoving_approach_fn = nullptr; // issue #760
     CodegenCounterPowerFn codegen_counter_power_fn = nullptr;         // issue #948
     CodegenEdgeWithoutCaseFn codegen_edge_without_case_fn = nullptr;  // issue #1003
+    CodegenSlotPowerFn codegen_slot_power_fn = nullptr;               // issue #2054
     CvodeUserData::CodegenJacFn codegen_jac_fn = nullptr;
     CvodeUserData::CodegenJacSparseFn codegen_jac_sparse_fn = nullptr;
     CvodeUserData::CodegenOutputsFn codegen_outputs_fn = nullptr;
@@ -6716,6 +6717,10 @@ struct CvodeSimulator::Impl {
     void comoving_refuse_without_a_case(const SensitivityState &sens, double t,
                                         const std::vector<double> &dtstar_dp);
     void comoving_refuse_ahead_without_a_case(const SensitivityState &sens);
+    // Issue #2054: refuses, ahead of a held run, a column that would be in a
+    // frame at an instant of its plan where another switch is the edge of a
+    // singular power that the column moves at another rate.
+    void held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens, const HeldPlan &plan);
     // Issue #948: refuses a column, parameter or initial-condition axis, with a
     // nonzero row of a counter species under a power that is singular at the
     // run's values. `cols` holds all n_total columns.
@@ -7520,6 +7525,8 @@ CVRhsFn CvodeSimulator::Impl::setup_codegen_rhs(const SolverOptions &opts, Cvode
                 codegen_jit->try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
             codegen_edge_without_case_fn = codegen_jit->try_symbol<CodegenEdgeWithoutCaseFn>(
                 "bngsim_codegen_edge_without_case");
+            codegen_slot_power_fn =
+                codegen_jit->try_symbol<CodegenSlotPowerFn>("bngsim_codegen_slot_power");
             codegen_jac_fn =
                 codegen_jit->try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
             codegen_jac_sparse_fn = codegen_jit->try_symbol<CvodeUserData::CodegenJacSparseFn>(
@@ -7559,6 +7566,8 @@ CVRhsFn CvodeSimulator::Impl::setup_codegen_rhs(const SolverOptions &opts, Cvode
                 codegen_lib.try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
             codegen_edge_without_case_fn = codegen_lib.try_symbol<CodegenEdgeWithoutCaseFn>(
                 "bngsim_codegen_edge_without_case");
+            codegen_slot_power_fn =
+                codegen_lib.try_symbol<CodegenSlotPowerFn>("bngsim_codegen_slot_power");
             codegen_jac_fn =
                 codegen_lib.try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
             codegen_jac_sparse_fn = codegen_lib.try_symbol<CvodeUserData::CodegenJacSparseFn>(
@@ -10619,6 +10628,100 @@ void CvodeSimulator::Impl::comoving_refuse_ahead_without_a_case(const Sensitivit
     }
     for (const SwitchTimeSens *sw : *frames.switches) {
         comoving_refuse_without_a_case(sens, sw->t_star, sw->dtstar_dp);
+    }
+}
+
+// ─── A frame that keeps another switch's singular power (issue #2054) ───────
+//
+// A column in its frame moves the clock with its parameter at the frame's c,
+// and that removes from its forcing the singular powers whose edge moves at
+// that c. On the held engine a column is in a frame at an instant where any of
+// the instant's switches moves at a c of one of its cases (an edge it
+// approaches, or one it leaves). A power whose edge is crossed on the same
+// instant and moves at another rate is not removed: its unbounded derivative
+// is the frame's forcing up to the instant, or after it. Two windows closing
+// at t = 7 as (1 - s)^0.1, each with parameters of its own, gave dX/dD2 = -0.04
+// for 0.38 with no error. A column that would be in a frame at such an instant
+// is refused, ahead of the run. Today's engine refuses every column in a frame
+// at a closing edge that shares its instant with another switch; a column with
+// no case at the instant's rates is in no frame there, and is given.
+void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens,
+                                                                  const HeldPlan &plan) {
+    const ComovingFrames &frames = sens.comoving;
+    if (!frames.enabled || codegen_slot_power_fn == nullptr ||
+        codegen_comoving_case_fn == nullptr || frames.param_values == nullptr) {
+        return;
+    }
+    const std::vector<int> &slots = model.branch_parameters();
+    const auto moves = [](const HeldFlip &fl, int c) {
+        return fl.moves.empty() ? 0.0 : fl.moves[static_cast<size_t>(c)];
+    };
+    const auto same_rate = [](double shift, double m) {
+        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
+    };
+    for (const HeldInstant &in : plan.instants) {
+        // The instant's switches that are the edge of a singular power.
+        std::vector<const HeldFlip *> edges;
+        for (const HeldFlip &fl : in.flips) {
+            if (fl.in_rhs && fl.slot >= 0 && static_cast<size_t>(fl.slot) < slots.size() &&
+                codegen_slot_power_fn(slots[static_cast<size_t>(fl.slot)], in.t,
+                                      frames.param_values) != 0) {
+                edges.push_back(&fl);
+            }
+        }
+        if (edges.empty()) {
+            continue;
+        }
+        for (int c = 0; c < sens.n_p; ++c) {
+            const int param = sens.plist[static_cast<size_t>(c)];
+            for (const HeldFlip &fl : in.flips) {
+                const double m = fl.in_rhs ? moves(fl, c) : 0.0;
+                if (m == 0.0 || !std::isfinite(m)) {
+                    continue;
+                }
+                // A case at this rate that a frame is entered for, ahead of the
+                // instant or at it, as the integrator picks them.
+                bool framed = false;
+                for (int k = 0; k < 64 && !framed; ++k) {
+                    double shift = 0.0;
+                    const int case_idx =
+                        codegen_comoving_case_fn(param, k, frames.param_values, &shift);
+                    if (case_idx < 0) {
+                        break;
+                    }
+                    const int doing =
+                        codegen_comoving_approach_fn != nullptr
+                            ? codegen_comoving_approach_fn(case_idx, frames.param_values)
+                            : 0;
+                    framed = same_rate(shift, m) && (doing & kComovingIdle) == 0;
+                }
+                if (!framed) {
+                    continue;
+                }
+                for (const HeldFlip *edge : edges) {
+                    if (same_rate(m, moves(*edge, c))) {
+                        continue;
+                    }
+                    const auto &params = model.parameters();
+                    const std::string name =
+                        param >= 0 && static_cast<size_t>(param) < params.size()
+                            ? params[static_cast<size_t>(param)].name
+                            : std::string("?");
+                    std::ostringstream msg;
+                    msg << "Forward sensitivity: the column of parameter '" << name
+                        << "' is carried across the switch time at t=" << std::setprecision(17)
+                        << in.t
+                        << " in a frame that moves with one of the switches there: the edge of "
+                           "a rate law's power that is singular at this run's values (an "
+                           "exponent under 1). Another switch at the same time is the edge of "
+                           "such a power too, and the column moves that one at another rate. No "
+                           "single frame takes both powers out of the column, and its forcing is "
+                           "unbounded at the edge. Separate the two times, or drop '"
+                        << name << "' from sensitivity_params.";
+                    throw SensitivityRefusedForParameters(msg.str());
+                }
+            }
+        }
     }
 }
 
@@ -21470,6 +21573,7 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
         for (const HeldFlip &fl : in.flips)
             if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total))
                 comoving_refuse_without_a_case(sens, in.t, fl.moves);
+    held_refuse_a_frame_that_keeps_a_power(sens, plan);
     if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
         comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
 

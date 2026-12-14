@@ -33,12 +33,23 @@ What is checked here:
   refuses it, held gives it, against central differences on rows away from
   every crossing; and a step on a closing edge, which today refuses for its
   nudged probes, against the exact;
+* two windows closing on one instant as singular powers, each with parameters
+  of its own: a column in either's frame is refused, since no one frame takes
+  both powers out of it; the columns of parameters that move neither edge are
+  given, and so are the first window's where the second opens on its close as
+  a regular power, against central differences;
+* a law over nine branch slots (m15's ``U()·Lambda()·P()``) builds, which
+  it did not, and gives its columns in closed form;
 * refused as today: a column that moves an edge with no case for it, and a
   restart too close before such an edge.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 
@@ -531,6 +542,223 @@ def test_a_step_on_the_closing_edge_gives_the_exact_columns(tmp_path, shape, par
     )
     got = np.asarray(res.sensitivities)[:, 0, 0]
     assert closing._worst(got, closing._exact(shape, 1.1, param)) < 5e-6
+
+
+# ── Two singular edges on one instant ──────────────────────────────────────
+
+#: Two windows that close at t = 7 as ``(1 - s)^(a - 1)``, a = 1.1, each with
+#: parameters of its own: on + D = 3 + 4 and on2 + D2 = 6 + 1.
+WINDOWS = (
+    "k0+if(time()>=on,if(time()<=(on+D),k1*s()*((1-s())^(a-1)),0),0)"
+    "+if(time()>=on2,if(time()<=(on2+D2),k1*s2()*((1-s2())^(a-1)),0),0)"
+)
+TWO_EDGES = f"""begin parameters
+    1 k0    0.1
+    2 k1    2.0
+    3 a     1.1
+    4 on    3.0
+    5 D     4.0
+    6 kdeg  0.3
+    7 on2   6.0
+    8 D2    1.0
+end parameters
+begin functions
+    1 s() (time()-on)/D
+    2 s2() (time()-on2)/D2
+    3 prod() {WINDOWS}
+end functions
+begin species
+    1 X() 0.2
+end species
+begin reactions
+    1 0 1 prod
+    2 1 0 kdeg
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+#: The second window opens at t = 7 instead, where the first closes, as
+#: ``s2·(1 - s2)^(a - 1)``: a power that is regular at its opening.
+OPEN_ON_CLOSE = TWO_EDGES.replace("    7 on2   6.0", "    7 on2   7.0")
+TWO_EDGES_T = [0.0, 2.0, 2.5, 3.5, 5.0, 6.5, 6.9, 7.5, 7.9, 8.5, 10.0]
+
+
+def _two_edges_x(tmp_path, text, **values) -> np.ndarray:
+    model = _load(tmp_path, text, "two_edges")
+    _set(model, **values)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = bngsim.Simulator(model, method="ode").run(
+            sample_times=TWO_EDGES_T, rtol=1e-12, atol=1e-14
+        )
+    return np.asarray(res.species)[:, 0]
+
+
+def _against_central_differences(tmp_path, text, names) -> None:
+    """X's columns in ``names`` against central differences, on rows away
+    from every crossing (3, 7, and 8 where the second window closes)."""
+    model = _load(tmp_path, text, "two_edges")
+    values = {name: model.get_param(name) for name in names}
+    res = _sim(model, sensitivity_params=list(names)).run(
+        sample_times=TWO_EDGES_T, rtol=1e-10, atol=1e-12
+    )
+    got = np.asarray(res.sensitivities)[:, 0, :]
+    for j, name in enumerate(names):
+        h = 1e-5 * values[name]
+        want = (
+            _two_edges_x(tmp_path, text, **{name: values[name] + h})
+            - _two_edges_x(tmp_path, text, **{name: values[name] - h})
+        ) / (2 * h)
+        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=2e-6, err_msg=name)
+
+
+@pytest.mark.parametrize(
+    ("text", "param"),
+    [
+        (TWO_EDGES, "D2"),
+        (TWO_EDGES, "on2"),
+        (TWO_EDGES, "D"),
+        (TWO_EDGES, "on"),
+        (OPEN_ON_CLOSE, "on2"),
+    ],
+    ids=["D2", "on2", "D", "on", "opening-on2"],
+)
+def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text, param):
+    """A column of one window's parameter is in that window's frame at t = 7,
+    which takes its own power out of the column and leaves the other's in it,
+    unbounded: dX/dD2 came back -0.04 for 0.38, with no error. It is refused
+    by name, ahead of the run. Today's engine refuses every column in a frame
+    at a closing edge that shares its instant with another switch. So is the
+    column of the second window's onset where it opens on the first's close:
+    its case is entered ahead of the opening, which moves at that case's rate,
+    and keeps the closing power (today's engine makes no progress there)."""
+    sim = _sim(_load(tmp_path, text, "two_edges"), sensitivity_params=["k1", param])
+    with pytest.raises(
+        bngsim.SensitivityRefusedForParametersError,
+        match=f"column of parameter '{param}'.*Another switch at the same time is the edge",
+    ):
+        sim.run(sample_times=TWO_EDGES_T, rtol=1e-8, atol=1e-10)
+
+
+def test_columns_in_no_frame_beside_two_singular_edges_are_given(tmp_path):
+    """k1 and a move neither edge, so no frame is entered for them, and their
+    columns are right."""
+    _against_central_differences(tmp_path, TWO_EDGES, ["k1", "a"])
+
+
+def test_a_regular_opening_on_a_singular_close_keeps_the_frame(tmp_path):
+    """Where the second window opens on the first's close, its power is
+    regular there, and the first window's columns, in its frame across t = 7,
+    keep nothing unbounded: they are given, and right. Today's engine refuses
+    them for the shared instant."""
+    _against_central_differences(tmp_path, OPEN_ON_CLOSE, ["D", "on", "k1"])
+
+
+# ── A law over many branch slots ───────────────────────────────────────────
+
+#: m15's law on the clock, ``U()·Lambda()·P()``: Z is made at l0·q0 while the
+#: clock is in [s1, s2) and at l1·q1 while it is in [s2, s3). Its selections
+#: read nine branch slots in the held copy, which cut the law into 26 cells.
+MANY_SLOTS = """begin parameters
+    1 T0       0.5
+    2 k_clock  2
+    3 s1       2.7
+    4 s2       6.9
+    5 s3       10.7
+    6 l0       0.5
+    7 l1       1.5
+    8 q0       0.3
+    9 q1       0.6
+end parameters
+begin functions
+    1 U() if((Tobs>s1),1,0)
+    2 Lambda() if(((Tobs>=s1)&&(Tobs<s2)),l0,if(((Tobs>=s2)&&(Tobs<s3)),l1,0))
+    3 P() if(((Tobs>=s1)&&(Tobs<s2)),q0,if(((Tobs>=s2)&&(Tobs<s3)),q1,0))
+    4 f() (U()*Lambda())*P()
+end functions
+begin species
+    1 T() T0
+    2 Z() 0
+end species
+begin reactions
+    1 0 1 k_clock
+    2 0 2 f
+end reactions
+begin groups
+    1 Tobs 1
+end groups
+"""
+MANY_SLOTS_PARAMS = ["s1", "s2", "s3", "l0", "q1", "T0"]
+
+# The build and the run in a process of their own: before the fix the build
+# never returned, and a test in this process would hold its worker with it.
+_MANY_SLOTS_SCRIPT = """\
+import json, sys, warnings
+import bngsim
+import numpy as np
+warnings.simplefilter("ignore")
+model = bngsim.Model.from_net(sys.argv[1])
+sim = bngsim.Simulator(
+    model, method="ode", switches="held", sensitivity_params=sys.argv[2].split(",")
+)
+res = sim.run(t_span=(0.0, 6.0), n_points=25, rtol=1e-10, atol=1e-12)
+print(json.dumps({
+    "analytic": sim.has_analytic_sens_rhs,
+    "time": list(res.time),
+    "Z": np.asarray(res.sensitivities)[:, 1, :].tolist(),
+}))
+"""
+
+
+def _many_slots_exact(t) -> np.ndarray:
+    """Z's columns in MANY_SLOTS_PARAMS' order. The clock reaches s_i at
+    t_i = (s_i - T0)/k, so Z's rate steps by a = l0·q0 at t1, by b - a at t2
+    and by -b at t3, with b = l1·q1."""
+    k, T0, l0, l1, q0, q1 = 2.0, 0.5, 0.5, 1.5, 0.3, 0.6
+    t1, t2, t3 = ((s - T0) / k for s in (2.7, 6.9, 10.7))
+    a, b = l0 * q0, l1 * q1
+
+    def past(ti: float) -> np.ndarray:
+        return (t > ti).astype(float)
+
+    return np.column_stack(
+        [
+            -a / k * past(t1),
+            (a - b) / k * past(t2),
+            b / k * past(t3),
+            q0 * (np.clip(t, t1, t2) - t1),
+            l1 * (np.clip(t, t2, t3) - t2),
+            (a * past(t1) - (a - b) * past(t2) - b * past(t3)) / k,
+        ]
+    )
+
+
+def test_a_law_over_many_slots_builds_and_gives_its_columns_in_closed_form(tmp_path):
+    """Each cell of the slots is differentiated on its own and the cells
+    joined after. Differentiating the joined law made sympy join every two
+    neighbouring cells whose derivatives agree, and put the ``Or`` of their
+    conditions in conjunctive normal form: this build did not return within
+    90 s, and m15's and person_v1's not within 300. It takes about 0.3 s."""
+    path = tmp_path / "many_slots.net"
+    path.write_text(MANY_SLOTS)
+    env = {**os.environ, "BNGSIM_CODEGEN_CACHE_DIR": str(tmp_path / "cache")}
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", _MANY_SLOTS_SCRIPT, str(path), ",".join(MANY_SLOTS_PARAMS)],
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the build did not return within 60 s")
+    assert out.returncode == 0, out.stderr[-4000:]
+    report = json.loads(out.stdout.strip().splitlines()[-1])
+    assert report["analytic"]
+    exact = _many_slots_exact(np.asarray(report["time"]))
+    np.testing.assert_allclose(np.asarray(report["Z"]), exact, rtol=0, atol=1e-8)
 
 
 # ── Refused as today ───────────────────────────────────────────────────────

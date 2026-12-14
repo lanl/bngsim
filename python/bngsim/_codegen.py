@@ -522,7 +522,17 @@ _compile_counter = itertools.count()
 # such derivative keeps its source byte for byte, and values that were finite
 # are unchanged to the bit. The source digest already moves; the bump is for an
 # install whose digest is empty. Invalidate v50.
-_CODEGEN_VERSION = "51"
+# v52: lanl/bngsim #2054 — a held copy's rate laws are split over the branch
+# slots that stand for its switches before its comoving cases are looked for,
+# so a held copy has the cases the model has; their derivatives are taken cell
+# by cell and joined after, where sympy's derivative of the joined law could
+# run without end; a name read as a truth is `name != 0`; and a new export says
+# which slots switch a singular power on or off (bngsim_codegen_slot_power), by
+# which the solver refuses a column whose frame would keep another switch's
+# power. A law that is one cell, as every law of a model that is not a held
+# copy is, is differentiated as before. The source digest already moves; the
+# bump is for an install whose digest is empty. Invalidate v51.
+_CODEGEN_VERSION = "52"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -4092,6 +4102,7 @@ def _emit_sens_rhs_body(
     comoving_clock_species: tuple[int, ...] = (),
     comoving_clock_lines: tuple[list[str], list[str]] | None = None,
     comoving_approach: tuple[tuple[int, tuple[str, ...], str, tuple[str, ...]], ...] = (),
+    comoving_slot_powers: tuple[tuple[int, tuple[str, ...]], ...] = (),
     counter_powers: tuple[tuple[int, tuple[str, ...]], ...] | None = None,
     edges_without_case: tuple[tuple[int, tuple[str, ...]], ...] | None = None,
 ) -> str | None:
@@ -5126,6 +5137,24 @@ def _emit_sens_rhs_body(
             _emit(f"    if (k == {k}) return {int(species_idx)};")
         _emit("    (void)k;")
         _emit("    return -1;")
+        _emit("}")
+        if not comoving_slot_powers:
+            return
+        _emit("")
+        _emit("/* Whether branch slot iP of a held copy switches a power of the time, or of a")
+        _emit("   counter, that is singular at these parameter values (an exponent under 1) on")
+        _emit("   or off, and the crossing at the time t is that power's edge: its base is 0")
+        _emit("   there to rounding, or cannot be asked (it reads a counter or a state). 1, or")
+        _emit("   0. A column in a frame that moves with another switch on the same instant")
+        _emit("   keeps this power's unbounded forcing. (Issue #2054) */")
+        _emit("BNGSIM_EXPORT int bngsim_codegen_slot_power(int iP, double t, const double* p) {")
+        _emit("    (void)t;")
+        _emit("    (void)p;")
+        _emit("    switch (iP) {")
+        for slot_idx, tests in comoving_slot_powers:
+            _emit(f"    case {int(slot_idx)}: return ({' || '.join(tests)}) ? 1 : 0;")
+        _emit("    default: return 0;")
+        _emit("    }")
         _emit("}")
 
     def _emit_counter_power_export() -> None:
@@ -9904,46 +9933,64 @@ def _functional_rate_law_partials(
                 "does not carry"
             )
 
+    targets = {a for a in free if a in scope.param_of_alias or a in scope.obs_volume_weights}
+
+    def prepared(expr):
+        # Issue #1126: an abs over a differentiation variable differentiates to
+        # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
+        expr = _prepare_kinks(expr, targets)
+        # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
+        # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
+        # _prepare_zero_bases asks whether an exponent's symbols are all
+        # constants; every one is a symbol of the law as _prepare_kinks left it.
+        named = {s.name for s in expr.atoms(sp.Symbol)}
+        return _prepare_zero_bases(
+            expr,
+            targets,
+            {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
+        )
+
     # Issue #2054: a held copy's law on each cell of its branch slots, where its
     # conditions are settled, so a parameter that reads only another cell's
     # branch is not there at all: ``∂/∂d2`` of ``((t - if(b, d1, d2))/D)^e`` is
-    # 0 on the cell where ``b`` holds, not ``0·∞`` at that cell's onset.
-    sym_expr = _piecewise_over_cells(
-        [
-            (
-                on_cell,
-                sp.And(*[g if held else sp.Not(g) for g, held in zip(guards, truth, strict=True)]),
+    # 0 on the cell where ``b`` holds, not ``0·∞`` at that cell's onset. Each
+    # cell is differentiated on its own and the derivatives joined after, as
+    # the comoving cases are: sympy's derivative of the joined law is a
+    # Piecewise that joins every two neighbouring cells whose derivatives
+    # agree, with the Or of their conditions in conjunctive normal form, which
+    # grows exponentially with the cells joined (issue #2047). A law of m15
+    # over five slots never came back from it. A law that is one cell, as
+    # every law of a model that is not a held copy is, is differentiated as
+    # it always was.
+    cells = [
+        (
+            prepared(on_cell),
+            sp.And(*[g if held else sp.Not(g) for g, held in zip(guards, truth, strict=True)]),
+        )
+        for on_cell, guards, truth in _slot_cells(sym_expr, scope.slots, sp)
+    ]
+
+    def derivative(alias: str):
+        pieces = []
+        for on_cell, cond in cells:
+            _check_derivation_deadline(scope.deadline)
+            pieces.append(
+                (_finish_zero_bases(_finish_kinks(sp.diff(on_cell, sp.Symbol(alias)))), cond)
             )
-            for on_cell, guards, truth in _slot_cells(sym_expr, scope.slots, sp)
-        ],
-        sp,
-    )
-    targets = {a for a in free if a in scope.param_of_alias or a in scope.obs_volume_weights}
-    # Issue #1126: an abs over a differentiation variable differentiates to
-    # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
-    sym_expr = _prepare_kinks(sym_expr, targets)
-    # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
-    # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
-    # _prepare_zero_bases asks whether an exponent's symbols are all constants;
-    # every one is a symbol of the law as _prepare_kinks left it.
-    named = {s.name for s in sym_expr.atoms(sp.Symbol)}
-    sym_expr = _prepare_zero_bases(
-        sym_expr,
-        targets,
-        {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
-    )
+        return _piecewise_over_cells(pieces, sp)
 
     terms: list[tuple[int, str]] = []
     for a in sorted(a for a in free if a in scope.param_of_alias):
         pname = scope.param_of_alias[a]
         _check_derivation_deadline(scope.deadline)
-        deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
+        deriv = derivative(a)
         if deriv == 0:
             continue
         c_expr = emit_sympy_c(deriv, resolve_symbol)
         if c_expr is None:
+            law = _piecewise_over_cells(cells, sp)
             return None, (
-                f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, sym_expr)}"
+                f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, law)}"
             )
         terms.append((scope.param_idx_by_name[pname], c_expr))
 
@@ -9991,7 +10038,7 @@ def _functional_rate_law_partials(
     # so this loop does not run and the emitted text is unchanged.
     for a in sorted(a for a in free if a in scope.obs_volume_weights):
         _check_derivation_deadline(scope.deadline)
-        deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
+        deriv = derivative(a)
         if deriv == 0:
             continue
         c_expr = emit_sympy_c(deriv, resolve_symbol)
@@ -10073,6 +10120,12 @@ class _ComovingPlan(NamedTuple):
     # under 1, 0 included: the plain column's forcing is then unbounded at the
     # crossing or is 0·∞ there (issue #958). Every case has an entry.
     approach: tuple[tuple[int, tuple[str, ...], str, tuple[str, ...]], ...] = ()
+    # In a held copy (issue #2054): each branch slot that switches a singular
+    # power on or off, with the C tests, over the time ``t`` and ``p[]``, of
+    # that power being singular at the run's values and at its edge at ``t``.
+    # A frame removes the powers whose edge moves at its own c; one whose edge
+    # is crossed on the same instant at another rate is left in the column.
+    slot_powers: tuple[tuple[int, tuple[str, ...]], ...] = ()
 
 
 def _pow_nodes_in_values(expr, sp):
@@ -11396,12 +11449,85 @@ def _functional_comoving_plan(
         edges_out.append(tuple((idx, tuple(dict.fromkeys(edges[idx]))) for idx in sorted(edges)))
     if not cases:
         return None
+    slot_powers = _slot_powers(
+        {text: parsed_laws[text] for text in rxns_of_law},
+        scope,
+        clock_names,
+        over_parameters,
+        time_and_parameters,
+        sp,
+    )
     # A clock-dependent law with no term in a case is a zero comoving ∂func/∂p there,
     # which is different from "keeps its plain terms", so every one of them is listed.
     for rxn_ids in rxns_of_law.values():
         for rxn_idx in rxn_ids:
             terms.setdefault(rxn_idx, {})
-    return _ComovingPlan(cases, terms, tuple(sorted(clock_species)), tuple(approach))
+    return _ComovingPlan(cases, terms, tuple(sorted(clock_species)), tuple(approach), slot_powers)
+
+
+def _slot_powers(parsed_laws, scope, clock_names, over_parameters, time_and_parameters, sp):
+    """``_ComovingPlan.slot_powers`` (issue #2054): the branch slots of a held
+    copy that switch a singular power on or off, each with the C tests of such a
+    power being singular at the run's values and at its edge at the time ``t``.
+
+    A slot switches a power where it is read in the condition of a selection
+    the power is a value of, at any depth, or in a factor the power is
+    multiplied by. A power whose base cannot be asked at ``t`` (it reads a
+    counter or a state) is taken to be at its edge at every crossing of its
+    slots. Where this cannot be worked out, every slot is taken to switch such
+    a power at every crossing: what that refuses is a column that would
+    otherwise come back wrong."""
+    from bngsim._jacobian import _DerivationBudgetExceeded
+
+    slots = frozenset(scope.slots)
+    if not slots:
+        return ()
+    index = {alias: scope.param_idx_by_name[scope.param_of_alias[alias]] for alias in slots}
+
+    def slots_in(expr) -> frozenset:
+        return frozenset(s.name for s in getattr(expr, "free_symbols", ())) & slots
+
+    found: dict[int, list[str]] = {}
+    try:
+        seen: set = set()
+        for text in sorted(parsed_laws):
+            stack = [(parsed_laws[text], frozenset())]
+            while stack:
+                node, around = stack.pop()
+                if (node, around) in seen or not node.args:
+                    continue
+                seen.add((node, around))
+                _check_derivation_deadline(scope.deadline)
+                if isinstance(node, sp.Piecewise):
+                    here = around.union(*(slots_in(cond) for _value, cond in node.args))
+                    stack.extend((value, here) for value, _cond in node.args)
+                    continue
+                if isinstance(node, sp.Mul):
+                    reads = [slots_in(arg) for arg in node.args]
+                    for k, arg in enumerate(node.args):
+                        others = frozenset().union(*(r for j, r in enumerate(reads) if j != k))
+                        stack.append((arg, around | others))
+                    continue
+                stack.extend((arg, around) for arg in node.args)
+                if not (isinstance(node, sp.Pow) and around):
+                    continue
+                if not _singular_power(node, clock_names, sp):
+                    continue
+                under_one = _exponent_under_one(node.exp, over_parameters, sp)
+                if not under_one:
+                    continue
+                test = " || ".join(under_one)
+                at_zero = _base_is_zero_at(node.base, time_and_parameters, sp)
+                if at_zero != "1":
+                    test = at_zero if test == "1" else f"(({test}) && {at_zero})"
+                for alias in around:
+                    found.setdefault(index[alias], []).append(test)
+    except _DerivationBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - taken the safe way round
+        logger.debug("the slots that switch a singular power were not worked out: %s", exc)
+        return tuple((idx, ("1",)) for idx in sorted(set(index.values())))
+    return tuple((idx, tuple(dict.fromkeys(found[idx]))) for idx in sorted(found))
 
 
 def _edge_parameters_by_name(
@@ -12511,6 +12637,7 @@ def generate_sens_from_model(
         comoving_clock_species=comoving_plan.clock_species if comoving_plan is not None else (),
         comoving_clock_lines=comoving_clock_lines,
         comoving_approach=comoving_plan.approach if comoving_plan is not None else (),
+        comoving_slot_powers=comoving_plan.slot_powers if comoving_plan is not None else (),
         counter_powers=counter_powers[0] if counter_powers else None,
         edges_without_case=edges_without_case[0] if edges_without_case else None,
     )

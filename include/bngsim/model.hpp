@@ -104,6 +104,8 @@ class NetworkModel {
     // moves. Empty on a model that is no held copy.
     void set_branch_values(const std::vector<double> &values);
     std::vector<double> branch_values() const;
+    // The index of each branch slot's parameter, in HeldSpec::branches order.
+    const std::vector<int> &branch_parameters() const;
 
     // ─── Probes (issue #2051) ────────────────────────────────────────────────
     // Expressions read at a state, in this model's names: the live branches a

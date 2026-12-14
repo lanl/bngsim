@@ -283,7 +283,15 @@ ahead of a closing edge; it leaves at the next restart. The integrator never
 steps past a frame's stop, and its right-hand side for a column in a frame is
 the comoving one. Where a column moves an edge it has no case for, or
 restarts too close before such an edge to enter, the run is refused as on
-today's engine. A switch on a parameter in the held copy (`if(t < tsw, on,
+today's engine. A frame takes out of its column only the powers whose edge
+moves at its own `c`. Where another switch on the same instant is the edge of
+a singular power that the column moves at another rate (two windows that
+close together, each with parameters of its own), the frame would keep that
+power's unbounded forcing, and a column that would be in a frame there is
+refused, ahead of the run; the generator says which slots switch such a
+power, and whether the crossing is its edge (`bngsim_codegen_slot_power`).
+Today's engine refuses every column in a frame at a closing edge that shares
+its instant with another switch. A switch on a parameter in the held copy (`if(t < tsw, on,
 on2)`) is a branch slot there, fixed between its crossings; the generator
 splits a law over its slots' sides, so each side is a plain window with a case
 of its own, where today's engine reads the condition and has none.
@@ -365,7 +373,8 @@ condition chooses, and a power's base that a parameter's time switches on
 (`(Ca/S)^m` with `Ca = piecewise(0, time < t0, …)`). A step on a pulse's
 closing edge, which today's engine refuses since its nudged probes read the
 closing power a hair from its zero (#949), is placed from the schedule (G5),
-and its columns are given. A crossing within an instant after an edge a
+and its columns are given; so are those of a window whose closing edge
+another window opens on with a power regular there. A crossing within an instant after an edge a
 column's frame moves is refused on both engines, by another message: on the
 held engine, as a restart too soon after a switch time.
 
