@@ -366,7 +366,11 @@ p = 0). Where only its right-hand side is, the column is finite and owed
 right-hand side is the one checked: a pulse that starts as `((t − on)/D)^0.1`
 or ends as `(1 − (t − on)/D)^0.1` gives its columns, at the rows on its edges
 too, as today's engine does. Where the state's own right-hand side is infinite
-at an edge (a < 1), the run is refused (D8).
+at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
+flows before the instant are not finite, as where the stop rounds a double past
+the edge of a power's domain and the branch it leaves reads
+`(1 − s)^0.2` at 1 − s = −2.2e-16: the refusal names the switches and the
+values they leave. Today's engine fails there too.
 
 **What is left on the model.** After the run the columns at its end are left on
 the model given as its dx/dθ, as today's engine leaves them, so a second run

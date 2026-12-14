@@ -28,7 +28,8 @@ What is checked here:
 * a window closing as a power written as a number, ``(1 - s)^0.2``, at an end
   that rounds short of the edge, on the time and on a clock, alone and with a
   step of its own on the same double: the columns against central
-  differences;
+  differences; and at an end that rounds past the edge, where the branch the
+  model leaves is NaN, the run refused by name;
 * a year selection that chooses a pulse's onset (SIR_v4's shape), each column
   alone and all four together, in closed form;
 * where the held copy reads a switch whose threshold is a parameter as a
@@ -440,6 +441,27 @@ def test_a_step_on_the_double_a_singular_close_rounds_to(tmp_path, clock):
     the step's only to the column of ``T2``. Today's engine refuses the columns
     of ``on`` and ``D`` for the shared instant."""
     _against_differences_short(tmp_path, clock, 0.3, 0.6, ["on", "D", "k1", "T2"], step=True)
+
+
+@pytest.mark.parametrize(
+    "shape", [SHORT_SHAPE, EDGE_SHAPES["closing"]], ids=["number", "parameter"]
+)
+@pytest.mark.parametrize(("on", "width"), [(0.1, 0.3), (0.2, 0.6)])
+def test_a_singular_close_whose_end_rounds_long_is_refused_by_name(tmp_path, shape, on, width):
+    """``on + D`` rounds past the window's end, so the run stops a double past
+    the edge, where the branch the model leaves reads ``(1 - s)^0.2`` at
+    ``1 - s = -2.2e-16``: NaN. The columns' jump there reads that branch, so
+    the run is refused by name, naming the switch; it was a ValueError from
+    the crossing record, with the power written as a number or as a parameter.
+    Today's engine fails there too."""
+    model = _load(tmp_path, EDGE_NET.format(a=1.2, clock="time()", shape=shape), "long")
+    _set(model, on=on, D=width)
+    sim = _sim(model, sensitivity_params=["on", "D", "k1"])
+    with pytest.raises(bngsim.SimulationError, match="the model leaves there") as err:
+        sim.run(sample_times=SHORT_TIMES, rtol=1e-10, atol=1e-12)
+    assert err.value.code == "solver.branch_not_finite"
+    # The value the inner switch leaves, inside the window: 1, not the 0 it sets.
+    assert "(switch 1, compare in function 'prod', = 1)" in str(err.value)
 
 
 def _seasons(tmp_path, a=1.2):

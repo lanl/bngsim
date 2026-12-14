@@ -42,6 +42,12 @@ class Host {
     // name where either is not finite, before the integrator is handed it.
     virtual void require_finite(double t, const double *x, const double *f, const double *fs) = 0;
 
+    // The right-hand side `f` at (t, x) on the branches the instant at `t`
+    // leaves, each flipped slot at its value before it (`flips`), which the
+    // columns' jump there reads (G5): refused by name where it is not finite.
+    virtual void require_finite_before(double t, const double *x, const double *f,
+                                       const std::vector<HeldFlip> &flips) = 0;
+
     // Refuses the run's columns at the instant `t` that have no derivative
     // there (contract D12, owed): `at_a_tie`, those the order of the instant's
     // crossings decides, which their τ order differently; `no_tau`, those whose

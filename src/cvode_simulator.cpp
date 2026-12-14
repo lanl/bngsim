@@ -8501,11 +8501,14 @@ static double held_branch(const std::vector<double> &branches, int slot) {
 // finite on the branches just set is refused by name, never handed to CVODES,
 // whose account of it names neither the switch nor the species. So are the
 // columns' (`fs`, column-major, one per name in `columns`; null where the run
-// has none or the integrator gave none).
+// has none or the integrator gave none). With `leaving`, `f` is on the
+// branches an instant leaves, `flipped` at their values before it, which the
+// columns' jump there reads.
 static void require_finite_on_branches(const NetworkModel &model,
                                        const std::vector<HeldFlip> *flipped, double t,
                                        const double *x, const double *f, const double *fs,
-                                       const std::vector<std::string> &columns) {
+                                       const std::vector<std::string> &columns,
+                                       bool leaving = false) {
     const auto n = static_cast<std::size_t>(model.n_species());
     std::size_t bad = n;
     for (std::size_t i = 0; i < n && bad == n; ++i)
@@ -8529,7 +8532,13 @@ static void require_finite_on_branches(const NetworkModel &model,
     if (bad_col < columns.size())
         msg << "of the sensitivity column for " << columns[bad_col] << " ";
     msg << "is not finite at t = " << t << " on the branches ";
-    if (flipped == nullptr || flipped->empty()) {
+    if (leaving) {
+        msg << "the model leaves there (";
+        for (std::size_t k = 0; k < flipped->size(); ++k)
+            msg << (k > 0 ? ", " : "") << "branch slot " << (*flipped)[k].slot << " = "
+                << (*flipped)[k].value;
+        msg << ")";
+    } else if (flipped == nullptr || flipped->empty()) {
         // Python names the slots and the values the run starts on
         // (bngsim._held_engine).
         msg << "the run starts on";
@@ -8546,6 +8555,11 @@ static void require_finite_on_branches(const NetworkModel &model,
             << names[bad] << " = " << x[bad]
             << ". The held engine refuses it rather than hand it to the integrator: the branch "
                "the model takes there has no finite derivative at this state.";
+    } else if (leaving) {
+        msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
+            << x[bad]
+            << ". The held engine refuses it rather than jump the sensitivity columns from it: "
+               "the branch the model leaves there cannot be evaluated at this state.";
     } else {
         msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
             << x[bad]
@@ -8691,6 +8705,11 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     void require_finite(double t, const double *x, const double *f,
                         const double * /*fs*/) override {
         require_finite_on_branches(impl_.model, flipped_, t, x, f, nullptr, {});
+    }
+
+    void require_finite_before(double t, const double *x, const double *f,
+                               const std::vector<HeldFlip> &flips) override {
+        require_finite_on_branches(impl_.model, &flips, t, x, f, nullptr, {}, true);
     }
 
     [[noreturn]] void refuse_columns(double, const std::vector<int> &,
@@ -21441,6 +21460,11 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
 
     void require_finite(double t, const double *x, const double *f, const double *fs) override {
         require_finite_on_branches(impl_.model, &flipped_, t, x, f, fs, columns_);
+    }
+
+    void require_finite_before(double t, const double *x, const double *f,
+                               const std::vector<HeldFlip> &flips) override {
+        require_finite_on_branches(impl_.model, &flips, t, x, f, nullptr, columns_, true);
     }
 
     // Contract D12 (a): the narrowest class, so that the other columns may

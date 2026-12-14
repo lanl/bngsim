@@ -141,14 +141,20 @@ class Jump {
     }
 
     // The columns and the flows before the instant, with the slots it flips
-    // as they stand: read before the flip.
+    // as they stand: read before the flip. Flows that are not finite there
+    // are refused by name (D8): a stop that rounds past the edge of a power's
+    // domain reads the branch it leaves a double past that edge.
     void before(double t, const double *x) {
         s_before_.assign(integ_.sensitivities(), integ_.sensitivities() + n_ * nc_);
         f_before_.assign(n_, 0.0);
         integ_.flows(t, x, f_before_.data());
         old_.clear();
-        for (const HeldFlip &fl : in_.flips)
-            old_.push_back(host_.branch(fl.slot));
+        std::vector<HeldFlip> leaves(in_.flips.begin(), in_.flips.end());
+        for (std::size_t k = 0; k < leaves.size(); ++k) {
+            old_.push_back(host_.branch(leaves[k].slot));
+            leaves[k].value = old_.back();
+        }
+        host_.require_finite_before(t, x, f_before_.data(), leaves);
     }
 
     // The columns just after the instant, from the flows after it on every
