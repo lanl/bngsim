@@ -1,0 +1,41 @@
+From f3f4a284bd386bf5631c6996f48cf194ef5ecbb4 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sun, 13 Dec 2026 23:56:04 -0700
+Subject: [PATCH 24/24] bngsim: clear a DOR2 reaction's second flags over its
+ own count
+
+DOR2RxnClass's constructor keeps one flag for each transformation of
+each of its two function-read reactants, to warn of a pointer reference
+no function argument uses. It allocates the second reactant's flags for
+that reactant's transformations, then clears them over the first
+reactant's count. Where the first has more, the loop writes past the
+array; where it has fewer, the warning reads flags never set.
+
+A FunctionProduct rate law whose first reactant's state changes and
+whose second only has its function read gives the first two
+transformations and the second one, and AddressSanitizer stops every
+load of it: heap-buffer-overflow, WRITE of size 1, 0 bytes after a
+1-byte region, in DOR2RxnClass::DOR2RxnClass (lanl/bngsim#2268). A build
+without the sanitizer writes a byte of heap padding and runs on.
+
+Clear the second reactant's flags over the second reactant's count.
+---
+ src/NFreactions/reactions/DORreaction.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
+index 1d18d6a..0faf4a1 100644
+--- a/src/NFreactions/reactions/DORreaction.cpp
++++ b/src/NFreactions/reactions/DORreaction.cpp
+@@ -1838,7 +1838,7 @@ DOR2RxnClass::DOR2RxnClass(
+ 	// DOR reactant2
+ 	//Array to double check that we have used all pointer references we have created
+ 	bool *hasMatched2 = new bool [transformationSet->getNumOfTransformations(DORreactantIndex2)];
+-	for (int i=0; i<transformationSet->getNumOfTransformations(DORreactantIndex1); i++) hasMatched2[i]=false;
++	for (int i=0; i<transformationSet->getNumOfTransformations(DORreactantIndex2); i++) hasMatched2[i]=false;
+ 
+ 	//make sure that we have the right number of functions and argument names
+ 	if((unsigned)function2->getNumOfArgs()!=lfArgumentPointerNameList2.size()) {
+-- 
+2.53.0
+

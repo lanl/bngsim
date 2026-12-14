@@ -507,6 +507,27 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-dor2-second-flags",
+        "kind": "local",
+        "status": (
+            "Clear a DOR2 reaction's flags for its second function-read reactant over that "
+            "reactant's transformation count, not the first's. DOR2RxnClass's constructor "
+            "allocates them for the second and cleared them over the first, so a FunctionProduct "
+            "rule whose first reactant has more transformations wrote past the array, and one "
+            "whose first has fewer read flags never set. AddressSanitizer stopped every load of "
+            "a rule with a state change on the first reactant and none on the second "
+            "(heap-buffer-overflow, WRITE of size 1, in DOR2RxnClass::DOR2RxnClass); a build "
+            "without it wrote a byte of heap padding and ran on. Upstream master (1c45c85) has "
+            "the same loop; keep it until upstream fixes it."
+        ),
+        "commits": [
+            {
+                "commit": "f3f4a284bd386bf5631c6996f48cf194ef5ecbb4",
+                "summary": "bngsim: clear a DOR2 reaction's second flags over its own count",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
