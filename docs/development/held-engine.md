@@ -74,7 +74,7 @@ whose code says why:
 |---|---|---|
 | `held.clock_switch` | sensitivity columns on a model with a switch on a counter clock, refused when the run is asked for | #2054's second part |
 | `held.state_switch` | a switch on the state | #2055 |
-| `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`) | #2055, which brings roots |
+| `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`, and a switch whose nested conditions split into more branch combinations than the schedule takes apart) | #2055, which brings roots |
 | `held.event` | a model with events, or a switch in an event | #2056 |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 

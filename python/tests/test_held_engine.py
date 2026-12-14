@@ -1387,3 +1387,67 @@ def test_a_species_set_off_its_initial_value_has_no_column_when_the_value_moves_
     )
     assert list(np.asarray(held.sensitivities)[:, 0, 0]) == [0.0] * len(t)
     np.testing.assert_allclose(held.sensitivities, runs["live"].sensitivities, rtol=0, atol=0)
+
+
+def _yearly_window(deep: bool) -> str:
+    """Z is made at 1 while ``time() <= t_start() + duration()``, the end of a
+    window SIR_v5 opens once a year, its start and its length each a
+    piecewise of the time: five pieces each (four-deep), or two each."""
+    if deep:
+        dur = "if(time()<t1,D1,if(time()<t2,D2,if(time()<t3,D3,if(time()<t4,D4,D4))))"
+        start = (
+            "if(time()<t1,t0+dt1,if(time()<t2,t1+dt2,if(time()<t3,t2+dt3,"
+            "if(time()<t4,t3+dt4,dt4))))"
+        )
+    else:
+        dur = "if(time()<t1,D1,D2)"
+        start = "if(time()<t1,t0+dt1,t1+dt2)"
+    return f"""begin parameters
+    1 t0 0
+    2 t1 365
+    3 t2 730
+    4 t3 1096
+    5 t4 1461
+    6 dt1 118
+    7 dt2 101
+    8 dt3 132
+    9 dt4 140
+    10 D1 222.3
+    11 D2 237.6
+    12 D3 210.6
+    13 D4 202.5
+end parameters
+begin functions
+    1 duration() {dur}
+    2 t_start() {start}
+    3 w() if(time()<=(t_start()+duration()),1,0)
+end functions
+begin species
+    1 Z() 0
+end species
+begin reactions
+    1 0 1 w
+end reactions
+"""
+
+
+def test_a_window_whose_bounds_split_past_the_cap_is_refused_by_name(tmp_path):
+    """SIR_v5's yearly window, its start and its length each four-deep
+    piecewise functions of the time. Its end's residual has 25 branch
+    combinations, past the schedule's cap of 16, and the schedule placed only
+    the first time it shuts (t = 340.3): over (0, 500) the held engine held the
+    window open from 340.3 to 365 and gave Z(500) = 500, with no warning, where
+    today's engine gives 475.3. It is now refused by name when the Simulator
+    is built. With two-deep bounds every crossing is placed, and the run is
+    the closed form: Z grows until 340.3, and again from 365."""
+    with pytest.raises(NotSupportedError) as e:
+        _held(_load(tmp_path, _yearly_window(deep=True)))
+    assert e.value.code == "held.time_root"
+    assert "branch combinations" in str(e.value)
+
+    res = _held(_load(tmp_path, _yearly_window(deep=False), "two")).run(
+        t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12
+    )
+    t = np.asarray(res.time)
+    exact = np.minimum(t, 340.3) + np.maximum(t - 365.0, 0.0)
+    np.testing.assert_allclose(np.asarray(res.species)[:, 0], exact, rtol=0, atol=1e-9)

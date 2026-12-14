@@ -2183,10 +2183,12 @@ def _has_table_or_delay(node: Node, table_names: Mapping[str, TableSpec]) -> boo
 
 def _collect_if_jumps(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
-) -> list[tuple[Node, Node, Node, Node | None]]:
+) -> list[tuple[Node, Node, Node, Node | None]] | None:
     """Collect ``(cond_residual, expr_then, expr_else, outer_guard)`` triples for
     each ``If`` node split by :func:`_split_branches` whose branches may jump
-    across zero at the condition boundary."""
+    across zero at the condition boundary. ``None`` where splitting would
+    exceed ``max_branches``: the jumps are then not known, and an empty list
+    would say there are none."""
     jumps: list[tuple[Node, Node, Node, Node | None]] = []
     branches: list[tuple[Node, Node | None]] = [(node, None)]
     while True:
@@ -2246,7 +2248,7 @@ def _collect_if_jumps(
             for val, cond in pieces:
                 next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
             if len(next_branches) > max_branches:
-                return []
+                return None
         branches = next_branches
         if not changed:
             break
@@ -2260,7 +2262,8 @@ def _split_branches(
     into ``[(branch_expr, branch_guard_in_var), ...]``.
 
     If splitting would exceed ``max_branches``, returns ``[(node, None)]``
-    unsplit so downstream D11/root_on_t handles it cleanly.
+    unsplit, which still holds a split site: the caller makes such a residual
+    a root (``root_on_t``), since solving it as one piece misses its jumps.
     """
     branches: list[tuple[Node, Node | None]] = [(node, None)]
     while True:
@@ -4092,11 +4095,35 @@ def _schedule_zero_expr(
         eff_holds = "=="
     branches = _split_branches(expanded, _T_VAR)
 
+    def root_on_t(reason: str) -> SwitchSchedule:
+        return SwitchSchedule(
+            switch_id=switch_meta.id,
+            surface_id=switch_meta.surface,
+            where=switch_meta.where,
+            owner=switch_meta.owner,
+            construct=switch_meta.construct,
+            reads=switch_meta.reads,
+            kind=switch_meta.kind,
+            surfaces=switch_meta.surfaces,
+            holds=holds,
+            in_rhs=switch_meta.in_rhs,
+            clocks=switch_meta.clocks,
+            names=switch_meta.names,
+            form="root_on_t",
+            root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
+            reason=reason,
+        )
+
+    # A residual left unsplit still holds a piecewise part that reads the time:
+    # solved as one piece, it would give the crossings of a smooth stretch and
+    # none where a part jumps, and call the switch placed.
+    if len(branches) == 1 and _find_split_site(branches[0][0], _T_VAR) is not None:
+        return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
+
     all_terms: list[CrossingTerm] = []
     all_periodic: list[PeriodicFamily] = []
     all_sub_periodic: list[SubPeriodicFamily] = []
     all_numerical: list[NumericalBracket] = []
-    root_reason = ""
 
     for i, (b_expr, b_guard) in enumerate(branches):
         b_label = f"{label}b{i}" if len(branches) > 1 else label
@@ -4104,24 +4131,7 @@ def _schedule_zero_expr(
             ctx, b_expr, use_dt, uses_shift, eff_holds, b_guard, depth, switch_meta, b_label
         )
         if status == "root_on_t":
-            root_reason = reason
-            return SwitchSchedule(
-                switch_id=switch_meta.id,
-                surface_id=switch_meta.surface,
-                where=switch_meta.where,
-                owner=switch_meta.owner,
-                construct=switch_meta.construct,
-                reads=switch_meta.reads,
-                kind=switch_meta.kind,
-                surfaces=switch_meta.surfaces,
-                holds=holds,
-                in_rhs=switch_meta.in_rhs,
-                clocks=switch_meta.clocks,
-                names=switch_meta.names,
-                form="root_on_t",
-                root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
-                reason=root_reason,
-            )
+            return root_on_t(reason)
         all_terms.extend(terms)
         all_periodic.extend(per)
         all_sub_periodic.extend(subp)
@@ -4130,7 +4140,10 @@ def _schedule_zero_expr(
     # Also schedule jumps across zero at split boundaries of any `If` inside the
     # residual (e.g. `piecewise(t - 2, t > 5, t - 8) > 0` jumps -3 -> +3 at t=5).
     if len(branches) > 1 and eff_holds not in ("==", "!=") and depth < _MAX_BRACKET_DEPTH:
-        for ji, (cres, e_then, e_else, outer_g) in enumerate(_collect_if_jumps(expanded, _T_VAR)):
+        jumps = _collect_if_jumps(expanded, _T_VAR)
+        if jumps is None:
+            return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
+        for ji, (cres, e_then, e_else, outer_g) in enumerate(jumps):
             if eff_holds in (">", "<="):
                 flip = _or(
                     Logic("and", Compare(">", e_then, _ZERO), Compare("<=", e_else, _ZERO)),
@@ -4146,23 +4159,7 @@ def _schedule_zero_expr(
                 ctx, cres, use_dt, uses_shift, ">", jump_g, depth + 1, switch_meta, f"{label}j{ji}"
             )
             if status == "root_on_t":
-                return SwitchSchedule(
-                    switch_id=switch_meta.id,
-                    surface_id=switch_meta.surface,
-                    where=switch_meta.where,
-                    owner=switch_meta.owner,
-                    construct=switch_meta.construct,
-                    reads=switch_meta.reads,
-                    kind=switch_meta.kind,
-                    surfaces=switch_meta.surfaces,
-                    holds=holds,
-                    in_rhs=switch_meta.in_rhs,
-                    clocks=switch_meta.clocks,
-                    names=switch_meta.names,
-                    form="root_on_t",
-                    root_residual=_to_eval_residual(expr_in_var, use_dt, uses_shift),
-                    reason=reason,
-                )
+                return root_on_t(reason)
             all_terms.extend(terms)
             all_periodic.extend(per)
             all_sub_periodic.extend(subp)
