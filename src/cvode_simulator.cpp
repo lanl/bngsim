@@ -10661,8 +10661,9 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
         codegen_comoving_case_fn == nullptr || frames.param_values == nullptr) {
         return;
     }
-    constexpr int kBefore = 1;
-    constexpr int kAfter = 2;
+    // The bits bngsim_codegen_slot_power() gives: the sides of the instant
+    // a singular power is on.
+    enum : int { kBefore = 1, kAfter = 2 };
     const std::vector<int> &slots = model.branch_parameters();
     const auto moves = [](const HeldFlip &fl, int c) {
         return fl.in_rhs && !fl.moves.empty() ? fl.moves[static_cast<size_t>(c)] : 0.0;

@@ -369,7 +369,10 @@ UNTYPED = {"' was found triggered at t=": "GH #205/#910, a fire found and not lo
 # requested column.
 # 31 with #2052's: the held engine's columns at an instant, refused where the
 # order of a tie changes them or a crossing time has no derivative.
-REFUSED_FOR_PARAMETERS = 31
+# 33 with #2054's: a column in a frame at an instant where another switch is
+# the edge of a singular power on the side the frame runs on, and a held
+# restart too close before such an edge, which today's engine refuses too.
+REFUSED_FOR_PARAMETERS = 33
 
 _KEPT = re.compile(r"(\w+) = msg\.str\(\);")
 
