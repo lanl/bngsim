@@ -126,7 +126,6 @@ class TestTheLegCannotGoGreenHavingRunNothing:
         costs one test and is visible in the count, a top-level one takes the
         whole file out of collection.
         """
-        pytest.importorskip("tomllib", reason="tomllib is 3.11+")
         # bngsim's own base dependencies (pyproject ``[project] dependencies``)
         # plus bngsim and pytest: what a module may reach for without the
         # workflow installing anything. Everything else has to be installed

@@ -29,9 +29,7 @@ Models are fetched from EBI BioModels (requires network access) and converted
 to Antimony. Generated files are gitignored and stay local. See
 `bngsim/benchmarks/biomodels_ant/README.txt` for details.
 
-**Note:** The fetch/convert pipeline requires Python 3.10+ (uses union type
-annotations). Harness scripts themselves work on Python 3.9 if `.ant` files
-already exist.
+**Note:** The harness needs Python 3.12 or later, the version bngsim requires.
 
 ## Quick Start (recommended)
 

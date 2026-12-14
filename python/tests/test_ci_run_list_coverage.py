@@ -185,7 +185,6 @@ class TestOptingAFileInIsNotEnoughToRunIt:
         scope is the discriminating part: an indented ``importorskip`` costs one
         test and shows up in the count.
         """
-        pytest.importorskip("tomllib", reason="tomllib is 3.11+")
         body = strip_comments(_raw(workflow))
         available = base_roots() | provisioned_roots(body)
         offenders = [

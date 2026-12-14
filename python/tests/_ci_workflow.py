@@ -19,10 +19,7 @@ import re
 import sys
 from pathlib import Path
 
-try:  # 3.10 is still supported and has no tomllib
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - exercised only on 3.10
-    tomllib = None  # type: ignore[assignment]
+import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -145,14 +142,7 @@ def pip_install_text(body: str) -> str:
 
 
 def _pyproject() -> dict:
-    """``pyproject.toml``, parsed.
-
-    Callers reach the project metadata only from the provisioning checks, and
-    those guard with ``pytest.importorskip("tomllib")`` -- so the 3.10 path is a
-    declared skip of one test rather than an import error that takes this whole
-    module (and every filename assertion in it) out of collection.
-    """
-    assert tomllib is not None, "tomllib is 3.11+; guard the caller with importorskip"
+    """``pyproject.toml``, parsed."""
     return tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
 

@@ -91,8 +91,9 @@ def _absent(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
 
 def test_build_dep_modules_match_pyprojects_build_system() -> None:
     """The hand-rolled parse must agree with a real TOML reader."""
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
     import re as _re
+
+    import tomllib
 
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     expected = tuple(

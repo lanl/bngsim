@@ -506,7 +506,8 @@ def test_a_force_push_that_takes_away_a_change_the_suite_reads_runs_it(tmp_path,
 
 
 def test_the_test_extra_brings_xdist_so_a_synced_venv_runs_in_parallel():
-    tomllib = pytest.importorskip("tomllib")
+    import tomllib
+
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     test_extra = pyproject["project"]["optional-dependencies"]["test"]
     assert any(req.startswith("pytest-xdist") for req in test_extra)

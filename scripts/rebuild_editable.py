@@ -398,8 +398,8 @@ def _pyproject_cmake_settings(source_dir: Path) -> dict[str, str]:
 
     Read out of the file rather than copied into a constant for the reason
     :func:`_build_dep_modules` gives: a second copy is how a paired site starts
-    drifting. Regex rather than ``tomllib`` because this script supports Python
-    3.10, where there is no ``tomllib``.
+    drifting. It reads the file with regexes because it was written while bngsim
+    still supported Python 3.10, which has no ``tomllib``.
     """
     pyproject = source_dir / "pyproject.toml"
     if not pyproject.is_file():

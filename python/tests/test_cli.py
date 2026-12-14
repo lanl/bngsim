@@ -627,7 +627,8 @@ def test_convert_and_cache_usage_errors_exit_2(args, usage):
 
 
 def test_the_console_script_is_this_main():
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+    import tomllib
+
     pyproject = Path(__file__).parents[2] / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["scripts"]
     assert scripts["bngsim"] == "bngsim._cli:main"

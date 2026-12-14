@@ -248,7 +248,8 @@ def test_the_wheels_run_the_smoke_script_and_it_passes():
     ci/wheel_smoke_stop_condition.py through cibuildwheel's test-command. A
     script nothing runs protects nothing, and one that fails here would fail
     every wheel leg. Run from outside the repo root, as cibuildwheel does."""
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+    import tomllib
+
     pyproject = SMOKE.parents[1] / "pyproject.toml"
     command = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["cibuildwheel"][
         "test-command"

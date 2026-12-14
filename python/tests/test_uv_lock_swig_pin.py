@@ -12,9 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
-tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 

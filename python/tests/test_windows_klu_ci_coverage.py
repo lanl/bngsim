@@ -363,7 +363,8 @@ class TestTheSuiteSparseRecipeIsTheWheelsOne:
         at it. A leg that installed SuiteSparse somewhere else would still pass
         every assertion above while testing a differently-built KLU.
         """
-        tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+        import tomllib
+
         pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         windows = pyproject["tool"]["cibuildwheel"]["windows"]
         prefix = re.search(r"-Prefix\s+(\S+)", windows["before-all"])
