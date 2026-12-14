@@ -416,13 +416,18 @@ def test_a_pulse_both_engines_get_right_agrees(tmp_path):
     assert 0.0 <= sens.extra["margin"] <= 1.0
 
 
-def test_close_times_wrong_held_columns_differ(tmp_path):
+def test_a_singular_close_s_held_columns_agree(tmp_path):
+    """The pulse closes as (1 - s)^0.1, whose columns are unbounded just
+    before the close. The held engine carries them across it in a frame that
+    moves with the close, as today's engine does, and agrees with it. Before
+    #2054 it gave them wrong, 0.13 off, and this was a test that the check
+    said so; the check's findings are tested on moved columns below."""
     base = D.Base(_job(tmp_path, PULSE_NET.format(a="1.1"), "close_time"))
     assert H.check_held(base).status == "pass"
     sens = H.check_held_sens(base)
-    assert sens.status == "diff", sens.note
-    assert sens.extra["margin"] > 100 and sens.value > 0.1
-    assert sens.extra["worst"].startswith("dX()/d")
+    assert sens.status == "pass", sens.note
+    assert sens.extra["movers"] == ["on", "D"]
+    assert sens.extra["bits"] or sens.extra["margin"] <= 1.0
 
 
 def test_a_switch_on_the_state_is_refused_by_its_code(tmp_path):
