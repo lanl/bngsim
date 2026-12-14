@@ -61,7 +61,8 @@ the commit `VENDOR.json` pins can drop off master: `66883f0`, vendored on
 
 - An amend can add bugs as well as fix them: `1e4a80b` added a double free
   that the wrapper guard under "Wrapper Ownership" keeps out of reach
-  (GH #1489). Read the open ExprTk issues before a refresh.
+  (GH #1489). Upstream has GitHub issues turned off, so before a refresh
+  search bngsim's own open issues for ExprTk.
 
 ## Safe Workspace Policy
 
@@ -98,7 +99,7 @@ git -C /tmp/exprtk-vendor-candidate status --short --branch
 ```
 
 Refresh an existing candidate checkout safely. Upstream amends master in place
-(see "Upstream Amends Master In Place" below), so `pull --ff-only` can refuse;
+(see "Upstream Amends Master In Place" above), so `pull --ff-only` can refuse;
 reset the local branch to the fetched master instead:
 
 ```sh
@@ -197,7 +198,9 @@ vendored header:
   `bngsim::expr_compat::disable_non_bngl_control_structures()`. `1e4a80b`
   frees a `break` or `continue` used as an operand in a loop body twice, which
   aborts the process on `while (1 < 0) { -break }`; with loops off, no such
-  node is ever built (GH #1489)
+  node is ever built (GH #1489). ExprTk has no setting for its `[*]`
+  multi-switch or its `~` statement blocks, so those still compile; neither
+  builds a loop
 - BNG-compatible aliases: `ln`, `rint`, `sign`, `mratio`, `time()`
 - BNG identifier adaptation: underscore-prefixed names, reserved-name mangling,
   and zero-arg observable-call normalization

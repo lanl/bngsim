@@ -117,7 +117,9 @@ std::string compute_registration_name(const std::string &name);
 // Python. ExprTk 1e4a80b frees a break or continue used as an operand
 // inside a loop body twice (`while (1 < 0) { -break }` aborts the process,
 // issue #1489); with loops off, no break or continue node is ever built, since
-// one outside a loop is refused as it was. Every ExprTk parser bngsim builds,
+// one outside a loop is refused as it was. ExprTk has no setting for its `[*]`
+// multi-switch or its `~` statement blocks, so those still compile here; neither
+// builds a loop. Every ExprTk parser bngsim builds,
 // the host's and the vendored NFsim shim's, goes through this. A template, so
 // this header still need not include exprtk.hpp: `Parser` is exprtk::parser<T>.
 template <class Parser> void disable_non_bngl_control_structures(Parser &parser) {
