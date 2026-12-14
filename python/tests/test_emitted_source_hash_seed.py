@@ -1062,8 +1062,11 @@ def test_no_emitter_sorts_by_a_key_of_sympys_that_can_follow_the_seed():
                 if ("sp.srepr" in text or "default_sort_key" in text) and not by_symbol_name:
                     found.append(f"{module.__name__}:{node.lineno}: {text}")
     assert found == [
+        # The guards a held copy's law is split on: each a branch slot
+        # against a number (``b != 0``), with no sum to tie.
+        "bngsim._codegen:" + found[0].split(":")[1] + ": sp.srepr",
         # Guards that are one clock against one number: no sum to tie.
-        "bngsim._switch_sensitivity:" + found[0].split(":")[1] + ": sp.srepr"
+        "bngsim._switch_sensitivity:" + found[1].split(":")[1] + ": sp.srepr",
     ], found
     # And what they are sorted by: nothing else of sympy's (``str`` and
     # ``sort_key`` follow the seed as ``srepr`` does).
