@@ -380,6 +380,17 @@ Current carry topics:
   fixtures are `fixed_species_*.bngl` under
   `tests/data/nfsim/`. Upstream `master` (`1c45c85`) holds the type. Keep it
   until upstream holds a fixed species by its states
+- a DOR2 reaction's flags for its second function-read reactant cleared over
+  that reactant's transformation count (bngsim/carry-dor2-second-flags).
+  `DOR2RxnClass`'s constructor, which a `FunctionProduct` rate law
+  builds, allocated them for the second reactant and cleared them over the
+  first reactant's count. AddressSanitizer stopped every load of
+  `local_function_product_context_reactant.xml`, whose first reactant has a
+  state change and a function reference and whose second has only the
+  reference (heap-buffer-overflow, WRITE of size 1); a build without it wrote
+  a byte of heap padding and ran on. `test_nfsim_library`'s Test 14 loads that
+  fixture under the C++ sanitizer job. Upstream `master` (`1c45c85`) has the
+  same loop. Keep it until upstream fixes it
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`

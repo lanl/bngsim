@@ -885,6 +885,73 @@ static bool test_run_hangs_on_its_own_seed(const string & /*xml_path*/) {
     return true;
 }
 
+// ─── Test 14: a product of two local functions builds and runs ──────────────
+// A FunctionProduct rate law makes a DOR2 reaction, whose constructor keeps one
+// flag for each transformation of each of its two function-read reactants.
+// Here the first (A1, its state changed and its function read) has two and the
+// second (B1, its function read) one, so a constructor that clears the second
+// reactant's flags over the first reactant's count writes past them. Only
+// AddressSanitizer sees that write: this case is for the sanitizer job, where
+// the report prints with the test's output.
+static bool test_function_product_runs(const string & /*xml_path*/) {
+    cout << "  Test 14: a product of two local functions builds and runs ... ";
+
+    const string name = "local_function_product_context_reactant.xml";
+    const string configured = string(NFSIM_TEST_DATA_DIR) + "/" + name;
+    const string relative = string("../../../tests/data/nfsim/") + name;
+    string xml;
+    for (const auto &c : {configured, relative}) {
+        if (file_exists(c)) {
+            xml = c;
+            break;
+        }
+    }
+    if (xml.empty()) {
+        cout << "FAILED (" << name << " not found; tried " << configured << " and "
+             << relative << ")" << endl;
+        return false;
+    }
+
+    int suggestedTraversalLimit = -1;
+    System *s = NFinput::initializeFromXML(std::filesystem::absolute(xml).string(), false,
+                                           200000, false, suggestedTraversalLimit, true, false);
+    if (s == nullptr) {
+        cout << "FAILED (initializeFromXML returned nullptr)" << endl;
+        return false;
+    }
+    const vector<ReactionClass *> rxns = s->getAllReactions();
+    if (rxns.size() != 1 || rxns.front()->getRxnType() != ReactionClass::DOR2_RXN) {
+        cout << "FAILED (expected one reaction, a DOR2 reaction)" << endl;
+        delete s;
+        return false;
+    }
+    s->registerOutputFileLocation("/dev/null");
+    s->outputAllObservableNames();
+    s->seedRNG(1);
+    s->prepareForSimulation();
+    s->stepTo(200.0);
+    // The network turns 4000 substrates over at 2.5e-4 each, leaving
+    // 4000 exp(-0.05) = 3805 at t = 200; NFsim counts the homodimer beside the
+    // rule once per match, twice as fast, leaving 3619. Each is give or take
+    // 19 or less. The band takes either: what this case asks is that the rule
+    // fired, and how often is the Python suite's to judge.
+    Observable *prod = s->getObservableByName("Prod");
+    if (prod == nullptr) {
+        cout << "FAILED (observable Prod not found)" << endl;
+        delete s;
+        return false;
+    }
+    const int left = prod->getCount();
+    delete s;
+    if (left < 3500 || left > 3950) {
+        cout << "FAILED (" << left << " substrates left at t = 200, outside 3500 to 3950)"
+             << endl;
+        return false;
+    }
+    cout << "OK (" << left << " left)" << endl;
+    return true;
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 int main(int argc, char *argv[]) {
     cout << "\n=== NFsim Library Integration Test (Phase C.5 Step 1) ===" << endl;
@@ -943,6 +1010,7 @@ int main(int argc, char *argv[]) {
     run(test_partner_type_sites);
     run(test_running_total_stays_near_its_sum);
     run(test_run_hangs_on_its_own_seed);
+    run(test_function_product_runs);
     run(test_system_destruction);
 
     cout << "\n=== Results: " << passed << " passed, " << failed << " failed ===" << endl;

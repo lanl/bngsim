@@ -1,0 +1,17 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 kf   0.05  # Constant
+    2 kr   0.2  # Constant
+end parameters
+begin species
+    1 C(s~0,s~1) 100
+    2 C(s~1,s~1) 0
+end species
+begin reactions
+    1 1 2 kf #_R1
+    2 2 1 2*kr #_R2
+end reactions
+begin groups
+    1 C01                  1
+    2 C11                  2
+end groups

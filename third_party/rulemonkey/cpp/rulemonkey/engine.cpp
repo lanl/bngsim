@@ -1099,27 +1099,8 @@ int count_embeddings_single(const Pool& pool, int mol_id, const PatternMolecule&
   for (int pi = 0; pi < n_pat; ++pi) {
     auto& pc = pm.components[pi];
     for (int ci = 0; ci < static_cast<int>(mol.comp_ids.size()); ++ci) {
-      // Check component type match
-      // The actual component at position ci corresponds to mtype.components[ci]
-      // The pattern component has comp_type_index (or we match by name)
-      std::string const actual_name = mtype.components[ci].name;
-      bool name_match = false;
-      if (pc.comp_type_index >= 0) {
-        name_match = (ci == pc.comp_type_index) ||
-                     (actual_name == mtype.components[pc.comp_type_index].name);
-      }
-      if (!name_match) {
-        // Try matching by name directly (handles symmetric components)
-        name_match = (actual_name == pc.name);
-        if (!name_match) {
-          // Strip trailing digits from pattern name
-          std::string base = pc.name;
-          while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
-            base.pop_back();
-          name_match = (actual_name == base);
-        }
-      }
-      if (!name_match)
+      // The molecule's component ci is the type's component ci.
+      if (!pattern_component_fits(mtype, pc, ci))
         continue;
 
       int const comp_id = mol.comp_ids[ci];
@@ -1752,16 +1733,6 @@ bool build_fastmatch_slot(const Pattern& pat, int pat_start, int pat_end, int se
     return 0;
   };
 
-  auto name_matches_local = [](const std::string& pat_name,
-                               const std::string& actual_name) -> bool {
-    if (actual_name == pat_name)
-      return true;
-    std::string base = pat_name;
-    while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
-      base.pop_back();
-    return actual_name == base;
-  };
-
   auto build_side = [&](const PatternMolecule& pm, const MoleculeType& mt, int bond_pi, bool sym,
                         const char* side_tag, std::vector<int>& out_bond_candidates,
                         int& out_bond_state_req, int& out_bond_bond_req,
@@ -1801,10 +1772,10 @@ bool build_fastmatch_slot(const Pattern& pat, int pat_start, int pat_end, int se
       if (pc.comp_type_index >= 0 && pc.comp_type_index < n_type_comps && !sym) {
         out_bond_candidates.push_back(pc.comp_type_index);
       } else {
-        // Enumerate every mol-type-local whose name matches the pattern
-        // component's name.  Matches count_embeddings_single's name logic.
+        // Enumerate every mol-type-local the pattern component can map to,
+        // by count_embeddings_single's name test.
         for (int ci = 0; ci < n_type_comps; ++ci) {
-          if (name_matches_local(pc.name, mt.components[ci].name))
+          if (pattern_component_fits(mt, pc, ci))
             out_bond_candidates.push_back(ci);
         }
       }
@@ -1837,17 +1808,10 @@ bool build_fastmatch_slot(const Pattern& pat, int pat_start, int pat_end, int se
           return false;
         }
 
-        int local = -1;
-        if (pc.comp_type_index >= 0 && pc.comp_type_index < n_type_comps) {
-          local = pc.comp_type_index;
-        } else {
-          for (int ci = 0; ci < n_type_comps; ++ci) {
-            if (name_matches_local(pc.name, mt.components[ci].name)) {
-              local = ci;
-              break;
-            }
-          }
-        }
+        // A component the type lacks fits nothing (pattern_component_fits).
+        int const local = (pc.comp_type_index >= 0 && pc.comp_type_index < n_type_comps)
+                              ? pc.comp_type_index
+                              : -1;
         if (local < 0) {
           set_reason(sym_label("nonbond_name_unresolved"));
           return false;
@@ -5710,21 +5674,8 @@ struct Engine::Impl {
               auto& mtype = model.molecule_types[type_idx];
               for (auto& pc : pm.components) {
                 bool any_match = false;
-                std::string base = pc.name;
-                while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
-                  base.pop_back();
                 for (int ci = 0; ci < n_type_comps; ++ci) {
-                  const std::string& actual_name = mtype.components[ci].name;
-                  bool name_match = false;
-                  if (pc.comp_type_index >= 0 && pc.comp_type_index < n_type_comps) {
-                    name_match = (ci == pc.comp_type_index) ||
-                                 (actual_name == mtype.components[pc.comp_type_index].name);
-                  }
-                  if (!name_match)
-                    name_match = (actual_name == pc.name);
-                  if (!name_match)
-                    name_match = (actual_name == base);
-                  if (name_match) {
+                  if (pattern_component_fits(mtype, pc, ci)) {
                     rs.a_relevant_mask |= (uint64_t{1} << ci);
                     any_match = true;
                   }
@@ -5859,21 +5810,8 @@ struct Engine::Impl {
               auto& mtype = model.molecule_types[type_idx];
               for (auto& pc : pm.components) {
                 bool any_match = false;
-                std::string base = pc.name;
-                while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
-                  base.pop_back();
                 for (int ci = 0; ci < n_type_comps; ++ci) {
-                  const std::string& actual_name = mtype.components[ci].name;
-                  bool name_match = false;
-                  if (pc.comp_type_index >= 0 && pc.comp_type_index < n_type_comps) {
-                    name_match = (ci == pc.comp_type_index) ||
-                                 (actual_name == mtype.components[pc.comp_type_index].name);
-                  }
-                  if (!name_match)
-                    name_match = (actual_name == pc.name);
-                  if (!name_match)
-                    name_match = (actual_name == base);
-                  if (name_match) {
+                  if (pattern_component_fits(mtype, pc, ci)) {
                     rs.b_relevant_mask |= (uint64_t{1} << ci);
                     any_match = true;
                   }
@@ -12136,16 +12074,66 @@ struct Engine::Impl {
 
   // --- Fixed-species clamping ---
 
+  // True iff `mol` (of type fs.mol_type_idx) is a copy of the Fixed
+  // species `fs`, by the identity BioNetGen gives species.
+  //
+  // The species is one molecule with no bonds, so a copy carries no bond.
+  // Testing that `mol` is alone in its complex is not enough: a bond
+  // between two of its own components (`A(a!1,b!1)`) leaves it alone in
+  // its complex, and it is not the species `A(a,b)`.  With no bond,
+  // `mol` is alone in its complex.
+  //
+  // Components that share a name are interchangeable, so each set of them
+  // must hold the seed's states in some order, not in the order the seed
+  // writes them (issue #191): `C(s~1,s~0)` is the species `C(s~0,s~1)`.
+  // A set held in written order, as every copy the clamp makes is,
+  // passes without a sort.  `held` is scratch space, passed in so the
+  // scan does not allocate per molecule.
+  bool is_fixed_species_copy(const MoleculeInstance& mol, const FixedSpecies& fs,
+                             std::vector<int>& held) const {
+    auto const state = [&](int ci) { return pool.component(mol.comp_ids[ci]).state_index; };
+    for (int const cid : mol.comp_ids) {
+      if (pool.component(cid).bond_partner >= 0)
+        return false;
+    }
+    for (const auto& set : fs.match_sets) {
+      if (set.comps.size() == 1) {
+        if (state(set.comps[0]) != set.states[0])
+          return false;
+        continue;
+      }
+      bool in_order = true;
+      for (int const ci : set.comps) {
+        if (state(ci) != fs.required_comp_state[ci]) {
+          in_order = false;
+          break;
+        }
+      }
+      if (in_order)
+        continue;
+      held.clear();
+      for (int const ci : set.comps)
+        held.push_back(state(ci));
+      std::sort(held.begin(), held.end());
+      if (held != set.states)
+        return false;
+    }
+    return true;
+  }
+
   // Restore each declared Fixed species' population to its target count
   // by synthesizing or deleting singleton-complex molecules of the
   // matching type+state.  Called after every fire_rule() and before
   // incremental_update(), so the event's effect on a Fixed-species
   // population is undone within the same event.
   //
-  // v1 matching rule (enforced at load time in simulator.cpp):
+  // v1 matching rule (scope enforced at load time in simulator.cpp; see
+  // is_fixed_species_copy):
   //   - mol is of type FixedSpecies::mol_type_idx
-  //   - mol is alone in its complex (no bonds)
-  //   - each component in required_comp_state with value >= 0 matches
+  //   - mol carries no bond, so it is alone in its complex and has no
+  //     bond between two of its own components either
+  //   - each set of equivalent components holds the seed's states in
+  //     some order (FixedSpecies::match_sets)
   //
   // Creates/deletes thread through the existing `affected` set so the
   // subsequent incremental_update pass picks them up.  New mols have
@@ -12180,6 +12168,7 @@ struct Engine::Impl {
       event_mol_change_mask[mid] = ~uint64_t{0};
     };
 
+    std::vector<int> held; // scratch: the states one set of equivalent components holds
     for (const auto& fs : model.fixed_species) {
       std::vector<int> matching;
       for (int const mid : pool.molecules_of_type(fs.mol_type_idx)) {
@@ -12188,24 +12177,7 @@ struct Engine::Impl {
         const auto& mol = pool.molecule(mid);
         if (!mol.active)
           continue;
-        if (pool.molecules_in_complex(mol.complex_id).size() != 1)
-          continue;
-        bool state_ok = true;
-        for (int ci = 0; ci < static_cast<int>(fs.required_comp_state.size()); ++ci) {
-          int const req = fs.required_comp_state[ci];
-          if (req < 0)
-            continue;
-          if (ci >= static_cast<int>(mol.comp_ids.size())) {
-            state_ok = false;
-            break;
-          }
-          int const actual = pool.component(mol.comp_ids[ci]).state_index;
-          if (actual != req) {
-            state_ok = false;
-            break;
-          }
-        }
-        if (!state_ok)
+        if (!is_fixed_species_copy(mol, fs, held))
           continue;
         matching.push_back(mid);
       }
