@@ -16,9 +16,9 @@ Prebuilt wheels are available for:
 
 | Platform | Architectures | Python |
 |----------|---------------|--------|
-| Linux | x86_64, aarch64 | 3.10–3.15 |
-| macOS | arm64, x86_64 | 3.10–3.15 |
-| Windows | x86_64 | 3.10–3.15 |
+| Linux | x86_64, aarch64 | 3.12–3.15 |
+| macOS | arm64, x86_64 | 3.12–3.15 |
+| Windows | x86_64 | 3.12–3.15 |
 
 Wheels for Python 3.14 and 3.15, and for Linux aarch64, start with 0.17.3; an
 earlier release installs from the source distribution there.
@@ -50,7 +50,7 @@ so they may run an earlier release of BNGsim than the latest one.
 ## From source
 
 ```bash
-# Requires: cmake ≥ 3.20, C++17 compiler, Python ≥ 3.10
+# Requires: cmake ≥ 3.20, C++17 compiler, Python ≥ 3.12
 cd bngsim
 pip install .
 ```

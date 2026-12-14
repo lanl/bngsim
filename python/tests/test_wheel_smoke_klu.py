@@ -43,9 +43,10 @@ def _cibuildwheel_test_command() -> str:
     """The global ``[tool.cibuildwheel] test-command``.
 
     Read with tomllib rather than by regex so a per-platform override cannot be
-    mistaken for the global one; the caller supplies the 3.10 skip.
+    mistaken for the global one.
     """
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+    import tomllib
+
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     return config["tool"]["cibuildwheel"]["test-command"]
 
@@ -119,7 +120,8 @@ class TestTheWheelsActuallyRunIt:
         and ``ci/`` must not be excluded from the sdist — an sdist-built wheel
         runs the same command."""
         assert SMOKE.is_file(), f"{SMOKE} is missing but test-command runs it"
-        tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+        import tomllib
+
         config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
         excluded = config["tool"]["scikit-build"].get("sdist", {}).get("exclude", [])
         assert not any(entry.strip("/") == "ci" for entry in excluded), (

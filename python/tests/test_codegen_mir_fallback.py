@@ -384,7 +384,8 @@ SMOKE = os.path.join(os.path.dirname(__file__), "..", "..", "ci", "wheel_smoke_n
 
 
 def test_the_wheels_run_the_no_compiler_smoke_test():
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+    import tomllib
+
     pyproject = os.path.join(os.path.dirname(SMOKE), "..", "pyproject.toml")
     with open(pyproject, "rb") as f:
         config = tomllib.load(f)["tool"]["cibuildwheel"]

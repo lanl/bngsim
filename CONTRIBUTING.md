@@ -44,7 +44,7 @@ uv sync --extra test
 > hand-install with `uv pip install` disappears at the next sync unless it is
 > declared in `pyproject.toml` — if you need it, declare it.
 
-Requires CMake ≥ 3.20, a C++17 compiler, and Python ≥ 3.10 (uv can provision the
+Requires CMake ≥ 3.20, a C++17 compiler, and Python ≥ 3.12 (uv can provision the
 interpreter). The build needs SuiteSparse/KLU: install it (`brew install suite-sparse` /
 `apt-get install libsuitesparse-dev` / `conda install -c conda-forge suitesparse`), or
 on macOS/Linux let the build compile a pinned KLU subset from source (needs `bash`,

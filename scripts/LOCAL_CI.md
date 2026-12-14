@@ -10,7 +10,7 @@ identical and the report is comparable.
   - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
   - Windows (PowerShell): `irm https://astral.sh/uv/install.ps1 | iex`
 
-Everything else (Python 3.10–3.15, build deps, test deps) is provisioned by
+Everything else (Python 3.12–3.15, build deps, test deps) is provisioned by
 uv from inside the script.
 
 ## Coverage map
@@ -31,7 +31,7 @@ uv run python scripts/local_ci.py wheel
 # Build + smoke one wheel for a specific Python.
 uv run python scripts/local_ci.py wheel --python 3.13
 
-# Build + smoke cp310/311/312/313 in sequence.
+# Build + smoke cp312/313/314/315 in sequence.
 uv run python scripts/local_ci.py matrix
 
 # Smoke-test an already-built wheel.
@@ -73,8 +73,6 @@ Each successful run writes a Markdown report to `scripts/`:
 For example, after a macOS-arm64 matrix run you'd see:
 
 ```
-scripts/local_ci_report-darwin-arm64-cp310.md
-scripts/local_ci_report-darwin-arm64-cp311.md
 scripts/local_ci_report-darwin-arm64-cp312.md
 scripts/local_ci_report-darwin-arm64-cp313.md
 scripts/local_ci_report-darwin-arm64-cp314.md

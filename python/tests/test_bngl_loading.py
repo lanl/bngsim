@@ -907,7 +907,8 @@ def test_unwritable_cache_degrades_instead_of_failing(tmp_path: Path, monkeypatc
 
 
 def _optional_deps() -> dict[str, list[str]]:
-    tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+    import tomllib
+
     pyproject = _REPO / "pyproject.toml"
     if not pyproject.is_file():
         pytest.skip("pyproject.toml not in this checkout")

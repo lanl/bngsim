@@ -98,15 +98,15 @@ name: python-tests
 # THAT leg expects (false on bare ubuntu, true on macOS/Accelerate and on the
 # liblapack leg), so neither a disappearing nor a re-appearing BLAS is silent.
 #
-# Two coverage axes are deliberately NOT taken here, so they are not mistaken for
-# oversights:
+# One coverage axis is deliberately NOT taken here, so it is not mistaken for an
+# oversight:
 #
 #   * macOS x86_64. mir.yml already runs a macos-15-intel leg, and a
 #     macOS-x86_64-specific *Python-level* regression is the least likely of the
 #     three. Adding it is one line in the matrix.
-#   * The Python floor. requires-python is >=3.10 and every job here runs 3.12,
-#     so nothing tests the floor at runtime (ruff's target-version=py310 catches
-#     syntax, not stdlib API). Adding it is one more matrix entry.
+#
+# Every job here runs Python 3.12, which is also requires-python's floor, so the
+# oldest supported Python is the one tested.
 #
 # Line coverage of bngsim's Python (issue #585) is measured on the ubuntu-latest
 # leg only, both shards, and combined by the python-coverage job below: a report

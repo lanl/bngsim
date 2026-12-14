@@ -25,7 +25,7 @@ keywords = [
 ]
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [
     {name = "William S. Hlavacek"},
 ]
@@ -35,8 +35,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: C++",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -232,13 +230,8 @@ parity = [
 # on Linux the build pulls scipy-openblas64 itself. The clone also touches
 # git-lfs, so a machine with `filter.lfs.*` configured must actually have the
 # git-lfs binary present or the checkout aborts.
-# The marker is load-bearing, not decoration. bngsim supports Python >=3.10 and
-# AMICI requires >=3.12 (since 1.1.0), so an unmarked entry makes the *whole project* lock
-# unsatisfiable — `uv lock` fails outright, not just `--group amici`. The
-# alternative, raising bngsim's own requires-python, would drop 3.10 and 3.11 for
-# every user to buy a developer convenience. Below 3.12 the group resolves empty.
 amici = [
-    "amici @ git+https://github.com/AMICI-dev/AMICI.git@7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc#subdirectory=python/sdist ; python_version >= '3.12'",
+    "amici @ git+https://github.com/AMICI-dev/AMICI.git@7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc#subdirectory=python/sdist",
 ]
 
 [tool.uv]
@@ -339,12 +332,17 @@ testpaths = ["python/tests"]
 addopts = "-v --tb=short --import-mode=importlib"
 
 [tool.mypy]
+# Below requires-python (>=3.12) on purpose: at 3.12, mypy reports an error in
+# _phases.py, and the pinned numpy stubs were chosen for 3.10 (.pre-commit-config.yaml).
+# Raise it together with ruff's target-version in a change of its own.
 python_version = "3.10"
 files = ["python/bngsim"]
 ignore_missing_imports = true
 follow_imports = "silent"
 
 [tool.ruff]
+# Below requires-python (>=3.12) on purpose: py312 rewrites code in 14 files
+# (timezone.utc to UTC, PEP 695 type parameters). See [tool.mypy] above.
 target-version = "py310"
 line-length = 99
 # Notebooks are interactive scratch/showcase content; lint via nbqa
@@ -395,7 +393,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 # auditwheel/delocate/delvewheel then vendor the KLU shared libs into the wheel.
 # SUNDIALS is fetched + statically linked by CMake (no runtime dependency).
 [tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+build = "cp312-* cp313-* cp314-* cp315-*"
 # Skip musllinux (SuiteSparse on musl needs a source build — add later) and
 # 32-bit targets. PyPy is already excluded by the cpXY-only `build` selector
 # above (an explicit `pp*` skip trips a cibuildwheel v4 "invalid selector" warning).

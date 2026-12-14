@@ -41,8 +41,7 @@ import types
 from pathlib import Path
 
 import pytest
-
-tomllib = pytest.importorskip("tomllib", reason="tomllib is 3.11+")
+import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = REPO_ROOT / "pyproject.toml"
