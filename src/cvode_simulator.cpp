@@ -10650,9 +10650,10 @@ void CvodeSimulator::Impl::comoving_refuse_ahead_without_a_case(const Sensitivit
 // ahead_of() picks for it, or in the one it entered at the last instant it
 // restarted at, where that runs on to this one; it is counted wherever it
 // might. It restarts only at an instant with a flip the system reads: one
-// whose flips only an output reads, it runs straight through. A power is on
-// the side of its edge bngsim_codegen_slot_power() gives: a window's closing
-// power before the instant, its opening power after it.
+// whose flips only an output reads, it runs straight through. A smooth
+// pulse's stop between the two ends it. A power is on the side of its edge
+// bngsim_codegen_slot_power() gives: a window's closing power before the
+// instant, its opening power after it.
 void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens,
                                                                   const HeldPlan &plan) {
     const ComovingFrames &frames = sens.comoving;
@@ -10677,6 +10678,12 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
     const double none = std::numeric_limits<double>::quiet_NaN();
     // The c of the frame each column entered at the instant before.
     std::vector<double> entered(static_cast<size_t>(std::max(sens.n_p, 0)), none);
+    // A smooth pulse's stop restarts the run too, and leaves every frame
+    // (restart() enters none there, and plan_frame_stop() leaves them short of
+    // it): no frame runs on across one.
+    std::vector<double> pulse_stops(plan.stops);
+    std::sort(pulse_stops.begin(), pulse_stops.end());
+    double last = -std::numeric_limits<double>::infinity();
     for (const HeldInstant &in : plan.instants) {
         // The integrator restarts only at an instant with a flip the system
         // reads (crossings_): at any other, its frames run straight through.
@@ -10684,6 +10691,13 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
                          [](const HeldFlip &fl) { return fl.in_rhs; })) {
             continue;
         }
+        // A stop on the double of this instant, or of the one before, is that
+        // instant's restart.
+        const auto stop = std::upper_bound(pulse_stops.begin(), pulse_stops.end(), last);
+        if (stop != pulse_stops.end() && *stop < in.t) {
+            std::fill(entered.begin(), entered.end(), none);
+        }
+        last = in.t;
         // The instant's switches that are the edge of a singular power, and
         // the sides of the instant such powers are on.
         std::vector<std::pair<const HeldFlip *, int>> edges;

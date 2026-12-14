@@ -599,6 +599,17 @@ RUN_ON = (
 RUN_ON_PAST_AN_OUTPUT = RUN_ON.replace(
     "    8 D2    5.0\n", "    8 D2    5.0\n    9 tout  5.0\n"
 ).replace("    3 prod() ", "    3 outf() if(time()>tout,1,0)\n    4 prod() ")
+#: RUN_ON, and RUN_ON_PAST_AN_OUTPUT, with a narrow Gaussian pulse at t = 4,
+#: whose stop restarts the run and ends every frame.
+RUN_ON_PAST_A_PULSE, RUN_ON_PAST_AN_OUTPUT_AND_A_PULSE = (
+    text.replace(
+        "end parameters", f"    {n} tp    4.0\n    {n + 1} wp    0.01\nend parameters"
+    ).replace(
+        "k1*s2()*((1-s2())^(a-1)),0),0)",
+        "k1*s2()*((1-s2())^(a-1)),0),0)+k0*exp(-((time()-tp)/wp)^2)",
+    )
+    for text, n in ((RUN_ON, 9), (RUN_ON_PAST_AN_OUTPUT, 10))
+)
 #: OPEN_ON_CLOSE on a counter clock ``T`` made at rate 1 from 0, where the
 #: generator cannot ask a power's base at a crossing.
 CLOCK_OPEN_ON_CLOSE = (
@@ -697,6 +708,19 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text
         match=f"column of parameter '{param}'.*Another switch at the same time is the edge",
     ):
         sim.run(sample_times=TWO_EDGES_T, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [RUN_ON_PAST_A_PULSE, RUN_ON_PAST_AN_OUTPUT_AND_A_PULSE],
+    ids=["pulse", "output-and-pulse"],
+)
+def test_a_pulse_between_ends_the_frame_that_would_run_on(tmp_path, text):
+    """In RUN_ON, the column of ``on`` is refused: its frame from t = 3 runs on
+    to t = 7. A smooth pulse's stop between restarts the run and ends that
+    frame, so the column reaches t = 7 in no frame and is given, right, with
+    a switch that only an output reads between too."""
+    _against_central_differences(tmp_path, text, ["on", "k1"])
 
 
 def test_columns_in_no_frame_beside_two_singular_edges_are_given(tmp_path):
