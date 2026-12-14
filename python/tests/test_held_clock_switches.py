@@ -14,16 +14,20 @@ integrated clock holds. What is checked here:
 * G6, D1 (a): a row exactly on a clock crossing reports the side after it;
 * SBML's nested piecewise, whose truth holds its value until the comparison
   inside it crosses (SBML test suite 01199, 01201 and 01204, here as models of
-  the same form);
+  the same form), on the run's end too; a switch beside another in one
+  function takes none of its crossings;
 * the columns on a clock switch are refused by name, and only there; a clock
   switch the schedule cannot place is refused as a time root;
+* a clock's rate is read at the state given, where it reads a clock nothing
+  makes;
 * a run's plan is kept for later runs that read the same, a clock model's
-  included, each such run to the bit as on a Simulator built for it alone;
+  included (and one on an observable of two clocks), each such run to the
+  bit as on a Simulator built for it alone;
 * the run state, one round trip at a time, against today's engine and the
   closed form, at values the model has not had: a parameter set and set
   back, ``reset()``, ``save_concentrations()``, ``set_concentration()`` on the
   clock, ``start="initial"``, a run continued from one that ended on a
-  crossing, and ``rerun()``.
+  crossing and from one that ended before it, and ``rerun()``.
 """
 
 from __future__ import annotations
@@ -307,6 +311,46 @@ def test_a_nested_crossing_a_double_from_another_is_refused(tmp_path):
     assert "need not change it" in str(e.value)
 
 
+def test_a_switch_beside_another_takes_none_of_its_crossings(tmp_path):
+    """Only a switch inside a slot's expression changes it where it crosses.
+    Here a switch deeper in the same function, but in the other term, crosses
+    at t = 4.75, a double before the first term's own crossing: the first
+    term's slot is not split there, and the run goes on past both."""
+    a = 4.75
+    b = math.nextafter(a, math.inf)
+    law = f"if(Tobs>2*{b!r}+0.5,k1,0)+if(Tobs>1,if(Tobs>2*{a!r}+0.5,1,0),0)"
+    model = _load(tmp_path, _net(law))
+    sim = _sim(model)
+    assert [len(s.path) for s in sim._held.held.table] == [2, 2, 3]
+    res = sim.run(t_span=(0.0, 8.0), n_points=33, **TIGHT)
+    t = np.asarray(res.time)
+    np.testing.assert_allclose(_col(res, 1), 4.0 * np.maximum(t - a, 0.0), rtol=0, atol=1e-11)
+
+
+def test_a_truth_crossing_on_the_runs_end_reports_the_side_after_it():
+    """``piecewise(1, piecewise(true, x >= 0.49 && x < 0.6, false), 0)``: the
+    truth has no crossing of its own, and the two comparisons inside it
+    cross at 0.49 and 0.6. A run ending at 0.49 reports the side after it
+    there (contract D1 (a)), which holds until 0.6, not the side after 0.6."""
+    inside = _apply(
+        "and",
+        _apply("geq", _ci("x"), _cn(0.49)),
+        _apply("lt", _ci("x"), _cn(0.6)),
+    )
+    z = _piecewise(_cn(1), _truth(inside), _cn(0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = bngsim.Model.from_sbml_string(_sbml(z))
+    sim = _sim(model)
+    for span, n in (((0.0, 0.49), 8), ((0.0, 1.0), 11)):
+        model.reset()
+        res = sim.run(t_span=span, n_points=n, **TIGHT)
+        t = np.asarray(res.time)
+        exact = np.where((t >= 0.49) & (t < 0.6), 1.0, 0.0)
+        np.testing.assert_array_equal(np.asarray(res.expressions["z"]), exact)
+        assert exact[-1] == (1.0 if span[1] == 0.49 else 0.0)
+
+
 # ── Refusals ────────────────────────────────────────────────────────────────
 
 
@@ -394,6 +438,96 @@ def test_a_clock_model_keeps_its_plan_for_runs_that_read_the_same(tmp_path, work
             k1=given.get("k1", 3.0),
         )
         np.testing.assert_allclose(_col(res, 1), exact, rtol=0, atol=1e-12)
+
+
+_TWO_CLOCKS = """begin parameters
+    1 k_a 2
+    2 k_b 0.5
+    3 c 10
+    4 k1 3
+end parameters
+begin functions
+    1 f() if(Tsum>c,k1,0)
+end functions
+begin species
+    1 A() 0.5
+    2 B() 0
+    3 Z() 0
+end species
+begin reactions
+    1 0 1 k_a
+    2 0 2 k_b
+    3 0 3 f
+end reactions
+begin groups
+    1 Tsum 1,2
+end groups
+"""
+
+
+def test_a_switch_on_an_observable_of_two_clocks_keeps_its_plan(tmp_path, worked):
+    """Tsum = A + B, two clocks made at 2 and 0.5, passes c = 10 at
+    t = (10 - 0.5)/2.5 = 3.8. Tsum is neither clock's own observable, but it
+    reads clocks alone, so it is read at the run's start as they are: runs
+    moving k1, which the plan does not read, keep its plan, and one moving
+    k_b works its own out."""
+    model = _load(tmp_path, _TWO_CLOCKS)
+    sim = _sim(model)
+    args = {"t_span": (0.0, 8.0), "n_points": 9, "start": "initial", **EXACT}
+    for settings, plans, on, k1 in (
+        ({}, 1, 3.8, 3.0),
+        ({"k1": 4.5}, 1, 3.8, 4.5),
+        ({"k_b": 1.0}, 2, 9.5 / 3.0, 4.5),
+    ):
+        _set(model, **settings)
+        res = sim.run(**args)
+        assert worked(sim) == plans
+        t = np.asarray(res.time)
+        np.testing.assert_allclose(_col(res, 2), k1 * np.maximum(t - on, 0.0), rtol=0, atol=1e-11)
+
+
+_RATE_ON_A_HELD_CLOCK = """begin parameters
+    1 k 2
+    2 c 10
+    3 k1 3
+end parameters
+begin functions
+    1 g() k*Hobs
+    2 f() if(Tobs>c,k1,0)
+end functions
+begin species
+    1 H() 1
+    2 T() 0.5
+    3 Z() 0
+end species
+begin reactions
+    1 0 2 g
+    2 0 3 f
+end reactions
+begin groups
+    1 Hobs 1
+    2 Tobs 2
+end groups
+"""
+
+
+def test_a_clock_rate_is_read_at_the_state_given(tmp_path):
+    """T is made at k·H, where H is a clock nothing makes: its rate is read
+    with H as the state given holds it, not as the model holds it, and the
+    model's observables are left as they were. A run from H = 3 crosses
+    c = 10 at (10 - 0.5)/6."""
+    model = _load(tmp_path, _RATE_ON_A_HELD_CLOCK)
+    sim = _sim(model)
+    schedule = sim._held.schedule
+    assert schedule.clock_rates(model, 0.0) == {1: 2.0}
+    assert schedule.clock_rates(model, 0.0, [3.0, 0.5, 0.0]) == {1: 6.0}
+    assert schedule.clock_rates(model, 0.0) == {1: 2.0}
+    model.set_concentration("H()", 3.0)
+    res = sim.run(**ROWS, **TIGHT)
+    t = np.asarray(res.time)
+    np.testing.assert_allclose(
+        _col(res, 2), 3.0 * np.maximum(t - 9.5 / 6.0, 0.0), rtol=0, atol=1e-11
+    )
 
 
 # ── The run state, one round trip at a time ────────────────────────────────
@@ -516,6 +650,21 @@ def test_a_run_continued_from_one_that_ended_on_a_crossing(tmp_path):
     _agree(held, live, [_step, _step])
     assert _col(held[0], 1)[-1] == 0.0
     assert _col(held[1], 0)[-1] == pytest.approx(16.5, rel=1e-14)
+
+
+def test_a_run_continued_from_one_that_ended_before_its_crossing(tmp_path):
+    """A run over (0, 2), then one from there over (2, 8): the second follows
+    the clock from where the first left it, 4.5 at t = 2, so it crosses at
+    4.75 as the run over (0, 8) does, not at a time read from t = 0."""
+
+    def first(model, sim):
+        return sim.run(t_span=(0.0, 2.0), n_points=5, **TIGHT)
+
+    def second(model, sim):
+        return sim.run(t_span=(2.0, 8.0), n_points=25, **TIGHT)
+
+    held, live = _both(tmp_path, [first, second])
+    _agree(held, live, [_step, _step])
 
 
 def test_rerun_makes_a_clock_run_again_on_the_held_engine(tmp_path):

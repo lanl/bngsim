@@ -540,7 +540,7 @@ class HeldEngine:
         nxt: dict[int, float] = {}
         for c in ev.crossings:
             for k in self._slots_of.get(c.switch_id, ()):
-                if k in ends and k not in nxt and c.time > t_end:
+                if k not in nxt and c.time > t_end:
                     nxt[k] = float(c.time)
         for k in on_end:
             out[k] = nxt.get(k, far)
@@ -860,10 +860,12 @@ def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
         found, other = read(tree)
         if other or any(stands(n) for n in found):
             return None
-        reads_state |= not found.isdisjoint(clock_names)
         todo.extend(n for n in found if n not in clock_names)
     for c in clocks.values():
         # An amount-valued clock's observable reads its compartment's volume.
+        # The SBML reader writes that volume into each expression that reads
+        # the species too, so this is a guard: no model is known to read it
+        # here alone.
         found, _ = read(c.amount_factor)
         todo.extend(found)
     for s in table:
