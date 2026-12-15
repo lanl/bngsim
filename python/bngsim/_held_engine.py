@@ -116,6 +116,13 @@ def _same(a: float, b: float) -> bool:
     return a == b or (math.isnan(a) and math.isnan(b))
 
 
+def _clock_at(start: float, rate: float, t: float, t_start: float) -> float:
+    """Where a counter clock that stands at ``start`` at ``t_start`` and moves
+    at ``rate`` stands at ``t``: ``x_i(t_start) + r_i·(t - t_start)``
+    (contract D7)."""
+    return start + rate * (t - t_start)
+
+
 def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
     """Whether the state the probes read moves between ``x`` and ``z``, and
     no further than rounding: some counter clock moves, and each stays within
@@ -385,7 +392,8 @@ class HeldEngine:
                     touch[k][t] = touch[k][t] and bool(c.touch)
         beyond = self._next_after_end(live, y, t_start, t_end, times)
 
-        at = self._state_at(live, t_start, y)
+        moving = self._moving_clocks(live, t_start, y)
+        at = self._state_at(t_start, y, moving)
         probes: dict[float, list[float]] = {}
 
         def probe(t: float, k: int) -> float:
@@ -443,6 +451,10 @@ class HeldEngine:
         out.branches = start
         instants = []
         check()
+        # At an instant the system reads, each moving clock where it stands
+        # there, where the run lands a clock it integrated a rounding error
+        # off, if the new branches are undefined at it (HeldInstant.clocks).
+        clock_ids = [i for i, _ in moving]
         for t in sorted(changes):
             flips = []
             for k, v in changes[t]:
@@ -450,25 +462,35 @@ class HeldEngine:
                 tau = _tau(taus[k].get(t)) if in_rhs else []
                 rate = _tau(moves[k].get(t)) if in_rhs else []
                 flips.append(HeldFlip(k, v, in_rhs, tau, rate))
-            instants.append(HeldInstant(t, flips))
+            if clock_ids and any(fl.in_rhs for fl in flips):
+                values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
+                instants.append(HeldInstant(t, flips, clock_ids, values))
+            else:
+                instants.append(HeldInstant(t, flips))
         out.instants = instants
         return out
 
-    def _state_at(self, live, t_start: float, y: list[float]) -> Callable[[float], list[float]]:
-        """The state a slot's probe reads at ``t``: the run's start ``y``,
-        with each counter clock where it stands at ``t``,
-        ``x_i(t_start) + r_i·(t - t_start)`` (contract D7). A probe reads the
-        time, the parameters and the clocks, and no other part of the state:
-        a switch on the state is refused."""
+    def _moving_clocks(self, live, t_start: float, y: list[float]) -> list[tuple[int, float]]:
+        """Each counter clock that moves from the run's start ``y``, with its
+        rate there: ``(species, r_i)``."""
         rates = self.schedule.clock_rates(live, t_start, y) if self.schedule.clocks else {}
-        moving = [(i, r) for i, r in rates.items() if r != 0.0]
+        return [(i, r) for i, r in rates.items() if r != 0.0]
+
+    def _state_at(
+        self, t_start: float, y: list[float], moving: list[tuple[int, float]]
+    ) -> Callable[[float], list[float]]:
+        """The state a slot's probe reads at ``t``: the run's start ``y``,
+        with each counter clock of ``moving`` where it stands at ``t``
+        (:func:`_clock_at`). A probe reads the time, the parameters and the
+        clocks, and no other part of the state: a switch on the state is
+        refused."""
         if not moving:
             return lambda t: y
 
         def at(t: float) -> list[float]:
             z = list(y)
             for i, r in moving:
-                z[i] = y[i] + r * (t - t_start)
+                z[i] = _clock_at(y[i], r, t, t_start)
             return z
 
         return at

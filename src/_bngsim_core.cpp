@@ -4012,12 +4012,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moves", &bngsim::HeldFlip::moves);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
-        .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips) {
-                 return bngsim::HeldInstant{t, std::move(flips)};
+        .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, std::vector<int> clocks,
+                         std::vector<double> clock_values) {
+                 return bngsim::HeldInstant{t, std::move(flips), std::move(clocks),
+                                            std::move(clock_values)};
              }),
-             py::arg("t"), py::arg("flips"))
+             py::arg("t"), py::arg("flips"), py::arg("clocks") = std::vector<int>{},
+             py::arg("clock_values") = std::vector<double>{})
         .def_readwrite("t", &bngsim::HeldInstant::t)
-        .def_readwrite("flips", &bngsim::HeldInstant::flips);
+        .def_readwrite("flips", &bngsim::HeldInstant::flips)
+        .def_readwrite("clocks", &bngsim::HeldInstant::clocks)
+        .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)

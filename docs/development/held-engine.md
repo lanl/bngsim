@@ -129,7 +129,9 @@ schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
 + r_i·(t − t_start)`, with its rate `r_i` read at the start
 (`CrossingSchedule.clock_rates`), and a probe reads each clock there at the
 time it is read. The branch flips on the stop whatever value the integrated
-clock holds there, so nothing nudges the clock onto its threshold.
+clock holds there, so the clock is not nudged onto its threshold, but for one
+case: where the side just set cannot be evaluated at the clock as integrated
+(below, under the run loop).
 
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
@@ -213,6 +215,23 @@ contract's terms:
   reaches the caller. A row within the solver's roundoff of the start or of a
   restart is owed the same way (#1646), unless the model moves over that gap by
   more than its tolerance, which today's engine refuses too.
+- **D7, D8**: at an instant whose flows on the branches just set are not
+  finite, the loop moves each moving counter clock that stands within one
+  instant of where the plan has it (`HeldInstant.clocks`, `clock_values`, the
+  clock's `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
+  flows again. If they are still not finite, the run is refused with
+  `solver.branch_not_finite`, as before. The integrated clock can stand a
+  double short of a crossing, and the side inside a pulse that opens there as
+  a power of the clock's distance past it, `((t − t*)/D)^0.2`, is NaN a double
+  before t\*: 496.99999999999994 for 497 in SIR_v4's shape, at some tolerances
+  and row counts and not at others, and on Linux at others than on macOS.
+  Where the flows are finite, the clock is left where it was integrated: the
+  branch is held, so a clock a rounding error off changes no side, and a run
+  that went through before gives the same result. One instant is today's
+  `one_switch_instant`, 64 ulps (`kSwitchInstantUlps`), read through the host
+  (`Host::one_instant`), as the plan reads a clock's rounding
+  (`_within_clock_rounding`, #737). Today's engine moves every clock that
+  stands short of its threshold onto the threshold, within 1e-9 of it (#82).
 
 The loop stops on every instant and pulse stop it reaches. The run's
 `timeout=` covers the whole run, the plan included: the plan reads the clock as
@@ -495,7 +514,8 @@ The simulator's other calls are refused with `held.not_supported` for now:
 
 The engine adds no number of its own to the [tolerance table](tolerance-table.md).
 Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
-`kPlainInstantFloor`, as today's warm run does. `_held_engine._NAMED` is how many
+`kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
+at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
 pieces of a slot's run the plan works out between two looks at the clock: a
 message's length and a clock's cadence, not decisions about a result.

@@ -31,7 +31,11 @@ What is checked here:
   differences; and at an end that rounds past the edge, where the branch the
   model leaves is NaN, the run refused by name;
 * a year selection that chooses a pulse's onset (SIR_v4's shape), each column
-  alone and all four together, in closed form;
+  alone and all four together, in closed form; and where the integrated day
+  counter comes to an onset a double short of it, where the pulse is NaN, the
+  run moves it onto the onset and gives the closed form, plain and with
+  columns, but not where the plan's value is further off than one instant,
+  nor where the side just set is defined at the counter as integrated;
 * where the held copy reads a switch whose threshold is a parameter as a
   branch slot, the law is a plain window on each of the slot's sides, and the
   column moving its edge has a frame today's engine has no case for: today
@@ -472,6 +476,11 @@ def _seasons(tmp_path, a=1.2):
         return bngsim.Model.from_net(str(path))
 
 
+def _seasons_b(t, start, a=1.2):
+    """The pulse's integral opening at ``start``, ``B`` of ``exp(k1·D·B)``."""
+    return onset._pulse_terms(t, a, start)[0]
+
+
 def _seasons_exact(t, a=1.2) -> dict:
     """As test_sens_comoving_onset's, onsets at 100 and 365 + 132."""
     k0, k1, D = 0.01, 0.05, onset.D
@@ -505,6 +514,121 @@ def test_an_onset_a_year_selection_chooses_gives_its_columns(tmp_path, params):
     exact = _seasons_exact(np.asarray(res.time))
     errors = onset._worst(model, res, {p: exact[p] for p in params}, params=tuple(params))
     assert max(errors.values()) < 1e-5, errors
+
+
+# Tolerances and row counts at which the day counter comes to an onset a double
+# short of it, where the pulse's s^0.2 is NaN: each was refused on macOS or on
+# Linux before the run moved the counter there.
+SHORT_ONSETS = [
+    (1e-8, 351),
+    (1e-8, 700),
+    (1e-8, 701),
+    (1e-8, 1401),
+    (1e-7, 701),
+    (1e-7, 1401),
+    (3e-8, 1401),
+]
+SEASONS_PARAMS = [[], ["d2"], ["k0", "d1", "d2", "a"]]
+
+
+def _seasons_run(tmp_path, params, rtol, n, a=1.2):
+    model = _seasons(tmp_path, a)
+    kw = {"sensitivity_params": params} if params else {}
+    return model, _sim(model, **kw).run(
+        t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+    )
+
+
+def _moved_values(monkeypatch, move) -> None:
+    """Has the plan give ``move(v)`` for each clock value ``v`` it lists."""
+    original = _held_engine.HeldEngine._work_out
+
+    def moved(self, *args):
+        plan = original(self, *args)
+        instants = plan.instants
+        for instant in instants:
+            instant.clock_values = [move(v) for v in instant.clock_values]
+        plan.instants = instants
+        return plan
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", moved)
+
+
+@pytest.mark.parametrize("params", SEASONS_PARAMS, ids=lambda p: "-".join(p) or "plain")
+def test_a_clock_integrated_short_of_an_onset_is_moved_onto_it(tmp_path, params):
+    """The schedule has the day counter at 100 and at 497 on the instants it
+    opens a pulse on (contract D7), and the branch inside the pulse is set
+    there. The integrated counter can stand a double short, 496.99999999999994,
+    where ``s = (t - start)/D`` is below 0 and ``s^0.2`` is NaN. The run moves
+    the counter to where the schedule has it, within one instant of where it
+    stood, and goes on: each run gives the closed form, its columns too, to
+    within 500 times its tolerance (the most any of them is off by is about
+    210 times it, X over 700 days of growth)."""
+    for rtol, n in SHORT_ONSETS:
+        model, res = _seasons_run(tmp_path, params, rtol, n)
+        t = np.asarray(res.time)
+        exact = _seasons_exact(t)
+        x = np.asarray(res.species)[:, list(model.species_names).index("X()")]
+        want = np.exp(0.01 * t + 0.05 * onset.D * (_seasons_b(t, 100.0) + _seasons_b(t, 497.0)))
+        assert np.max(np.abs(x / want - 1.0)) < 500 * rtol, (rtol, n)
+        if params:
+            errors = onset._worst(model, res, {p: exact[p] for p in params}, params=tuple(params))
+            assert max(errors.values()) < 500 * rtol, (rtol, n, errors)
+
+
+def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch):
+    """With the plan's value of the counter at each instant 1e-6 of it past
+    where the counter is (as though the run had drifted), no run moves the
+    counter there: where the counter comes to an onset short of it, the run is
+    refused by name, as such runs were before the engine moved any clock."""
+    _moved_values(monkeypatch, lambda v: v * (1.0 + 1e-6))
+    refused = []
+    for params in reversed(SEASONS_PARAMS):
+        for rtol, n in SHORT_ONSETS:
+            try:
+                _seasons_run(tmp_path, params, rtol, n)
+            except bngsim.SimulationError as err:
+                assert err.code == "solver.branch_not_finite", err
+                assert "is not finite at t = " in str(err), err
+                refused.append((tuple(params), rtol, n))
+    assert refused
+
+
+def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):
+    """With ``a = 2`` the pulse opens as ``s·(1 - s)``, defined a double before
+    its onset too. With the plan's value of the counter at each instant moved
+    two doubles up, within one instant of where the counter stands, every run
+    gives the same rows to the bit: the counter is moved only where the side
+    just set is not defined at it."""
+    first = [_seasons_run(tmp_path, [], rtol, n, a=2.0)[1] for rtol, n in SHORT_ONSETS]
+    _moved_values(monkeypatch, lambda v: np.nextafter(np.nextafter(v, np.inf), np.inf))
+    for (rtol, n), want in zip(SHORT_ONSETS, first, strict=True):
+        got = _seasons_run(tmp_path, [], rtol, n, a=2.0)[1]
+        assert np.asarray(got.species).tobytes() == np.asarray(want.species).tobytes(), (rtol, n)
+
+
+@pytest.mark.parametrize(
+    ("clocks", "values", "named"),
+    [([99], [497.0], "names clock species 99"), ([1], [], "has 0 clock values for 1 clocks")],
+    ids=["no-such-species", "no-value"],
+)
+def test_a_plan_whose_clocks_are_not_the_models_is_a_bug_the_run_names(
+    tmp_path, monkeypatch, clocks, values, named
+):
+    """The run reads the clocks an instant lists before it steps."""
+    original = _held_engine.HeldEngine._work_out
+
+    def wrong(self, *args):
+        plan = original(self, *args)
+        instants = plan.instants
+        instants[0].clocks = clocks
+        instants[0].clock_values = values
+        plan.instants = instants
+        return plan
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", wrong)
+    with pytest.raises(Exception, match=named):
+        _seasons_run(tmp_path, [], 1e-8, 701)
 
 
 # ── Frames the held copy has where today's engine has no case ─────────────

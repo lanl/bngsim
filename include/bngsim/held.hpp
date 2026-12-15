@@ -44,9 +44,20 @@ struct HeldFlip {
 
 // Everything that happens at one instant (contract G7): its time and its
 // flips, applied as one batch.
+//
+// `clocks` lists the model's moving counter clocks at an instant that sets a
+// slot the system reads, and `clock_values` where each stands at `t` by the
+// plan, x_i(t_start) + r_i·(t − t_start) (contract D7). An integrated clock can
+// stand a rounding error short of that, where the side just set is not
+// defined (a power of the clock's distance past the crossing). Only there,
+// where the flows on the new branches are not finite, the run moves each clock
+// within the reach of one instant to its value and reads the flows again.
+// Empty in a model with no moving clock.
 struct HeldInstant {
     double t = 0.0;
     std::vector<HeldFlip> flips;
+    std::vector<int> clocks;
+    std::vector<double> clock_values;
 };
 
 // A held run's plan: every slot's value just after the start, the instants in

@@ -8717,6 +8717,8 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         throw std::logic_error("run_held: a plain run has no columns to refuse");
     }
 
+    bool one_instant(double a, double b) const override { return one_switch_instant(a, b); }
+
     void tick() override {
         if (budget_.active())
             budget_.check();
@@ -21466,6 +21468,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                                const std::vector<HeldFlip> &flips) override {
         require_finite_on_branches(impl_.model, &flips, t, x, f, nullptr, columns_, true);
     }
+
+    bool one_instant(double a, double b) const override { return one_switch_instant(a, b); }
 
     // Contract D12 (a): the narrowest class, so that the other columns may
     // run without these (compute_all_sensitivities retries one at a time).

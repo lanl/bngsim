@@ -57,6 +57,12 @@ class Host {
 
     // Called once per row and once per stop: the run's time budget.
     virtual void tick() = 0;
+
+    // Whether two values of one counter clock are within one instant of each
+    // other, as the plan reads a clock's rounding (#737): how far a clock the
+    // run integrated may stand from where the plan has it at an instant and
+    // still be moved there (HeldInstant::clocks).
+    virtual bool one_instant(double a, double b) const = 0;
 };
 
 // Runs a held plan over the output times `t_out`, the first at the start,

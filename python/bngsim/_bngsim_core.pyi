@@ -77,7 +77,19 @@ class HeldInstant:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip]) -> None:
+    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+        ...
+    @property
+    def clock_values(self) -> list[float]:
+        ...
+    @clock_values.setter
+    def clock_values(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def clocks(self) -> list[int]:
+        ...
+    @clocks.setter
+    def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
     @property
     def flips(self) -> list[HeldFlip]:

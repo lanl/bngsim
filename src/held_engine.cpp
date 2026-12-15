@@ -97,6 +97,51 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
     return merged;
 }
 
+// Whether every value of `v` is finite.
+bool all_finite(const std::vector<double> &v) {
+    return std::all_of(v.begin(), v.end(), [](double z) { return std::isfinite(z); });
+}
+
+// Checks the clocks an instant lists against the model's `n` species.
+void check_clocks(const HeldInstant &in, int n) {
+    if (in.clocks.size() != in.clock_values.size())
+        throw std::invalid_argument("run_held: an instant at t = " + std::to_string(in.t) +
+                                    " has " + std::to_string(in.clock_values.size()) +
+                                    " clock values for " + std::to_string(in.clocks.size()) +
+                                    " clocks");
+    for (int i : in.clocks)
+        if (i < 0 || i >= n)
+            throw std::invalid_argument("run_held: an instant at t = " + std::to_string(in.t) +
+                                        " names clock species " + std::to_string(i) +
+                                        ", which the model does not have");
+}
+
+// Where the flows `f` at instant `in` are not finite on the branches just set:
+// moves each clock the instant lists to where the plan has it (contract D7),
+// where the run integrated it within one instant of there and not on it, and
+// reads the flows again. A clock integrated a rounding error short of its
+// crossing can leave a side undefined that is defined from the crossing on: a
+// power of the clock's distance past it, k·((t − t*)/D)^0.2, is NaN a double
+// before t*. The branch is held, so a clock a rounding error off changes no
+// side, and is moved only where it leaves the flows undefined. Where they are
+// still not finite, the run is refused as before: a clock's own flow is its
+// constant rate, so the refusal names no clock.
+void land_clocks(Integrator &integ, const Host &host, const HeldInstant &in, double t,
+                 std::vector<double> &f) {
+    double *x = integ.state();
+    bool moved = false;
+    for (std::size_t k = 0; k < in.clocks.size(); ++k) {
+        const auto i = static_cast<std::size_t>(in.clocks[k]);
+        const double v = in.clock_values[k];
+        if (x[i] == v || !std::isfinite(v) || !host.one_instant(x[i], v))
+            continue;
+        x[i] = v;
+        moved = true;
+    }
+    if (moved)
+        integ.flows(t, x, f.data());
+}
+
 // The τ of flip `fl` in column `j`: 0 where the plan gives none.
 double tau_of(const HeldFlip &fl, int j) {
     return fl.tau.empty() ? 0.0 : fl.tau[static_cast<std::size_t>(j)];
@@ -330,6 +375,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const std::vector<Stop> stops = stops_of(plan, t0);
     const int n = integ.size();
     const int nc = integ.columns();
+    for (const HeldInstant &in : plan.instants)
+        check_clocks(in, n);
     std::vector<double> f(static_cast<std::size_t>(n));
     std::vector<double> fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
 
@@ -390,6 +437,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                              [](const HeldFlip &fl) { return fl.in_rhs; });
                 if ((steps_on && rhs) || jumps) {
                     integ.flows(s.t, integ.state(), f.data());
+                    if (!all_finite(f))
+                        land_clocks(integ, host, *s.instant, s.t, f);
                     host.require_finite(s.t, integ.state(), f.data(), nullptr);
                     restart = true;
                 }
