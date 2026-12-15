@@ -223,6 +223,10 @@ class HeldEngine:
         self._schedule_for = _attachment(model._core)
         self.slots = held.slots
         self._slots_of = _slots_crossed(table, held.slots, model._core)
+        # Only a crossing of a switch that reads a counter clock moves with
+        # where the clock starts, so only then do a run's columns need the
+        # clocks' start rows (:meth:`_start_columns`).
+        self._reads_a_clock = any(s.reads == "clock" or s.clocks for s in table)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
@@ -811,8 +815,10 @@ class HeldEngine:
         D7), so its τ reads these.
 
         The plan hands them to the run (``HeldPlan.start_rows``), which checks
-        them against the columns it seeds before it takes a step."""
-        clocks = list(self.schedule.clocks)
+        them against the columns it seeds before it takes a step. On a model
+        where no switch reads a clock no crossing moves with one, and there
+        are none: working out the seeds again would cost every run."""
+        clocks = list(self.schedule.clocks) if self._reads_a_clock else []
         if not clocks:
             return {}
         n_p = len(columns)
