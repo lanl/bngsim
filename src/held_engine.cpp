@@ -401,7 +401,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // integrator, so they are neither checked (D8) nor restarted from, unless
     // a column jumps there, whose jump reads them. A model written only up to
     // the run's end (an SBML piecewise with no otherwise, BIOMD0000000527)
-    // runs to that end, as on today's engine.
+    // runs to that end, as on today's engine. A clock it lists is still moved
+    // onto it where the flows there are not finite (land_clocks), so the row
+    // is recorded on the side the instant set, with no refusal.
     const double t_last = t_out.back();
     std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
@@ -441,6 +443,13 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         land_clocks(integ, host, *s.instant, s.t, f);
                     host.require_finite(s.t, integ.state(), f.data(), nullptr);
                     restart = true;
+                } else if (rhs && !s.instant->clocks.empty()) {
+                    // The last row's instant: its flows are read only to move
+                    // a clock integrated a rounding error short of it, which
+                    // would leave the row's rates undefined (D7).
+                    integ.flows(s.t, integ.state(), f.data());
+                    if (!all_finite(f))
+                        land_clocks(integ, host, *s.instant, s.t, f);
                 }
                 if (jumps)
                     s_after = jump.after(s.t, integ.state(), f);

@@ -34,8 +34,9 @@ What is checked here:
   alone and all four together, in closed form; and where the integrated day
   counter comes to an onset a double short of it, where the pulse is NaN, the
   run moves it onto the onset and gives the closed form, plain and with
-  columns, but not where the plan's value is further off than one instant,
-  nor where the side just set is defined at the counter as integrated;
+  columns, a run that ends on the onset included, but not where the plan's
+  value is further off than one instant, nor where the side just set is
+  defined at the counter as integrated;
 * where the held copy reads a switch whose threshold is a parameter as a
   branch slot, the law is a plain window on each of the slot's sides, and the
   column moving its edge has a frame today's engine has no case for: today
@@ -605,6 +606,44 @@ def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_p
     for (rtol, n), want in zip(SHORT_ONSETS, first, strict=True):
         got = _seasons_run(tmp_path, [], rtol, n, a=2.0)[1]
         assert np.asarray(got.species).tobytes() == np.asarray(want.species).tobytes(), (rtol, n)
+
+
+# Runs that end on an onset: (end, rtol, rows). Here, (100, 1e-7, 101),
+# (100, 1e-8, 51), (100, 1e-6, 101) and (497, 3e-8, 401) bring the counter to
+# their last row a double short of it.
+LAST_ROW_ONSETS = [
+    (100.0, 1e-7, 101),
+    (100.0, 1e-7, 201),
+    (100.0, 1e-8, 51),
+    (100.0, 1e-8, 101),
+    (100.0, 3e-8, 401),
+    (100.0, 1e-6, 101),
+    (497.0, 1e-7, 101),
+    (497.0, 1e-8, 51),
+    (497.0, 3e-8, 401),
+    (497.0, 1e-6, 101),
+]
+
+
+def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tmp_path):
+    """A run to day 100 or 497 ends on an instant: the pulse is open in its
+    last row (D1 (a)), and nothing is integrated after it, so the flows there
+    are not checked (D8). With the counter integrated a double short,
+    99.99999999999999, that row's ``k()`` would be NaN, with no error. The run
+    moves the counter onto the onset as at any other instant: each last row
+    is finite, with the counter on the onset or past it, and ``k()`` there is
+    ``k0 + k1·s^0.2·(1 - s)`` at that counter."""
+    for end, rtol, n in LAST_ROW_ONSETS:
+        model = _seasons(tmp_path)
+        res = _sim(model).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)
+        species = np.asarray(res.species)[-1]
+        functions = np.asarray(res.expressions)[-1]
+        assert np.all(np.isfinite(species)) and np.all(np.isfinite(functions)), (end, rtol, n)
+        counter = species[list(model.species_names).index("counter()")]
+        assert counter >= end, (end, rtol, n, counter)
+        s = (counter - end) / onset.D
+        k = functions[list(res.expression_names).index("k")]
+        assert k == pytest.approx(0.01 + 0.05 * s**0.2 * (1.0 - s), rel=1e-9), (end, rtol, n)
 
 
 @pytest.mark.parametrize(

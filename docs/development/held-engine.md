@@ -81,7 +81,8 @@ the branches just set at a crossing the run goes on from, is refused with
 `solver.branch_not_finite` (contract D8), naming the switches and the values
 they hold. It is never handed to CVODES, whose account of it names neither. A
 crossing on the run's last row sets that row's branches, and nothing is
-integrated after it, so its flows are not checked: a model written only up to
+integrated after it, so its flows are not checked (a counter clock short of
+it is still moved, see D7 below): a model written only up to
 the run's end (an SBML piecewise with no otherwise, as in BIOMD0000000527)
 runs to that end. Its species there are today's. An output that reads the
 switch reports the side after the end on that row (D1 (a)), which is NaN where
@@ -227,7 +228,11 @@ contract's terms:
   and row counts and not at others, and on Linux at others than on macOS.
   Where the flows are finite, the clock is left where it was integrated: the
   branch is held, so a clock a rounding error off changes no side, and a run
-  that went through before gives the same result. One instant is today's
+  that went through before gives the same result. An instant on the run's
+  last row has its flows read for this alone: the clock is moved there as at
+  any other instant, so the row reports the side the instant set (a counter
+  of 99.99999999999999 would give a NaN rate in the last row of a run to day
+  100), and flows still not finite there are not refused (D8). One instant is today's
   `one_switch_instant`, 64 ulps (`kSwitchInstantUlps`), read through the host
   (`Host::one_instant`), as the plan reads a clock's rounding
   (`_within_clock_rounding`, #737). Today's engine moves every clock that
