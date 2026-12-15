@@ -23,8 +23,12 @@
 //   the columns' as well as the state's.
 // * G5, with the columns: at an instant they jump by crossing::batch_jump,
 //   s⁺ = s⁻ + (f⁻ − f⁺)·τ, reading the flows on either side and the plan's τ
-//   alone. A column no flip moves (τ = 0) does not jump. A row on the instant
-//   reports the jumped columns (D1 (a)), the run's last row included.
+//   alone. A column no flip moves (τ = 0) does not jump, nor at a bend,
+//   except where the integrator carries the column across the bend in a
+//   frame of its own: there the edge of a singular power is a double short of
+//   where the run stops, and the column jumps by the bend's own flows at the
+//   frame's rate (Jump::jump_tau). A row on the instant reports the jumped
+//   columns (D1 (a)), the run's last row included.
 // * D12, with the columns: where a column moves the members of a tie apart
 //   (their τ differ in it), they do not cross together under it. They are
 //   jumped one at a time, through the flows between them, in both orders a
@@ -93,9 +97,60 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
     return merged;
 }
 
+// Whether every value of `v` is finite.
+bool all_finite(const std::vector<double> &v) {
+    return std::all_of(v.begin(), v.end(), [](double z) { return std::isfinite(z); });
+}
+
+// Checks the clocks an instant lists against the model's `n` species.
+void check_clocks(const HeldInstant &in, int n) {
+    if (in.clocks.size() != in.clock_values.size())
+        throw std::invalid_argument("run_held: an instant at t = " + std::to_string(in.t) +
+                                    " has " + std::to_string(in.clock_values.size()) +
+                                    " clock values for " + std::to_string(in.clocks.size()) +
+                                    " clocks");
+    for (int i : in.clocks)
+        if (i < 0 || i >= n)
+            throw std::invalid_argument("run_held: an instant at t = " + std::to_string(in.t) +
+                                        " names clock species " + std::to_string(i) +
+                                        ", which the model does not have");
+}
+
+// Where the flows `f` at instant `in` are not finite on the branches just set:
+// moves each clock the instant lists to where the plan has it (contract D7),
+// where the run integrated it within one instant of there and not on it, and
+// reads the flows again. A clock integrated a rounding error short of its
+// crossing can leave a side undefined that is defined from the crossing on: a
+// power of the clock's distance past it, k·((t − t*)/D)^0.2, is NaN a double
+// before t*. The branch is held, so a clock a rounding error off changes no
+// side, and is moved only where it leaves the flows undefined. Where they are
+// still not finite, the run is refused as before: a clock's own flow is its
+// constant rate, so the refusal names no clock.
+void land_clocks(Integrator &integ, const Host &host, const HeldInstant &in, double t,
+                 std::vector<double> &f) {
+    double *x = integ.state();
+    bool moved = false;
+    for (std::size_t k = 0; k < in.clocks.size(); ++k) {
+        const auto i = static_cast<std::size_t>(in.clocks[k]);
+        const double v = in.clock_values[k];
+        if (x[i] == v || !std::isfinite(v) || !host.one_instant(x[i], v))
+            continue;
+        x[i] = v;
+        moved = true;
+    }
+    if (moved)
+        integ.flows(t, x, f.data());
+}
+
 // The τ of flip `fl` in column `j`: 0 where the plan gives none.
 double tau_of(const HeldFlip &fl, int j) {
     return fl.tau.empty() ? 0.0 : fl.tau[static_cast<std::size_t>(j)];
+}
+
+// How fast flip `fl`'s crossing moves in column `j`, bends too: 0 where the
+// plan gives none.
+double moves_of(const HeldFlip &fl, int j) {
+    return fl.moves.empty() ? 0.0 : fl.moves[static_cast<std::size_t>(j)];
 }
 
 // The columns' jump at one instant (G5, G7 step 6, D12). It reads the flows
@@ -112,30 +167,39 @@ class Jump {
         if (nc_ == 0)
             return false;
         for (const HeldFlip &fl : in_.flips) {
-            if (fl.tau.empty())
-                continue;
-            if (fl.tau.size() != static_cast<std::size_t>(nc_))
+            if (!fl.tau.empty() && fl.tau.size() != static_cast<std::size_t>(nc_))
                 throw std::invalid_argument("run_held: a flip at t = " + std::to_string(in_.t) +
                                             " has " + std::to_string(fl.tau.size()) +
                                             " tau entries for " + std::to_string(nc_) + " columns");
+            if (!fl.moves.empty() && fl.moves.size() != static_cast<std::size_t>(nc_))
+                throw std::invalid_argument("run_held: a flip at t = " + std::to_string(in_.t) +
+                                            " has " + std::to_string(fl.moves.size()) +
+                                            " moves entries for " + std::to_string(nc_) +
+                                            " columns");
             if (!fl.in_rhs)
                 continue;
-            for (double v : fl.tau)
-                if (v != 0.0) // NaN too: refused below
+            for (int j = 0; j < nc_; ++j)
+                if (jump_tau(fl, j) != 0.0) // NaN too: refused below
                     return true;
         }
         return false;
     }
 
     // The columns and the flows before the instant, with the slots it flips
-    // as they stand: read before the flip.
+    // as they stand: read before the flip. Flows that are not finite there
+    // are refused by name (D8): a stop that rounds past the edge of a power's
+    // domain reads the branch it leaves a double past that edge.
     void before(double t, const double *x) {
         s_before_.assign(integ_.sensitivities(), integ_.sensitivities() + n_ * nc_);
         f_before_.assign(n_, 0.0);
         integ_.flows(t, x, f_before_.data());
         old_.clear();
-        for (const HeldFlip &fl : in_.flips)
-            old_.push_back(host_.branch(fl.slot));
+        std::vector<HeldFlip> leaves(in_.flips.begin(), in_.flips.end());
+        for (std::size_t k = 0; k < leaves.size(); ++k) {
+            old_.push_back(host_.branch(leaves[k].slot));
+            leaves[k].value = old_.back();
+        }
+        host_.require_finite_before(t, x, f_before_.data(), leaves);
     }
 
     // The columns just after the instant, from the flows after it on every
@@ -154,7 +218,7 @@ class Jump {
                 const HeldFlip &fl = in_.flips[k];
                 if (!fl.in_rhs)
                     continue;
-                const double tau = tau_of(fl, j);
+                const double tau = jump_tau(fl, j);
                 finite = finite && std::isfinite(tau);
                 moved = moved || tau != 0.0;
                 if (std::isfinite(tau))
@@ -182,6 +246,21 @@ class Jump {
     }
 
   private:
+    // The τ flip `fl` jumps column `j` by: the plan's, and at a bend that the
+    // integrator carries the column across in a frame of its own, the rate
+    // the bend moves at in it. A frame carries a column across the edge of a
+    // singular power and nothing else, and the run stops on the double t*,
+    // which can fall short of that edge: the column still rises over the
+    // sliver left, as (t_edge − t*)^(a−1), and the frame reads that rise as
+    // (f⁻ − f⁺)·c over the bend's own flips, which is 0 in exact arithmetic.
+    double jump_tau(const HeldFlip &fl, int j) const {
+        const double tau = tau_of(fl, j);
+        if (tau != 0.0)
+            return tau;
+        const double m = moves_of(fl, j);
+        return m != 0.0 && std::isfinite(m) && integ_.frame_owns(j, m) ? m : 0.0;
+    }
+
     // One column's jump over one group: s + (f_a − f_b)·τ.
     std::vector<double> step(const double *s, const std::vector<double> &f_a,
                              const std::vector<double> &f_b, double tau) const {
@@ -296,6 +375,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const std::vector<Stop> stops = stops_of(plan, t0);
     const int n = integ.size();
     const int nc = integ.columns();
+    for (const HeldInstant &in : plan.instants)
+        check_clocks(in, n);
     std::vector<double> f(static_cast<std::size_t>(n));
     std::vector<double> fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
 
@@ -320,7 +401,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // integrator, so they are neither checked (D8) nor restarted from, unless
     // a column jumps there, whose jump reads them. A model written only up to
     // the run's end (an SBML piecewise with no otherwise, BIOMD0000000527)
-    // runs to that end, as on today's engine.
+    // runs to that end, as on today's engine. A clock it lists is still moved
+    // onto it where the flows there are not finite (land_clocks), so the row
+    // is recorded on the side the instant set, with no refusal.
     const double t_last = t_out.back();
     std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
@@ -356,8 +439,17 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                              [](const HeldFlip &fl) { return fl.in_rhs; });
                 if ((steps_on && rhs) || jumps) {
                     integ.flows(s.t, integ.state(), f.data());
+                    if (!all_finite(f))
+                        land_clocks(integ, host, *s.instant, s.t, f);
                     host.require_finite(s.t, integ.state(), f.data(), nullptr);
                     restart = true;
+                } else if (rhs && !s.instant->clocks.empty()) {
+                    // The last row's instant: its flows are read only to move
+                    // a clock integrated a rounding error short of it, which
+                    // would leave the row's rates undefined (D7).
+                    integ.flows(s.t, integ.state(), f.data());
+                    if (!all_finite(f))
+                        land_clocks(integ, host, *s.instant, s.t, f);
                 }
                 if (jumps)
                     s_after = jump.after(s.t, integ.state(), f);

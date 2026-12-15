@@ -522,7 +522,17 @@ _compile_counter = itertools.count()
 # such derivative keeps its source byte for byte, and values that were finite
 # are unchanged to the bit. The source digest already moves; the bump is for an
 # install whose digest is empty. Invalidate v50.
-_CODEGEN_VERSION = "51"
+# v52: lanl/bngsim #2054 — a held copy's rate laws are split over the branch
+# slots that stand for its switches before its comoving cases are looked for,
+# so a held copy has the cases the model has; their derivatives are taken cell
+# by cell and joined after, where sympy's derivative of the joined law could
+# run without end; a name read as a truth is `name != 0`; and a new export says
+# which slots switch a singular power on or off (bngsim_codegen_slot_power), by
+# which the solver refuses a column whose frame would keep another switch's
+# power. A law that is one cell, as every law of a model that is not a held
+# copy is, is differentiated as before. The source digest already moves; the
+# bump is for an install whose digest is empty. Invalidate v51.
+_CODEGEN_VERSION = "52"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -4092,6 +4102,7 @@ def _emit_sens_rhs_body(
     comoving_clock_species: tuple[int, ...] = (),
     comoving_clock_lines: tuple[list[str], list[str]] | None = None,
     comoving_approach: tuple[tuple[int, tuple[str, ...], str, tuple[str, ...]], ...] = (),
+    comoving_slot_powers: tuple[tuple[int, tuple[str, ...]], ...] = (),
     counter_powers: tuple[tuple[int, tuple[str, ...]], ...] | None = None,
     edges_without_case: tuple[tuple[int, tuple[str, ...]], ...] | None = None,
 ) -> str | None:
@@ -5126,6 +5137,25 @@ def _emit_sens_rhs_body(
             _emit(f"    if (k == {k}) return {int(species_idx)};")
         _emit("    (void)k;")
         _emit("    return -1;")
+        _emit("}")
+        if not comoving_slot_powers:
+            return
+        _emit("")
+        _emit("/* Where branch slot iP of a held copy switches a power of the time, or of a")
+        _emit("   counter, that is singular at these parameter values (an exponent under 1) on")
+        _emit("   or off, and the crossing at the time t is that power's edge (its base is 0")
+        _emit("   there to rounding, or cannot be asked: it reads a counter or a state), the")
+        _emit("   sides of t such powers are on, as bits: 1 before, 2 after. 0 where there is")
+        _emit("   none. A column in a frame on that side, at another switch's rate on the")
+        _emit("   same instant, keeps this power's unbounded forcing. (Issue #2054) */")
+        _emit("BNGSIM_EXPORT int bngsim_codegen_slot_power(int iP, double t, const double* p) {")
+        _emit("    (void)t;")
+        _emit("    (void)p;")
+        _emit("    switch (iP) {")
+        for slot_idx, tests in comoving_slot_powers:
+            _emit(f"    case {int(slot_idx)}: return {' | '.join(f'({x})' for x in tests)};")
+        _emit("    default: return 0;")
+        _emit("    }")
         _emit("}")
 
     def _emit_counter_power_export() -> None:
@@ -9689,6 +9719,10 @@ class _FunctionalDfdpScope(NamedTuple):
     # where the #938 refusal reads it. ``B == 0`` over a B that a max() makes
     # from 0 is one the gate takes, and returned dY/dq = 0 for -2.
     bends_analytic: bool = False
+    # Issue #2054: the aliases of a held copy's branch slots, over which every
+    # rate law is split before it is differentiated (:func:`_slot_cells`). Empty
+    # for any other model.
+    slots: frozenset[str] = frozenset()
 
 
 def _bend_under_a_break(expr, moving: set[str]) -> str | None:
@@ -9901,31 +9935,63 @@ def _functional_rate_law_partials(
             )
 
     targets = {a for a in free if a in scope.param_of_alias or a in scope.obs_volume_weights}
-    # Issue #1126: an abs over a differentiation variable differentiates to
-    # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
-    sym_expr = _prepare_kinks(sym_expr, targets)
-    # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
-    # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
-    # _prepare_zero_bases asks whether an exponent's symbols are all constants;
-    # every one is a symbol of the law as _prepare_kinks left it.
-    named = {s.name for s in sym_expr.atoms(sp.Symbol)}
-    sym_expr = _prepare_zero_bases(
-        sym_expr,
-        targets,
-        {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
-    )
+
+    def prepared(expr):
+        # Issue #1126: an abs over a differentiation variable differentiates to
+        # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
+        expr = _prepare_kinks(expr, targets)
+        # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
+        # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
+        # _prepare_zero_bases asks whether an exponent's symbols are all
+        # constants; every one is a symbol of the law as _prepare_kinks left it.
+        named = {s.name for s in expr.atoms(sp.Symbol)}
+        return _prepare_zero_bases(
+            expr,
+            targets,
+            {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
+        )
+
+    # Issue #2054: a held copy's law on each cell of its branch slots, where its
+    # conditions are settled, so a parameter that reads only another cell's
+    # branch is not there at all: ``∂/∂d2`` of ``((t - if(b, d1, d2))/D)^e`` is
+    # 0 on the cell where ``b`` holds, not ``0·∞`` at that cell's onset. Each
+    # cell is differentiated on its own and the derivatives joined after, as
+    # the comoving cases are: sympy's derivative of the joined law is a
+    # Piecewise that joins every two neighbouring cells whose derivatives
+    # agree, with the Or of their conditions in conjunctive normal form, which
+    # grows exponentially with the cells joined (issue #2047). A law of m15
+    # over five slots never came back from it. A law that is one cell, as
+    # every law of a model that is not a held copy is, is differentiated as
+    # it always was.
+    cells = [
+        (
+            prepared(on_cell),
+            sp.And(*[g if held else sp.Not(g) for g, held in zip(guards, truth, strict=True)]),
+        )
+        for on_cell, guards, truth in _slot_cells(sym_expr, scope.slots, sp)
+    ]
+
+    def derivative(alias: str):
+        pieces = []
+        for on_cell, cond in cells:
+            _check_derivation_deadline(scope.deadline)
+            pieces.append(
+                (_finish_zero_bases(_finish_kinks(sp.diff(on_cell, sp.Symbol(alias)))), cond)
+            )
+        return _piecewise_over_cells(pieces, sp)
 
     terms: list[tuple[int, str]] = []
     for a in sorted(a for a in free if a in scope.param_of_alias):
         pname = scope.param_of_alias[a]
         _check_derivation_deadline(scope.deadline)
-        deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
+        deriv = derivative(a)
         if deriv == 0:
             continue
         c_expr = emit_sympy_c(deriv, resolve_symbol)
         if c_expr is None:
+            law = _piecewise_over_cells(cells, sp)
             return None, (
-                f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, sym_expr)}"
+                f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, law)}"
             )
         terms.append((scope.param_idx_by_name[pname], c_expr))
 
@@ -9973,7 +10039,7 @@ def _functional_rate_law_partials(
     # so this loop does not run and the emitted text is unchanged.
     for a in sorted(a for a in free if a in scope.obs_volume_weights):
         _check_derivation_deadline(scope.deadline)
-        deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
+        deriv = derivative(a)
         if deriv == 0:
             continue
         c_expr = emit_sympy_c(deriv, resolve_symbol)
@@ -10055,6 +10121,14 @@ class _ComovingPlan(NamedTuple):
     # under 1, 0 included: the plain column's forcing is then unbounded at the
     # crossing or is 0·∞ there (issue #958). Every case has an entry.
     approach: tuple[tuple[int, tuple[str, ...], str, tuple[str, ...]], ...] = ()
+    # In a held copy (issue #2054): each branch slot that switches a singular
+    # power on or off, with C expressions over the time ``t`` and ``p[]``, one
+    # for each such power: 0 where it is not singular at the run's values or
+    # ``t`` is not its edge, else the side of ``t`` it is on (1 before, 2
+    # after, 3 both). A frame removes the powers whose edge moves at its own c;
+    # one on the frame's side of the same instant, crossed at another rate, is
+    # left in the column.
+    slot_powers: tuple[tuple[int, tuple[str, ...]], ...] = ()
 
 
 def _pow_nodes_in_values(expr, sp):
@@ -10127,7 +10201,25 @@ def _piecewise_value_leaves(expr, sp) -> list:
     return [expr]
 
 
-def _clock_guard_cells(expr, clock_names: set[str], sp) -> list[tuple]:
+#: The most cells a law is split into over the branch slots it reads
+#: (:func:`_slot_cells`); a law that needs more is left whole.
+_MAX_SLOT_CELLS = 64
+
+
+def _held_slot_aliases(param_of_alias: dict[str, str]) -> frozenset[str]:
+    """The aliases of a held copy's branch slots among ``param_of_alias``: the
+    parameters that stand for its switches (issue #2054). None in a model that
+    is not a held copy."""
+    from bngsim._held import SLOT_PREFIX
+
+    return frozenset(
+        alias for alias, name in param_of_alias.items() if name.startswith(SLOT_PREFIX)
+    )
+
+
+def _clock_guard_cells(
+    expr, clock_names: set[str], sp, slots: AbstractSet[str] = frozenset()
+) -> list[tuple]:
     """``[(expr_on_cell, cell_condition)]`` over the clock axis, from
     :func:`bngsim._switch_sensitivity.clock_guard_cells`.
 
@@ -10136,16 +10228,122 @@ def _clock_guard_cells(expr, clock_names: set[str], sp) -> list[tuple]:
     cancel it. Shifting ``d_2023`` inside the unresolved chain moves one branch
     only, and sympy would keep the singular power multiplied by a branch that is
     zero at run time — right in value, and ``inf·0`` at the onset itself.
+
+    ``slots`` names the branch slots of a held copy (issue #2054), which stand
+    for the switches on the time and the clocks there: the same chain reads
+    ``if(b0, d_2021, if(b1, 365+d_2022, …))``, each ``b`` a parameter the run
+    holds between crossings. The law is split over them first
+    (:func:`_slot_cells`), so the held copy has the cases the model has.
     """
     from bngsim._switch_sensitivity import clock_guard_cells
 
     out = []
-    for on_cell, guards, truth in clock_guard_cells(expr, clock_names, sp):
-        cond = sp.And(
-            *[rel if held else sp.Not(rel) for rel, held in zip(guards, truth, strict=False)]
-        )
-        out.append((on_cell, cond))
+    for by_slot, slot_guards, slot_truth in _slot_cells(expr, slots, sp):
+        for on_cell, guards, truth in clock_guard_cells(by_slot, clock_names, sp):
+            cond = sp.And(
+                *[
+                    rel if held else sp.Not(rel)
+                    for rel, held in zip(
+                        (*slot_guards, *guards), (*slot_truth, *truth), strict=True
+                    )
+                ]
+            )
+            out.append((on_cell, cond))
     return out
+
+
+def _slot_cells(expr, slots: AbstractSet[str], sp) -> list[tuple]:
+    """``[(expr_on_cell, guards, truth)]``: *expr* on each cell of the branch
+    slots its conditions read, as :func:`clock_guard_cells` gives it on each cell
+    of a clock (issue #2054).
+
+    A guard is a comparison of slots with numbers, a slot read as a truth
+    (``if(b, …)``, ``b && c``) among them, as ``b != 0``. The outermost
+    condition that holds one is split on first, both ways, and each side is
+    split again, so a chain of selections is one cell a branch rather than one
+    a combination of its slots. A law that needs more than ``_MAX_SLOT_CELLS``
+    cells, or reads no slot in a condition, is its own and only cell."""
+    whole = [(expr, (), ())]
+    if not slots or not expr.has(sp.Piecewise):
+        return whole
+    out: list[tuple] = []
+
+    def split(node, guards: tuple, truth: tuple) -> bool:
+        guard = _outer_slot_guard(node, slots, sp)
+        if guard is None:
+            out.append((node, guards, truth))
+            return len(out) <= _MAX_SLOT_CELLS
+        for held in (True, False):
+            # The guard's complement goes with it: ``b == 0`` beside ``b != 0``.
+            values = {guard: sp.true if held else sp.false}
+            values[guard.negated] = sp.false if held else sp.true
+            on = _with_conditions_set(node, values, sp)
+            if not split(on, (*guards, guard), (*truth, held)):
+                return False
+        return True
+
+    return out if split(expr, (), ()) else whole
+
+
+def _outer_slot_guard(expr, slots: AbstractSet[str], sp):
+    """The guard :func:`_slot_cells` splits on next: of those in the conditions
+    of the outermost ``Piecewise`` nodes that hold any, the first by ``srepr``;
+    ``None`` where no condition reads a slot."""
+    level = [expr]
+    while level:
+        found = set()
+        below = []
+        for node in level:
+            if isinstance(node, sp.Piecewise):
+                for value, cond in node.args:
+                    found |= _slot_guards_in(cond, slots, sp)
+                    below.append(value)
+            else:
+                below.extend(node.args)
+        if found:
+            return min(found, key=sp.srepr)
+        level = [node for node in below if node.args]
+    return None
+
+
+def _slot_guards_in(cond, slots: AbstractSet[str], sp) -> set:
+    """The guards of :func:`_slot_cells` in one condition: each comparison of
+    slots with numbers in it, a slot read as a truth among them (``b != 0``)."""
+    if isinstance(cond, bool) or cond in (sp.true, sp.false):
+        return set()
+    if isinstance(cond, sp.core.relational.Relational):
+        names = {s.name for s in cond.free_symbols}
+        return {cond} if names and names <= set(slots) else set()
+    if isinstance(cond, (sp.And, sp.Or, sp.Not, sp.Xor)):
+        out = set()
+        for arg in cond.args:
+            out |= _slot_guards_in(arg, slots, sp)
+        return out
+    return set()
+
+
+def _with_conditions_set(expr, values: dict, sp):
+    """*expr* with each guard in ``values`` set to its truth in every
+    ``Piecewise`` condition, and nowhere else: a slot is a number where the
+    arithmetic reads it."""
+    memo: dict = {}
+
+    def walk(node):
+        if not node.args:
+            return node
+        done = memo.get(node)
+        if done is not None:
+            return done
+        if isinstance(node, sp.Piecewise):
+            out = sp.Piecewise(
+                *[(walk(value), cond.xreplace(values)) for value, cond in node.args]
+            )
+        else:
+            out = node.func(*[walk(arg) for arg in node.args])
+        memo[node] = out
+        return out
+
+    return walk(expr)
 
 
 def _piecewise_over_cells(pieces: list[tuple], sp):
@@ -11005,7 +11203,9 @@ def _functional_comoving_plan(
     laws: dict[str, list[tuple]] = {
         text: [
             (_split_shared_scale(on_cell, clock_names, sp), cond)
-            for on_cell, cond in _clock_guard_cells(parsed_laws[text], clock_names, sp)
+            for on_cell, cond in _clock_guard_cells(
+                parsed_laws[text], clock_names, sp, scope.slots
+            )
         ]
         for text in rxns_of_law
     }
@@ -11252,12 +11452,101 @@ def _functional_comoving_plan(
         edges_out.append(tuple((idx, tuple(dict.fromkeys(edges[idx]))) for idx in sorted(edges)))
     if not cases:
         return None
+    slot_powers = _slot_powers(
+        {text: parsed_laws[text] for text in rxns_of_law},
+        scope,
+        clock_names,
+        over_parameters,
+        time_and_parameters,
+        sp,
+    )
     # A clock-dependent law with no term in a case is a zero comoving ∂func/∂p there,
     # which is different from "keeps its plain terms", so every one of them is listed.
     for rxn_ids in rxns_of_law.values():
         for rxn_idx in rxn_ids:
             terms.setdefault(rxn_idx, {})
-    return _ComovingPlan(cases, terms, tuple(sorted(clock_species)), tuple(approach))
+    return _ComovingPlan(cases, terms, tuple(sorted(clock_species)), tuple(approach), slot_powers)
+
+
+def _slot_powers(parsed_laws, scope, clock_names, over_parameters, time_and_parameters, sp):
+    """``_ComovingPlan.slot_powers`` (issue #2054): the branch slots of a held
+    copy that switch a singular power on or off, each with C expressions over
+    the time ``t`` and ``p[]``, one for each such power: 0 where the power is
+    not singular at the run's values or the crossing at ``t`` is not its edge,
+    and otherwise the side of the crossing the power is on, as bits: 1 before
+    it (a closing edge), 2 after it (an opening edge), 3 where that is not
+    worked out.
+
+    A slot switches a power where it is read in the condition of a selection
+    the power is a value of, at any depth, or in a factor the power is
+    multiplied by. The power is on the side of its edge where its base is
+    positive, as a fractional power of a negative number is not a number: the
+    side the base rises into, or falls into. A power whose base cannot be
+    asked at ``t`` (it reads a counter or a state) is taken to be at its edge at
+    every crossing of its slots, on both sides. Where this cannot be worked
+    out, every slot is taken to switch such a power at every crossing, on both
+    sides: what that refuses is a column that would otherwise come back
+    wrong."""
+    from bngsim._jacobian import _TIME_SYM, _DerivationBudgetExceeded
+
+    slots = frozenset(scope.slots)
+    if not slots:
+        return ()
+    index = {alias: scope.param_idx_by_name[scope.param_of_alias[alias]] for alias in slots}
+
+    def slots_in(expr) -> frozenset:
+        return frozenset(s.name for s in getattr(expr, "free_symbols", ())) & slots
+
+    found: dict[int, list[str]] = {}
+    try:
+        seen: set = set()
+        for text in sorted(parsed_laws):
+            stack = [(parsed_laws[text], frozenset())]
+            while stack:
+                node, around = stack.pop()
+                if (node, around) in seen or not node.args:
+                    continue
+                seen.add((node, around))
+                _check_derivation_deadline(scope.deadline)
+                if isinstance(node, sp.Piecewise):
+                    here = around.union(*(slots_in(cond) for _value, cond in node.args))
+                    stack.extend((value, here) for value, _cond in node.args)
+                    continue
+                if isinstance(node, sp.Mul):
+                    reads = [slots_in(arg) for arg in node.args]
+                    for k, arg in enumerate(node.args):
+                        others = frozenset().union(*(r for j, r in enumerate(reads) if j != k))
+                        stack.append((arg, around | others))
+                    continue
+                stack.extend((arg, around) for arg in node.args)
+                if not (isinstance(node, sp.Pow) and around):
+                    continue
+                if not _singular_power(node, clock_names, sp):
+                    continue
+                under_one = _exponent_under_one(node.exp, over_parameters, sp)
+                if not under_one:
+                    continue
+                test = " || ".join(under_one)
+                at_zero = _base_is_zero_at(node.base, time_and_parameters, sp)
+                side = "3"
+                if at_zero != "1":
+                    test = at_zero if test == "1" else f"(({test}) && {at_zero})"
+                    # Where the base is 0 at t, its rate there says which side
+                    # it is positive on; at a rate of 0, or one not written
+                    # out, both.
+                    clock = [x for x in node.base.free_symbols if x.name == _TIME_SYM]
+                    rising = time_and_parameters(sp.diff(node.base, clock[0])) if clock else None
+                    if rising is not None:
+                        side = f"(({rising}) > 0.0 ? 2 : ({rising}) < 0.0 ? 1 : 3)"
+                each = side if test == "1" else f"(({test}) ? {side} : 0)"
+                for alias in around:
+                    found.setdefault(index[alias], []).append(each)
+    except _DerivationBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - taken the safe way round
+        logger.debug("the slots that switch a singular power were not worked out: %s", exc)
+        return tuple((idx, ("3",)) for idx in sorted(set(index.values())))
+    return tuple((idx, tuple(dict.fromkeys(found[idx]))) for idx in sorted(found))
 
 
 def _edge_parameters_by_name(
@@ -11529,6 +11818,7 @@ def _functional_dfdp_terms(
         # hides. Empty ⇒ the derivative loop that reads it never runs.
         obs_volume_weights=_observable_volume_weights(data["species"], observables, _alias),
         bends_analytic=not has_conditions,
+        slots=_held_slot_aliases(param_of_alias),
     )
 
     # A rule-generated network reuses one rate-law expression across many
@@ -12366,6 +12656,7 @@ def generate_sens_from_model(
         comoving_clock_species=comoving_plan.clock_species if comoving_plan is not None else (),
         comoving_clock_lines=comoving_clock_lines,
         comoving_approach=comoving_plan.approach if comoving_plan is not None else (),
+        comoving_slot_powers=comoving_plan.slot_powers if comoving_plan is not None else (),
         counter_powers=counter_powers[0] if counter_powers else None,
         edges_without_case=edges_without_case[0] if edges_without_case else None,
     )

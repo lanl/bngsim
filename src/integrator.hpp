@@ -71,6 +71,9 @@ class Integrator {
     // given columns `s`, theirs into `fs`, where the integrator can evaluate it
     // outside a step: true where it wrote `fs`. One that differences the flow
     // inside its own steps (CVODES' difference quotient) has none to give.
+    // `fs` is the right-hand side of what a restart at (t, x) with `s` would
+    // integrate: an integrator that carries a column in a frame of its own
+    // there (CVODES' comoving frames) gives the frame's.
     virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
 
     // The right-hand side alone.
@@ -79,6 +82,18 @@ class Integrator {
     // The model's parameters changed (a branch slot was set): the
     // integrator reads them again before its next evaluation.
     virtual void parameters_changed() = 0;
+
+    // Whether the integrator carries column `column`, as it stands, in a
+    // frame of its own whose edge moves at `rate` in it (CVODES' comoving
+    // frames, which carry a column across the edge of a singular power).
+    // The loop jumps such a column at a bend that moves at that rate (G5):
+    // the stop can fall short of the edge, and the column's rise over the
+    // sliver left is unbounded in slope. One with no frames carries none.
+    virtual bool frame_owns(int column, double rate) const {
+        (void)column;
+        (void)rate;
+        return false;
+    }
 };
 
 } // namespace bngsim

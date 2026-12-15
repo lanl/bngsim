@@ -6260,6 +6260,7 @@ struct CvodeSimulator::Impl {
     CodegenComovingApproachFn codegen_comoving_approach_fn = nullptr; // issue #760
     CodegenCounterPowerFn codegen_counter_power_fn = nullptr;         // issue #948
     CodegenEdgeWithoutCaseFn codegen_edge_without_case_fn = nullptr;  // issue #1003
+    CodegenSlotPowerFn codegen_slot_power_fn = nullptr;               // issue #2054
     CvodeUserData::CodegenJacFn codegen_jac_fn = nullptr;
     CvodeUserData::CodegenJacSparseFn codegen_jac_sparse_fn = nullptr;
     CvodeUserData::CodegenOutputsFn codegen_outputs_fn = nullptr;
@@ -6716,11 +6717,19 @@ struct CvodeSimulator::Impl {
     void comoving_refuse_without_a_case(const SensitivityState &sens, double t,
                                         const std::vector<double> &dtstar_dp);
     void comoving_refuse_ahead_without_a_case(const SensitivityState &sens);
+    // Issue #2054: refuses, ahead of a held run, a column that would be in a
+    // frame at an instant of its plan where another switch is the edge of a
+    // singular power that the column moves at another rate.
+    void held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens, const HeldPlan &plan);
     // Issue #948: refuses a column, parameter or initial-condition axis, with a
     // nonzero row of a counter species under a power that is singular at the
     // run's values. `cols` holds all n_total columns.
     void comoving_refuse_a_moved_counter(const SensitivityState &sens, double *const *cols,
                                          double *const *rates, double t);
+    // The same, where the run starts at (t, y): on the columns it starts with,
+    // and on the rate at which each leaves 0 there (its own right-hand side).
+    void comoving_refuse_counters_moved_at_start(SensitivityState &sens, int ns, double t,
+                                                 double *y, CvodeUserData &user_data);
     // S = V − c·f for an output at t: comoving columns are copied into `scratch`
     // and their pointers redirected there, so sens.yS keeps the V CVODES integrates.
     void comoving_read_plain(SensitivityState &sens, int ns, double t, const double *y,
@@ -7516,6 +7525,8 @@ CVRhsFn CvodeSimulator::Impl::setup_codegen_rhs(const SolverOptions &opts, Cvode
                 codegen_jit->try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
             codegen_edge_without_case_fn = codegen_jit->try_symbol<CodegenEdgeWithoutCaseFn>(
                 "bngsim_codegen_edge_without_case");
+            codegen_slot_power_fn =
+                codegen_jit->try_symbol<CodegenSlotPowerFn>("bngsim_codegen_slot_power");
             codegen_jac_fn =
                 codegen_jit->try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
             codegen_jac_sparse_fn = codegen_jit->try_symbol<CvodeUserData::CodegenJacSparseFn>(
@@ -7555,6 +7566,8 @@ CVRhsFn CvodeSimulator::Impl::setup_codegen_rhs(const SolverOptions &opts, Cvode
                 codegen_lib.try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
             codegen_edge_without_case_fn = codegen_lib.try_symbol<CodegenEdgeWithoutCaseFn>(
                 "bngsim_codegen_edge_without_case");
+            codegen_slot_power_fn =
+                codegen_lib.try_symbol<CodegenSlotPowerFn>("bngsim_codegen_slot_power");
             codegen_jac_fn =
                 codegen_lib.try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
             codegen_jac_sparse_fn = codegen_lib.try_symbol<CvodeUserData::CodegenJacSparseFn>(
@@ -8488,11 +8501,14 @@ static double held_branch(const std::vector<double> &branches, int slot) {
 // finite on the branches just set is refused by name, never handed to CVODES,
 // whose account of it names neither the switch nor the species. So are the
 // columns' (`fs`, column-major, one per name in `columns`; null where the run
-// has none or the integrator gave none).
+// has none or the integrator gave none). With `leaving`, `f` is on the
+// branches an instant leaves, `flipped` at their values before it, which the
+// columns' jump there reads.
 static void require_finite_on_branches(const NetworkModel &model,
                                        const std::vector<HeldFlip> *flipped, double t,
                                        const double *x, const double *f, const double *fs,
-                                       const std::vector<std::string> &columns) {
+                                       const std::vector<std::string> &columns,
+                                       bool leaving = false) {
     const auto n = static_cast<std::size_t>(model.n_species());
     std::size_t bad = n;
     for (std::size_t i = 0; i < n && bad == n; ++i)
@@ -8516,7 +8532,13 @@ static void require_finite_on_branches(const NetworkModel &model,
     if (bad_col < columns.size())
         msg << "of the sensitivity column for " << columns[bad_col] << " ";
     msg << "is not finite at t = " << t << " on the branches ";
-    if (flipped == nullptr || flipped->empty()) {
+    if (leaving) {
+        msg << "the model leaves there (";
+        for (std::size_t k = 0; k < flipped->size(); ++k)
+            msg << (k > 0 ? ", " : "") << "branch slot " << (*flipped)[k].slot << " = "
+                << (*flipped)[k].value;
+        msg << ")";
+    } else if (flipped == nullptr || flipped->empty()) {
         // Python names the slots and the values the run starts on
         // (bngsim._held_engine).
         msg << "the run starts on";
@@ -8533,6 +8555,11 @@ static void require_finite_on_branches(const NetworkModel &model,
             << names[bad] << " = " << x[bad]
             << ". The held engine refuses it rather than hand it to the integrator: the branch "
                "the model takes there has no finite derivative at this state.";
+    } else if (leaving) {
+        msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
+            << x[bad]
+            << ". The held engine refuses it rather than jump the sensitivity columns from it: "
+               "the branch the model leaves there cannot be evaluated at this state.";
     } else {
         msg << ": d[" << names[bad] << "]/dt = " << f[bad] << " at " << names[bad] << " = "
             << x[bad]
@@ -8680,10 +8707,17 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         require_finite_on_branches(impl_.model, flipped_, t, x, f, nullptr, {});
     }
 
+    void require_finite_before(double t, const double *x, const double *f,
+                               const std::vector<HeldFlip> &flips) override {
+        require_finite_on_branches(impl_.model, &flips, t, x, f, nullptr, {}, true);
+    }
+
     [[noreturn]] void refuse_columns(double, const std::vector<int> &,
                                      const std::vector<int> &) override {
         throw std::logic_error("run_held: a plain run has no columns to refuse");
     }
+
+    bool one_instant(double a, double b) const override { return one_switch_instant(a, b); }
 
     void tick() override {
         if (budget_.active())
@@ -10618,6 +10652,163 @@ void CvodeSimulator::Impl::comoving_refuse_ahead_without_a_case(const Sensitivit
     }
 }
 
+// ─── A frame that keeps another switch's singular power (issue #2054) ───────
+//
+// A column in its frame moves the clock with its parameter at the frame's c,
+// and that removes from its forcing the singular powers whose edge moves at
+// that c. A power whose edge is crossed on the same instant, on the side of it
+// the frame runs on, and that moves at another rate, is not removed: its
+// unbounded derivative is the frame's forcing up to the instant, or after it.
+// Two windows closing at t = 7 as (1 - s)^0.1, each with parameters of its
+// own, gave dX/dD2 = -0.04 for 0.38 with no error. A column that would be in
+// such a frame is refused, ahead of the run. Today's engine refuses every
+// column in a frame at a closing edge that shares its instant with another
+// switch; a column with no case at the instant's rates is in no frame there,
+// and is given.
+//
+// The frames are those CvodesColumnsIntegrator enters. After an instant, a
+// column runs in the frame entries_at() picks there. Before it, in the frame
+// ahead_of() picks for it, or in the one it entered at the last instant it
+// restarted at, where that runs on to this one; it is counted wherever it
+// might. It restarts only at an instant with a flip the system reads: one
+// whose flips only an output reads, it runs straight through. A smooth
+// pulse's stop between the two ends it. A power is on the side of its edge
+// bngsim_codegen_slot_power() gives: a window's closing power before the
+// instant, its opening power after it.
+void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens,
+                                                                  const HeldPlan &plan) {
+    const ComovingFrames &frames = sens.comoving;
+    if (!frames.enabled || codegen_slot_power_fn == nullptr ||
+        codegen_comoving_case_fn == nullptr || frames.param_values == nullptr) {
+        return;
+    }
+    // The bits bngsim_codegen_slot_power() gives: the sides of the instant
+    // a singular power is on.
+    enum : int { kBefore = 1, kAfter = 2 };
+    const std::vector<int> &slots = model.branch_parameters();
+    const auto moves = [](const HeldFlip &fl, int c) {
+        return fl.in_rhs && !fl.moves.empty() ? fl.moves[static_cast<size_t>(c)] : 0.0;
+    };
+    const auto same_rate = [](double shift, double m) {
+        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
+    };
+    const auto approach = [this, &frames](int case_idx) {
+        return codegen_comoving_approach_fn != nullptr
+                   ? codegen_comoving_approach_fn(case_idx, frames.param_values)
+                   : 0;
+    };
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    // The c of the frame each column entered at the instant before.
+    std::vector<double> entered(static_cast<size_t>(std::max(sens.n_p, 0)), none);
+    // A smooth pulse's stop restarts the run too, and leaves every frame
+    // (restart() enters none there, and plan_frame_stop() leaves them short of
+    // it): no frame runs on across one.
+    std::vector<double> pulse_stops(plan.stops);
+    std::sort(pulse_stops.begin(), pulse_stops.end());
+    double last = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants) {
+        // The integrator restarts only at an instant with a flip the system
+        // reads (crossings_): at any other, its frames run straight through.
+        if (std::none_of(in.flips.begin(), in.flips.end(),
+                         [](const HeldFlip &fl) { return fl.in_rhs; })) {
+            continue;
+        }
+        // A stop on the double of this instant, or of the one before, is that
+        // instant's restart.
+        const auto stop = std::upper_bound(pulse_stops.begin(), pulse_stops.end(), last);
+        if (stop != pulse_stops.end() && *stop < in.t) {
+            std::fill(entered.begin(), entered.end(), none);
+        }
+        last = in.t;
+        // The instant's switches that are the edge of a singular power, and
+        // the sides of the instant such powers are on.
+        std::vector<std::pair<const HeldFlip *, int>> edges;
+        for (const HeldFlip &fl : in.flips) {
+            if (fl.in_rhs && fl.slot >= 0 && static_cast<size_t>(fl.slot) < slots.size()) {
+                const int sides = codegen_slot_power_fn(slots[static_cast<size_t>(fl.slot)], in.t,
+                                                        frames.param_values);
+                if (sides != 0) {
+                    edges.emplace_back(&fl, sides);
+                }
+            }
+        }
+        for (int c = 0; c < sens.n_p; ++c) {
+            const int param = sens.plist[static_cast<size_t>(c)];
+            // As entries_at() and ahead_of() pick them: the first of the
+            // instant's crossings the column moves at the c of a case of its
+            // parameter, that case not idle (after) or approached (ahead).
+            double after = none;
+            double ahead = none;
+            for (const HeldFlip &fl : in.flips) {
+                const double m = moves(fl, c);
+                if (m == 0.0 || !std::isfinite(m)) {
+                    continue;
+                }
+                for (int k = 0; k < 64; ++k) {
+                    double shift = 0.0;
+                    const int case_idx =
+                        codegen_comoving_case_fn(param, k, frames.param_values, &shift);
+                    if (case_idx < 0) {
+                        break;
+                    }
+                    if (!same_rate(shift, m)) {
+                        continue;
+                    }
+                    const int doing = approach(case_idx);
+                    if (std::isnan(after) && (doing & kComovingIdle) == 0) {
+                        after = shift;
+                    }
+                    if (std::isnan(ahead) && (doing & kComovingApproached) != 0) {
+                        ahead = shift;
+                    }
+                }
+                if (!std::isnan(after) && !std::isnan(ahead)) {
+                    break;
+                }
+            }
+            // The frame entered at the instant before runs on to this one only
+            // where it owns it (frames_own()): its c is the rate the column
+            // moves one of this instant's crossings at. Else it is left at a
+            // stop ahead of the instant, or the restart is refused as too soon
+            // after its entry (comoving_check_age()).
+            double prior = entered[static_cast<size_t>(c)];
+            if (!std::isnan(prior) &&
+                std::none_of(in.flips.begin(), in.flips.end(),
+                             [&](const HeldFlip &fl) { return same_rate(prior, moves(fl, c)); })) {
+                prior = none;
+            }
+            const double before[2] = {ahead, prior};
+            entered[static_cast<size_t>(c)] = after;
+            for (const auto &[edge, sides] : edges) {
+                const double m = moves(*edge, c);
+                bool keeps = (sides & kAfter) != 0 && !std::isnan(after) && !same_rate(after, m);
+                for (const double b : before) {
+                    keeps = keeps || ((sides & kBefore) != 0 && !std::isnan(b) && !same_rate(b, m));
+                }
+                if (!keeps) {
+                    continue;
+                }
+                const auto &params = model.parameters();
+                const std::string name = param >= 0 && static_cast<size_t>(param) < params.size()
+                                             ? params[static_cast<size_t>(param)].name
+                                             : std::string("?");
+                std::ostringstream msg;
+                msg << "Forward sensitivity: the column of parameter '" << name
+                    << "' is carried across the switch time at t=" << std::setprecision(17) << in.t
+                    << " in a frame that moves with one of the switches there: the edge of a "
+                       "rate law's power that is singular at this run's values (an exponent "
+                       "under 1). Another switch at the same time is the edge of such a power "
+                       "too, on the side of it the frame runs on, and the column moves that one "
+                       "at another rate. No single frame takes both powers out of the column, "
+                       "and its forcing is unbounded at the edge. Separate the two times, or "
+                       "drop '"
+                    << name << "' from sensitivity_params.";
+                throw SensitivityRefusedForParameters(msg.str());
+            }
+        }
+    }
+}
+
 // A column that moves a counter clock itself, by the counter's initial value
 // or its rate, moves every edge the counter crosses and has no case: the cases
 // are of the parameters a rate law's power is written in. Under a power of a
@@ -10677,6 +10868,44 @@ void CvodeSimulator::Impl::comoving_refuse_a_moved_counter(const SensitivityStat
             throw SensitivityRefusedForParameters(msg.str());
         }
     }
+}
+
+void CvodeSimulator::Impl::comoving_refuse_counters_moved_at_start(SensitivityState &sens, int ns,
+                                                                   double t, double *y,
+                                                                   CvodeUserData &user_data) {
+    std::vector<double *> start_cols(static_cast<size_t>(sens.n_total));
+    for (int c = 0; c < sens.n_total; ++c) {
+        start_cols[static_cast<size_t>(c)] = N_VGetArrayPointer(sens.yS[c]);
+    }
+    // Issue #948: a rate constant's column has a counter row of 0 here and
+    // moves the counter from its first step. The column's own right-hand
+    // side at the start says so: for a counter, whose rate reads no state,
+    // its row there is the derivative of that rate in the parameter.
+    std::vector<std::vector<double>> start_rates;
+    std::vector<double *> start_rate_cols;
+    if (!sens.comoving.counters_under_a_power.empty() && user_data.codegen_sens_fn != nullptr &&
+        user_data.codegen_plist != nullptr && user_data.codegen_param_values != nullptr) {
+        CodegenSensUserDataForSO so_data;
+        so_data.param_values = user_data.codegen_param_values;
+        so_data.plist = user_data.codegen_plist;
+        so_data.n_sens = user_data.codegen_n_sens;
+        const auto n_state = static_cast<size_t>(ns);
+        std::vector<double> f_unused(n_state, 0.0);
+        std::vector<double> scratch_a(n_state, 0.0);
+        std::vector<double> scratch_b(n_state, 0.0);
+        start_rates.assign(static_cast<size_t>(sens.n_total), std::vector<double>(n_state, 0.0));
+        for (int c = 0; c < sens.n_total; ++c) {
+            auto &row = start_rates[static_cast<size_t>(c)];
+            if (user_data.codegen_sens_fn(sens.n_total, t, y, f_unused.data(), c,
+                                          start_cols[static_cast<size_t>(c)], row.data(), &so_data,
+                                          scratch_a.data(), scratch_b.data()) != 0) {
+                std::fill(row.begin(), row.end(), 0.0);
+            }
+            start_rate_cols.push_back(row.data());
+        }
+    }
+    comoving_refuse_a_moved_counter(sens, start_cols.data(),
+                                    start_rate_cols.empty() ? nullptr : start_rate_cols.data(), t);
 }
 
 void CvodeSimulator::Impl::comoving_rhs(double t, const double *y, int ns,
@@ -20514,7 +20743,7 @@ void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
     note_state(y_start, ns);
 }
 
-// ─── The held engine with forward-sensitivity columns (issue #2052) ──────────
+// ─── The held engine with forward-sensitivity columns (issue #2052) ─────────
 //
 // CVODES and its columns under the held loop's Integrator interface
 // (integrator.hpp), built as run() builds a sensitivity run and stepped as
@@ -20524,13 +20753,29 @@ void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
 // no stops gives run()'s columns to the bit. At a restart the columns are
 // handed to CVODES with the state (CVodeSensReInit), and until the next step
 // they are the ones handed: CVODES cannot interpolate before it has stepped.
+//
+// A column whose crossing is the edge of a power that is singular there has a
+// forcing no step resolves: ∂f/∂p unbounded past an opening edge, or before a
+// closing one. As run() does (issue #545, see ComovingFrames), such a column
+// is carried in a frame that moves with the edge, V = S + c·f with c the rate
+// at which its parameter moves the crossing (HeldFlip::moves), and CVODES
+// integrates V on the comoving right-hand side, whose forcing is bounded. The
+// loop never sees V: sensitivities() reads S = V − c·f, against f on the
+// branches V was integrated on, and restart() takes S. A column enters at a
+// restart on an instant whose crossing it moves at one of its parameter's
+// cases' c (the case's own c, the emitted number); ahead of a crossing whose
+// approach is singular, at a stop of the integrator's own a sixteenth of the
+// stretch short of it; and every frame is left at the next restart, or at
+// such a stop short of a crossing that is not every frame's own. Those stops
+// are restarts inside advance(), between the loop's: nothing flips there,
+// and the loop is not told of them.
 class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
   public:
     CvodesColumnsIntegrator(Impl &impl, void *mem, N_Vector y, CvodeUserData &data,
                             SensitivityState &sens, std::vector<double> &codegen_param_buf,
                             WallClockBudget &budget, double t0, std::vector<double> rungs,
                             double last_moving_instant, double rtol, double atol,
-                            const std::vector<double> &atol_v)
+                            const std::vector<double> &atol_v, const HeldPlan &plan)
         : impl_(impl), mem_(mem), y_(y), data_(data), sens_(sens),
           codegen_param_buf_(codegen_param_buf), budget_(budget), rungs_(std::move(rungs)),
           last_moving_instant_(last_moving_instant), rtol_(rtol), atol_(atol), atol_v_(atol_v),
@@ -20541,6 +20786,25 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             const double *col = N_VGetArrayPointer(sens_.yS[c]);
             std::copy(col, col + n_, cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_);
         }
+        // The places the loop restarts at: an instant with a flip the system
+        // reads, and a smooth pulse's stop; one entry where both are on one
+        // double, as the loop takes them.
+        for (const HeldInstant &in : plan.instants)
+            if (std::any_of(in.flips.begin(), in.flips.end(),
+                            [](const HeldFlip &fl) { return fl.in_rhs; }))
+                crossings_.push_back({in.t, &in});
+        for (double t : plan.stops)
+            if (t > t0)
+                crossings_.push_back({t, nullptr});
+        std::stable_sort(
+            crossings_.begin(), crossings_.end(), [](const Crossing &a, const Crossing &b) {
+                return a.t < b.t || (a.t == b.t && a.instant != nullptr && b.instant == nullptr);
+            });
+        crossings_.erase(
+            std::unique(crossings_.begin(), crossings_.end(),
+                        [](const Crossing &a, const Crossing &b) { return a.t == b.t; }),
+            crossings_.end());
+        plan_frame_stop(t0);
     }
 
     int size() const override { return n_; }
@@ -20551,9 +20815,12 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     // The columns at time(): read from CVODES where it has stepped since the
     // last restart, as run() reads a row's; else the ones it was handed.
     // CVODES' own array (sens.yS) is left holding them, as run() leaves it,
-    // for the error floor's refresh and the carried seed.
+    // for the error floor's refresh and the carried seed. A column in a frame
+    // is read as S = V − c·f, with f on the branches V was integrated on:
+    // read once a time, at the end of advance(), before the loop flips a slot
+    // there. sens.yS keeps V, as run() keeps it (comoving_read_plain).
     const double *sensitivities() override {
-        if (!stepped_)
+        if (!stepped_ || read_at_ == t_now_)
             return cols_.data();
         const int flag = CVodeGetSensDky(mem_, t_now_, 0, sens_.yS.arr);
         if (flag != CV_SUCCESS) {
@@ -20567,12 +20834,439 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             const double *col = N_VGetArrayPointer(sens_.yS[c]);
             std::copy(col, col + n_, cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_);
         }
+        if (sens_.comoving.n_active > 0) {
+            f_at(t_now_, state(), f_scratch_);
+            shift_frames(cols_.data(), f_scratch_, -1.0);
+        }
+        read_at_ = t_now_;
         return cols_.data();
     }
 
     // As run() integrates to an output with columns, the stop set as the
-    // plain held run sets it (CvodesIntegrator::advance).
+    // plain held run sets it (CvodesIntegrator::advance). A stop the frames
+    // asked for on the way is taken first.
     void advance(double tout, double stop) override {
+        const double target = std::min(tout, stop);
+        read_at_ = std::numeric_limits<double>::quiet_NaN();
+        while (frame_stop_ > t_now_ && frame_stop_ <= target) {
+            const double at = frame_stop_;
+            step_to(at, at);
+            take_frame_stop(at);
+        }
+        if (t_now_ < target) {
+            if (too_close(target)) {
+                // Contract D2 (a), as the loop reaches a row that close to a
+                // restart: where the integrator stands.
+                refuse_an_output_inside_the_roundoff(impl_.model, t_now_, y_, target, rtol_, atol_,
+                                                     atol_v_);
+                t_now_ = target;
+            } else {
+                // CVODES never steps past a frame stop still ahead: it could
+                // not be set on a later call.
+                step_to(tout, frame_stop_ > t_now_ && frame_stop_ < stop ? frame_stop_ : stop);
+            }
+        }
+        // S of the columns in a frame, read on the branches they were
+        // integrated on, before the loop flips any.
+        if (sens_.comoving.n_active > 0)
+            sensitivities();
+    }
+
+    // The columns `s` are S. Every frame is left here, and the columns this
+    // instant's crossing moves at one of their cases' c enter one, against f
+    // on the branches just set.
+    void restart(double t, const double *x, const double *s) override {
+        double *y = N_VGetArrayPointer(y_);
+        if (x != y)
+            std::copy(x, x + n_, y);
+        if (s != nullptr && s != cols_.data())
+            std::copy(s, s + cols_.size(), cols_.begin());
+        ComovingFrames &frames = sens_.comoving;
+        // As run() refuses a restart too soon after the crossing its frames
+        // were entered at (kComovingMinStretch).
+        if (frames.n_active > 0)
+            impl_.comoving_check_age(sens_, t);
+        leave_frames();
+        hand_columns();
+        const std::vector<Entry> entries = entries_at(t);
+        if (std::any_of(entries.begin(), entries.end(),
+                        [](const Entry &e) { return e.case_idx >= 0; })) {
+            std::vector<double> f(static_cast<std::size_t>(n_));
+            f_at(t, y, f);
+            enter_frames(entries, f);
+            frames.t_entry = t;
+            frames.f_entry_after = f;
+            frames.f_entry_instant = f;
+        }
+        reinit(t);
+        t_now_ = t;
+        read_at_ = std::numeric_limits<double>::quiet_NaN();
+        plan_frame_stop(t);
+    }
+
+    bool too_close(double t) const override {
+        return !stepped_ && (t <= t_restart_ || t - t_restart_ < near_output(t_restart_, t));
+    }
+
+    // The interpreted right-hand side at the nominal parameters, and the
+    // columns' by the compiled sensitivity right-hand side, called as CVODES
+    // calls it. Where the run has none, CVODES differences the flow inside
+    // its own steps, and there is none to give. Given S, the columns' as a
+    // restart at (t, x) with them would integrate them: a column that enters
+    // a frame there, V = S + c·f, by the comoving right-hand side.
+    bool flows(double t, const double *x, double *f, const double *s, double *fs) override {
+        impl_.restore_nominal_params(sens_);
+        impl_.model.compute_derivs(t, x, f);
+        if (s == nullptr || fs == nullptr || data_.codegen_sens_fn == nullptr ||
+            data_.codegen_param_values == nullptr)
+            return false;
+        CodegenSensUserDataForSO so_data;
+        so_data.param_values = data_.codegen_param_values;
+        so_data.plist = data_.codegen_plist;
+        so_data.n_sens = data_.codegen_n_sens;
+        const std::vector<Entry> entries = entries_at(t);
+        std::vector<int> cases(static_cast<std::size_t>(nc_), -1);
+        CodegenSensUserDataForSO so_comoving = so_data;
+        so_comoving.plist = cases.data();
+        std::vector<double> xs(x, x + n_);
+        std::vector<double> tmp1(static_cast<std::size_t>(n_), 0.0);
+        std::vector<double> tmp2(static_cast<std::size_t>(n_), 0.0);
+        for (int c = 0; c < nc_; ++c) {
+            const auto off = static_cast<std::size_t>(c) * static_cast<std::size_t>(n_);
+            std::vector<double> sc(s + off, s + off + n_);
+            const bool in_frame = c < static_cast<int>(entries.size()) &&
+                                  entries[static_cast<std::size_t>(c)].case_idx >= 0;
+            if (in_frame) {
+                const Entry &e = entries[static_cast<std::size_t>(c)];
+                for (int i = 0; i < n_; ++i)
+                    if (!sens_.comoving.clock_row[static_cast<std::size_t>(i)])
+                        sc[static_cast<std::size_t>(i)] += e.c * f[i];
+                cases[static_cast<std::size_t>(c)] = e.case_idx;
+            }
+            const auto fn = in_frame ? data_.codegen_sens_comoving_fn : data_.codegen_sens_fn;
+            if (fn(nc_, t, xs.data(), f, c, sc.data(), fs + off, in_frame ? &so_comoving : &so_data,
+                   tmp1.data(), tmp2.data()) != 0)
+                std::fill(fs + off, fs + off + n_, std::numeric_limits<double>::quiet_NaN());
+        }
+        return true;
+    }
+
+    // Whether column `column` is in a frame whose c is `rate`, as run()
+    // matches a crossing to a frame (same_rate).
+    bool frame_owns(int column, double rate) const override {
+        const ComovingFrames &frames = sens_.comoving;
+        if (!frames.enabled || column < 0 || column >= sens_.n_p)
+            return false;
+        const auto c = static_cast<std::size_t>(column);
+        return c < frames.plist.size() && c < frames.c.size() && frames.plist[c] >= 0 &&
+               same_rate(frames.c[c], rate);
+    }
+
+    // The right-hand sides read the parameters from the run's nominal point
+    // (sync_sens_params): a slot set is a new nominal point, every copy of
+    // which is set to the model's.
+    void parameters_changed() override {
+        const auto &params = impl_.model.parameters();
+        const std::size_t np = params.size();
+        for (std::size_t i = 0; i < np; ++i) {
+            const double v = params[i].value;
+            if (i < sens_.p.size())
+                sens_.p[i] = v;
+            if (i < sens_.p_nominal.size())
+                sens_.p_nominal[i] = v;
+            if (i < data_.params_nominal_snapshot.size())
+                data_.params_nominal_snapshot[i] = v;
+            if (data_.codegen_param_values != nullptr && i < codegen_param_buf_.size())
+                codegen_param_buf_[i] = v;
+        }
+    }
+
+    // The end of the run: S at time() in sens.yS, for the carried seed, and
+    // every frame left.
+    void finish() {
+        if (sens_.comoving.n_active <= 0)
+            return;
+        sensitivities();
+        leave_frames();
+        hand_columns();
+    }
+
+  private:
+    // A place the loop restarts at (see the constructor).
+    struct Crossing {
+        double t;
+        const HeldInstant *instant; // null at a smooth pulse's stop alone
+    };
+    // The frame a parameter column enters: the case, and its c. No case: -1.
+    struct Entry {
+        int case_idx = -1;
+        double c = 0.0;
+    };
+
+    // How fast flip `fl` moves in column `c`: 0 where the plan gives nothing.
+    static double moves_of(const HeldFlip &fl, int c) {
+        return fl.moves.empty() ? 0.0 : fl.moves[static_cast<std::size_t>(c)];
+    }
+
+    // Whether one of a parameter's case shifts is the rate `m` a crossing
+    // moves at, as run() matches them (comoving_enter).
+    static bool same_rate(double shift, double m) {
+        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
+    }
+
+    // f at (t, x) on the branches set now, as flows() reads it, so that S
+    // read out of V and the jump the loop takes from flows() agree.
+    void f_at(double t, const double *x, std::vector<double> &f) {
+        f.resize(static_cast<std::size_t>(n_));
+        impl_.restore_nominal_params(sens_);
+        impl_.model.compute_derivs(t, x, f.data());
+    }
+
+    // cols += sign·c·f for each column in a frame, its clock rows left.
+    void shift_frames(double *cols, const std::vector<double> &f, double sign) const {
+        const ComovingFrames &frames = sens_.comoving;
+        for (int c = 0; c < sens_.n_p; ++c) {
+            if (frames.plist[static_cast<std::size_t>(c)] < 0)
+                continue;
+            const double shift = sign * frames.c[static_cast<std::size_t>(c)];
+            double *col = cols + static_cast<std::size_t>(c) * static_cast<std::size_t>(n_);
+            for (int i = 0; i < n_; ++i)
+                if (!frames.clock_row[static_cast<std::size_t>(i)])
+                    col[i] += shift * f[static_cast<std::size_t>(i)];
+        }
+    }
+
+    // Every frame left: the columns are plain. cols_ holds S throughout.
+    void leave_frames() {
+        ComovingFrames &frames = sens_.comoving;
+        if (!frames.enabled)
+            return;
+        std::fill(frames.plist.begin(), frames.plist.end(), -1);
+        std::fill(frames.c.begin(), frames.c.end(), 0.0);
+        frames.n_active = 0;
+    }
+
+    // CVODES' array gets cols_: S for a plain column.
+    void hand_columns() {
+        for (int c = 0; c < nc_; ++c)
+            std::copy(cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_,
+                      cols_.begin() + static_cast<std::ptrdiff_t>(c + 1) * n_,
+                      N_VGetArrayPointer(sens_.yS[c]));
+    }
+
+    // The columns that `entries` puts in a frame enter it against `f`, in
+    // CVODES' array: V = S + c·f. cols_ keeps S.
+    void enter_frames(const std::vector<Entry> &entries, const std::vector<double> &f) {
+        ComovingFrames &frames = sens_.comoving;
+        for (int c = 0; c < sens_.n_p && c < static_cast<int>(entries.size()); ++c) {
+            const Entry &e = entries[static_cast<std::size_t>(c)];
+            if (e.case_idx < 0)
+                continue;
+            frames.plist[static_cast<std::size_t>(c)] = e.case_idx;
+            frames.c[static_cast<std::size_t>(c)] = e.c;
+            ++frames.n_active;
+        }
+        std::vector<double *> cols(static_cast<std::size_t>(sens_.n_p));
+        for (int c = 0; c < sens_.n_p; ++c)
+            cols[static_cast<std::size_t>(c)] = N_VGetArrayPointer(sens_.yS[c]);
+        for (int c = 0; c < sens_.n_p; ++c) {
+            if (frames.plist[static_cast<std::size_t>(c)] < 0)
+                continue;
+            for (int i = 0; i < n_; ++i)
+                if (!frames.clock_row[static_cast<std::size_t>(i)])
+                    cols[static_cast<std::size_t>(c)][i] +=
+                        frames.c[static_cast<std::size_t>(c)] * f[static_cast<std::size_t>(i)];
+        }
+    }
+
+    // CVODES restarted at t on the state and CVODES' array as they stand.
+    void reinit(double t) {
+        CVodeClearStopTime(mem_);
+        int flag = impl_.reinit_cvode(mem_, t, y_);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
+                                     std::to_string(t) + ": flag " + std::to_string(flag));
+        flag = CVodeSensReInit(mem_, sens_.method, sens_.yS.arr);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVodeSensReInit failed at the held run's restart at t = " +
+                                     std::to_string(t) + ": flag " + std::to_string(flag));
+        t_restart_ = t;
+        stepped_ = false;
+    }
+
+    // The instant the loop restarts at, at exactly `t`; null where none is.
+    const HeldInstant *instant_at(double t) const {
+        auto it = std::lower_bound(crossings_.begin(), crossings_.end(), t,
+                                   [](const Crossing &one, double at) { return one.t < at; });
+        return it != crossings_.end() && it->t == t ? it->instant : nullptr;
+    }
+
+    // The frame each parameter column enters at a restart at `t`: at an
+    // instant, the first of its parameter's cases whose c is the rate one of
+    // the instant's crossings moves at in it, and which is not idle (a case
+    // whose every power closes there with an exponent of 1 or more), as
+    // run()'s comoving_enter picks it.
+    std::vector<Entry> entries_at(double t) const {
+        const ComovingFrames &frames = sens_.comoving;
+        std::vector<Entry> out(static_cast<std::size_t>(sens_.n_p));
+        const HeldInstant *in = frames.enabled ? instant_at(t) : nullptr;
+        if (in == nullptr)
+            return out;
+        for (int c = 0; c < sens_.n_p; ++c) {
+            const int param = sens_.plist[static_cast<std::size_t>(c)];
+            for (const HeldFlip &fl : in->flips) {
+                const double m = fl.in_rhs ? moves_of(fl, c) : 0.0;
+                if (m == 0.0 || !std::isfinite(m))
+                    continue;
+                for (int k = 0; k < 64; ++k) {
+                    double shift = 0.0;
+                    const int case_idx =
+                        impl_.codegen_comoving_case_fn(param, k, frames.param_values, &shift);
+                    if (case_idx < 0)
+                        break;
+                    if (!same_rate(shift, m))
+                        continue;
+                    const int doing =
+                        impl_.codegen_comoving_approach_fn != nullptr
+                            ? impl_.codegen_comoving_approach_fn(case_idx, frames.param_values)
+                            : 0;
+                    if ((doing & kComovingIdle) != 0)
+                        continue;
+                    out[static_cast<std::size_t>(c)] = {case_idx, shift};
+                    break;
+                }
+                if (out[static_cast<std::size_t>(c)].case_idx >= 0)
+                    break;
+            }
+        }
+        return out;
+    }
+
+    // Every frame's column moves the crossings of `in` at its frame's own c:
+    // the frames run on to it (run()'s comoving_frames_own_next).
+    bool frames_own(const HeldInstant &in) const {
+        const ComovingFrames &frames = sens_.comoving;
+        for (int c = 0; c < sens_.n_p; ++c) {
+            if (frames.plist[static_cast<std::size_t>(c)] < 0)
+                continue;
+            bool owns = false;
+            for (const HeldFlip &fl : in.flips)
+                owns = owns || (fl.in_rhs &&
+                                same_rate(frames.c[static_cast<std::size_t>(c)], moves_of(fl, c)));
+            if (!owns)
+                return false;
+        }
+        return true;
+    }
+
+    // The frame each parameter column enters ahead of the crossings of `in`:
+    // one of its parameter's cases whose c is the rate it moves one of them
+    // at, approached through a singular power (run()'s comoving_enter_ahead).
+    // With `frames_end` false, a column already in that frame stays in it and
+    // is not counted.
+    std::vector<Entry> ahead_of(const HeldInstant &in, bool frames_end) const {
+        const ComovingFrames &frames = sens_.comoving;
+        std::vector<Entry> out(static_cast<std::size_t>(sens_.n_p));
+        if (impl_.codegen_comoving_approach_fn == nullptr)
+            return out;
+        for (int c = 0; c < sens_.n_p; ++c) {
+            const int param = sens_.plist[static_cast<std::size_t>(c)];
+            bool settled = false;
+            for (const HeldFlip &fl : in.flips) {
+                const double m = fl.in_rhs ? moves_of(fl, c) : 0.0;
+                if (m == 0.0 || !std::isfinite(m))
+                    continue;
+                for (int k = 0; k < 64 && !settled; ++k) {
+                    double shift = 0.0;
+                    const int case_idx =
+                        impl_.codegen_comoving_case_fn(param, k, frames.param_values, &shift);
+                    if (case_idx < 0)
+                        break;
+                    if ((impl_.codegen_comoving_approach_fn(case_idx, frames.param_values) &
+                         kComovingApproached) == 0 ||
+                        !same_rate(shift, m))
+                        continue;
+                    settled = true;
+                    if (!frames_end && frames.plist[static_cast<std::size_t>(c)] == case_idx)
+                        break; // in that frame, and staying in it
+                    out[static_cast<std::size_t>(c)] = {case_idx, shift};
+                }
+                if (settled)
+                    break;
+            }
+        }
+        return out;
+    }
+
+    // After a restart at `from` (run()'s comoving_ask): the stop the frames
+    // need on the stretch to the next crossing, a sixteenth of it short of
+    // that crossing. There every frame is left where the crossing is not
+    // every frame's own, and a column enters ahead of the crossing where its
+    // approach is singular and nothing else lies between.
+    void plan_frame_stop(double from) {
+        frame_stop_ = std::numeric_limits<double>::quiet_NaN();
+        frame_ahead_ = nullptr;
+        const ComovingFrames &frames = sens_.comoving;
+        if (!frames.enabled || sens_.n_p <= 0)
+            return;
+        auto next = std::find_if(crossings_.begin(), crossings_.end(), [from](const Crossing &c) {
+            return c.t > from && !one_switch_instant(c.t, from);
+        });
+        if (next == crossings_.end())
+            return; // the frames run to the end
+        const double to = next->t;
+        const bool clear = next->instant != nullptr;
+        const bool leave = frames.n_active > 0 && !(clear && frames_own(*next->instant));
+        bool ahead = false;
+        if (clear) {
+            const std::vector<Entry> want = ahead_of(*next->instant, leave);
+            ahead = std::any_of(want.begin(), want.end(),
+                                [](const Entry &e) { return e.case_idx >= 0; });
+        }
+        if (ahead && to - from < kComovingMinStretch * std::numeric_limits<double>::epsilon() *
+                                     std::max(std::fabs(to), 1.0)) {
+            std::ostringstream msg;
+            msg << "Forward sensitivity: the run restarts at t=" << std::setprecision(17) << from
+                << ", " << (to - from)
+                << " before a switch time a requested parameter moves, which a rate "
+                   "law approaches as a power. A sensitivity column cannot be carried "
+                   "that close to such an edge: its forcing is unbounded there. "
+                   "Separate the two times, or drop the parameters that move "
+                   "the window from sensitivity_params.";
+            throw SensitivityRefusedForParameters(msg.str());
+        }
+        if (!leave && !ahead)
+            return;
+        const double at = to - kComovingEntryFraction * (to - from);
+        if (!(at > from) || one_switch_instant(at, from) || one_switch_instant(at, to))
+            return; // no room for a stop: the frames run on to the crossing
+        frame_stop_ = at;
+        frame_ahead_ = ahead ? next->instant : nullptr;
+    }
+
+    // The frames' stop at `at`, reached: every frame left, and the columns
+    // that enter ahead of the next crossing entered, against f here, where
+    // nothing flips. CVODES restarts on them.
+    void take_frame_stop(double at) {
+        frame_stop_ = std::numeric_limits<double>::quiet_NaN();
+        const HeldInstant *ahead = frame_ahead_;
+        frame_ahead_ = nullptr;
+        sensitivities(); // S, into cols_
+        if (sens_.comoving.n_active > 0)
+            impl_.comoving_check_age(sens_, at);
+        leave_frames();
+        hand_columns();
+        if (ahead != nullptr) {
+            std::vector<double> f;
+            f_at(at, state(), f);
+            enter_frames(ahead_of(*ahead, true), f);
+        }
+        reinit(at);
+        read_at_ = std::numeric_limits<double>::quiet_NaN();
+    }
+
+    // To min(tout, stop), as run() integrates to an output with columns.
+    void step_to(double tout, double stop) {
         const double target = std::min(tout, stop);
         int flag = std::isfinite(stop) ? CVodeSetStopTime(mem_, stop) : CVodeClearStopTime(mem_);
         if (flag != CV_SUCCESS)
@@ -20662,81 +21356,6 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         t_now_ = target;
     }
 
-    void restart(double t, const double *x, const double *s) override {
-        double *y = N_VGetArrayPointer(y_);
-        if (x != y)
-            std::copy(x, x + n_, y);
-        if (s != nullptr && s != cols_.data())
-            std::copy(s, s + cols_.size(), cols_.begin());
-        for (int c = 0; c < nc_; ++c)
-            std::copy(cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_,
-                      cols_.begin() + static_cast<std::ptrdiff_t>(c + 1) * n_,
-                      N_VGetArrayPointer(sens_.yS[c]));
-        CVodeClearStopTime(mem_);
-        int flag = impl_.reinit_cvode(mem_, t, y_);
-        if (flag != CV_SUCCESS)
-            throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
-                                     std::to_string(t) + ": flag " + std::to_string(flag));
-        flag = CVodeSensReInit(mem_, sens_.method, sens_.yS.arr);
-        if (flag != CV_SUCCESS)
-            throw std::runtime_error("CVodeSensReInit failed at the held run's restart at t = " +
-                                     std::to_string(t) + ": flag " + std::to_string(flag));
-        t_restart_ = t;
-        t_now_ = t;
-        stepped_ = false;
-    }
-
-    bool too_close(double t) const override {
-        return !stepped_ && (t <= t_restart_ || t - t_restart_ < near_output(t_restart_, t));
-    }
-
-    // The interpreted right-hand side at the nominal parameters, and the
-    // columns' by the compiled sensitivity right-hand side, called as CVODES
-    // calls it. Where the run has none, CVODES differences the flow inside
-    // its own steps, and there is none to give.
-    bool flows(double t, const double *x, double *f, const double *s, double *fs) override {
-        impl_.restore_nominal_params(sens_);
-        impl_.model.compute_derivs(t, x, f);
-        if (s == nullptr || fs == nullptr || data_.codegen_sens_fn == nullptr ||
-            data_.codegen_param_values == nullptr)
-            return false;
-        CodegenSensUserDataForSO so_data;
-        so_data.param_values = data_.codegen_param_values;
-        so_data.plist = data_.codegen_plist;
-        so_data.n_sens = data_.codegen_n_sens;
-        std::vector<double> xs(x, x + n_);
-        std::vector<double> tmp1(static_cast<std::size_t>(n_), 0.0);
-        std::vector<double> tmp2(static_cast<std::size_t>(n_), 0.0);
-        for (int c = 0; c < nc_; ++c) {
-            const auto off = static_cast<std::size_t>(c) * static_cast<std::size_t>(n_);
-            std::vector<double> sc(s + off, s + off + n_);
-            if (data_.codegen_sens_fn(nc_, t, xs.data(), f, c, sc.data(), fs + off, &so_data,
-                                      tmp1.data(), tmp2.data()) != 0)
-                std::fill(fs + off, fs + off + n_, std::numeric_limits<double>::quiet_NaN());
-        }
-        return true;
-    }
-
-    // The right-hand sides read the parameters from the run's nominal point
-    // (sync_sens_params): a slot set is a new nominal point, every copy of
-    // which is set to the model's.
-    void parameters_changed() override {
-        const auto &params = impl_.model.parameters();
-        const std::size_t np = params.size();
-        for (std::size_t i = 0; i < np; ++i) {
-            const double v = params[i].value;
-            if (i < sens_.p.size())
-                sens_.p[i] = v;
-            if (i < sens_.p_nominal.size())
-                sens_.p_nominal[i] = v;
-            if (i < data_.params_nominal_snapshot.size())
-                data_.params_nominal_snapshot[i] = v;
-            if (data_.codegen_param_values != nullptr && i < codegen_param_buf_.size())
-                codegen_param_buf_[i] = v;
-        }
-    }
-
-  private:
     Impl &impl_;
     void *mem_;
     N_Vector y_;
@@ -20757,6 +21376,14 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     double t_now_;
     bool stepped_ = false;
     std::vector<double> cols_;
+    // The time cols_ was last read from CVODES at (sensitivities()).
+    double read_at_ = std::numeric_limits<double>::quiet_NaN();
+    std::vector<Crossing> crossings_;
+    // The frames' own stop on the stretch the run is on (NaN: none), and the
+    // instant a column enters ahead of there (null: the stop only leaves).
+    double frame_stop_ = std::numeric_limits<double>::quiet_NaN();
+    const HeldInstant *frame_ahead_ = nullptr;
+    std::vector<double> f_scratch_;
 };
 
 // The held loop's host in a run with columns: rows as run() records a
@@ -20837,6 +21464,13 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         require_finite_on_branches(impl_.model, &flipped_, t, x, f, fs, columns_);
     }
 
+    void require_finite_before(double t, const double *x, const double *f,
+                               const std::vector<HeldFlip> &flips) override {
+        require_finite_on_branches(impl_.model, &flips, t, x, f, nullptr, columns_, true);
+    }
+
+    bool one_instant(double a, double b) const override { return one_switch_instant(a, b); }
+
     // Contract D12 (a): the narrowest class, so that the other columns may
     // run without these (compute_all_sensitivities retries one at a time).
     [[noreturn]] void refuse_columns(double t, const std::vector<int> &at_a_tie,
@@ -20899,6 +21533,42 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     NVectorGuard row_view_;
     std::vector<HeldFlip> flipped_;
 };
+
+// The plan's τ of a crossing on a counter clock read the clock's rows of the
+// columns where the run starts (HeldPlan::start_rows). They are worked out in
+// Python from what the run seeds its columns with, so the two are held to
+// agree here, before a step: a τ read off other rows would be a jump of the
+// wrong size, with nothing else to show it.
+static void require_the_plans_start(const NetworkModel &model, const HeldPlan &plan,
+                                    const SensitivityState &sens, const double *cols) {
+    const auto nc = static_cast<std::size_t>(sens.n_total);
+    const int ns = model.n_species();
+    if (plan.start_rows.size() != plan.start_species.size() * nc)
+        throw std::invalid_argument("run_held: the plan has " +
+                                    std::to_string(plan.start_rows.size()) + " start rows for " +
+                                    std::to_string(plan.start_species.size()) + " species and " +
+                                    std::to_string(nc) + " columns");
+    for (std::size_t k = 0; k < plan.start_species.size(); ++k) {
+        const int i = plan.start_species[k];
+        if (i < 0 || i >= ns)
+            throw std::invalid_argument("run_held: the plan's start rows name species " +
+                                        std::to_string(i) + " of " + std::to_string(ns));
+        for (std::size_t j = 0; j < nc; ++j) {
+            const double planned = plan.start_rows[k * nc + j];
+            const double seeded =
+                cols[j * static_cast<std::size_t>(ns) + static_cast<std::size_t>(i)];
+            if (std::fabs(planned - seeded) <=
+                1e-12 * std::max({1.0, std::fabs(planned), std::fabs(seeded)}))
+                continue;
+            std::ostringstream msg;
+            msg << std::setprecision(17) << "run_held: the plan's jumps read the start of column "
+                << j << " at species '" << model.species()[static_cast<std::size_t>(i)].name
+                << "' as " << planned << ", and the run seeds it with " << seeded
+                << ". The two must agree; this is a bug in bngsim.";
+            throw std::logic_error(msg.str());
+        }
+    }
+}
 
 // A held run with forward-sensitivity columns (issue #2052): run()'s setup
 // for a sensitivity run, its row 0, and its teardown, in run()'s order and by
@@ -20995,12 +21665,28 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
                 std::any_of(fl.tau.begin(), fl.tau.end(), [](double v) { return v != 0.0; }))
                 last_moving_instant = std::max(last_moving_instant, in.t);
 
+    // As today's engine refuses them: a column that moves the edge of a
+    // singular power and has no case for it (issue #1003), at every crossing
+    // of the plan, ahead of the run as run() does for a crossing of the time
+    // and at the crossing as its event path does for one of a clock (whose
+    // initial-value columns move it too); and a column that moves a counter
+    // under a singular power from the start (issue #948).
+    for (const HeldInstant &in : plan.instants)
+        for (const HeldFlip &fl : in.flips)
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total))
+                comoving_refuse_without_a_case(sens, in.t, fl.moves);
+    held_refuse_a_frame_that_keeps_a_power(sens, plan);
+    if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
+        comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
+
     CvodesColumnsIntegrator integ(*this, cvode_mem, y, user_data, sens, codegen_param_buf, budget,
                                   times.t_start, sens_floor_ladder(sens, times.t_start, t_out),
-                                  last_moving_instant, rtol_run, atol_run, atol_v);
+                                  last_moving_instant, rtol_run, atol_run, atol_v, plan);
+    require_the_plans_start(model, plan, sens, integ.sensitivities());
     HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan.branches,
                          rtol_run, atol_run, atol_v, budget, std::move(columns));
     held::run(integ, host, plan, t_out);
+    integ.finish();
 
     record_solver_stats(cvode_mem, LS_guard, result);
     const double final_t = times.t_end;
@@ -23862,41 +24548,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // before the run is taken, where that is known from where it starts.
     if (sens.n_total > 0 &&
         (sens.comoving.off_for_events || !sens.comoving.counters_under_a_power.empty())) {
-        std::vector<double *> start_cols(static_cast<size_t>(sens.n_total));
-        for (int c = 0; c < sens.n_total; ++c) {
-            start_cols[static_cast<size_t>(c)] = N_VGetArrayPointer(sens.yS[c]);
-        }
-        // Issue #948: a rate constant's column has a counter row of 0 here and
-        // moves the counter from its first step. The column's own right-hand
-        // side at the start says so: for a counter, whose rate reads no state,
-        // its row there is the derivative of that rate in the parameter.
-        std::vector<std::vector<double>> start_rates;
-        std::vector<double *> start_rate_cols;
-        if (!sens.comoving.counters_under_a_power.empty() && user_data.codegen_sens_fn != nullptr &&
-            user_data.codegen_plist != nullptr && user_data.codegen_param_values != nullptr) {
-            CodegenSensUserDataForSO so_data;
-            so_data.param_values = user_data.codegen_param_values;
-            so_data.plist = user_data.codegen_plist;
-            so_data.n_sens = user_data.codegen_n_sens;
-            const auto n_state = static_cast<size_t>(ns);
-            std::vector<double> f_unused(n_state, 0.0);
-            std::vector<double> scratch_a(n_state, 0.0);
-            std::vector<double> scratch_b(n_state, 0.0);
-            start_rates.assign(static_cast<size_t>(sens.n_total),
-                               std::vector<double>(n_state, 0.0));
-            for (int c = 0; c < sens.n_total; ++c) {
-                auto &row = start_rates[static_cast<size_t>(c)];
-                if (user_data.codegen_sens_fn(sens.n_total, times.t_start, y_data, f_unused.data(),
-                                              c, start_cols[static_cast<size_t>(c)], row.data(),
-                                              &so_data, scratch_a.data(), scratch_b.data()) != 0) {
-                    std::fill(row.begin(), row.end(), 0.0);
-                }
-                start_rate_cols.push_back(row.data());
-            }
-        }
-        impl_->comoving_refuse_a_moved_counter(
-            sens, start_cols.data(), start_rate_cols.empty() ? nullptr : start_rate_cols.data(),
-            times.t_start);
+        impl_->comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y_data, user_data);
         impl_->comoving_refuse_ahead_without_a_frame(sens);
     }
     // Issue #545: S of the comoving columns at an output, which is not what yS holds.

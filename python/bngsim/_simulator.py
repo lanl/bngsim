@@ -1261,12 +1261,11 @@ class Simulator:
         each instant exactly, sets the branch that holds just after it, and
         restarts there. It takes switches on the time, on parameters and on
         a counter clock (a species no reaction consumes, made at constant
-        rates), in functions and derived parameters, in plain runs. It also
-        gives forward-sensitivity columns, which jump at each instant by how
-        its time moves with each parameter, except on a model with a switch
-        on a counter clock. A model or a call it does not take yet (events,
-        switches on the state, columns on a model with a counter clock's
-        switch, batches) is refused by name, a
+        rates), in functions and derived parameters, in plain runs and with
+        forward-sensitivity columns, which jump at each instant by how its
+        time moves with each parameter and with the state the clock starts
+        from. A model or a call it does not take yet (events, switches on the
+        state, batches) is refused by name, a
         :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
@@ -14399,7 +14398,7 @@ class HeldSimulator(Simulator):
             times,
             opts,
             columns=list(self._sensitivity_params or ()),
-            n_ic=len(self._sensitivity_ic or ()),
+            ic=list(self._sensitivity_ic or ()),
         )
 
     # The plan places the stops: today's engine's stops and roots for its

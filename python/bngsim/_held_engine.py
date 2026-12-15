@@ -11,19 +11,20 @@ where a slot changes, each with the value it takes just after the instant
 and restarts there. In a run with forward-sensitivity columns each flip the
 right-hand side reads carries its τ, how its crossing time moves with each
 column, from the schedule's exact derivative trees, and the loop jumps the
-columns there (contract G5).
+columns there (contract G5). A clock crossing's τ reads the clock's start
+too, through the rows the run's columns start with (issue #2054). A column
+that moves the edge of a power singular there is carried across it in a frame
+that moves with the edge, as today's engine carries it (issue #545).
 
-What it takes is switches on the time and on parameters, in functions and
-derived parameters, in plain runs and with columns, and switches on a counter
-clock in plain runs: a clock is followed from where the run starts at its rate
-there (contract D7). Everything else is refused by name, each with a code of
-its own, before the run: columns on a model with a switch on a counter clock
-(``held.clock_switch``, #2054), a switch on the state (``held.state_switch``,
-#2055), on the time or a clock where the schedule cannot place its crossings
-and a root would have to find them (``held.time_root``, #2055), an event
-(``held.event``, #2056), and what the engine does not take yet
-(``held.not_supported``). The engine never steps over a switch and never hands
-a run to today's engine.
+What it takes is switches on the time, on parameters and on a counter clock, in
+functions and derived parameters, in plain runs and with columns: a clock is
+followed from where the run starts at its rate there (contract D7). Everything
+else is refused by name, each with a code of its own, before the run: a switch
+on the state (``held.state_switch``, #2055), on the time or a clock where the
+schedule cannot place its crossings and a root would have to find them
+(``held.time_root``, #2055), an event (``held.event``, #2056), and what the
+engine does not take yet (``held.not_supported``). The engine never steps over
+a switch and never hands a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -39,7 +40,7 @@ import re
 import struct
 import time
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -113,6 +114,13 @@ def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
 def _same(a: float, b: float) -> bool:
     """Whether two slot values are one value, NaN included."""
     return a == b or (math.isnan(a) and math.isnan(b))
+
+
+def _clock_at(start: float, rate: float, t: float, t_start: float) -> float:
+    """Where a counter clock that stands at ``start`` at ``t_start`` and moves
+    at ``rate`` stands at ``t``: ``x_i(t_start) + r_i·(t - t_start)``
+    (contract D7)."""
+    return start + rate * (t - t_start)
 
 
 def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
@@ -216,15 +224,16 @@ class HeldEngine:
                 )
         self.source = model
         self.held = held
-        #: The switches on a counter clock, whose columns the engine does not
-        #: give yet (:meth:`run_core`).
-        self._clock_switches = tuple(s for s in table if s.reads == "clock")
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
         self.slots = held.slots
-        self._slots_of = _slots_crossed(table, held.slots)
+        self._slots_of = _slots_crossed(table, held.slots, model._core)
+        # Only a crossing of a switch that reads a counter clock moves with
+        # where the clock starts, so only then do a run's columns need the
+        # clocks' start rows (:meth:`_start_columns`).
+        self._reads_a_clock = any(s.reads == "clock" or s.clocks for s in table)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
@@ -256,6 +265,7 @@ class HeldEngine:
         *,
         columns: Sequence[str] = (),
         n_ic: int = 0,
+        start: Mapping[int, Sequence[float]] | None = None,
     ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
         :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
@@ -266,29 +276,34 @@ class HeldEngine:
         ``n_ic`` initial-value columns after them. Each flip of a switch the
         right-hand side reads then carries its crossing's τ = ∂t*/∂p per
         column, from the schedule's exact derivative trees (contract G5): the
-        jump of the columns there is ``(f⁻ - f⁺)·τ``.
+        jump of the columns there is ``(f⁻ - f⁺)·τ``. A crossing on a counter
+        clock also moves with where the clock starts, by its dT/dx_i times the
+        clock's row of the columns at the start, ``start`` (by species, rows
+        of zeros left out: :meth:`_start_columns`).
 
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
         self._refresh_schedule()
         y = [float(v) for v in state]
         columns = list(columns)
-        key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic)
+        start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
+        key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         kept = self._plans.get(key) if key is not None else None
         if kept is not None:
             return kept
-        out = self._work_out(t_start, t_end, y, check, columns, n_ic)
+        out = self._work_out(t_start, t_end, y, check, columns, n_ic, start)
         if key is not None:
             if len(self._plans) >= _PLANS_KEPT:
                 del self._plans[next(iter(self._plans))]
             self._plans[key] = out
         return out
 
-    def _plan_key(self, t_start, t_end, y, columns, n_ic) -> tuple | None:
+    def _plan_key(self, t_start, t_end, y, columns, n_ic, start) -> tuple | None:
         """What a plan reads, as bytes where it is numbers: the run's span, its
         columns, and the values of the parameters the plan reads
         (:func:`_plan_reads`) on the model its schedule and probes are read
-        on; the state where it reads that. ``None`` where the plan reads what
+        on; the state where it reads that, and the clocks' rows of the
+        columns at the start. ``None`` where the plan reads what
         it cannot name, and is worked out every run. The same bytes are the
         same doubles, -0.0 and each NaN apart, so two runs with one key are
         given one plan. Which derived parameters follow their expressions is
@@ -305,26 +320,25 @@ class HeldEngine:
             tuple(columns),
             int(n_ic),
         )
-        schedule = self.schedule
-        if reads_state or schedule.clocks:
+        if reads_state or self.schedule.clocks:
             key += (np.asarray(y, dtype=float).tobytes(),)
-        if columns and schedule.ic_derivs:
-            # Where the schedule reads a crossing's derivative in a species'
-            # initial value: whether the start is still that value.
+        if start:
             key += (
-                np.asarray(y, dtype=float).tobytes(),
-                np.asarray(live.get_initial_state(), dtype=float).tobytes(),
-                bool(getattr(live, "ic_baseline_saved", False)),
-                tuple(int(i) for i in getattr(live, "ic_superseded_species", ())),
+                tuple(
+                    (i, np.asarray(row, dtype=float).tobytes()) for i, row in sorted(start.items())
+                ),
             )
         return key
 
-    def _work_out(self, t_start, t_end, y, check, columns, n_ic):
+    def _work_out(self, t_start, t_end, y, check, columns, n_ic, start):
         """The plan of a run, worked out (:meth:`plan`)."""
         from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
         out = HeldPlan()
+        if start:
+            out.start_species = sorted(start)
+            out.start_rows = [v for i in sorted(start) for v in start[i]]
         n = len(self.slots)
         if n == 0 and not self.schedule.pulses:
             return out
@@ -350,24 +364,25 @@ class HeldEngine:
         times: list[list[float]] = [[] for _ in range(n)]
         touch: list[dict[float, bool]] = [{} for _ in range(n)]
         # The τ of each slot's jumps, by instant: one tuple a crossing there,
+        # a value a column, the initial-value columns after the parameters'.
         # NaN in a column the crossing time has no derivative in (a tie of
         # parameters, or a touch the column moves). A bend gives no jump
-        # (G5), and takes none.
+        # (G5), and takes none. `moves` holds the same for every crossing,
+        # bends too: how fast it moves with each column, which a column
+        # carried across the edge of a singular power reads (HeldFlip.moves).
         taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
+        moves: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
         # The times among them that are the slot's own switch's crossings, not
         # only those of a switch its expression holds.
         own: list[set[float]] = [set() for _ in range(n)]
         for c in ev.crossings:
             for k in self._slots_of.get(c.switch_id, ()):
                 t = float(c.time)
-                if columns and c.kind == "jump":
-                    derivs = c.total_derivs
-                    taus[k].setdefault(t, []).append(
-                        tuple(
-                            math.nan if p in c.kinks else float(derivs.get(p, 0.0))
-                            for p in columns
-                        )
-                    )
+                if columns or n_ic:
+                    rate = _crossing_tau(c, columns, n_ic, start)
+                    moves[k].setdefault(t, []).append(rate)
+                    if c.kind == "jump":
+                        taus[k].setdefault(t, []).append(rate)
                 if self.slots[k].switch == c.switch_id:
                     own[k].add(t)
                 if not times[k] or times[k][-1] != t:
@@ -377,7 +392,8 @@ class HeldEngine:
                     touch[k][t] = touch[k][t] and bool(c.touch)
         beyond = self._next_after_end(live, y, t_start, t_end, times)
 
-        at = self._state_at(live, t_start, y)
+        moving = self._moving_clocks(live, t_start, y)
+        at = self._state_at(t_start, y, moving)
         probes: dict[float, list[float]] = {}
 
         def probe(t: float, k: int) -> float:
@@ -435,31 +451,46 @@ class HeldEngine:
         out.branches = start
         instants = []
         check()
+        # At an instant the system reads, each moving clock where it stands
+        # there, where the run lands a clock it integrated a rounding error
+        # off, if the new branches are undefined at it (HeldInstant.clocks).
+        clock_ids = [i for i, _ in moving]
         for t in sorted(changes):
             flips = []
             for k, v in changes[t]:
                 in_rhs = bool(self._in_rhs[k])
-                tau = _tau(taus[k].get(t), n_ic) if in_rhs else []
-                flips.append(HeldFlip(k, v, in_rhs, tau))
-            instants.append(HeldInstant(t, flips))
+                tau = _tau(taus[k].get(t)) if in_rhs else []
+                rate = _tau(moves[k].get(t)) if in_rhs else []
+                flips.append(HeldFlip(k, v, in_rhs, tau, rate))
+            if clock_ids and any(fl.in_rhs for fl in flips):
+                values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
+                instants.append(HeldInstant(t, flips, clock_ids, values))
+            else:
+                instants.append(HeldInstant(t, flips))
         out.instants = instants
         return out
 
-    def _state_at(self, live, t_start: float, y: list[float]) -> Callable[[float], list[float]]:
-        """The state a slot's probe reads at ``t``: the run's start ``y``,
-        with each counter clock where it stands at ``t``,
-        ``x_i(t_start) + r_i·(t - t_start)`` (contract D7). A probe reads the
-        time, the parameters and the clocks, and no other part of the state:
-        a switch on the state is refused."""
+    def _moving_clocks(self, live, t_start: float, y: list[float]) -> list[tuple[int, float]]:
+        """Each counter clock that moves from the run's start ``y``, with its
+        rate there: ``(species, r_i)``."""
         rates = self.schedule.clock_rates(live, t_start, y) if self.schedule.clocks else {}
-        moving = [(i, r) for i, r in rates.items() if r != 0.0]
+        return [(i, r) for i, r in rates.items() if r != 0.0]
+
+    def _state_at(
+        self, t_start: float, y: list[float], moving: list[tuple[int, float]]
+    ) -> Callable[[float], list[float]]:
+        """The state a slot's probe reads at ``t``: the run's start ``y``,
+        with each counter clock of ``moving`` where it stands at ``t``
+        (:func:`_clock_at`). A probe reads the time, the parameters and the
+        clocks, and no other part of the state: a switch on the state is
+        refused."""
         if not moving:
             return lambda t: y
 
         def at(t: float) -> list[float]:
             z = list(y)
             for i, r in moving:
-                z[i] = y[i] + r * (t - t_start)
+                z[i] = _clock_at(y[i], r, t, t_start)
             return z
 
         return at
@@ -735,25 +766,22 @@ class HeldEngine:
 
     # ── The run ───────────────────────────────────────────────────────────────
 
-    def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), n_ic: int = 0):
+    def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
         """``sim.run_held`` over ``times`` by this run's plan, in place of
-        ``sim.run``. A sensitivity run names its columns as :meth:`plan`
-        takes them."""
+        ``sim.run``. A sensitivity run names its parameter columns in
+        ``columns`` and the species of its initial-value columns in ``ic``,
+        in the run's order."""
         if opts.steady_state:
             raise _refuse(
                 "held.not_supported",
                 "switches='held' does not take steady_state=True yet. Leave switches out.",
             )
-        if (columns or n_ic) and self._clock_switches:
-            s = self._clock_switches[0]
-            raise _refuse(
-                "held.clock_switch",
-                f"switches='held' does not give sensitivity columns on a model with a switch "
-                f"on a counter clock yet: switch {s.id} ({s.construct} in {s.where} "
-                f"{s.owner!r}) reads one. Run without sensitivities, or leave switches out.",
-                switch=s.id,
-                owner=s.owner,
-            )
+        columns, ic = list(columns), list(ic)
+        start = (
+            self._start_columns(columns, ic, bool(opts.carry_sensitivities))
+            if columns or ic
+            else {}
+        )
         # The run's timeout= covers its plan too: the plan's time is spent
         # from the budget the loop is given, and a timeout either side names
         # the whole run's.
@@ -767,7 +795,13 @@ class HeldEngine:
 
         state = self.model._core.get_state()
         plan = self.plan(
-            float(times.t_start), float(times.t_end), state, check, columns=columns, n_ic=n_ic
+            float(times.t_start),
+            float(times.t_end),
+            state,
+            check,
+            columns=columns,
+            n_ic=len(ic),
+            start=start,
         )
         check()
         planned = time.monotonic() - began
@@ -788,6 +822,52 @@ class HeldEngine:
             ) from e
         finally:
             opts.timeout_seconds = limit
+
+    def _start_columns(
+        self, columns: list[str], ic: list[str], carry: bool
+    ) -> dict[int, tuple[float, ...]]:
+        """Each counter clock's row of the columns where the run starts, by
+        species, as the run seeds them (``CvodeSimulator::run``'s seeding,
+        which the held run shares): with ``carry_sensitivities=True`` the
+        parameter columns from the last run's dx/dθ, and otherwise from the
+        seeds of the parameters a clock's initial value reads
+        (:meth:`Model._ic_sensitivity_triples`, which the run was seeded
+        from), summed in their order; and 1 in a clock's own initial-value
+        column. A clock's crossing moves with where the clock starts (contract
+        D7), so its τ reads these.
+
+        The plan hands them to the run (``HeldPlan.start_rows``), which checks
+        them against the columns it seeds before it takes a step. On a model
+        where no switch reads a clock no crossing moves with one, and there
+        are none: working out the seeds again would cost every run."""
+        clocks = list(self.schedule.clocks) if self._reads_a_clock else []
+        if not clocks:
+            return {}
+        n_p = len(columns)
+        rows = {i: [0.0] * (n_p + len(ic)) for i in clocks}
+        if n_p and carry:
+            core = self.model._core
+            if list(core.pending_sensitivity_seed_param_names) == columns:
+                seed = np.asarray(core.pending_sensitivity_seed(), dtype=float)
+                for i, row in rows.items():
+                    row[:n_p] = [float(v) for v in seed[i]]
+        elif n_p:
+            triples, injected = self.source._ic_sensitivity_triples()
+            if injected:
+                names = self._param_names
+                for sp, pidx, coeff in triples:
+                    seeded = rows.get(sp)
+                    if seeded is None or not 0 <= pidx < len(names):
+                        continue
+                    for j, p in enumerate(columns):
+                        if p == names[pidx]:
+                            seeded[j] += coeff
+        species = list(self.model._core.species_names)
+        for k, name in enumerate(ic):
+            own = rows.get(species.index(name)) if name in species else None
+            if own is not None:
+                own[n_p + k] = 1.0
+        return {i: tuple(row) for i, row in rows.items()}
 
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
@@ -810,22 +890,49 @@ class HeldEngine:
         return out
 
 
-def _slots_crossed(table, slots) -> dict[int, tuple[int, ...]]:
-    """By switch, the slots its crossings can change: its own, and each slot
-    whose switch's expression holds it. A truth read off an ``if`` (SBML's
-    nested ``piecewise``) holds its value until a switch inside it crosses,
-    where nothing of its own crosses: the schedule places no crossing of its
-    own for it."""
+def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
+    """By switch, the slots its crossings can change: its own, each slot
+    whose switch's expression holds it, and each slot whose switch's
+    expression reads the function or derived parameter that holds it, those
+    it reads followed. A truth read off an ``if`` (SBML's nested
+    ``piecewise``), or off a function that holds one (``if(g(), k1, 0)``
+    with ``g() = if(time() > c, 1, 0)``), holds its value until a switch
+    inside it crosses, where nothing of its own crosses: the schedule places
+    no crossing of its own for it. ``core`` is the model the table was read
+    off."""
+    from ._expr_tree import Call, Sym
+    from ._switch_table import ModelText, _Model
+
+    model = _Model(ModelText.of(core))
+
+    def bodies_read(tree) -> set[str]:
+        """The functions and derived parameters ``tree`` reads, those they
+        read followed."""
+        seen: set[str] = set()
+        todo = [n.name for n in _walk_once(tree) if isinstance(n, (Sym, Call))]
+        while todo:
+            name = todo.pop()
+            if name in seen or not model.has_body(name):
+                continue
+            seen.add(name)
+            todo.extend(model.names_in_body(name))
+        return seen
+
     out: dict[int, list[int]] = {}
     for k, slot in enumerate(slots):
         outer = table[slot.switch]
         depth = len(outer.path)
+        read = bodies_read(outer.node)
         for s in table:
-            if s.id == outer.id or (
-                s.where == outer.where
-                and s.owner == outer.owner
-                and len(s.path) > depth
-                and s.path[:depth] == outer.path
+            if (
+                s.id == outer.id
+                or (
+                    s.where == outer.where
+                    and s.owner == outer.owner
+                    and len(s.path) > depth
+                    and s.path[:depth] == outer.path
+                )
+                or s.owner in read
             ):
                 out.setdefault(s.id, []).append(k)
     return {sid: tuple(ks) for sid, ks in out.items()}
@@ -977,10 +1084,29 @@ def _attachment(core) -> list[bool]:
     return list(core.param_is_expression)
 
 
-def _tau(found: Sequence[tuple[float, ...]] | None, n_ic: int) -> list[float]:
+def _crossing_tau(c, columns: Sequence[str], n_ic: int, start) -> tuple[float, ...]:
+    """A crossing's τ = ∂t*/∂θ in each column: its dT/dp in each parameter
+    column, NaN in one the crossing time has no derivative in
+    (``ScheduledCrossing.kinks``), and 0 in each initial-value column, which
+    moves no crossing of the time; plus, for a crossing on a counter clock,
+    each dT/dx_i times the clock's row of the columns where the run starts
+    (``start``, by species), since the schedule's dT/dp holds the clock's
+    starting value fixed. A clock that starts at a parameter moves its
+    crossing with that parameter's column, and a clock's own initial-value
+    column moves it too (contract D7)."""
+    tau = [math.nan if p in c.kinks else float(c.derivs.get(p, 0.0)) for p in columns]
+    tau += [0.0] * n_ic
+    for i, d in c.clock_derivs.items():
+        row = start.get(i)
+        if row is not None:
+            for j, s in enumerate(row):
+                tau[j] += d * s
+    return tuple(tau)
+
+
+def _tau(found: Sequence[tuple[float, ...]] | None) -> list[float]:
     """A flip's τ from the τ of the jumps found at its instant, one tuple a
-    crossing, with ``n_ic`` initial-value columns after them, which move no
-    crossing of the time: empty where no column moves it.
+    crossing (:func:`_crossing_tau`): empty where no column moves it.
 
     Two of a switch's surfaces can cross at one instant, its value changing
     once there. A column that moves them alike moves the instant by that τ.
@@ -995,7 +1121,7 @@ def _tau(found: Sequence[tuple[float, ...]] | None, n_ic: int) -> list[float]:
     ]
     if all(v == 0.0 for v in tau):
         return []
-    return tau + [0.0] * n_ic
+    return tau
 
 
 def _no_tau(found: Sequence[tuple[float, ...]] | None) -> bool:

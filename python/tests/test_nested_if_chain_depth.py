@@ -260,15 +260,16 @@ def test_the_c_of_a_nested_piecewise_is_no_deeper_than_of_two(n):
     ],
 )
 def test_the_parse_of_a_small_chain_nests_right(expr):
+    """A name read as a truth is ``name != 0`` (issue #2054)."""
     from bngsim._expr_sympy import parse_to_sympy
 
     sa, sb, sc, sd, sx, sy, sz = sp.symbols("a b c d x y z")
     expect = sp.Piecewise(
-        (sb, sa),
+        (sb, sp.Ne(sa, 0)),
         (
             sp.Piecewise(
-                (sd, sc),
-                (sp.Piecewise((sy, sx), (sz, True)), True),
+                (sd, sp.Ne(sc, 0)),
+                (sp.Piecewise((sy, sp.Ne(sx, 0)), (sz, True)), True),
                 True,
             ),
             True,

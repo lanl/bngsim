@@ -75,6 +75,9 @@ def test_rewrite(text):
     expected = {
         "if(a<b,2,1)": sp.Piecewise((2, a < b), (1, True)),
         "k*(A>1)": k * sp.Piecewise((1, A > 1), (0, True)),
-        "if(c, a<b, 0)": sp.Piecewise((sp.Piecewise((1, a < b), (0, True)), c), (0, True)),
+        # A name read as a truth is ExprTk's: true where it is not 0.
+        "if(c, a<b, 0)": sp.Piecewise(
+            (sp.Piecewise((1, a < b), (0, True)), sp.Ne(c, 0)), (0, True)
+        ),
     }[text]
     assert parse_to_sympy(text) == expected

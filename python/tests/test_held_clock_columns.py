@@ -1,0 +1,1123 @@
+"""Columns on a counter clock's switches, on the held engine (issue #2054).
+
+Phase 3.7 of #1781, its second part. A counter clock follows
+``T(t) = T(t_start) + k·(t - t_start)`` from where a run starts, so a crossing
+on it is at ``t* = t_start + (c - T(t_start))/k`` (contract D7), and moves with
+every column that moves ``c``, ``k`` or the clock's start. The schedule's
+``∂t*/∂p`` holds the start fixed; the run adds ``∂t*/∂T(t_start)`` times the
+clock's row of the columns it starts with, which the plan reads and the run
+checks before it steps. A column that moves the edge of a power singular there
+is carried across it in a frame, ``V = S + c·f``, as today's engine carries it.
+What is checked here:
+
+* a step on a clock: the columns of its threshold, its height, the clock's
+  rate and the clock's start (through ``T0`` and through the clock's own
+  initial-value column) in closed form, a row on the crossing included, and
+  the clock's own rows;
+* a run continued with its columns carried, from before the crossing, from
+  the crossing itself and from after it, is the run from the start;
+* the columns at values the model has not had, one round trip at a time: a
+  parameter set and set back, a reset, the clock set between runs and saved
+  as the start, each against the closed form and today's engine on one
+  Simulator, so a plan kept from one run is never read where the clock starts
+  elsewhere; ``rerun()``; a plan whose start rows are not the run's is a bug
+  the run names;
+* a pulse whose right-hand side is infinite at its start, ``s^(a-1)``, or at
+  its end, ``(1 - s)^(a-1)``, on the time and on a clock: every column
+  against its exact value, and the rows at the edges against today's engine;
+* a window closing as a power written as a number, ``(1 - s)^0.2``, at an end
+  that rounds short of the edge, on the time and on a clock, alone and with a
+  step of its own on the same double: the columns against central
+  differences; and at an end that rounds past the edge, where the branch the
+  model leaves is NaN, the run refused by name;
+* a year selection that chooses a pulse's onset (SIR_v4's shape), each column
+  alone and all four together, in closed form; and where the integrated day
+  counter comes to an onset a double short of it, where the pulse is NaN, the
+  run moves it onto the onset and gives the closed form, plain and with
+  columns, a run that ends on the onset included, but not where the plan's
+  value is further off than one instant, nor where the side just set is
+  defined at the counter as integrated;
+* where the held copy reads a switch whose threshold is a parameter as a
+  branch slot, the law is a plain window on each of the slot's sides, and the
+  column moving its edge has a frame today's engine has no case for: today
+  refuses it, held gives it, against central differences on rows away from
+  every crossing; and a step on a closing edge, which today refuses for its
+  nudged probes, against the exact;
+* two windows closing on one instant as singular powers, each with parameters
+  of its own: a column in either's frame is refused, since no one frame takes
+  both powers out of it; the columns of parameters that move neither edge are
+  given, and so are the first window's where the second opens on its close as
+  a regular power, against central differences;
+* a law over nine branch slots (m15's ``U()·Lambda()·P()``) builds, which
+  it did not, and gives its columns in closed form;
+* refused as today: a column that moves an edge with no case for it, and a
+  restart too close before such an edge.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim import _held_engine
+
+# The suite imports test modules by path (--import-mode=importlib), so their
+# directory is not on sys.path for the sibling modules this one reuses.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_comoving_closing_edge as closing  # noqa: E402
+import test_power_edge_without_a_case as no_case  # noqa: E402
+import test_sens_comoving_onset as onset  # noqa: E402
+from test_held_clock_switches import _load, _net, _set, _sim  # noqa: E402
+
+TIGHT = {"rtol": 1e-10, "atol": 1e-12}
+NAMES = ["c", "k1", "k_clock", "T0"]
+STEP = "if(Tobs>c,k1,0)"
+ROWS = {"t_span": (0.0, 8.0), "n_points": 33}
+
+
+def _closed(t, *, t_s=0.0, T_s=0.5, c=10.0, k=2.0, k1=3.0, reads_T0=True) -> dict:
+    """Z's columns under ``f = if(Tobs > c, k1, 0)`` from a clock at ``T_s`` at
+    ``t_s`` whose own columns start at 0, but for ``T0``'s where the start reads
+    it (``reads_T0``) and the clock's own initial-value column (``ic``). A row
+    on the crossing reports the side after it."""
+    t = np.asarray(t, dtype=float)
+    on = t_s + (c - T_s) / k
+    after = t >= on
+    return {
+        "c": np.where(after, -k1 / k, 0.0),
+        "k1": np.maximum(t - on, 0.0),
+        "k_clock": np.where(after, k1 * (c - T_s) / k**2, 0.0),
+        "T0": np.where(after, k1 / k, 0.0) if reads_T0 else np.zeros_like(t),
+        "ic": np.where(after, k1 / k, 0.0),
+    }
+
+
+def _away(t, *, t_s=0.0, T_s=0.5, c=10.0, k=2.0, **_kw) -> np.ndarray:
+    """The rows off the crossing. Today's engine reports a row on a crossing
+    as the side before it, held as the side after it (contract D1 (a))."""
+    return np.abs(np.asarray(t, dtype=float) - (t_s + (c - T_s) / k)) > 1e-9
+
+
+def _like_today(held, live, **kw) -> None:
+    """Today's columns are held's to its own tolerance, off the crossing."""
+    away = _away(held.time, **kw)
+    for name, got in _z_columns(live).items():
+        np.testing.assert_allclose(
+            got[away], _z_columns(held)[name][away], rtol=0, atol=1e-9, err_msg=name
+        )
+
+
+def _z_columns(res) -> dict:
+    s = np.asarray(res.sensitivities)
+    out = {name: s[:, 1, j] for j, name in enumerate(NAMES)}
+    if res.sensitivities_ic is not None and np.asarray(res.sensitivities_ic).size:
+        out["ic"] = np.asarray(res.sensitivities_ic)[:, 1, 0]
+    return out
+
+
+def _assert_closed(res, **kw) -> None:
+    want = _closed(res.time, **kw)
+    for name, got in _z_columns(res).items():
+        np.testing.assert_allclose(got, want[name], rtol=0, atol=1e-11, err_msg=name)
+
+
+def _columns_sim(model, switches="held"):
+    return _sim(model, switches, sensitivity_params=NAMES, sensitivity_ic=["T()"])
+
+
+# ── A step on a clock, in closed form ──────────────────────────────────────
+
+
+def test_a_step_on_a_clock_gives_its_columns_in_closed_form(tmp_path):
+    """T = 0.5 + 2t crosses c = 10 at t = 4.75, a row. Z's column in c is
+    -k1/k past it, in k_clock k1·(c - T0)/k², in T0 and in T's own initial
+    value k1/k; the clock's rows are those of 0.5 + 2t. Today's engine gives
+    the same to its own tolerance off the crossing, whose row it reports as
+    the side before it."""
+    runs = {
+        sw: _columns_sim(_load(tmp_path, _net(STEP), sw), sw).run(**ROWS, **TIGHT)
+        for sw in ("held", "live")
+    }
+    held = runs["held"]
+    t = np.asarray(held.time)
+    assert 4.75 in t
+    _assert_closed(held)
+    clock = np.asarray(held.sensitivities)[:, 0, :]
+    np.testing.assert_allclose(
+        clock[:, [0, 1, 3]], np.tile([0.0, 0.0, 1.0], (len(t), 1)), rtol=0, atol=1e-13
+    )
+    np.testing.assert_allclose(clock[:, 2], t, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(held.sensitivities_ic)[:, 0, 0], 1.0, rtol=0, atol=1e-13)
+    _like_today(held, runs["live"])
+
+
+@pytest.mark.parametrize("split", [2.0, 4.75, 6.0], ids=["before", "on", "after"])
+def test_a_run_continued_with_its_columns_carried_is_the_run_from_the_start(tmp_path, split):
+    """A run to ``split`` and one on from there with its columns carried:
+    the second starts from the clock's row of the first's columns, so its
+    crossing moves with k_clock as the run from 0 does, and it is that run's
+    closed form."""
+    model = _load(tmp_path, _net(STEP))
+    sim = _sim(model, sensitivity_params=NAMES)
+    sim.run(t_span=(0.0, split), n_points=5, **TIGHT)
+    res = sim.run(t_span=(split, 8.0), n_points=13, carry_sensitivities=True, **TIGHT)
+    want = _closed(res.time)
+    for name, got in _z_columns(res).items():
+        np.testing.assert_allclose(got, want[name], rtol=0, atol=1e-11, err_msg=name)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities)[:, 0, 2], np.asarray(res.time), rtol=0, atol=1e-13
+    )
+
+
+# ── Round trips with columns ───────────────────────────────────────────────
+
+
+def _both(tmp_path, steps) -> tuple[list, list]:
+    """Each of ``steps`` on a held Simulator with columns and on today's, each
+    on a model of its own: a step is called with the model and the Simulator
+    and returns a result, or None."""
+    out: dict[str, list] = {}
+    for switches in ("held", "live"):
+        model = _load(tmp_path, _net(STEP), switches)
+        sim = _columns_sim(model, switches)
+        out[switches] = [r for step in steps if (r := step(model, sim)) is not None]
+    return out["held"], out["live"]
+
+
+def _agree(held, live, closed_kw) -> None:
+    """Each held run is its closed form, and today's is held's off the
+    crossing."""
+    assert len(held) == len(live) == len(closed_kw)
+    for h, x, kw in zip(held, live, closed_kw, strict=True):
+        _assert_closed(h, **kw)
+        _like_today(h, x, **kw)
+
+
+def test_a_parameter_set_and_set_back_with_columns(tmp_path):
+    """c to 7.3 and k_clock to 1.7, values the model has not had, and back."""
+
+    def run_at(c, k):
+        def step(model, sim):
+            _set(model, c=c, k_clock=k)
+            return sim.run(**ROWS, start="initial", **TIGHT)
+
+        return step
+
+    held, live = _both(tmp_path, [run_at(7.3, 1.7), run_at(10.0, 2.0)])
+    _agree(held, live, [{"c": 7.3, "k": 1.7}, {}])
+
+
+def test_a_reset_with_columns(tmp_path):
+    def run(model, sim):
+        return sim.run(**ROWS, **TIGHT)
+
+    def reset(model, sim):
+        model.reset()
+
+    held, live = _both(tmp_path, [run, reset, run])
+    _agree(held, live, [{}, {}])
+    first, again = (np.asarray(h.sensitivities).tobytes() for h in held)
+    assert first == again
+
+
+def test_the_clock_set_between_runs_moves_the_crossing_and_drops_T0(tmp_path):
+    """A run from T0, then the clock set to 2.7, then the clock saved where
+    it starts: the clock no longer starts at T0, so T0's column is 0, and the
+    crossing's τ in k_clock reads the start the run has. One Simulator: the
+    plan of the first run is not read for the others, though the third starts
+    from the same state as the first."""
+
+    def first(model, sim):
+        return sim.run(**ROWS, **TIGHT)
+
+    def set_clock(model, sim):
+        model.reset()
+        model.set_concentration("T()", 2.7)
+        return sim.run(**ROWS, **TIGHT)
+
+    def saved(model, sim):
+        model.reset()
+        model.set_concentration("T()", 0.5)
+        model.save_concentrations()
+        return sim.run(**ROWS, **TIGHT)
+
+    held, live = _both(tmp_path, [first, set_clock, saved])
+    _agree(held, live, [{}, {"T_s": 2.7, "reads_T0": False}, {"reads_T0": False}])
+
+
+def _bytes_of(res, name) -> bytes:
+    return np.asarray(getattr(res, name)).tobytes()
+
+
+def test_rerun_gives_the_columns_again(tmp_path):
+    model = _load(tmp_path, _net(STEP))
+    sim = _columns_sim(model)
+    _set(model, c=8.1, k_clock=1.7)
+    first = sim.run(**ROWS, start="initial", **TIGHT)
+    _set(model, c=10.0, k_clock=2.0)
+    again = first.rerun()
+    assert again.record["run"]["switches"] == "held"
+    for name in ("sensitivities", "sensitivities_ic"):
+        assert _bytes_of(again, name) == _bytes_of(first, name)
+    _assert_closed(first, c=8.1, k=1.7)
+
+
+def test_a_plan_whose_start_rows_are_not_the_runs_is_a_bug_the_run_names(tmp_path, monkeypatch):
+    """The plan's τ on a clock crossing read the clock's start rows; the run
+    checks them against the rows it seeds before it steps."""
+    original = _held_engine.HeldEngine._start_columns
+
+    def wrong(self, columns, ic, carry):
+        rows = original(self, columns, ic, carry)
+        return {i: tuple(v + 1.0 for v in row) for i, row in rows.items()}
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_start_columns", wrong)
+    model = _load(tmp_path, _net(STEP))
+    with pytest.raises(Exception, match="this is a bug in bngsim"):
+        _columns_sim(model).run(**ROWS, **TIGHT)
+
+
+def test_a_carry_with_other_columns_is_refused_as_today(tmp_path):
+    for switches in ("held", "live"):
+        model = _load(tmp_path, _net(STEP), switches)
+        _sim(model, switches, sensitivity_params=NAMES).run(t_span=(0.0, 2.0), n_points=3, **TIGHT)
+        sim = _sim(model, switches, sensitivity_params=["k1", "c"])
+        with pytest.raises(bngsim.SimulationError, match="no matching forward-sensitivity seed"):
+            sim.run(t_span=(2.0, 8.0), n_points=3, carry_sensitivities=True, **TIGHT)
+
+
+# ── Pulses whose right-hand side is infinite at an edge ───────────────────
+
+
+@pytest.mark.parametrize("a", [1.1, 1.5])
+@pytest.mark.parametrize("clock", ["time", "counter"])
+def test_an_opening_power_gives_every_column_in_closed_form(tmp_path, clock, a):
+    """``k1·s^(a-1)·(1 - s)`` from ``on``: every column, the onset's in its
+    frame, against the closed form (test_sens_comoving_onset's)."""
+    path = tmp_path / "pulse.net"
+    template = onset.TIME_NET if clock == "time" else onset.COUNTER_NET
+    path.write_text(template.format(onset=">=", a=a, height=""))
+    model = bngsim.Model.from_net(str(path))
+    sim = _sim(model, sensitivity_params=list(onset.PARAMS))
+    res = sim.run(t_span=(0.0, 40.0), n_points=41, rtol=1e-8, atol=1e-10)
+    errors = onset._worst(model, res, onset.closed_form(a, False, np.asarray(res.time)))
+    assert max(errors.values()) < 1e-5, errors
+
+
+@pytest.mark.parametrize("param", ["on", "D"])
+@pytest.mark.parametrize("shape", ["closing", "both"])
+def test_a_closing_power_gives_its_columns_exactly(tmp_path, shape, param):
+    """``(1 - s)^(a-1)`` at a = 1.1 on the counter clock: the columns that move
+    the close, in its frame, against the exact (test_comoving_closing_edge's),
+    the rows 0.01 either side of the close included."""
+    model = closing._model(tmp_path, shape, 1.1)
+    res = _sim(model, sensitivity_params=[param]).run(
+        sample_times=closing.T, rtol=1e-8, atol=1e-10
+    )
+    got = np.asarray(res.sensitivities)[:, 0, 0]
+    assert closing._worst(got, closing._exact(shape, 1.1, param)) < 5e-6
+
+
+EDGE_NET = """begin parameters
+    1 k0    0.1
+    2 k1    2.0
+    3 a     {a}
+    4 on    3.0
+    5 D     4.0
+    6 kdeg  0.3
+    7 _rateLaw1 1
+end parameters
+begin functions
+    1 s() ({clock}-on)/D
+    2 prod() k0+if({clock}>=on,if({clock}<=(on+D),k1*{shape},0),0)
+end functions
+begin species
+    1 X() 0
+    2 Tc() 0
+end species
+begin reactions
+    1 0 1 prod
+    2 1 0 kdeg
+    3 0 2 _rateLaw1
+end reactions
+begin groups
+    1 t 2
+end groups
+"""
+EDGE_SHAPES = {"opening": "(s()^(a-1))*(1-s())", "closing": "s()*((1-s())^(a-1))"}
+EDGE_TIMES = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0]
+
+
+@pytest.mark.parametrize(("shape", "a"), [("opening", 1.1), ("opening", 1.2), ("closing", 1.1)])
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_the_rows_at_a_pulses_edges_are_todays(tmp_path, clock, shape, a):
+    """Rows on the start (3) and the end (7) of a pulse whose right-hand side
+    is infinite there, where central differences are no reference: every
+    column, an initial value's included, against today's engine at rtol 1e-12,
+    and no further off at rtol 1e-8 than today's is."""
+    path = tmp_path / "edge.net"
+    path.write_text(EDGE_NET.format(a=a, clock=clock, shape=EDGE_SHAPES[shape]))
+
+    def columns(switches, rtol):
+        sim = _sim(
+            bngsim.Model.from_net(str(path)),
+            switches,
+            sensitivity_params=["on", "D", "k1"],
+            sensitivity_ic=["X()"],
+        )
+        r = sim.run(sample_times=EDGE_TIMES, rtol=rtol, atol=rtol * 1e-2, max_steps=10**6)
+        return np.concatenate(
+            [np.asarray(r.sensitivities)[:, 0, :], np.asarray(r.sensitivities_ic)[:, 0, :]], axis=1
+        )
+
+    ref = columns("live", 1e-12)
+
+    def off(got):
+        return np.abs(got - ref) / (1.0 + np.abs(ref))
+
+    held, live = off(columns("held", 1e-8)), off(columns("live", 1e-8))
+    assert held.max() < 1e-6
+    edges = [EDGE_TIMES.index(3.0), EDGE_TIMES.index(7.0)]
+    assert held[edges].max() <= 2.0 * live[edges].max() + 1e-8
+
+
+#: A window closing as ``(1 - s)^0.2``, the power written as a number. Where it
+#: is a parameter, ``(1 - s)^(a-1)``, the plan cannot tell that the law goes to
+#: 0 at the edge, and takes the close for a jump.
+SHORT_SHAPE = "s()*((1-s())^0.2)"
+#: Away from both edges at either window below.
+SHORT_TIMES = [0.0, 0.1, 0.5, 1.0, 1.5, 1.9]
+
+
+def _rounds_short(tmp_path, clock, on, width, step=False) -> bngsim.Model:
+    text = EDGE_NET.format(a=1.2, clock=clock, shape=SHORT_SHAPE)
+    if step:
+        law, last = f"k1*{SHORT_SHAPE},0),0)", "    7 _rateLaw1 1\n"
+        text = text.replace(last, f"{last}    8 T2 1.0\n    9 k2 0.7\n")
+        text = text.replace(law, f"{law}+if({clock}>T2,k2,0)")
+    model = _load(tmp_path, text, "short")
+    _set(model, on=on, D=width, **({"T2": on + width} if step else {}))
+    return model
+
+
+def _against_differences_short(tmp_path, clock, on, width, names, step=False) -> None:
+    """X's columns in ``names`` on the held engine against central differences
+    of plain runs, on rows away from both edges."""
+    res = _sim(_rounds_short(tmp_path, clock, on, width, step), sensitivity_params=names).run(
+        sample_times=SHORT_TIMES, rtol=1e-10, atol=1e-12
+    )
+    got = np.asarray(res.sensitivities)[:, 0, :]
+    for j, name in enumerate(names):
+        start = _rounds_short(tmp_path, clock, on, width, step).get_param(name)
+
+        def make(value, name=name):
+            model = _rounds_short(tmp_path, clock, on, width, step)
+            _set(model, **{name: value})
+            return model
+
+        want = _differences(make, start, SHORT_TIMES)
+        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=1e-6, err_msg=name)
+
+
+@pytest.mark.parametrize(("on", "width"), [(0.3, 0.6), (0.2, 0.5)])
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_a_singular_close_whose_end_rounds_short_gives_its_columns(tmp_path, clock, on, width):
+    """``on + D`` rounds short of the window's end in floating point: the run
+    stops at that double, where the law's base ``1 - s`` is 2.2e-16 (1.1e-16),
+    not 0. What the column of ``on`` or ``D`` gains over the rest of the way to
+    the edge, about 1e-3, is in no step. The frame that carries the column
+    across the edge has it, as ``c·(f⁻ - f⁺)``, and the column jumps by that
+    there. Without it, both columns came back about 1e-3 off at every row after
+    the edge, with no error; today's engine gives them right."""
+    _against_differences_short(tmp_path, clock, on, width, ["on", "D", "k1"])
+
+
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_a_step_on_the_double_a_singular_close_rounds_to(tmp_path, clock):
+    """A step of its own threshold ``T2`` set to that same double flips at the
+    same instant. The close's jump goes only to the columns in its frame, and
+    the step's only to the column of ``T2``. Today's engine refuses the columns
+    of ``on`` and ``D`` for the shared instant."""
+    _against_differences_short(tmp_path, clock, 0.3, 0.6, ["on", "D", "k1", "T2"], step=True)
+
+
+@pytest.mark.parametrize(
+    "shape", [SHORT_SHAPE, EDGE_SHAPES["closing"]], ids=["number", "parameter"]
+)
+@pytest.mark.parametrize(("on", "width"), [(0.1, 0.3), (0.2, 0.6)])
+def test_a_singular_close_whose_end_rounds_long_is_refused_by_name(tmp_path, shape, on, width):
+    """``on + D`` rounds past the window's end, so the run stops a double past
+    the edge, where the branch the model leaves reads ``(1 - s)^0.2`` at
+    ``1 - s = -2.2e-16``: NaN. The columns' jump there reads that branch, so
+    the run is refused by name, naming the switch; it was a ValueError from
+    the crossing record, with the power written as a number or as a parameter.
+    Today's engine fails there too."""
+    model = _load(tmp_path, EDGE_NET.format(a=1.2, clock="time()", shape=shape), "long")
+    _set(model, on=on, D=width)
+    sim = _sim(model, sensitivity_params=["on", "D", "k1"])
+    with pytest.raises(bngsim.SimulationError, match="the model leaves there") as err:
+        sim.run(sample_times=SHORT_TIMES, rtol=1e-10, atol=1e-12)
+    assert err.value.code == "solver.branch_not_finite"
+    # The value the inner switch leaves, inside the window: 1, not the 0 it sets.
+    assert "(switch 1, compare in function 'prod', = 1)" in str(err.value)
+
+
+def _seasons(tmp_path, a=1.2):
+    path = tmp_path / "seasons.net"
+    path.write_text(onset.SEASONS_NET.format(a=a))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return bngsim.Model.from_net(str(path))
+
+
+def _seasons_b(t, start, a=1.2):
+    """The pulse's integral opening at ``start``, ``B`` of ``exp(k1·D·B)``."""
+    return onset._pulse_terms(t, a, start)[0]
+
+
+def _seasons_exact(t, a=1.2) -> dict:
+    """As test_sens_comoving_onset's, onsets at 100 and 365 + 132."""
+    k0, k1, D = 0.01, 0.05, onset.D
+    B1, pulse1, dB1, _ = onset._pulse_terms(t, a, 100.0)
+    B2, pulse2, dB2, _ = onset._pulse_terms(t, a, 497.0)
+    X = np.exp(k0 * t + k1 * D * (B1 + B2))
+    return {
+        "k0": X * t,
+        "d1": X * (-k1 * pulse1),
+        "d2": X * (-k1 * pulse2),
+        "a": X * (k1 * D * (dB1 + dB2)),
+    }
+
+
+@pytest.mark.parametrize(
+    "params", [["k0"], ["d1"], ["d2"], ["a"], ["k0", "d1", "d2", "a"]], ids=lambda p: "-".join(p)
+)
+def test_an_onset_a_year_selection_chooses_gives_its_columns(tmp_path, params):
+    """SIR_v4's shape: ``start = if(t < 365, d1, 365 + d2)`` on the day
+    counter, a pulse ``s^0.2`` from it. In the held copy the selection reads a
+    branch slot; each side of it is a plain onset, with a case for d1 on one
+    and for d2 on the other. The column a slot's other side reads is 0 on this
+    one, not ``0·∞`` at the onset (d2's at 100, d1's at 497), and ``a``'s
+    ``s^0.2·ln s`` is 0 at the second onset as at the first. Alone, d1 enters
+    and leaves its frame between output rows, which CVODES is never let step
+    past."""
+    model = _seasons(tmp_path)
+    res = _sim(model, sensitivity_params=params).run(
+        t_span=(0.0, 700.0), n_points=701, rtol=1e-8, atol=1e-10
+    )
+    exact = _seasons_exact(np.asarray(res.time))
+    errors = onset._worst(model, res, {p: exact[p] for p in params}, params=tuple(params))
+    assert max(errors.values()) < 1e-5, errors
+
+
+# Tolerances and row counts at which the day counter comes to an onset a double
+# short of it, where the pulse's s^0.2 is NaN: each was refused on macOS or on
+# Linux before the run moved the counter there.
+SHORT_ONSETS = [
+    (1e-8, 351),
+    (1e-8, 700),
+    (1e-8, 701),
+    (1e-8, 1401),
+    (1e-7, 701),
+    (1e-7, 1401),
+    (3e-8, 1401),
+]
+SEASONS_PARAMS = [[], ["d2"], ["k0", "d1", "d2", "a"]]
+
+
+def _seasons_run(tmp_path, params, rtol, n, a=1.2):
+    model = _seasons(tmp_path, a)
+    kw = {"sensitivity_params": params} if params else {}
+    return model, _sim(model, **kw).run(
+        t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+    )
+
+
+def _moved_values(monkeypatch, move) -> None:
+    """Has the plan give ``move(v)`` for each clock value ``v`` it lists."""
+    original = _held_engine.HeldEngine._work_out
+
+    def moved(self, *args):
+        plan = original(self, *args)
+        instants = plan.instants
+        for instant in instants:
+            instant.clock_values = [move(v) for v in instant.clock_values]
+        plan.instants = instants
+        return plan
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", moved)
+
+
+@pytest.mark.parametrize("params", SEASONS_PARAMS, ids=lambda p: "-".join(p) or "plain")
+def test_a_clock_integrated_short_of_an_onset_is_moved_onto_it(tmp_path, params):
+    """The schedule has the day counter at 100 and at 497 on the instants it
+    opens a pulse on (contract D7), and the branch inside the pulse is set
+    there. The integrated counter can stand a double short, 496.99999999999994,
+    where ``s = (t - start)/D`` is below 0 and ``s^0.2`` is NaN. The run moves
+    the counter to where the schedule has it, within one instant of where it
+    stood, and goes on: each run gives the closed form, its columns too, to
+    within 500 times its tolerance (the most any of them is off by is about
+    210 times it, X over 700 days of growth)."""
+    for rtol, n in SHORT_ONSETS:
+        model, res = _seasons_run(tmp_path, params, rtol, n)
+        t = np.asarray(res.time)
+        exact = _seasons_exact(t)
+        x = np.asarray(res.species)[:, list(model.species_names).index("X()")]
+        want = np.exp(0.01 * t + 0.05 * onset.D * (_seasons_b(t, 100.0) + _seasons_b(t, 497.0)))
+        assert np.max(np.abs(x / want - 1.0)) < 500 * rtol, (rtol, n)
+        if params:
+            errors = onset._worst(model, res, {p: exact[p] for p in params}, params=tuple(params))
+            assert max(errors.values()) < 500 * rtol, (rtol, n, errors)
+
+
+def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch):
+    """With the plan's value of the counter at each instant 1e-6 of it past
+    where the counter is (as though the run had drifted), no run moves the
+    counter there: where the counter comes to an onset short of it, the run is
+    refused by name, as such runs were before the engine moved any clock."""
+    _moved_values(monkeypatch, lambda v: v * (1.0 + 1e-6))
+    refused = []
+    for params in reversed(SEASONS_PARAMS):
+        for rtol, n in SHORT_ONSETS:
+            try:
+                _seasons_run(tmp_path, params, rtol, n)
+            except bngsim.SimulationError as err:
+                assert err.code == "solver.branch_not_finite", err
+                assert "is not finite at t = " in str(err), err
+                refused.append((tuple(params), rtol, n))
+    assert refused
+
+
+def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):
+    """With ``a = 2`` the pulse opens as ``s·(1 - s)``, defined a double before
+    its onset too. With the plan's value of the counter at each instant moved
+    two doubles up, within one instant of where the counter stands, every run
+    gives the same rows to the bit: the counter is moved only where the side
+    just set is not defined at it."""
+    first = [_seasons_run(tmp_path, [], rtol, n, a=2.0)[1] for rtol, n in SHORT_ONSETS]
+    _moved_values(monkeypatch, lambda v: np.nextafter(np.nextafter(v, np.inf), np.inf))
+    for (rtol, n), want in zip(SHORT_ONSETS, first, strict=True):
+        got = _seasons_run(tmp_path, [], rtol, n, a=2.0)[1]
+        assert np.asarray(got.species).tobytes() == np.asarray(want.species).tobytes(), (rtol, n)
+
+
+# Runs that end on an onset: (end, rtol, rows). Here, (100, 1e-7, 101),
+# (100, 1e-8, 51), (100, 1e-6, 101) and (497, 3e-8, 401) bring the counter to
+# their last row a double short of it.
+LAST_ROW_ONSETS = [
+    (100.0, 1e-7, 101),
+    (100.0, 1e-7, 201),
+    (100.0, 1e-8, 51),
+    (100.0, 1e-8, 101),
+    (100.0, 3e-8, 401),
+    (100.0, 1e-6, 101),
+    (497.0, 1e-7, 101),
+    (497.0, 1e-8, 51),
+    (497.0, 3e-8, 401),
+    (497.0, 1e-6, 101),
+]
+
+
+def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tmp_path):
+    """A run to day 100 or 497 ends on an instant: the pulse is open in its
+    last row (D1 (a)), and nothing is integrated after it, so the flows there
+    are not checked (D8). With the counter integrated a double short,
+    99.99999999999999, that row's ``k()`` would be NaN, with no error. The run
+    moves the counter onto the onset as at any other instant: each last row
+    is finite, with the counter on the onset or past it, and ``k()`` there is
+    ``k0 + k1·s^0.2·(1 - s)`` at that counter."""
+    for end, rtol, n in LAST_ROW_ONSETS:
+        model = _seasons(tmp_path)
+        res = _sim(model).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)
+        species = np.asarray(res.species)[-1]
+        functions = np.asarray(res.expressions)[-1]
+        assert np.all(np.isfinite(species)) and np.all(np.isfinite(functions)), (end, rtol, n)
+        counter = species[list(model.species_names).index("counter()")]
+        assert counter >= end, (end, rtol, n, counter)
+        s = (counter - end) / onset.D
+        k = functions[list(res.expression_names).index("k")]
+        assert k == pytest.approx(0.01 + 0.05 * s**0.2 * (1.0 - s), rel=1e-9), (end, rtol, n)
+
+
+@pytest.mark.parametrize(
+    ("clocks", "values", "named"),
+    [([99], [497.0], "names clock species 99"), ([1], [], "has 0 clock values for 1 clocks")],
+    ids=["no-such-species", "no-value"],
+)
+def test_a_plan_whose_clocks_are_not_the_models_is_a_bug_the_run_names(
+    tmp_path, monkeypatch, clocks, values, named
+):
+    """The run reads the clocks an instant lists before it steps."""
+    original = _held_engine.HeldEngine._work_out
+
+    def wrong(self, *args):
+        plan = original(self, *args)
+        instants = plan.instants
+        instants[0].clocks = clocks
+        instants[0].clock_values = values
+        plan.instants = instants
+        return plan
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", wrong)
+    with pytest.raises(Exception, match=named):
+        _seasons_run(tmp_path, [], 1e-8, 701)
+
+
+# ── Frames the held copy has where today's engine has no case ─────────────
+
+
+def _differences(make, start, times, h=1e-4):
+    """dX/dparam from plain runs at rtol 1e-12 of ``make(value)``, two steps
+    and extrapolated."""
+
+    def x(value):
+        run = bngsim.Simulator(make(value), method="ode").run(
+            sample_times=list(times), rtol=1e-12, atol=1e-14, timeout=120
+        )
+        return np.asarray(run.species)[:, 0]
+
+    coarse = (x(start + h) - x(start - h)) / (2 * h)
+    fine = (x(start + h / 2) - x(start - h / 2)) / h
+    return (4 * fine - coarse) / 3
+
+
+def _held_column(model, param, times):
+    res = _sim(model, sensitivity_params=[param]).run(
+        sample_times=list(times), rtol=1e-8, atol=1e-10, timeout=120
+    )
+    return np.asarray(res.sensitivities)[:, 0, 0]
+
+
+def _second_window(tmp_path: Path, on: float):
+    """The window of ``on``, and a second whose onset ``if(t<tsw,on,on2)+10``
+    chooses (test_power_edge_without_a_case's)."""
+    chosen = "(if(t<tsw,on,on2)+10)"
+    text = (
+        no_case._text(("closing", "on", "D", (("on2", 30.0), ("tsw", 20.0))), 1.1, on=on)
+        .replace(
+            "end functions",
+            f"    3 s2() (t-{chosen})/D\n"
+            f"    4 prod2() if(t>={chosen},if(t<=({chosen}+D),k1*s2()*((1-s2())^(a-1)),0),0)\n"
+            "end functions",
+        )
+        .replace("end reactions", "    4 0 1 prod2\nend reactions")
+    )
+    return no_case._load(tmp_path, text)
+
+
+SECOND_WINDOW_TIMES = [
+    *(0.0, 2.0, 4.0, 5.5, 6.75, 6.99, 7.01, 10.0),
+    *(12.0, 14.0, 16.5, 16.99, 17.01, 20.0),
+]
+
+HELD_FRAMES = {
+    # name: (model at a value, the parameter, its value, the rows)
+    "a season-chosen onset at a = 1.1": (
+        lambda tmp, v: no_case._model(tmp, no_case.SEASONS, 1.1, on=v),
+        "on",
+        3.0,
+        no_case.T,
+    ),
+    "a season-chosen onset at a = 1.5": (
+        lambda tmp, v: no_case._model(tmp, no_case.SEASONS, 1.5, on=v),
+        "on",
+        3.0,
+        no_case.T,
+    ),
+    "a season-chosen onset in a model with no case at all": (
+        lambda tmp, v: no_case._model(tmp, no_case.NO_CASE_SEASONS, 1.1, on=v),
+        "on",
+        3.0,
+        no_case.T,
+    ),
+    "a second window whose onset a season chooses": (
+        _second_window,
+        "on",
+        3.0,
+        SECOND_WINDOW_TIMES,
+    ),
+    "a base that is 0 where a parameter switches it on": (
+        lambda tmp, v: no_case._switched_on(0.0, v),
+        "t0",
+        3.3,
+        no_case.T,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(HELD_FRAMES))
+def test_a_frame_the_held_copy_has_and_today_has_not(tmp_path, case):
+    """Today's engine refuses these columns by name: the edge's time is read
+    through a condition on a parameter (``t < tsw``, ``time < t0``), which no
+    shift of its clock carries. The held copy reads that condition as a branch
+    slot, fixed between its crossings, and on each side of it the law is a
+    plain window whose column has its frame."""
+    make, param, value, times = HELD_FRAMES[case]
+    got = _held_column(make(tmp_path, value), param, times)
+    want = _differences(lambda v: make(tmp_path, v), value, times)
+    assert no_case._worst(got, want) < 5e-6
+
+
+def _step_on_the_close(tmp_path, shape, tj):
+    """test_comoving_closing_edge's window at a = 1.1, with ``if(t >= tj,
+    1.5, 0)`` beside it."""
+    text = closing.NET.replace("    8 tmid  {tmid}", f"    8 tmid  {{tmid}}\n    9 tj {tj!r}")
+    text = text.format(
+        a=1.1,
+        close="<=",
+        shape=closing.SHAPES[shape][0],
+        extra="+if(t>=tj,1.5,0)",
+        tmid=5.0,
+        on=closing.ON,
+    )
+    path = tmp_path / "m.net"
+    path.write_text(text)
+    return bngsim.Model.from_net(path)
+
+
+@pytest.mark.parametrize("param", ["on", "D"])
+@pytest.mark.parametrize("shape", ["closing", "both"])
+def test_a_step_on_the_closing_edge_gives_the_exact_columns(tmp_path, shape, param):
+    """``if(t >= tj, 1.5, 0)`` with tj on the close. Today's engine tells two
+    crossings on one instant apart by nudged probes that read the closing
+    power a hair from its zero, and refuses the column (issue #949). Held
+    places both from the schedule and reads no nudged probe (contract G5): the
+    step moves with neither parameter, and the window's exact is X's."""
+    res = _sim(_step_on_the_close(tmp_path, shape, 7.0), sensitivity_params=[param]).run(
+        sample_times=closing.T, rtol=1e-8, atol=1e-10
+    )
+    got = np.asarray(res.sensitivities)[:, 0, 0]
+    assert closing._worst(got, closing._exact(shape, 1.1, param)) < 5e-6
+
+
+# ── Two singular edges on one instant ──────────────────────────────────────
+
+#: Two windows that close at t = 7 as ``(1 - s)^(a - 1)``, a = 1.1, each with
+#: parameters of its own: on + D = 3 + 4 and on2 + D2 = 6 + 1.
+WINDOWS = (
+    "k0+if(time()>=on,if(time()<=(on+D),k1*s()*((1-s())^(a-1)),0),0)"
+    "+if(time()>=on2,if(time()<=(on2+D2),k1*s2()*((1-s2())^(a-1)),0),0)"
+)
+TWO_EDGES = f"""begin parameters
+    1 k0    0.1
+    2 k1    2.0
+    3 a     1.1
+    4 on    3.0
+    5 D     4.0
+    6 kdeg  0.3
+    7 on2   6.0
+    8 D2    1.0
+end parameters
+begin functions
+    1 s() (time()-on)/D
+    2 s2() (time()-on2)/D2
+    3 prod() {WINDOWS}
+end functions
+begin species
+    1 X() 0.2
+end species
+begin reactions
+    1 0 1 prod
+    2 1 0 kdeg
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+#: The second window opens at t = 7 instead, where the first closes, as
+#: ``s2·(1 - s2)^(a - 1)``: a power that is regular at its opening.
+OPEN_ON_CLOSE = TWO_EDGES.replace("    7 on2   6.0", "    7 on2   7.0")
+#: The second window opens at t = 7 as the standard pulse ``s2^(a - 1)·(1 - s2)``
+#: instead: a power singular at its opening, where the first closes.
+SINGULAR_OPEN_ON_CLOSE = OPEN_ON_CLOSE.replace(
+    "k1*s2()*((1-s2())^(a-1))", "k1*(s2()^(a-1))*(1-s2())"
+)
+#: The first window as the standard pulse, singular where it opens at t = 3
+#: and regular where it closes at 7, and the second over (2, 7), singular
+#: where it closes at 7: nothing crosses between 3 and 7.
+RUN_ON = (
+    TWO_EDGES.replace("k1*s()*((1-s())^(a-1))", "k1*(s()^(a-1))*(1-s())")
+    .replace("    7 on2   6.0", "    7 on2   2.0")
+    .replace("    8 D2    1.0", "    8 D2    5.0")
+)
+#: RUN_ON with a switch at t = 5 that only an output reads: the run does not
+#: restart there, and the frame entered at 3 runs on through it to 7.
+RUN_ON_PAST_AN_OUTPUT = RUN_ON.replace(
+    "    8 D2    5.0\n", "    8 D2    5.0\n    9 tout  5.0\n"
+).replace("    3 prod() ", "    3 outf() if(time()>tout,1,0)\n    4 prod() ")
+#: RUN_ON, and RUN_ON_PAST_AN_OUTPUT, with a narrow Gaussian pulse at t = 4,
+#: whose stop restarts the run and ends every frame.
+RUN_ON_PAST_A_PULSE, RUN_ON_PAST_AN_OUTPUT_AND_A_PULSE = (
+    text.replace(
+        "end parameters", f"    {n} tp    4.0\n    {n + 1} wp    0.01\nend parameters"
+    ).replace(
+        "k1*s2()*((1-s2())^(a-1)),0),0)",
+        "k1*s2()*((1-s2())^(a-1)),0),0)+k0*exp(-((time()-tp)/wp)^2)",
+    )
+    for text, n in ((RUN_ON, 9), (RUN_ON_PAST_AN_OUTPUT, 10))
+)
+#: OPEN_ON_CLOSE on a counter clock ``T`` made at rate 1 from 0, where the
+#: generator cannot ask a power's base at a crossing.
+CLOCK_OPEN_ON_CLOSE = (
+    OPEN_ON_CLOSE.replace("time()", "Tobs")
+    .replace("    8 D2    1.0\n", "    8 D2    1.0\n    9 kc    1.0\n")
+    .replace("    1 X() 0.2\n", "    1 T() 0\n    2 X() 0.2\n")
+    .replace(
+        "    1 0 1 prod\n    2 1 0 kdeg\n",
+        "    1 0 1 kc\n    2 0 2 prod\n    3 2 0 kdeg\n",
+    )
+    .replace("    1 Xobs 1\n", "    1 Tobs 1\n    2 Xobs 2\n")
+)
+TWO_EDGES_T = [0.0, 2.0, 2.5, 3.5, 5.0, 6.5, 6.9, 7.5, 7.9, 8.5, 10.0]
+
+
+def _two_edges_x(tmp_path, text, **values) -> np.ndarray:
+    model = _load(tmp_path, text, "two_edges")
+    _set(model, **values)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = bngsim.Simulator(model, method="ode").run(
+            sample_times=TWO_EDGES_T, rtol=1e-12, atol=1e-14
+        )
+    return np.asarray(res.species)[:, 0]
+
+
+def _against_central_differences(tmp_path, text, names) -> None:
+    """X's columns in ``names`` against central differences, on rows away
+    from every crossing (3, 7, and 8 where the second window closes)."""
+    model = _load(tmp_path, text, "two_edges")
+    values = {name: model.get_param(name) for name in names}
+    res = _sim(model, sensitivity_params=list(names)).run(
+        sample_times=TWO_EDGES_T, rtol=1e-10, atol=1e-12
+    )
+    got = np.asarray(res.sensitivities)[:, 0, :]
+    for j, name in enumerate(names):
+        h = 1e-5 * values[name]
+        want = (
+            _two_edges_x(tmp_path, text, **{name: values[name] + h})
+            - _two_edges_x(tmp_path, text, **{name: values[name] - h})
+        ) / (2 * h)
+        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=2e-6, err_msg=name)
+
+
+@pytest.mark.parametrize(
+    ("text", "param"),
+    [
+        (TWO_EDGES, "D2"),
+        (TWO_EDGES, "on2"),
+        (TWO_EDGES, "D"),
+        (TWO_EDGES, "on"),
+        (OPEN_ON_CLOSE, "on2"),
+        (SINGULAR_OPEN_ON_CLOSE, "D"),
+        (SINGULAR_OPEN_ON_CLOSE, "on"),
+        (CLOCK_OPEN_ON_CLOSE, "D"),
+        (RUN_ON, "on"),
+        (RUN_ON_PAST_AN_OUTPUT, "on"),
+    ],
+    ids=[
+        "D2",
+        "on2",
+        "D",
+        "on",
+        "opening-on2",
+        "singular-opening-D",
+        "singular-opening-on",
+        "clock-D",
+        "run-on-on",
+        "run-on-past-an-output-on",
+    ],
+)
+def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text, param):
+    """A column of one window's parameter is in that window's frame at t = 7,
+    which takes its own power out of the column and leaves the other's in it,
+    unbounded: dX/dD2 came back -0.04 for 0.38, with no error. It is refused
+    by name, ahead of the run. Today's engine refuses every column in a frame
+    at a closing edge that shares its instant with another switch. So is the
+    column of the second window's onset where it opens on the first's close:
+    its case is entered ahead of the opening, which moves at that case's rate,
+    and keeps the closing power (today's engine makes no progress there). And
+    so are the closing window's columns where the second window opens on its
+    close through a singular power: their frame is entered again at t = 7, and
+    runs on after it with the opening power in it. On a counter clock the
+    generator cannot ask a power's base at the crossing, and takes the second
+    window's regular power to be at its edge there too; today's engine
+    refuses that column as well. And so is the column of a window's onset
+    whose frame, entered where it opens through a singular power, runs on to
+    its regular close, which it moves at its rate, where the other window
+    closes through a singular power: unrefused, that run makes no progress
+    short of t = 7. A switch between the two that only an output reads does
+    not end that frame: unrefused, the column came back 18% off after t = 7,
+    with no error."""
+    sim = _sim(_load(tmp_path, text, "two_edges"), sensitivity_params=["k1", param])
+    with pytest.raises(
+        bngsim.SensitivityRefusedForParametersError,
+        match=f"column of parameter '{param}'.*Another switch at the same time is the edge",
+    ):
+        sim.run(sample_times=TWO_EDGES_T, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [RUN_ON_PAST_A_PULSE, RUN_ON_PAST_AN_OUTPUT_AND_A_PULSE],
+    ids=["pulse", "output-and-pulse"],
+)
+def test_a_pulse_between_ends_the_frame_that_would_run_on(tmp_path, text):
+    """In RUN_ON, the column of ``on`` is refused: its frame from t = 3 runs on
+    to t = 7. A smooth pulse's stop between restarts the run and ends that
+    frame, so the column reaches t = 7 in no frame and is given, right, with
+    a switch that only an output reads between too."""
+    _against_central_differences(tmp_path, text, ["on", "k1"])
+
+
+def test_columns_in_no_frame_beside_two_singular_edges_are_given(tmp_path):
+    """k1 and a move neither edge, so no frame is entered for them, and their
+    columns are right."""
+    _against_central_differences(tmp_path, TWO_EDGES, ["k1", "a"])
+
+
+def test_a_regular_opening_on_a_singular_close_keeps_the_frame(tmp_path):
+    """Where the second window opens on the first's close, its power is
+    regular there, and the first window's columns, in its frame across t = 7,
+    keep nothing unbounded: they are given, and right. Today's engine refuses
+    them for the shared instant."""
+    _against_central_differences(tmp_path, OPEN_ON_CLOSE, ["D", "on", "k1"])
+
+
+def test_a_singular_opening_on_a_singular_close_gives_the_opening_columns(tmp_path):
+    """Where the second window opens on the first's close through a power
+    singular there, the column of its onset enters its frame at t = 7 and runs
+    in it after the instant, where the first window's closing power is off:
+    the frame keeps nothing unbounded, and the column is given, and right.
+    Today's engine fails it, with a right-hand side that is not finite at
+    t = 7."""
+    _against_central_differences(tmp_path, SINGULAR_OPEN_ON_CLOSE, ["on2", "k1"])
+
+
+# ── A law over many branch slots ───────────────────────────────────────────
+
+#: m15's law on the clock, ``U()·Lambda()·P()``: Z is made at l0·q0 while the
+#: clock is in [s1, s2) and at l1·q1 while it is in [s2, s3). Its selections
+#: read nine branch slots in the held copy, which cut the law into 26 cells.
+MANY_SLOTS = """begin parameters
+    1 T0       0.5
+    2 k_clock  2
+    3 s1       2.7
+    4 s2       6.9
+    5 s3       10.7
+    6 l0       0.5
+    7 l1       1.5
+    8 q0       0.3
+    9 q1       0.6
+end parameters
+begin functions
+    1 U() if((Tobs>s1),1,0)
+    2 Lambda() if(((Tobs>=s1)&&(Tobs<s2)),l0,if(((Tobs>=s2)&&(Tobs<s3)),l1,0))
+    3 P() if(((Tobs>=s1)&&(Tobs<s2)),q0,if(((Tobs>=s2)&&(Tobs<s3)),q1,0))
+    4 f() (U()*Lambda())*P()
+end functions
+begin species
+    1 T() T0
+    2 Z() 0
+end species
+begin reactions
+    1 0 1 k_clock
+    2 0 2 f
+end reactions
+begin groups
+    1 Tobs 1
+end groups
+"""
+MANY_SLOTS_PARAMS = ["s1", "s2", "s3", "l0", "q1", "T0"]
+
+# The build and the run in a process of their own: before the fix the build
+# never returned, and a test in this process would hold its worker with it.
+_MANY_SLOTS_SCRIPT = """\
+import json, sys, warnings
+import bngsim
+import numpy as np
+warnings.simplefilter("ignore")
+model = bngsim.Model.from_net(sys.argv[1])
+sim = bngsim.Simulator(
+    model, method="ode", switches="held", sensitivity_params=sys.argv[2].split(",")
+)
+res = sim.run(t_span=(0.0, 6.0), n_points=25, rtol=1e-10, atol=1e-12)
+print(json.dumps({
+    "analytic": sim.has_analytic_sens_rhs,
+    "time": list(res.time),
+    "Z": np.asarray(res.sensitivities)[:, 1, :].tolist(),
+}))
+"""
+
+
+def _many_slots_exact(t) -> np.ndarray:
+    """Z's columns in MANY_SLOTS_PARAMS' order. The clock reaches s_i at
+    t_i = (s_i - T0)/k, so Z's rate steps by a = l0·q0 at t1, by b - a at t2
+    and by -b at t3, with b = l1·q1."""
+    k, T0, l0, l1, q0, q1 = 2.0, 0.5, 0.5, 1.5, 0.3, 0.6
+    t1, t2, t3 = ((s - T0) / k for s in (2.7, 6.9, 10.7))
+    a, b = l0 * q0, l1 * q1
+
+    def past(ti: float) -> np.ndarray:
+        return (t > ti).astype(float)
+
+    return np.column_stack(
+        [
+            -a / k * past(t1),
+            (a - b) / k * past(t2),
+            b / k * past(t3),
+            q0 * (np.clip(t, t1, t2) - t1),
+            l1 * (np.clip(t, t2, t3) - t2),
+            (a * past(t1) - (a - b) * past(t2) - b * past(t3)) / k,
+        ]
+    )
+
+
+def test_a_law_over_many_slots_builds_and_gives_its_columns_in_closed_form(tmp_path):
+    """Each cell of the slots is differentiated on its own and the cells
+    joined after. Differentiating the joined law made sympy join every two
+    neighbouring cells whose derivatives agree, and put the ``Or`` of their
+    conditions in conjunctive normal form: this build did not return within
+    90 s, and m15's and person_v1's not within 300. It takes about 0.3 s."""
+    path = tmp_path / "many_slots.net"
+    path.write_text(MANY_SLOTS)
+    env = {**os.environ, "BNGSIM_CODEGEN_CACHE_DIR": str(tmp_path / "cache")}
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", _MANY_SLOTS_SCRIPT, str(path), ",".join(MANY_SLOTS_PARAMS)],
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the build did not return within 60 s")
+    assert out.returncode == 0, out.stderr[-4000:]
+    report = json.loads(out.stdout.strip().splitlines()[-1])
+    assert report["analytic"]
+    exact = _many_slots_exact(np.asarray(report["time"]))
+    np.testing.assert_allclose(np.asarray(report["Z"]), exact, rtol=0, atol=1e-8)
+
+
+# ── Refused as today ───────────────────────────────────────────────────────
+
+
+def test_a_column_that_moves_an_edge_with_no_case_is_refused_as_today(tmp_path):
+    """``on/(wc + wb - wa)``: the edge's time is not plain in wb, and there is
+    no case for it."""
+    no_case._refused(no_case._model(tmp_path, "quotient", 1.1), "wb", switches="held")
+
+
+def test_a_restart_too_close_before_a_singular_edge_is_refused_as_today(tmp_path):
+    """A step 1e-12 before the close: the column cannot enter its frame
+    there."""
+    sim = _sim(_step_on_the_close(tmp_path, "closing", 7.0 - 1e-12), sensitivity_params=["D"])
+    with pytest.raises(Exception, match="before a switch time.*forcing is unbounded there"):
+        sim.run(sample_times=closing.T, rtol=1e-8, atol=1e-10)
