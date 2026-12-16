@@ -311,6 +311,7 @@ class _Build:
     # ...and the operations each marked side feeds, as written.
     past_texts: dict[tuple[int, int], set[str]] = field(default_factory=dict)
     held_g: dict[int, Node] = field(default_factory=dict)
+    held_probe: dict[int, Node] = field(default_factory=dict)
     trees: dict[str, Node] = field(default_factory=dict)
 
     # ── names ──
@@ -380,6 +381,8 @@ class _Build:
             if parts:
                 out = self._held_node(node, kids, parts)
             if truth is not None:
+                self.held_g[truth.id] = out
+                self.held_probe[truth.id] = If(out, _ONE, _ZERO)
                 out = _slot(self.slots[truth.id].name)
             elif isinstance(node, If) and path in deciding:
                 # An `if` its truth slot stands for reads neither arm, and
@@ -402,14 +405,26 @@ class _Build:
                     self.held_g[s.id] = _minus(a, z)
                 elif op in ("<", "<="):
                     self.held_g[s.id] = _minus(z, a)
+            elif c in ("equal", "not_equal"):
+                self.held_g[s.id] = _minus(kids[0], kids[1])
             return b[0]
         if c in _VALUED:
+            s = parts[0]
+            if c == "roundn":
+                self.held_g[s.id] = Arith("*", kids[0], Arith("^", Num("10"), kids[1]))
+            else:
+                self.held_g[s.id] = kids[0]
             return b[0]
         if c == "frac":
+            self.held_g[parts[0].id] = kids[0]
             return Arith("-", kids[0], b[0])
         if c == "mod":
+            self.held_g[parts[0].id] = Arith("/", kids[0], kids[1])
             return Arith("-", kids[0], Arith("*", b[0], kids[1]))
         if c == "inrange":
+            lo, v, hi = kids
+            self.held_g[parts[0].id] = _minus(v, lo)
+            self.held_g[parts[1].id] = _minus(hi, v)
             return Arith("*", b[0], b[1])
         if c == "abs":
             (u,) = kids
@@ -444,8 +459,18 @@ class _Build:
             return _iff(b[0], outer[0], outer[1])
         if c == "iclamp":
             lo, v, hi = kids
+            self.held_g[parts[0].id] = _minus(v, lo)
+            self.held_g[parts[1].id] = _minus(hi, v)
+            self.held_g[parts[2].id] = _minus(Arith("+", lo, hi), Arith("*", Num("2"), v))
             return _iff(Arith("*", b[0], b[1]), _iff(b[2], lo, hi), v)
         if c == "table":
+            if isinstance(node, TableFunction):
+                idx_node: Node = kids[0] if kids else Time()
+            else:
+                assert isinstance(node, Call)
+                t = self.tables[node.name]
+                idx_node = Time() if t.index is None else Sym(t.index)
+            self.held_g[parts[0].id] = idx_node
             return self._held_table(node, kids, b[0])
         raise HeldCopyError(f"no held form for a switch on {c}")
 
@@ -536,9 +561,37 @@ class _Build:
             )
         return out
 
+    def _func_moves(self, name: str, seen: frozenset[str] = frozenset()) -> bool:
+        """Whether function ``name``'s held body reads anything a run moves
+        between crossings (time, an observable or a species): a function like
+        ``st() = if(Tobs < 10, on, on2)`` reads only parameters and its branch
+        slot in the held copy, so it stays constant between crossings."""
+        if name in seen or name in self.opening:
+            return True
+        if name not in self.function_text:
+            return False
+        tree = self.final(name)
+        slots = {sl.name for sl in self.slots.values()}
+        stack = [tree]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, Time):
+                return True
+            if isinstance(n, TableFunction) and n.index is None:
+                return True
+            if _is_name(n) and n.name not in slots:
+                if n.name in self.function_text:
+                    if self._func_moves(n.name, seen | {name}):
+                        return True
+                elif n.name not in self.parameters:
+                    return True
+            stack.extend(n.children)
+        return False
+
     def _leaves(self, g: Node) -> set[tuple]:
         """The quantities a residual reads that a run moves: names that are
-        not parameters (nor slots, which hold between crossings), and time."""
+        not parameters (nor slots, nor functions whose held body reads only
+        parameters and slots, which hold between crossings), and time."""
         slots = {sl.name for sl in self.slots.values()}
         out: set[tuple] = set()
         stack = [g]
@@ -546,12 +599,12 @@ class _Build:
             n = stack.pop()
             if isinstance(n, Time):
                 out.add(("time",))
-            elif (
-                _is_name(n)
-                and n.name not in slots
-                and (n.name not in self.parameters or n.name in self.function_text)
-            ):
-                out.add(("name", n.name))
+            elif _is_name(n) and n.name not in slots:
+                if n.name in self.function_text:
+                    if self._func_moves(n.name):
+                        out.add(("name", n.name))
+                elif n.name not in self.parameters:
+                    out.add(("name", n.name))
             stack.extend(n.children)
         return out
 
@@ -888,7 +941,17 @@ class HeldModel:
     made from. ``model`` is the held copy, a :class:`bngsim.Model`; ``slots``
     are its branch slots, in the order :meth:`set_branches` takes them."""
 
-    def __init__(self, model, held_core, table: SwitchTable, slots, refusals, live_core):
+    def __init__(
+        self,
+        model,
+        held_core,
+        table: SwitchTable,
+        slots,
+        refusals,
+        live_core,
+        held_residuals: dict[int, Node] | None = None,
+        held_probes: dict[int, Node] | None = None,
+    ):
         from ._model import Model
 
         self.source = model
@@ -897,6 +960,8 @@ class HeldModel:
         self.refusals: tuple[Refusal, ...] = tuple(refusals)
         self.model = Model(held_core)
         self._live = live_core
+        self.held_residuals: dict[int, Node] = dict(held_residuals or {})
+        self.held_probes: dict[int, Node] = dict(held_probes or {})
 
     # ── b ──
 
@@ -935,12 +1000,18 @@ class HeldModel:
         refused while the state is past it, and on it where ``flows``, the
         right-hand side, are not all finite. A branch read at its surface
         past it is refused there only where ``flows``, the right-hand side,
-        are not all finite."""
+        are not all finite.
+
+        When the state sits on a surface and the right-hand side is not finite,
+        the refusal names the switch whose branch actually caused the
+        non-finite value, not merely the first switch sitting on its surface
+        (PR #2302 review, #2055)."""
         if not self.refusals:
             return
         late = flows is not None and not all(math.isfinite(v) for v in flows)
         b = self.branches
         values = None
+        late_hits: list[tuple[Refusal, int, float]] = []
         for r in self.refusals:
             if not r.on_surface and not late:
                 continue
@@ -952,13 +1023,45 @@ class HeldModel:
             g = values[r.probe]
             if r.on_surface:
                 past = (side == 0 and g < 0) or (side == 1 and g > 0)
-                hit = past or (g == 0 and late)
+                if past:
+                    raise self._refusal(r, side, t, g)
+                if g == 0 and late:
+                    late_hits.append((r, side, g))
             elif side == 0:
-                hit = g <= 0 if r.holds == ">" else g < 0
+                if g <= 0 if r.holds == ">" else g < 0:
+                    late_hits.append((r, side, g))
             else:
-                hit = g > 0 if r.holds == ">" else g >= 0
-            if hit:
-                raise self._refusal(r, side, t, g)
+                if g > 0 if r.holds == ">" else g >= 0:
+                    late_hits.append((r, side, g))
+        if not late_hits:
+            return
+        # Isolate the switch whose held branch actually gave the non-finite RHS.
+        y_list = [float(v) for v in y]
+        t_f = float(t)
+        core = self.model._core
+        try:
+            # First: does flipping a single candidate make the RHS finite?
+            for r, side, g in late_hits:
+                trial = list(b)
+                trial[r.slot] = 0.0 if b[r.slot] != 0 else 1.0
+                core._set_branch_values(trial)
+                if all(math.isfinite(v) for v in core._eval_rhs(t_f, y_list)):
+                    raise self._refusal(r, side, t, g)
+            # Second: if multiple branches are simultaneously non-finite, keep
+            # only one candidate on its marked side and flip the others away.
+            if len(late_hits) > 1:
+                for idx, (r, side, g) in enumerate(late_hits):
+                    trial = list(b)
+                    for jdx, (other, _, _) in enumerate(late_hits):
+                        if jdx != idx:
+                            trial[other.slot] = 0.0 if b[other.slot] != 0 else 1.0
+                    core._set_branch_values(trial)
+                    if not all(math.isfinite(v) for v in core._eval_rhs(t_f, y_list)):
+                        raise self._refusal(r, side, t, g)
+        finally:
+            core._set_branch_values(b)
+        r, side, g = late_hits[0]
+        raise self._refusal(r, side, t, g)
 
     def _refusal(self, r: Refusal, side: int, t: float, g: float) -> SimulationError:
         s = self.table[r.switch]
@@ -1089,4 +1192,6 @@ def held_model(model) -> HeldModel:
     held_core = core._held_copy([s.name for s in slots], functions, params)
     live = core.clone()
     live._set_probes(probes)
-    return HeldModel(model, held_core, table, slots, refusals, live)
+    return HeldModel(
+        model, held_core, table, slots, refusals, live, build.held_g, build.held_probe
+    )

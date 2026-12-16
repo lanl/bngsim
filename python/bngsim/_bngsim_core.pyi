@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldFlip', 'HeldInstant', 'HeldPlan', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -40,6 +40,21 @@ class CvodeSimulator:
         """
         What the non-finite retry put back on the trajectory the last run that returned left, one byte per species, for a run that continues it.
         """
+class HeldDependent:
+    in_rhs: bool
+    probe_expr: str
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, in_rhs: bool, probe_expr: str) -> None:
+        ...
+    @property
+    def slot(self) -> int:
+        ...
+    @slot.setter
+    def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
 class HeldFlip:
     in_rhs: bool
     @typing.overload
@@ -72,6 +87,60 @@ class HeldFlip:
     @value.setter
     def value(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class HeldHolds:
+    """
+    Members:
+    
+      Gt
+    
+      Ge
+    
+      Eq
+    
+      Ne
+    
+      Sgn
+    """
+    Eq: typing.ClassVar[HeldHolds]  # value = <HeldHolds.Eq: 2>
+    Ge: typing.ClassVar[HeldHolds]  # value = <HeldHolds.Ge: 1>
+    Gt: typing.ClassVar[HeldHolds]  # value = <HeldHolds.Gt: 0>
+    Ne: typing.ClassVar[HeldHolds]  # value = <HeldHolds.Ne: 3>
+    Sgn: typing.ClassVar[HeldHolds]  # value = <HeldHolds.Sgn: 4>
+    __members__: typing.ClassVar[dict[str, HeldHolds]]  # value = {'Gt': <HeldHolds.Gt: 0>, 'Ge': <HeldHolds.Ge: 1>, 'Eq': <HeldHolds.Eq: 2>, 'Ne': <HeldHolds.Ne: 3>, 'Sgn': <HeldHolds.Sgn: 4>}
+    @typing.overload
+    def __eq__(self, other: HeldHolds) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: HeldHolds) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class HeldInstant:
     @typing.overload
     def __init__(self) -> None:
@@ -103,6 +172,20 @@ class HeldInstant:
     @t.setter
     def t(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class HeldPartial:
+    expr: str
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, species: typing.SupportsInt | typing.SupportsIndex, expr: str) -> None:
+        ...
+    @property
+    def species(self) -> int:
+        ...
+    @species.setter
+    def species(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
 class HeldPlan:
     def __init__(self) -> None:
         ...
@@ -113,10 +196,34 @@ class HeldPlan:
     def branches(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
+    def dependents(self) -> list[HeldDependent]:
+        ...
+    @dependents.setter
+    def dependents(self, arg0: collections.abc.Sequence[HeldDependent]) -> None:
+        ...
+    @property
+    def flow_scales(self) -> list[HeldPartial]:
+        ...
+    @flow_scales.setter
+    def flow_scales(self, arg0: collections.abc.Sequence[HeldPartial]) -> None:
+        ...
+    @property
     def instants(self) -> list[HeldInstant]:
         ...
     @instants.setter
     def instants(self, arg0: collections.abc.Sequence[HeldInstant]) -> None:
+        ...
+    @property
+    def refusals(self) -> list[HeldRefusal]:
+        ...
+    @refusals.setter
+    def refusals(self, arg0: collections.abc.Sequence[HeldRefusal]) -> None:
+        ...
+    @property
+    def roots(self) -> list[HeldRoot]:
+        ...
+    @roots.setter
+    def roots(self, arg0: collections.abc.Sequence[HeldRoot]) -> None:
         ...
     @property
     def start_rows(self) -> list[float]:
@@ -135,6 +242,154 @@ class HeldPlan:
         ...
     @stops.setter
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+class HeldRefusal:
+    holds: HeldHolds
+    on_surface: bool
+    op_text: str
+    owner: str
+    residual_expr: str
+    def __init__(self) -> None:
+        ...
+    @property
+    def side(self) -> int:
+        ...
+    @side.setter
+    def side(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def slot(self) -> int:
+        ...
+    @slot.setter
+    def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def switch_id(self) -> int:
+        ...
+    @switch_id.setter
+    def switch_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class HeldRoot:
+    gt_expr: str
+    has_jump: bool
+    reads_functions: bool
+    reads_state: bool
+    residual_expr: str
+    surface_kind: HeldSurfaceKind
+    def __init__(self) -> None:
+        ...
+    @property
+    def gx(self) -> list[HeldPartial]:
+        ...
+    @gx.setter
+    def gx(self, arg0: collections.abc.Sequence[HeldPartial]) -> None:
+        ...
+    @property
+    def knots(self) -> list[float]:
+        ...
+    @knots.setter
+    def knots(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def slots(self) -> list[HeldRootSlot]:
+        ...
+    @slots.setter
+    def slots(self, arg0: collections.abc.Sequence[HeldRootSlot]) -> None:
+        ...
+class HeldRootSlot:
+    holds: HeldHolds
+    in_rhs: bool
+    is_rint: bool
+    roundn_scale_expr: str
+    surface_kind: HeldSurfaceKind
+    def __init__(self) -> None:
+        ...
+    @property
+    def affects(self) -> list[int]:
+        ...
+    @affects.setter
+    def affects(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def knots(self) -> list[float]:
+        ...
+    @knots.setter
+    def knots(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def sign(self) -> int:
+        ...
+    @sign.setter
+    def sign(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def slot(self) -> int:
+        ...
+    @slot.setter
+    def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def switch_id(self) -> int:
+        ...
+    @switch_id.setter
+    def switch_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class HeldSurfaceKind:
+    """
+    Members:
+    
+      Zero
+    
+      Floor
+    
+      Ceil
+    
+      Trunc
+    
+      HalfIntegers
+    
+      Knots
+    """
+    Ceil: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.Ceil: 2>
+    Floor: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.Floor: 1>
+    HalfIntegers: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.HalfIntegers: 4>
+    Knots: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.Knots: 5>
+    Trunc: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.Trunc: 3>
+    Zero: typing.ClassVar[HeldSurfaceKind]  # value = <HeldSurfaceKind.Zero: 0>
+    __members__: typing.ClassVar[dict[str, HeldSurfaceKind]]  # value = {'Zero': <HeldSurfaceKind.Zero: 0>, 'Floor': <HeldSurfaceKind.Floor: 1>, 'Ceil': <HeldSurfaceKind.Ceil: 2>, 'Trunc': <HeldSurfaceKind.Trunc: 3>, 'HalfIntegers': <HeldSurfaceKind.HalfIntegers: 4>, 'Knots': <HeldSurfaceKind.Knots: 5>}
+    @typing.overload
+    def __eq__(self, other: HeldSurfaceKind) -> bool:
+        ...
+    @typing.overload
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    @typing.overload
+    def __ne__(self, other: HeldSurfaceKind) -> bool:
+        ...
+    @typing.overload
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class ModelBuilder:
     def __init__(self) -> None:

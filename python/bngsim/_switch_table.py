@@ -4521,12 +4521,21 @@ def _marks(
                 marks.append(Mark(k, side, op, owner, text, on_surface))
 
     def check(
-        k: int, side: int, op: str, owner: str, node: Node, w: _Poly, past, on, num=None
+        k: int,
+        side: int,
+        op: str,
+        owner: str,
+        node: Node,
+        w: _Poly,
+        past,
+        on,
+        num=None,
+        with_switched: bool = False,
     ) -> None:
         # An argument 0 everywhere on this side has no surface of its own.
         if not w:
             return
-        g = g_of(k)
+        g = poly(sites[k].residual, True) if with_switched else g_of(k)
         past = past and _vanishes_on(w, g, model, "loose")
         # A division that reaches the branch only as a 0/0 needs its
         # numerator 0 on every part of the surface, and so on the part its
@@ -4656,7 +4665,7 @@ def _marks(
                         if surface(k) is None:
                             continue
                         for sub in put_sides(wp, f, k, side, value):
-                            check(k, side, op, owner, n, sub, past, on, num)
+                            check(k, side, op, owner, n, sub, past, on, num, with_switched=True)
 
     # (b) An `if`'s branch that holds a restricted operation, in it or in a
     # function it reads, whose argument is 0 on a surface of the `if`'s

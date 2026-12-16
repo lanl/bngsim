@@ -551,12 +551,22 @@ def test_columns_beside_a_clock_with_no_switch_on_it_are_given(tmp_path):
     np.testing.assert_allclose(dz, np.where(t >= 2.5, -0.75, 0.0), rtol=0, atol=1e-9)
 
 
-def test_a_clock_switch_the_schedule_cannot_place_is_refused_as_a_time_root(tmp_path):
+def test_a_clock_switch_the_schedule_cannot_place_runs_plain_and_refuses_sens(tmp_path):
+    """A clock switch whose crossings have no closed form (``root_on_t``) runs
+    plain via the rootfinder (#2055 Part 1) and refuses forward sensitivities
+    by name (``held.time_root``) until Part 2."""
     model = _load(tmp_path, _net("if(sin(Tobs)+sin(1.4142135623730951*Tobs)>0.8,k1,0)"))
+    held_res = _sim(model).run(t_span=(0.0, 6.0), n_points=13, **TIGHT)
+    live_res = bngsim.Simulator(model).run(
+        t_span=(0.0, 6.0), n_points=13, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held_res.species), np.asarray(live_res.species), rtol=1e-6, atol=1e-8
+    )
     with pytest.raises(NotSupportedError) as e:
-        _sim(model)
+        _sim(model, sensitivity_params=["k1"]).run(t_span=(0.0, 6.0), n_points=13, start="initial")
     assert e.value.code == "held.time_root"
-    assert "a root would have to find them" in str(e.value)
+    assert "forward sensitivities" in str(e.value)
 
 
 # ── Plans kept (#2059) ──────────────────────────────────────────────────────

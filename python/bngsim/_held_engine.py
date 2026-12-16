@@ -196,6 +196,7 @@ class HeldEngine:
                     f"switches='held' cannot make the held copy of this model: {e}",
                 ) from e
         table = held.table
+        state_switches = []
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
             if s.where.startswith("event"):
@@ -204,14 +205,6 @@ class HeldEngine:
                     f"switches='held' does not run a model with events yet: "
                     f"{self_desc} is in an event.",
                     switch=s.id,
-                )
-            if s.reads == "state":
-                raise _refuse(
-                    "held.state_switch",
-                    f"switches='held' does not take a switch on the state yet: "
-                    f"{self_desc} reads the state. Leave switches out.",
-                    switch=s.id,
-                    owner=s.owner,
                 )
             if s.where not in _HELD_WHERE or s.delayed:
                 raise _refuse(
@@ -222,14 +215,28 @@ class HeldEngine:
                     switch=s.id,
                     owner=s.owner,
                 )
+            if s.reads == "state":
+                state_switches.append(s)
         self.source = model
         self.held = held
         self.schedule = _schedule_of(model, table)
+        self._state_switches = tuple(state_switches)
+        self._time_root_switches = tuple(
+            sw for sw in self.schedule.switches if sw.form == "root_on_t"
+        )
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
         self.slots = held.slots
         self._slots_of = _slots_crossed(table, held.slots, model._core)
+        (
+            self._roots,
+            self._dependents,
+            self._refusals,
+            self._flow_scales,
+            self._rooted_slots,
+        ) = _build_roots(model._core, held, self.schedule, self._slots_of)
+        self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
         # where the clock starts, so only then do a run's columns need the
         # clocks' start rows (:meth:`_start_columns`).
@@ -320,7 +327,7 @@ class HeldEngine:
             tuple(columns),
             int(n_ic),
         )
-        if reads_state or self.schedule.clocks:
+        if reads_state or self.schedule.clocks or self._has_roots:
             key += (np.asarray(y, dtype=float).tobytes(),)
         if start:
             key += (
@@ -339,6 +346,12 @@ class HeldEngine:
         if start:
             out.start_species = sorted(start)
             out.start_rows = [v for i in sorted(start) for v in start[i]]
+        if self._has_roots:
+            out.roots = list(self._roots)
+            out.dependents = list(self._dependents)
+            out.flow_scales = list(self._flow_scales)
+        if self._refusals:
+            out.refusals = list(self._refusals)
         n = len(self.slots)
         if n == 0 and not self.schedule.pulses:
             return out
@@ -360,6 +373,7 @@ class HeldEngine:
         if n == 0:
             return out
 
+        rooted = self._rooted_slots
         # Each slot's own crossings: it holds one value between two of them.
         times: list[list[float]] = [[] for _ in range(n)]
         touch: list[dict[float, bool]] = [{} for _ in range(n)]
@@ -377,6 +391,8 @@ class HeldEngine:
         own: list[set[float]] = [set() for _ in range(n)]
         for c in ev.crossings:
             for k in self._slots_of.get(c.switch_id, ()):
+                if k in rooted:
+                    continue
                 t = float(c.time)
                 if columns or n_ic:
                     rate = _crossing_tau(c, columns, n_ic, start)
@@ -421,6 +437,12 @@ class HeldEngine:
         start: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
         for k in range(n):
+            if k in rooted:
+                # Rooted and dependent slots start at today's comparison at
+                # (t_start, y); C++ settle_roots classifies exact-surface starts
+                # by G9 / D13 / D16 before the first step.
+                start.append(probe(t_start, k))
+                continue
             ts = times[k]
             # (a, b, b_is_crossing) for each piece the slot is constant on.
             bounds = [t_start, *ts]
@@ -504,7 +526,18 @@ class HeldEngine:
         now = _attachment(self.source._core)
         if now != self._schedule_for:
             self.schedule = _schedule_of(self.source, self.held.table)
+            self._time_root_switches = tuple(
+                sw for sw in self.schedule.switches if sw.form == "root_on_t"
+            )
             self._schedule_for = now
+            (
+                self._roots,
+                self._dependents,
+                self._refusals,
+                self._flow_scales,
+                self._rooted_slots,
+            ) = _build_roots(self.source._core, self.held, self.schedule, self._slots_of)
+            self._has_roots = bool(self._roots or self._dependents)
             self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
             self._plans.clear()
 
@@ -777,6 +810,28 @@ class HeldEngine:
                 "switches='held' does not take steady_state=True yet. Leave switches out.",
             )
         columns, ic = list(columns), list(ic)
+        if columns or ic:
+            if self._state_switches:
+                s = self._state_switches[0]
+                raise _refuse(
+                    "held.state_switch",
+                    f"switches='held' does not compute forward sensitivities on a model with "
+                    f"a state switch yet: switch {s.id} ({s.construct} in {s.where} {s.owner!r}) "
+                    f"reads the state. Leave switches out.",
+                    switch=s.id,
+                    owner=s.owner,
+                )
+            if self._time_root_switches:
+                sw = self._time_root_switches[0]
+                raise _refuse(
+                    "held.time_root",
+                    f"switches='held' does not compute forward sensitivities on a model whose "
+                    f"time switch {sw.switch_id} ({sw.construct} in {sw.where} {sw.owner!r}) "
+                    f"requires rootfinding yet ({sw.reason or 'no closed form'}). "
+                    f"Leave switches out.",
+                    switch=sw.switch_id,
+                    owner=sw.owner,
+                )
         start = (
             self._start_columns(columns, ic, bool(opts.carry_sensitivities))
             if columns or ic
@@ -812,7 +867,14 @@ class HeldEngine:
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
-            if e.code != "solver.branch_not_finite":
+            if e.code == "held.slide":
+                raise NotSupportedError(
+                    self._named(str(e), list(plan.branches)),
+                    code="held.slide",
+                    details=e.details,
+                    remedies=e.remedies,
+                ) from e
+            if e.code not in ("solver.branch_not_finite", "solver.branch_not_unique"):
                 raise
             raise SimulationError(
                 self._named(str(e), list(plan.branches)),
@@ -940,23 +1002,576 @@ def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
 
 def _schedule_of(model: Model, table):
     """The crossing schedule of ``model``, whose switch table is ``table``.
-    Refuses a switch whose crossings it cannot place on the time ahead of a
-    run."""
+    Unbracketable time/clock switches (``form == 'root_on_t'``) are routed to
+    the rootfinder by :func:`_build_roots` (contract D11 (a))."""
     from ._crossing_schedule import crossing_schedule
 
-    schedule = crossing_schedule(model, table=table)
-    for sw in schedule.switches:
-        if sw.form == "root_on_t":
-            raise _refuse(
-                "held.time_root",
-                f"switches='held' cannot place the crossings of switch {sw.switch_id} "
-                f"({sw.construct} in {sw.where} {sw.owner!r}) on the time ahead of the run "
-                f"({sw.reason or 'no closed form'}); a root would have to find them, "
-                f"which the engine does not do yet. Leave switches out.",
-                switch=sw.switch_id,
-                owner=sw.owner,
+    return crossing_schedule(model, table=table)
+
+
+def _build_roots(core, held, schedule, slots_of):
+    """Build the rooted surfaces, dependent slots, D8 refusals, and per-species
+    additive flow-scale expressions for a held run (issue #2055, zero SymPy).
+
+    Returns ``(roots, dependents, refusals, flow_scales, rooted_slots)``."""
+    from ._bngsim_core import (
+        HeldDependent,
+        HeldHolds,
+        HeldPartial,
+        HeldRefusal,
+        HeldRoot,
+        HeldRootSlot,
+        HeldSurfaceKind,
+    )
+    from ._crossing_schedule import (
+        _ONE,
+        _ZERO,
+        _add,
+        _contains_time,
+        _is_num,
+        _mul,
+        _num,
+        _subst,
+        _try_diff,
+    )
+    from ._expr_tree import (
+        Arith,
+        Call,
+        Compare,
+        Func,
+        If,
+        Neg,
+        Node,
+        Num,
+        Sym,
+        TableFunction,
+        Time,
+        parse,
+        to_exprtk,
+    )
+    from ._switch_table import ModelText
+
+    table = held.table
+    slots = held.slots
+
+    # D8 refusal metadata on the held copy (needed for both rooted and
+    # scheduled on_surface branches such as `log_surface`).
+    refusals = []
+    for ref in held.refusals:
+        s = table[ref.switch]
+        g_node = held.held_residuals.get(s.id, s.residual)
+        hr = HeldRefusal()
+        hr.switch_id = ref.switch
+        hr.slot = ref.slot
+        hr.side = ref.side
+        hr.on_surface = ref.on_surface
+        hr.holds = HeldHolds.Ge if ref.holds == ">=" else HeldHolds.Gt
+        hr.residual_expr = to_exprtk(g_node)
+        hr.owner = ref.owner
+        hr.op_text = ref.text
+        refusals.append(hr)
+
+    time_root_ids = {sw.switch_id for sw in schedule.switches if sw.form == "root_on_t"}
+    state_ids = {s.id for s in table if s.reads == "state"}
+    primary_ids = state_ids | time_root_ids
+    if not primary_ids:
+        return (), (), tuple(refusals), (), frozenset()
+
+    rooted_slots: set[int] = set()
+    for sid in primary_ids:
+        rooted_slots.update(slots_of.get(sid, ()))
+    if not rooted_slots:
+        return (), (), tuple(refusals), (), frozenset()
+
+    held_core = held.model._core
+    held_text = ModelText.of(held_core)
+    param_names = [n for n, _ in held_text.parameters]
+    param_set = frozenset(param_names)
+    obs_names = frozenset(n for n, _ in held_text.observables)
+    func_names = frozenset(n for n, _ in held_text.functions)
+    symbols = param_set | obs_names | func_names
+    src_text = ModelText.of(core)
+    tables = {
+        **{f"tfun_{t.name}": t for t in src_text.tables},
+        **{t.name: t for t in src_text.tables},
+        **{f"tfun_{t.name}": t for t in held_text.tables},
+        **{t.name: t for t in held_text.tables},
+    }
+
+    held_func_bodies: dict[str, Node] = {}
+    for name, body in held_text.functions:
+        if body:
+            held_func_bodies[name] = parse(body, symbols=symbols)
+    held_derived_bodies: dict[str, Node] = {}
+    for name, expr in held_text.parameters:
+        if expr and name not in held_func_bodies:
+            held_derived_bodies[name] = parse(expr, symbols=symbols)
+
+    # Species metadata (amount_valued / compartment volume) for observables.
+    data = core.codegen_data()
+    src_param_names = [p["name"] for p in data["parameters"]]
+    species_vol: list[Node | None] = []
+    for sp in data["species"]:
+        if bool(sp.get("amount_valued", False)):
+            v_idx = int(sp.get("volume_param_idx0", -1))
+            if v_idx >= 0:
+                species_vol.append(Sym(src_param_names[v_idx]))
+            else:
+                species_vol.append(_num(float(sp.get("volume_factor", 1.0))))
+        else:
+            species_vol.append(None)
+
+    obs_entries: dict[str, list[tuple[int, Node]]] = {}
+    single_sp_obs: dict[int, tuple[str, Node]] = {}
+    for name, entries in held_text.observables:
+        weighted: list[tuple[int, Node]] = []
+        for sp_i, mult in entries:
+            w = _num(float(mult))
+            vol = species_vol[sp_i] if sp_i < len(species_vol) else None
+            if vol is not None:
+                w = _mul(w, vol)
+            weighted.append((sp_i, w))
+        obs_entries[name] = weighted
+        if len(weighted) == 1 and name not in param_set:
+            sp_i, w = weighted[0]
+            if sp_i not in single_sp_obs:
+                single_sp_obs[sp_i] = (name, w)
+
+    sp_by_name = {
+        name: i
+        for i, name in enumerate(held_text.species)
+        if name not in param_set and name not in obs_names and name not in func_names
+    }
+
+    def _names_in(node: Node) -> set[str]:
+        out: set[str] = set()
+        for n in _walk_once(node):
+            if isinstance(n, Sym) or (isinstance(n, Call) and not n.args):
+                out.add(n.name)
+        return out
+
+    def _diff_time(node: Node) -> Node:
+        if not _contains_time(node):
+            return _ZERO
+        sentinel = "__bngsim_held_time__"
+        while sentinel in symbols:
+            sentinel += "_"
+        d = _try_diff(_subst(node, {}, time_repl=Sym(sentinel)), sentinel)
+        return _ZERO if d is None else _subst(d, {sentinel: Time()})
+
+    # Memoized exact gradients (gx_map, gt_node) of held functions.
+    func_grad_cache: dict[str, tuple[dict[int, Node], Node]] = {}
+    func_grad_visiting: set[str] = set()
+
+    def _expr_grad(node: Node) -> tuple[dict[int, Node], Node]:
+        gx: dict[int, Node] = {}
+        gt: Node = _diff_time(node)
+        for nm in sorted(_names_in(node)):
+            if nm in held_func_bodies:
+                f_gx, f_gt = _func_grad(nm)
+                if not f_gx and _is_num(f_gt, 0.0):
+                    continue
+                d_nm = _try_diff(node, nm)
+                if d_nm is None or _is_num(d_nm, 0.0):
+                    continue
+                for sp_i, f_dx in f_gx.items():
+                    term = _mul(d_nm, f_dx)
+                    if not _is_num(term, 0.0):
+                        gx[sp_i] = _add(gx[sp_i], term) if sp_i in gx else term
+                if not _is_num(f_gt, 0.0):
+                    gt = _add(gt, _mul(d_nm, f_gt))
+            elif nm in obs_entries:
+                entries = obs_entries[nm]
+                if not entries:
+                    continue
+                d_nm = _try_diff(node, nm)
+                if d_nm is None or _is_num(d_nm, 0.0):
+                    continue
+                for sp_i, w in entries:
+                    term = _mul(d_nm, w)
+                    if not _is_num(term, 0.0):
+                        gx[sp_i] = _add(gx[sp_i], term) if sp_i in gx else term
+            elif nm in sp_by_name:
+                d_nm = _try_diff(node, nm)
+                if d_nm is None or _is_num(d_nm, 0.0):
+                    continue
+                sp_i = sp_by_name[nm]
+                gx[sp_i] = _add(gx[sp_i], d_nm) if sp_i in gx else d_nm
+        gx = {sp_i: expr for sp_i, expr in gx.items() if not _is_num(expr, 0.0)}
+        return gx, gt
+
+    def _func_grad(fname: str) -> tuple[dict[int, Node], Node]:
+        if fname in func_grad_cache:
+            return func_grad_cache[fname]
+        if fname in func_grad_visiting:
+            return {}, _ZERO
+        func_grad_visiting.add(fname)
+        try:
+            res = _expr_grad(held_func_bodies[fname])
+        finally:
+            func_grad_visiting.discard(fname)
+        func_grad_cache[fname] = res
+        return res
+
+    def _surface_meta(s, g_node: Node):
+        c = s.construct
+        if c == "compare":
+            holds = {
+                ">": HeldHolds.Gt,
+                ">=": HeldHolds.Ge,
+                "==": HeldHolds.Eq,
+                "!=": HeldHolds.Ne,
+            }[s.holds]
+            return HeldSurfaceKind.Zero, holds, False, "", []
+        if c == "equal":
+            return HeldSurfaceKind.Zero, HeldHolds.Eq, False, "", []
+        if c in ("not_equal", "truth"):
+            return HeldSurfaceKind.Zero, HeldHolds.Ne, False, "", []
+        if c in ("max", "min", "abs", "clamp", "inrange", "iclamp"):
+            holds = HeldHolds.Ge if s.holds == ">=" else HeldHolds.Gt
+            return HeldSurfaceKind.Zero, holds, False, "", []
+        if c in ("sgn", "sign"):
+            return HeldSurfaceKind.Zero, HeldHolds.Sgn, False, "", []
+        if c == "floor":
+            return HeldSurfaceKind.Floor, HeldHolds.Gt, False, "", []
+        if c == "ceil":
+            return HeldSurfaceKind.Ceil, HeldHolds.Gt, False, "", []
+        if c in ("trunc", "frac", "mod"):
+            return HeldSurfaceKind.Trunc, HeldHolds.Gt, False, "", []
+        if c in ("round", "rint"):
+            return HeldSurfaceKind.HalfIntegers, HeldHolds.Gt, (c == "rint"), "", []
+        if c == "roundn":
+            scale_expr = to_exprtk(g_node.right) if isinstance(g_node, Arith) else "1"
+            return HeldSurfaceKind.HalfIntegers, HeldHolds.Gt, False, scale_expr, []
+        if c == "table":
+            if isinstance(s.node, TableFunction):
+                knots = [float(x) for x in s.node.xs]
+            else:
+                knots = [float(x) for x in tables[s.node.name].xs]
+            return HeldSurfaceKind.Knots, HeldHolds.Gt, False, "", knots
+        return HeldSurfaceKind.Zero, HeldHolds.Gt, False, "", []
+
+    def _dependent_probe(s, g_node: Node) -> Node:
+        c = s.construct
+        if c == "truth" and s.id in held.held_probes:
+            return held.held_probes[s.id]
+        if c in ("compare", "max", "min", "abs", "clamp", "inrange", "iclamp"):
+            return If(Compare(s.holds, g_node, _ZERO), _ONE, _ZERO)
+        if c == "equal":
+            return If(Compare("==", g_node, _ZERO), _ONE, _ZERO)
+        if c in ("not_equal", "truth"):
+            return If(Compare("!=", g_node, _ZERO), _ONE, _ZERO)
+        if c in ("floor", "ceil", "trunc", "round", "rint", "sgn", "sign"):
+            return Func(c, (g_node,))
+        if c in ("frac", "mod"):
+            return Func("trunc", (g_node,))
+        if c == "roundn":
+            scale = g_node.right if isinstance(g_node, Arith) else _ONE
+            return Arith("/", Func("round", (g_node,)), scale)
+        if c == "table":
+            xs: list[Node]
+            if isinstance(s.node, TableFunction):
+                xs = [Num(t) if not t.startswith("-") else Neg(Num(t[1:])) for t in s.node.xs]
+            else:
+                xs = [_num(float(v)) for v in tables[s.node.name].xs]
+            count: Node = Compare(">", g_node, xs[0])
+            for knot in xs[1:]:
+                count = Arith("+", count, Compare(">=", g_node, knot))
+            return If(Compare("==", g_node, g_node), count, g_node)
+        return If(Compare(">", g_node, _ZERO), _ONE, _ZERO)
+
+    def _canonical_zero(g_node: Node) -> tuple[Node, int]:
+        sign = 1
+        cur = g_node
+        while isinstance(cur, Neg):
+            cur = cur.operand
+            sign = -sign
+        if isinstance(cur, Arith) and cur.op == "-":
+            lt, rt = to_exprtk(cur.left), to_exprtk(cur.right)
+            if lt < rt:
+                cur = Arith("-", cur.right, cur.left)
+                sign = -sign
+        return cur, sign
+
+    # Partition rooted slots into HeldRoot surfaces vs HeldDependent slots.
+    dep_entries: dict[int, tuple[bool, Node]] = {}
+    root_groups: dict[tuple, dict[str, Any]] = {}
+    root_order: list[tuple] = []
+
+    for k in sorted(rooted_slots):
+        sl = slots[k]
+        s = table[sl.switch]
+        g_node = held.held_residuals.get(s.id, s.residual)
+        gx_map, gt_node = _expr_grad(g_node)
+        has_time = not _is_num(gt_node, 0.0) or _contains_time(g_node)
+        # Only classify as a pure HeldDependent if g_node reads no state or
+        # rateOf(...) symbols (e.g. SBML `rate_of__x8` has empty gx_map because
+        # it is an evaluator RHS symbol rather than an observable, yet still
+        # varies continuously with state and must be rooted).
+        g_names = _names_in(g_node)
+        reads_external_state = any(nm not in param_set and nm not in func_names for nm in g_names)
+        if not gx_map and not has_time and not reads_external_state:
+            dep_entries[k] = (bool(s.in_rhs), _dependent_probe(s, g_node))
+            continue
+
+        surf_kind, holds_enum, is_rint, roundn_scale, knots = _surface_meta(s, g_node)
+        if surf_kind == HeldSurfaceKind.Zero:
+            canon_node, sign = _canonical_zero(g_node)
+        else:
+            canon_node, sign = g_node, 1
+        canon_text = to_exprtk(canon_node)
+        group_key = (surf_kind, tuple(knots), canon_text)
+
+        if group_key not in root_groups:
+            if sign == -1:
+                c_gx, c_gt = _expr_grad(canon_node)
+            else:
+                c_gx, c_gt = gx_map, gt_node
+            reads_fn = reads_external_state or bool(
+                _names_in(canon_node) & held_func_bodies.keys()
             )
-    return schedule
+            if not reads_fn and not _is_num(c_gt, 0.0):
+                reads_fn = bool(_names_in(c_gt) & held_func_bodies.keys())
+            if not reads_fn:
+                for dx_node in c_gx.values():
+                    if _names_in(dx_node) & held_func_bodies.keys():
+                        reads_fn = True
+                        break
+            root_groups[group_key] = {
+                "residual_expr": canon_text,
+                "gt_expr": "0" if _is_num(c_gt, 0.0) else to_exprtk(c_gt),
+                "gx": [HeldPartial(sp_i, to_exprtk(dx)) for sp_i, dx in sorted(c_gx.items())],
+                "surface_kind": surf_kind,
+                "knots": list(knots),
+                "slots": [],
+                "reads_state": bool(c_gx) or reads_external_state,
+                "has_jump": False,
+                "reads_functions": reads_fn,
+            }
+            root_order.append(group_key)
+
+        grp = root_groups[group_key]
+        if roundn_scale:
+            scale_names = _names_in(g_node.right) if isinstance(g_node, Arith) else set()
+            if scale_names & held_func_bodies.keys():
+                grp["reads_functions"] = True
+        if s.kind == "jump":
+            grp["has_jump"] = True
+        rs = HeldRootSlot()
+        rs.slot = k
+        rs.switch_id = s.id
+        rs.in_rhs = bool(s.in_rhs)
+        rs.sign = sign
+        rs.holds = holds_enum
+        rs.surface_kind = surf_kind
+        rs.is_rint = is_rint
+        rs.roundn_scale_expr = roundn_scale
+        rs.knots = list(knots)
+        grp["slots"].append(rs)
+
+    # Topologically order dependents by slot-name dependencies.
+    slot_name_to_idx = {sl.name: k for k, sl in enumerate(slots)}
+    dep_order: list[int] = []
+    dep_visited: set[int] = set()
+    dep_visiting: set[int] = set()
+
+    def _visit_dep(k: int) -> None:
+        if k in dep_visited or k in dep_visiting:
+            return
+        dep_visiting.add(k)
+        _, pnode = dep_entries[k]
+        for nm in sorted(_names_in(pnode)):
+            other = slot_name_to_idx.get(nm)
+            if other is not None and other in dep_entries:
+                _visit_dep(other)
+        dep_visiting.discard(k)
+        dep_visited.add(k)
+        dep_order.append(k)
+
+    for k in sorted(dep_entries):
+        _visit_dep(k)
+
+    dependents = []
+    for k in dep_order:
+        in_rhs, pnode = dep_entries[k]
+        d = HeldDependent()
+        d.slot = k
+        d.in_rhs = in_rhs
+        d.probe_expr = to_exprtk(pnode)
+        dependents.append(d)
+
+    # Compute slot -> affected species (for G9 / D16 connected components).
+    all_bodies: dict[str, Node] = {**held_func_bodies, **held_derived_bodies}
+    for k, (_, pnode) in dep_entries.items():
+        all_bodies[slots[k].name] = pnode
+
+    slots_in_name_cache: dict[str, set[int]] = {}
+    slots_in_visiting: set[str] = set()
+
+    def _slots_read_by(name: str) -> set[int]:
+        if name in slots_in_name_cache:
+            return slots_in_name_cache[name]
+        if name in slots_in_visiting:
+            return set()
+        slots_in_visiting.add(name)
+        found: set[int] = set()
+        if name in slot_name_to_idx:
+            found.add(slot_name_to_idx[name])
+        body = all_bodies.get(name)
+        if body is not None:
+            for nm in _names_in(body):
+                if nm in slot_name_to_idx:
+                    found.add(slot_name_to_idx[nm])
+                if nm in all_bodies:
+                    found.update(_slots_read_by(nm))
+        slots_in_visiting.discard(name)
+        slots_in_name_cache[name] = found
+        return found
+
+    slot_affects: dict[int, set[int]] = {}
+    for rxn in held_text.reactions:
+        stoich: dict[int, int] = {}
+        for sp_i in rxn.products:
+            stoich[sp_i] = stoich.get(sp_i, 0) + 1
+        for sp_i in rxn.reactants:
+            stoich[sp_i] = stoich.get(sp_i, 0) - 1
+        changed = {sp_i for sp_i, net in stoich.items() if net != 0}
+        if not changed:
+            continue
+        rxn_slots: set[int] = set()
+        for nm in rxn.rate:
+            rxn_slots.update(_slots_read_by(nm))
+        for k in rxn_slots:
+            slot_affects.setdefault(k, set()).update(changed)
+
+    roots = []
+    watched_species: set[int] = set()
+    for key in root_order:
+        grp = root_groups[key]
+        r = HeldRoot()
+        r.residual_expr = grp["residual_expr"]
+        r.gt_expr = grp["gt_expr"]
+        r.gx = grp["gx"]
+        r.surface_kind = grp["surface_kind"]
+        r.knots = grp["knots"]
+        r.reads_state = grp["reads_state"]
+        r.has_jump = grp["has_jump"]
+        r.reads_functions = grp["reads_functions"]
+        for rs in grp["slots"]:
+            rs.affects = sorted(slot_affects.get(rs.slot, ()))
+        r.slots = grp["slots"]
+        roots.append(r)
+        for gp in r.gx:
+            watched_species.add(gp.species)
+
+    # Per-species additive flow term scale for functional rate laws whose body
+    # is a sum/difference (e.g. `k1 - k2*X`, #2055 comment 2 item 2).
+    def _abs_sum(node: Node, seen: frozenset[str]) -> tuple[Node, bool]:
+        if isinstance(node, Neg):
+            return _abs_sum(node.operand, seen)
+        if isinstance(node, (Sym, Call)) and (isinstance(node, Sym) or not node.args):
+            nm = node.name
+            if nm in held_func_bodies and nm not in seen:
+                return _abs_sum(held_func_bodies[nm], seen | {nm})
+            return Func("abs", (node,)), False
+        if isinstance(node, Arith) and node.op in ("+", "-"):
+            terms: list[Node] = []
+            stack: list[Node] = [node]
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, Neg):
+                    stack.append(cur.operand)
+                elif isinstance(cur, Arith) and cur.op in ("+", "-"):
+                    stack.append(cur.right)
+                    stack.append(cur.left)
+                else:
+                    terms.append(cur)
+            acc: Node | None = None
+            for t_node in terms:
+                t_abs, _ = _abs_sum(t_node, seen)
+                acc = t_abs if acc is None else Arith("+", acc, t_abs)
+            return (acc if acc is not None else _ZERO), (len(terms) >= 2)
+        if isinstance(node, If):
+            a_abs, a_multi = _abs_sum(node.then, seen)
+            b_abs, b_multi = _abs_sum(node.otherwise, seen)
+            if a_multi or b_multi:
+                return If(node.cond, a_abs, b_abs), True
+            return Func("abs", (node,)), False
+        if isinstance(node, Arith) and node.op == "*":
+            a_abs, a_multi = _abs_sum(node.left, seen)
+            b_abs, b_multi = _abs_sum(node.right, seen)
+            if a_multi or b_multi:
+                return Arith("*", a_abs, b_abs), True
+            return Func("abs", (node,)), False
+        if isinstance(node, Arith) and node.op == "/":
+            a_abs, a_multi = _abs_sum(node.left, seen)
+            if a_multi:
+                return Arith("/", a_abs, Func("abs", (node.right,))), True
+            return Func("abs", (node,)), False
+        return Func("abs", (node,)), False
+
+    flow_scale_nodes: dict[int, Node] = {}
+    if watched_species:
+        rxn_data = data["reactions"]
+        for r_idx, rxn in enumerate(held_text.reactions):
+            if rxn.rate_law != "functional" or not rxn.rate:
+                continue
+            stoich: dict[int, int] = {}
+            for sp_i in rxn.products:
+                stoich[sp_i] = stoich.get(sp_i, 0) + 1
+            for sp_i in rxn.reactants:
+                stoich[sp_i] = stoich.get(sp_i, 0) - 1
+            hit_sp = [sp_i for sp_i, net in stoich.items() if net != 0 and sp_i in watched_species]
+            if not hit_sp:
+                continue
+            body = held_func_bodies.get(rxn.rate[0])
+            if body is None:
+                continue
+            scale_expr, has_sum = _abs_sum(body, frozenset({rxn.rate[0]}))
+            if not has_sum:
+                continue
+            # Multiply by reactant concentrations if not a whole-flux law.
+            if not rxn.whole_flux and rxn.reactants:
+                ok = True
+                for rsp in rxn.reactants:
+                    obs_info = single_sp_obs.get(rsp)
+                    if obs_info is None:
+                        ok = False
+                        break
+                    oname, ow = obs_info
+                    factor: Node = Func("abs", (Sym(oname),))
+                    if not _is_num(ow, 1.0):
+                        factor = Arith("/", factor, Func("abs", (ow,)))
+                    scale_expr = Arith("*", scale_expr, factor)
+                if not ok:
+                    continue
+                sf = (
+                    float(rxn_data[r_idx].get("stat_factor", 1.0))
+                    if r_idx < len(rxn_data)
+                    else 1.0
+                )
+                if sf != 1.0:
+                    scale_expr = Arith("*", _num(abs(sf)), scale_expr)
+            for sp_i in hit_sp:
+                net = abs(stoich[sp_i])
+                contrib = scale_expr if net == 1 else Arith("*", _num(float(net)), scale_expr)
+                flow_scale_nodes[sp_i] = (
+                    Arith("+", flow_scale_nodes[sp_i], contrib)
+                    if sp_i in flow_scale_nodes
+                    else contrib
+                )
+
+    flow_scales = [
+        HeldPartial(sp_i, to_exprtk(node)) for sp_i, node in sorted(flow_scale_nodes.items())
+    ]
+
+    return (
+        tuple(roots),
+        tuple(dependents),
+        tuple(refusals),
+        tuple(flow_scales),
+        frozenset(rooted_slots),
+    )
 
 
 def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:

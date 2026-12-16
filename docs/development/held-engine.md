@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each time and clock switch's branch between crossings and stops on each one; its plan, its run loop, its forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -13,10 +13,13 @@ exactly, flips the branch there and restarts the solver. The default,
 `switches="live"`, is today's engine, which compares the live state at every
 evaluation and finds crossings by root finding.
 
-It takes ODE runs, plain or with forward-sensitivity columns, of models whose
-switches read the time, the parameters and a counter clock (#2054). Switches
-on the state and events come in later parts. What the engine does not take
-yet is refused by name, never run on today's engine in its place.
+It takes plain ODE runs of models with time switches (#2052), counter-clock
+switches (#2054), state switches, and unbracketable time switches
+(`root_on_t`, #2055 Part 1), and forward-sensitivity columns on time and
+counter-clock switches. Forward-sensitivity columns for state and `root_on_t`
+switches (#2055 Part 2), events (#2056), and sliding modes (#2057) come in
+later parts. What the engine does not take yet is refused by name, never run
+on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -58,21 +61,22 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 
 ## What it takes and what it refuses
 
-The held engine takes a model whose switches, in functions and derived
-parameters, read the time and the parameters only, with or without
-forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`). It takes
-a switch on a counter clock (#1922's: a species no reaction consumes, made at
-constant rates) the same way. A model
-with no switch at all runs on it as on today's engine, to the bit: the same
-rows, the same columns and the same solver counts.
+The held engine takes plain runs of models with time switches, counter-clock
+switches, state switches, and unbracketable `root_on_t` time switches (D11 (a)),
+with both interpreted and compiled backends (`codegen=False` and
+`codegen=True`). It takes forward-sensitivity columns (`sensitivity_params`,
+`sensitivity_ic`) on models whose switches read the time, the parameters, and
+counter clocks. A model with no switch at all runs on it as on today's engine,
+to the bit: the same rows, the same columns and the same solver counts.
 
-Everything else is refused before the run, by name, with a `NotSupportedError`
-whose code says why:
+Everything else is refused by name, with a `NotSupportedError` whose code says
+why:
 
 | code | what | where it will be taken |
 |---|---|---|
-| `held.state_switch` | a switch on the state | #2055 |
-| `held.time_root` | a time switch whose crossings the schedule cannot place ahead of the run (its `root_on_t` form: `zeno_time`, `quasi_time`, and a switch whose nested conditions split into more branch combinations than the schedule takes apart) | #2055, which brings roots |
+| `held.state_switch` | forward sensitivities on a model with a switch on the state | #2055 Part 2 |
+| `held.time_root` | forward sensitivities on a model with a `root_on_t` time switch | #2055 Part 2 |
+| `held.slide` | a sliding mode reached during a run (both flows point into a switch's surface) | #2057 |
 | `held.event` | a model with events, or a switch in an event | #2056 |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
@@ -432,6 +436,63 @@ closing window's columns are refused in both, as on today's engine. A crossing w
 column's frame moves is refused on both engines, by another message: on the
 held engine, as a restart too soon after a switch time.
 
+## State switches and `root_on_t` roots (#2055)
+
+A model with state switches or unbracketable `root_on_t` time switches (D11 (a))
+augments `HeldPlan` with three root tables built without SymPy (using the
+symbolic expression differentiator from `_crossing_schedule`):
+
+- **roots** (`HeldPlan.roots`): deduplicated root residuals `g(t, x; b)` (zero
+  surfaces for `compare`, `equal`, `not_equal`, `truth`, `min`, `max`, `abs`,
+  `clamp`, `inrange`, `iclamp`, `sgn`; active-cell bounds `[lo, hi]` for
+  `floor`, `ceil`, `trunc`, `frac`, `mod`, `round`, `rint`, `roundn`, and
+  `table` knots), along with exact partial-derivative trees `∂g/∂x_i` and
+  `∂g/∂t` for G9 classification;
+- **dependents** (`HeldPlan.dependents`): outer switches whose expression reads
+  another switch's branch slot (such as nested `if` / SBML `piecewise` or
+  boolean combinations), updated in topological order whenever a root flips;
+- **refusals** (`HeldPlan.refusals`) and **flow scales** (`HeldPlan.flow_scales`):
+  D8 marks for branches that are non-finite on or past their surface (checked
+  both on arrival and on departure from a surface, and isolating the offending
+  switch when several sit on their surfaces), plus per-species additive flow
+  term scales so `dot_plus_scaled` in `src/crossing_record.hpp` reads balanced
+  one-species flows (`k1 − k2·X` at `X = k1/k2`) as zero to within rounding.
+
+On a rooted run, `CvodesIntegrator` installs `CVodeRootInit` (with
+`CVodeSetRootDirection` aimed at the leaving direction so stale 1-ulp bounces
+do not re-trigger) and steps in `CV_ONE_STEP` mode using the next scheduled
+stop or the run horizon `t_end` (never an intermediate output row, preserving
+G6). After each internal step `[t_a, t_b]`, `screen_step` screens every root on
+the CVODES interpolant at `kHeldScreenPoints` (= 15) evenly spaced interior
+points, refines local minima of `|g|` with `kHeldScreenGolden` (= 24)
+golden-section iterations (D14), and bisects any interior crossing or parked
+root exit to `kHeldRootTolUlps` (= 100) unit roundoffs of `|t| + |h|`. Roots
+that fall after the current output row are queued and delivered after that row
+is recorded.
+
+At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
+
+1. **Tarjan SCC surface classification (G9, D13, D16)**: rooted surfaces on
+   their boundary are decomposed into directed strongly connected components
+   (ordered dependencies first) by which flows read which branch slots. Each
+   SCC evaluates `ġ = g_x·f + g_t` (using `dot_plus_scaled`, or a directional
+   derivative along the flow when a switch reads `rateOf(S)`). A unique
+   consistent leaving assignment is chosen; opposing flows pointing into a
+   surface refuse with `NotSupportedError` (`held.slide`, until #2057);
+   multiple valid leaving branches where the written condition holds on none
+   refuse with `SimulationError` (`solver.branch_not_unique`, D16).
+2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
+   exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
+   `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few
+   ulps along the leaving flow and attaches it via `HeldRestartLimit` for the
+   restart evaluation at `(t*, x*)`.
+3. **Rest refusal (#1548)**: a state that arrives at rest within `kHeldRestBand`
+   (= 4) tolerance bands of a jumping surface where both sides hold it still is
+   refused as come to rest.
+4. **No spurious restart**: when a grazing touch or 1-ulp bounce changes no
+   branch slot, the integrator does not restart CVODES and steps smoothly past
+   the touch.
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
@@ -444,11 +505,12 @@ and nothing else, so that CVODES and IDAS can both sit under it. Today
 | `columns()` | the number of forward-sensitivity columns, 0 in a plain run |
 | `time()`, `state()` | where the integrator stands: the last time `advance` reached or `restart` put it at, and the state there |
 | `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
-| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns with `time()` at `min(tout, stop)` exactly (G2); CVODES does this with `CVodeSetStopTime` |
+| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055) |
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
+| `set_restart_limit(t, x, f)` | attaches a one-sided surface limit `f` for the restart RHS evaluation at `(t, x)` when leaving a removable singularity such as `atan(1/X)` at `X = 0` (#2055) |
 | `frame_owns(column, rate)` | whether the integrator carries the column, as it stands, in a frame of its own whose edge moves at `rate`; the loop jumps it at such a bend (above). One with no frames carries none |
 
 The tolerances, step limits, linear solver and Jacobian are the integrator's
@@ -465,12 +527,14 @@ a frame its comoving right-hand side.
 
 What later parts add to the interface:
 
-- **Roots** (#2055). A switch on the state needs a root function over the state:
-  `advance` returns at a root as it returns at a stop, and says which root.
-  Clock switches (#2054) are stops the schedule places, as time switches are.
+- **State-root sensitivity columns** (#2055 Part 2). Forward-sensitivity jumps
+  at state and `root_on_t` crossings (`g_p + g_x·s⁻` / `ġ⁻`) and D15 order-tie
+  refusals.
 - **Events** (#2056). An event's assignment is an instant whose flips are the
   state's own values. It restarts as a flip does, and may move the schedule
   (`event_moves`).
+- **Sliding modes and D6 guard** (#2057). Filippov sliding continuation and
+  chattering/Zeno refusal.
 - **IDAS** (#2032, #2033). An integrator over the residual form, with its
   algebraic variables made consistent at each `restart`.
 - **Delays** (#525, #505). A record of past states that the integrator fills at
@@ -517,8 +581,11 @@ The simulator's other calls are refused with `held.not_supported` for now:
 
 ## Numbers
 
-The engine adds no number of its own to the [tolerance table](tolerance-table.md).
-Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
+The held engine's four new constants live in `src/held_engine.hpp` and are
+pinned under "The new engine's constants" in the
+[tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
+`kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), and `kHeldRestBand`
+(4.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many

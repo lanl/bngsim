@@ -431,9 +431,12 @@ def test_a_singular_close_s_held_columns_agree(tmp_path):
 
 
 def test_a_switch_on_the_state_is_refused_by_its_code(tmp_path):
+    """Plain runs on state switches succeed (#2055 Part 1); sensitivity runs
+    remain refused by name (``held.state_switch``) until Part 2."""
     base = D.Base(_job(tmp_path, STATE_NET.format(a="2.0")))
-    for v in (H.check_held(base), H.check_held_sens(base)):
-        assert (v.status, v.extra["code"]) == ("unsupported", "held.state_switch"), v.note
+    assert H.check_held(base).status == "pass"
+    sens = H.check_held_sens(base)
+    assert (sens.status, sens.extra["code"]) == ("unsupported", "held.state_switch"), sens.note
 
 
 class _Off:

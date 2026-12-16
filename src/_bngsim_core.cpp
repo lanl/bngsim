@@ -4023,13 +4023,80 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("flips", &bngsim::HeldInstant::flips)
         .def_readwrite("clocks", &bngsim::HeldInstant::clocks)
         .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values);
+    py::enum_<bngsim::HeldSurfaceKind>(m, "HeldSurfaceKind")
+        .value("Zero", bngsim::HeldSurfaceKind::Zero)
+        .value("Floor", bngsim::HeldSurfaceKind::Floor)
+        .value("Ceil", bngsim::HeldSurfaceKind::Ceil)
+        .value("Trunc", bngsim::HeldSurfaceKind::Trunc)
+        .value("HalfIntegers", bngsim::HeldSurfaceKind::HalfIntegers)
+        .value("Knots", bngsim::HeldSurfaceKind::Knots);
+    py::enum_<bngsim::HeldHolds>(m, "HeldHolds")
+        .value("Gt", bngsim::HeldHolds::Gt)
+        .value("Ge", bngsim::HeldHolds::Ge)
+        .value("Eq", bngsim::HeldHolds::Eq)
+        .value("Ne", bngsim::HeldHolds::Ne)
+        .value("Sgn", bngsim::HeldHolds::Sgn);
+    py::class_<bngsim::HeldPartial>(m, "HeldPartial")
+        .def(py::init<>())
+        .def(py::init([](int species, std::string expr) {
+                 return bngsim::HeldPartial{species, std::move(expr)};
+             }),
+             py::arg("species"), py::arg("expr"))
+        .def_readwrite("species", &bngsim::HeldPartial::species)
+        .def_readwrite("expr", &bngsim::HeldPartial::expr);
+    py::class_<bngsim::HeldRootSlot>(m, "HeldRootSlot")
+        .def(py::init<>())
+        .def_readwrite("slot", &bngsim::HeldRootSlot::slot)
+        .def_readwrite("switch_id", &bngsim::HeldRootSlot::switch_id)
+        .def_readwrite("in_rhs", &bngsim::HeldRootSlot::in_rhs)
+        .def_readwrite("sign", &bngsim::HeldRootSlot::sign)
+        .def_readwrite("holds", &bngsim::HeldRootSlot::holds)
+        .def_readwrite("surface_kind", &bngsim::HeldRootSlot::surface_kind)
+        .def_readwrite("is_rint", &bngsim::HeldRootSlot::is_rint)
+        .def_readwrite("roundn_scale_expr", &bngsim::HeldRootSlot::roundn_scale_expr)
+        .def_readwrite("knots", &bngsim::HeldRootSlot::knots)
+        .def_readwrite("affects", &bngsim::HeldRootSlot::affects);
+    py::class_<bngsim::HeldRoot>(m, "HeldRoot")
+        .def(py::init<>())
+        .def_readwrite("residual_expr", &bngsim::HeldRoot::residual_expr)
+        .def_readwrite("gt_expr", &bngsim::HeldRoot::gt_expr)
+        .def_readwrite("gx", &bngsim::HeldRoot::gx)
+        .def_readwrite("surface_kind", &bngsim::HeldRoot::surface_kind)
+        .def_readwrite("knots", &bngsim::HeldRoot::knots)
+        .def_readwrite("slots", &bngsim::HeldRoot::slots)
+        .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
+        .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
+        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions);
+    py::class_<bngsim::HeldDependent>(m, "HeldDependent")
+        .def(py::init<>())
+        .def(py::init([](int slot, bool in_rhs, std::string probe_expr) {
+                 return bngsim::HeldDependent{slot, in_rhs, std::move(probe_expr)};
+             }),
+             py::arg("slot"), py::arg("in_rhs"), py::arg("probe_expr"))
+        .def_readwrite("slot", &bngsim::HeldDependent::slot)
+        .def_readwrite("in_rhs", &bngsim::HeldDependent::in_rhs)
+        .def_readwrite("probe_expr", &bngsim::HeldDependent::probe_expr);
+    py::class_<bngsim::HeldRefusal>(m, "HeldRefusal")
+        .def(py::init<>())
+        .def_readwrite("switch_id", &bngsim::HeldRefusal::switch_id)
+        .def_readwrite("slot", &bngsim::HeldRefusal::slot)
+        .def_readwrite("side", &bngsim::HeldRefusal::side)
+        .def_readwrite("on_surface", &bngsim::HeldRefusal::on_surface)
+        .def_readwrite("holds", &bngsim::HeldRefusal::holds)
+        .def_readwrite("residual_expr", &bngsim::HeldRefusal::residual_expr)
+        .def_readwrite("owner", &bngsim::HeldRefusal::owner)
+        .def_readwrite("op_text", &bngsim::HeldRefusal::op_text);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
         .def_readwrite("stops", &bngsim::HeldPlan::stops)
         .def_readwrite("start_species", &bngsim::HeldPlan::start_species)
-        .def_readwrite("start_rows", &bngsim::HeldPlan::start_rows);
+        .def_readwrite("start_rows", &bngsim::HeldPlan::start_rows)
+        .def_readwrite("roots", &bngsim::HeldPlan::roots)
+        .def_readwrite("dependents", &bngsim::HeldPlan::dependents)
+        .def_readwrite("refusals", &bngsim::HeldPlan::refusals)
+        .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales);
 
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),

@@ -191,11 +191,6 @@ REFUSED = {
 # clock Tobs, plain and with columns (#2054).
 HELD_REFUSED = {
     **{
-        (shape, check): "held.state_switch"
-        for shape in ("equality-dwell",)
-        for check in D.HELD_CHECKS
-    },
-    **{
         (shape, check): "held.event"
         for shape in ("event-at-a-sample", "pulse-width-event", "pulse-width-event-midpulse")
         for check in D.HELD_CHECKS

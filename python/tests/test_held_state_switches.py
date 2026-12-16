@@ -1,0 +1,1007 @@
+"""Phase 3.8 (#2055 Part 1): state switches and unbracketable time switches
+(``root_on_t``, contract D11 (a)) in the held engine (``switches='held'``).
+
+Plain runs only; forward-sensitivity columns on models with state switches or
+``root_on_t`` time switches remain refused by name (``held.state_switch`` /
+``held.time_root``) until Part 2.
+"""
+
+from __future__ import annotations
+
+import math
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim._exceptions import NotSupportedError, SimulationError
+from bngsim._held import held_model
+from bngsim._switch_table import ModelText, read_switches
+
+TIGHT = {"rtol": 1e-10, "atol": 1e-12}
+
+
+def _load_net(tmp_path: Path, text: str, name: str = "m.net") -> bngsim.Model:
+    path = tmp_path / name
+    path.write_text(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return bngsim.Model.from_net(str(path))
+
+
+def _sim(model: bngsim.Model, **kw) -> bngsim.Simulator:
+    return bngsim.Simulator(model, method="ode", switches="held", **kw)
+
+
+# ── Core state switches (interpreted & compiled) ────────────────────────────
+
+
+@pytest.mark.parametrize("codegen", [False, True], ids=["interp", "compiled"])
+def test_step_state_switch_matches_closed_form(tmp_path, codegen):
+    """dX/dt = -X, dY/dt = if(X < 0.5, 2, 1), X(0) = 1, Y(0) = 0.
+    Crosses X = 0.5 at t* = ln(2); Y(t) = t for t <= t*, t* + 2*(t - t*) past."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 rate_y() if(Xobs < th, 2, 1)
+end functions
+begin species
+    1 X() 1
+    2 Y() 0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 rate_y
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+    res = _sim(model, codegen=codegen).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+    t = np.asarray(res.time)
+    t_star = math.log(2.0)
+    exact_x = np.exp(-t)
+    exact_y = np.where(t <= t_star, t, t_star + 2.0 * (t - t_star))
+    np.testing.assert_allclose(np.asarray(res.species)[:, 0], exact_x, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(res.species)[:, 1], exact_y, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("codegen", [False, True], ids=["interp", "compiled"])
+def test_output_rows_do_not_move_state_crossing(tmp_path, codegen):
+    """Contract G6: adding or removing output rows must not move state crossings."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 rate_y() if(Xobs < th, 3.0, 0.5)
+end functions
+begin species
+    1 X() 1
+    2 Y() 0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 rate_y
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    coarse = _sim(model, codegen=codegen).run(t_span=(0.0, 2.0), n_points=3, **TIGHT)
+    fine = _sim(model, codegen=codegen).run(
+        t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(coarse.species)[-1],
+        np.asarray(fine.species)[-1],
+        rtol=0,
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    ("expr", "name"),
+    [
+        ("min(Xobs, 0.5)", "min"),
+        ("max(Xobs, 0.5)", "max"),
+        ("abs(Xobs - 0.5)", "abs"),
+        ("clamp(0.3, Xobs, 0.7)", "clamp"),
+        ("inrange(0.3, Xobs, 0.7)", "inrange"),
+        ("iclamp(0.3, Xobs, 0.7)", "iclamp"),
+        ("sgn(Xobs - 0.5)", "sgn"),
+    ],
+)
+def test_single_surface_kink_and_sign_constructs(tmp_path, expr, name):
+    """Every #1922 single-surface construct on state matches live to tight tol."""
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k1 1.0
+end parameters
+begin functions
+    1 f() {expr}
+end functions
+begin species
+    1 X() 1.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+        f"{name}.net",
+    )
+    held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    ("expr", "name"),
+    [
+        ("floor(Xobs)", "floor"),
+        ("ceil(Xobs)", "ceil"),
+        ("trunc(Xobs - 1.5)", "trunc_across_zero"),
+        ("frac(Xobs - 1.5)", "frac_across_zero"),
+        ("if(Xobs % 1.0 < 0.5, 2.0, 0.5)", "mod"),
+        ("round(Xobs)", "round"),
+        ("rint(Xobs)", "rint"),
+        ("roundn(Xobs, 1)", "roundn"),
+    ],
+)
+def test_cell_bounded_state_constructs(tmp_path, expr, name):
+    """floor, ceil, trunc (continuous across 0), frac, mod, round, rint, roundn on state."""
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k1 0.4
+end parameters
+begin functions
+    1 f() {expr}
+end functions
+begin species
+    1 X() 3.2
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+        f"{name}.net",
+    )
+    held = _sim(model).run(t_span=(0.0, 4.0), n_points=41, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 4.0), n_points=41, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
+    )
+
+
+def test_table_indexed_by_state(tmp_path):
+    """TableFunction (Knots surface kind) indexed by a decaying state species."""
+    tbl = tmp_path / "rates.tfun"
+    tbl.write_text("# Xobs f\n0.0 0.0\n0.5 2.0\n1.0 1.0\n")
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k1 1.0
+end parameters
+begin functions
+    1 f() tfun('{tbl}', Xobs, method=>'linear')
+end functions
+begin species
+    1 X() 1.2
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+        "tbl.net",
+    )
+    held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+def test_output_only_state_switch_updates_expressions(tmp_path):
+    """An output-only state switch (in_rhs=False) still flips at its crossing."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 flag() if(Xobs > th, 1.0, 0.0)
+end functions
+begin species
+    1 X() 1.0
+end species
+begin reactions
+    1 1 0 k1
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+    t = np.asarray(res.time)
+    flag = np.asarray(res.expressions)[:, list(res.expression_names).index("flag")]
+    expected = np.where(np.exp(-t) > 0.5, 1.0, 0.0)
+    np.testing.assert_array_equal(flag, expected)
+
+
+# ── D11(a) unbracketable time switches (root_on_t) ──────────────────────────
+
+
+@pytest.mark.parametrize("codegen", [False, True], ids=["interp", "compiled"])
+def test_root_on_t_quasiperiodic_matches_live(tmp_path, codegen):
+    """Quasi-periodic time switch (no closed-form schedule) runs via root_on_t."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+end parameters
+begin functions
+    1 rate_y() if(sin(time()) + sin(1.4142135623730951 * time()) > 0.8, 2.0, 0.0)
+end functions
+begin species
+    1 Y() 0.0
+end species
+begin reactions
+    1 0 1 rate_y
+end reactions
+""",
+    )
+    held = _sim(model, codegen=codegen).run(t_span=(0.0, 10.0), n_points=41, **TIGHT)
+    live = bngsim.Simulator(model, codegen=codegen).run(
+        t_span=(0.0, 10.0), n_points=41, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
+    )
+
+
+def test_mixed_scheduled_time_switch_and_state_switch(tmp_path):
+    """Scheduled time flip at t = 1 and state crossing interact cleanly."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+end parameters
+begin functions
+    1 src() if(time() < 1.0, 2.0, 0.0)
+    2 rate_y() if(Xobs > 1.0, 3.0, 0.5)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 src
+    2 1 0 k1
+    3 0 2 rate_y
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    held = _sim(model).run(t_span=(0.0, 3.0), n_points=31, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+# ── G9 / D13 / D16 surface classification ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected_x1"),
+    [
+        (2.0, 1.0, 3.0),  # both leave upward -> written (>0) holds, X = 1 + 2*t
+        (-2.0, -1.0, 0.0),  # both leave downward -> other (<=0) holds, X = 1 - 1*t
+        (0.0, -1.0, 1.0),  # written parks (0), other leaves down -> written holds (X = 1)
+        (2.0, -1.0, 3.0),  # both leave away -> written (>0) wins (X = 1 + 2*t)
+        (0.0, 0.0, 1.0),  # both zero -> parks at X = 1
+    ],
+    ids=["both-up", "both-down", "written-parks", "both-away", "both-zero"],
+)
+def test_g9_surface_start_cases(tmp_path, a, b, expected_x1):
+    """Five non-sliding G9 cases starting directly on X = 1 with X >= 1."""
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 a {a}
+    2 b {b}
+    3 th 1.0
+end parameters
+begin functions
+    1 fx() if(Xobs >= th, a, b)
+end functions
+begin species
+    1 X() 1.0
+end species
+begin reactions
+    1 0 1 fx
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    assert np.asarray(res.species)[-1, 0] == pytest.approx(expected_x1, rel=1e-9, abs=1e-11)
+
+
+def test_g9_slide_is_refused_by_name(tmp_path):
+    """Both flows point into the surface -> NotSupportedError(code='held.slide')."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 th 1.0
+end parameters
+begin functions
+    1 fx() if(Xobs > th, -1.0, 1.0)
+end functions
+begin species
+    1 X() 0.0
+end species
+begin reactions
+    1 0 1 fx
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    with pytest.raises(NotSupportedError) as err:
+        _sim(model).run(t_span=(0.0, 2.0), n_points=21)
+    assert err.value.code == "held.slide"
+    assert "switch 0" in str(err.value)
+
+
+def test_g9_balanced_one_species_flow_reads_as_zero(tmp_path):
+    """#2055 comment 2 item 2: k1 - k2*X at X = k1/k2 has 1-ulp rounding noise
+    (~1e-16), which flow_scales scales against |k1| + |k2*X| so G9 reads it as
+    zero (parked on the surface) rather than a spurious crossing."""
+    x_eq = 0.3 / 0.7
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k1 0.3
+    2 k2 0.7
+    3 th {x_eq!r}
+end parameters
+begin functions
+    1 fx() if(Xobs >= th, k1 - k2 * Xobs, 1.0)
+end functions
+begin species
+    1 X() {x_eq!r}
+end species
+begin reactions
+    1 0 1 fx
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
+    np.testing.assert_allclose(np.asarray(res.species)[:, 0], x_eq, rtol=0, atol=1e-12)
+
+
+def test_d16_joint_corner_non_unique_is_refused_by_name(tmp_path):
+    """Contract D16: two coupled switches at their corner with two valid leaving
+    branches neither of which is the written branch -> solver.branch_not_unique."""
+    # At (X, Y) = (1, 1):
+    #   sw0: X > 1 (written side: X <= 1, b0 = 0)
+    #   sw1: Y > 1 (written side: Y <= 1, b1 = 0)
+    #   dX/dt = if(Y > 1, 1, -1)
+    #   dY/dt = if(X > 1, 1, -1)
+    # Swapping one inequality makes the written branch (1, 0) while the two
+    # valid leaving branches are (1, 1) and (0, 0).
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 th 1.0
+end parameters
+begin functions
+    1 fx() if(Yobs > th, 1.0, -1.0)
+    2 fy() if(Xobs >= th, 1.0, -1.0)
+end functions
+begin species
+    1 X() 1.0
+    2 Y() 1.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model).run(t_span=(0.0, 1.0), n_points=5)
+    assert err.value.code == "solver.branch_not_unique"
+    assert "switch 0" in str(err.value) and "switch 1" in str(err.value)
+
+
+# ── D8 & #2055 follow-up items (comments 5, 6, 7) ──────────────────────────
+
+
+def test_d8_log_surface_refused_when_reached_and_runs_when_clear(tmp_path):
+    """Contract D8: if(X > 0, log(X), 0) on a state switch refuses when X hits 0
+    and runs cleanly when X stays strictly positive."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 kd 0.5
+    2 x0 2.0
+end parameters
+begin functions
+    1 drain() kd * (1.0 + 0.1 * Xobs)
+    2 f() if(Xobs > 0, log(Xobs), 0)
+end functions
+begin species
+    1 X() x0
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 drain
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    # Stays positive over (0, 1): runs cleanly
+    ok = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    assert np.all(np.isfinite(ok.species))
+
+    # Reaches X = 0 over (0, 5): refused by name as solver.branch_not_finite
+    model2 = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 kd 1.0
+end parameters
+begin functions
+    1 neg_drain() -(kd + 0.1 * Xobs)
+    2 f() if(Xobs > 0, log(Xobs), 0)
+end functions
+begin species
+    1 X() 2.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 neg_drain
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+        "log_hit.net",
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model2).run(t_span=(0.0, 5.0), n_points=11, **TIGHT)
+    assert err.value.code == "solver.branch_not_finite"
+    assert "log(Xobs)" in str(err.value)
+
+
+def test_pr2302_one_sided_limit_atan_on_surface(tmp_path):
+    """PR #2302 review (#2055 comment 6a): if(Xobs < 0, atan(1/Xobs), k1) starting
+    at X = 0 with X' = -1 enters X < 0 and must read the left limit -pi/2 rather
+    than +pi/2 from IEEE 1/+0.0."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 neg1 -1.0
+end parameters
+begin functions
+    1 f() if(Xobs < 0, atan(1 / Xobs), k1)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 neg1
+    2 0 2 f
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    exact_y1 = -(math.pi / 4.0 + 0.5 * math.log(2.0))
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y1, rel=1e-7)
+
+
+def test_pr2302_refusal_on_surface_names_actual_offending_switch(tmp_path):
+    """PR #2302 review (#2055 comment 6b): with two switches sitting on their
+    surfaces where only switch 1 causes NaN/Inf, HeldModel.check() names
+    switch 1 rather than switch 0."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+end parameters
+begin functions
+    1 g0() if(Xobs > 0, exp(log(Xobs)), k1)
+    2 g1() if(Yobs > 0, log(Yobs), k1)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 g0
+    2 0 2 g1
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+    hm = held_model(model)
+    hm.set_branches([1.0, 1.0])
+    with pytest.raises(SimulationError) as err:
+        hm.rhs(0.0, [0.0, 0.0])
+    assert err.value.code == "solver.branch_not_finite"
+    assert err.value.details["switch"] == 1
+    assert "switch 1" in str(err.value)
+
+
+def test_comment5_exp_pole_shape_runs_cleanly_or_refuses_by_name(tmp_path):
+    """#2055 comment 5: MODEL0478740924's unmarked exp(pole) shape (1 - exp(c/g)
+    for g < 0, finite limit 1 as g -> 0-, +inf for g > 0) stays unmarked in the
+    switch table and runs cleanly across the crossing (or refuses by name)."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 eps 0.5
+    2 S1 1.0
+    3 a10 1.0
+    4 a11 -1.0
+    5 k1 1.0
+end parameters
+begin functions
+    1 r1() if(y1obs < eps && a10 * y0obs + a11 * y1obs < 0, """
+        """1 - exp(S1 * y1obs^2 / ((a10 * y0obs + a11 * y1obs) * (eps - y1obs)^2)), 1)
+end functions
+begin species
+    1 y0() 0.0
+    2 y1() 0.2
+    3 Z() 0.0
+end species
+begin reactions
+    1 0 1 k1
+    2 0 3 r1
+end reactions
+begin groups
+    1 y0obs 1
+    2 y1obs 2
+end groups
+""",
+    )
+    tbl = read_switches(ModelText.of(model))
+    assert tbl.marks == ()
+    # Crossing at t = 0.2 (a10*y0 + a11*y1 = t - 0.2 = 0):
+    try:
+        res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+        live = bngsim.Simulator(model).run(
+            t_span=(0.0, 1.0), n_points=11, start="initial", **TIGHT
+        )
+        np.testing.assert_allclose(
+            np.asarray(res.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
+        )
+    except SimulationError as err:
+        assert err.code == "solver.branch_not_finite"
+
+
+def test_comment7_sir_v4_switched_bound_window_gets_d8_mark_and_runs(tmp_path):
+    """#2055 comment 7: a singular-power window whose bound is a switched
+    function (SIR_v4's shape) gets its D8 mark and runs cleanly on switches='held'."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 on 2.0
+    2 on2 12.0
+    3 D 4.0
+    4 a 2.03
+    5 e 0.97
+    6 k1 1.0
+end parameters
+begin functions
+    1 st() if(Tobs < 10, on, on2)
+    2 s() if(Tobs > st() && Tobs < st() + D, (Tobs - st()) / D, 0)
+    3 f() (1 - s()^a)^e
+end functions
+begin species
+    1 T() 0.0
+    2 X() 0.0
+end species
+begin reactions
+    1 0 1 k1
+    2 0 2 f
+end reactions
+begin groups
+    1 Tobs 1
+end groups
+""",
+    )
+    tbl = read_switches(ModelText.of(model))
+    assert any(m.op == "^" and not m.on_surface for m in tbl.marks)
+    held = _sim(model).run(t_span=(0.0, 20.0), n_points=41, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 20.0), n_points=41, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
+    )
+
+
+def test_sbml_rateof_state_switch_matches_live():
+    """SBML rateOf(S) inside a switch (BIOMD0000000696 shape) is rooted and
+    classified via directional derivative along the flow."""
+    antimony = """\
+model rateof_sw
+    X = 1.0
+    Y = 0.0
+    Z = 0.0
+    X' = -X + 0.3
+    Y' = abs(rateOf(X))
+    Z' = piecewise(1.0, rateOf(X) < 0, 2.0)
+end
+"""
+    model = bngsim.Model.from_antimony_string(antimony)
+    held = _sim(model).run(t_span=(0.0, 3.0), n_points=31, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+# ── Sensitivity refusal, zero-SymPy, and round trips ────────────────────────
+
+
+def test_sensitivities_ic_on_state_switch_refused_by_name(tmp_path):
+    """Initial-condition sensitivities on a state switch are refused by name."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 rate_y() if(Xobs < th, 2, 1)
+end functions
+begin species
+    1 X() 1
+    2 Y() 0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 rate_y
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    with pytest.raises(NotSupportedError) as err:
+        _sim(model, sensitivity_ic=["X()"]).run(t_span=(0.0, 2.0), n_points=5)
+    assert err.value.code == "held.state_switch"
+
+
+def test_zero_sympy_imported_for_held_state_and_time_root_runs(tmp_path):
+    """Planning and running state switches and root_on_t never imports SymPy."""
+    net = tmp_path / "no_sympy.net"
+    net.write_text(
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 fy() if(Xobs < th, 2, 1) + if(sin(time()) + 0.3 * time() > 1, 1, 0)
+end functions
+begin species
+    1 X() 1
+    2 Y() 0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    )
+    code = f"""\
+import sys, bngsim
+m = bngsim.Model.from_net({str(net)!r})
+sim = bngsim.Simulator(m, switches="held", jacobian="fd")
+res = sim.run(t_span=(0.0, 2.0), n_points=11)
+assert "sympy" not in sys.modules, "sympy was imported during held state-switch run"
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_round_trips_param_reset_save_and_rerun(tmp_path):
+    """set_param, reset, save_concentrations, set_concentration, start='initial'/'live', rerun."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th 0.5
+end parameters
+begin functions
+    1 rate_y() if(Xobs < th, 2, 1)
+end functions
+begin species
+    1 X() 1.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k1
+    2 0 2 rate_y
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    sim = _sim(model)
+    r1 = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
+    # Parameter change invalidates plan cache and moves crossing to t* = ln(4)
+    model.set_param("th", 0.25)
+    r2 = sim.run(t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT)
+    t_star2 = math.log(4.0)
+    assert np.asarray(r2.species)[-1, 1] == pytest.approx(
+        t_star2 + 2.0 * (2.0 - t_star2), rel=1e-8
+    )
+    # Continued run (start='live')
+    r2_cont = sim.run(t_span=(2.0, 3.0), n_points=6, start="live", **TIGHT)
+    assert np.asarray(r2_cont.species)[-1, 1] == pytest.approx(
+        t_star2 + 2.0 * (3.0 - t_star2), rel=1e-8
+    )
+    # save_concentrations + reset + set_concentration
+    model.set_param("th", 0.5)
+    model.reset()
+    model.set_concentration("X()", 2.0)
+    model.save_concentrations()
+    r3 = sim.run(t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT)
+    t_star3 = math.log(4.0)
+    assert np.asarray(r3.species)[-1, 1] == pytest.approx(
+        t_star3 + 2.0 * (2.0 - t_star3), rel=1e-8
+    )
+    # Result.rerun reproduces r1 when th=0.5, X(0)=1.0
+    model.set_concentration("X()", 1.0)
+    model.save_concentrations()
+    r1_again = r1.rerun()
+    np.testing.assert_allclose(
+        np.asarray(r1_again.species), np.asarray(r1.species), rtol=0, atol=1e-12
+    )
+
+
+# ── Constant-pinning tests (docs/development/tolerance-table.md) ────────────
+
+
+def test_pin_kHeldScreenPoints(tmp_path):
+    """Pins ``kHeldScreenPoints`` (= 15 in src/held_engine.hpp): a narrow state
+    window where X dips into a band [0.48, 0.52] and exits within one large ODE
+    step (same sign at both ends of the step, so CVODES's own rootfinder sees
+    no sign change and D14's interior screen must catch the pair)."""
+    # Smooth parabola X(t) = 1 - (t - 5)^2 / 25 -> X(t) stays near 1, only
+    # crosses X > 0.999 inside [4.84, 5.16] (width 0.32 inside a 10-unit span).
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 c 0.998
+end parameters
+begin functions
+    1 fx() -0.08 * (time() - 5.0)
+    2 fy() if(Xobs > c, 10.0, 0.0)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    # X(t) = 1 - 0.04*(t - 5)^2; X > 0.998 for |t - 5| < sqrt(0.002 / 0.04) = sqrt(0.05)
+    half_width = math.sqrt(0.05)
+    exact_y = 10.0 * 2.0 * half_width
+    res = _sim(model).run(t_span=(0.0, 10.0), n_points=2, rtol=1e-6, atol=1e-8)
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y, rel=1e-4)
+
+
+def test_pin_kHeldScreenGolden(tmp_path):
+    """Pins ``kHeldScreenGolden`` (= 24 in src/held_engine.hpp): a razor-thin
+    dip of g(t) across 0 narrower than a single screen interval h/(N+1), where
+    the 15 screen points all stay on the same side and golden-section search
+    around the minimum interior sample must bracket the crossing pair."""
+    # X(t) = 1 - 0.04*(t - 5)^2; X > 0.999999 for |t - 5| < sqrt(1e-6 / 0.04) = 0.005
+    # (window width 0.01 inside a step of width ~1.0 -> narrower than 1/16!).
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 c 0.999999
+end parameters
+begin functions
+    1 fx() -0.08 * (time() - 5.0)
+    2 fy() if(Xobs > c, 100.0, 0.0)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    half_width = math.sqrt(1e-6 / 0.04)
+    exact_y = 100.0 * 2.0 * half_width
+    res = _sim(model).run(t_span=(0.0, 10.0), n_points=2, rtol=1e-10, atol=1e-12)
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y, rel=1e-4)
+
+
+def test_pin_kHeldRootTolUlps(tmp_path):
+    """Pins ``kHeldRootTolUlps`` (= 100.0 in src/held_engine.hpp): matches
+    CVODES's 100*uround*(|t|+|h|) root tolerance for both D14 bisection and G7
+    coincident-root gathering."""
+    # Two distinct surfaces that cross at the exact same t* = ln(2):
+    # X(t) = e^-t crosses 0.5 at ln(2); Z(t) = 2*e^-t crosses 1.0 at ln(2).
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k1 1.0
+    2 th1 0.5
+    3 th2 1.0
+end parameters
+begin functions
+    1 fy() if(Xobs < th1, 2.0, 0.0) + if(Zobs < th2, 3.0, 0.0)
+end functions
+begin species
+    1 X() 1.0
+    2 Z() 2.0
+    3 Y() 0.0
+end species
+begin reactions
+    1 1 0 k1
+    2 2 0 k1
+    3 0 3 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Zobs 2
+end groups
+""",
+    )
+    t_star = math.log(2.0)
+    exact_y = 5.0 * (2.0 - t_star)
+    res = _sim(model).run(t_span=(0.0, 2.0), n_points=3, rtol=1e-12, atol=1e-14)
+    assert np.asarray(res.species)[-1, 2] == pytest.approx(exact_y, rel=1e-10, abs=1e-12)
+
+
+def test_pin_kHeldRestBand(tmp_path):
+    """Pins ``kHeldRestBand`` (= 4.0 in src/held_engine.hpp): #1548 rest
+    refusal refuses an asymptotic approach that settles onto a jump threshold
+    (dl = 0) while allowing one that stops safely short of it (dl = 1e-3)."""
+
+    def _asymp(dl: float, name: str):
+        return _load_net(
+            tmp_path,
+            f"""\
+begin parameters
+    1 k 2.0
+    2 th 10.0
+    3 dl {dl}
+end parameters
+begin functions
+    1 fx() k * (th - dl - Xobs)
+    2 fy() if(Xobs >= th, 5.0, 1.0)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+            name,
+        )
+
+    # dl = 0: X approaches th = 10 asymptotically and comes to rest within the band
+    with pytest.raises(SimulationError, match="come to rest on the surface"):
+        _sim(_asymp(0.0, "rest_hit.net")).run(
+            t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
+        )
+
+    # dl = 1e-3: X settles 1e-3 below th (well outside band) -> runs cleanly
+    ok = _sim(_asymp(1e-3, "rest_clear.net")).run(
+        t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
+    )
+    assert np.asarray(ok.species)[-1, 1] == pytest.approx(20.0, rel=1e-7)
