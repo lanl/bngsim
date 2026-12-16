@@ -537,8 +537,9 @@ CARRY_QUEUE = (
             "through a std::unordered_set made for it, the walk over a complex queued in a "
             "std::queue, and the pattern matcher made a std::list per walk; the allocator took "
             "about a third of an embedded run on early_fceri (GH #1810). The lists are now "
-            "vectors kept for the life of the reaction class, transformation set or pattern, "
-            "and a pass marks the molecules and complexes it lists in place of a hash set. "
+            "vectors kept from call to call, by the reaction class, transformation set or "
+            "pattern (the walk's queue and the matcher's lists by the process), and a pass "
+            "marks the molecules and complexes it lists in place of a hash set. "
             "A list a large complex grew past 4,096 entries gives its storage back, and two "
             "Molecule fields moved so that the mark fits where padding was, so a run takes no "
             "more memory. Every list keeps its order: each corpus model and fixture gives the "
@@ -547,7 +548,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "cfb5023527917e30804f57e53b6dd38e41e02a30",
+                "commit": "7c457bdbc34000ad96c12408df255bd98f879095",
                 "summary": "bngsim: fire a reaction without allocating on the heap",
             },
         ],

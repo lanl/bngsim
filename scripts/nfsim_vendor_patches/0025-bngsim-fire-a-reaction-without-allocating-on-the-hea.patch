@@ -1,4 +1,4 @@
-From cfb5023527917e30804f57e53b6dd38e41e02a30 Mon Sep 17 00:00:00 2001
+From 7c457bdbc34000ad96c12408df255bd98f879095 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 13:49:06 -0700
 Subject: [PATCH 25/25] bngsim: fire a reaction without allocating on the heap
@@ -11,14 +11,20 @@ made a std::list for each complex it walked. Every element of each was
 a call to the allocator, and on early_fceri the allocator took about a
 third of bngsim's embedded run (lanl/bngsim#1810).
 
-Keep those lists in vectors that last as long as the reaction class,
-the transformation set or the pattern, and clear them for each use, so
-that once they have grown a firing allocates nothing for them. A
+Keep those lists in vectors from call to call, and clear them for each
+use: the reaction class, the transformation set or the pattern keeps
+its own, and the process keeps the walk's queue and the matcher's
+lists. Once they have grown, a firing allocates nothing for them. A
 molecule or a complex is listed when it holds a mark the pass took for
 itself, in place of a hash set; the few types or complexes a firing
 updates are found by a scan of a short vector. The walk over a complex
-reads its queue from a head index. Every list keeps the order it had,
-so a run gives the same trajectory at the same seed as before.
+reads its queue from a head index.
+
+A list a large complex grew past 4,096 entries gives its storage back
+after use, so each of many reaction classes does not keep one the size
+of the largest complex, and useComplex and the mark sit where Molecule
+had padding, so a molecule is no larger than before. Every list keeps
+the order it had, so a run gives the same trajectory at the same seed.
 ---
  src/NFcore/NFcore.hh                          | 83 ++++++++++++++---
  src/NFcore/complex.cpp                        |  3 +-

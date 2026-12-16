@@ -396,21 +396,22 @@ Current carry topics:
   listed its product molecules in a `std::list`, and asked whether a molecule,
   a complex or a molecule type was listed already through a
   `std::unordered_set` made for that firing (in `getListOfProducts()` and
-  `getListOfAddedMolecules()` too); `Molecule::breadthFirstSearch()` queued
-  in a `std::queue`; and `TemplateMolecule::checkConnectedMolecules()` made a
+  `getListOfAddedMolecules()` too); `Molecule::breadthFirstSearch()` queued in
+  a `std::queue`; and `TemplateMolecule::checkConnectedMolecules()` made a
   `std::list` for each complex it walked. On `early_fceri` the allocator took
-  about a third of bngsim's embedded run. The lists are now vectors kept for
-  the life of the reaction class, the transformation set or the pattern, and
-  a pass takes a mark of its own (`Molecule::newListMark()`) and marks each
-  molecule or complex it lists, in place of a hash set. A list a large
-  complex grew past 4,096 entries gives its storage back
-  (`releaseKeptList()`), so each of many reaction classes does not keep one
-  the size of the largest complex, and `useComplex` and the mark sit where
-  `Molecule` had padding, so a molecule is no larger: a run takes no more
-  memory. Every list keeps the order it had, so each corpus model and
-  fixture gives the same output at seed 1, complex bookkeeping on and off
-  (`scripts/nfsim_seed_fingerprints.py`). Keep it until upstream drops the
-  allocations
+  about a third of bngsim's embedded run. The lists are now vectors kept from
+  call to call: by the reaction class, the transformation set or the pattern,
+  and, for the walk's queue and the matcher's lists, by the process, which
+  holds them at the size of the largest complex walked. A pass takes a mark of
+  its own (`Molecule::newListMark()`) and marks each molecule or complex it
+  lists, in place of a hash set. A list a large complex grew past 4,096
+  entries gives its storage back (`releaseKeptList()`), so each of many
+  reaction classes does not keep one the size of the largest complex, and
+  `useComplex` and the mark sit where `Molecule` had padding, so a molecule is
+  no larger: a run takes no more memory. Every list keeps the order it had, so
+  each corpus model and fixture gives the same output at seed 1, complex
+  bookkeeping on and off (`scripts/nfsim_seed_fingerprints.py`). Keep it until
+  upstream drops the allocations
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
