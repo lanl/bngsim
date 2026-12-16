@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from pathlib import Path
 
 import bngsim
@@ -395,9 +394,7 @@ def test_the_self_check_judges_a_record(tmp_path, monkeypatch):
     watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES))
     (path,) = _records()
     payload = json.loads(path.read_text())
-    for _rxn, _per_obs, pairs in payload["terms"]:
-        for pair in pairs:
-            pair[1] = f"7*({pair[1]})"
+    payload["exprs"] = [f"7*({e})" for e in payload["exprs"]]
     path.write_text(json.dumps(payload))
 
     warm = bngsim.Model.from_antimony_string(_PER_SPECIES)
@@ -504,6 +501,24 @@ def test_a_declined_derivation_keeps_nothing(tmp_path, monkeypatch):
     assert _records() == []
 
 
+def test_a_record_holds_each_text_once(tmp_path, monkeypatch):
+    """The texts recur across the reactions that carry one law; a record holds
+    each once and the terms point at it, and reads back as they were."""
+    model = _net(tmp_path)
+    terms = []
+    real = J._attach_terms
+    monkeypatch.setattr(
+        J, "_attach_terms", lambda core, t: terms.append(_normal(t)) or real(core, t)
+    )
+    model.prepare_analytical_jacobian()
+    (path,) = _records()
+    payload = json.loads(path.read_text())
+    texts = [e for _r, _p, pairs in terms[0] for _i, e in pairs]
+    assert len(texts) > len(set(texts)), "the fixture repeats no text"
+    assert sorted(payload["exprs"]) == sorted(set(texts))
+    assert _normal(J._terms_from_json(payload["terms"], payload["exprs"])) == terms[0]
+
+
 def test_a_self_check_decline_keeps_its_terms(tmp_path, monkeypatch):
     """The gate judges the terms against values a later attach of the same
     model reads too, so terms it declined are kept, and declined again."""
@@ -523,6 +538,27 @@ def _float_index(payload):
     payload["terms"][0][0] = 0.0
 
 
+def _past_the_texts(payload):
+    payload["terms"][0][2][0][1] = len(payload["exprs"])
+
+
+def _negative_position(payload):
+    payload["terms"][0][2][0][1] = -1
+
+
+def _text_no_string(payload):
+    payload["exprs"][0] = 1.5
+
+
+def _spoiled(how):
+    def spoil(path):
+        payload = json.loads(path.read_text())
+        how(payload)
+        path.write_text(json.dumps(payload))
+
+    return spoil
+
+
 @pytest.mark.parametrize(
     "spoil",
     [
@@ -532,12 +568,12 @@ def _float_index(payload):
         lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), version=0))),
         lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), terms={"a": 1}))),
         lambda p: p.write_text(json.dumps([1, 2])),
-        lambda p: p.write_text(
-            json.dumps((lambda d: (_corrupt_terms(d), d)[1])(json.loads(p.read_text())))
-        ),
-        lambda p: p.write_text(
-            json.dumps((lambda d: (_float_index(d), d)[1])(json.loads(p.read_text())))
-        ),
+        _spoiled(_corrupt_terms),
+        _spoiled(_float_index),
+        _spoiled(_past_the_texts),
+        _spoiled(_negative_position),
+        _spoiled(_text_no_string),
+        _spoiled(lambda d: d.pop("exprs")),
         lambda p: p.write_text(
             json.dumps(dict(json.loads(p.read_text()), terms=None, written_out=["x", True]))
         ),
@@ -551,6 +587,10 @@ def _float_index(payload):
         "a list",
         "a bool index",
         "a float reaction",
+        "a position past the texts",
+        "a negative position",
+        "a text no string",
+        "no texts",
         "a bool length",
     ],
 )
@@ -603,19 +643,19 @@ def test_a_record_goes_in_the_codegen_cache_under_its_key(tmp_path, monkeypatch)
 
 
 def test_an_orphaned_record_is_pruned(tmp_path, monkeypatch):
+    """``prune --orphaned`` selects a record under another key and leaves one
+    under this install's. What is selected is judged, not what the age floor
+    then lets go: Spotlight reads new files on macOS, which moves their access
+    time, and a sweep holds what was used within its floor."""
     cache = tmp_path / "codegen"
     monkeypatch.setattr(J, "_TERMS_CACHE_DIR", None)
     monkeypatch.setattr(_codegen, "CACHE_DIR", cache)
     _net(tmp_path).prepare_analytical_jacobian()
-    (path,) = _records(cache)
-    stale = path.with_name(path.name.replace(_codegen._CODEGEN_CACHE_KEY, "1+0123456789abcdef+x"))
-    path.rename(stale)
-    # An hour back: a file's clock can read a hair ahead of time.time(), and a
-    # sweep holds anything used since its own reading less min_age.
-    os.utime(stale, (time.time() - 3600, time.time() - 3600))
-    sweep = ch.prune_codegen_cache(cache, orphaned=True, min_age=60)
-    assert [e.path for e in sweep.removed] == [stale], sweep
-    assert ch.prune_codegen_cache(cache, orphaned=True, min_age=60).removed == ()
+    (live,) = _records(cache)
+    stale = live.with_name(live.name.replace(_codegen._CODEGEN_CACHE_KEY, "1+0123456789abcdef+x"))
+    stale.write_bytes(live.read_bytes())
+    sweep = ch.prune_codegen_cache(cache, orphaned=True, min_age=0, dry_run=True)
+    assert sorted(e.path for e in sweep.removed + sweep.held) == [stale], sweep
 
 
 def test_a_read_marks_the_record_used(tmp_path, monkeypatch):

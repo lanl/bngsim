@@ -4185,7 +4185,7 @@ class _TermsRecord:
                     return None
                 outcome: tuple[_Terms | None, tuple[str, int] | None] = (None, (law, length))
             else:
-                outcome = (_terms_from_json(payload["terms"]), None)
+                outcome = (_terms_from_json(payload["terms"], payload["exprs"]), None)
         except (AttributeError, KeyError, TypeError, ValueError):
             logger.debug("analytical Jacobian: the record %s is malformed; deriving", self.path)
             return None
@@ -4210,12 +4210,34 @@ class _TermsRecord:
                 tmp.unlink()
 
 
-def _terms_from_json(raw: object) -> _Terms:
+def _terms_to_json(all_terms: _Terms) -> dict[str, list]:
+    """A record's content for *all_terms*: each distinct derivative text once,
+    in ``exprs``, and each term as ``[index, position in exprs]``.
+
+    The same texts recur, across the reactions that carry one law (issue #532)
+    and within one: BIOMD0000000469's 472 functional reactions hand the attach
+    11.2 million characters of derivatives, of which 228 thousand are distinct.
+    """
+    position: dict[str, int] = {}
+    terms = [
+        [
+            int(rxn_idx),
+            bool(per_obs),
+            [[int(i), position.setdefault(str(e), len(position))] for i, e in pairs],
+        ]
+        for rxn_idx, per_obs, pairs in all_terms
+    ]
+    return {"exprs": list(position), "terms": terms}
+
+
+def _terms_from_json(raw: object, exprs: object) -> _Terms:
     """A record's terms in the shape ``set_functional_jacobian`` takes, or
     ``ValueError``/``TypeError`` for anything else: a bool where an index
-    belongs, a float, a missing field."""
-    if not isinstance(raw, list):
-        raise TypeError("terms is no list")
+    belongs, a float, a position past the texts, a missing field."""
+    if not isinstance(raw, list) or not isinstance(exprs, list):
+        raise TypeError("terms or exprs is no list")
+    if not all(isinstance(e, str) for e in exprs):
+        raise TypeError("a derivative text is no string")
     out = []
     for entry in raw:
         rxn_idx, per_observable, pairs = entry
@@ -4224,10 +4246,10 @@ def _terms_from_json(raw: object) -> _Terms:
         if not isinstance(pairs, list):
             raise TypeError("a reaction's terms are no list")
         kept = []
-        for idx, expr in pairs:
-            if type(idx) is not int or not isinstance(expr, str):
+        for idx, at in pairs:
+            if type(idx) is not int or type(at) is not int or not 0 <= at < len(exprs):
                 raise TypeError("a term is mistyped")
-            kept.append((idx, expr))
+            kept.append((idx, exprs[at]))
         out.append((rxn_idx, per_observable, kept))
     return out
 
@@ -4611,12 +4633,7 @@ def attach_functional_jacobian(core) -> bool:
     # Not after a budget cut that some step caught and carried on from (issue
     # #2101): what that left depends on the machine and its load.
     if record is not None and _budget_cuts() == cuts_before:
-        record.write(
-            terms=[
-                [int(rxn_idx), bool(per_obs), [[int(i), str(e)] for i, e in pairs]]
-                for rxn_idx, per_obs, pairs in all_terms
-            ]
-        )
+        record.write(**_terms_to_json(all_terms))
     return _attach_terms(core, all_terms)
 
 
