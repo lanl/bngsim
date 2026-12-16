@@ -1,0 +1,23 @@
+# A rule that keeps its reactant and makes a molecule: each firing lists A as
+# a product before it creates B, so a molecule limit on B stops a firing part
+# way through (GH #1810).
+begin model
+begin parameters
+  k 1
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> A() + B() k
+end reaction rules
+end model
+writeXML()

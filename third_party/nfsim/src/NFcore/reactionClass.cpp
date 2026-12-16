@@ -699,6 +699,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		}
 	} profileScope(system, rxnId, name);
 
+	// bngsim: products is one list for every reaction class (issue #1810).
+	// A firing empties it as it ends, but one that threw part way, at the
+	// molecule limit say, left it holding molecules of a simulation that may
+	// since have been freed: empty it as a firing starts too.
+	products.clear();
 	productComponentSizes.clear();
 	productComponentsTruncated = false;
 

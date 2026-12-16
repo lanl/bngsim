@@ -1,4 +1,4 @@
-From 9fc70c9013790d0ccb4607d85621b38ff19b1763 Mon Sep 17 00:00:00 2001
+From 541e5a4593424db648b701b81b15e938d4ef9f7e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 13:49:06 -0700
 Subject: [PATCH 25/25] bngsim: fire a reaction without allocating on the heap
@@ -25,19 +25,20 @@ products and the walks over a complex, are one list of each for the
 process, not one for each reaction class or transformation set: no
 firing, count or walk runs inside another of its kind, and the process
 holds each at the size of the largest complex walked, as it holds the
-walk's queue. useComplex and the mark sit where Molecule had padding,
+walk's queue. Each use empties its list as it starts, as a firing that
+threw part way leaves the products listed. useComplex and the mark sit where Molecule had padding,
 so a molecule is no larger than before. Every list keeps the order it
 had, so a run gives the same trajectory at the same seed.
 ---
  src/NFcore/NFcore.hh                          | 74 ++++++++++++---
  src/NFcore/complex.cpp                        |  3 +-
  src/NFcore/molecule.cpp                       | 53 +++++++----
- src/NFcore/reactionClass.cpp                  | 85 ++++++++++-------
+ src/NFcore/reactionClass.cpp                  | 90 +++++++++++-------
  src/NFcore/templateMolecule.cpp               | 66 +++++++++++---
  src/NFcore/templateMolecule.hh                |  1 +
  .../transformations/transformationSet.cpp     | 91 +++++++++++--------
  .../transformations/transformationSet.hh      | 22 ++++-
- 8 files changed, 274 insertions(+), 121 deletions(-)
+ 8 files changed, 279 insertions(+), 121 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
 index 422081d..1c92eaf 100644
@@ -339,7 +340,7 @@ index ea7b97c..4183bfe 100644
  void Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr)
  {
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index ea48326..34733a2 100755
+index ea48326..cf457d5 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -13,6 +13,10 @@
@@ -398,7 +399,19 @@ index ea48326..34733a2 100755
  	return matches;
  }
  
-@@ -842,7 +847,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -694,6 +699,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 		}
+ 	} profileScope(system, rxnId, name);
+ 
++	// bngsim: products is one list for every reaction class (issue #1810).
++	// A firing empties it as it ends, but one that threw part way, at the
++	// molecule limit say, left it holding molecules of a simulation that may
++	// since have been freed: empty it as a firing starts too.
++	products.clear();
+ 	productComponentSizes.clear();
+ 	productComponentsTruncated = false;
+ 
+@@ -842,7 +852,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			? profileNow() : ProfileTime();
  		unsigned long long profileObservableMolecules = profileObservables
  			? static_cast<unsigned long long>(products.size()) : 0;
@@ -411,7 +424,7 @@ index ea48326..34733a2 100755
  
  		// molecule observables..
  		for ( molIter = products.begin(); molIter != products.end(); molIter++ )
-@@ -856,7 +865,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -856,7 +870,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			for ( unsigned int k=0; k<transformationSet->getNreactants(); k++) {
  				// get complexID and check if we've already updated that complex
  				int complexId = mappingSet[k]->get(0)->getMolecule()->getComplexID();
@@ -422,7 +435,7 @@ index ea48326..34733a2 100755
  					// complex has not been updated, so do it now.
  					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
  					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
-@@ -876,7 +887,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -876,7 +892,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  
  				// get complexID and check if we've already updated that complex
  				int complexId = addmol->getComplexID();
@@ -433,7 +446,7 @@ index ea48326..34733a2 100755
  					// complex has not been updated, so do it now.
  					c = addmol->getComplex();
  					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
-@@ -918,9 +931,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -918,9 +936,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	if (trackDirectProducts) {
  		indirectMembershipDecisions.clear();
  		if (!directProductsPrepared) {
@@ -444,7 +457,7 @@ index ea48326..34733a2 100755
  			for (unsigned int msIndex=0; msIndex<n_mappingsets; msIndex++) {
  				MappingSet *ms = mappingSet[msIndex];
  				if (ms==0) continue;
-@@ -928,7 +939,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -928,7 +944,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  					Mapping *mapping = ms->get(mapIndex);
  					if (mapping==0) continue;
  					Molecule *directMol = mapping->getMolecule();
@@ -457,7 +470,7 @@ index ea48326..34733a2 100755
  				}
  			}
  		}
-@@ -939,10 +954,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -939,10 +959,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  						isDirectProductMolecule(mol, directProductsPrepared))
  					continue;
  				MoleculeType *mt = mol->getMoleculeType();
@@ -471,7 +484,7 @@ index ea48326..34733a2 100755
  				}
  			}
  		}
-@@ -957,25 +971,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -957,25 +976,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// NOTE: this is a brute force approach: check complex of each molecule. there may be a more
  	//  elegant way to do this, but it's tricky to get it right.
  	if (system->isUsingComplex()) {
@@ -506,7 +519,7 @@ index ea48326..34733a2 100755
  					productComplexMolecules);
  		}
  	}
-@@ -1025,7 +1043,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1025,7 +1048,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// Now update reaction membership, functions, and update any DOR Groups
  	//  also, gather a list of typeII dependencies that will require updating
  	typeII_products.clear();
@@ -514,7 +527,7 @@ index ea48326..34733a2 100755
  	bool profileMembership = profileReaction;
  	ProfileTime profileMembershipStart = profileMembership
  		? profileNow() : ProfileTime();
-@@ -1042,7 +1059,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1042,7 +1064,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		// (do this for alive and dead molecules, since molecule deletion may influence
  		//    the value of a local function)
  		if ( mt->getNumOfTypeIIFunctions() > 0 ) {
@@ -524,7 +537,7 @@ index ea48326..34733a2 100755
  				typeII_products.push_back( mt );
  		}
  
-@@ -1059,9 +1077,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1059,9 +1082,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			bool directProduct = !trackDirectProducts ||
  					isDirectProductMolecule(mol, directProductsPrepared);
  			if (!directProduct) {
@@ -537,7 +550,7 @@ index ea48326..34733a2 100755
  					continue;
  			}
  			mol->updateRxnMembership(this, useConnectedUpdate, directProduct);
-@@ -1118,7 +1136,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1118,7 +1141,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			if (canReuseProductComponents) {
  				// State-only rules leave the product components unchanged. Reuse the
  				// component boundaries collected during product preparation.
@@ -546,7 +559,7 @@ index ea48326..34733a2 100755
  				for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
  						componentSize != productComponentSizes.end(); ++componentSize) {
  					list<Molecule*> connectedMols;
-@@ -1151,11 +1169,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1151,11 +1174,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			else {
  				// this is the hard way: find a representative molecule from each connected set
  				//  and evaluate TypeII functions on that representative.
@@ -563,7 +576,7 @@ index ea48326..34733a2 100755
  					if (profileReaction)
  						system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
  					if ( isNewComponent ) {
-@@ -1166,7 +1187,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1166,7 +1192,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  							system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
  						mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
  						for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
@@ -572,7 +585,7 @@ index ea48326..34733a2 100755
  
  						// evaluate typeII local functions on this connected set
  						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
-@@ -1196,7 +1217,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1196,7 +1222,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// created that only holds a value had none (0 -> C(s~0) with
  	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
  	if (products.size() > productsBeforeAdded) {

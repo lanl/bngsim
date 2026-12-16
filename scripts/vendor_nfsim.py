@@ -548,7 +548,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "9fc70c9013790d0ccb4607d85621b38ff19b1763",
+                "commit": "541e5a4593424db648b701b81b15e938d4ef9f7e",
                 "summary": "bngsim: fire a reaction without allocating on the heap",
             },
         ],
