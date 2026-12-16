@@ -34,14 +34,20 @@ falls back to the finite-difference Jacobian — exactly the pre-#76 behavior.
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import hashlib
+import itertools
+import json
 import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Container
+from pathlib import Path
 
 from bngsim import _notices
 from bngsim._codegen import (
@@ -4016,6 +4022,216 @@ def eager_jacobian_requested(defer_jacobian: bool | None = None) -> bool:
     return os.environ.get("BNGSIM_EAGER_JACOBIAN") == "1"
 
 
+# ─── Issue #2354: the derived terms, kept in the codegen cache ───────────────
+#
+# A warm codegen cache spares a new process the compile and the source
+# generation, but every new Model derived its analytical Jacobian again:
+# on BIOMD0000000386 that was 815 of the 822 ms Simulator() took, and over 150
+# BioModels it was 15.2 of their 16.9 s. What the derivation returns is a
+# function of what it reads, all of it gathered at the top of
+# attach_functional_jacobian, and of the code that does it. So the terms are
+# kept in a record under a hash of exactly that, and a later attach that reads
+# the same reads them back instead of deriving them. They still go through
+# NetworkModel.set_functional_jacobian, whose finite-difference self-check
+# judges them against the live model as it judges a fresh derivation.
+#
+# A record is ``rhs_<codegen key>_jac_<hash>.json`` in the codegen cache, so
+# ``bngsim-cache`` counts, ages and sweeps it as it does a compiled artifact,
+# and an install whose key differs never reads another's. Two outcomes are
+# kept: the terms of a derivation that finished, and the written-out decline
+# (issue #1255), which is decided from the texts alone and cost 218 ms on
+# BIOMD0000000385. Neither depends on the clock. A derivation that a budget
+# cut is not kept, nor is any other decline: those are rare, and deriving them
+# again is what happened before. So a model whose derivation runs out of its
+# budget on a loaded machine attaches there once some run has finished it.
+
+#: ``BNGSIM_JAC_TERMS_CACHE=0`` neither reads nor writes records: every attach
+#: derives, as before issue #2354.
+_TERMS_CACHE_ENV = "BNGSIM_JAC_TERMS_CACHE"
+
+#: Bumped when a record's content or the material it is keyed by changes shape.
+_TERMS_RECORD_VERSION = 1
+
+#: A record is ``_artifact_stem(_TERMS_RECORD_PREFIX + <hash>) + _TERMS_RECORD_EXT``,
+#: which is how ``bngsim.cache`` tells one from anything else in the directory.
+_TERMS_RECORD_PREFIX = "jac_"
+_TERMS_RECORD_EXT = ".json"
+
+#: Where records go: ``None`` for the codegen cache directory, read at each
+#: call. The test suite points it at a directory of each test's own, so that a
+#: test sees the derivation it sets up rather than another test's record.
+_TERMS_CACHE_DIR: Path | None = None
+
+
+def _sympy_version() -> str:
+    """The installed SymPy's version, without importing it.
+
+    The derivative text is SymPy's, so a record made with one SymPy is not read
+    by another. Importing SymPy to ask would cost a model whose laws all take
+    the native path the import it otherwise never pays (GH #151), and
+    ``importlib.metadata`` costs ~27 ms on its first call; ``release.py`` is
+    one line.
+    """
+    module = sys.modules.get("sympy")
+    if module is not None:
+        return str(getattr(module, "__version__", "unknown"))
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("sympy")
+        if spec is None or spec.origin is None:
+            return "none"
+        text = (Path(spec.origin).parent / "release.py").read_text(encoding="utf-8")
+    except (ImportError, OSError, ValueError):
+        return "unknown"
+    m = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", text)
+    return m.group(1) if m else "unknown"
+
+
+def _terms_record_material(
+    rxns: list,
+    func_map: dict[str, str],
+    observables: list,
+    species_meta: dict[int, tuple[bool, float]],
+    species_volume_sym: dict[int, str],
+    constants: set[str],
+    budget: float | None,
+) -> bytes:
+    """Everything the derivation in :func:`attach_functional_jacobian` reads,
+    as canonical JSON: the hash of this names a record.
+
+    The reactions as the loop reads them (index, law, and which path), the
+    function map with the ``rate_of__`` laws in it, the observable groups in
+    their index order, each species' amount flag and folded volume, the
+    writable volumes kept as symbols, and the constant names. Of the budget,
+    only whether it is finite, which decides whether the written-out gate runs
+    at all: a derivation that finished under one budget finishes the same under
+    any, and none that a budget cut is kept. Then the code: the codegen key,
+    which digests the derivation's modules (``_CODEGEN_SOURCE_MODULES``), and
+    SymPy's version. A float is written as ``repr`` writes it, which reads back
+    to the same double.
+    """
+    from bngsim import _codegen
+
+    material = {
+        "record": _TERMS_RECORD_VERSION,
+        "key": _codegen._CODEGEN_CACHE_KEY,
+        "sympy": _sympy_version(),
+        "python": list(sys.version_info[:2]),
+        "budgeted": budget is not None,
+        "reactions": [
+            [
+                int(rxn["rxn_idx"]),
+                str(rxn["rate_expr"]),
+                bool(rxn["apply_species_factor"] and len(rxn["reactant_idx0"]) > 0),
+            ]
+            for rxn in rxns
+        ],
+        "functions": [[str(k), str(v)] for k, v in func_map.items()],
+        "observables": [
+            [str(name), [[int(si), float(f)] for si, f in grp]] for name, grp in observables
+        ],
+        "species": [[bool(av), float(vf)] for av, vf in species_meta.values()],
+        "volumes": [[int(i), str(n)] for i, n in sorted(species_volume_sym.items())],
+        "constants": sorted(constants),
+    }
+    return json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+#: Per-process counter for a record's temporary name, as compile_rhs names its own.
+_record_counter = itertools.count()
+
+#: What ``set_functional_jacobian`` takes: per reaction, its index, whether the
+#: terms are per observable, and ``(species or observable index, ExprTk text)``.
+_Terms = list[tuple[int, bool, list[tuple[int, str]]]]
+
+
+class _TermsRecord:
+    """The record of one attach's derivation (issue #2354): where it is, and
+    reading and writing it. Both are best effort and never raise: a record
+    that cannot be read is a miss, and one that cannot be written (a read-only
+    cache, a full disk) costs the next process a derivation."""
+
+    __slots__ = ("digest", "path")
+
+    def __init__(self, material: bytes) -> None:
+        from bngsim import _codegen
+
+        self.digest = hashlib.sha256(material).hexdigest()
+        directory = _TERMS_CACHE_DIR if _TERMS_CACHE_DIR is not None else _codegen.CACHE_DIR
+        stem = _codegen._artifact_stem(f"{_TERMS_RECORD_PREFIX}{self.digest[:16]}")
+        self.path = Path(directory) / f"{stem}{_TERMS_RECORD_EXT}"
+
+    @classmethod
+    def enabled(cls) -> bool:
+        return os.environ.get(_TERMS_CACHE_ENV) != "0"
+
+    def read(self) -> tuple[_Terms | None, tuple[str, int] | None] | None:
+        """``(all_terms, None)`` for a record of terms, ``(None, (law,
+        length))`` for one of the written-out decline, or ``None`` where there
+        is no record this attach can use."""
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        try:
+            if payload.get("version") != _TERMS_RECORD_VERSION or payload.get("digest") != (
+                self.digest
+            ):
+                return None
+            if "written_out" in payload:
+                law, length = payload["written_out"]
+                if not isinstance(law, str) or type(length) is not int or length <= 0:
+                    return None
+                outcome: tuple[_Terms | None, tuple[str, int] | None] = (None, (law, length))
+            else:
+                outcome = (_terms_from_json(payload["terms"]), None)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            logger.debug("analytical Jacobian: the record %s is malformed; deriving", self.path)
+            return None
+        # Read, not loaded: atime moves on a read only on some filesystems, and
+        # bngsim-cache prunes least recently used first.
+        with contextlib.suppress(OSError):
+            st = self.path.stat()
+            os.utime(self.path, ns=(time.time_ns(), st.st_mtime_ns))
+        return outcome
+
+    def write(self, **content: object) -> None:
+        payload = {"version": _TERMS_RECORD_VERSION, "digest": self.digest, **content}
+        token = f"{os.getpid()}_{next(_record_counter)}"
+        tmp = self.path.with_name(f"{self.path.stem}.{token}{_TERMS_RECORD_EXT}")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except Exception as e:  # noqa: BLE001 - a record is never worth a failed attach
+            logger.debug("analytical Jacobian: could not keep the record %s (%s)", self.path, e)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+
+def _terms_from_json(raw: object) -> _Terms:
+    """A record's terms in the shape ``set_functional_jacobian`` takes, or
+    ``ValueError``/``TypeError`` for anything else: a bool where an index
+    belongs, a float, a missing field."""
+    if not isinstance(raw, list):
+        raise TypeError("terms is no list")
+    out = []
+    for entry in raw:
+        rxn_idx, per_observable, pairs = entry
+        if type(rxn_idx) is not int or type(per_observable) is not bool:
+            raise TypeError("a reaction entry is mistyped")
+        if not isinstance(pairs, list):
+            raise TypeError("a reaction's terms are no list")
+        kept = []
+        for idx, expr in pairs:
+            if type(idx) is not int or not isinstance(expr, str):
+                raise TypeError("a term is mistyped")
+            kept.append((idx, expr))
+        out.append((rxn_idx, per_observable, kept))
+    return out
+
+
 # ─── Post-build attach driver (Python drives C++; the engine never calls us) ──
 
 
@@ -4240,30 +4456,42 @@ def attach_functional_jacobian(core) -> bool:
     # Jacobian at any cost. And only here, not in differentiate_rate_law: the
     # sensitivity RHS derives J*yS through the same primitives, and there the
     # derivative is what keeps the gradient right, not a cost to weigh against FD.
+    #
+    # Issue #2354: a record of an earlier attach that read all the same inputs
+    # holds what this one would derive, or that this gate declined.
+    record = None
+    if _TermsRecord.enabled():
+        record = _TermsRecord(
+            _terms_record_material(
+                rxns,
+                func_map,
+                ctx["observables"],
+                species_meta,
+                species_volume_sym,
+                constants,
+                budget,
+            )
+        )
+        kept = record.read()
+        if kept is not None:
+            kept_terms, kept_decline = kept
+            if kept_decline is not None:
+                _decline_written_out(*kept_decline, n_species)
+                return False
+            if kept_terms is not None:
+                return _attach_terms(core, kept_terms)
+
     if deadline is not None:
         for rate_expr in dict.fromkeys(rxn["rate_expr"] for rxn in rxns):
             written_out = _written_out_length(rate_expr, func_map)
             if not written_out:
                 continue
-            reason = (
-                f"rate law {_short(rate_expr)} is {written_out:,} characters written out "
-                f"with its functions (past {_INLINE_TEXT_LIMIT:,}), which do not collect "
-                "shorter: its derivative would be as long (set "
-                "BNGSIM_JAC_DERIV_BUDGET_S=inf to derive it anyway)"
-            )
-            if n_species >= _FD_COSTLY_SPECIES:
-                # GH #187 option 3, as for the budget below: FD is costly at this size.
-                _notices.log(
-                    logger,
-                    "jacobian.difference_quotient",
-                    "analytical Jacobian: %s; the model runs on the finite-difference "
-                    "Jacobian, which needs ~%d RHS evaluations per Newton step.",
-                    reason,
-                    n_species,
-                )
-            _declined(reason, kind="written_out", log=n_species < _FD_COSTLY_SPECIES)
+            if record is not None:
+                record.write(written_out=[rate_expr, written_out])
+            _decline_written_out(rate_expr, written_out, n_species)
             return False
 
+    cuts_before = _budget_cuts()
     all_terms = []
     processed = 0
     # Issue #532: what a rate law derives to depends on its text and on inputs that
@@ -4378,6 +4606,48 @@ def attach_functional_jacobian(core) -> bool:
         )
         return False
 
+    # Kept whatever the C++ gate below makes of them: the gate judges the terms
+    # against this model's values, which a later attach reads as this one did.
+    # Not after a budget cut that some step caught and carried on from (issue
+    # #2101): what that left depends on the machine and its load.
+    if record is not None and _budget_cuts() == cuts_before:
+        record.write(
+            terms=[
+                [int(rxn_idx), bool(per_obs), [[int(i), str(e)] for i, e in pairs]]
+                for rxn_idx, per_obs, pairs in all_terms
+            ]
+        )
+    return _attach_terms(core, all_terms)
+
+
+def _decline_written_out(rate_expr: str, written_out: int, n_species: int) -> None:
+    """Record the issue #1255 decline of a rate law *written_out* characters
+    long written out, and say so as :func:`attach_functional_jacobian` does,
+    whether it measured the law or read the measure from a record."""
+    reason = (
+        f"rate law {_short(rate_expr)} is {written_out:,} characters written out "
+        f"with its functions (past {_INLINE_TEXT_LIMIT:,}), which do not collect "
+        "shorter: its derivative would be as long (set "
+        "BNGSIM_JAC_DERIV_BUDGET_S=inf to derive it anyway)"
+    )
+    if n_species >= _FD_COSTLY_SPECIES:
+        # GH #187 option 3, as for the budget below: FD is costly at this size.
+        _notices.log(
+            logger,
+            "jacobian.difference_quotient",
+            "analytical Jacobian: %s; the model runs on the finite-difference "
+            "Jacobian, which needs ~%d RHS evaluations per Newton step.",
+            reason,
+            n_species,
+        )
+    _declined(reason, kind="written_out", log=n_species < _FD_COSTLY_SPECIES)
+
+
+def _attach_terms(core, all_terms: list) -> bool:
+    """Hand derived terms to ``core.set_functional_jacobian``, whose
+    finite-difference self-check decides whether they attach, and record why
+    when they do not. The last step of :func:`attach_functional_jacobian`,
+    whether it derived the terms or read them from a record."""
     try:
         attached = bool(core.set_functional_jacobian(all_terms))
     except Exception as exc:

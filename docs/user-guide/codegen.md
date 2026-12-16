@@ -90,6 +90,11 @@ value change almost never causes a rebuild. Each compile writes to a temporary
 file and then renames it into the cache, so parallel workers compiling the same
 model never load a partial library.
 
+The cache also holds the analytical Jacobian terms of each model with
+Functional rate laws, `rhs_<key>_jac_<hash>.json`, so a model loaded again, in
+this process or another, does not derive them again. See [Derivation
+budgets](solvers.md#derivation-budgets).
+
 Set `BNGSIM_CODEGEN_CACHE_DIR` to move the cache: to fast node-local scratch, or
 to a directory of libraries built ahead of time on a login node so worker jobs
 never compile (see [Scheduler-free cluster
@@ -168,9 +173,10 @@ bngsim.prune_codegen_cache(max_size="2G")
 
 What each command does:
 
-- `info` breaks the cache down by kind (model RHS, SSA propensity, and the
-  leftovers of interrupted compiles: `bngsim_shard_*` directories and stray `.c`
-  files) and by codegen key.
+- `info` breaks the cache down by kind (model RHS, SSA propensity, Jacobian
+  terms, and the leftovers of interrupted compiles: `bngsim_shard_*`
+  directories and stray `.c` files) and by codegen key. `prune` treats the
+  Jacobian terms as it treats libraries.
 - `clean` removes only those leftovers. No library is touched.
 - `prune` removes libraries by orphan status, age or total size, least recently
   used first. It runs `clean` first, so `--max-size` bounds the whole directory.

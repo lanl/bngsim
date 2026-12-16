@@ -351,6 +351,17 @@ class TestClassify:
             # compile leaves now.
             ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.lib", False, ch.KIND_PARTIAL_LIB),
             ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.exp", False, ch.KIND_PARTIAL_LIB),
+            # Issue #2354: a Jacobian term record, and the name it is written
+            # under on its way into place. A .json of any other body is not ours.
+            ("rhs_28+0123456789abcdef_jac_fedcba9876543210.json", False, ch.KIND_JAC_TERMS),
+            (
+                "rhs_28+0123456789abcdef_jac_fedcba9876543210.4711_0.json",
+                False,
+                ch.KIND_PARTIAL_LIB,
+            ),
+            ("rhs_28+0123456789abcdef_fedcba9876543210.json", False, ch.KIND_FOREIGN),
+            ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.json", False, ch.KIND_FOREIGN),
+            ("rhs_28+0123456789abcdef_jac_fedcba9876543210.so", False, ch.KIND_RHS),
             ("bngsim_shard_p4711_a1b2c3", True, ch.KIND_SHARD),
             # Pre-#557, before the PID was in the name. Still bngsim's scratch.
             ("bngsim_shard_a1b2c3", True, ch.KIND_SHARD),

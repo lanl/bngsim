@@ -122,9 +122,44 @@ def _redirect_artifact_caches(config: pytest.Config) -> Path:
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
-    """Remove the cache root only when this session created a temp one."""
+    """Remove the cache root only when this session created a temp one, and the
+    Jacobian term records' root, which every session creates."""
     if _EPHEMERAL_CACHE_ROOT is not None:
         shutil.rmtree(_EPHEMERAL_CACHE_ROOT, ignore_errors=True)
+    if _JAC_TERMS_ROOT is not None:
+        shutil.rmtree(_JAC_TERMS_ROOT, ignore_errors=True)
+
+
+# ─── Jacobian term records, one directory per test ────────────────────────────
+#
+# Issue #2354: a Model reads the analytical Jacobian terms an earlier attach of
+# the same model derived from a record in the codegen cache, and derives nothing.
+# In the suite's persistent cache that would hand a test the derivation another
+# test, or yesterday's run, made: a test that counts derivations, sets a budget
+# to see it cut, or patches a step of the derivation to see what it does would
+# see a record instead. So each test gets a directory of its own, empty when it
+# starts. Within a test the records work as they do anywhere, so a test that
+# loads one model twice reads the second from the first's record. Not the
+# test's tmp_path, where a test that counts the files of a cache it points
+# there would count the records too. Subprocesses read the codegen cache, as
+# they did.
+_JAC_TERMS_ROOT: Path | None = None
+_JAC_TERMS_COUNT = 0
+
+
+@pytest.fixture(autouse=True)
+def _own_jacobian_term_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    global _JAC_TERMS_ROOT, _JAC_TERMS_COUNT
+    try:
+        from bngsim import _jacobian
+    except Exception:  # the preflight reports a bngsim that does not import
+        return
+    if _JAC_TERMS_ROOT is None:
+        _JAC_TERMS_ROOT = Path(tempfile.mkdtemp(prefix="bngsim-jac-terms-"))
+    _JAC_TERMS_COUNT += 1
+    monkeypatch.setattr(
+        _jacobian, "_TERMS_CACHE_DIR", _JAC_TERMS_ROOT / f"t{_JAC_TERMS_COUNT}", raising=False
+    )
 
 
 # ─── Wall-clock timeouts on a slower build ────────────────────────────────────
