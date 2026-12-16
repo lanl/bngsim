@@ -4,9 +4,9 @@ terms from a record in the codegen cache, and derives nothing.
 With the codegen cache warm, a new process skipped the C compile and the source
 generation but derived the analytical Jacobian again: on BIOMD0000000386 that
 was about 800 of the 1,000 ms ``Simulator()`` took. The terms are a function of
-what the derivation reads, all of
-it gathered at the top of ``attach_functional_jacobian``, and of the code that
-does it; the record is named by a hash of exactly that.
+what the derivation reads, all of it gathered at the top of
+``attach_functional_jacobian``, and of the code that does it; the record is
+named by a hash of exactly that.
 
 What these tests hold to: a record hands ``set_functional_jacobian`` the terms a
 derivation would have, for every shape of input the derivation reads (the
@@ -408,6 +408,81 @@ def test_sympy_version_is_read_once_without_importing_sympy():
     )
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.split() == ["False", "False", "1", "True", "True"]
+
+
+def _sympy_at(monkeypatch, tmp_path, release: str | None, *, readable: bool = True) -> str:
+    """What ``_read_sympy_version`` makes of a SymPy whose ``release.py`` holds
+    *release* (``None``: there is none)."""
+    import importlib.machinery
+    import importlib.util
+
+    pkg = tmp_path / "sympy"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    if release is not None:
+        (pkg / "release.py").write_text(release)
+        if not readable:
+            (pkg / "release.py").chmod(0)
+    spec = importlib.machinery.ModuleSpec("sympy", None, origin=str(pkg / "__init__.py"))
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: spec)
+    try:
+        return J._read_sympy_version()
+    finally:
+        if release is not None:
+            (pkg / "release.py").chmod(0o644)
+
+
+@pytest.mark.parametrize(
+    ("release", "readable", "expected"),
+    [
+        ('__version__ = "1.99.0"\n', True, "1.99.0"),
+        (None, True, "unknown"),
+        ('__version__ = "1.99.0"\n', False, "unknown"),
+        ("version = (1, 99)\n", True, "unknown"),
+    ],
+    ids=["control", "no release.py", "unreadable", "no version line"],
+)
+def test_a_sympy_version_that_cannot_be_read_is_unknown(
+    monkeypatch, tmp_path, release, readable, expected
+):
+    """``"unknown"`` is what keeps a record off (a review finding: an unreadable
+    ``release.py`` read as ``"none"``, a version like any other, would not have
+    failed a test)."""
+    if not readable and os.geteuid() == 0:
+        pytest.skip("root reads a file of mode 000")
+    assert _sympy_at(monkeypatch, tmp_path, release, readable=readable) == expected
+
+
+def test_sympy_not_installed_is_none(monkeypatch):
+    import importlib.util
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None)
+    assert J._read_sympy_version() == "none"
+
+
+@pytest.mark.parametrize("version", [None, "", 1.14], ids=["missing", "empty", "not a string"])
+def test_an_imported_sympy_without_a_version_string_is_unknown(monkeypatch, version):
+    import types
+
+    module = (
+        types.SimpleNamespace() if version is None else types.SimpleNamespace(__version__=version)
+    )
+    monkeypatch.setitem(sys.modules, "sympy", module)
+    assert J._sympy_version() == "unknown"
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["control", "changed"])
+def test_a_record_is_not_written_under_a_sympy_that_changed_since_it_was_named(monkeypatch, same):
+    """The version is read once a process until SymPy is imported, so a
+    derivation that imports it, or a SymPy upgraded in a running process, can
+    find another version than the record's name says. Such a record is not
+    written (a review finding)."""
+    monkeypatch.setattr(J, "_sympy_version", lambda: "1.13.0")
+    record = J._TermsRecord(b"material of a test")
+    if not same:
+        monkeypatch.setattr(J, "_sympy_version", lambda: "1.14.0")
+    record.write(**J._terms_to_json([(0, False, [(0, "1")])]))
+    assert record.path.exists() is same
 
 
 def test_an_install_without_its_sources_keeps_no_record(tmp_path, monkeypatch):

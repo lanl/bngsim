@@ -4186,12 +4186,14 @@ class _TermsRecord:
     that cannot be read is a miss, and one that cannot be written (a read-only
     cache, a full disk) costs the next process a derivation."""
 
-    __slots__ = ("digest", "path")
+    __slots__ = ("digest", "path", "sympy")
 
     def __init__(self, material: bytes) -> None:
         from bngsim import _codegen
 
         self.digest = hashlib.sha256(material).hexdigest()
+        # The SymPy version the material named, as :meth:`write` checks it.
+        self.sympy = _sympy_version()
         directory = _TERMS_CACHE_DIR if _TERMS_CACHE_DIR is not None else _codegen.CACHE_DIR
         stem = _codegen._artifact_stem(f"{_TERMS_RECORD_PREFIX}{self.digest[:16]}")
         self.path = Path(directory) / f"{stem}{_TERMS_RECORD_EXT}"
@@ -4258,6 +4260,20 @@ class _TermsRecord:
         return outcome
 
     def write(self, **content: object) -> None:
+        # The version is read once a process until SymPy is imported, so it can
+        # be stale by the time the derivation has imported it: SymPy was not
+        # importable at the first read, or was upgraded in a running process.
+        # A text made with a SymPy other than the one the name says is not kept
+        # (the third review of issue #2354).
+        if _sympy_version() != self.sympy:
+            logger.debug(
+                "analytical Jacobian: SymPy is %s, not the %s the record %s is named for; "
+                "not kept",
+                _sympy_version(),
+                self.sympy,
+                self.path,
+            )
+            return
         token = f"{os.getpid()}_{next(_record_counter)}"
         tmp = self.path.with_name(f"{self.path.stem}.{token}{_TERMS_RECORD_EXT}")
         try:
