@@ -185,9 +185,12 @@ class SumTree {
 //
 // For Elementary rate laws: propensity depends on reactant species only.
 // For MichaelisMenten rate laws: propensity depends on reactant species.
-// For Functional rate laws: propensity depends on reactant species PLUS
-//   all species that contribute to any observable (since function values
-//   can depend on any observable via ExprTk expressions).
+// For a rate that reads a function (a Functional rate law, or any rate
+//   parameter a function writes): the species it reads, through the
+//   functions, observables and derived parameters behind it
+//   (NetworkModel::reaction_rate_reads, issue #2349). Where those cannot be
+//   named (a rateOf read, a table function), every species in any observable,
+//   and every observable and function is refreshed after every firing.
 // Under PSA (psa_product_deps): every reaction ALSO depends on its product
 //   species, because the leap factor iScaling is the min population over
 //   reactants ∪ products (GH #14) — a change to a product can change the
@@ -218,10 +221,33 @@ struct DependencyGraph {
     // has_functional_rates: true if any reaction uses Functional rate laws
     bool has_functional_rates = false;
 
+    // Issue #2349 — what a firing must refresh before the propensities it moves
+    // are read again. reads_functions: some propensity reads a function. Then
+    // after_fire[r] holds, for a firing of r, the observables and function
+    // groups (in evaluation order) that a reaction it affects reads and that
+    // the firing can have moved: an observable over a species it changed, a
+    // group whose value reads one or the clock. Everything else a propensity
+    // reads is as the last refresh left it, its inputs unmoved. refresh_all:
+    // what some rate reads could not be decided, so every firing refreshes
+    // every observable and function, as before #2349.
+    bool reads_functions = false;
+    bool refresh_all = false;
+    std::vector<NetworkModel::ReadPlan> after_fire;
+    // lean_triggers: the model has events, and what their triggers read is
+    // decided (trigger_read_plan, not `full`). after_fire then also refreshes
+    // what a trigger reads that the firing moved, so the triggers' sweep after
+    // a firing reads them without a sync of every slot.
+    bool lean_triggers = false;
+    NetworkModel::ReadPlan trigger_reads;
+
     // Build dependency graph from model. psa_product_deps: also register each
     // reaction's dependency on its product species (needed only under PSA, where
     // iScaling is bounded by the min population over reactants ∪ products).
-    void build(const NetworkModel &model, bool psa_product_deps) {
+    // full_refresh (BNGSIM_SSA_FULL_REFRESH, an ablation): the graph before
+    // issue #2349, every Functional rate on every species in any observable and
+    // every observable and function refreshed after every firing, against
+    // which the targeted refresh is held to the same trajectory bit for bit.
+    void build(const NetworkModel &model, bool psa_product_deps, bool full_refresh = false) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
         const auto &reactions = model.reactions();
@@ -229,8 +255,29 @@ struct DependencyGraph {
         const auto &observables = model.observables();
 
         has_functional_rates = false;
+        reads_functions = false;
+        refresh_all = false;
+        after_fire.clear();
+        lean_triggers = false;
+        trigger_reads = {};
         species_to_reactions.assign(ns, {});
         reaction_to_affected_species.resize(nr);
+
+        // What each rate reads beyond its reactants (issue #2349).
+        std::vector<NetworkModel::RateReads> reads = model.reaction_rate_reads();
+        if (full_refresh) {
+            for (int r = 0; r < nr; ++r) {
+                auto &rr = reads[static_cast<std::size_t>(r)];
+                rr.reads_functions = reactions[r].rate_law_type == RateLawType::Functional;
+                rr.decided = false;
+            }
+        }
+        for (const auto &rr : reads) {
+            if (!rr.reads_functions)
+                continue;
+            reads_functions = true;
+            refresh_all = refresh_all || !rr.decided;
+        }
 
         // 1. Determine which species are "observable species" —
         //    species that appear in ANY observable group.
@@ -260,9 +307,16 @@ struct DependencyGraph {
 
             // For MichaelisMenten: also depends on reactant species (already added above)
 
-            // For Functional: additionally depends on all observable species
-            if (rxn.rate_law_type == RateLawType::Functional) {
+            if (rxn.rate_law_type == RateLawType::Functional)
                 has_functional_rates = true;
+            // A rate that reads a function: the species it reads (issue #2349),
+            // or, where those cannot be named, every species in any observable.
+            const auto &rr = reads[static_cast<std::size_t>(r)];
+            if (rr.reads_functions && rr.decided) {
+                for (int s : rr.species)
+                    if (s >= 0 && s < ns)
+                        deps.insert(s);
+            } else if (rr.reads_functions) {
                 for (int s = 0; s < ns; ++s) {
                     if (is_observable_species[s]) {
                         deps.insert(s);
@@ -329,6 +383,72 @@ struct DependencyGraph {
             }
             std::sort(out.begin(), out.end());
             out.erase(std::unique(out.begin(), out.end()), out.end());
+        }
+
+        // 5. Issue #2349 — per fired reaction, the observables and function
+        //    groups to refresh before what the firing moved is read again: of
+        //    those an affected propensity reads (and, where the triggers'
+        //    sweep follows every firing, those a trigger reads), an observable
+        //    over a species the firing changed, and a group whose value reads
+        //    one or the clock (a rate held between breakpoints reads its value
+        //    at the firing, as the full refresh read it). A group or observable
+        //    left out has inputs the firing did not move, so it holds what the
+        //    last refresh (or sync) gave it.
+        if (model.n_events() > 0 && !full_refresh) {
+            const NetworkModel::ReadPlan &tp = model.trigger_read_plan();
+            lean_triggers = !tp.full;
+            if (lean_triggers)
+                trigger_reads = tp;
+        }
+        const bool for_rates = reads_functions && !refresh_all;
+        if (!for_rates && !lean_triggers)
+            return;
+        const std::vector<NetworkModel::GroupReads> groups = model.function_group_reads();
+        const auto &obs_list = observables;
+        std::vector<int> stamp(static_cast<std::size_t>(ns), -1);
+        std::vector<int> obs_seen(obs_list.size(), -1), group_seen(groups.size(), -1);
+        after_fire.assign(static_cast<std::size_t>(nr), {});
+        for (int q = 0; q < nr; ++q) {
+            for (int s : reaction_to_affected_species[q])
+                stamp[s] = q;
+            const auto moved = [&](const std::vector<int> &sp) {
+                for (int s : sp)
+                    if (s >= 0 && s < ns && stamp[s] == q)
+                        return true;
+                return false;
+            };
+            auto &plan = after_fire[static_cast<std::size_t>(q)];
+            const auto add = [&](const NetworkModel::ReadPlan &reads_of) {
+                for (int o : reads_of.observables) {
+                    const auto oi = static_cast<std::size_t>(o);
+                    if (obs_seen[oi] == q)
+                        continue;
+                    obs_seen[oi] = q;
+                    bool hit = false;
+                    for (const auto &entry : obs_list[oi].entries) {
+                        const int si = entry.species_index - 1;
+                        hit = hit || (si >= 0 && si < ns && stamp[si] == q);
+                    }
+                    if (hit)
+                        plan.observables.push_back(o);
+                }
+                for (int g : reads_of.groups) {
+                    const auto gi = static_cast<std::size_t>(g);
+                    if (group_seen[gi] == q)
+                        continue;
+                    group_seen[gi] = q;
+                    if (groups[gi].clock || moved(groups[gi].species))
+                        plan.groups.push_back(g);
+                }
+            };
+            if (for_rates)
+                for (int a : reaction_to_affected_reactions[q])
+                    if (reads[static_cast<std::size_t>(a)].reads_functions)
+                        add(reads[static_cast<std::size_t>(a)].plan);
+            if (lean_triggers)
+                add(trigger_reads);
+            std::sort(plan.observables.begin(), plan.observables.end());
+            std::sort(plan.groups.begin(), plan.groups.end());
         }
     }
 
@@ -467,6 +587,11 @@ struct SsaSimulator::Impl {
     int dep_graph_ns = -1; // topology fingerprint guarding stale reuse
     int dep_graph_nr = -1;
     bool dep_graph_psa = false; // GH #14 — PSA adds product-population deps
+    // Issue #2349 — the graph follows what each rate reads through the model's
+    // functions and derived parameters, which a set_param (detaching a derived
+    // parameter) or a replaced function body can change between runs.
+    std::uint64_t dep_graph_epoch = 0;
+    bool dep_graph_full_refresh = false; // BNGSIM_SSA_FULL_REFRESH, see build()
 
     // GH #190 — path to the cc-compiled value-specialized propensity-vector .so
     // (symbol bngsim_ssa_propensities), produced by the Python codegen layer
@@ -500,13 +625,19 @@ struct SsaSimulator::Impl {
     DependencyGraph &dependency_graph(bool use_psa) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
+        const std::uint64_t epoch = model.definitions_epoch();
+        const char *fr = std::getenv("BNGSIM_SSA_FULL_REFRESH");
+        const bool full_refresh = fr && fr[0] != '\0' && fr[0] != '0';
         if (!dep_graph_built || dep_graph_ns != ns || dep_graph_nr != nr ||
-            dep_graph_psa != use_psa) {
-            dep_graph.build(model, use_psa);
+            dep_graph_psa != use_psa || dep_graph_epoch != epoch ||
+            dep_graph_full_refresh != full_refresh) {
+            dep_graph.build(model, use_psa, full_refresh);
             dep_graph_built = true;
             dep_graph_ns = ns;
             dep_graph_nr = nr;
             dep_graph_psa = use_psa;
+            dep_graph_epoch = epoch;
+            dep_graph_full_refresh = full_refresh;
         }
         return dep_graph;
     }
@@ -2504,6 +2635,32 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         return process_firing_batch(t_now, firing_scratch);
     };
 
+    // fire_rising_edges after a firing that refresh_after_firing(_, false)
+    // followed (issue #2349). Where what the triggers read is decided, that
+    // refresh left it at the post-firing state, so the triggers are read with
+    // no sync of every slot; a batch that is due (a rising edge, or a delayed
+    // execution due now) is then taken from a full sync, as fire_rising_edges
+    // takes it. The same triggers read the same values, so the same batch
+    // fires; a firing that raises nothing costs what its triggers read.
+    auto sweep_after_firing = [&](double t_now) -> bool {
+        if (!dep_graph.lean_triggers)
+            return fire_rising_edges(t_now);
+        firing_scratch.clear();
+        for (int ei = 0; ei < n_events; ++ei) {
+            const bool now_true = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
+            if (now_true && !trigger_was_true[ei])
+                firing_scratch.push_back(ei); // the drain marks it true
+            else
+                trigger_was_true[ei] = now_true;
+            if (!now_true && !events[ei].persistent && !pending.empty())
+                drop_pending_of(ei);
+        }
+        if (firing_scratch.empty() && !(earliest_pending() <= t_now))
+            return false;
+        sync_state(t_now);
+        return process_firing_batch(t_now, firing_scratch);
+    };
+
     // Fire reaction `selected` once: its count, its species (PSA: a leap of m_r
     // molecules), the reverse-fire diagnostic. Shared by both loops.
     auto apply_firing = [&](int selected) {
@@ -2545,15 +2702,28 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         fire_reaction(rxn, dir * stoich_scale);
     };
     // After a firing at the current t: refresh the propensities it affects.
-    auto refresh_after_firing = [&](int selected) {
+    // `full`: leave every observable and function at the post-firing state, for
+    // a caller that reads them as such (the continuous loop's next panel).
+    auto refresh_after_firing = [&](int selected, bool full) {
         // 9. Update propensities for AFFECTED reactions only: O(k log N)
-        //    - If model has functional rate laws, update observables + functions first
+        //    - If a propensity reads a function, refresh what the affected ones
+        //      read first: only the observables and functions the firing can
+        //      have moved (issue #2349), or every one where that is undecided
         //    - Use the dependency graph's precomputed affected-reaction set (GH #190)
         //    - Recompute their propensities and update the selection structure
 
-        if (dep_graph.has_functional_rates) {
+        if (full ? (dep_graph.has_functional_rates || dep_graph.reads_functions)
+                 : (dep_graph.reads_functions && dep_graph.refresh_all)) {
             model.update_observables(conc.data());
             model.evaluate_functions(origin + t);
+        } else if (!full && !dep_graph.after_fire.empty()) {
+            // The species the firing changed, as sync_state writes them, for
+            // an expression that reads a species itself rather than through
+            // an observable; then what was read of them (issue #2349).
+            for (int si : dep_graph.reaction_to_affected_species[selected])
+                sp_vec_ref[si].concentration = conc[si];
+            model.evaluate_read_plan(origin + t, conc.data(),
+                                     dep_graph.after_fire[static_cast<std::size_t>(selected)]);
         }
 
         // GH #149: refill the JIT'd propensity buffer from the post-fire conc[]
@@ -3778,7 +3948,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     for (int r : dep_graph.affected_reactions(selected))
                         set_propensity(r);
                 } else {
-                    refresh_after_firing(selected);
+                    refresh_after_firing(selected, false);
                 }
                 carry = true;
                 fresh = false;
@@ -3786,8 +3956,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 synced = false;
                 continue;
             }
-            refresh_after_firing(selected);
-            obs_current = dep_graph.has_functional_rates; // refresh updated them
+            refresh_after_firing(selected, true);
+            // The full refresh updated them.
+            obs_current = dep_graph.has_functional_rates || dep_graph.reads_functions;
             const bool drained = n_events > 0 && fire_rising_edges(t);
             if (drained) {
                 recompute_all_propensities();
@@ -3812,7 +3983,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // and a rate rule is itself a Functional reaction, so the refresh
             // above (and any event drain) left the observables and functions at
             // this state: the next panel's start needs no second evaluation.
-            synced = dep_graph.has_functional_rates;
+            synced = dep_graph.has_functional_rates || dep_graph.reads_functions;
             restarted_at_firing = true;
             restart_lag = (s_cut - tp) - th_cut * hh;
         }
@@ -4070,12 +4241,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             model.set_current_time(origin + t);
             ++total_steps;
 
-            refresh_after_firing(selected);
+            refresh_after_firing(selected, false);
 
             // 10. State-dependent triggers can flip false→true after this fire.
             //     (Time-only triggers were already detected by bisection above.)
             //     Sweep all events; fire rising edges through process_firing_batch.
-            if (n_events > 0 && fire_rising_edges(t))
+            if (n_events > 0 && sweep_after_firing(t))
                 recompute_all_propensities();
         }
 

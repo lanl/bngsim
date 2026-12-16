@@ -520,6 +520,10 @@ struct NetworkModel::Impl {
     // ids asked for: the same walk, reset wherever trigger_read_plan_memo is,
     // and left empty by clone() as it is.
     std::map<std::vector<int>, NetworkModel::ReadPlan> kept_read_plans;
+    // NetworkModel::definitions_epoch() (issue #2349): moved wherever the memos
+    // above are dropped, so a caller that keeps what the walks found (the SSA's
+    // dependency graph, across runs) knows when to find it again.
+    std::uint64_t definitions_epoch = 0;
 
     // ── Rate-law state-switch residuals (issue #150) ─────────────────────
     // Memo for NetworkModel::state_switch(), keyed by the condition's SOURCE

@@ -372,8 +372,17 @@ class NetworkModel {
         std::vector<int> observables;
         std::vector<int> groups;    // indices into the function groups, ascending
         std::vector<int> functions; // the functions in those groups, as declared
+        // The species they read by name rather than through an observable,
+        // ascending and 0-based (issue #2349: with `observables`, the species a
+        // reading moves with). Not refreshed: a caller writes the species.
+        std::vector<int> species;
     };
     ReadPlan read_plan(const std::vector<int> &expr_ids) const;
+
+    // read_plan() of each set of expression ids in `sets`, in one pass over the
+    // model's slots: a plan per reaction cost a walk over every species,
+    // observable and parameter each (issue #2349).
+    std::vector<ReadPlan> read_plans(const std::vector<std::vector<int>> &sets) const;
 
     // read_plan() over every event's trigger, found once and kept on the model
     // until a function body or a table function changes what it reads. A
@@ -441,6 +450,41 @@ class NetworkModel {
     // that does (issue #961). A steady state has no value for one. Empty
     // without a walk where functions_use_time() is.
     std::vector<int> functions_reading_clock() const;
+
+    // What the SSA refreshes after a firing before it reads the propensities
+    // the firing moved (issue #2349), decided once per model. For each
+    // reaction: whether a function writes one of its rate parameters (a derived
+    // parameter is evaluated when a parameter is set, not as the state moves,
+    // so one that reads a function holds through a run); and for one that
+    // does, the read plan of those functions, their own groups included, and
+    // the species its propensity reads: its reactants, its falling
+    // factorial's, a live volume, and what the plan reads. `decided` is false
+    // where the plan is `full` (a rateOf read, a table function): the caller
+    // then has to refresh every observable and function, as before.
+    struct RateReads {
+        bool reads_functions = false;
+        bool decided = true;
+        std::vector<int> species; // sorted, 0-based
+        ReadPlan plan;
+    };
+    std::vector<RateReads> reaction_rate_reads() const;
+
+    // For each function group, in the order evaluate_functions() takes them
+    // (issue #2349): the species its value reads, through the observables and
+    // functions it reads (sorted, 0-based; every species where its plan is
+    // `full`), and whether it reads the clock (functions_reading_clock), which
+    // moves it with no species changing.
+    struct GroupReads {
+        std::vector<int> species;
+        bool clock = false;
+    };
+    std::vector<GroupReads> function_group_reads() const;
+
+    // Moves whenever a change after build() can change what the walks above
+    // find: a function body replaced, a derived parameter detached or
+    // re-attached, a table function kept. A caller that keeps their answers
+    // across runs keys them on it (issue #2349).
+    std::uint64_t definitions_epoch() const;
 
     // Does the clock reach what a steady state solves for or reports as the
     // state (issues #710, #961)? A rate that reads it (rate_laws_read_clock), a
