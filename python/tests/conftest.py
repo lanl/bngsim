@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,24 +142,45 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 # starts. Within a test the records work as they do anywhere, so a test that
 # loads one model twice reads the second from the first's record. Not the
 # test's tmp_path, where a test that counts the files of a cache it points
-# there would count the records too. Subprocesses read the codegen cache, as
-# they did.
+# there would count the records too. A module- or session-scoped fixture is set
+# up before any test's directory exists, so the session has one of its own as
+# well, new each run. A subprocess reads the codegen cache, which a local run
+# keeps from one run to the next: one that looks at its derivation sets
+# BNGSIM_JAC_TERMS_CACHE=0 (test_codegen_budget_cut_cache.py).
 _JAC_TERMS_ROOT: Path | None = None
 _JAC_TERMS_COUNT = 0
 
 
+def _jac_terms_root() -> Path:
+    global _JAC_TERMS_ROOT
+    if _JAC_TERMS_ROOT is None:
+        _JAC_TERMS_ROOT = Path(tempfile.mkdtemp(prefix="bngsim-jac-terms-"))
+    return _JAC_TERMS_ROOT
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _session_jacobian_term_records() -> Iterator[None]:
+    try:
+        from bngsim import _jacobian
+    except Exception:  # the preflight reports a bngsim that does not import
+        yield
+        return
+    before = getattr(_jacobian, "_TERMS_CACHE_DIR", None)
+    _jacobian._TERMS_CACHE_DIR = _jac_terms_root() / "session"
+    yield
+    _jacobian._TERMS_CACHE_DIR = before
+
+
 @pytest.fixture(autouse=True)
 def _own_jacobian_term_records(monkeypatch: pytest.MonkeyPatch) -> None:
-    global _JAC_TERMS_ROOT, _JAC_TERMS_COUNT
+    global _JAC_TERMS_COUNT
     try:
         from bngsim import _jacobian
     except Exception:  # the preflight reports a bngsim that does not import
         return
-    if _JAC_TERMS_ROOT is None:
-        _JAC_TERMS_ROOT = Path(tempfile.mkdtemp(prefix="bngsim-jac-terms-"))
     _JAC_TERMS_COUNT += 1
     monkeypatch.setattr(
-        _jacobian, "_TERMS_CACHE_DIR", _JAC_TERMS_ROOT / f"t{_JAC_TERMS_COUNT}", raising=False
+        _jacobian, "_TERMS_CACHE_DIR", _jac_terms_root() / f"t{_JAC_TERMS_COUNT}", raising=False
     )
 
 

@@ -353,13 +353,6 @@ For a model with Functional or Michaelis-Menten rate laws, the analytical terms
 are derived when the model loads. That derivation has a time budget so a
 pathological model cannot hang the load:
 
-The derived terms are kept in the [codegen cache](codegen.md#the-cache), under
-a hash of the rate laws, functions, observables and species storage they were
-derived from and of the code that derived them. A model loaded again, in a new
-process too, reads them from there instead of deriving them, and they go through
-the same finite-difference check as freshly derived terms. Set
-`BNGSIM_JAC_TERMS_CACHE=0` to derive them every time.
-
 - **`BNGSIM_JAC_DERIV_BUDGET_S`** bounds the Jacobian derivation. When it runs
   out, the model uses the finite-difference Jacobian. The budget grows with the
   number of species, and has no limit at 20,000 species or more, where a
@@ -385,10 +378,17 @@ the same finite-difference check as freshly derived terms. Set
   raises an error naming the budget. Species and observable sensitivities are
   not affected.
 
+The derived terms are kept in the [codegen cache](codegen.md#the-cache), under
+a hash of the rate laws, functions, observables and species storage they were
+derived from and of the code that derived them. A model loaded again, in a new
+process too, reads them from there instead of deriving them, and they go through
+the same finite-difference check as freshly derived terms. Set
+`BNGSIM_JAC_TERMS_CACHE=0` to derive them every time.
+
 The budgets are wall-clock time, so a model close to one can run out on a busy
 or slower machine and not on another. Jacobian terms that a budget cut short are
-not kept; once one process finishes the derivation, later ones read its terms,
-whatever their budget. The codegen cache does not keep a build
+not kept; once one process finishes the derivation under a finite budget, later
+ones under any finite budget read its terms. The codegen cache does not keep a build
 that ran out under the model's entry. The next process derives again, and only a
 completed build is served to the builds after it. A model that always runs out
 pays for the derivation in every new process. It reuses the compiled code where

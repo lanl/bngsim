@@ -3681,6 +3681,11 @@ bool NetworkModel::set_functional_jacobian(const std::vector<FunctionalJacobianI
     }
 
     auto find_csc = [&](int row, int col) -> int64_t {
+        // A column the pattern does not have, such as a species index past the
+        // model's in the caller's terms, has no slot. Reading col_ptrs there read
+        // past its end and crashed the process (issue #2354's review).
+        if (col < 0 || static_cast<size_t>(col) + 1 >= sp.col_ptrs.size())
+            return -1;
         int64_t lo = sp.col_ptrs[col], hi = sp.col_ptrs[col + 1];
         while (lo < hi) {
             int64_t mid = lo + (hi - lo) / 2;

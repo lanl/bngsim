@@ -22,9 +22,13 @@ Model of a model in a test derives and the second reads.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import bngsim
@@ -77,6 +81,15 @@ J2: B -> D; k*B*exp(-D/3)*sin(A + 1);
 # the derivation carries the size as a symbol (#170) rather than folding it.
 _WRITABLE_VOLUME = """
 compartment C = 2.5; k = 0.3; Km = 1.5;
+substanceOnly species A in C = 4; substanceOnly species B in C = 1;
+J1: A -> B; k*A*B/(Km + A);
+J2: B -> A; 0.1*B*exp(-A);
+"""
+
+# A species stored as an amount, in a compartment an assignment rule sizes: the
+# size is folded into the chain rule's coefficient, the one case it is.
+_FOLDED_VOLUME = """
+compartment C; C := 2.5; k = 0.3; Km = 1.5;
 substanceOnly species A in C = 4; substanceOnly species B in C = 1;
 J1: A -> B; k*A*B/(Km + A);
 J2: B -> A; 0.1*B*exp(-A);
@@ -143,6 +156,22 @@ def _records(directory: Path | None = None) -> list[Path]:
     return sorted(d.glob("rhs_*_jac_*.json")) if d.is_dir() else []
 
 
+def _load(path: Path) -> tuple[dict, object]:
+    """A record's header and content."""
+    head, _, body = path.read_bytes().partition(b"\n")
+    return json.loads(head), json.loads(body)
+
+
+def _store(path: Path, content: object, **header: object) -> None:
+    """Write *content* to the record at *path* as a reader would accept it: a
+    header with the record's version and digest (or *header*'s) and the
+    content's own checksum, so what is judged is the content."""
+    old, _ = _load(path)
+    body = json.dumps(content).encode()
+    head = {**old, "sha256": hashlib.sha256(body).hexdigest(), **header}
+    path.write_bytes(json.dumps(head).encode() + b"\n" + body)
+
+
 def _jac(model: bngsim.Model) -> tuple[np.ndarray, list[str]]:
     """The model's Jacobian at its state and at another, and what built each."""
     y = np.asarray(model.get_state(), dtype=float)
@@ -177,6 +206,13 @@ def test_the_writable_volume_fixture_carries_its_size_as_a_symbol():
     assert any(ctx["species_volume_param"])
 
 
+def test_the_folded_volume_fixture_folds_its_size():
+    """Control: the fixture above is an amount whose size is not a symbol."""
+    ctx = bngsim.Model.from_antimony_string(_FOLDED_VOLUME)._core.functional_jacobian_context()
+    assert not any(ctx["species_volume_param"])
+    assert all(av for av, _vf in ctx["species_meta"])
+
+
 def test_a_run_from_a_record_is_the_run_from_a_derivation(tmp_path, monkeypatch):
     watch = _Watch(monkeypatch)
 
@@ -204,7 +240,7 @@ def _material(**change):
         ],
         func_map={"f1": "k*A_tot", "f2": "lambda*B_tot"},
         observables=[("A_tot", [(0, 1.0)]), ("B_tot", [(1, 1.0), (2, 2.0)])],
-        species_meta={0: (False, 1.0), 1: (True, 2.5), 2: (False, 1.0)},
+        species_meta={0: (False, 1.0), 1: (True, 2.5), 2: (True, 1.0)},
         species_volume_sym={1: "C"},
         constants={"k", "lambda"},
         budget=20.0,
@@ -294,8 +330,9 @@ def _changed(key, value):
         ("observables", [("B_tot", [(1, 1.0), (2, 2.0)]), ("A_tot", [(0, 1.0)])]),
         ("observables", [("A_tot", [(0, 1.0)]), ("B_tot", [(1, 1.0), (2, 2.5)])]),
         ("observables", [("A_tot", [(0, 1.0)]), ("B_tot", [(1, 1.0), (0, 2.0)])]),
-        ("species_meta", {0: (False, 1.0), 1: (False, 2.5), 2: (False, 1.0)}),
-        ("species_meta", {0: (False, 1.0), 1: (True, 2.5000000000000004), 2: (False, 1.0)}),
+        ("species_meta", {0: (False, 1.0), 1: (False, 2.5), 2: (True, 1.0)}),
+        ("species_meta", {0: (True, 1.0), 1: (True, 2.5), 2: (True, 1.0)}),
+        ("species_meta", {0: (False, 1.0), 1: (True, 2.5), 2: (True, 1.0000000000000002)}),
         ("species_volume_sym", {}),
         ("species_volume_sym", {1: "D"}),
         ("constants", {"k"}),
@@ -312,6 +349,18 @@ def test_the_budget_names_a_record_only_by_being_finite():
     finite budget and under no unbounded one."""
     assert _material(budget=0.25) == _material(budget=20.0)
     assert _material(budget=None) != _material(budget=20.0)
+
+
+def test_a_folded_volume_names_a_record_only_where_the_chain_rule_reads_it():
+    """The chain rule multiplies by a species' folded volume only where the
+    species is an amount and its volume is not a symbol. Elsewhere the terms do
+    not read it, so a scan that rebuilds a Model at each compartment size reads
+    one record (a review finding: it wrote one per size)."""
+    meta = {0: (False, 1.0), 1: (True, 2.5), 2: (True, 1.0)}
+    base = _material(species_meta=meta)
+    assert _material(species_meta={**meta, 0: (False, 7.0)}) == base, "a concentration's"
+    assert _material(species_meta={**meta, 1: (True, 7.0)}) == base, "a symbol's"
+    assert _material(species_meta={**meta, 2: (True, 7.0)}) != base, "a folded one's"
 
 
 def test_the_code_and_sympy_name_the_record(monkeypatch):
@@ -369,8 +418,16 @@ def test_a_record_read_for_a_changed_model_is_its_own_derivation(variant, tmp_pa
         (_WRITABLE_VOLUME, _WRITABLE_VOLUME.replace("C = 2.5;", "C = 4;")),
         (_WRITABLE_VOLUME, _WRITABLE_VOLUME.replace("substanceOnly species B", "species B")),
         (_RATEOF, _RATEOF.replace("k1*P*W", "k1*P*P*W")),
+        (_FOLDED_VOLUME, _FOLDED_VOLUME.replace("C := 2.5", "C := 4")),
     ],
-    ids=["size", "law", "writable size", "amount to concentration", "the rate read"],
+    ids=[
+        "size",
+        "law",
+        "writable size",
+        "amount to concentration",
+        "the rate read",
+        "folded size",
+    ],
 )
 def test_a_changed_sbml_model_attaches_its_own_derivation(base, variant, monkeypatch):
     """As above, for the SBML path's inputs: a compartment size, a law, how a
@@ -383,6 +440,25 @@ def test_a_changed_sbml_model_attaches_its_own_derivation(base, variant, monkeyp
     assert watch.terms[1] == watch.terms[2]
 
 
+@pytest.mark.parametrize(
+    "text,size",
+    [(_PER_SPECIES, "C = 2;"), (_WRITABLE_VOLUME, "C = 2.5;")],
+    ids=["concentrations", "writable size"],
+)
+def test_a_size_scan_reads_one_record(text, size, monkeypatch):
+    """Rebuilt at each compartment size, a model whose terms do not read the
+    size derives once, and reads what a derivation at the last size gives."""
+    watch = _Watch(monkeypatch)
+    assert watch.attach(bngsim.Model.from_antimony_string(text)) > 0
+    for value in ("3", "4.5", "0.25"):
+        variant = text.replace(size, f"C = {value};")
+        assert watch.attach(bngsim.Model.from_antimony_string(variant)) == 0
+    assert len(_records()) == 1
+    monkeypatch.setenv(J._TERMS_CACHE_ENV, "0")
+    watch.attach(bngsim.Model.from_antimony_string(variant))
+    assert watch.terms[-1] == watch.terms[-2]
+
+
 # ── The self-check judges a record's terms ──────────────────────────────────
 
 
@@ -393,9 +469,9 @@ def test_the_self_check_judges_a_record(tmp_path, monkeypatch):
     watch = _Watch(monkeypatch)
     watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES))
     (path,) = _records()
-    payload = json.loads(path.read_text())
+    _, payload = _load(path)
     payload["exprs"] = [f"7*({e})" for e in payload["exprs"]]
-    path.write_text(json.dumps(payload))
+    _store(path, payload)
 
     warm = bngsim.Model.from_antimony_string(_PER_SPECIES)
     assert watch.attach(warm) == 0
@@ -424,13 +500,13 @@ def _diamond(n: int) -> str:
 
 def test_the_written_out_decline_is_kept_and_replayed(monkeypatch, caplog):
     calls = []
-    real = J._written_out_length
+    real = J._written_out_measure
 
     def measured(*a, **k):
         calls.append(a[0])
         return real(*a, **k)
 
-    monkeypatch.setattr(J, "_written_out_length", measured)
+    monkeypatch.setattr(J, "_written_out_measure", measured)
     text = _diamond(12)
     cold = bngsim.Model.from_antimony_string(text)
     with caplog.at_level(logging.INFO, logger=J.logger.name):
@@ -466,6 +542,25 @@ def test_the_written_out_record_is_not_read_under_an_unbounded_budget(monkeypatc
     model = bngsim.Model.from_antimony_string(text)
     model.prepare_analytical_jacobian()
     assert asked, "the unbounded attach replayed the finite budget's decline"
+
+
+@pytest.mark.parametrize("failure", ["a recursion limit", "a parse that failed"])
+def test_a_written_out_decline_the_measure_gave_up_on_is_not_kept(failure, monkeypatch):
+    """Where the measure of a written-out law gave up rather than found it does
+    not collect, the decline is made as before but not kept: a recursion limit
+    depends on the call stack and the machine, and the next attach measures
+    again (a review finding)."""
+
+    def gives_up(*a, **k):
+        if failure == "a recursion limit":
+            raise RecursionError
+        return None
+
+    monkeypatch.setattr(J, "parse_to_sympy", gives_up)
+    model = bngsim.Model.from_antimony_string(_diamond(12))
+    model.prepare_analytical_jacobian()
+    assert model.analytical_jacobian_decline["kind"] == "written_out"
+    assert _records() == []
 
 
 def test_a_budget_cut_keeps_nothing(tmp_path, monkeypatch):
@@ -512,7 +607,7 @@ def test_a_record_holds_each_text_once(tmp_path, monkeypatch):
     )
     model.prepare_analytical_jacobian()
     (path,) = _records()
-    payload = json.loads(path.read_text())
+    _, payload = _load(path)
     texts = [e for _r, _p, pairs in terms[0] for _i, e in pairs]
     assert len(texts) > len(set(texts)), "the fixture repeats no text"
     assert sorted(payload["exprs"]) == sorted(set(texts))
@@ -551,38 +646,76 @@ def _text_no_string(payload):
 
 
 def _spoiled(how):
+    """Spoil a record's content and keep its checksum right, so that the
+    content is what the reader has to catch."""
+
     def spoil(path):
-        payload = json.loads(path.read_text())
+        _, payload = _load(path)
         how(payload)
-        path.write_text(json.dumps(payload))
+        _store(path, payload)
 
     return spoil
+
+
+def _damaged(path):
+    """One character of one text changed, as a disk or a copy might: the
+    content still parses, and only the checksum says it is not what was
+    written."""
+    head, _, body = path.read_bytes().partition(b"\n")
+    at = body.index(b"*", body.index(b'"exprs"'))
+    path.write_bytes(head + b"\n" + body[:at] + b"/" + body[at + 1 :])
+
+
+def _raw(body: bytes):
+    """Content that is not JSON a reader can take, under a right checksum."""
+
+    def spoil(path):
+        head, _ = _load(path)
+        head["sha256"] = hashlib.sha256(body).hexdigest()
+        path.write_bytes(json.dumps(head).encode() + b"\n" + body)
+
+    return spoil
+
+
+_DEEP = b"[" * 200_000 + b"]" * 200_000
+
+
+def _with_header(**header):
+    return lambda path: _store(path, _load(path)[1], **header)
 
 
 @pytest.mark.parametrize(
     "spoil",
     [
-        lambda p: p.write_text(p.read_text()[:-20]),
+        lambda p: p.write_bytes(p.read_bytes()[:-20]),
         lambda p: p.write_text(""),
-        lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), digest="0" * 64))),
-        lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), version=0))),
-        lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), terms={"a": 1}))),
-        lambda p: p.write_text(json.dumps([1, 2])),
+        _damaged,
+        lambda p: p.write_bytes(p.read_bytes().partition(b"\n")[2]),
+        _with_header(digest="0" * 64),
+        _with_header(version=0),
+        lambda p: p.write_bytes(b"[1, 2]\n" + p.read_bytes().partition(b"\n")[2]),
+        lambda p: p.write_bytes(_DEEP + b"\n" + p.read_bytes().partition(b"\n")[2]),
+        _raw(_DEEP),
+        _spoiled(lambda d: d.update(terms={"a": 1})),
+        lambda p: _store(p, [1, 2]),
         _spoiled(_corrupt_terms),
         _spoiled(_float_index),
         _spoiled(_past_the_texts),
         _spoiled(_negative_position),
         _spoiled(_text_no_string),
         _spoiled(lambda d: d.pop("exprs")),
-        lambda p: p.write_text(
-            json.dumps(dict(json.loads(p.read_text()), terms=None, written_out=["x", True]))
-        ),
+        _spoiled(lambda d: d.update(terms=None, written_out=["x", True])),
     ],
     ids=[
         "truncated",
         "empty",
+        "a damaged digit",
+        "no header",
         "another digest",
         "another version",
+        "a header no dict",
+        "a header nested past the recursion limit",
+        "content nested past the recursion limit",
         "terms a dict",
         "a list",
         "a bool index",
@@ -608,6 +741,154 @@ def test_a_record_that_cannot_be_read_is_derived_again(spoil, tmp_path, monkeypa
     assert watch.attach(_net(tmp_path)) == 0
 
 
+def _first_term(value):
+    def how(payload):
+        payload["terms"][0][2][0][0] = value
+
+    return how
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        _first_term(3),
+        _first_term(100_000_000),
+        _first_term(-1),
+        lambda d: d["terms"][0].__setitem__(0, d["terms"][0][0] + 7),
+        lambda d: d["terms"][0].__setitem__(1, True),
+        lambda d: d["terms"].pop(),
+        lambda d: d["terms"].append(d["terms"][0]),
+        lambda d: d["terms"].reverse(),
+    ],
+    ids=[
+        "the species count",
+        "a species far past the model's",
+        "a negative species",
+        "another reaction",
+        "the other path",
+        "a reaction missing",
+        "a reaction twice",
+        "the reactions out of order",
+    ],
+)
+def test_a_record_that_does_not_fit_the_model_is_derived_again(how, monkeypatch):
+    """A record whose terms name a species, reaction or path the model's
+    derivation would not, under a right checksum, is a miss. An index past the
+    model's reached the C++ scatter and crashed the process (a review finding)."""
+    watch = _Watch(monkeypatch)
+    watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES))
+    (path,) = _records()
+    _spoiled(how)(path)
+    warm = bngsim.Model.from_antimony_string(_PER_SPECIES)
+    assert watch.attach(warm) > 0
+    assert watch.terms[1] == watch.terms[0]
+    assert warm._core.analytical_jacobian_complete
+    assert watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES)) == 0
+
+
+def test_a_record_naming_an_observable_the_model_lacks_is_derived_again(tmp_path, monkeypatch):
+    """A per-observable term's index is bounded by the observables, not the
+    species: here 4 species, 3 observables, and a term on observable 3."""
+    text = _NET.replace("    3 C() 0.5\n", "    3 C() 0.5\n    4 D() 0.1\n")
+    watch = _Watch(monkeypatch)
+    cold = _net(tmp_path, text=text)
+    watch.attach(cold)
+    core = cold._core
+    assert len(list(core.observable_names)) == 3 < len(list(core.species_names))
+    (path,) = _records()
+    _spoiled(_first_term(3))(path)
+    warm = _net(tmp_path, text=text)
+    assert watch.attach(warm) > 0
+    assert watch.terms[1] == watch.terms[0]
+    assert warm._core.analytical_jacobian_complete
+
+
+def test_the_attach_declines_a_species_the_model_does_not_have():
+    """``set_functional_jacobian`` declines a per-species term whose species the
+    model does not have, as outside the sparsity pattern. It read past the end
+    of the pattern's column array instead: on a 3-species model, index 3 was a
+    segmentation fault and 100,000,000 a bus error (a review finding). In a
+    subprocess, so that on a build without the check the crash fails this test
+    and not the run."""
+    script = textwrap.dedent(
+        f"""
+        import bngsim
+        core = bngsim.Model.from_antimony_string({_PER_SPECIES!r})._core
+        ctx = core.functional_jacobian_context()
+        rxn = ctx["functional_reactions"][0]["rxn_idx"]
+        n = len(ctx["species_meta"])
+        for j in (n, n + 7, 100_000_000, -1, -100_000_000):
+            attached = core.set_functional_jacobian([(rxn, False, [(j, "1")])])
+            print(j == n, attached, core.last_functional_jacobian_decline()["kind"])
+        """
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, J._TERMS_CACHE_ENV: "0"},
+    )
+    assert out.returncode == 0, (out.returncode, out.stderr[-2000:])
+    lines = out.stdout.split("\n")[:5]
+    assert lines[0] == "True False term_outside_pattern"
+    assert lines[1:] == ["False False term_outside_pattern"] * 4
+
+
+_COUNT_DERIVATIONS = """
+import json, sys
+import bngsim
+from bngsim import _jacobian as J
+
+derived = 0
+
+def counting(real):
+    def counted(*a, **k):
+        global derived
+        derived += 1
+        return real(*a, **k)
+    return counted
+
+for name in ("build_per_species_terms", "build_per_observable_terms"):
+    setattr(J, name, counting(getattr(J, name)))
+kind, path = sys.argv[1:3]
+if kind == "net":
+    model = bngsim.Model.from_net(path)
+else:
+    model = bngsim.Model.from_antimony_string(open(path).read())
+model.prepare_analytical_jacobian()
+complete = bool(model._core.analytical_jacobian_complete)
+print(json.dumps({"derived": derived, "complete": complete}))
+"""
+
+
+@pytest.mark.parametrize("kind", ["net", "sbml"])
+def test_another_interpreter_reads_the_record(kind, tmp_path):
+    """The record one process writes, the next reads, under another hash seed:
+    what names a record does not hang on the order a set iterates in (a review
+    finding: a mutant that hashed the constants in set order passed every test
+    in one process)."""
+    path = tmp_path / ("m.net" if kind == "net" else "m.txt")
+    path.write_text(_NET if kind == "net" else _PER_SPECIES)
+    env = {k: v for k, v in os.environ.items() if k != J._TERMS_CACHE_ENV}
+    env["BNGSIM_CODEGEN_CACHE_DIR"] = str(tmp_path / "codegen")
+    seen = []
+    for seed in ("1", "2", "3"):
+        out = subprocess.run(
+            [sys.executable, "-c", _COUNT_DERIVATIONS, kind, str(path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**env, "PYTHONHASHSEED": seed},
+        )
+        assert out.returncode == 0, out.stderr[-2000:]
+        seen.append(json.loads(out.stdout.strip().splitlines()[-1]))
+    assert seen[0]["derived"] > 0
+    assert [s["derived"] for s in seen[1:]] == [0, 0], seen
+    assert all(s["complete"] for s in seen), seen
+    assert len(list((tmp_path / "codegen").glob("rhs_*_jac_*.json"))) == 1
+
+
 def test_the_switch_turns_records_off(tmp_path, monkeypatch):
     monkeypatch.setenv(J._TERMS_CACHE_ENV, "0")
     watch = _Watch(monkeypatch)
@@ -627,6 +908,20 @@ def test_a_record_that_cannot_be_written_costs_nothing_else(tmp_path, monkeypatc
 
 
 # ── Where records go, and what bngsim-cache makes of them ───────────────────
+
+
+@pytest.fixture(scope="module")
+def _module_records():
+    return J._TERMS_CACHE_DIR
+
+
+def test_a_module_fixture_keeps_its_records_out_of_the_codegen_cache(_module_records):
+    """A module-scoped fixture is set up before any test's own directory exists.
+    Its records go to one the session made, not the suite's codegen cache,
+    which a local run keeps from one run to the next (a review finding)."""
+    assert _module_records is not None
+    assert Path(_module_records) != Path(_codegen.CACHE_DIR)
+    assert _module_records != J._TERMS_CACHE_DIR
 
 
 def test_a_record_goes_in_the_codegen_cache_under_its_key(tmp_path, monkeypatch):

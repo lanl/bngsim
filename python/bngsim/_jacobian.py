@@ -876,13 +876,24 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
     does not collect, ``sin(r_{i-1}) + cos(r_{i-2})``), or anything in it cannot
     be parsed or printed, the text is written out as before.
     """
+    return _compact_inlined_outcome(expr, func_map)[0]
+
+
+def _compact_inlined_outcome(expr: str, func_map: dict[str, str]) -> tuple[str | None, bool]:
+    """:func:`_compact_inlined`'s answer, and whether it follows from the texts
+    alone. A ``None`` because the law writes out too long or prints no shorter
+    does; one because the work gave up (SymPy missing, a text it could not
+    parse or print, a recursion limit or any other exception) may not on
+    another machine or call stack, and issue #2354 keeps a decline only where
+    it would be made again.
+    """
     predicted = _inlined_length(expr, func_map)
     if predicted is None or predicted <= _INLINE_TEXT_LIMIT:
-        return None
+        return None, True
     try:
         import sympy as sp
     except ImportError:
-        return None
+        return None, False
 
     def symbol_of(name: str):
         alias = _alias_keyword_param(name) if name in _PY_KEYWORD_PARAM_NAMES else name
@@ -907,9 +918,9 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
     try:
         top = parsed(expr)
     except (RecursionError, Exception):  # noqa: BLE001 - any failure keeps the text path
-        return None
+        return None, False
     if top is None:
-        return None
+        return None, False
     # The printed tree, a shared node counted once per use, before printing it.
     size: dict[int, int] = {}
     stack = [(top, False)]
@@ -923,15 +934,17 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
             stack.append((node, True))
             stack.extend((a, False) for a in node.args if id(a) not in size)
     if size[id(top)] * 4 > _INLINE_TEXT_LIMIT:
-        return None
+        return None, True
     # The law keeps its own form (no derivative rewrites), and is used only where
     # it is much shorter than the text: a law just past the limit whose terms do
     # not collect (BIOMD0000000628, 21,041 characters written out) printed longer
     # than that, and paid the parse and print on top for nothing.
     printed = emit_sympy_exprtk(top, rewrites=False)
-    if printed is None or 2 * len(printed) > predicted:
-        return None
-    return printed
+    if printed is None:
+        return None, False
+    if 2 * len(printed) > predicted:
+        return None, True
+    return printed, True
 
 
 def rateof_rate_laws(data: dict) -> dict[str, str]:
@@ -1088,10 +1101,18 @@ def _written_out_length(expr: str, func_map: dict[str, str]) -> int:
     that costs every Newton setup more to evaluate than differences of the
     right-hand side do. :func:`attach_functional_jacobian` declines from this.
     """
+    return _written_out_measure(expr, func_map)[0]
+
+
+def _written_out_measure(expr: str, func_map: dict[str, str]) -> tuple[int, bool]:
+    """:func:`_written_out_length`, and whether a length past the limit follows
+    from the texts alone (:func:`_compact_inlined_outcome`): only then is the
+    decline it makes kept in a record (issue #2354)."""
     predicted = _inlined_length(expr, func_map)
     if predicted is None or predicted <= _INLINE_TEXT_LIMIT:
-        return 0
-    return predicted if _compact_inlined(expr, func_map) is None else 0
+        return 0, True
+    compact, settled = _compact_inlined_outcome(expr, func_map)
+    return (predicted, settled) if compact is None else (0, True)
 
 
 def _inline_functions(
@@ -4102,8 +4123,12 @@ def _terms_record_material(
 
     The reactions as the loop reads them (index, law, and which path), the
     function map with the ``rate_of__`` laws in it, the observable groups in
-    their index order, each species' amount flag and folded volume, the
-    writable volumes kept as symbols, and the constant names. Of the budget,
+    their index order, each species' amount flag, the writable volumes kept as
+    symbols, and the constant names. A species' folded volume only where the
+    chain rule multiplies by it, an amount-valued species whose volume is not
+    a symbol (``build_per_species_sympy`` and its native twin): elsewhere the
+    terms do not read it, and a scan that rebuilds a Model at each compartment
+    size reads one record. Of the budget,
     only whether it is finite, which decides whether the written-out gate runs
     at all: a derivation that finished under one budget finishes the same under
     any, and none that a budget cut is kept. Then the code: the codegen key,
@@ -4120,18 +4145,16 @@ def _terms_record_material(
         "python": list(sys.version_info[:2]),
         "budgeted": budget is not None,
         "reactions": [
-            [
-                int(rxn["rxn_idx"]),
-                str(rxn["rate_expr"]),
-                bool(rxn["apply_species_factor"] and len(rxn["reactant_idx0"]) > 0),
-            ]
-            for rxn in rxns
+            [int(rxn["rxn_idx"]), str(rxn["rate_expr"]), _per_observable(rxn)] for rxn in rxns
         ],
         "functions": [[str(k), str(v)] for k, v in func_map.items()],
         "observables": [
             [str(name), [[int(si), float(f)] for si, f in grp]] for name, grp in observables
         ],
-        "species": [[bool(av), float(vf)] for av, vf in species_meta.values()],
+        "species": [
+            [bool(av), float(vf) if av and i not in species_volume_sym else None]
+            for i, (av, vf) in species_meta.items()
+        ],
         "volumes": [[int(i), str(n)] for i, n in sorted(species_volume_sym.items())],
         "constants": sorted(constants),
     }
@@ -4169,16 +4192,29 @@ class _TermsRecord:
     def read(self) -> tuple[_Terms | None, tuple[str, int] | None] | None:
         """``(all_terms, None)`` for a record of terms, ``(None, (law,
         length))`` for one of the written-out decline, or ``None`` where there
-        is no record this attach can use."""
+        is no record this attach can use.
+
+        A record is a header line, then its content. The header holds the
+        version, the full digest of the material (the name holds 16 of its 64
+        digits), and the SHA-256 of the content, so a record that a disk or a
+        copy damaged is a miss, derived again and written over, and never
+        terms that a damaged digit made wrong by less than the self-check sees.
+        Anything at all that goes wrong reading one is a miss.
+        """
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = self.path.read_bytes()
+        except OSError:
             return None
         try:
-            if payload.get("version") != _TERMS_RECORD_VERSION or payload.get("digest") != (
-                self.digest
+            head, _, body = data.partition(b"\n")
+            header = json.loads(head)
+            if (
+                header.get("version") != _TERMS_RECORD_VERSION
+                or header.get("digest") != self.digest
+                or header.get("sha256") != hashlib.sha256(body).hexdigest()
             ):
                 return None
+            payload = json.loads(body)
             if "written_out" in payload:
                 law, length = payload["written_out"]
                 if not isinstance(law, str) or type(length) is not int or length <= 0:
@@ -4186,8 +4222,10 @@ class _TermsRecord:
                 outcome: tuple[_Terms | None, tuple[str, int] | None] = (None, (law, length))
             else:
                 outcome = (_terms_from_json(payload["terms"], payload["exprs"]), None)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            logger.debug("analytical Jacobian: the record %s is malformed; deriving", self.path)
+        except Exception as e:  # noqa: BLE001 - a record is never worth a failed attach
+            # RecursionError and MemoryError included: json.loads raises the
+            # first on a deeply nested file, and a miss rewrites the record.
+            logger.debug("analytical Jacobian: the record %s is unreadable (%r)", self.path, e)
             return None
         # Read, not loaded: atime moves on a read only on some filesystems, and
         # bngsim-cache prunes least recently used first.
@@ -4197,12 +4235,17 @@ class _TermsRecord:
         return outcome
 
     def write(self, **content: object) -> None:
-        payload = {"version": _TERMS_RECORD_VERSION, "digest": self.digest, **content}
         token = f"{os.getpid()}_{next(_record_counter)}"
         tmp = self.path.with_name(f"{self.path.stem}.{token}{_TERMS_RECORD_EXT}")
         try:
+            body = json.dumps(content, separators=(",", ":")).encode("utf-8")
+            header = {
+                "version": _TERMS_RECORD_VERSION,
+                "digest": self.digest,
+                "sha256": hashlib.sha256(body).hexdigest(),
+            }
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            tmp.write_bytes(json.dumps(header, separators=(",", ":")).encode() + b"\n" + body)
             os.replace(tmp, self.path)
         except Exception as e:  # noqa: BLE001 - a record is never worth a failed attach
             logger.debug("analytical Jacobian: could not keep the record %s (%s)", self.path, e)
@@ -4252,6 +4295,32 @@ def _terms_from_json(raw: object, exprs: object) -> _Terms:
             kept.append((idx, exprs[at]))
         out.append((rxn_idx, per_observable, kept))
     return out
+
+
+def _per_observable(rxn: dict) -> bool:
+    """Whether a functional reaction's law is derived per observable: a .net
+    reaction whose rate is its function times a species factor that is not 1."""
+    return bool(rxn["apply_species_factor"] and len(rxn["reactant_idx0"]) > 0)
+
+
+def _terms_fit(all_terms: _Terms, rxns: list, n_species: int, n_observables: int) -> bool:
+    """Whether *all_terms* has the shape a derivation of *rxns* gives: one entry
+    per functional reaction, in their order, on that reaction's path, and every
+    species or observable index one the model has.
+
+    A record's checksum catches damage; this catches a record that does not
+    belong to the model all the same, before ``set_functional_jacobian`` reads
+    an index into the model's arrays.
+    """
+    if len(all_terms) != len(rxns):
+        return False
+    for (rxn_idx, per_obs, pairs), rxn in zip(all_terms, rxns, strict=True):
+        if rxn_idx != int(rxn["rxn_idx"]) or per_obs != _per_observable(rxn):
+            return False
+        bound = n_observables if per_obs else n_species
+        if not all(0 <= i < bound for i, _e in pairs):
+            return False
+    return True
 
 
 # ─── Post-build attach driver (Python drives C++; the engine never calls us) ──
@@ -4500,15 +4569,17 @@ def attach_functional_jacobian(core) -> bool:
             if kept_decline is not None:
                 _decline_written_out(*kept_decline, n_species)
                 return False
-            if kept_terms is not None:
+            if kept_terms is not None and _terms_fit(
+                kept_terms, rxns, n_species, len(ctx["observables"])
+            ):
                 return _attach_terms(core, kept_terms)
 
     if deadline is not None:
         for rate_expr in dict.fromkeys(rxn["rate_expr"] for rxn in rxns):
-            written_out = _written_out_length(rate_expr, func_map)
+            written_out, settled = _written_out_measure(rate_expr, func_map)
             if not written_out:
                 continue
-            if record is not None:
+            if record is not None and settled:
                 record.write(written_out=[rate_expr, written_out])
             _decline_written_out(rate_expr, written_out, n_species)
             return False
@@ -4547,7 +4618,7 @@ def attach_functional_jacobian(core) -> bool:
             # rate is just func·stat ⇒ the per-species path applies. Only a true
             # non-empty species factor (.net Functional) needs per-observable +
             # the product rule.
-            has_species_factor = rxn["apply_species_factor"] and len(rxn["reactant_idx0"]) > 0
+            has_species_factor = _per_observable(rxn)
             key = (has_species_factor, rate_expr)
             terms = derived.get(key)
             if terms is None:

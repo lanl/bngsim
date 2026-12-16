@@ -502,6 +502,19 @@ class TestInfo:
         write_entry(cache, artifact_name("b" * 16), age_days=40, used_days=2)
         assert ch.codegen_cache_info().atime_is_live
 
+    def test_a_jacobian_term_record_does_not_say_access_times_are_recorded(
+        self, cache: Path
+    ) -> None:
+        """Issue #2354: a record's reader sets its access time itself, so a record
+        used since it was written says nothing of the filesystem, and on a
+        ``noatime`` mount the libraries beside it still order by build time."""
+        write_entry(cache, artifact_name("a" * 16), age_days=40, used_days=40)
+        record = write_entry(
+            cache, artifact_name("jac_" + "c" * 16, ".json"), age_days=40, used_days=2
+        )
+        assert ch.classify(record) == ch.KIND_JAC_TERMS
+        assert not ch.codegen_cache_info().atime_is_live
+
     def test_to_dict_is_json_serializable_with_stable_keys(self, cache: Path) -> None:
         write_entry(cache, artifact_name("a" * 16), size=64)
         payload = json.loads(json.dumps(ch.codegen_cache_info().to_dict()))

@@ -127,10 +127,12 @@ KIND_JAC_TERMS = "jac-terms"
 """``rhs_<key>_jac_<hash>.json``: the analytical Jacobian terms a model's
 functional rate laws derived to, or the record that they were declined as too
 long written out (issue #2354), read back by a later ``Model`` of the same model
-instead of deriving them again. Kilobytes each, one per model that has
-functional rate laws. Not compiled, but used as an artifact is: under the key
-of the code that derived it, by any later process, so ``prune`` judges it as
-one, live or orphaned, by age and by size."""
+instead of deriving them again. One per model that has functional rate laws,
+from a few kilobytes to a megabyte or two (BIOMD0000000470's is 1.3 MB). Not
+compiled, but used as an artifact is: under the key of the code that derived
+it, by any later process, so ``prune`` judges it as one, live or orphaned, by
+age and by size. A read sets its access time, which a filesystem that records
+none would not; :attr:`CacheInfo.atime_is_live` leaves records out for that."""
 
 KIND_PARTIAL_C = "partial-c"
 """A ``rhs_<key>_<hash>.<pid>_<n>.c`` left behind by an interrupted compile.
@@ -567,7 +569,9 @@ class CacheInfo:
         here. Either way it says the same operational thing: ``prune``'s LRU order
         on this box degrades to build order.
         """
-        return any(e.last_used > e.mtime + 1.0 for e in self.entries)
+        # Not a Jacobian term record's: its reader sets its access time itself
+        # (KIND_JAC_TERMS), which says nothing of whether the filesystem does.
+        return any(e.last_used > e.mtime + 1.0 for e in self.entries if e.kind != KIND_JAC_TERMS)
 
     def to_dict(self) -> dict[str, object]:
         """JSON-serializable form, as ``bngsim-cache info --json`` prints it."""
