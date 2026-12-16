@@ -48,7 +48,8 @@ before = run()
 try:
     run(molecule_limit=25)
 except bngsim.SimulationError as exc:
-    assert "molecule limit" in str(exc), exc
+    # B, which only a firing makes: setup makes 10 A and no B.
+    assert "molecule limit" in str(exc) and "MoleculeType: 'B'" in str(exc), exc
 else:
     raise AssertionError("the run under the molecule limit did not stop")
 after = run()
@@ -59,8 +60,8 @@ print("same")
 
 def test_a_run_after_a_firing_that_threw_matches_one_before_it(data_dir: Path):
     """The model makes 112 B by t = 10 at seed 7; at a limit of 25 its run
-    stops in a firing that has listed its A. The run after it gives the same
-    output as the run before it."""
+    stops in a firing that has listed its A, as it makes a B. The run after it
+    gives the same output as the run before it."""
     xml = data_dir / "nfsim" / "reactant_makes_a_molecule.xml"
     proc = subprocess.run(
         [sys.executable, "-c", _PROBE, str(xml)],
