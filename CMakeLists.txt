@@ -656,7 +656,24 @@ if(BNGSIM_BUILD_NFSIM)
         # same output at the same seed with it on as off). Pin it, so that
         # a refresh's seed-for-seed check (GH #519) compares NFsim built the
         # same way before and after.
-        set(NFSIM_ENABLE_LTO ON CACHE BOOL "" FORCE)
+        #
+        # Only in a release build that leaves LTO on, though. NFsim's
+        # directory sets CMAKE_BUILD_TYPE to Release, so its targets' release
+        # LTO would apply under every single-config build type, and the
+        # sanitizer jobs build RelWithDebInfo with
+        # CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF to keep the runner's memory
+        # in bounds. A multi-config generator applies it to Release alone.
+        get_property(_bngsim_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" _bngsim_build_type)
+        if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION AND
+                NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+            set(_bngsim_nfsim_lto OFF)
+        elseif(_bngsim_multi_config OR _bngsim_build_type STREQUAL "RELEASE")
+            set(_bngsim_nfsim_lto ON)
+        else()
+            set(_bngsim_nfsim_lto OFF)
+        endif()
+        set(NFSIM_ENABLE_LTO ${_bngsim_nfsim_lto} CACHE BOOL "" FORCE)
         add_subdirectory(third_party/nfsim)
 
         # The vendored NFsim mu::Parser ExprTk shim (third_party/nfsim/src/

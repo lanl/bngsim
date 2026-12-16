@@ -732,14 +732,17 @@ paths bngsim takes that NFsim's command-line tool does not: extra sample
 times, a run in segments, and `initialize()` after a run all have to repeat a
 plain run bit for bit. Run it with the rest of the NFsim surface.
 
-The build pins `NFSIM_ENABLE_LTO` on (top-level `CMakeLists.txt`), as
-upstream defaults it since its performance campaign (in the vendored copy
-since the refresh to `9b00d42`). It was pinned off until GH #1810: with it on,
-an embedded run fires reactions about a tenth faster, and since nothing in
-the build contracts floating-point arithmetic (`-ffp-contract=off`), every
-corpus model and fixture gave the same output at seed 1 on macOS arm64 with
-it on as off. The comparison above assumes NFsim is compiled the same way
-before and after, so keep it pinned.
+The build pins `NFSIM_ENABLE_LTO` on in a release build that leaves LTO on
+(top-level `CMakeLists.txt`), as upstream defaults it since its performance
+campaign (in the vendored copy since the refresh to `9b00d42`), and off in
+any other build, such as the sanitizer jobs'. NFsim's own `CMakeLists.txt`
+sets `CMAKE_BUILD_TYPE` to Release in its directory, so its release LTO
+would otherwise apply under every build type. It was pinned off until
+GH #1810: with it on, an embedded run fires reactions about a tenth faster,
+and since nothing in the build contracts floating-point arithmetic
+(`-ffp-contract=off`), every corpus model and fixture gave the same output
+at seed 1 on macOS arm64 with it on as off. The comparison above assumes
+NFsim is compiled the same way before and after, so keep it pinned.
 
 Editable-build reminder:
 
