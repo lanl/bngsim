@@ -382,8 +382,10 @@ The derived terms are kept in the [codegen cache](codegen.md#the-cache), under
 a hash of the rate laws, functions, observables and species storage they were
 derived from and of the code that derived them. A model loaded again, in a new
 process too, reads them from there instead of deriving them, and they go through
-the same finite-difference check as freshly derived terms. Set
-`BNGSIM_JAC_TERMS_CACHE=0` to derive them every time.
+the same finite-difference check as freshly derived terms. They are kept whether or
+not the run compiles code. An install without its `.py` sources (zipped, or
+bytecode only) keeps none, since the hash could not tell its code from another
+release's. Set `BNGSIM_JAC_TERMS_CACHE=0` to derive them every time.
 
 The budgets are wall-clock time, so a model close to one can run out on a busy
 or slower machine and not on another. Jacobian terms that a budget cut short are

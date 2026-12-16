@@ -172,16 +172,20 @@ def _session_jacobian_term_records() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _own_jacobian_term_records(monkeypatch: pytest.MonkeyPatch) -> None:
+def _own_jacobian_term_records() -> Iterator[None]:
+    # Set and put back by hand, not through the test's monkeypatch: a test that
+    # calls monkeypatch.undo() would drop back to the session's directory.
     global _JAC_TERMS_COUNT
     try:
         from bngsim import _jacobian
     except Exception:  # the preflight reports a bngsim that does not import
+        yield
         return
     _JAC_TERMS_COUNT += 1
-    monkeypatch.setattr(
-        _jacobian, "_TERMS_CACHE_DIR", _jac_terms_root() / f"t{_JAC_TERMS_COUNT}", raising=False
-    )
+    before = getattr(_jacobian, "_TERMS_CACHE_DIR", None)
+    _jacobian._TERMS_CACHE_DIR = _jac_terms_root() / f"t{_JAC_TERMS_COUNT}"
+    yield
+    _jacobian._TERMS_CACHE_DIR = before
 
 
 # ─── Wall-clock timeouts on a slower build ────────────────────────────────────

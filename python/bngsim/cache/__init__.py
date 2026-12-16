@@ -1302,7 +1302,10 @@ def _format_info(info: CacheInfo, *, now: float) -> str:
         f"  built:     {_fmt_date(built[0])}{_fmt_age(built[0], now)}"
         f" .. {_fmt_date(built[1])}{_fmt_age(built[1], now)}"
     )
-    if info.atime_is_live:
+    # A cache of Jacobian term records only has its use times whatever the
+    # filesystem does: their reader sets them (KIND_JAC_TERMS).
+    records_only = bool(info.entries) and all(e.kind == KIND_JAC_TERMS for e in info.entries)
+    if info.atime_is_live or records_only:
         lines.append(
             f"  last used: {_fmt_date(used[0])}{_fmt_age(used[0], now)}"
             f" .. {_fmt_date(used[1])}{_fmt_age(used[1], now)}"

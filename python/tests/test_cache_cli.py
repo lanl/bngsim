@@ -515,6 +515,17 @@ class TestInfo:
         assert ch.classify(record) == ch.KIND_JAC_TERMS
         assert not ch.codegen_cache_info().atime_is_live
 
+    def test_a_cache_of_records_only_says_when_they_were_used(self, cache: Path) -> None:
+        """Their reader sets a record's use time whatever the filesystem does, so
+        a cache that holds nothing else has them (a review finding: it said they
+        were not recorded). Control: the libraries' message is unchanged."""
+        write_entry(cache, artifact_name("jac_" + "c" * 16, ".json"), age_days=40, used_days=2)
+        out = ch._format_info(ch.codegen_cache_info(), now=time.time())
+        assert "last used:" in out and "not recorded" not in out
+        write_entry(cache, artifact_name("a" * 16), age_days=40, used_days=40)
+        out = ch._format_info(ch.codegen_cache_info(), now=time.time())
+        assert "not recorded by this filesystem" in out
+
     def test_to_dict_is_json_serializable_with_stable_keys(self, cache: Path) -> None:
         write_entry(cache, artifact_name("a" * 16), size=64)
         payload = json.loads(json.dumps(ch.codegen_cache_info().to_dict()))

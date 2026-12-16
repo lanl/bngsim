@@ -1089,25 +1089,21 @@ def _species_divisor_text(
     return repr(size)
 
 
-def _written_out_length(expr: str, func_map: dict[str, str]) -> int:
+def _written_out_measure(expr: str, func_map: dict[str, str]) -> tuple[int, bool]:
     """How many characters ``expr`` would be written out with its functions, where
-    that is past :data:`_INLINE_TEXT_LIMIT` and does not collect shorter; else 0
-    (issue #1255). Nothing is written out to find it.
+    that is past :data:`_INLINE_TEXT_LIMIT` and does not collect shorter, else 0
+    (issue #1255); and whether that answer follows from the texts alone
+    (:func:`_compact_inlined_outcome`). Nothing is written out to find it.
 
     A rate law whose functions share nodes (a diamond of rules) writes out
     exponentially in the depth, and where sympy cannot collect it (``sin(r_{i-1})
     + cos(r_{i-2})``) its derivative is as long again: deriving, checking and
     printing it took 3 s at 12 rules and 57 s at 18, for an analytical Jacobian
     that costs every Newton setup more to evaluate than differences of the
-    right-hand side do. :func:`attach_functional_jacobian` declines from this.
+    right-hand side do. :func:`attach_functional_jacobian` declines from this,
+    and keeps the decline in a record only where the answer is settled (issue
+    #2354): a parse that failed or SymPy missing says nothing about the texts.
     """
-    return _written_out_measure(expr, func_map)[0]
-
-
-def _written_out_measure(expr: str, func_map: dict[str, str]) -> tuple[int, bool]:
-    """:func:`_written_out_length`, and whether a length past the limit follows
-    from the texts alone (:func:`_compact_inlined_outcome`): only then is the
-    decline it makes kept in a record (issue #2354)."""
     predicted = _inlined_length(expr, func_map)
     if predicted is None or predicted <= _INLINE_TEXT_LIMIT:
         return 0, True
@@ -4047,9 +4043,10 @@ def eager_jacobian_requested(defer_jacobian: bool | None = None) -> bool:
 #
 # A warm codegen cache spares a new process the compile and the source
 # generation, but every new Model derived its analytical Jacobian again:
-# on BIOMD0000000386 that was 815 of the 822 ms Simulator() took, and over 150
-# BioModels it was 15.2 of their 16.9 s. What the derivation returns is a
-# function of what it reads, all of it gathered at the top of
+# on BIOMD0000000386 it was about 800 of the 1,000 ms Simulator() took, and
+# over 150 BioModels about 9 of their 16.8 s. A record leaves the C++ attach
+# (about 140 ms on 386, 2-3 s on BIOMD0000000469-473). What the derivation
+# returns is a function of what it reads, all of it gathered at the top of
 # attach_functional_jacobian, and of the code that does it. So the terms are
 # kept in a record under a hash of exactly that, and a later attach that reads
 # the same reads them back instead of deriving them. They still go through
@@ -4084,18 +4081,32 @@ _TERMS_RECORD_EXT = ".json"
 _TERMS_CACHE_DIR: Path | None = None
 
 
+#: SymPy's version as :func:`_sympy_version` last read it from ``release.py``,
+#: which a process reads once.
+_sympy_version_read: str | None = None
+
+
 def _sympy_version() -> str:
-    """The installed SymPy's version, without importing it.
+    """The installed SymPy's version, without importing it: ``"none"`` where
+    SymPy is not installed, ``"unknown"`` where its version cannot be read.
 
     The derivative text is SymPy's, so a record made with one SymPy is not read
     by another. Importing SymPy to ask would cost a model whose laws all take
     the native path the import it otherwise never pays (GH #151), and
     ``importlib.metadata`` costs ~27 ms on its first call; ``release.py`` is
-    one line.
+    one line, read once a process.
     """
+    global _sympy_version_read
     module = sys.modules.get("sympy")
     if module is not None:
-        return str(getattr(module, "__version__", "unknown"))
+        version = getattr(module, "__version__", None)
+        return version if isinstance(version, str) and version else "unknown"
+    if _sympy_version_read is None:
+        _sympy_version_read = _read_sympy_version()
+    return _sympy_version_read
+
+
+def _read_sympy_version() -> str:
     try:
         import importlib.util
 
@@ -4187,7 +4198,19 @@ class _TermsRecord:
 
     @classmethod
     def enabled(cls) -> bool:
-        return os.environ.get(_TERMS_CACHE_ENV) != "0"
+        """Whether this attach reads and writes records: not under
+        ``BNGSIM_JAC_TERMS_CACHE=0``, and not where the record's name could not
+        tell this install's derivation from another's. An install with no
+        ``.py`` sources has no source digest in its codegen key, so a release
+        that changed the derivation would read the last one's records; and an
+        unreadable SymPy version is the same string for every SymPy."""
+        from bngsim import _codegen
+
+        return (
+            os.environ.get(_TERMS_CACHE_ENV) != "0"
+            and bool(_codegen._CODEGEN_SOURCE_DIGEST)
+            and _sympy_version() != "unknown"
+        )
 
     def read(self) -> tuple[_Terms | None, tuple[str, int] | None] | None:
         """``(all_terms, None)`` for a record of terms, ``(None, (law,

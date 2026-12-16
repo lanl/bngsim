@@ -3,8 +3,8 @@ terms from a record in the codegen cache, and derives nothing.
 
 With the codegen cache warm, a new process skipped the C compile and the source
 generation but derived the analytical Jacobian again: on BIOMD0000000386 that
-was 815 of the 822 ms ``Simulator()`` took, and over 150 BioModels it was 15.2
-of their 16.9 s. The terms are a function of what the derivation reads, all of
+was about 800 of the 1,000 ms ``Simulator()`` took. The terms are a function of
+what the derivation reads, all of
 it gathered at the top of ``attach_functional_jacobian``, and of the code that
 does it; the record is named by a hash of exactly that.
 
@@ -22,6 +22,7 @@ Model of a model in a test derives and the second reads.
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import logging
@@ -376,17 +377,65 @@ def test_the_code_and_sympy_name_the_record(monkeypatch):
     monkeypatch.undo()
     # A cache directory can be shared by environments of two Pythons with the
     # same bngsim source, and SymPy's output is not promised across them.
-    monkeypatch.setattr(J.sys, "version_info", (3, 99, 0, "final", 0))
+    version = collections.namedtuple("version_info", "major minor micro releaselevel serial")
+    monkeypatch.setattr(J.sys, "version_info", version(3, 99, 0, "final", 0))
     assert _material() != base
 
 
-def test_sympy_version_is_read_without_importing_sympy():
-    import importlib.metadata
-    import sys
+def test_sympy_version_is_read_once_without_importing_sympy():
+    """In a process that has not imported SymPy, its version is read from
+    ``release.py``, once, and is the version SymPy reports once imported. (In
+    the suite SymPy is imported long before, so this runs in a process of its
+    own: a review finding.)"""
+    script = textwrap.dedent(
+        """
+        import importlib.metadata, importlib.util, sys
+        from bngsim import _jacobian as J
+        before = "sympy" in sys.modules
+        calls = []
+        real = importlib.util.find_spec
+        importlib.util.find_spec = lambda *a, **k: (calls.append(a), real(*a, **k))[1]
+        first, second = J._sympy_version(), J._sympy_version()
+        importlib.util.find_spec = real
+        after = "sympy" in sys.modules
+        import sympy
+        same = first == second == sympy.__version__ == J._sympy_version()
+        print(before, after, len(calls), same, first == importlib.metadata.version("sympy"))
+        """
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=300
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split() == ["False", "False", "1", "True", "True"]
 
-    assert J._sympy_version() == importlib.metadata.version("sympy")
-    if "sympy" in sys.modules:
-        assert J._sympy_version() == sys.modules["sympy"].__version__
+
+def test_an_install_without_its_sources_keeps_no_record(tmp_path, monkeypatch):
+    """An install with no ``.py`` sources (a ``.pyc``-only or zipped one) has no
+    source digest in its codegen key, so a record's name would not change with
+    the code that derived it: a release that changed the derivation would read
+    the last one's terms. Such an install keeps no records (a review finding)."""
+    watch = _Watch(monkeypatch)
+    monkeypatch.setattr(_codegen, "_CODEGEN_SOURCE_DIGEST", "")
+    assert watch.attach(_net(tmp_path)) > 0
+    assert watch.attach(_net(tmp_path)) > 0
+    assert _records() == []
+
+
+@pytest.mark.parametrize("version", ["unknown", "none"])
+def test_a_sympy_whose_version_cannot_be_read_keeps_no_record(tmp_path, monkeypatch, version):
+    """``"unknown"`` is the same string for every SymPy, so a record under it
+    could hand one SymPy's text to another: none is kept (a review finding).
+    ``"none"``, SymPy not installed, is a version like any other: a derivation
+    there takes the native path or declines. Control for that case."""
+    watch = _Watch(monkeypatch)
+    monkeypatch.setattr(J, "_sympy_version", lambda: version)
+    assert watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES)) > 0
+    second = watch.attach(bngsim.Model.from_antimony_string(_PER_SPECIES))
+    if version == "unknown":
+        assert second > 0 and _records() == []
+    else:
+        assert second == 0 and len(_records()) == 1
 
 
 @pytest.mark.parametrize(
@@ -907,12 +956,86 @@ def test_a_record_that_cannot_be_written_costs_nothing_else(tmp_path, monkeypatc
     assert not list(tmp_path.glob("**/*.json"))
 
 
+def _half_then_full_disk(self, data):
+    with open(self, "wb") as fh:
+        fh.write(data[: len(data) // 2])
+    raise OSError(28, "No space left on device")
+
+
+def _replace_refused(src, dst):
+    raise PermissionError(13, "Permission denied")
+
+
+@pytest.mark.parametrize("failure", ["disk full mid-write", "rename refused"])
+def test_a_write_that_fails_leaves_the_record_it_would_replace_and_nothing_else(
+    monkeypatch, failure
+):
+    """A record is written to a name of its own and renamed over the old one,
+    so a write that fails part way leaves the old record whole, and its
+    half-written file is removed (two mutants a review found no test caught)."""
+    record = J._TermsRecord(b"material of a test")
+    first = [(0, False, [(0, "1")])]
+    record.write(**J._terms_to_json(first))
+    assert record.read() == (first, None)
+    if failure == "disk full mid-write":
+        monkeypatch.setattr(Path, "write_bytes", _half_then_full_disk)
+    else:
+        monkeypatch.setattr(J.os, "replace", _replace_refused)
+    record.write(**J._terms_to_json([(0, False, [(0, "2*x")])]))
+    monkeypatch.undo()
+    assert record.read() == (first, None)
+    assert sorted(p.name for p in record.path.parent.iterdir()) == [record.path.name]
+
+
+class _FoldedAt:
+    """A core whose functional context reports every species' folded volume as
+    *volume*, and is the core in everything else."""
+
+    def __init__(self, core, volume: float) -> None:
+        self._core, self._volume = core, volume
+
+    def functional_jacobian_context(self):
+        ctx = dict(self._core.functional_jacobian_context())
+        ctx["species_meta"] = [(av, self._volume) for av, _vf in ctx["species_meta"]]
+        return ctx
+
+    def __getattr__(self, name):
+        return getattr(self._core, name)
+
+
+def test_a_folded_volume_alone_names_another_record(monkeypatch):
+    """A compartment size changes the rate text too where the loader folds it in,
+    so this changes the folded volume and nothing else (a review finding: only
+    the material's unit test held it)."""
+    watch = _Watch(monkeypatch)
+    core = bngsim.Model.from_antimony_string(_FOLDED_VOLUME)._core
+    volume = core.functional_jacobian_context()["species_meta"][0][1]
+    J.attach_functional_jacobian(_FoldedAt(core, volume))
+    derived = watch.derived
+    assert derived > 0
+    J.attach_functional_jacobian(_FoldedAt(core, volume))
+    assert watch.derived == derived, "control: the same volume reads the record"
+    J.attach_functional_jacobian(_FoldedAt(core, 2 * volume))
+    assert watch.derived > derived
+
+
 # ── Where records go, and what bngsim-cache makes of them ───────────────────
 
 
 @pytest.fixture(scope="module")
 def _module_records():
     return J._TERMS_CACHE_DIR
+
+
+def test_monkeypatch_undo_keeps_the_tests_own_record_directory(monkeypatch):
+    """The suite sets each test's directory itself, not through the test's
+    monkeypatch, so a test that calls ``monkeypatch.undo()`` keeps its own
+    directory rather than falling back to the session's (a review finding)."""
+    own = J._TERMS_CACHE_DIR
+    monkeypatch.setattr(J, "_TERMS_RECORD_VERSION", J._TERMS_RECORD_VERSION)
+    monkeypatch.undo()
+    assert own == J._TERMS_CACHE_DIR
+    assert Path(own).name.startswith("t")
 
 
 def test_a_module_fixture_keeps_its_records_out_of_the_codegen_cache(_module_records):
@@ -934,7 +1057,8 @@ def test_a_record_goes_in_the_codegen_cache_under_its_key(tmp_path, monkeypatch)
     assert ch.artifact_key(path) == _codegen._CODEGEN_CACHE_KEY
     info = ch.codegen_cache_info(cache)
     assert [e.path for e in info.live] == [path]
-    assert not list(cache.glob("*.json.*")) and len(list(cache.iterdir())) == 1
+    assert not list(cache.glob(f"*.{os.getpid()}_*{J._TERMS_RECORD_EXT}"))
+    assert len(list(cache.iterdir())) == 1
 
 
 def test_an_orphaned_record_is_pruned(tmp_path, monkeypatch):
