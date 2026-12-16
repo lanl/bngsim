@@ -57,18 +57,6 @@ using namespace std;
 namespace NFcore
 {
 
-	/* bngsim: empties a list kept from call to call (issue #1810).  A list
-	 * that a large complex grew past keptListCapacity gives its storage back,
-	 * so that each of many reaction classes does not keep a list the size of
-	 * the largest complex it fired on; a shorter one keeps its storage, and
-	 * is not allocated again. */
-	const size_t keptListCapacity = 4096;
-	template <class T>
-	inline void releaseKeptList(std::vector<T> &kept) {
-		if (kept.capacity() > keptListCapacity) std::vector<T>().swap(kept);
-		else kept.clear();
-	}
-
 	//Forward declarations to deal with cyclic dependencies
 	class MapGenerator;
 	class MappingSet;
@@ -2428,9 +2416,11 @@ namespace NFcore
 			/* bngsim: the products, the molecule types below, and the
 			 * complexes, are vectors kept from firing to firing: once they
 			 * have grown, a firing allocates nothing for them (issue #1810).
-			 * The products give their storage back after a firing on a complex
-			 * of more than keptListCapacity molecules (releaseKeptList()). */
-			vector <Molecule *> products;
+			 * The products can be every molecule of a complex, so one list
+			 * serves every reaction class, as no firing runs inside another:
+			 * the process keeps one list the size of the largest complex
+			 * fired on, not one for each reaction class. */
+			static vector <Molecule *> products;
 			vector <Molecule *>::iterator molIter;
 			vector <unsigned int> productComponentSizes;
 			bool productComponentsTruncated;
@@ -2534,8 +2524,9 @@ namespace NFcore
 				return 0;
 			}
 			/* bngsim: the molecules countMatchesInComplex() walks to, kept from
-			 * call to call (issue #1810) */
-			vector<Molecule *> complexWalk;
+			 * call to call, and one list for every reaction class, as the
+			 * products are; no count runs inside another (issue #1810). */
+			static vector<Molecule *> complexWalk;
 			/* whether to use reaction connectivity for updating molecule
 			 * membership
 			 * Arvind Rasi Subramaniam

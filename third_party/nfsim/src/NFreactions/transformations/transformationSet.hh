@@ -556,10 +556,13 @@ namespace NFcore
 			std::vector< ProductPlacement > untouchedPlacements;
 
 			/*! Kept between calls of placedMoleculesMatchProducts(), so that it
-			    allocates nothing once they have grown. */
+			    allocates nothing once they have grown.  bngsim: walkVisited can
+			    hold every molecule of a complex, so one list serves every
+			    transformation set; no walk in it runs inside another
+			    (issue #1810). */
 			std::vector< Molecule * > placedMolecules;
 			std::vector< int > placedWalk;
-			std::vector< Molecule * > walkVisited;
+			static std::vector< Molecule * > walkVisited;
 
 			/*! bngsim: kept between calls of deletedBondsMatchProducts(), for the
 			    same reason (issue #1810).  canReachExcludingBonds() walks in

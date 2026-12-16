@@ -13,6 +13,10 @@
 using namespace std;
 using namespace NFcore;
 
+// bngsim: one list of each for every reaction class (issue #1810).
+vector <Molecule *> ReactionClass::products;
+vector <Molecule *> ReactionClass::complexWalk;
+
 
 
 ReactionClass::ReactionClass(string name, double baseRate, string baseRateParameterName, TransformationSet *transformationSet, System *s)
@@ -660,7 +664,7 @@ int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m
 		if ((*it)->getMoleculeType() == mt)
 			matches += matchesRootedAt(*it, rxnIndex, withClones);
 	}
-	releaseKeptList(members);
+	members.clear();
 	return matches;
 }
 
@@ -826,7 +830,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// Check product-side filters (include_products / exclude_products).
 	// If the resulting products don't pass the filter, treat this as a null event.
 	if (!transformationSet->checkProductFilters(products)) {
-		releaseKeptList(products);
+		products.clear();
 		++(System::NULL_EVENT_COUNTER);
 		return string("");
 	}
@@ -1257,13 +1261,13 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			// close firing 
 			track_str += std::string(level,' ') + "}";
 			//Tidy up
-			releaseKeptList(products);
+			products.clear();
 			productComplexes.clear();
 			return track_str;
 		}
 	}
 	//Tidy up
-	releaseKeptList(products);
+	products.clear();
 	productComplexes.clear();
 	// AS2023 - returning empty, if we are here logging was off
 	return "";

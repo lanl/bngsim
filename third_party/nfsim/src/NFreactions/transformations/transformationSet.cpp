@@ -6,6 +6,9 @@
 
 using namespace NFcore;
 
+// bngsim: one walk list for every transformation set (issue #1810).
+std::vector< Molecule * > TransformationSet::walkVisited;
+
 namespace {
 Compartment *selectReactionCompartment(MappingSet **mappingSets,
 		unsigned int nReactants, bool &compatible)
@@ -728,7 +731,7 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 	for (size_t v = 0; v < visited.size(); ++v) {
 		visited[v]->setVisitedMolecule(false);
 	}
-	releaseKeptList(visited);
+	visited.clear();
 
 	// Return whether mol1 is reachable from mol2 when excluding the bond
 	return found;
