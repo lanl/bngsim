@@ -319,7 +319,7 @@ namespace NFcore
 				will explore down one level of bonds, and so on.
 				@author Michael Sneddon
 			*/
-			bool getListOfProducts(MappingSet **mappingSets, list <Molecule *> &products,
+			bool getListOfProducts(MappingSet **mappingSets, vector <Molecule *> &products,
 					int traversalLimit, vector <unsigned int> *componentSizes = 0,
 					bool *componentsTruncated = 0);
 
@@ -328,7 +328,7 @@ namespace NFcore
 				gathers all the newly added molecules.
 				@author JustinHogg
 			*/
-			bool getListOfAddedMolecules(MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit);
+			bool getListOfAddedMolecules(MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit);
 
 			/*!
 				Called by reaction class to determine if the rate of a rule must be adjusted to
@@ -413,7 +413,7 @@ namespace NFcore
 			void addExcludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
 			void addIncludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
 			bool hasProductFilters() const { return !productFilters.empty(); }
-			bool checkProductFilters(const list<Molecule *> &products) const;
+			bool checkProductFilters(const vector<Molecule *> &products) const;
 
 		protected:
 			bool addBindingTransformImpl(TemplateMolecule *t1, string bSiteName1, TemplateMolecule *t2, string bSiteName2, bool isNewMolecule);
@@ -560,6 +560,15 @@ namespace NFcore
 			std::vector< Molecule * > placedMolecules;
 			std::vector< int > placedWalk;
 			std::vector< Molecule * > walkVisited;
+
+			/*! bngsim: kept between calls of deletedBondsMatchProducts(), for the
+			    same reason (issue #1810).  canReachExcludingBonds() walks in
+			    walkVisited. */
+			std::vector< std::pair<Molecule *, int> > keptExcludedBonds;
+			std::vector< std::pair<Molecule *, Molecule *> > keptBrokenPairs;
+			std::vector< std::pair<Molecule *, Molecule *> > keptConnectedPairs;
+			std::vector< std::pair<Molecule *, Molecule *> > keptAddedBonds;
+			std::vector< Molecule * > keptSurvivors;
 
 			/*! are we using the new general method for symmetry handling	*/
 			bool   useSymmetryFactor;

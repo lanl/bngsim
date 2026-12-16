@@ -661,23 +661,20 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 	// recognized as genuinely separating its products: each individual bond may
 	// leave the partners connected, while removing all of them does not.
 
-	// Use a static queue for efficiency (reusing the BFS infrastructure)
-	static queue <Molecule *> q;
-	static list <Molecule *> visited;
-
-	// Clear queues and visited list
-	while(!q.empty()) q.pop();
+	// bngsim: walkVisited, kept between calls, is both the queue and the list
+	// of molecules to unmark: they leave the queue in the order they entered
+	// it, read from a head index, and once it has grown the walk allocates
+	// nothing (issue #1810).
+	std::vector< Molecule * > &visited = walkVisited;
 	visited.clear();
 	// Start BFS from mol2
-	q.push(mol2);
 	visited.push_back(mol2);
 	mol2->setVisitedMolecule(true);
 
 	bool found = false;
 
-	while(!q.empty()) {
-		Molecule *current = q.front();
-		q.pop();
+	for (size_t head = 0; head < visited.size(); ++head) {
+		Molecule *current = visited[head];
 
 		// Check if we reached mol1
 		if (current == mol1) {
@@ -709,7 +706,6 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 					// Haven't visited this neighbor yet
 					neighbor->setVisitedMolecule(true);
 					visited.push_back(neighbor);
-					q.push(neighbor);
 				}
 			}
 		}
@@ -723,16 +719,16 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 				if (neighbor != 0 && !neighbor->getVisitedMolecule()) {
 					neighbor->setVisitedMolecule(true);
 					visited.push_back(neighbor);
-					q.push(neighbor);
 				}
 			}
 		}
 	}
 	
 	// Clear the hasVisitedMolecule values before returning
-	for (list<Molecule *>::iterator it = visited.begin(); it != visited.end(); ++it) {
-		(*it)->setVisitedMolecule(false);
+	for (size_t v = 0; v < visited.size(); ++v) {
+		visited[v]->setVisitedMolecule(false);
 	}
+	releaseKeptList(visited);
 
 	// Return whether mol1 is reachable from mol2 when excluding the bond
 	return found;
@@ -909,10 +905,15 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
 	// Bonds the rule adds are walked as if already in place, so that a rule
 	// which moves a bond from one pair of sites to another is judged on the
 	// graph it leaves behind.
-	std::vector< std::pair<Molecule *, int> > excludedBonds;          // half-edges
-	std::vector< std::pair<Molecule *, Molecule *> > brokenPairs;     // must separate
-	std::vector< std::pair<Molecule *, Molecule *> > connectedPairs;  // must stay connected
-	std::vector< std::pair<Molecule *, Molecule *> > addedBonds;      // about to be created
+	// bngsim: the lists are kept between calls (issue #1810).
+	std::vector< std::pair<Molecule *, int> > &excludedBonds = keptExcludedBonds;          // half-edges
+	std::vector< std::pair<Molecule *, Molecule *> > &brokenPairs = keptBrokenPairs;       // must separate
+	std::vector< std::pair<Molecule *, Molecule *> > &connectedPairs = keptConnectedPairs; // must stay connected
+	std::vector< std::pair<Molecule *, Molecule *> > &addedBonds = keptAddedBonds;         // about to be created
+	excludedBonds.clear();
+	brokenPairs.clear();
+	connectedPairs.clear();
+	addedBonds.clear();
 	// With the molecules placed in their product patterns (a rule with several,
 	// read with its Map), every "+" and "." is tested on the placed molecules
 	// below, and the pairs here are not needed.
@@ -1011,7 +1012,8 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
 	// must stay connected.
 	if ( !deletedMoleculeLinks.empty() )
 	{
-		std::vector< Molecule * > survivors( deletedMoleculeLinks.size(), (Molecule *)0 );
+		std::vector< Molecule * > &survivors = keptSurvivors;
+		survivors.assign( deletedMoleculeLinks.size(), (Molecule *)0 );
 		for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
 		{
 			const DeletedMoleculeLink & link = deletedMoleculeLinks[i];
@@ -1265,7 +1267,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
 
 
 bool TransformationSet::getListOfProducts(
-		MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit,
+		MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit,
 		vector <unsigned int> *componentSizes, bool *componentsTruncated)
 {
 	System *profileSystem = 0;
@@ -1278,8 +1280,12 @@ bool TransformationSet::getListOfProducts(
 	unsigned long long productsBefore = profile
 		? static_cast<unsigned long long>(products.size()) : 0;
 	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
-	std::unordered_set<Molecule*> product_set(products.begin(), products.end());
-	list <Molecule *>::iterator molIter;
+	// bngsim: a molecule is on the list when it holds this pass's mark.  That
+	// answers what a hash set of the listed molecules did, and allocates
+	// nothing (issue #1810).
+	const unsigned long long listed = Molecule::newListMark();
+	for (size_t p = 0; p < products.size(); ++p)
+		products[p]->setListMark(listed);
 	for(unsigned int r=0; r<n_reactants; r++)
 	{
 		// if we are deleting the entire complex, we don't have to track molecules in this complex
@@ -1306,11 +1312,9 @@ bool TransformationSet::getListOfProducts(
 			Molecule * molecule = mappingSets[r]->get(0)->getMolecule();
 
 			// is this molecule already on the product list?
-			if ( product_set.find( molecule ) == product_set.end() )
+			if ( !molecule->hasListMark( listed ) )
 			{	// Traverse neighbor and add molecules to list
-				bool was_empty = products.empty();
-				unsigned int productsBeforeTraversal = products.size();
-				auto last = was_empty ? products.end() : std::prev(products.end());
+				size_t productsBeforeTraversal = products.size();
 				bool traversalTruncated = molecule->traverseBondedNeighborhood(
 						products, traversalLimit);
 				if (traversalTruncated && componentsTruncated != 0)
@@ -1320,12 +1324,16 @@ bool TransformationSet::getListOfProducts(
 				// checks are off (-no-bscb), and when each match lies beyond the
 				// other's traversal limit, the two neighborhoods overlap. A molecule
 				// listed twice is added to the Molecules observables twice:
-				// removing it is idempotent, adding it is not.
-				auto it = was_empty ? products.begin() : std::next(last);
-				while (it != products.end()) {
-					if (product_set.insert(*it).second) ++it;
-					else it = products.erase(it);
+				// removing it is idempotent, adding it is not.  The ones kept stay
+				// in the order the walk listed them.
+				size_t kept = productsBeforeTraversal;
+				for (size_t i = productsBeforeTraversal; i < products.size(); ++i) {
+					Molecule *appended = products[i];
+					if (appended->hasListMark(listed)) continue;
+					appended->setListMark(listed);
+					products[kept++] = appended;
 				}
+				products.resize(kept);
 				if (componentSizes != 0)
 					componentSizes->push_back(
 						static_cast<unsigned int>(products.size() - productsBeforeTraversal));
@@ -1349,10 +1357,10 @@ bool TransformationSet::getListOfProducts(
 		Molecule * molecule = addmol->get_population_pointer();
 
 		// is this molecule already on the product list?
-		if ( product_set.find( molecule ) == product_set.end() )
+		if ( !molecule->hasListMark( listed ) )
 		{	// Add molecule to list
 			products.push_back( molecule );
-			product_set.insert( molecule );
+			molecule->setListMark( listed );
 			if (componentSizes != 0)
 				componentSizes->push_back(1);
 		}
@@ -1374,7 +1382,7 @@ Molecule * TransformationSet::getPopulationPointer( unsigned int r ) const
 		    : NULL;
 }
 
-bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit)
+bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit)
 {
 	System *profileSystem = 0;
 	if (n_reactants > 0 && reactants[0] != 0 &&
@@ -1389,10 +1397,12 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
 			profileSystem->recordProfileProductCollection(0.0, 0);
 		return true;
 	}
-	std::unordered_set<Molecule*> product_set(products.begin(), products.end());
+	// bngsim: listed by a mark, as in getListOfProducts() (issue #1810).
+	const unsigned long long listed = Molecule::newListMark();
+	for (size_t p = 0; p < products.size(); ++p)
+		products[p]->setListMark(listed);
 
 	// Add new molecules (particle type) to the list of products
-	list <Molecule *>::iterator molIter;
 	for (unsigned int r=n_reactants; r<getNmappingSets(); r++)
 	{
 		//For each of the molecules that we possibly affect, traverse the neighborhood
@@ -1403,10 +1413,10 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
 		if ( molecule->isPopulationType() ) continue;
 
 		// Is the molecule already in the products list?  If not, add to list.
-		if ( product_set.find( molecule ) == product_set.end() )
+		if ( !molecule->hasListMark( listed ) )
 		{	// Add molecule to list.
 			products.push_back( molecule );
-			product_set.insert( molecule );
+			molecule->setListMark( listed );
 			// NOTE: we don't need to traverse neighbors. All new molecules will be put in this
 			//  list separately and old molecules that bind to new molecules will be traversed elsewhere
 		}
@@ -1727,7 +1737,7 @@ void TransformationSet::addIncludeProduct(int productIndex, TemplateMolecule *pa
 	productFilters.push_back(pf);
 }
 
-bool TransformationSet::checkProductFilters(const list<Molecule *> &products) const {
+bool TransformationSet::checkProductFilters(const vector<Molecule *> &products) const {
 	if (productFilters.empty()) return true;
 
 	// Collect unique complexes from the product molecule list

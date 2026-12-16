@@ -1,0 +1,1021 @@
+From cfb5023527917e30804f57e53b6dd38e41e02a30 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Wed, 16 Dec 2026 13:49:06 -0700
+Subject: [PATCH 25/25] bngsim: fire a reaction without allocating on the heap
+
+Each firing listed its product molecules in a std::list, and asked
+whether a molecule, a complex or a molecule type was listed already
+through a std::unordered_set made for that firing. The walk over a
+complex queued its molecules in a std::queue, and the pattern matcher
+made a std::list for each complex it walked. Every element of each was
+a call to the allocator, and on early_fceri the allocator took about a
+third of bngsim's embedded run (lanl/bngsim#1810).
+
+Keep those lists in vectors that last as long as the reaction class,
+the transformation set or the pattern, and clear them for each use, so
+that once they have grown a firing allocates nothing for them. A
+molecule or a complex is listed when it holds a mark the pass took for
+itself, in place of a hash set; the few types or complexes a firing
+updates are found by a scan of a short vector. The walk over a complex
+reads its queue from a head index. Every list keeps the order it had,
+so a run gives the same trajectory at the same seed as before.
+---
+ src/NFcore/NFcore.hh                          | 83 ++++++++++++++---
+ src/NFcore/complex.cpp                        |  3 +-
+ src/NFcore/molecule.cpp                       | 53 +++++++----
+ src/NFcore/reactionClass.cpp                  | 87 ++++++++++--------
+ src/NFcore/templateMolecule.cpp               | 66 +++++++++++---
+ src/NFcore/templateMolecule.hh                |  1 +
+ .../transformations/transformationSet.cpp     | 88 +++++++++++--------
+ .../transformations/transformationSet.hh      | 15 +++-
+ 8 files changed, 274 insertions(+), 122 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 422081d..1a6621b 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -57,6 +57,18 @@ using namespace std;
+ namespace NFcore
+ {
+ 
++	/* bngsim: empties a list kept from call to call (issue #1810).  A list
++	 * that a large complex grew past keptListCapacity gives its storage back,
++	 * so that each of many reaction classes does not keep a list the size of
++	 * the largest complex it fired on; a shorter one keeps its storage, and
++	 * is not allocated again. */
++	const size_t keptListCapacity = 4096;
++	template <class T>
++	inline void releaseKeptList(std::vector<T> &kept) {
++		if (kept.capacity() > keptListCapacity) std::vector<T>().swap(kept);
++		else kept.clear();
++	}
++
+ 	//Forward declarations to deal with cyclic dependencies
+ 	class MapGenerator;
+ 	class MappingSet;
+@@ -1678,6 +1690,16 @@ namespace NFcore
+ 			// Arvind Rasi Subramaniam
+ 			bool getVisitedMolecule() const { return hasVisitedMolecule; }
+ 			void setVisitedMolecule(bool visit) { hasVisitedMolecule = visit; }
++
++			/* bngsim: whether this molecule is on a list a pass is building, which
++			 * asks that once per molecule without a hash set (issue #1810).  A
++			 * pass takes a mark of its own from newListMark(), which no molecule
++			 * or complex holds yet, and marks each molecule as it lists it; a mark
++			 * left by an earlier pass is not this one's.  Passes that mark must
++			 * not overlap. */
++			bool hasListMark(unsigned long long mark) const { return listMark == mark; }
++			void setListMark(unsigned long long mark) { listMark = mark; }
++			static unsigned long long newListMark() { return ++listMarkCount; }
+ 			bool * hasVisitedBond;
+ 			TemplateMolecule *isMatchedTo;
+ 
+@@ -1771,9 +1793,13 @@ namespace NFcore
+ 			 * which is important when we want to update reactions and complexes */
+ 			/* returns true when a finite traversal limit excluded a bonded neighbor */
+ 			bool traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit);
++			/* bngsim: the same walk, onto a vector, which needs no allocation
++			 * once it has grown (issue #1810) */
++			bool traverseBondedNeighborhood(vector <Molecule *> &members, int traversalLimit);
+ 			// AS2023 - additional call sig to use with reaction firing logging
+ 			void traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr);
+ 			static bool breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth);
++			static bool breadthFirstSearch(vector <Molecule *> &members, Molecule *m, int depth);
+ 			// AS2023 - additional call sig to use with reaction firing logging
+ 			static void breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr);
+ 			void depthFirstSearch(list <Molecule *> &members);
+@@ -1838,6 +1864,10 @@ namespace NFcore
+ 
+ 			bool isPrepared;
+ 			bool isAliveInSim;
++			/* bngsim: declared beside the other flags rather than after
++			 * parentMoleculeType, so that listMark below fits where padding was
++			 * and a molecule is no larger than before (issue #1810). */
++			bool useComplex;
+ 
+ 			/* Set of IDs which identifies uniquely this molecule */
+ 			int ID_complex;
+@@ -1845,11 +1875,14 @@ namespace NFcore
+ 			int ID_unique;
+ 			int listId;
+ 
++			/* the mark of the last pass that listed this molecule (see hasListMark) */
++			unsigned long long listMark;
++			static unsigned long long listMarkCount;
++
+ 			static int uniqueIdCount;
+ 
+ 			/* The type of this molecule */
+ 			MoleculeType *parentMoleculeType;
+-			bool useComplex;
+ 			
+ 			/* Compartment for cBNGL spatial models */
+ 			Compartment *compartment;
+@@ -1883,9 +1916,9 @@ namespace NFcore
+ 			int nReactions;
+ 
+ 		private:
+-			template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
++			template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION, class Members>
+ 			static bool breadthFirstSearchImpl(
+-					list <Molecule *> &members, Molecule *m, int depth,
++					Members &members, Molecule *m, int depth,
+ 					string *logstr, System *profileSystem);
+ 
+ 			static queue <Molecule *> q;
+@@ -2392,14 +2425,19 @@ namespace NFcore
+ 			bool onTheFlyObservables;
+ 			bool isDimerStyle;
+ 
+-			list <Molecule *> products;
+-			list <Molecule *>::iterator molIter;
++			/* bngsim: the products, the molecule types below, and the
++			 * complexes, are vectors kept from firing to firing: once they
++			 * have grown, a firing allocates nothing for them (issue #1810).
++			 * The products give their storage back after a firing on a complex
++			 * of more than keptListCapacity molecules (releaseKeptList()). */
++			vector <Molecule *> products;
++			vector <Molecule *>::iterator molIter;
+ 			vector <unsigned int> productComponentSizes;
+ 			bool productComponentsTruncated;
+ 
+ 			// remember the molecule type of each product molecule a with typeII dependencies
+-			list <MoleculeType *> typeII_products;
+-			list <MoleculeType *>::iterator typeII_iter;
++			vector <MoleculeType *> typeII_products;
++			vector <MoleculeType *>::iterator typeII_iter;
+ 
+ 			//Used by the reaction class to make sure that it only updates
+ 			//each complex once (for observables, and matchOnce reactants)
+@@ -2477,15 +2515,27 @@ namespace NFcore
+ 			/* Takes every match m holds at rxnIndex out of rc. */
+ 			void removeAllMatches(Molecule *m, int rxnIndex, ReactantContainer *rc);
+ 			/* Compact EnergyPattern reactions have a tiny endpoint set; keep that
+-			 * set contiguous and retain the hash set for large connected products. */
++			 * set contiguous. */
+ 			vector<Molecule *> directProductMoleculeList;
+ 			/* Reused only when connectivity-aware membership updates are enabled.
+-			 * Allocate it lazily so compact EnergyPattern reactions do not carry a
+-			 * hash table that they never use. */
+-			unordered_set<Molecule *> *directProductMolecules;
++			 * bngsim: the molecules a firing's mapping sets hold, each once.  A
++			 * firing maps a handful, so a scan of this vector finds one as fast as
++			 * the hash set it replaces, and allocates nothing (issue #1810). */
++			vector<Molecule *> directProductMolecules;
+ 			/* Cached per-molecule-type decisions for indirect products of a compact
+-			 * energy firing. */
+-			unordered_map<MoleculeType *, bool> indirectMembershipDecisions;
++			 * energy firing.  bngsim: a vector of the few types a firing meets, in
++			 * place of a hash map (issue #1810). */
++			vector< pair<MoleculeType *, bool> > indirectMembershipDecisions;
++			const pair<MoleculeType *, bool> *findIndirectMembershipDecision(
++					MoleculeType *mt) const {
++				for (size_t i = 0; i < indirectMembershipDecisions.size(); ++i)
++					if (indirectMembershipDecisions[i].first == mt)
++						return &indirectMembershipDecisions[i];
++				return 0;
++			}
++			/* bngsim: the molecules countMatchesInComplex() walks to, kept from
++			 * call to call (issue #1810) */
++			vector<Molecule *> complexWalk;
+ 			/* whether to use reaction connectivity for updating molecule
+ 			 * membership
+ 			 * Arvind Rasi Subramaniam
+@@ -2563,6 +2613,11 @@ namespace NFcore
+ 			void ensureSpeciesObsCache(int requiredSize);
+ 			void clearSpeciesObsDirty() { _speciesObsDirty = false; }
+ 
++			/* bngsim: whether this complex is on a list a pass is building; the
++			 * marks come from Molecule::newListMark() (issue #1810) */
++			bool hasListMark(unsigned long long mark) const { return listMark == mark; }
++			void setListMark(unsigned long long mark) { listMark = mark; }
++
+ 			//This is public so that anybody can access the molecules quickly
+ 			list <Molecule *> complexMembers;
+ 			list <Molecule *>::iterator molIter;
+@@ -2581,6 +2636,8 @@ namespace NFcore
+ 			int    _speciesObsCacheSize;
+ 			bool   _speciesObsDirty;
+ 
++			unsigned long long listMark;
++
+ 		private:
+ 
+ 	};
+diff --git a/src/NFcore/complex.cpp b/src/NFcore/complex.cpp
+index 2199f91..7adc6eb 100644
+--- a/src/NFcore/complex.cpp
++++ b/src/NFcore/complex.cpp
+@@ -132,7 +132,8 @@ const int Node::IS_MOLECULE = -1;
+ 
+ Complex::Complex(System * s, int ID_complex, Molecule * m)
+ 	: is_canonical( false ), canonical_label(""),
+-	  _speciesObsCache(0), _speciesObsCacheSize(0), _speciesObsDirty(true)
++	  _speciesObsCache(0), _speciesObsCacheSize(0), _speciesObsDirty(true),
++	  listMark(0)
+ {
+ 	this->system = s;
+ 	this->ID_complex = ID_complex;
+diff --git a/src/NFcore/molecule.cpp b/src/NFcore/molecule.cpp
+index ea7b97c..4183bfe 100644
+--- a/src/NFcore/molecule.cpp
++++ b/src/NFcore/molecule.cpp
+@@ -22,6 +22,7 @@ unsigned long long profileMoleculeSignature(int id)
+ }
+ 
+ int Molecule::uniqueIdCount = 0;
++unsigned long long Molecule::listMarkCount = 0;
+ 
+ 
+ 
+@@ -57,6 +58,7 @@ Molecule::Molecule(MoleculeType * parentMoleculeType, int listId, Compartment *
+ 
+ 
+ 	hasVisitedMolecule = false;
++	listMark = 0;
+ 	hasEvaluatedMolecule = false;
+ 	isMatchedTo=0;
+ 	rxnListMappingId2 = 0;
+@@ -615,14 +617,17 @@ vector<int> Molecule::unbind(Molecule *m1, char * compName)
+ // queue <Molecule *> Molecule::q;
+ // queue <int> Molecule::d;
+ // list <Molecule *>::iterator Molecule::molIter;
+-template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
++template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION, class Members>
+ bool Molecule::breadthFirstSearchImpl(
+-		list <Molecule *> &members, Molecule *m, int depth,
++		Members &members, Molecule *m, int depth,
+ 		string *logstr, System *profileSystem)
+ {
+-	static queue <Molecule *> q;
+-	static queue <int> d;
+-	static list <Molecule *>::iterator molIter;
++	// bngsim: the queue is a pair of vectors kept from call to call and read
++	// from a head index, so once they have grown a walk allocates nothing
++	// (issue #1810).  Molecules leave it in the order they entered it, as they
++	// left the std::queue it replaces.
++	static vector <Molecule *> q;
++	static vector <int> d;
+ 	ProfileTime profileStart = ProfileTime();
+ 	unsigned long long moleculesVisited = 0;
+ 	unsigned long long edgeVisits = 0;
+@@ -634,8 +639,8 @@ bool Molecule::breadthFirstSearchImpl(
+ 	if (PROFILE) profileStart = profileNow();
+ 
+ 	// Reset queues to be safe (though they should be empty)
+-	while(!q.empty()) q.pop();
+-	while(!d.empty()) d.pop();
++	q.clear();
++	d.clear();
+ 
+ 	if(m==0) {
+ 		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
+@@ -653,19 +658,17 @@ bool Molecule::breadthFirstSearchImpl(
+ 	//m->printDetails();
+ 
+ 	//First add this molecule
+-	q.push(m);
++	q.push_back(m);
+ 	members.push_back(m);
+-	d.push(currentDepth+1);
++	d.push_back(currentDepth+1);
+ 	m->hasVisitedMolecule=true;
+ 
+ 	//Look at children until the queue is empty
+-	while(!q.empty())
++	for(size_t head=0; head<q.size(); head++)
+ 	{
+ 		//Get the next parent to look at (currentMolecule)
+-		Molecule *cM = q.front();
+-		currentDepth = d.front();
+-		q.pop();
+-		d.pop();
++		Molecule *cM = q[head];
++		currentDepth = d[head];
+ 		if (PROFILE) {
+ 			++moleculesVisited;
+ 			unsigned long long moleculeId =
+@@ -710,8 +713,8 @@ bool Molecule::breadthFirstSearchImpl(
+ 				{
+ 					neighbor->hasVisitedMolecule=true;
+ 					members.push_back(neighbor);
+-					q.push(neighbor);
+-					d.push(currentDepth+1);
++					q.push_back(neighbor);
++					d.push_back(currentDepth+1);
+ 					//cout<<"adding... to traversal list."<<endl;
+ 				}
+ 			}
+@@ -719,7 +722,7 @@ bool Molecule::breadthFirstSearchImpl(
+ 	}
+ 
+ 	//clear the has visitedMolecule values
+-	for( molIter = members.begin(); molIter != members.end(); molIter++ )
++	for( typename Members::iterator molIter = members.begin(); molIter != members.end(); molIter++ )
+   		(*molIter)->hasVisitedMolecule=false;
+ 	if (PROFILE)
+ 		profileSystem->recordProfileConnectivity(profileElapsedSeconds(profileStart),
+@@ -739,6 +742,17 @@ bool Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
+ 				members, m, depth, 0, 0);
+ }
+ 
++bool Molecule::breadthFirstSearch(vector <Molecule *> &members, Molecule *m, int depth)
++{
++	System *profileSystem = m != 0 && m->getMoleculeType() != 0
++		? m->getMoleculeType()->getSystem() : 0;
++	if (profileSystem != 0 && profileSystem->isProfileReactionActive())
++		return breadthFirstSearchImpl<true, false, true>(
++				members, m, depth, 0, profileSystem);
++	return breadthFirstSearchImpl<false, false, true>(
++				members, m, depth, 0, 0);
++}
++
+ // AS2023 - alternative call sig for logging that includes a log string
+ void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr)
+ {
+@@ -766,6 +780,11 @@ bool Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traver
+ 	//	this->depthFirstSearch(members);
+ }
+ 
++bool Molecule::traverseBondedNeighborhood(vector <Molecule *> &members, int traversalLimit)
++{
++	return Molecule::breadthFirstSearch(members, this, traversalLimit);
++}
++
+ // AS2023 - alternative call sig for logging that includes a log string
+ void Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr)
+ {
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index ea48326..d52dcc3 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -21,7 +21,6 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
+ 	this->tagged = false;
+ 	this->useRuleMonkey = false;
+ 	this->useConnectivity = false;
+-	this->directProductMolecules = 0;
+ 
+ 	totalRateFlag=false;
+ 	isDimerStyle=false;
+@@ -446,7 +445,6 @@ ReactionClass::~ReactionClass()
+ 	delete [] contextCountsPerComplex;
+ 	delete [] deletesWholeComplex;
+ 	delete [] identicalPopCountCorrection;
+-	delete directProductMolecules;
+ 	connectedReactions.clear();
+ }
+ 
+@@ -590,8 +588,9 @@ bool ReactionClass::isDirectProductMolecule(Molecule *molecule,
+ 		return std::find(directProductMoleculeList.begin(),
+ 				directProductMoleculeList.end(), molecule) !=
+ 			directProductMoleculeList.end();
+-	return directProductMolecules != 0 &&
+-		directProductMolecules->find(molecule) != directProductMolecules->end();
++	return std::find(directProductMolecules.begin(),
++			directProductMolecules.end(), molecule) !=
++		directProductMolecules.end();
+ }
+ 
+ 
+@@ -654,12 +653,14 @@ int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m
+ 		}
+ 		return matches;
+ 	}
+-	list<Molecule *> members;
++	vector<Molecule *> &members = complexWalk;
++	members.clear();
+ 	m->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
+-	for (list<Molecule *>::const_iterator it = members.begin(); it != members.end(); ++it) {
++	for (vector<Molecule *>::const_iterator it = members.begin(); it != members.end(); ++it) {
+ 		if ((*it)->getMoleculeType() == mt)
+ 			matches += matchesRootedAt(*it, rxnIndex, withClones);
+ 	}
++	releaseKeptList(members);
+ 	return matches;
+ }
+ 
+@@ -825,7 +826,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	// Check product-side filters (include_products / exclude_products).
+ 	// If the resulting products don't pass the filter, treat this as a null event.
+ 	if (!transformationSet->checkProductFilters(products)) {
+-		products.clear();
++		releaseKeptList(products);
+ 		++(System::NULL_EVENT_COUNTER);
+ 		return string("");
+ 	}
+@@ -842,7 +843,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			? profileNow() : ProfileTime();
+ 		unsigned long long profileObservableMolecules = profileObservables
+ 			? static_cast<unsigned long long>(products.size()) : 0;
+-		std::unordered_set<int> updatedComplexIds;
++		// bngsim: the complexes updated so far, at most one per reactant and
++		// added population; a scan of this kept vector finds one without the
++		// hash set it replaces (issue #1810).
++		vector<int> &updatedComplexIds = updatedComplexes;
++		updatedComplexIds.clear();
+ 
+ 		// molecule observables..
+ 		for ( molIter = products.begin(); molIter != products.end(); molIter++ )
+@@ -856,7 +861,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			for ( unsigned int k=0; k<transformationSet->getNreactants(); k++) {
+ 				// get complexID and check if we've already updated that complex
+ 				int complexId = mappingSet[k]->get(0)->getMolecule()->getComplexID();
+-				if ( updatedComplexIds.insert(complexId).second ) {
++				if ( std::find(updatedComplexIds.begin(), updatedComplexIds.end(), complexId)
++						== updatedComplexIds.end() ) {
++					updatedComplexIds.push_back(complexId);
+ 					// complex has not been updated, so do it now.
+ 					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
+ 					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
+@@ -876,7 +883,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 
+ 				// get complexID and check if we've already updated that complex
+ 				int complexId = addmol->getComplexID();
+-				if ( updatedComplexIds.insert(complexId).second ) {
++				if ( std::find(updatedComplexIds.begin(), updatedComplexIds.end(), complexId)
++						== updatedComplexIds.end() ) {
++					updatedComplexIds.push_back(complexId);
+ 					// complex has not been updated, so do it now.
+ 					c = addmol->getComplex();
+ 					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
+@@ -918,9 +927,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	if (trackDirectProducts) {
+ 		indirectMembershipDecisions.clear();
+ 		if (!directProductsPrepared) {
+-			if (directProductMolecules == 0)
+-				directProductMolecules = new unordered_set<Molecule *>();
+-			directProductMolecules->clear();
++			directProductMolecules.clear();
+ 			for (unsigned int msIndex=0; msIndex<n_mappingsets; msIndex++) {
+ 				MappingSet *ms = mappingSet[msIndex];
+ 				if (ms==0) continue;
+@@ -928,7 +935,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 					Mapping *mapping = ms->get(mapIndex);
+ 					if (mapping==0) continue;
+ 					Molecule *directMol = mapping->getMolecule();
+-					if (directMol!=0) directProductMolecules->insert(directMol);
++					if (directMol!=0 &&
++							std::find(directProductMolecules.begin(),
++								directProductMolecules.end(), directMol) ==
++							directProductMolecules.end())
++						directProductMolecules.push_back(directMol);
+ 				}
+ 			}
+ 		}
+@@ -939,10 +950,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 						isDirectProductMolecule(mol, directProductsPrepared))
+ 					continue;
+ 				MoleculeType *mt = mol->getMoleculeType();
+-				if (indirectMembershipDecisions.find(mt) ==
+-						indirectMembershipDecisions.end()) {
+-					indirectMembershipDecisions.emplace(
+-							mt, mt->canSkipIndirectMembership(this));
++				if (findIndirectMembershipDecision(mt) == 0) {
++					indirectMembershipDecisions.push_back(
++							make_pair(mt, mt->canSkipIndirectMembership(this)));
+ 				}
+ 			}
+ 		}
+@@ -957,25 +967,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	// NOTE: this is a brute force approach: check complex of each molecule. there may be a more
+ 	//  elegant way to do this, but it's tricky to get it right.
+ 	if (system->isUsingComplex()) {
+-		std::unordered_set<Complex*> productComplexSet;
++		// bngsim: a complex is listed when it holds this pass's mark, in place
++		// of a hash set of the listed complexes (issue #1810).
++		const unsigned long long listed = Molecule::newListMark();
+ 		Complex * complex;
+ 		for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
+ 			// skip dead molecules
+ 			if ( ! (*molIter)->isAlive() ) continue;
+ 			// get complexID and check if we've already updated that complex
+ 			complex = (*molIter)->getComplex();
+-			if ( productComplexSet.insert(complex).second )
++			if ( !complex->hasListMark(listed) ) {
++				complex->setListMark(listed);
+ 				productComplexes.push_back(complex);
++			}
+ 		}
+ 		if (profileReaction) {
+ 			unsigned long long productComplexMolecules = 0;
+-			for (std::unordered_set<Complex*>::const_iterator it = productComplexSet.begin();
+-					it != productComplexSet.end(); ++it) {
++			for (vector<Complex*>::const_iterator it = productComplexes.begin();
++					it != productComplexes.end(); ++it) {
+ 				productComplexMolecules +=
+ 						static_cast<unsigned long long>((*it)->getComplexSize());
+ 			}
+ 			system->recordProfileAffectedComplexes(
+-					static_cast<unsigned long long>(productComplexSet.size()),
++					static_cast<unsigned long long>(productComplexes.size()),
+ 					productComplexMolecules);
+ 		}
+ 	}
+@@ -1025,7 +1039,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	// Now update reaction membership, functions, and update any DOR Groups
+ 	//  also, gather a list of typeII dependencies that will require updating
+ 	typeII_products.clear();
+-	std::unordered_set<MoleculeType*> typeIIProductSet;
+ 	bool profileMembership = profileReaction;
+ 	ProfileTime profileMembershipStart = profileMembership
+ 		? profileNow() : ProfileTime();
+@@ -1042,7 +1055,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 		// (do this for alive and dead molecules, since molecule deletion may influence
+ 		//    the value of a local function)
+ 		if ( mt->getNumOfTypeIIFunctions() > 0 ) {
+-			if ( typeIIProductSet.insert(mt).second )
++			if ( std::find(typeII_products.begin(), typeII_products.end(), mt)
++					== typeII_products.end() )
+ 				typeII_products.push_back( mt );
+ 		}
+ 
+@@ -1059,9 +1073,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			bool directProduct = !trackDirectProducts ||
+ 					isDirectProductMolecule(mol, directProductsPrepared);
+ 			if (!directProduct) {
+-				auto decision = indirectMembershipDecisions.find(mt);
+-				if (decision != indirectMembershipDecisions.end() &&
+-						decision->second)
++				const pair<MoleculeType *, bool> *decision =
++						findIndirectMembershipDecision(mt);
++				if (decision != 0 && decision->second)
+ 					continue;
+ 			}
+ 			mol->updateRxnMembership(this, useConnectedUpdate, directProduct);
+@@ -1118,7 +1132,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			if (canReuseProductComponents) {
+ 				// State-only rules leave the product components unchanged. Reuse the
+ 				// component boundaries collected during product preparation.
+-				list<Molecule*>::iterator componentMolecule = products.begin();
++				vector<Molecule*>::iterator componentMolecule = products.begin();
+ 				for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
+ 						componentSize != productComponentSizes.end(); ++componentSize) {
+ 					list<Molecule*> connectedMols;
+@@ -1151,11 +1165,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			else {
+ 				// this is the hard way: find a representative molecule from each connected set
+ 				//  and evaluate TypeII functions on that representative.
+-				std::unordered_set<Molecule*> allMols;
++				// bngsim: a molecule already seen holds this pass's mark, in place
++				// of a hash set of them (issue #1810).
++				const unsigned long long seen = Molecule::newListMark();
+ 				Molecule * mol;
+ 				for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
+ 					mol = *molIter;
+-					bool isNewComponent = allMols.insert(mol).second;
++					bool isNewComponent = !mol->hasListMark(seen);
++					mol->setListMark(seen);
+ 					if (profileReaction)
+ 						system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
+ 					if ( isNewComponent ) {
+@@ -1166,7 +1183,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 							system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
+ 						mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
+ 						for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
+-							allMols.insert(*cm);
++							(*cm)->setListMark(seen);
+ 
+ 						// evaluate typeII local functions on this connected set
+ 						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
+@@ -1196,7 +1213,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	// created that only holds a value had none (0 -> C(s~0) with
+ 	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
+ 	if (products.size() > productsBeforeAdded) {
+-		list <Molecule *>::iterator added = products.begin();
++		vector <Molecule *>::iterator added = products.begin();
+ 		std::advance(added, productsBeforeAdded);
+ 		for ( ; added != products.end(); ++added)
+ 			if ((*added)->isAlive())
+@@ -1240,13 +1257,13 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 			// close firing 
+ 			track_str += std::string(level,' ') + "}";
+ 			//Tidy up
+-			products.clear();
++			releaseKeptList(products);
+ 			productComplexes.clear();
+ 			return track_str;
+ 		}
+ 	}
+ 	//Tidy up
+-	products.clear();
++	releaseKeptList(products);
+ 	productComplexes.clear();
+ 	// AS2023 - returning empty, if we are here logging was off
+ 	return "";
+diff --git a/src/NFcore/templateMolecule.cpp b/src/NFcore/templateMolecule.cpp
+index 2903820..8d9fe89 100644
+--- a/src/NFcore/templateMolecule.cpp
++++ b/src/NFcore/templateMolecule.cpp
+@@ -1,5 +1,7 @@
+ #include <iostream>
+ #include <sstream>
++#include <deque>
++#include <algorithm>
+ 
+ #include "templateMolecule.hh"
+ #include "compartment.hh"
+@@ -8,6 +10,36 @@ using namespace std;
+ using namespace NFcore;
+ 
+ 
++namespace {
++	// bngsim: a vector for one call to fill, from a pool kept from call to
++	// call, so that once the pool's vectors have grown a match allocates
++	// nothing for them (issue #1810).  compare() and checkConnectedMolecules()
++	// call each other, so each call holding one takes the next vector in the
++	// pool and gives it back as it returns.  A deque does not move the vectors
++	// it holds as it grows.
++	template <class T>
++	class KeptVector {
++		public:
++			KeptVector() {
++				if (depth == pool.size()) pool.push_back(vector <T> ());
++				held = &pool[depth];
++				++depth;
++				held->clear();
++			}
++			~KeptVector() { --depth; }
++			vector <T> &get() { return *held; }
++		private:
++			KeptVector(const KeptVector &);
++			KeptVector &operator=(const KeptVector &);
++			vector <T> *held;
++			static deque < vector <T> > pool;
++			static size_t depth;
++	};
++	template <class T> deque < vector <T> > KeptVector<T>::pool;
++	template <class T> size_t KeptVector<T>::depth = 0;
++}
++
++
+ 
+ queue <TemplateMolecule *> TemplateMolecule::q;
+ queue <int> TemplateMolecule::d;
+@@ -1045,8 +1077,8 @@ bool TemplateMolecule::isSymMapValid()
+ //  assumption given in the beginning....
+ 	//Loop until we've found a valid permutation, or have exhausted all possibilities
+ 	//Start at the current position equal to zero
+-	int * curPos = new int[this->n_symComps];
+-	for(int i=0; i<n_symComps; i++) { curPos[i]=0; }
++	symMapPos.assign(this->n_symComps, 0);
++	int * curPos = symMapPos.data();
+ 
+ 
+ 	int counter = 0;
+@@ -1072,7 +1104,7 @@ bool TemplateMolecule::isSymMapValid()
+ 		}
+ 
+ 		//If it is valid, then we can just return true, because we are ok
+-		if(isValid) { delete [] curPos; return true; }
++		if(isValid) { return true; }
+ 
+ 		counter++;
+ 
+@@ -1091,7 +1123,6 @@ bool TemplateMolecule::isSymMapValid()
+ 			}
+ 		} while(true);
+ 	}
+-	delete [] curPos;
+ 	return foundValid;
+ }
+ 
+@@ -1516,11 +1547,13 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 	//Check connected-to molecules
+ 	if(n_connectedTo>0) {
+ 
+-		vector <MappingSet *> lastMappingSets;
++		KeptVector <MappingSet *> keptMappingSets;
++		vector <MappingSet *> &lastMappingSets = keptMappingSets.get();
+ 		lastMappingSets.push_back(ms);
+ 
+-		list <Molecule *> molList;
+-		list <Molecule *>::iterator molIter;
++		KeptVector <Molecule *> keptMolList;
++		vector <Molecule *> &molList = keptMolList.get();
++		vector <Molecule *>::iterator molIter;
+ 		bool hasTraversed = false;
+ 
+ 		for(int cTo=0; cTo<this->n_connectedTo; cTo++) {
+@@ -1531,7 +1564,9 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 				m->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
+ 
+ 				// remove all that are already matched...
+-				molList.remove_if([](Molecule* mol) { return mol->isMatchedTo != 0; });
++				molList.erase(std::remove_if(molList.begin(), molList.end(),
++						[](Molecule* mol) { return mol->isMatchedTo != 0; }),
++					molList.end());
+ 
+ 				hasTraversed = true;
+ 			}
+@@ -1550,9 +1585,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 					}
+ 					
+ 					if(head) {
+-						list <Molecule *> clearList;
++						KeptVector <Molecule *> keptClearList;
++						vector <Molecule *> &clearList = keptClearList.get();
+ 						m->traverseBondedNeighborhood(clearList,ReactionClass::NO_LIMIT);
+-						for(list<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
++						for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
+ 							(*clrIt)->isMatchedTo=0;
+ 						}
+ 					}
+@@ -1601,9 +1637,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 					return false;
+ 				}
+ 				if(head) {
+-					list <Molecule *> clearList;
++					KeptVector <Molecule *> keptClearList;
++					vector <Molecule *> &clearList = keptClearList.get();
+ 					m->traverseBondedNeighborhood(clearList,ReactionClass::NO_LIMIT);
+-					for(list<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
++					for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
+ 						(*clrIt)->isMatchedTo=0;
+ 					}
+ 				}
+@@ -1722,8 +1759,9 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
+ 	if(holdMolClearToEnd) {
+ 		if(head) {
+ 			// clear out anything that is dangling
+-			list <Molecule *> molList;
+-			list <Molecule *>::iterator molIter;
++			KeptVector <Molecule *> keptMolList;
++			vector <Molecule *> &molList = keptMolList.get();
++			vector <Molecule *>::iterator molIter;
+ 			m->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
+ 			for(molIter=molList.begin(); molIter!=molList.end();molIter++) {
+ 				(*molIter)->isMatchedTo=0;
+diff --git a/src/NFcore/templateMolecule.hh b/src/NFcore/templateMolecule.hh
+index be3a856..cd84cfe 100644
+--- a/src/NFcore/templateMolecule.hh
++++ b/src/NFcore/templateMolecule.hh
+@@ -265,6 +265,7 @@ namespace NFcore
+ 		string *symBondPartnerCompName;
+ 		int *symBondPartnerCompIndex;
+ 		vector < vector <int> > canBeMappedTo; //might want to change this to a 2d array for memory/speed?
++		vector <int> symMapPos; //bngsim: isSymMapValid()'s positions, kept from call to call (#1810)
+ 		bool *hasTraversedDownSym;
+ 		vector <bool> symCompMayFork; //see findSymCompForks()
+ 
+diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
+index e95875b..8b97ff5 100644
+--- a/src/NFreactions/transformations/transformationSet.cpp
++++ b/src/NFreactions/transformations/transformationSet.cpp
+@@ -661,23 +661,20 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+ 	// recognized as genuinely separating its products: each individual bond may
+ 	// leave the partners connected, while removing all of them does not.
+ 
+-	// Use a static queue for efficiency (reusing the BFS infrastructure)
+-	static queue <Molecule *> q;
+-	static list <Molecule *> visited;
+-
+-	// Clear queues and visited list
+-	while(!q.empty()) q.pop();
++	// bngsim: walkVisited, kept between calls, is both the queue and the list
++	// of molecules to unmark: they leave the queue in the order they entered
++	// it, read from a head index, and once it has grown the walk allocates
++	// nothing (issue #1810).
++	std::vector< Molecule * > &visited = walkVisited;
+ 	visited.clear();
+ 	// Start BFS from mol2
+-	q.push(mol2);
+ 	visited.push_back(mol2);
+ 	mol2->setVisitedMolecule(true);
+ 
+ 	bool found = false;
+ 
+-	while(!q.empty()) {
+-		Molecule *current = q.front();
+-		q.pop();
++	for (size_t head = 0; head < visited.size(); ++head) {
++		Molecule *current = visited[head];
+ 
+ 		// Check if we reached mol1
+ 		if (current == mol1) {
+@@ -709,7 +706,6 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+ 					// Haven't visited this neighbor yet
+ 					neighbor->setVisitedMolecule(true);
+ 					visited.push_back(neighbor);
+-					q.push(neighbor);
+ 				}
+ 			}
+ 		}
+@@ -723,16 +719,16 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+ 				if (neighbor != 0 && !neighbor->getVisitedMolecule()) {
+ 					neighbor->setVisitedMolecule(true);
+ 					visited.push_back(neighbor);
+-					q.push(neighbor);
+ 				}
+ 			}
+ 		}
+ 	}
+ 	
+ 	// Clear the hasVisitedMolecule values before returning
+-	for (list<Molecule *>::iterator it = visited.begin(); it != visited.end(); ++it) {
+-		(*it)->setVisitedMolecule(false);
++	for (size_t v = 0; v < visited.size(); ++v) {
++		visited[v]->setVisitedMolecule(false);
+ 	}
++	releaseKeptList(visited);
+ 
+ 	// Return whether mol1 is reachable from mol2 when excluding the bond
+ 	return found;
+@@ -909,10 +905,15 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
+ 	// Bonds the rule adds are walked as if already in place, so that a rule
+ 	// which moves a bond from one pair of sites to another is judged on the
+ 	// graph it leaves behind.
+-	std::vector< std::pair<Molecule *, int> > excludedBonds;          // half-edges
+-	std::vector< std::pair<Molecule *, Molecule *> > brokenPairs;     // must separate
+-	std::vector< std::pair<Molecule *, Molecule *> > connectedPairs;  // must stay connected
+-	std::vector< std::pair<Molecule *, Molecule *> > addedBonds;      // about to be created
++	// bngsim: the lists are kept between calls (issue #1810).
++	std::vector< std::pair<Molecule *, int> > &excludedBonds = keptExcludedBonds;          // half-edges
++	std::vector< std::pair<Molecule *, Molecule *> > &brokenPairs = keptBrokenPairs;       // must separate
++	std::vector< std::pair<Molecule *, Molecule *> > &connectedPairs = keptConnectedPairs; // must stay connected
++	std::vector< std::pair<Molecule *, Molecule *> > &addedBonds = keptAddedBonds;         // about to be created
++	excludedBonds.clear();
++	brokenPairs.clear();
++	connectedPairs.clear();
++	addedBonds.clear();
+ 	// With the molecules placed in their product patterns (a rule with several,
+ 	// read with its Map), every "+" and "." is tested on the placed molecules
+ 	// below, and the pairs here are not needed.
+@@ -1011,7 +1012,8 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
+ 	// must stay connected.
+ 	if ( !deletedMoleculeLinks.empty() )
+ 	{
+-		std::vector< Molecule * > survivors( deletedMoleculeLinks.size(), (Molecule *)0 );
++		std::vector< Molecule * > &survivors = keptSurvivors;
++		survivors.assign( deletedMoleculeLinks.size(), (Molecule *)0 );
+ 		for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
+ 		{
+ 			const DeletedMoleculeLink & link = deletedMoleculeLinks[i];
+@@ -1265,7 +1267,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ 
+ 
+ bool TransformationSet::getListOfProducts(
+-		MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit,
++		MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit,
+ 		vector <unsigned int> *componentSizes, bool *componentsTruncated)
+ {
+ 	System *profileSystem = 0;
+@@ -1278,8 +1280,12 @@ bool TransformationSet::getListOfProducts(
+ 	unsigned long long productsBefore = profile
+ 		? static_cast<unsigned long long>(products.size()) : 0;
+ 	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
+-	std::unordered_set<Molecule*> product_set(products.begin(), products.end());
+-	list <Molecule *>::iterator molIter;
++	// bngsim: a molecule is on the list when it holds this pass's mark.  That
++	// answers what a hash set of the listed molecules did, and allocates
++	// nothing (issue #1810).
++	const unsigned long long listed = Molecule::newListMark();
++	for (size_t p = 0; p < products.size(); ++p)
++		products[p]->setListMark(listed);
+ 	for(unsigned int r=0; r<n_reactants; r++)
+ 	{
+ 		// if we are deleting the entire complex, we don't have to track molecules in this complex
+@@ -1306,11 +1312,9 @@ bool TransformationSet::getListOfProducts(
+ 			Molecule * molecule = mappingSets[r]->get(0)->getMolecule();
+ 
+ 			// is this molecule already on the product list?
+-			if ( product_set.find( molecule ) == product_set.end() )
++			if ( !molecule->hasListMark( listed ) )
+ 			{	// Traverse neighbor and add molecules to list
+-				bool was_empty = products.empty();
+-				unsigned int productsBeforeTraversal = products.size();
+-				auto last = was_empty ? products.end() : std::prev(products.end());
++				size_t productsBeforeTraversal = products.size();
+ 				bool traversalTruncated = molecule->traverseBondedNeighborhood(
+ 						products, traversalLimit);
+ 				if (traversalTruncated && componentsTruncated != 0)
+@@ -1320,12 +1324,16 @@ bool TransformationSet::getListOfProducts(
+ 				// checks are off (-no-bscb), and when each match lies beyond the
+ 				// other's traversal limit, the two neighborhoods overlap. A molecule
+ 				// listed twice is added to the Molecules observables twice:
+-				// removing it is idempotent, adding it is not.
+-				auto it = was_empty ? products.begin() : std::next(last);
+-				while (it != products.end()) {
+-					if (product_set.insert(*it).second) ++it;
+-					else it = products.erase(it);
++				// removing it is idempotent, adding it is not.  The ones kept stay
++				// in the order the walk listed them.
++				size_t kept = productsBeforeTraversal;
++				for (size_t i = productsBeforeTraversal; i < products.size(); ++i) {
++					Molecule *appended = products[i];
++					if (appended->hasListMark(listed)) continue;
++					appended->setListMark(listed);
++					products[kept++] = appended;
+ 				}
++				products.resize(kept);
+ 				if (componentSizes != 0)
+ 					componentSizes->push_back(
+ 						static_cast<unsigned int>(products.size() - productsBeforeTraversal));
+@@ -1349,10 +1357,10 @@ bool TransformationSet::getListOfProducts(
+ 		Molecule * molecule = addmol->get_population_pointer();
+ 
+ 		// is this molecule already on the product list?
+-		if ( product_set.find( molecule ) == product_set.end() )
++		if ( !molecule->hasListMark( listed ) )
+ 		{	// Add molecule to list
+ 			products.push_back( molecule );
+-			product_set.insert( molecule );
++			molecule->setListMark( listed );
+ 			if (componentSizes != 0)
+ 				componentSizes->push_back(1);
+ 		}
+@@ -1374,7 +1382,7 @@ Molecule * TransformationSet::getPopulationPointer( unsigned int r ) const
+ 		    : NULL;
+ }
+ 
+-bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit)
++bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit)
+ {
+ 	System *profileSystem = 0;
+ 	if (n_reactants > 0 && reactants[0] != 0 &&
+@@ -1389,10 +1397,12 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
+ 			profileSystem->recordProfileProductCollection(0.0, 0);
+ 		return true;
+ 	}
+-	std::unordered_set<Molecule*> product_set(products.begin(), products.end());
++	// bngsim: listed by a mark, as in getListOfProducts() (issue #1810).
++	const unsigned long long listed = Molecule::newListMark();
++	for (size_t p = 0; p < products.size(); ++p)
++		products[p]->setListMark(listed);
+ 
+ 	// Add new molecules (particle type) to the list of products
+-	list <Molecule *>::iterator molIter;
+ 	for (unsigned int r=n_reactants; r<getNmappingSets(); r++)
+ 	{
+ 		//For each of the molecules that we possibly affect, traverse the neighborhood
+@@ -1403,10 +1413,10 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
+ 		if ( molecule->isPopulationType() ) continue;
+ 
+ 		// Is the molecule already in the products list?  If not, add to list.
+-		if ( product_set.find( molecule ) == product_set.end() )
++		if ( !molecule->hasListMark( listed ) )
+ 		{	// Add molecule to list.
+ 			products.push_back( molecule );
+-			product_set.insert( molecule );
++			molecule->setListMark( listed );
+ 			// NOTE: we don't need to traverse neighbors. All new molecules will be put in this
+ 			//  list separately and old molecules that bind to new molecules will be traversed elsewhere
+ 		}
+@@ -1727,7 +1737,7 @@ void TransformationSet::addIncludeProduct(int productIndex, TemplateMolecule *pa
+ 	productFilters.push_back(pf);
+ }
+ 
+-bool TransformationSet::checkProductFilters(const list<Molecule *> &products) const {
++bool TransformationSet::checkProductFilters(const vector<Molecule *> &products) const {
+ 	if (productFilters.empty()) return true;
+ 
+ 	// Collect unique complexes from the product molecule list
+diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
+index c225778..a322614 100644
+--- a/src/NFreactions/transformations/transformationSet.hh
++++ b/src/NFreactions/transformations/transformationSet.hh
+@@ -319,7 +319,7 @@ namespace NFcore
+ 				will explore down one level of bonds, and so on.
+ 				@author Michael Sneddon
+ 			*/
+-			bool getListOfProducts(MappingSet **mappingSets, list <Molecule *> &products,
++			bool getListOfProducts(MappingSet **mappingSets, vector <Molecule *> &products,
+ 					int traversalLimit, vector <unsigned int> *componentSizes = 0,
+ 					bool *componentsTruncated = 0);
+ 
+@@ -328,7 +328,7 @@ namespace NFcore
+ 				gathers all the newly added molecules.
+ 				@author JustinHogg
+ 			*/
+-			bool getListOfAddedMolecules(MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit);
++			bool getListOfAddedMolecules(MappingSet **mappingSets, vector <Molecule *> &products, int traversalLimit);
+ 
+ 			/*!
+ 				Called by reaction class to determine if the rate of a rule must be adjusted to
+@@ -413,7 +413,7 @@ namespace NFcore
+ 			void addExcludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
+ 			void addIncludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
+ 			bool hasProductFilters() const { return !productFilters.empty(); }
+-			bool checkProductFilters(const list<Molecule *> &products) const;
++			bool checkProductFilters(const vector<Molecule *> &products) const;
+ 
+ 		protected:
+ 			bool addBindingTransformImpl(TemplateMolecule *t1, string bSiteName1, TemplateMolecule *t2, string bSiteName2, bool isNewMolecule);
+@@ -561,6 +561,15 @@ namespace NFcore
+ 			std::vector< int > placedWalk;
+ 			std::vector< Molecule * > walkVisited;
+ 
++			/*! bngsim: kept between calls of deletedBondsMatchProducts(), for the
++			    same reason (issue #1810).  canReachExcludingBonds() walks in
++			    walkVisited. */
++			std::vector< std::pair<Molecule *, int> > keptExcludedBonds;
++			std::vector< std::pair<Molecule *, Molecule *> > keptBrokenPairs;
++			std::vector< std::pair<Molecule *, Molecule *> > keptConnectedPairs;
++			std::vector< std::pair<Molecule *, Molecule *> > keptAddedBonds;
++			std::vector< Molecule * > keptSurvivors;
++
+ 			/*! are we using the new general method for symmetry handling	*/
+ 			bool   useSymmetryFactor;
+ 			double symmetryFactor;
+-- 
+2.54.0 (Apple Git-157)
+

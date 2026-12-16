@@ -57,6 +57,18 @@ using namespace std;
 namespace NFcore
 {
 
+	/* bngsim: empties a list kept from call to call (issue #1810).  A list
+	 * that a large complex grew past keptListCapacity gives its storage back,
+	 * so that each of many reaction classes does not keep a list the size of
+	 * the largest complex it fired on; a shorter one keeps its storage, and
+	 * is not allocated again. */
+	const size_t keptListCapacity = 4096;
+	template <class T>
+	inline void releaseKeptList(std::vector<T> &kept) {
+		if (kept.capacity() > keptListCapacity) std::vector<T>().swap(kept);
+		else kept.clear();
+	}
+
 	//Forward declarations to deal with cyclic dependencies
 	class MapGenerator;
 	class MappingSet;
@@ -1678,6 +1690,16 @@ namespace NFcore
 			// Arvind Rasi Subramaniam
 			bool getVisitedMolecule() const { return hasVisitedMolecule; }
 			void setVisitedMolecule(bool visit) { hasVisitedMolecule = visit; }
+
+			/* bngsim: whether this molecule is on a list a pass is building, which
+			 * asks that once per molecule without a hash set (issue #1810).  A
+			 * pass takes a mark of its own from newListMark(), which no molecule
+			 * or complex holds yet, and marks each molecule as it lists it; a mark
+			 * left by an earlier pass is not this one's.  Passes that mark must
+			 * not overlap. */
+			bool hasListMark(unsigned long long mark) const { return listMark == mark; }
+			void setListMark(unsigned long long mark) { listMark = mark; }
+			static unsigned long long newListMark() { return ++listMarkCount; }
 			bool * hasVisitedBond;
 			TemplateMolecule *isMatchedTo;
 
@@ -1771,9 +1793,13 @@ namespace NFcore
 			 * which is important when we want to update reactions and complexes */
 			/* returns true when a finite traversal limit excluded a bonded neighbor */
 			bool traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit);
+			/* bngsim: the same walk, onto a vector, which needs no allocation
+			 * once it has grown (issue #1810) */
+			bool traverseBondedNeighborhood(vector <Molecule *> &members, int traversalLimit);
 			// AS2023 - additional call sig to use with reaction firing logging
 			void traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr);
 			static bool breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth);
+			static bool breadthFirstSearch(vector <Molecule *> &members, Molecule *m, int depth);
 			// AS2023 - additional call sig to use with reaction firing logging
 			static void breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr);
 			void depthFirstSearch(list <Molecule *> &members);
@@ -1838,6 +1864,10 @@ namespace NFcore
 
 			bool isPrepared;
 			bool isAliveInSim;
+			/* bngsim: declared beside the other flags rather than after
+			 * parentMoleculeType, so that listMark below fits where padding was
+			 * and a molecule is no larger than before (issue #1810). */
+			bool useComplex;
 
 			/* Set of IDs which identifies uniquely this molecule */
 			int ID_complex;
@@ -1845,11 +1875,14 @@ namespace NFcore
 			int ID_unique;
 			int listId;
 
+			/* the mark of the last pass that listed this molecule (see hasListMark) */
+			unsigned long long listMark;
+			static unsigned long long listMarkCount;
+
 			static int uniqueIdCount;
 
 			/* The type of this molecule */
 			MoleculeType *parentMoleculeType;
-			bool useComplex;
 			
 			/* Compartment for cBNGL spatial models */
 			Compartment *compartment;
@@ -1883,9 +1916,9 @@ namespace NFcore
 			int nReactions;
 
 		private:
-			template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
+			template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION, class Members>
 			static bool breadthFirstSearchImpl(
-					list <Molecule *> &members, Molecule *m, int depth,
+					Members &members, Molecule *m, int depth,
 					string *logstr, System *profileSystem);
 
 			static queue <Molecule *> q;
@@ -2392,14 +2425,19 @@ namespace NFcore
 			bool onTheFlyObservables;
 			bool isDimerStyle;
 
-			list <Molecule *> products;
-			list <Molecule *>::iterator molIter;
+			/* bngsim: the products, the molecule types below, and the
+			 * complexes, are vectors kept from firing to firing: once they
+			 * have grown, a firing allocates nothing for them (issue #1810).
+			 * The products give their storage back after a firing on a complex
+			 * of more than keptListCapacity molecules (releaseKeptList()). */
+			vector <Molecule *> products;
+			vector <Molecule *>::iterator molIter;
 			vector <unsigned int> productComponentSizes;
 			bool productComponentsTruncated;
 
 			// remember the molecule type of each product molecule a with typeII dependencies
-			list <MoleculeType *> typeII_products;
-			list <MoleculeType *>::iterator typeII_iter;
+			vector <MoleculeType *> typeII_products;
+			vector <MoleculeType *>::iterator typeII_iter;
 
 			//Used by the reaction class to make sure that it only updates
 			//each complex once (for observables, and matchOnce reactants)
@@ -2477,15 +2515,27 @@ namespace NFcore
 			/* Takes every match m holds at rxnIndex out of rc. */
 			void removeAllMatches(Molecule *m, int rxnIndex, ReactantContainer *rc);
 			/* Compact EnergyPattern reactions have a tiny endpoint set; keep that
-			 * set contiguous and retain the hash set for large connected products. */
+			 * set contiguous. */
 			vector<Molecule *> directProductMoleculeList;
 			/* Reused only when connectivity-aware membership updates are enabled.
-			 * Allocate it lazily so compact EnergyPattern reactions do not carry a
-			 * hash table that they never use. */
-			unordered_set<Molecule *> *directProductMolecules;
+			 * bngsim: the molecules a firing's mapping sets hold, each once.  A
+			 * firing maps a handful, so a scan of this vector finds one as fast as
+			 * the hash set it replaces, and allocates nothing (issue #1810). */
+			vector<Molecule *> directProductMolecules;
 			/* Cached per-molecule-type decisions for indirect products of a compact
-			 * energy firing. */
-			unordered_map<MoleculeType *, bool> indirectMembershipDecisions;
+			 * energy firing.  bngsim: a vector of the few types a firing meets, in
+			 * place of a hash map (issue #1810). */
+			vector< pair<MoleculeType *, bool> > indirectMembershipDecisions;
+			const pair<MoleculeType *, bool> *findIndirectMembershipDecision(
+					MoleculeType *mt) const {
+				for (size_t i = 0; i < indirectMembershipDecisions.size(); ++i)
+					if (indirectMembershipDecisions[i].first == mt)
+						return &indirectMembershipDecisions[i];
+				return 0;
+			}
+			/* bngsim: the molecules countMatchesInComplex() walks to, kept from
+			 * call to call (issue #1810) */
+			vector<Molecule *> complexWalk;
 			/* whether to use reaction connectivity for updating molecule
 			 * membership
 			 * Arvind Rasi Subramaniam
@@ -2563,6 +2613,11 @@ namespace NFcore
 			void ensureSpeciesObsCache(int requiredSize);
 			void clearSpeciesObsDirty() { _speciesObsDirty = false; }
 
+			/* bngsim: whether this complex is on a list a pass is building; the
+			 * marks come from Molecule::newListMark() (issue #1810) */
+			bool hasListMark(unsigned long long mark) const { return listMark == mark; }
+			void setListMark(unsigned long long mark) { listMark = mark; }
+
 			//This is public so that anybody can access the molecules quickly
 			list <Molecule *> complexMembers;
 			list <Molecule *>::iterator molIter;
@@ -2580,6 +2635,8 @@ namespace NFcore
 			int*   _speciesObsCache;
 			int    _speciesObsCacheSize;
 			bool   _speciesObsDirty;
+
+			unsigned long long listMark;
 
 		private:
 

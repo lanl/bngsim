@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "f3f4a284bd386bf5631c6996f48cf194ef5ecbb4",
+    "commit": "cfb5023527917e30804f57e53b6dd38e41e02a30",
     "base_ref": "origin/master",
     "base_commit": "1c45c85bb23b454faefcd022d3b643f475d6d707"
   },
-  "imported_at_utc": "2026-12-14T07:02:59+00:00",
+  "imported_at_utc": "2026-12-16T21:12:29+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -288,6 +288,17 @@
         {
           "commit": "f3f4a284bd386bf5631c6996f48cf194ef5ecbb4",
           "summary": "bngsim: clear a DOR2 reaction's second flags over its own count"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-firing-without-allocation",
+      "kind": "local",
+      "status": "Fire a reaction without allocating on the heap. Each firing listed its products in a std::list and asked whether a molecule, complex or molecule type was listed through a std::unordered_set made for it, the walk over a complex queued in a std::queue, and the pattern matcher made a std::list per walk; the allocator took about a third of an embedded run on early_fceri (GH #1810). The lists are now vectors kept for the life of the reaction class, transformation set or pattern, and a pass marks the molecules and complexes it lists in place of a hash set. A list a large complex grew past 4,096 entries gives its storage back, and two Molecule fields moved so that the mark fits where padding was, so a run takes no more memory. Every list keeps its order: each corpus model and fixture gives the same output at seed 1, complex bookkeeping on and off. Keep it until upstream drops the allocations.",
+      "commits": [
+        {
+          "commit": "cfb5023527917e30804f57e53b6dd38e41e02a30",
+          "summary": "bngsim: fire a reaction without allocating on the heap"
         }
       ]
     }

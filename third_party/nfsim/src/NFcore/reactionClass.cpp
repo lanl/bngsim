@@ -21,7 +21,6 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
 	this->tagged = false;
 	this->useRuleMonkey = false;
 	this->useConnectivity = false;
-	this->directProductMolecules = 0;
 
 	totalRateFlag=false;
 	isDimerStyle=false;
@@ -446,7 +445,6 @@ ReactionClass::~ReactionClass()
 	delete [] contextCountsPerComplex;
 	delete [] deletesWholeComplex;
 	delete [] identicalPopCountCorrection;
-	delete directProductMolecules;
 	connectedReactions.clear();
 }
 
@@ -590,8 +588,9 @@ bool ReactionClass::isDirectProductMolecule(Molecule *molecule,
 		return std::find(directProductMoleculeList.begin(),
 				directProductMoleculeList.end(), molecule) !=
 			directProductMoleculeList.end();
-	return directProductMolecules != 0 &&
-		directProductMolecules->find(molecule) != directProductMolecules->end();
+	return std::find(directProductMolecules.begin(),
+			directProductMolecules.end(), molecule) !=
+		directProductMolecules.end();
 }
 
 
@@ -654,12 +653,14 @@ int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m
 		}
 		return matches;
 	}
-	list<Molecule *> members;
+	vector<Molecule *> &members = complexWalk;
+	members.clear();
 	m->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
-	for (list<Molecule *>::const_iterator it = members.begin(); it != members.end(); ++it) {
+	for (vector<Molecule *>::const_iterator it = members.begin(); it != members.end(); ++it) {
 		if ((*it)->getMoleculeType() == mt)
 			matches += matchesRootedAt(*it, rxnIndex, withClones);
 	}
+	releaseKeptList(members);
 	return matches;
 }
 
@@ -825,7 +826,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// Check product-side filters (include_products / exclude_products).
 	// If the resulting products don't pass the filter, treat this as a null event.
 	if (!transformationSet->checkProductFilters(products)) {
-		products.clear();
+		releaseKeptList(products);
 		++(System::NULL_EVENT_COUNTER);
 		return string("");
 	}
@@ -842,7 +843,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			? profileNow() : ProfileTime();
 		unsigned long long profileObservableMolecules = profileObservables
 			? static_cast<unsigned long long>(products.size()) : 0;
-		std::unordered_set<int> updatedComplexIds;
+		// bngsim: the complexes updated so far, at most one per reactant and
+		// added population; a scan of this kept vector finds one without the
+		// hash set it replaces (issue #1810).
+		vector<int> &updatedComplexIds = updatedComplexes;
+		updatedComplexIds.clear();
 
 		// molecule observables..
 		for ( molIter = products.begin(); molIter != products.end(); molIter++ )
@@ -856,7 +861,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			for ( unsigned int k=0; k<transformationSet->getNreactants(); k++) {
 				// get complexID and check if we've already updated that complex
 				int complexId = mappingSet[k]->get(0)->getMolecule()->getComplexID();
-				if ( updatedComplexIds.insert(complexId).second ) {
+				if ( std::find(updatedComplexIds.begin(), updatedComplexIds.end(), complexId)
+						== updatedComplexIds.end() ) {
+					updatedComplexIds.push_back(complexId);
 					// complex has not been updated, so do it now.
 					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
 					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
@@ -876,7 +883,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
 
 				// get complexID and check if we've already updated that complex
 				int complexId = addmol->getComplexID();
-				if ( updatedComplexIds.insert(complexId).second ) {
+				if ( std::find(updatedComplexIds.begin(), updatedComplexIds.end(), complexId)
+						== updatedComplexIds.end() ) {
+					updatedComplexIds.push_back(complexId);
 					// complex has not been updated, so do it now.
 					c = addmol->getComplex();
 					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
@@ -918,9 +927,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	if (trackDirectProducts) {
 		indirectMembershipDecisions.clear();
 		if (!directProductsPrepared) {
-			if (directProductMolecules == 0)
-				directProductMolecules = new unordered_set<Molecule *>();
-			directProductMolecules->clear();
+			directProductMolecules.clear();
 			for (unsigned int msIndex=0; msIndex<n_mappingsets; msIndex++) {
 				MappingSet *ms = mappingSet[msIndex];
 				if (ms==0) continue;
@@ -928,7 +935,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
 					Mapping *mapping = ms->get(mapIndex);
 					if (mapping==0) continue;
 					Molecule *directMol = mapping->getMolecule();
-					if (directMol!=0) directProductMolecules->insert(directMol);
+					if (directMol!=0 &&
+							std::find(directProductMolecules.begin(),
+								directProductMolecules.end(), directMol) ==
+							directProductMolecules.end())
+						directProductMolecules.push_back(directMol);
 				}
 			}
 		}
@@ -939,10 +950,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
 						isDirectProductMolecule(mol, directProductsPrepared))
 					continue;
 				MoleculeType *mt = mol->getMoleculeType();
-				if (indirectMembershipDecisions.find(mt) ==
-						indirectMembershipDecisions.end()) {
-					indirectMembershipDecisions.emplace(
-							mt, mt->canSkipIndirectMembership(this));
+				if (findIndirectMembershipDecision(mt) == 0) {
+					indirectMembershipDecisions.push_back(
+							make_pair(mt, mt->canSkipIndirectMembership(this)));
 				}
 			}
 		}
@@ -957,25 +967,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// NOTE: this is a brute force approach: check complex of each molecule. there may be a more
 	//  elegant way to do this, but it's tricky to get it right.
 	if (system->isUsingComplex()) {
-		std::unordered_set<Complex*> productComplexSet;
+		// bngsim: a complex is listed when it holds this pass's mark, in place
+		// of a hash set of the listed complexes (issue #1810).
+		const unsigned long long listed = Molecule::newListMark();
 		Complex * complex;
 		for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
 			// skip dead molecules
 			if ( ! (*molIter)->isAlive() ) continue;
 			// get complexID and check if we've already updated that complex
 			complex = (*molIter)->getComplex();
-			if ( productComplexSet.insert(complex).second )
+			if ( !complex->hasListMark(listed) ) {
+				complex->setListMark(listed);
 				productComplexes.push_back(complex);
+			}
 		}
 		if (profileReaction) {
 			unsigned long long productComplexMolecules = 0;
-			for (std::unordered_set<Complex*>::const_iterator it = productComplexSet.begin();
-					it != productComplexSet.end(); ++it) {
+			for (vector<Complex*>::const_iterator it = productComplexes.begin();
+					it != productComplexes.end(); ++it) {
 				productComplexMolecules +=
 						static_cast<unsigned long long>((*it)->getComplexSize());
 			}
 			system->recordProfileAffectedComplexes(
-					static_cast<unsigned long long>(productComplexSet.size()),
+					static_cast<unsigned long long>(productComplexes.size()),
 					productComplexMolecules);
 		}
 	}
@@ -1025,7 +1039,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// Now update reaction membership, functions, and update any DOR Groups
 	//  also, gather a list of typeII dependencies that will require updating
 	typeII_products.clear();
-	std::unordered_set<MoleculeType*> typeIIProductSet;
 	bool profileMembership = profileReaction;
 	ProfileTime profileMembershipStart = profileMembership
 		? profileNow() : ProfileTime();
@@ -1042,7 +1055,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 		// (do this for alive and dead molecules, since molecule deletion may influence
 		//    the value of a local function)
 		if ( mt->getNumOfTypeIIFunctions() > 0 ) {
-			if ( typeIIProductSet.insert(mt).second )
+			if ( std::find(typeII_products.begin(), typeII_products.end(), mt)
+					== typeII_products.end() )
 				typeII_products.push_back( mt );
 		}
 
@@ -1059,9 +1073,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			bool directProduct = !trackDirectProducts ||
 					isDirectProductMolecule(mol, directProductsPrepared);
 			if (!directProduct) {
-				auto decision = indirectMembershipDecisions.find(mt);
-				if (decision != indirectMembershipDecisions.end() &&
-						decision->second)
+				const pair<MoleculeType *, bool> *decision =
+						findIndirectMembershipDecision(mt);
+				if (decision != 0 && decision->second)
 					continue;
 			}
 			mol->updateRxnMembership(this, useConnectedUpdate, directProduct);
@@ -1118,7 +1132,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			if (canReuseProductComponents) {
 				// State-only rules leave the product components unchanged. Reuse the
 				// component boundaries collected during product preparation.
-				list<Molecule*>::iterator componentMolecule = products.begin();
+				vector<Molecule*>::iterator componentMolecule = products.begin();
 				for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
 						componentSize != productComponentSizes.end(); ++componentSize) {
 					list<Molecule*> connectedMols;
@@ -1151,11 +1165,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			else {
 				// this is the hard way: find a representative molecule from each connected set
 				//  and evaluate TypeII functions on that representative.
-				std::unordered_set<Molecule*> allMols;
+				// bngsim: a molecule already seen holds this pass's mark, in place
+				// of a hash set of them (issue #1810).
+				const unsigned long long seen = Molecule::newListMark();
 				Molecule * mol;
 				for ( molIter = products.begin(); molIter != products.end(); molIter++ ) {
 					mol = *molIter;
-					bool isNewComponent = allMols.insert(mol).second;
+					bool isNewComponent = !mol->hasListMark(seen);
+					mol->setListMark(seen);
 					if (profileReaction)
 						system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
 					if ( isNewComponent ) {
@@ -1166,7 +1183,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 							system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
 						mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
 						for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
-							allMols.insert(*cm);
+							(*cm)->setListMark(seen);
 
 						// evaluate typeII local functions on this connected set
 						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
@@ -1196,7 +1213,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// created that only holds a value had none (0 -> C(s~0) with
 	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
 	if (products.size() > productsBeforeAdded) {
-		list <Molecule *>::iterator added = products.begin();
+		vector <Molecule *>::iterator added = products.begin();
 		std::advance(added, productsBeforeAdded);
 		for ( ; added != products.end(); ++added)
 			if ((*added)->isAlive())
@@ -1240,13 +1257,13 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			// close firing 
 			track_str += std::string(level,' ') + "}";
 			//Tidy up
-			products.clear();
+			releaseKeptList(products);
 			productComplexes.clear();
 			return track_str;
 		}
 	}
 	//Tidy up
-	products.clear();
+	releaseKeptList(products);
 	productComplexes.clear();
 	// AS2023 - returning empty, if we are here logging was off
 	return "";

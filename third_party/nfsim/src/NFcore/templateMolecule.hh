@@ -265,6 +265,7 @@ namespace NFcore
 		string *symBondPartnerCompName;
 		int *symBondPartnerCompIndex;
 		vector < vector <int> > canBeMappedTo; //might want to change this to a 2d array for memory/speed?
+		vector <int> symMapPos; //bngsim: isSymMapValid()'s positions, kept from call to call (#1810)
 		bool *hasTraversedDownSym;
 		vector <bool> symCompMayFork; //see findSymCompForks()
 

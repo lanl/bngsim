@@ -528,6 +528,30 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-firing-without-allocation",
+        "kind": "local",
+        "status": (
+            "Fire a reaction without allocating on the heap. Each firing listed its products "
+            "in a std::list and asked whether a molecule, complex or molecule type was listed "
+            "through a std::unordered_set made for it, the walk over a complex queued in a "
+            "std::queue, and the pattern matcher made a std::list per walk; the allocator took "
+            "about a third of an embedded run on early_fceri (GH #1810). The lists are now "
+            "vectors kept for the life of the reaction class, transformation set or pattern, "
+            "and a pass marks the molecules and complexes it lists in place of a hash set. "
+            "A list a large complex grew past 4,096 entries gives its storage back, and two "
+            "Molecule fields moved so that the mark fits where padding was, so a run takes no "
+            "more memory. Every list keeps its order: each corpus model and fixture gives the "
+            "same output at seed 1, complex bookkeeping on and off. Keep it until upstream "
+            "drops the allocations."
+        ),
+        "commits": [
+            {
+                "commit": "cfb5023527917e30804f57e53b6dd38e41e02a30",
+                "summary": "bngsim: fire a reaction without allocating on the heap",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

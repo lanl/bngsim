@@ -1,11 +1,43 @@
 #include <iostream>
 #include <sstream>
+#include <deque>
+#include <algorithm>
 
 #include "templateMolecule.hh"
 #include "compartment.hh"
 
 using namespace std;
 using namespace NFcore;
+
+
+namespace {
+	// bngsim: a vector for one call to fill, from a pool kept from call to
+	// call, so that once the pool's vectors have grown a match allocates
+	// nothing for them (issue #1810).  compare() and checkConnectedMolecules()
+	// call each other, so each call holding one takes the next vector in the
+	// pool and gives it back as it returns.  A deque does not move the vectors
+	// it holds as it grows.
+	template <class T>
+	class KeptVector {
+		public:
+			KeptVector() {
+				if (depth == pool.size()) pool.push_back(vector <T> ());
+				held = &pool[depth];
+				++depth;
+				held->clear();
+			}
+			~KeptVector() { --depth; }
+			vector <T> &get() { return *held; }
+		private:
+			KeptVector(const KeptVector &);
+			KeptVector &operator=(const KeptVector &);
+			vector <T> *held;
+			static deque < vector <T> > pool;
+			static size_t depth;
+	};
+	template <class T> deque < vector <T> > KeptVector<T>::pool;
+	template <class T> size_t KeptVector<T>::depth = 0;
+}
 
 
 
@@ -1045,8 +1077,8 @@ bool TemplateMolecule::isSymMapValid()
 //  assumption given in the beginning....
 	//Loop until we've found a valid permutation, or have exhausted all possibilities
 	//Start at the current position equal to zero
-	int * curPos = new int[this->n_symComps];
-	for(int i=0; i<n_symComps; i++) { curPos[i]=0; }
+	symMapPos.assign(this->n_symComps, 0);
+	int * curPos = symMapPos.data();
 
 
 	int counter = 0;
@@ -1072,7 +1104,7 @@ bool TemplateMolecule::isSymMapValid()
 		}
 
 		//If it is valid, then we can just return true, because we are ok
-		if(isValid) { delete [] curPos; return true; }
+		if(isValid) { return true; }
 
 		counter++;
 
@@ -1091,7 +1123,6 @@ bool TemplateMolecule::isSymMapValid()
 			}
 		} while(true);
 	}
-	delete [] curPos;
 	return foundValid;
 }
 
@@ -1516,11 +1547,13 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 	//Check connected-to molecules
 	if(n_connectedTo>0) {
 
-		vector <MappingSet *> lastMappingSets;
+		KeptVector <MappingSet *> keptMappingSets;
+		vector <MappingSet *> &lastMappingSets = keptMappingSets.get();
 		lastMappingSets.push_back(ms);
 
-		list <Molecule *> molList;
-		list <Molecule *>::iterator molIter;
+		KeptVector <Molecule *> keptMolList;
+		vector <Molecule *> &molList = keptMolList.get();
+		vector <Molecule *>::iterator molIter;
 		bool hasTraversed = false;
 
 		for(int cTo=0; cTo<this->n_connectedTo; cTo++) {
@@ -1531,7 +1564,9 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 				m->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
 
 				// remove all that are already matched...
-				molList.remove_if([](Molecule* mol) { return mol->isMatchedTo != 0; });
+				molList.erase(std::remove_if(molList.begin(), molList.end(),
+						[](Molecule* mol) { return mol->isMatchedTo != 0; }),
+					molList.end());
 
 				hasTraversed = true;
 			}
@@ -1550,9 +1585,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 					}
 					
 					if(head) {
-						list <Molecule *> clearList;
+						KeptVector <Molecule *> keptClearList;
+						vector <Molecule *> &clearList = keptClearList.get();
 						m->traverseBondedNeighborhood(clearList,ReactionClass::NO_LIMIT);
-						for(list<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
+						for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
 							(*clrIt)->isMatchedTo=0;
 						}
 					}
@@ -1601,9 +1637,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 					return false;
 				}
 				if(head) {
-					list <Molecule *> clearList;
+					KeptVector <Molecule *> keptClearList;
+					vector <Molecule *> &clearList = keptClearList.get();
 					m->traverseBondedNeighborhood(clearList,ReactionClass::NO_LIMIT);
-					for(list<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
+					for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
 						(*clrIt)->isMatchedTo=0;
 					}
 				}
@@ -1722,8 +1759,9 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 	if(holdMolClearToEnd) {
 		if(head) {
 			// clear out anything that is dangling
-			list <Molecule *> molList;
-			list <Molecule *>::iterator molIter;
+			KeptVector <Molecule *> keptMolList;
+			vector <Molecule *> &molList = keptMolList.get();
+			vector <Molecule *>::iterator molIter;
 			m->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
 			for(molIter=molList.begin(); molIter!=molList.end();molIter++) {
 				(*molIter)->isMatchedTo=0;

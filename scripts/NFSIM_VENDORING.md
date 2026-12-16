@@ -391,6 +391,26 @@ Current carry topics:
   a byte of heap padding and ran on. `test_nfsim_library`'s Test 14 loads that
   fixture under the C++ sanitizer job. Upstream `master` (`1c45c85`) has the
   same loop. Keep it until upstream fixes it
+- a reaction fired without allocating on the heap
+  (bngsim/carry-firing-without-allocation, GH #1810). `ReactionClass::fire()`
+  listed its product molecules in a `std::list`, and asked whether a molecule,
+  a complex or a molecule type was listed already through a
+  `std::unordered_set` made for that firing (in `getListOfProducts()` and
+  `getListOfAddedMolecules()` too); `Molecule::breadthFirstSearch()` queued
+  in a `std::queue`; and `TemplateMolecule::checkConnectedMolecules()` made a
+  `std::list` for each complex it walked. On `early_fceri` the allocator took
+  about a third of bngsim's embedded run. The lists are now vectors kept for
+  the life of the reaction class, the transformation set or the pattern, and
+  a pass takes a mark of its own (`Molecule::newListMark()`) and marks each
+  molecule or complex it lists, in place of a hash set. A list a large
+  complex grew past 4,096 entries gives its storage back
+  (`releaseKeptList()`), so each of many reaction classes does not keep one
+  the size of the largest complex, and `useComplex` and the mark sit where
+  `Molecule` had padding, so a molecule is no larger: a run takes no more
+  memory. Every list keeps the order it had, so each corpus model and
+  fixture gives the same output at seed 1, complex bookkeeping on and off
+  (`scripts/nfsim_seed_fingerprints.py`). Keep it until upstream drops the
+  allocations
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
@@ -711,10 +731,14 @@ paths bngsim takes that NFsim's command-line tool does not: extra sample
 times, a run in segments, and `initialize()` after a run all have to repeat a
 plain run bit for bit. Run it with the rest of the NFsim surface.
 
-The build pins `NFSIM_ENABLE_LTO` off (top-level `CMakeLists.txt`). Upstream
-turns release LTO on by default since its performance campaign (in the
-vendored copy since the refresh to `9b00d42`), and the comparison above
-assumes NFsim is compiled the same way before and after.
+The build pins `NFSIM_ENABLE_LTO` on (top-level `CMakeLists.txt`), as
+upstream defaults it since its performance campaign (in the vendored copy
+since the refresh to `9b00d42`). It was pinned off until GH #1810: with it on,
+an embedded run fires reactions about a tenth faster, and since nothing in
+the build contracts floating-point arithmetic (`-ffp-contract=off`), every
+corpus model and fixture gave the same output at seed 1 on macOS arm64 with
+it on as off. The comparison above assumes NFsim is compiled the same way
+before and after, so keep it pinned.
 
 Editable-build reminder:
 
