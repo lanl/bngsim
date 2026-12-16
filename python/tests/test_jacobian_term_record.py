@@ -325,6 +325,11 @@ def test_the_code_and_sympy_name_the_record(monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(J, "_TERMS_RECORD_VERSION", J._TERMS_RECORD_VERSION + 1)
     assert _material() != base
+    monkeypatch.undo()
+    # A cache directory can be shared by environments of two Pythons with the
+    # same bngsim source, and SymPy's output is not promised across them.
+    monkeypatch.setattr(J.sys, "version_info", (3, 99, 0, "final", 0))
+    assert _material() != base
 
 
 def test_sympy_version_is_read_without_importing_sympy():
