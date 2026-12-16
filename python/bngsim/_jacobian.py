@@ -51,6 +51,8 @@ from pathlib import Path
 
 from bngsim import _notices
 from bngsim._codegen import (
+    _JAC_TERMS_RECORD_EXT,
+    _JAC_TERMS_RECORD_PREFIX,
     _PY_KEYWORD_PARAM_NAMES,
     _RATEOF_PREFIX,
     _alias_keyword_param,
@@ -4072,8 +4074,8 @@ _TERMS_RECORD_VERSION = 1
 
 #: A record is ``_artifact_stem(_TERMS_RECORD_PREFIX + <hash>) + _TERMS_RECORD_EXT``,
 #: which is how ``bngsim.cache`` tells one from anything else in the directory.
-_TERMS_RECORD_PREFIX = "jac_"
-_TERMS_RECORD_EXT = ".json"
+_TERMS_RECORD_PREFIX = _JAC_TERMS_RECORD_PREFIX
+_TERMS_RECORD_EXT = _JAC_TERMS_RECORD_EXT
 
 #: Where records go: ``None`` for the codegen cache directory, read at each
 #: call. The test suite points it at a directory of each test's own, so that a

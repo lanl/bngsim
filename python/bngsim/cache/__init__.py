@@ -72,7 +72,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
 
-from bngsim import _codegen, _jacobian
+from bngsim import _codegen
 
 __all__ = [
     "ARTIFACT_KINDS",
@@ -249,9 +249,11 @@ _NOTE_EXT = _codegen._SENS_DECLINE_NOTE_EXT
 _NOTE_EXTS = (_NOTE_EXT, _codegen._OUTPUT_SENS_NOTE_EXT)
 
 #: How a Jacobian term record (issue #2354) is named after its key field, and
-#: its extension, read from the module that writes them for the reason above.
-_JAC_TERMS_BODY = _jacobian._TERMS_RECORD_PREFIX
-_JAC_TERMS_EXT = _jacobian._TERMS_RECORD_EXT
+#: its extension, read from ``_codegen`` for the reason above. Not from
+#: ``_jacobian``, which writes them: importing it here put 1 ms on every
+#: ``import bngsim`` and 0.2 ms on the setup of a mass-action model.
+_JAC_TERMS_BODY = _codegen._JAC_TERMS_RECORD_PREFIX
+_JAC_TERMS_EXT = _codegen._JAC_TERMS_RECORD_EXT
 
 
 def _other_arch_twin(field: str | None, ours: str) -> bool:

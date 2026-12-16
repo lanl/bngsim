@@ -9356,6 +9356,14 @@ _SENS_DECLINE_MAX_CHARS = 4000
 #: it does the decline note's.
 _OUTPUT_SENS_NOTE_EXT = ".outputs.json"
 
+#: How a Jacobian term record (issue #2354) is named: ``_artifact_stem(prefix +
+#: <hash>) + ext``. ``bngsim._jacobian`` writes them; they are spelled here so
+#: ``bngsim.cache``, which ``import bngsim`` loads, can tell one from anything else
+#: in the directory without importing the derivation's module, which on a model
+#: with no functional rate law nothing else needs.
+_JAC_TERMS_RECORD_PREFIX = "jac_"
+_JAC_TERMS_RECORD_EXT = ".json"
+
 #: Note format. An unrecognized version reads as no note at all, and the map is
 #: then worked out from the model, as it was before issue #1004.
 _OUTPUT_SENS_NOTE_VERSION = 1

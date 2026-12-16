@@ -1122,6 +1122,21 @@ def test_a_module_fixture_keeps_its_records_out_of_the_codegen_cache(_module_rec
     assert _module_records != J._TERMS_CACHE_DIR
 
 
+def test_import_bngsim_does_not_load_the_derivation():
+    """``bngsim.cache``, which ``import bngsim`` loads, names records from
+    ``_codegen``, not from ``_jacobian``: importing the derivation's module there
+    put 1 ms on every ``import bngsim`` and 0.2 ms on the setup of a model with
+    no functional rate law (a timing check of this change). Control: ``main``
+    does not load it either."""
+    script = "import sys, bngsim; print('bngsim._jacobian' in sys.modules)"
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=300
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-1] == "False"
+    assert (J._TERMS_RECORD_PREFIX, J._TERMS_RECORD_EXT) == (ch._JAC_TERMS_BODY, ch._JAC_TERMS_EXT)
+
+
 def test_a_record_goes_in_the_codegen_cache_under_its_key(tmp_path, monkeypatch):
     cache = tmp_path / "codegen"
     monkeypatch.setattr(J, "_TERMS_CACHE_DIR", None)
