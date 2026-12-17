@@ -22,6 +22,7 @@ unsigned long long profileMoleculeSignature(int id)
 }
 
 int Molecule::uniqueIdCount = 0;
+unsigned long long Molecule::listMarkCount = 0;
 
 
 
@@ -57,6 +58,7 @@ Molecule::Molecule(MoleculeType * parentMoleculeType, int listId, Compartment * 
 
 
 	hasVisitedMolecule = false;
+	listMark = 0;
 	hasEvaluatedMolecule = false;
 	isMatchedTo=0;
 	rxnListMappingId2 = 0;
@@ -615,14 +617,17 @@ vector<int> Molecule::unbind(Molecule *m1, char * compName)
 // queue <Molecule *> Molecule::q;
 // queue <int> Molecule::d;
 // list <Molecule *>::iterator Molecule::molIter;
-template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
+template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION, class Members>
 bool Molecule::breadthFirstSearchImpl(
-		list <Molecule *> &members, Molecule *m, int depth,
+		Members &members, Molecule *m, int depth,
 		string *logstr, System *profileSystem)
 {
-	static queue <Molecule *> q;
-	static queue <int> d;
-	static list <Molecule *>::iterator molIter;
+	// bngsim: the queue is a pair of vectors kept from call to call and read
+	// from a head index, so once they have grown a walk allocates nothing
+	// (issue #1810).  Molecules leave it in the order they entered it, as they
+	// left the std::queue it replaces.
+	static vector <Molecule *> q;
+	static vector <int> d;
 	ProfileTime profileStart = ProfileTime();
 	unsigned long long moleculesVisited = 0;
 	unsigned long long edgeVisits = 0;
@@ -634,8 +639,8 @@ bool Molecule::breadthFirstSearchImpl(
 	if (PROFILE) profileStart = profileNow();
 
 	// Reset queues to be safe (though they should be empty)
-	while(!q.empty()) q.pop();
-	while(!d.empty()) d.pop();
+	q.clear();
+	d.clear();
 
 	if(m==0) {
 		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
@@ -653,19 +658,17 @@ bool Molecule::breadthFirstSearchImpl(
 	//m->printDetails();
 
 	//First add this molecule
-	q.push(m);
+	q.push_back(m);
 	members.push_back(m);
-	d.push(currentDepth+1);
+	d.push_back(currentDepth+1);
 	m->hasVisitedMolecule=true;
 
 	//Look at children until the queue is empty
-	while(!q.empty())
+	for(size_t head=0; head<q.size(); head++)
 	{
 		//Get the next parent to look at (currentMolecule)
-		Molecule *cM = q.front();
-		currentDepth = d.front();
-		q.pop();
-		d.pop();
+		Molecule *cM = q[head];
+		currentDepth = d[head];
 		if (PROFILE) {
 			++moleculesVisited;
 			unsigned long long moleculeId =
@@ -710,8 +713,8 @@ bool Molecule::breadthFirstSearchImpl(
 				{
 					neighbor->hasVisitedMolecule=true;
 					members.push_back(neighbor);
-					q.push(neighbor);
-					d.push(currentDepth+1);
+					q.push_back(neighbor);
+					d.push_back(currentDepth+1);
 					//cout<<"adding... to traversal list."<<endl;
 				}
 			}
@@ -719,7 +722,7 @@ bool Molecule::breadthFirstSearchImpl(
 	}
 
 	//clear the has visitedMolecule values
-	for( molIter = members.begin(); molIter != members.end(); molIter++ )
+	for( typename Members::iterator molIter = members.begin(); molIter != members.end(); molIter++ )
   		(*molIter)->hasVisitedMolecule=false;
 	if (PROFILE)
 		profileSystem->recordProfileConnectivity(profileElapsedSeconds(profileStart),
@@ -729,6 +732,17 @@ bool Molecule::breadthFirstSearchImpl(
 }
 
 bool Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth)
+{
+	System *profileSystem = m != 0 && m->getMoleculeType() != 0
+		? m->getMoleculeType()->getSystem() : 0;
+	if (profileSystem != 0 && profileSystem->isProfileReactionActive())
+		return breadthFirstSearchImpl<true, false, true>(
+				members, m, depth, 0, profileSystem);
+	return breadthFirstSearchImpl<false, false, true>(
+				members, m, depth, 0, 0);
+}
+
+bool Molecule::breadthFirstSearch(vector <Molecule *> &members, Molecule *m, int depth)
 {
 	System *profileSystem = m != 0 && m->getMoleculeType() != 0
 		? m->getMoleculeType()->getSystem() : 0;
@@ -764,6 +778,11 @@ bool Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traver
 		return Molecule::breadthFirstSearch(members, this, traversalLimit);
 	//else
 	//	this->depthFirstSearch(members);
+}
+
+bool Molecule::traverseBondedNeighborhood(vector <Molecule *> &members, int traversalLimit)
+{
+	return Molecule::breadthFirstSearch(members, this, traversalLimit);
 }
 
 // AS2023 - alternative call sig for logging that includes a log string

@@ -646,12 +646,34 @@ if(BNGSIM_BUILD_NFSIM)
         set(NFSIM_USE_EXPRTK ON CACHE BOOL "" FORCE)
         # Upstream NFsim builds its targets with release LTO where the
         # toolchain supports it (NFSIM_ENABLE_LTO, default ON since upstream's
-        # Aug 2026 performance work). Keep it off: the extension module that
-        # links these objects is not built with LTO, and a compiler that fuses
-        # multiply-adds after inlining could change NFsim's floating-point
-        # results, which a refresh is checked against seed for seed (GH #519).
-        # The vendored copy has had the option since the refresh to 9b00d42.
-        set(NFSIM_ENABLE_LTO OFF CACHE BOOL "" FORCE)
+        # Aug 2026 performance work; in the vendored copy since the refresh to
+        # 9b00d42). Keep it on: an embedded run fires reactions about a tenth
+        # faster with it (GH #1810). pybind11 links the extension module with
+        # LTO in a release build already, and nothing in this build contracts
+        # floating-point arithmetic (-ffp-contract=off above; MSVC does not
+        # contract), so inlining across NFsim's files has no multiply-add to
+        # fuse (on macOS arm64 every corpus model and NFsim fixture gives the
+        # same output at the same seed with it on as off). Pin it, so that
+        # a refresh's seed-for-seed check (GH #519) compares NFsim built the
+        # same way before and after.
+        #
+        # Only in a release build that leaves LTO on, though. NFsim's
+        # directory sets CMAKE_BUILD_TYPE to Release, so its targets' release
+        # LTO would apply under every single-config build type, and the
+        # sanitizer jobs build RelWithDebInfo with
+        # CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF to keep the runner's memory
+        # in bounds. A multi-config generator applies it to Release alone.
+        get_property(_bngsim_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" _bngsim_build_type)
+        if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION AND
+                NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+            set(_bngsim_nfsim_lto OFF)
+        elseif(_bngsim_multi_config OR _bngsim_build_type STREQUAL "RELEASE")
+            set(_bngsim_nfsim_lto ON)
+        else()
+            set(_bngsim_nfsim_lto OFF)
+        endif()
+        set(NFSIM_ENABLE_LTO ${_bngsim_nfsim_lto} CACHE BOOL "" FORCE)
         add_subdirectory(third_party/nfsim)
 
         # The vendored NFsim mu::Parser ExprTk shim (third_party/nfsim/src/
