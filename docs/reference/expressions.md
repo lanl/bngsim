@@ -101,6 +101,9 @@ select simulation time. See [Table functions](../user-guide/table-functions.md).
 **Special functions**:
 - `mratio(a, b, z)` — confluent hypergeometric ratio M(a+1,b+1,z)/M(a,b,z)
 
+**Random draws** (in an event assignment only): the twelve `distrib_*`
+functions; see [Random draws in event assignments](#random-draws-in-event-assignments).
+
 ## The `mratio` Function
 
 `mratio(a, b, z)` computes the ratio of confluent hypergeometric (Kummer)
@@ -147,6 +150,60 @@ begin functions
     1 mean_mRNA()  mratio(k_on/gamma, (k_on + k_off)/gamma, rho/gamma)
 end functions
 ```
+
+## Random draws in event assignments
+
+The value an event assigns may draw a random number with the functions of the
+SBML Level 3 Distributions (`distrib`) package, which take that package's
+arguments in its order:
+
+| Function | Arguments |
+|---|---|
+| `distrib_normal` | `mean, stdev` |
+| `distrib_uniform` | `min, max` |
+| `distrib_bernoulli` | `prob` |
+| `distrib_binomial` | `nTrials, probabilityOfSuccess` |
+| `distrib_cauchy` | `location, scale`, or `scale` alone (location 0) |
+| `distrib_chisquare` | `degreesOfFreedom` |
+| `distrib_exponential` | `rate` |
+| `distrib_gamma` | `shape, scale` |
+| `distrib_laplace` | `location, scale`, or `scale` alone (location 0) |
+| `distrib_lognormal` | `mean, stdev`, of the logarithm |
+| `distrib_poisson` | `rate` |
+| `distrib_rayleigh` | `scale` |
+
+Every function but `distrib_uniform` and `distrib_bernoulli` also takes two more
+arguments, `min` and `max`, and then draws from the distribution truncated to
+them: `min` is inclusive; `max` is exclusive for a continuous distribution and
+inclusive for `binomial` and `poisson`. A truncated draw is drawn again until it
+falls inside; bounds that hold too little of the distribution stop the run.
+
+```python
+b.add_event("time() >= 10", {"X": "distrib_normal(X, 0.1*X, 0, 1e308)"})
+```
+
+Each call is its own draw, taken when the event executes from the stream the
+run keeps for its events: SSA and PSA seed it from the run's `seed`, ODE from
+`seed` too, or from a fixed default without one. Equal seeds give equal draws
+on the same build. The stream that picks reactions is not touched, so a model
+without a draw runs as it did before. An ODE run with no `seed` of a model that
+draws, continuing the model's state (a `run_until` or `ReactionKernel.advance` step, or a later
+`run()`) continues the stream from where the last ODE run left it, so each step
+draws anew; `Model.reset()` or `start="initial"` starts it again from the
+default. A run given a `seed` starts the stream from that seed, so two legs
+given the same seed draw the same numbers. In `run_batch` and `parameter_scan`
+each point's stream is seeded from `seed` as for SSA; with none, every point
+uses the default.
+
+A draw anywhere else (a rate law, a function, an initial value, a rule, or an
+event's trigger, delay or priority) is refused when the model is built, with
+an error naming it: those are evaluated as often as a solver needs, so they
+have no one value to draw. Sensitivities of a model with a draw are refused.
+Arguments outside a distribution's domain, such as a negative `stdev`, stop the
+run with an error naming the call, as do binomial trials, a gamma shape or
+chi-square degrees of freedom above 2^48, a Poisson rate above 2^53, and a draw
+that overflows to an infinity. The SBML loader does not yet read
+`distrib` annotations.
 
 ## Logical Operators
 

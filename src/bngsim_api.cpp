@@ -188,10 +188,14 @@ const char *bng_last_error(void) { return last_error.c_str(); }
 
 static const char *reserved_constants_[] = {"_pi", "_e", "_kB", "_NA", "_R", "_h", "_F", nullptr};
 static const char *reserved_functions_[] = {
-    "time", "t",     "sin",   "cos",   "tan",  "asin",  "acos",   "atan",   "sinh",  "cosh",
-    "tanh", "asinh", "acosh", "atanh", "exp",  "log",   "ln",     "log2",   "log10", "sqrt",
-    "abs",  "floor", "ceil",  "round", "rint", "trunc", "min",    "max",    "clamp", "avg",
-    "sum",  "erf",   "erfc",  "sign",  "sgn",  "if",    "mratio", "tgamma", nullptr};
+    "time", "t", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
+    "acosh", "atanh", "exp", "log", "ln", "log2", "log10", "sqrt", "abs", "floor", "ceil", "round",
+    "rint", "trunc", "min", "max", "clamp", "avg", "sum", "erf", "erfc", "sign", "sgn", "if",
+    "mratio", "tgamma",
+    // The distrib draws (issue #2351), callable in an event assignment.
+    "distrib_normal", "distrib_uniform", "distrib_bernoulli", "distrib_binomial", "distrib_cauchy",
+    "distrib_chisquare", "distrib_exponential", "distrib_gamma", "distrib_laplace",
+    "distrib_lognormal", "distrib_poisson", "distrib_rayleigh", nullptr};
 
 // The counts come from the arrays (less the nullptr terminator), so adding a
 // name cannot leave a hand-typed count behind.

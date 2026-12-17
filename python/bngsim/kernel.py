@@ -223,8 +223,10 @@ class ReactionKernel:
             which is all an orchestrator needs and keeps recording cheap; the
             full sub-step trajectory is available via :attr:`last_result`.
         seed : int, optional
-            Random seed for stochastic backends (``ssa`` / ``psa``). Ignored
-            by ``ode``. ``None`` draws a fresh seed each step.
+            Random seed for stochastic backends (``ssa`` / ``psa``); ``None``
+            draws a fresh seed each step. For ``ode`` it seeds the event stream
+            (equal-priority tie-breaking and ``distrib_*`` draws in event
+            assignments); ``None`` continues the stream from the last step.
         **run_kwargs
             Forwarded to ``Simulator.run_until`` (e.g. ``rtol``, ``atol``,
             ``max_steps``).

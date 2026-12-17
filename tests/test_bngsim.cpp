@@ -7,6 +7,7 @@
 #include <bngsim/bngsim_api.h>
 #include <bngsim/mm_jacobian.hpp> // test_mm_tqssa_stiff_root calls mm_tqssa directly
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -2948,6 +2950,177 @@ int test_word_against_empty_call_refused() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Issue #2351: the SBML distrib draws, on the engine's own reading of the text
+// (no Python printer). A draw compiles only through compile_event_assignment()
+// and is refused by name by compile(); it draws from the stream the evaluator
+// is given, and with none it throws. No draw's value is written here.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+int test_distrib_draws_in_event_assignments() {
+    const std::vector<std::string> calls = {
+        "distrib_normal(10, 2)",     "distrib_uniform(1, 5)",     "distrib_poisson(40)",
+        "distrib_binomial(50, 0.3)", "distrib_bernoulli(0.5)",    "distrib_exponential(0.1)",
+        "distrib_gamma(3, 2)",       "distrib_lognormal(1, 0.5)", "distrib_cauchy(5, 2)",
+        "distrib_chisquare(4)",      "distrib_laplace(3, 2)",     "distrib_rayleigh(2)"};
+
+    // Reserved in both lists, once each.
+    const auto names = bngsim::reserved_names();
+    int n_c = 0;
+    const char **c_names = bng_reserved_functions(&n_c);
+    for (const std::string &call : calls) {
+        const std::string name = call.substr(0, call.find('('));
+        CHECK(std::count(names.functions.begin(), names.functions.end(), name) == 1,
+              "reserved_names() lists " + name + " once");
+        int in_c = 0;
+        for (int i = 0; i < n_c; ++i)
+            in_c += name == c_names[i];
+        CHECK(in_c == 1, "bng_reserved_functions() lists " + name + " once");
+    }
+
+    bngsim::ExprTkEvaluator ev;
+    double k = 2.0;
+    ev.define_variable("k", &k);
+    std::vector<int> ids;
+    for (const std::string &call : calls) {
+        const std::string name = call.substr(0, call.find('('));
+        for (const std::string &text : {call, "k*" + call, "if(" + call + " > 0, 1, 2)"}) {
+            std::string msg;
+            try {
+                ev.compile(text);
+            } catch (const std::exception &e) {
+                msg = e.what();
+            }
+            CHECK(msg.find("'" + name + "' draws a random number") != std::string::npos,
+                  "compile() refuses " + text + " by name: " + msg);
+        }
+        ids.push_back(ev.compile_event_assignment(call));
+        CHECK(ev.draws(ids.back()), "draws() reports " + call);
+    }
+    CHECK(!ev.draws(ev.compile_event_assignment("k + 1")), "an assignment without a draw");
+
+    // With no stream bound, a draw throws, naming the call.
+    {
+        std::string msg;
+        try {
+            ev.evaluate(ids[0]);
+        } catch (const std::exception &e) {
+            msg = e.what();
+        }
+        CHECK(msg.find("distrib_normal(") != std::string::npos &&
+                  msg.find("none is running") != std::string::npos,
+              "a draw with no stream is refused by name: " + msg);
+    }
+
+    // Equal seeds give equal draws; another seed others; a second evaluation
+    // of the same call is another draw (normal is continuous).
+    auto draw_all = [&](std::uint64_t seed) {
+        std::mt19937_64 rng(seed);
+        ev.set_event_rng(&rng);
+        std::vector<double> out;
+        for (int round = 0; round < 2; ++round)
+            for (int id : ids)
+                out.push_back(ev.evaluate(id));
+        ev.set_event_rng(nullptr);
+        return out;
+    };
+    const std::vector<double> a = draw_all(2351), b = draw_all(2351), c = draw_all(2352);
+    CHECK(a == b, "equal seeds give equal draws");
+    CHECK(a != c, "another seed gives other draws");
+    CHECK(a[0] != a[calls.size()], "a call evaluated again draws again");
+    for (double v : a)
+        CHECK(std::isfinite(v), "every draw is finite");
+
+    // Arguments outside a distribution's domain stop the evaluation, by name.
+    {
+        const int bad = ev.compile_event_assignment("distrib_normal(0, -1)");
+        std::mt19937_64 rng(1);
+        ev.set_event_rng(&rng);
+        std::string msg;
+        try {
+            ev.evaluate(bad);
+        } catch (const std::exception &e) {
+            msg = e.what();
+        }
+        ev.set_event_rng(nullptr);
+        CHECK(msg.find("distrib_normal(") != std::string::npos &&
+                  msg.find("standard deviation must not be negative") != std::string::npos,
+              "a negative stdev is refused by name: " + msg);
+    }
+
+    // A bracket right after a draw is refused as after any call (issue #1415),
+    // in an evaluator that has compiled no draw yet.
+    {
+        bngsim::ExprTkEvaluator fresh;
+        bool threw = false;
+        try {
+            fresh.compile_event_assignment("distrib_normal(0, 1)(2)");
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        CHECK(threw, "a bracket after a draw is refused");
+    }
+
+    // A model scalar may still be named like a draw.
+    {
+        bngsim::ExprTkEvaluator own;
+        double v = 7.0;
+        own.define_variable("distrib_normal", &v);
+        CHECK_CLOSE(own.evaluate(own.compile("2*distrib_normal")), 14.0, 0.0,
+                    "a scalar named distrib_normal, in a rate");
+        CHECK_CLOSE(own.evaluate(own.compile_event_assignment("2*distrib_normal")), 14.0, 0.0,
+                    "a scalar named distrib_normal, in an event assignment");
+    }
+
+    // Through a model: an event assigns one draw to each of two species under
+    // SSA, PSA and ODE; the run's seed decides them.
+    auto build = [] {
+        bngsim::ModelBuilder b;
+        const int x = b.add_species("X", 0.0);
+        const int y = b.add_species("Y", 0.0);
+        b.add_event("draw", "time() >= 1",
+                    {{x, "distrib_normal(0, 1)"}, {y, "distrib_normal(0, 1)"}});
+        return b.build();
+    };
+    const bngsim::TimeSpec times{0.0, 2.0, 3};
+    auto last = [](const bngsim::Result &r) {
+        const auto &d = r.species_data();
+        return std::vector<double>(d.end() - 2, d.end());
+    };
+    for (const char *method : {"ssa", "psa", "ode"}) {
+        auto run = [&](std::uint64_t seed) {
+            auto model = build();
+            if (std::string(method) == "ode") {
+                bngsim::SolverOptions opts;
+                opts.event_seed = seed;
+                return last(bngsim::CvodeSimulator(model).run(times, opts));
+            }
+            bngsim::SsaSimulator sim(model);
+            return last(std::string(method) == "psa" ? sim.run_psa(times, seed, 4.0)
+                                                     : sim.run(times, seed));
+        };
+        const std::vector<double> first = run(5), again = run(5), other = run(6);
+        CHECK(first == again, std::string(method) + ": equal seeds give equal draws");
+        CHECK(first[0] != first[1], std::string(method) + ": two assignments are two draws");
+        CHECK(first[0] != other[0] || first[1] != other[1],
+              std::string(method) + ": another seed gives other draws");
+    }
+    {
+        bngsim::ModelBuilder b;
+        const int x = b.add_species("X", 0.0);
+        b.add_event("bad", "distrib_normal(0, 1) > 0", {{x, "1"}});
+        std::string msg;
+        try {
+            b.build();
+        } catch (const std::exception &e) {
+            msg = e.what();
+        }
+        CHECK(msg.find("'distrib_normal' draws a random number") != std::string::npos,
+              "a draw in a trigger is refused by name: " + msg);
+    }
+    return 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Issue #1489: ExprTk 1e4a80b frees a break or continue used as an operand in a
 // loop body twice, so compiling `while (0 > 1) { -break }` aborted the process,
 // a heap-use-after-free under AddressSanitizer. The evaluator's parsers turn off
@@ -3416,6 +3589,7 @@ int main() {
     RUN_TEST(test_u_constant_key_collision);
     RUN_TEST(test_word_against_empty_call_refused);
     RUN_TEST(test_control_structures_refused);
+    RUN_TEST(test_distrib_draws_in_event_assignments);
 
     // Issue #42 follow-up: nan/inf return diagnostic for custom functions
     RUN_TEST(test_nonfinite_return_warning);

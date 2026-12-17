@@ -2963,7 +2963,8 @@ NetworkModel ModelBuilder::build() {
                 }
                 int val_id = -1;
                 try {
-                    val_id = eval.compile(val_expr);
+                    // The one expression that may draw (issue #2351).
+                    val_id = eval.compile_event_assignment(val_expr);
                 } catch (const std::exception &e) {
                     throw std::runtime_error("ModelBuilder: failed to compile event assignment '" +
                                              espec.id + "': " + val_expr + " — " + e.what());

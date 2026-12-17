@@ -8985,6 +8985,13 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     if (n_sens == 0) {
         return;
     }
+    // Issue #2351: the Python guard (event_sensitivity_unsupported_reason)
+    // refuses this first; a caller of the engine that skips it is refused here.
+    if (model.events_draw()) {
+        throw std::runtime_error(
+            "Sensitivities: an event assignment draws a random number (a distrib_* "
+            "function), which has no derivative with respect to a parameter.");
+    }
 
     // Aliases onto `sens`: every array below backs a raw pointer handed to
     // CVODES or to the codegen sensitivity RHS, so the storage has to outlive
@@ -22324,6 +22331,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // to the old lowest-index behavior; a model WITH ties is reproducible for a
     // fixed opts.event_seed (default fixed → deterministic out of the box).
     std::mt19937_64 event_rng(opts.event_seed);
+    // A draw in an event assignment takes its number from the same stream
+    // (issue #2351), so a model without one runs exactly as before.
+    EventRngBinding event_rng_binding(model, event_rng);
 
     // ─── Chatter guard state (GH #95) ────────────────────────────────────────
     // event_dormant[i] != 0 suppresses event i's trigger root (see

@@ -692,6 +692,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // it is reproducible per seed and a tie never shifts the reaction stream:
     // a model with no tie draws nothing from it and runs exactly as before.
     std::mt19937_64 event_rng(seed ^ 0x9E3779B97F4A7C15ULL);
+    // A draw in an event assignment takes its number from the same stream
+    // (issue #2351), so a model without one runs exactly as before.
+    EventRngBinding event_rng_binding(model, event_rng);
 
     // GH #149 ablation — fast RNG (BNGSIM_SSA_FAST_RNG=1). std::mt19937_64 +
     // uniform_real_distribution is the slow std combo; SSA draws 2 uniforms +

@@ -465,7 +465,8 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
         for (auto &assign : ev.assignments) {
             if (assign.second >= 0) {
                 const auto &cached = impl_->evaluator->preprocessed_expr(assign.second);
-                assign.second = copy.impl_->evaluator->compile_preprocessed(cached);
+                assign.second = copy.impl_->evaluator->compile_preprocessed(
+                    cached, impl_->evaluator->draws(assign.second));
             }
         }
         // ...and a resize rescale's compartment size (issue #936). Left as the
@@ -3234,6 +3235,13 @@ std::optional<std::string> NetworkModel::event_sensitivity_unsupported_reason(
     if (events.empty()) {
         return std::nullopt;
     }
+    // Issue #2351: a draw is a random number, with no derivative with respect
+    // to a parameter, and its distribution's dependence on one is not a jump
+    // the sensitivity carries.
+    if (events_draw()) {
+        return "an event assignment draws a random number (a distrib_* function), which has "
+               "no derivative with respect to a parameter.";
+    }
     const auto &params = impl_->parameters;
 
     // Resolve requested sensitivity-parameter names → bound value addresses.
@@ -5886,6 +5894,21 @@ void NetworkModel::set_current_time(double t) { impl_->current_time = t; }
 // ─── Expression evaluator access ─────────────────────────────────────────────
 
 ExpressionEvaluator &NetworkModel::evaluator() { return *impl_->evaluator; }
+
+// ─── Draws in event assignments (issue #2351) ────────────────────────────────
+
+bool NetworkModel::events_draw() const {
+    for (const Event &ev : impl_->events) {
+        for (const auto &assign : ev.assignments) {
+            if (assign.second >= 0 && impl_->evaluator->draws(assign.second)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void NetworkModel::set_event_rng(std::mt19937_64 *rng) { impl_->evaluator->set_event_rng(rng); }
 
 // ─── Table functions ──────────────────────────────────────────────────────────
 
