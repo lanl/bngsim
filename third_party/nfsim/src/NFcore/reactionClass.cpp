@@ -527,6 +527,33 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
 
 }
 
+/* bngsim (GH #2357): see isAsleep().  Called once a parameter change has
+ * settled every base rate (System::updateSystemWithNewParameters()). */
+void ReactionClass::followRateIntoOrOutOfSleep() {
+	if (!membershipCounted) return;
+	const bool sleep = sleepsAtZeroRate() && baseRate == 0;
+	if (sleep == asleep) return;
+	if (sleep) {
+		for (unsigned int r = 0; r < n_reactants; r++) {
+			MoleculeType *mt = reactantTemplates[r]->getMoleculeType();
+			for (int m = 0; m < mt->getMoleculeCount(); m++)
+				remove(mt->getMolecule(m), r);
+		}
+		asleep = true;
+	} else {
+		// Each reactant's list takes the molecules in the order setup counts
+		// them, so a rate switched on before the first step lists the matches
+		// as a rule awake from the start does.
+		asleep = false;
+		for (unsigned int r = 0; r < n_reactants; r++) {
+			MoleculeType *mt = reactantTemplates[r]->getMoleculeType();
+			for (int m = 0; m < mt->getMoleculeCount(); m++)
+				tryToAdd(mt->getMolecule(m), r);
+		}
+	}
+	update_a();
+}
+
 void ReactionClass::applyZeroOrderVolumeScaling(Compartment *productCompartment) {
 	zeroOrderCompartment = productCompartment;
 	zeroOrderVolumeScaling = productCompartment != 0;

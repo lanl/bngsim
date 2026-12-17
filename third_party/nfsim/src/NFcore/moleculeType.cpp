@@ -770,6 +770,8 @@ void MoleculeType::prepareForSimulation()
   		//Check each reaction and add this molecule as a reactant if we have to
 		for(rxnIter = reactions.begin(), r=0; rxnIter != reactions.end(); rxnIter++, r++ )
 		{
+			// bngsim (GH #2357): an asleep rule lists nothing.
+			if ((*rxnIter)->isAsleep()) continue;
 			if ((*rxnIter)->usesIncrementalMembership())
 				(*rxnIter)->tryToAddWithIndex(
 						mol, reactionPositions.at(r), r);
@@ -940,6 +942,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 						it != entry.reactionIndices.end(); ++it) {
 					unsigned int r = *it;
 					ReactionClass *rxn = reactions.at(r);
+					// bngsim (GH #2357): an asleep rule lists nothing.
+					if (rxn->isAsleep()) continue;
 					if (useCompactPartnerPoolIndex &&
 							compactMembershipBitIsSet(*partnerCandidates, r)) {
 						if (!compactPartnerPoolChanged) continue;
@@ -1027,6 +1031,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 				unsigned int r = static_cast<unsigned int>((wordIndex << 6) + bit);
 				candidates &= candidates - 1;
 				ReactionClass *rxn = reactions[r];
+				// bngsim (GH #2357): an asleep rule lists nothing.
+				if (rxn->isAsleep()) continue;
 				std::uint64_t reactionBit = std::uint64_t(1) << bit;
 				bool contextCandidate =
 						(contextCandidateBits & reactionBit) != 0;
@@ -1098,6 +1104,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
 	for( unsigned int r=0; r<reactions.size(); r++ )
 	{
 		ReactionClass * rxn=reactions.at(r);
+		// bngsim (GH #2357): an asleep rule lists nothing.
+		if (rxn->isAsleep()) continue;
 		if (useCompactPartnerPoolIndex &&
 				compactMembershipBitIsSet(*partnerCandidates, r)) {
 			if (!compactPartnerPoolChanged) continue;
@@ -1187,6 +1195,8 @@ void MoleculeType::updateConnectedRxnMembership(Molecule * m,
 	for (unsigned int c=0; c<connectedIdx.size(); c++) {
 		const unsigned int r = (unsigned int)connectedIdx[c];
 		rxn = reactions[r];
+		// bngsim (GH #2357): an asleep rule lists nothing.
+		if (rxn->isAsleep()) continue;
 		if (!rxn->shouldUpdateMembership(m, firedReaction, directProduct))
 			continue;
 		int pos = reactionPositions.at(r);
@@ -1277,6 +1287,8 @@ void MoleculeType::removeFromRxns(Molecule * m)
 		/* A molecule deleted by a firing leaves its reactions while the
 		 * firing's products are out of the observables: a rate that reads one
 		 * is computed when the firing is done (issue #115). */
+		// bngsim (GH #2357): an asleep rule lists nothing.
+		if ((*rxnIter)->isAsleep()) continue;
 		if (this->system->holdFiringPropensityUpdate(*rxnIter)) {
 			(*rxnIter)->remove(m, reactionPositions.at(r));
 			continue;
