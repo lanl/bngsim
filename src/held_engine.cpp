@@ -189,11 +189,31 @@ class Jump {
         host_.require_finite_before(t, x, f_before_.data(), leaves);
     }
 
-    std::vector<double> after(double t, const double *x, const std::vector<double> &f_after) {
+    void seed(const std::vector<double> &s_before, const std::vector<double> &f_before,
+              const std::vector<double> &old_vals) {
+        s_before_ = s_before;
+        f_before_ = f_before;
+        old_ = old_vals;
+    }
+
+    std::vector<double> after(double t, const double *x, const std::vector<double> &f_after,
+                              const std::vector<int> &extra_at_a_tie = {},
+                              const std::vector<int> &extra_no_tau = {}) {
         std::vector<double> s = s_before_;
         std::vector<int> at_a_tie;
         std::vector<int> no_tau;
+        auto in_vec = [](const std::vector<int> &v, int j) {
+            return std::find(v.begin(), v.end(), j) != v.end();
+        };
         for (int j = 0; j < nc_; ++j) {
+            if (in_vec(extra_no_tau, j)) {
+                no_tau.push_back(j);
+                continue;
+            }
+            if (in_vec(extra_at_a_tie, j)) {
+                at_a_tie.push_back(j);
+                continue;
+            }
             std::map<double, std::vector<std::size_t>> groups;
             bool finite = true;
             bool moved = false;
@@ -259,10 +279,15 @@ class Jump {
             for (std::size_t k : on)
                 set[k].value = in_.flips[k].value;
             host_.flip(set);
+            bool dep_rhs = false;
+            if (host_.n_roots() > 0)
+                host_.update_dependents(t, x, dep_rhs);
             integ_.parameters_changed();
             std::vector<double> got(n_, 0.0);
             integ_.flows(t, x, got.data());
             host_.flip(in_.flips);
+            if (host_.n_roots() > 0)
+                host_.update_dependents(t, x, dep_rhs);
             integ_.parameters_changed();
             hit = partial_.emplace(on, std::move(got)).first;
         }
@@ -635,6 +660,7 @@ struct SurfaceTask {
     int surface = -1;
     double boundary = 0.0;
     bool exact_on = false;
+    bool from_hit = false;
     int parked_exit_side = 0; // non-zero if a parked switch strictly left 0 to this side
     std::vector<double> v_neg;
     std::vector<double> v_zero;
@@ -646,6 +672,32 @@ struct SurfaceTask {
     double gt = 0.0;
 };
 
+struct SettledSurface {
+    int surface = -1;
+    bool exact_on = false;
+    bool from_hit = false;
+    bool from_parked_cascade = false;
+    bool flipped = false;
+    bool has_rhs_jump = false;
+    bool rhs_jump_flipped = false;
+    bool parked = false;
+    bool more_than_one_solution = false;
+    bool was_coupled = false;
+    bool flow_jumps_on_surface = false;
+    int chosen_side = 0;
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    std::vector<int> scc_surfaces; // other surface indices in the same coupled SCC
+};
+
+struct RootSettleInfo {
+    std::vector<SettledSurface> surfaces;
+    std::vector<HeldFlip> changed_flips; // rooted flips that actually changed value
+    std::vector<double> changed_old;     // parallel old values before settle_roots
+    std::vector<int> changed_surface;    // parallel surface index (-1 if direct/dependent)
+};
+
 // Runs G9 classification (contract G9, D13, D16) for the surfaces in `tasks`
 // at `(t, x)`. Flips the slots on `host` and notifies `integ`. If a one-sided
 // surface limit differed from f(t, x), writes it to `limit_f` and sets
@@ -653,7 +705,8 @@ struct SurfaceTask {
 // if any in-RHS slot changed.
 bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                        const double *x, std::vector<SurfaceTask> &tasks, bool &rhs_changed,
-                       std::vector<double> &limit_f, bool &has_limit) {
+                       std::vector<double> &limit_f, bool &has_limit,
+                       bool allow_second_order_cascade, std::vector<SettledSurface> *settled_out) {
     rhs_changed = false;
     has_limit = false;
     if (tasks.empty())
@@ -794,9 +847,70 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         orig_dep_vals.push_back(host.branch(dep.slot));
 
     std::vector<int> chosen_side(m, 0);
+    std::vector<bool> chosen_parked(m, false);
+    std::vector<bool> chosen_d13(m, false);
+    std::vector<bool> chosen_coupled(m, false);
+    std::vector<bool> chosen_parked_cascade(m, false);
+    std::vector<bool> chosen_flow_jumps(m, false);
+    std::vector<std::vector<int>> chosen_scc_peers(m);
     std::vector<double> f(static_cast<std::size_t>(n), 0.0);
     std::vector<double> f_scale(static_cast<std::size_t>(n), 0.0);
     std::vector<std::size_t> f_terms(static_cast<std::size_t>(n), 0);
+
+    // Checks whether two flow vectors differ beyond rounding in any species.
+    auto flows_differ = [&](const std::vector<double> &fa, const std::vector<double> &fb) {
+        for (int i = 0; i < n; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (!std::isfinite(fa[ui]) || !std::isfinite(fb[ui]))
+                return true;
+            crossing::Sum d;
+            d.value = fa[ui] - fb[ui];
+            d.scale = std::fabs(fa[ui]) + std::fabs(fb[ui]);
+            d.terms = (fa[ui] != 0.0 ? 1 : 0) + (fb[ui] != 0.0 ? 1 : 0);
+            if (!crossing::zero_to_within_rounding(d))
+                return true;
+        }
+        return false;
+    };
+
+    // Second-order parked cascade probe (e.g. `parked_zero_window` where a bend
+    // `q - A > 0` flips at t*, leaving B == 0 with B' = 0 and B'' = kp*a*q > 0).
+    // Returns +1 / -1 if the flow strictly carries the parked surface off 0 at
+    // (t + δ, x + δ·f), else 0.
+    auto second_order_exit = [&](const SurfaceTask &tk, const std::vector<double> &f_now) -> int {
+        if (!allow_second_order_cascade || !tk.exact_on || tk.from_hit)
+            return 0;
+        bool any_moving = false;
+        for (int i = 0; i < n; ++i) {
+            if (!std::isfinite(f_now[static_cast<std::size_t>(i)]))
+                return 0;
+            if (f_now[static_cast<std::size_t>(i)] != 0.0)
+                any_moving = true;
+        }
+        if (!any_moving)
+            return 0;
+        const double delta = 1e-7 * std::max(1.0, std::fabs(t));
+        std::vector<double> x_ahead(static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i)
+            x_ahead[static_cast<std::size_t>(i)] =
+                x[i] + delta * f_now[static_cast<std::size_t>(i)];
+        std::vector<double> fa(static_cast<std::size_t>(n), 0.0);
+        std::vector<double> fas(static_cast<std::size_t>(n), 0.0);
+        std::vector<std::size_t> fat(static_cast<std::size_t>(n), 0);
+        integ.flows_with_scale(t + delta, x_ahead.data(), fa.data(), fas.data(), fat.data());
+        if (!all_finite(fa))
+            return 0;
+        std::vector<int> sp_a;
+        std::vector<double> gx_a;
+        double gt_a = 0.0;
+        host.eval_root_grad(tk.surface, t + delta, x_ahead.data(), sp_a, gx_a, gt_a);
+        const crossing::Sum gd_a = (!sp_a.empty() || gt_a != 0.0)
+                                       ? sparse_gdot(sp_a, gx_a, gt_a, fa, fas, fat)
+                                       : crossing::Sum{};
+        if (!std::isfinite(gd_a.value) || !std::isfinite(gd_a.scale))
+            return 0;
+        return crossing::sign_beyond_rounding(gd_a);
+    };
 
     // Normal speed dg/dt along flow f: exact sparse dot product when g_x / g_t
     // are known, or directional derivative along (t + h, x + h*f) for symbols
@@ -881,6 +995,7 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                         limit_task_idx = static_cast<int>(idx);
                     }
                 } else {
+                    chosen_flow_jumps[idx] = flows_differ(f_w, f_o);
                     crossing::OnSurface on;
                     on.written = w_side;
                     on.other = o_side;
@@ -892,12 +1007,28 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                         host.refuse_slide(t, slot_ids);
                     }
                     chosen_side[idx] = res.branch;
+                    chosen_parked[idx] = (res.motion == crossing::Motion::Parks);
+                    chosen_d13[idx] = res.more_than_one_solution;
                     // If this was a parked exit where both speeds still read 0 right at
                     // t_exit, follow the side it strictly exited onto.
                     if (res.motion == crossing::Motion::Parks && tk.parked_exit_side != 0) {
                         chosen_side[idx] = tk.parked_exit_side;
+                        chosen_parked[idx] = false;
+                    } else if (res.motion == crossing::Motion::Parks && !tk.from_hit &&
+                               allow_second_order_cascade) {
+                        const std::vector<double> &f_pick =
+                            (chosen_side[idx] == w_side) ? f_w : f_o;
+                        const int s2 = second_order_exit(tk, f_pick);
+                        if (s2 != 0 && s2 != chosen_side[idx]) {
+                            chosen_side[idx] = s2;
+                            chosen_parked[idx] = false;
+                            chosen_parked_cascade[idx] = true;
+                        }
+                    } else if (res.motion != crossing::Motion::Parks && !tk.from_hit &&
+                               tk.exact_on && allow_second_order_cascade) {
+                        chosen_parked_cascade[idx] = true;
                     }
-                    if (res.motion != crossing::Motion::Parks) {
+                    if (!chosen_parked[idx]) {
                         if (chosen_side[idx] == w_side && lim_w) {
                             limit_f = f_w;
                             has_limit = true;
@@ -921,7 +1052,41 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                 } else {
                     const int s0 = crossing::sign_beyond_rounding(gdot_0);
                     if (s0 == 0) {
-                        chosen_side[idx] = tk.parked_exit_side != 0 ? tk.parked_exit_side : 0;
+                        if (tk.parked_exit_side != 0) {
+                            chosen_side[idx] = tk.parked_exit_side;
+                            chosen_parked[idx] = false;
+                        } else {
+                            const int s2 = second_order_exit(tk, f_0);
+                            if (s2 != 0) {
+                                chosen_side[idx] = s2;
+                                chosen_parked[idx] = false;
+                                chosen_parked_cascade[idx] = true;
+                            } else {
+                                chosen_side[idx] = 0;
+                                chosen_parked[idx] = true;
+                            }
+                        }
+                        if (chosen_side[idx] != 0) {
+                            std::vector<double> f_t(static_cast<std::size_t>(n)),
+                                fs_t(static_cast<std::size_t>(n));
+                            std::vector<std::size_t> ft_t(static_cast<std::size_t>(n));
+                            bool lim_t = false;
+                            eval_side(chosen_side[idx], f_t, fs_t, ft_t, lim_t);
+                            chosen_flow_jumps[idx] = flows_differ(f_0, f_t);
+                        } else {
+                            // Check whether either off-surface branch differs from f_0
+                            // (for surface-start sensitivity refusal on Eq/Ne/Sgn).
+                            std::vector<double> f_p(static_cast<std::size_t>(n)),
+                                fs_p(static_cast<std::size_t>(n));
+                            std::vector<std::size_t> ft_p(static_cast<std::size_t>(n));
+                            bool lim_p = false;
+                            eval_side(+1, f_p, fs_p, ft_p, lim_p);
+                            chosen_flow_jumps[idx] = flows_differ(f_0, f_p);
+                            if (!chosen_flow_jumps[idx]) {
+                                eval_side(-1, f_p, fs_p, ft_p, lim_p);
+                                chosen_flow_jumps[idx] = flows_differ(f_0, f_p);
+                            }
+                        }
                     } else {
                         const int target_side = s0 > 0 ? +1 : -1;
                         std::vector<double> f_t(static_cast<std::size_t>(n)),
@@ -935,7 +1100,11 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                                 host.refuse_slide(t, slot_ids);
                             }
                         }
+                        chosen_flow_jumps[idx] = flows_differ(f_0, f_t);
                         chosen_side[idx] = target_side;
+                        chosen_parked[idx] = false;
+                        if (!tk.from_hit && tk.exact_on && allow_second_order_cascade)
+                            chosen_parked_cascade[idx] = true;
                         if (lim_t) {
                             limit_f = f_t;
                             has_limit = true;
@@ -1087,8 +1256,15 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         }
         std::vector<HeldFlip> apply;
         for (std::size_t p = 0; p < k; ++p) {
-            chosen_side[comp[p]] = pick[p];
-            set_surface_side(tasks[comp[p]], pick[p], apply);
+            const std::size_t idx = comp[p];
+            chosen_side[idx] = pick[p];
+            chosen_coupled[idx] = true;
+            chosen_flow_jumps[idx] = true;
+            for (std::size_t q = 0; q < k; ++q) {
+                if (q != p)
+                    chosen_scc_peers[idx].push_back(tasks[comp[q]].surface);
+            }
+            set_surface_side(tasks[idx], pick[p], apply);
         }
         host.flip(apply);
         bool dep_rhs = false;
@@ -1103,18 +1279,47 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
     for (std::size_t idx = 0; idx < m; ++idx) {
         const SurfaceTask &tk = tasks[idx];
         const HeldRoot &root = plan.roots[static_cast<std::size_t>(tk.surface)];
+        bool surf_flipped = false;
+        bool surf_has_rhs_jump = false;
+        bool surf_rhs_jump_flipped = false;
         for (std::size_t j = 0; j < root.slots.size(); ++j) {
             const double nv = chosen_side[idx] < 0
                                   ? tk.v_neg[j]
                                   : (chosen_side[idx] > 0 ? tk.v_pos[j] : tk.v_zero[j]);
             const double ov = orig_flips[oi++].value;
             const bool diff = !(nv == ov || (std::isnan(nv) && std::isnan(ov)));
+            if (root.slots[j].in_rhs && root.slots[j].is_jump)
+                surf_has_rhs_jump = true;
             if (diff) {
                 any_changed = true;
-                if (root.slots[j].in_rhs)
+                surf_flipped = true;
+                if (root.slots[j].in_rhs) {
                     rhs_changed = true;
+                    if (root.slots[j].is_jump)
+                        surf_rhs_jump_flipped = true;
+                }
             }
             final_flips.push_back(HeldFlip{root.slots[j].slot, nv, root.slots[j].in_rhs, {}, {}});
+        }
+        if (settled_out != nullptr) {
+            SettledSurface ss;
+            ss.surface = tk.surface;
+            ss.exact_on = tk.exact_on;
+            ss.from_hit = tk.from_hit;
+            ss.from_parked_cascade = chosen_parked_cascade[idx];
+            ss.flipped = surf_flipped;
+            ss.has_rhs_jump = surf_has_rhs_jump;
+            ss.rhs_jump_flipped = surf_rhs_jump_flipped;
+            ss.parked = chosen_parked[idx];
+            ss.more_than_one_solution = chosen_d13[idx];
+            ss.was_coupled = chosen_coupled[idx];
+            ss.flow_jumps_on_surface = chosen_flow_jumps[idx];
+            ss.chosen_side = chosen_side[idx];
+            ss.sp = tk.sp;
+            ss.gx = tk.gx;
+            ss.gt = tk.gt;
+            ss.scc_surfaces = chosen_scc_peers[idx];
+            settled_out->push_back(std::move(ss));
         }
     }
     host.flip(final_flips);
@@ -1149,7 +1354,8 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
 // sitting exactly on a surface are collected and classified by G9.
 bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
                   const std::vector<RootHit> &hits, bool &rhs_changed, bool &root_changed,
-                  std::vector<double> &limit_f, bool &has_limit) {
+                  std::vector<double> &limit_f, bool &has_limit,
+                  bool allow_second_order_cascade = false, RootSettleInfo *info_out = nullptr) {
     rhs_changed = false;
     root_changed = false;
     has_limit = false;
@@ -1157,11 +1363,37 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
     if (nr == 0)
         return false;
 
+    // Snapshot initial values of all rooted slots before any flips when callers
+    // need exact before/after flip lists for sensitivity jumps (issue #2055).
+    std::map<int, double> slot_orig;
+    std::map<int, int> slot_surface;
+    std::map<int, bool> slot_in_rhs;
+    std::map<int, bool> slot_is_jump;
+    if (info_out != nullptr) {
+        info_out->surfaces.clear();
+        info_out->changed_flips.clear();
+        info_out->changed_old.clear();
+        info_out->changed_surface.clear();
+        for (int r = 0; r < nr; ++r) {
+            const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
+            for (const HeldRootSlot &sl : root.slots) {
+                if (slot_orig.find(sl.slot) == slot_orig.end()) {
+                    slot_orig[sl.slot] = host.branch(sl.slot);
+                    slot_surface[sl.slot] = r;
+                    slot_in_rhs[sl.slot] = sl.in_rhs;
+                    slot_is_jump[sl.slot] = sl.is_jump;
+                }
+            }
+        }
+    }
+
     std::vector<bool> hit_surface(static_cast<std::size_t>(nr), false);
     std::vector<SurfaceTask> tasks;
 
     // 1. Add every surface reported by the integrator's RootHit list.
     for (const RootHit &h : hits) {
+        if (h.grazing_near_miss)
+            continue;
         if (h.surface < 0 || h.surface >= nr || hit_surface[static_cast<std::size_t>(h.surface)])
             continue;
         hit_surface[static_cast<std::size_t>(h.surface)] = true;
@@ -1169,6 +1401,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
         const double u = host.eval_root(h.surface, t, x);
         SurfaceTask tk;
         tk.surface = h.surface;
+        tk.from_hit = true;
         if (root.surface_kind == HeldSurfaceKind::Zero) {
             tk.boundary = 0.0;
             tk.exact_on = (u == 0.0);
@@ -1197,6 +1430,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
     //    root flips); any off-surface switch whose slot disagrees with `u`
     //    (e.g., `mod_state`'s `X % 1 < 0.5` after `b_mod` flipped) updates.
     bool any_changed = false;
+    std::set<int> direct_changed_slots;
     auto sweep_others = [&]() {
         std::vector<HeldFlip> direct_flips;
         for (int r = 0; r < nr; ++r) {
@@ -1211,6 +1445,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                 tk.surface = r;
                 tk.boundary = bv;
                 tk.exact_on = true;
+                tk.from_hit = false;
                 tasks.push_back(std::move(tk));
             } else {
                 for (std::size_t j = 0; j < root.slots.size(); ++j) {
@@ -1220,6 +1455,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                     const double cur = host.branch(sl.slot);
                     if (!(want == cur || (std::isnan(want) && std::isnan(cur)))) {
                         direct_flips.push_back(HeldFlip{sl.slot, want, sl.in_rhs, {}, {}});
+                        direct_changed_slots.insert(sl.slot);
                         any_changed = true;
                         root_changed = true;
                         if (sl.in_rhs)
@@ -1248,8 +1484,10 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
             bool cls_rhs = false;
             std::vector<double> lim_pass;
             bool has_lim_pass = false;
+            const bool cascade_ok = allow_second_order_cascade || pass > 0;
             const bool cls_changed =
-                classify_surfaces(integ, host, plan, t, x, tasks, cls_rhs, lim_pass, has_lim_pass);
+                classify_surfaces(integ, host, plan, t, x, tasks, cls_rhs, lim_pass, has_lim_pass,
+                                  cascade_ok, info_out != nullptr ? &info_out->surfaces : nullptr);
             any_changed = any_changed || cls_changed;
             rhs_changed = rhs_changed || cls_rhs;
             if (cls_changed)
@@ -1269,8 +1507,313 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
         }
     }
 
+    if (info_out != nullptr) {
+        for (const auto &[slot_id, ov] : slot_orig) {
+            const double nv = host.branch(slot_id);
+            if (!(nv == ov || (std::isnan(nv) && std::isnan(ov)))) {
+                info_out->changed_flips.push_back(
+                    HeldFlip{slot_id, nv, slot_in_rhs[slot_id], {}, {}});
+                info_out->changed_old.push_back(ov);
+                // Direct off-surface cascade flips (e.g. `mod_state`'s inner
+                // comparison after `b_mod` stepped) carry surface = -1 so they
+                // inherit the driving crossing's τ.
+                const bool is_direct = direct_changed_slots.count(slot_id) > 0;
+                info_out->changed_surface.push_back(is_direct ? -1 : slot_surface[slot_id]);
+            }
+        }
+    }
+
     host.sync_root_cells(t, x);
     return any_changed;
+}
+
+// ── Sensitivity helpers for rooted crossings (issue #2055 Part 2) ───────────
+
+// Computes sparse g_x · s_col + g_p[col] using crossing::dot_plus.
+crossing::Sum sparse_col_num(const std::vector<int> &sp, const std::vector<double> &gx,
+                             const double *s_col, double gp_col) {
+    const std::size_t m = sp.size();
+    std::vector<double> sv(m);
+    for (std::size_t i = 0; i < m; ++i)
+        sv[i] = s_col[sp[i]];
+    return crossing::dot_plus(gx.data(), sv.data(), m, gp_col);
+}
+
+// Whether two τ values agree to within rounding.
+bool taus_agree(double a, double b) {
+    if (!std::isfinite(a) || !std::isfinite(b))
+        return false;
+    if (a == b)
+        return true;
+    crossing::Sum d;
+    d.value = a - b;
+    d.scale = std::fabs(a) + std::fabs(b);
+    d.terms = (a != 0.0 ? 1 : 0) + (b != 0.0 ? 1 : 0);
+    return crossing::zero_to_within_rounding(d);
+}
+
+// Per-surface crossing-time information computed BEFORE flipping at a crossing.
+struct RootTauInfo {
+    int surface = -1;
+    bool has_rhs_jump = false;
+    bool reads_state = true;
+    bool grazing = false;
+    bool grazing_near_miss = false;
+    double sigma_t = 0.0; // location uncertainty tol_g / |gdot_before|
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    std::vector<double> tau; // size nc; NaN for moving columns at a grazing jump
+};
+
+// Evaluates g_x, g_t, g_p, gdot_before, checks exact & curvature/cubic-touch
+// grazing (#2055 comment 2 items 1 & 3), and computes τ = -(g_p + g_x·s⁻)/ġ⁻.
+RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan, int surface,
+                             bool grazing_near_miss, double t, double t_span, const double *x,
+                             const std::vector<double> &s_before,
+                             const std::vector<double> &f_before,
+                             const std::vector<double> &f_before_scale,
+                             const std::vector<std::size_t> &f_before_terms) {
+    const int n = integ.size();
+    const int nc = integ.columns();
+    const HeldRoot &root = plan.roots[static_cast<std::size_t>(surface)];
+    RootTauInfo out;
+    out.surface = surface;
+    out.reads_state = root.reads_state;
+    out.grazing_near_miss = grazing_near_miss;
+    for (const HeldRootSlot &sl : root.slots) {
+        if (sl.in_rhs && sl.is_jump) {
+            out.has_rhs_jump = true;
+            break;
+        }
+    }
+    host.eval_root_grad(surface, t, x, out.sp, out.gx, out.gt);
+    std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+    host.eval_root_gp(surface, t, x, gp);
+    if (static_cast<int>(gp.size()) < nc)
+        gp.resize(static_cast<std::size_t>(nc), 0.0);
+
+    out.tau.assign(static_cast<std::size_t>(nc), 0.0);
+
+    // Near-miss grazing dip (e.g. `graze_exact` undershooting by 1e-15): any
+    // column whose numerator has a nonzero term moves the graze.
+    if (grazing_near_miss) {
+        out.grazing = true;
+        for (int j = 0; j < nc; ++j) {
+            const double *sj = s_before.data() + static_cast<std::size_t>(j) * n;
+            const crossing::Sum num =
+                sparse_col_num(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
+            if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
+                out.tau[static_cast<std::size_t>(j)] = std::numeric_limits<double>::quiet_NaN();
+        }
+        return out;
+    }
+
+    const crossing::Sum gdot =
+        sparse_gdot(out.sp, out.gx, out.gt, f_before, f_before_scale, f_before_terms);
+    const bool exact_graze = !std::isfinite(gdot.value) || !std::isfinite(gdot.scale) ||
+                             crossing::zero_to_within_rounding(gdot);
+    bool near_graze = exact_graze;
+
+    const double tol_g = host.root_tol_g(surface, t, x, out.sp, out.gx);
+    if (!exact_graze && std::fabs(gdot.value) > 0.0) {
+        out.sigma_t = tol_g / std::fabs(gdot.value);
+        // #2055 comment 2 items 1 & 3: probe ġ along the old flow across ±δt
+        // (one rest-band of location uncertainty) to catch both slightly
+        // overshooting quadratic grazes (`graze_exact`) and cubic/higher-order
+        // touches (`g ∝ (t - t*)³`) whose ġ vanishes inside the uncertainty
+        // band, while staying invariant to linear/stiff transversal crossings.
+        if (out.has_rhs_jump && tol_g > 0.0) {
+            const double dt_unc =
+                std::min(held::kHeldRestBand * out.sigma_t, 0.1 * std::max(1.0, t_span));
+            if (dt_unc > 0.0) {
+                auto probe_gdot = [&](double dir, double &val) -> bool {
+                    const double tp = t + dir * dt_unc;
+                    std::vector<double> xp(static_cast<std::size_t>(n));
+                    for (int i = 0; i < n; ++i)
+                        xp[static_cast<std::size_t>(i)] =
+                            x[i] + dir * dt_unc * f_before[static_cast<std::size_t>(i)];
+                    std::vector<double> fp(static_cast<std::size_t>(n), 0.0);
+                    integ.flows(tp, xp.data(), fp.data());
+                    if (!all_finite(fp))
+                        return false;
+                    std::vector<int> spp;
+                    std::vector<double> gxp;
+                    double gtp = 0.0;
+                    host.eval_root_grad(surface, tp, xp.data(), spp, gxp, gtp);
+                    double gd = gtp;
+                    for (std::size_t k = 0; k < spp.size(); ++k)
+                        gd += gxp[k] * fp[static_cast<std::size_t>(spp[k])];
+                    if (!std::isfinite(gd))
+                        return false;
+                    val = gd;
+                    return true;
+                };
+                double gd_p = 0.0, gd_m = 0.0;
+                const bool ok_p = probe_gdot(+1.0, gd_p);
+                const bool ok_m = probe_gdot(-1.0, gd_m);
+                const double ag = std::fabs(gdot.value);
+                if ((ok_p &&
+                     (gd_p * gdot.value <= 0.0 || std::fabs(gd_p - gdot.value) >= 0.5 * ag)) ||
+                    (ok_m &&
+                     (gd_m * gdot.value <= 0.0 || std::fabs(gd_m - gdot.value) >= 0.5 * ag))) {
+                    near_graze = true;
+                }
+            }
+        }
+    }
+
+    out.grazing = near_graze;
+    for (int j = 0; j < nc; ++j) {
+        const double *sj = s_before.data() + static_cast<std::size_t>(j) * n;
+        const crossing::Sum num =
+            sparse_col_num(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
+        if (near_graze) {
+            if (num.terms > 0)
+                out.tau[static_cast<std::size_t>(j)] = std::numeric_limits<double>::quiet_NaN();
+            continue;
+        }
+        const double tv = -num.value / gdot.value;
+        out.tau[static_cast<std::size_t>(j)] =
+            std::isfinite(tv) ? tv : std::numeric_limits<double>::quiet_NaN();
+    }
+    return out;
+}
+
+// Saved record of a recently applied instant/root batch for D15 near-tie checks.
+struct RecentBatch {
+    bool valid = false;
+    double t = 0.0;
+    double band = 0.0;
+    std::vector<HeldFlip> orig_flips;
+    std::vector<HeldFlip> new_flips;
+    std::vector<int> surfaces; // empty for scheduled instants
+    std::vector<double> tau;   // representative per-column τ (size nc)
+    std::vector<bool> tau_unique;
+};
+
+// Tests whether flipping two disjoint sets of flips (cur_orig/cur_new vs
+// nbr_orig/nbr_new) commutes in f(t, x) and does not couple into each other's
+// rooted surface normal speeds. Adds order-dependent columns to `at_a_tie`.
+void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
+                    const std::vector<HeldFlip> &cur_orig, const std::vector<HeldFlip> &cur_new,
+                    const std::vector<int> &cur_surfaces, const std::vector<double> &cur_tau,
+                    const std::vector<HeldFlip> &nbr_orig, const std::vector<HeldFlip> &nbr_new,
+                    const std::vector<int> &nbr_surfaces, const std::vector<double> &nbr_tau,
+                    bool nbr_is_applied, std::vector<int> &at_a_tie) {
+    const int n = integ.size();
+    const int nc = integ.columns();
+    if (cur_new.empty() || nbr_new.empty() || nc == 0)
+        return;
+    // Skip if two groups touch overlapping slots (same switch crossing again).
+    std::unordered_set<int> cur_slots;
+    for (const HeldFlip &fl : cur_new)
+        cur_slots.insert(fl.slot);
+    for (const HeldFlip &fl : nbr_new) {
+        if (cur_slots.count(fl.slot))
+            return;
+    }
+    // Check if any column separates their τ values.
+    std::vector<int> sep_cols;
+    for (int j = 0; j < nc; ++j) {
+        const double tc = static_cast<std::size_t>(j) < cur_tau.size()
+                              ? cur_tau[static_cast<std::size_t>(j)]
+                              : 0.0;
+        const double tn = static_cast<std::size_t>(j) < nbr_tau.size()
+                              ? nbr_tau[static_cast<std::size_t>(j)]
+                              : 0.0;
+        if (!taus_agree(tc, tn))
+            sep_cols.push_back(j);
+    }
+    if (sep_cols.empty())
+        return;
+
+    // Evaluate all 4 corners (00, 10, 01, 11) of (cur, nbr) at (t, x), then
+    // restore the exact post-cur state.
+    auto eval_corner = [&](const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b,
+                           std::vector<double> &fout) {
+        host.flip(a);
+        host.flip(b);
+        bool dep_rhs = false;
+        if (host.n_roots() > 0)
+            host.update_dependents(t, x, dep_rhs);
+        integ.parameters_changed();
+        fout.assign(static_cast<std::size_t>(n), 0.0);
+        integ.flows(t, x, fout.data());
+    };
+    std::vector<double> f00, f10, f01, f11;
+    eval_corner(cur_orig, nbr_orig, f00);
+    eval_corner(cur_new, nbr_orig, f10);
+    eval_corner(cur_orig, nbr_new, f01);
+    eval_corner(cur_new, nbr_new, f11);
+    // Restore: cur is at cur_new; nbr is at nbr_new if already applied, else nbr_orig.
+    host.flip(cur_new);
+    host.flip(nbr_is_applied ? nbr_new : nbr_orig);
+    bool dep_rhs = false;
+    if (host.n_roots() > 0)
+        host.update_dependents(t, x, dep_rhs);
+    integ.parameters_changed();
+
+    // 1. Check direct coupling: does flipping nbr change gdot of cur_surfaces,
+    //    or does flipping cur change gdot of nbr_surfaces?
+    auto flow_changes_surface = [&](const std::vector<int> &surfs, const std::vector<double> &fa,
+                                    const std::vector<double> &fb) -> bool {
+        for (int r : surfs) {
+            if (r < 0 || static_cast<std::size_t>(r) >= plan.roots.size())
+                continue;
+            std::vector<int> sp;
+            std::vector<double> gx;
+            double gt = 0.0;
+            host.eval_root_grad(r, t, x, sp, gx, gt);
+            crossing::Sum diff;
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                const auto si = static_cast<std::size_t>(sp[k]);
+                const double ta = gx[k] * fa[si];
+                const double tb = gx[k] * fb[si];
+                diff.value += tb - ta;
+                diff.scale += std::fabs(ta) + std::fabs(tb);
+                if (ta != 0.0)
+                    ++diff.terms;
+                if (tb != 0.0)
+                    ++diff.terms;
+            }
+            if (!crossing::zero_to_within_rounding(diff))
+                return true;
+        }
+        return false;
+    };
+
+    const bool coupled = flow_changes_surface(cur_surfaces, f00, f01) ||
+                         flow_changes_surface(nbr_surfaces, f00, f10);
+
+    // 2. Check non-commutativity in f: (f00 - f10 - f01 + f11) != 0.
+    bool non_commuting = coupled;
+    if (!non_commuting) {
+        for (int i = 0; i < n; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (!std::isfinite(f00[ui]) || !std::isfinite(f10[ui]) || !std::isfinite(f01[ui]) ||
+                !std::isfinite(f11[ui])) {
+                non_commuting = true;
+                break;
+            }
+            crossing::Sum c;
+            c.value = (f00[ui] - f10[ui]) - (f01[ui] - f11[ui]);
+            c.scale =
+                std::fabs(f00[ui]) + std::fabs(f10[ui]) + std::fabs(f01[ui]) + std::fabs(f11[ui]);
+            c.terms = (f00[ui] != 0.0 ? 1 : 0) + (f10[ui] != 0.0 ? 1 : 0) +
+                      (f01[ui] != 0.0 ? 1 : 0) + (f11[ui] != 0.0 ? 1 : 0);
+            if (!crossing::zero_to_within_rounding(c)) {
+                non_commuting = true;
+                break;
+            }
+        }
+    }
+    if (non_commuting) {
+        for (int j : sep_cols) {
+            if (std::find(at_a_tie.begin(), at_a_tie.end(), j) == at_a_tie.end())
+                at_a_tie.push_back(j);
+        }
+    }
 }
 
 } // namespace
@@ -1279,6 +1822,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     if (t_out.empty())
         return;
     const double t0 = t_out.front();
+    const double t_last = t_out.back();
+    const double t_span = std::max(1.0, t_last - t0);
     const std::vector<Stop> stops = stops_of(plan, t0);
     const int n = integ.size();
     const int nc = integ.columns();
@@ -1309,8 +1854,45 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     if (has_roots) {
         bool rhs_ch = false;
         bool root_ch = false;
+        RootSettleInfo start_info;
         settle_roots(integ, host, plan, t0, integ.state(), {}, rhs_ch, root_ch, start_lim,
-                     has_start_lim);
+                     has_start_lim, /*allow_second_order_cascade=*/false,
+                     nc > 0 ? &start_info : nullptr);
+        // Contract G9 & D13: for a jumping surface starting on g == 0, refuse
+        // columns that move the state off the surface (g_p + g_x·s != 0) or
+        // that move gdot off 0 on a parked kind border (a = 0 / b = 0).
+        if (nc > 0) {
+            const double *s0 = integ.sensitivities();
+            std::vector<int> start_no_tau;
+            auto add_no_tau = [&](int j) {
+                if (std::find(start_no_tau.begin(), start_no_tau.end(), j) == start_no_tau.end())
+                    start_no_tau.push_back(j);
+            };
+            for (const SettledSurface &ss : start_info.surfaces) {
+                if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
+                    continue;
+                std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+                host.eval_root_gp(ss.surface, t0, integ.state(), gp);
+                if (static_cast<int>(gp.size()) < nc)
+                    gp.resize(static_cast<std::size_t>(nc), 0.0);
+                for (int j = 0; j < nc; ++j) {
+                    const double *sj = s0 + static_cast<std::size_t>(j) * n;
+                    const crossing::Sum num =
+                        sparse_col_num(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
+                    if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
+                        add_no_tau(j);
+                }
+                if (ss.parked) {
+                    std::vector<int> border_cols;
+                    host.eval_gdot_column_moves(ss.surface, t0, integ.state(), s0, ss.sp, ss.gx,
+                                                ss.gt, border_cols);
+                    for (int j : border_cols)
+                        add_no_tau(j);
+                }
+            }
+            if (!start_no_tau.empty())
+                host.refuse_columns(t0, {}, start_no_tau);
+        }
         if (has_start_lim)
             integ.set_restart_limit(t0, integ.state(), start_lim.data());
         if (rhs_ch || root_ch)
@@ -1324,16 +1906,418 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     if (!plan.branches.empty())
         check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr);
     if (has_roots)
-        host.check_rest(t0, t0, t_out.back(), integ.state(), false);
+        host.check_rest(t0, t0, t_last, integ.state(), false);
     host.row(0, t0, integ.state(), integ.sensitivities());
 
-    const double t_last = t_out.back();
     std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
     double t_prev_row = t0;
+    RecentBatch last_sched;
+    RecentBatch last_root;
 
-    // Applies scheduled stop `s` at `s.t`, returning whether a restart occurred.
-    auto apply_stop = [&](const Stop &s, const std::vector<RootHit> &extra_hits) {
+    // Applies a unified batch (optional scheduled stop `s` + located root hits
+    // `hits`) at `t_evt` when `has_roots && nc > 0` (contract G5, G7, D12, D15).
+    auto apply_rooted_columns_batch = [&](double t_evt, const Stop *sched_stop,
+                                          const std::vector<RootHit> &hits, double root_tol,
+                                          const Stop *next_sched_stop) {
+        const bool steps_on = t_evt < t_last;
+        const bool has_sched = sched_stop != nullptr && sched_stop->instant != nullptr &&
+                               !sched_stop->instant->flips.empty();
+        bool restart = (sched_stop != nullptr && sched_stop->pulse);
+
+        // 1. Capture pre-batch state: s⁻, f⁻ (with scale/terms), and old slot values.
+        const std::vector<double> s_before(
+            integ.sensitivities(),
+            integ.sensitivities() + static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+        std::vector<double> f_before(static_cast<std::size_t>(n), 0.0);
+        std::vector<double> f_before_scale(static_cast<std::size_t>(n), 0.0);
+        std::vector<std::size_t> f_before_terms(static_cast<std::size_t>(n), 0);
+        integ.flows_with_scale(t_evt, integ.state(), f_before.data(), f_before_scale.data(),
+                               f_before_terms.data());
+
+        // Check departing D8 refusals before flipping.
+        if (has_sched)
+            host.check_departing_instant_refusals(t_evt, integ.state(), *sched_stop->instant);
+        if (!hits.empty())
+            host.check_departing_refusals(t_evt, integ.state(), hits);
+
+        // 2. Compute τ for every located root hit (before any branch flips!).
+        std::map<int, RootTauInfo> hit_taus;
+        std::vector<int> extra_no_tau;
+        std::vector<int> extra_at_a_tie;
+        auto add_unique = [](std::vector<int> &v, int j) {
+            if (std::find(v.begin(), v.end(), j) == v.end())
+                v.push_back(j);
+        };
+        double max_sigma_t = 0.0;
+        bool has_real_hit = false;
+        for (const RootHit &h : hits) {
+            if (h.surface < 0 || h.surface >= host.n_roots())
+                continue;
+            if (hit_taus.find(h.surface) != hit_taus.end())
+                continue;
+            RootTauInfo rti =
+                compute_root_tau(integ, host, plan, h.surface, h.grazing_near_miss, t_evt, t_span,
+                                 integ.state(), s_before, f_before, f_before_scale, f_before_terms);
+            if (!h.grazing_near_miss) {
+                has_real_hit = true;
+                if (rti.reads_state && rti.sigma_t > max_sigma_t)
+                    max_sigma_t = rti.sigma_t;
+            }
+            // Refuse grazing jump columns even if the state bounces off the
+            // surface without flipping (e.g. `graze_exact`).
+            if (rti.has_rhs_jump && rti.grazing) {
+                for (int j = 0; j < nc; ++j) {
+                    if (!std::isfinite(rti.tau[static_cast<std::size_t>(j)]))
+                        add_unique(extra_no_tau, j);
+                }
+            }
+            hit_taus.emplace(h.surface, std::move(rti));
+        }
+        if (!has_sched && !has_real_hit) {
+            // Only grazing_near_miss hits arrived: refuse moving columns if any,
+            // otherwise continue without flipping or restarting.
+            if (!extra_no_tau.empty())
+                host.refuse_columns(t_evt, {}, extra_no_tau);
+            return;
+        }
+        if (!has_sched && has_real_hit)
+            host.check_rest(t_evt, t_prev_row, t_last, integ.state(), true);
+
+        // Snapshot scheduled flips' old values before flipping.
+        std::vector<HeldFlip> sched_orig;
+        std::vector<HeldFlip> sched_new;
+        bool sched_rhs = false;
+        if (has_sched) {
+            for (const HeldFlip &fl : sched_stop->instant->flips) {
+                HeldFlip of = fl;
+                of.value = host.branch(fl.slot);
+                sched_orig.push_back(std::move(of));
+                sched_new.push_back(fl);
+                if (fl.in_rhs)
+                    sched_rhs = true;
+            }
+            host.flip(sched_stop->instant->flips);
+            bool dep_rhs = false;
+            if (host.update_dependents(t_evt, integ.state(), dep_rhs))
+                sched_rhs = sched_rhs || dep_rhs;
+            integ.parameters_changed();
+        }
+
+        // 3. Classify & flip rooted surfaces (allowing second-order parked
+        //    cascades when a scheduled stop or primary root hit drove the batch).
+        bool root_rhs = false;
+        bool root_ch = false;
+        std::vector<double> lim;
+        bool has_lim = false;
+        RootSettleInfo settle_info;
+        const bool allow_cascade = has_sched || has_real_hit;
+        settle_roots(integ, host, plan, t_evt, integ.state(), hits, root_rhs, root_ch, lim, has_lim,
+                     allow_cascade, &settle_info);
+
+        // 4. Check coupled-SCC ties (G7/G9/D12, e.g. `joint_pair` and `coincident_state`):
+        //    even if one surface of a coupled SCC stayed on its old branch in
+        //    the joint G9 solution (`joint_pair` Row 1), separating their τ
+        //    changes which crosses first and thus the trajectory.
+        for (const SettledSurface &ss : settle_info.surfaces) {
+            if (!ss.was_coupled || ss.scc_surfaces.empty())
+                continue;
+            auto it_a = hit_taus.find(ss.surface);
+            if (it_a == hit_taus.end())
+                continue;
+            for (int peer : ss.scc_surfaces) {
+                if (peer <= ss.surface)
+                    continue;
+                auto it_b = hit_taus.find(peer);
+                if (it_b == hit_taus.end())
+                    continue;
+                if (!it_a->second.has_rhs_jump && !it_b->second.has_rhs_jump)
+                    continue;
+                for (int j = 0; j < nc; ++j) {
+                    const double ta = it_a->second.tau[static_cast<std::size_t>(j)];
+                    const double tb = it_b->second.tau[static_cast<std::size_t>(j)];
+                    if (!std::isfinite(ta) || !std::isfinite(tb)) {
+                        add_unique(extra_no_tau, j);
+                    } else if (!taus_agree(ta, tb)) {
+                        add_unique(extra_at_a_tie, j);
+                    }
+                }
+            }
+        }
+
+        // Determine the driving crossing's τ for any cascaded flip (parked
+        // cascade like `parked_on_surface` / `parked_zero_window`, or direct
+        // off-surface update like `mod_state`'s inner comparison).
+        auto driving_tau_for_col = [&](int j, bool &ambiguous) -> double {
+            ambiguous = false;
+            bool have = false;
+            double val = 0.0;
+            if (has_sched) {
+                for (const HeldFlip &fl : sched_new) {
+                    if (!fl.in_rhs)
+                        continue;
+                    const double t_fl = tau_of(fl, j);
+                    const double m_fl = moves_of(fl, j);
+                    const double rate = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
+                    if (!have) {
+                        val = rate;
+                        have = true;
+                    } else if (!taus_agree(val, rate)) {
+                        ambiguous = true;
+                    }
+                }
+            }
+            for (const auto &[surf, rti] : hit_taus) {
+                if (rti.grazing_near_miss)
+                    continue;
+                const double rate = rti.tau[static_cast<std::size_t>(j)];
+                if (!have) {
+                    val = rate;
+                    have = true;
+                } else if (!taus_agree(val, rate)) {
+                    ambiguous = true;
+                }
+            }
+            return have ? val : 0.0;
+        };
+
+        // Map surface -> SettledSurface for quick lookup of cascade status.
+        std::map<int, const SettledSurface *> settled_by_surf;
+        for (const SettledSurface &ss : settle_info.surfaces)
+            settled_by_surf[ss.surface] = &ss;
+
+        // 5. Build the unified batch flip list (scheduled + changed rooted flips).
+        HeldInstant batch;
+        batch.t = t_evt;
+        std::vector<double> batch_old;
+        if (has_sched) {
+            for (std::size_t idx = 0; idx < sched_new.size(); ++idx) {
+                batch.flips.push_back(sched_new[idx]);
+                batch_old.push_back(sched_orig[idx].value);
+            }
+        }
+        std::vector<HeldFlip> root_orig_flips;
+        std::vector<HeldFlip> root_new_flips;
+        std::vector<int> root_hit_surfaces;
+        for (const auto &[surf, rti] : hit_taus) {
+            if (!rti.grazing_near_miss)
+                root_hit_surfaces.push_back(surf);
+        }
+        for (std::size_t idx = 0; idx < settle_info.changed_flips.size(); ++idx) {
+            HeldFlip fl = settle_info.changed_flips[idx];
+            const double ov = settle_info.changed_old[idx];
+            const int surf = settle_info.changed_surface[idx];
+            // Determine whether this slot is a jump or a bend.
+            bool is_jump_slot = true;
+            if (surf >= 0 && surf < host.n_roots()) {
+                for (const HeldRootSlot &rsl : plan.roots[static_cast<std::size_t>(surf)].slots) {
+                    if (rsl.slot == fl.slot) {
+                        is_jump_slot = rsl.is_jump;
+                        break;
+                    }
+                }
+            } else {
+                // Direct off-surface cascade (e.g. `mod_state` inner switch):
+                // find its slot metadata.
+                for (const HeldRoot &r : plan.roots) {
+                    for (const HeldRootSlot &rsl : r.slots) {
+                        if (rsl.slot == fl.slot) {
+                            is_jump_slot = rsl.is_jump;
+                            break;
+                        }
+                    }
+                }
+            }
+            const auto s_it = settled_by_surf.find(surf);
+            const bool is_cascade =
+                (surf < 0) || (s_it != settled_by_surf.end() && s_it->second->from_parked_cascade);
+            std::vector<double> flip_tau(static_cast<std::size_t>(nc), 0.0);
+            if (is_cascade) {
+                for (int j = 0; j < nc; ++j) {
+                    bool amb = false;
+                    const double dt = driving_tau_for_col(j, amb);
+                    if (amb && fl.in_rhs && is_jump_slot)
+                        add_unique(extra_at_a_tie, j);
+                    flip_tau[static_cast<std::size_t>(j)] = dt;
+                }
+            } else {
+                auto ht = hit_taus.find(surf);
+                if (ht != hit_taus.end())
+                    flip_tau = ht->second.tau;
+            }
+            if (fl.in_rhs) {
+                fl.moves = flip_tau;
+                if (is_jump_slot)
+                    fl.tau = flip_tau;
+                else
+                    fl.tau.clear(); // Bend: s⁺ = s⁻ (G5)
+            }
+            HeldFlip of = fl;
+            of.value = ov;
+            root_orig_flips.push_back(std::move(of));
+            root_new_flips.push_back(fl);
+            batch.flips.push_back(std::move(fl));
+            batch_old.push_back(ov);
+        }
+
+        // Check comoving-frame requirements on moving rooted jumps/bends.
+        for (const HeldFlip &fl : root_new_flips) {
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc))
+                host.check_root_comoving(t_evt, fl.moves);
+        }
+
+        // 6. D15 near-tie check against adjacent scheduled instants and
+        //    different-surface recent root crossings.
+        if (has_real_hit && !root_new_flips.empty() && max_sigma_t > 0.0) {
+            const double band = std::max(root_tol, held::kHeldOrderBand * max_sigma_t);
+            std::vector<double> rep_tau(static_cast<std::size_t>(nc), 0.0);
+            for (const HeldFlip &fl : root_new_flips) {
+                if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc)) {
+                    rep_tau = fl.moves;
+                    break;
+                }
+            }
+            // Check against previous scheduled instant.
+            if (last_sched.valid && t_evt > last_sched.t && t_evt - last_sched.t <= band) {
+                check_d15_pair(integ, host, plan, t_evt, integ.state(), root_orig_flips,
+                               root_new_flips, root_hit_surfaces, rep_tau, last_sched.orig_flips,
+                               last_sched.new_flips, {}, last_sched.tau,
+                               /*nbr_is_applied=*/true, extra_at_a_tie);
+            }
+            // Check against next scheduled instant ahead.
+            if (next_sched_stop != nullptr && next_sched_stop->instant != nullptr &&
+                !next_sched_stop->instant->flips.empty() && next_sched_stop->t > t_evt &&
+                next_sched_stop->t - t_evt <= band) {
+                std::vector<HeldFlip> ns_orig, ns_new;
+                std::vector<double> ns_tau(static_cast<std::size_t>(nc), 0.0);
+                bool ns_has_tau = false;
+                for (const HeldFlip &fl : next_sched_stop->instant->flips) {
+                    HeldFlip of = fl;
+                    of.value = host.branch(fl.slot);
+                    ns_orig.push_back(std::move(of));
+                    ns_new.push_back(fl);
+                    if (!ns_has_tau && fl.in_rhs) {
+                        for (int j = 0; j < nc; ++j)
+                            ns_tau[static_cast<std::size_t>(j)] = tau_of(fl, j);
+                        ns_has_tau = true;
+                    }
+                }
+                if (ns_has_tau) {
+                    check_d15_pair(integ, host, plan, t_evt, integ.state(), root_orig_flips,
+                                   root_new_flips, root_hit_surfaces, rep_tau, ns_orig, ns_new, {},
+                                   ns_tau, /*nbr_is_applied=*/false, extra_at_a_tie);
+                }
+            }
+            // Check against previous different-surface root crossing.
+            if (last_root.valid && t_evt > last_root.t &&
+                t_evt - last_root.t <= std::max(band, last_root.band)) {
+                bool same_surface = false;
+                for (int r : root_hit_surfaces) {
+                    if (std::find(last_root.surfaces.begin(), last_root.surfaces.end(), r) !=
+                        last_root.surfaces.end()) {
+                        same_surface = true;
+                        break;
+                    }
+                }
+                if (!same_surface) {
+                    check_d15_pair(integ, host, plan, t_evt, integ.state(), root_orig_flips,
+                                   root_new_flips, root_hit_surfaces, rep_tau, last_root.orig_flips,
+                                   last_root.new_flips, last_root.surfaces, last_root.tau,
+                                   /*nbr_is_applied=*/true, extra_at_a_tie);
+                }
+            }
+        }
+
+        // 7. Compute f⁺ and jump the columns once for the whole batch (G5, G7).
+        const bool any_rhs = sched_rhs || root_rhs;
+        Jump jump(integ, host, batch);
+        const bool jumps = jump.any() || !extra_at_a_tie.empty() || !extra_no_tau.empty();
+
+        if (!batch.flips.empty() && jumps) {
+            std::vector<HeldFlip> leaves = batch.flips;
+            for (std::size_t idx = 0; idx < leaves.size(); ++idx)
+                leaves[idx].value = batch_old[idx];
+            host.require_finite_before(t_evt, integ.state(), f_before.data(), leaves);
+            jump.seed(s_before, f_before, batch_old);
+        }
+
+        std::vector<double> s_after;
+        if ((steps_on && (any_rhs || root_ch)) || jumps) {
+            if (has_lim) {
+                f = lim;
+            } else {
+                integ.flows(t_evt, integ.state(), f.data());
+                if (has_sched && !all_finite(f))
+                    land_clocks(integ, host, *sched_stop->instant, t_evt, f);
+            }
+            host.require_finite(t_evt, integ.state(), f.data(), nullptr);
+            restart = true;
+        } else if (has_sched && sched_rhs && !sched_stop->instant->clocks.empty()) {
+            integ.flows(t_evt, integ.state(), f.data());
+            if (!all_finite(f))
+                land_clocks(integ, host, *sched_stop->instant, t_evt, f);
+        }
+
+        if (jumps) {
+            if (batch.flips.empty()) {
+                host.refuse_columns(t_evt, extra_at_a_tie, extra_no_tau);
+            }
+            s_after = jump.after(t_evt, integ.state(), f, extra_at_a_tie, extra_no_tau);
+        }
+        if (steps_on && (any_rhs || root_ch)) {
+            check_flows(t_evt, jumps ? s_after.data() : integ.sensitivities(),
+                        has_lim ? &lim : nullptr);
+        }
+        if (restart) {
+            if (s_after.empty())
+                s_after = s_before;
+            integ.restart(t_evt, integ.state(), s_after.data());
+            if (has_lim)
+                integ.set_restart_limit(t_evt, integ.state(), lim.data());
+        }
+
+        // 8. Record recent batches for subsequent D15 checks.
+        if (has_sched && sched_rhs) {
+            last_sched.valid = true;
+            last_sched.t = t_evt;
+            last_sched.band = 0.0;
+            last_sched.orig_flips = std::move(sched_orig);
+            last_sched.new_flips = std::move(sched_new);
+            last_sched.surfaces.clear();
+            last_sched.tau.assign(static_cast<std::size_t>(nc), 0.0);
+            for (const HeldFlip &fl : last_sched.new_flips) {
+                if (fl.in_rhs) {
+                    for (int j = 0; j < nc; ++j)
+                        last_sched.tau[static_cast<std::size_t>(j)] = tau_of(fl, j);
+                    break;
+                }
+            }
+        }
+        if (has_real_hit && !root_new_flips.empty() && max_sigma_t > 0.0) {
+            last_root.valid = true;
+            last_root.t = t_evt;
+            last_root.band = std::max(root_tol, held::kHeldOrderBand * max_sigma_t);
+            last_root.orig_flips = std::move(root_orig_flips);
+            last_root.new_flips = std::move(root_new_flips);
+            last_root.surfaces = std::move(root_hit_surfaces);
+            last_root.tau.assign(static_cast<std::size_t>(nc), 0.0);
+            for (const HeldFlip &fl : last_root.new_flips) {
+                if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc)) {
+                    last_root.tau = fl.moves;
+                    break;
+                }
+            }
+        }
+    };
+
+    // Applies scheduled stop `s` at `s.t`.
+    auto apply_stop = [&](const Stop &s, const std::vector<RootHit> &extra_hits,
+                          double root_tol = 0.0) {
+        if (has_roots && nc > 0) {
+            const Stop *next_s = (k + 1 < stops.size()) ? &stops[k + 1] : nullptr;
+            apply_rooted_columns_batch(s.t, &s, extra_hits, root_tol, next_s);
+            return;
+        }
         const bool steps_on = s.t < t_last;
         bool restart = s.pulse;
         std::vector<double> s_after;
@@ -1375,7 +2359,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             bool root_rhs = false;
             bool root_ch = false;
             settle_roots(integ, host, plan, s.t, integ.state(), extra_hits, root_rhs, root_ch, lim,
-                         has_lim);
+                         has_lim, /*allow_second_order_cascade=*/true);
             if (steps_on && (root_rhs || root_ch)) {
                 check_flows(s.t,
                             nc > 0 ? (s_after.empty() ? integ.sensitivities() : s_after.data())
@@ -1453,8 +2437,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 const double t_root = integ.time();
                 // If a scheduled stop shares this exact instant, apply them as one batch (G7).
                 if (k < stops.size() && stops[k].t == t_root) {
-                    apply_stop(stops[k], adv.hits);
+                    apply_stop(stops[k], adv.hits, adv.root_tol);
                     ++k;
+                    if (t_root == tout && (k >= stops.size() || stops[k].t > tout))
+                        break;
+                    continue;
+                }
+                if (nc > 0) {
+                    const Stop *next_s = (k < stops.size()) ? &stops[k] : nullptr;
+                    apply_rooted_columns_batch(t_root, nullptr, adv.hits, adv.root_tol, next_s);
                     if (t_root == tout && (k >= stops.size() || stops[k].t > tout))
                         break;
                     continue;
@@ -1470,7 +2461,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 std::vector<double> lim;
                 bool has_lim = false;
                 settle_roots(integ, host, plan, t_root, integ.state(), adv.hits, root_rhs, root_ch,
-                             lim, has_lim);
+                             lim, has_lim, /*allow_second_order_cascade=*/true);
                 if (steps_on && (root_rhs || root_ch)) {
                     check_flows(t_root, nullptr, has_lim ? &lim : nullptr);
                     integ.restart(t_root, integ.state(), nullptr);

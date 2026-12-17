@@ -4046,11 +4046,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
              py::arg("species"), py::arg("expr"))
         .def_readwrite("species", &bngsim::HeldPartial::species)
         .def_readwrite("expr", &bngsim::HeldPartial::expr);
+    py::class_<bngsim::HeldParamPartial>(m, "HeldParamPartial")
+        .def(py::init<>())
+        .def(py::init([](int column, std::string expr) {
+                 return bngsim::HeldParamPartial{column, std::move(expr)};
+             }),
+             py::arg("column"), py::arg("expr"))
+        .def_readwrite("column", &bngsim::HeldParamPartial::column)
+        .def_readwrite("expr", &bngsim::HeldParamPartial::expr);
     py::class_<bngsim::HeldRootSlot>(m, "HeldRootSlot")
         .def(py::init<>())
         .def_readwrite("slot", &bngsim::HeldRootSlot::slot)
         .def_readwrite("switch_id", &bngsim::HeldRootSlot::switch_id)
         .def_readwrite("in_rhs", &bngsim::HeldRootSlot::in_rhs)
+        .def_readwrite("is_jump", &bngsim::HeldRootSlot::is_jump)
         .def_readwrite("sign", &bngsim::HeldRootSlot::sign)
         .def_readwrite("holds", &bngsim::HeldRootSlot::holds)
         .def_readwrite("surface_kind", &bngsim::HeldRootSlot::surface_kind)
@@ -4063,12 +4072,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("residual_expr", &bngsim::HeldRoot::residual_expr)
         .def_readwrite("gt_expr", &bngsim::HeldRoot::gt_expr)
         .def_readwrite("gx", &bngsim::HeldRoot::gx)
+        .def_readwrite("gp", &bngsim::HeldRoot::gp)
         .def_readwrite("surface_kind", &bngsim::HeldRoot::surface_kind)
         .def_readwrite("knots", &bngsim::HeldRoot::knots)
         .def_readwrite("slots", &bngsim::HeldRoot::slots)
         .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
         .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
-        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions);
+        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions)
+        .def_readwrite("grad_complete", &bngsim::HeldRoot::grad_complete)
+        .def_readwrite("gp_complete", &bngsim::HeldRoot::gp_complete);
     py::class_<bngsim::HeldDependent>(m, "HeldDependent")
         .def(py::init<>())
         .def(py::init([](int slot, bool in_rhs, std::string probe_expr) {

@@ -493,6 +493,7 @@ of them.
 | `kHeldScreenGolden` (`src/held_engine.hpp`) | 24 golden-section iterations (`φ⁻¹^24 ≈ 1e-5` of one screen subinterval) | D14's refinement around the deepest interior screen point when a narrow dip crosses 0 between two adjacent screen points (e.g. `graze_close`) | **derived**: 24 golden-section steps narrow the bracket around a local extremum to `((√5−1)/2)^24 ≈ 9.6e-6` of the subinterval (matching today's `kGolden`) | #2055 (phase 3.8): D14 narrow-dip screen (`graze_close`) | **pinned** against a fall: `test_held_state_switches.py::test_pin_kHeldScreenGolden` (a razor-thin parabolic dip of width `1e-4` inside a step of width `~1.0`, `~1/600` of a screen subinterval, requiring golden-section refinement to bracket) | new; replaces `kGolden` |
 | `kHeldRootTolUlps` (`src/held_engine.hpp`) | 100·ε of `abs(t) + abs(h)` | Root-location bracket width for D14 bisection and G7 coincident-root gathering | **derived**: matches CVODES's own root-finder bracket `cv_ttol = 100 * uround * (|t| + |h|)` in `cvodes.c` | #2055 (phase 3.8): G7 coincident state crossings and D14 bisection | **pinned** against a fall: `test_held_state_switches.py::test_pin_kHeldRootTolUlps` (two coupled switches crossing `40·ε` apart at `t* = 0.5`, which G7 gathers into one D16 corner only while `kHeldRootTolUlps` covers the gap) | new; replaces `kEventRootSlack` and `kStateSwitchTauAgreeTol` for state roots |
 | `kHeldRestBand` (`src/held_engine.hpp`) | 4 tolerance bands (`4 · √N` in WRMS norm, matching `kStateSwitchResolveMargin`) | G9's #1548 rest test: refuses a state that comes to rest within the band of a jumping surface where both sides hold it still | **derived**: matches today's `kStateSwitchResolveMargin` (`4 · √N` tolerance bands for N species) | #2055 (phase 3.8): G9 rest refusal (`#1548`) | **pinned** both ways: `test_held_state_switches.py::test_pin_kHeldRestBand` (at `4·√2·(1e-8·10+1e-10) ≈ 5.66e-7`, refuses `dl = 2e-7` inside the band and allows `dl = 2e-6` outside it) | new; carries #1548's rest band in the held engine |
+| `kHeldOrderBand` (`src/held_engine.hpp`) | 100 crossing-time uncertainties (`100 · σ_t`, where `σ_t = tol_g / |ġ⁻|`, matching `kOrderWindowTolerances`) | D15's order-tie band on the held engine: when a state crossing falls within `kHeldOrderBand · σ_t` of a scheduled stop or another coupled state crossing, the two are tested for 4-corner commutativity and surface coupling, and columns whose crossing order is undecided are refused by name | **derived**: matches today's `kOrderWindowTolerances` (= 100); on a decaying state (`X(0) = 10` crossing `th = 1`), CVODES's crossing-time error reaches ~30·σ_t at rtol 1e-12 when a non-state column (`thr`, `th`) is requested alone (#2093), so 100 gives >3x headroom while staying inside the suite's `TIE_BAND = 1e-4` | #2055 (phase 3.8 Part 2): D15 near-tie and exact-tie column refusals (`state_time_and`, `state_time_sum`) | **pinned** both ways: `test_held_state_columns.py::test_pin_kHeldOrderBand` (at `rtol = 1e-8`, `σ_t = 2.02e-8`, refuses `dthr = 1e-6` inside `100·σ_t` and returns exact `dV/dthr = -2` at `dthr = 4e-6` outside it) | new; replaces `kOrderWindowTolerances`, `kOrderTighten`, and `kOrderConfirmMargin` on the held engine |
 
 `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` sit at 1e-8 and 1e-6 of
 the same terms, about 4.5e7 and 4.5e9 ulps, set for factors that were
@@ -515,23 +516,18 @@ What the rule does not catch:
   `X = k1/k2`), the 1-ulp cancellation residual now reads as zero to within
   rounding. Cancellations nested inside nonlinear subexpressions (e.g. inside
   `sin(...)` or `exp(...)`) remain outside the additive term sum.
-- **A speed just past the bound keeps few of τ's digits.** τ divides by ġ⁻, so
-  its relative error is about the bound over |ġ⁻|. Two terms of about 1 whose
-  true speed is 14·ε, each factor 8·ε off, compute as 38·ε: the crossing reads
-  as transversal, and with a numerator of 1, τ comes back −1/(38·ε) ≈ −1.19e14
-  for −1/(14·ε) ≈ −3.22e14, unrefused. The rule
-  decides the crossing's kind, not whether τ is resolved; how near grazing a
-  column may come before it is refused is left open, as is the run's own error
-  in ġ⁻, which is of the order of its tolerance, not of ε.
-- **A speed that is small without canceling.** Where `ġ` itself passes through
-  0 at the surface, as at a cubic touch (g ∝ (t − t*)³ along the run) or a flow
-  that vanishes as it crosses, a crossing located a hair past the surface has a
-  `ġ⁻` the size of its one term, so it reads as transversal, with a large τ
-  where the crossing time has no derivative:
-  `test_a_cubic_touch_located_past_it_is_read_as_transversal`, 64 ulps past it.
-  The record has no measure of how far `ġ` moves across the root finder's
-  bracket. Catching this would need `ġ` at the bracket's near end too, which the
-  contract's record does not hold.
+- **A speed just past the bound keeps few of τ's digits**, and **a speed that
+  is small without canceling** (such as a cubic touch `g ∝ (t − t*)³ + p` at
+  `p = 0`, where `ġ` itself passes through 0 at the surface so a crossing
+  located a hair past the surface reads as transversal with a large `τ` where
+  the crossing time has no derivative): `test_a_cubic_touch_located_past_it_is_read_as_transversal`
+  exercises the bare record 64 ulps past the touch. In #2055 Part 2 (comment 2
+  items 1 & 3), `compute_root_tau` in `src/held_engine.cpp` guards jumping
+  surfaces on sensitivity runs by probing `ġ` across `±kHeldRestBand·σ_t`
+  around the located crossing: when `|ġ|` vanishes or drops across the
+  tolerance bracket (near-grazing or cubic touch), columns whose numerator
+  moves the surface are refused by name (`sens.refused_for_parameters`) while
+  non-moving columns and continuous bends still return.
 - **How far the state is from the surface.** The rule reads speeds only; g's
   own value at a located crossing is G3's and G9's to judge.
 

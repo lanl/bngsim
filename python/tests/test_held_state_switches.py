@@ -1,9 +1,8 @@
-"""Phase 3.8 (#2055 Part 1): state switches and unbracketable time switches
+"""Phase 3.8 (#2055): state switches and unbracketable time switches
 (``root_on_t``, contract D11 (a)) in the held engine (``switches='held'``).
 
-Plain runs only; forward-sensitivity columns on models with state switches or
-``root_on_t`` time switches remain refused by name (``held.state_switch`` /
-``held.time_root``) until Part 2.
+Covers plain runs across G7/G8/G9/D11/D14/D16 and tolerance pins; forward-
+sensitivity column tests live in ``test_held_state_columns.py``.
 """
 
 from __future__ import annotations
@@ -712,11 +711,12 @@ end
     )
 
 
-# ── Sensitivity refusal, zero-SymPy, and round trips ────────────────────────
+# ── Initial-condition sensitivities, zero-SymPy, and round trips ────────────
 
 
-def test_sensitivities_ic_on_state_switch_refused_by_name(tmp_path):
-    """Initial-condition sensitivities on a state switch are refused by name."""
+def test_sensitivities_ic_on_state_switch_matches_closed_form(tmp_path):
+    """Initial-condition sensitivities on a state switch deliver the saltation
+    jump at t* = ln(1 / 0.5) = ln(2) (#2055 Part 2)."""
     model = _load_net(
         tmp_path,
         """\
@@ -740,9 +740,15 @@ begin groups
 end groups
 """,
     )
-    with pytest.raises(NotSupportedError) as err:
-        _sim(model, sensitivity_ic=["X()"]).run(t_span=(0.0, 2.0), n_points=5)
-    assert err.value.code == "held.state_switch"
+    res = _sim(model, sensitivity_ic=["X()"]).run(t_span=(0.0, 2.0), n_points=5, **TIGHT)
+    t = np.asarray(res.time)
+    t_star = math.log(2.0)
+    exact_dx_dx0 = np.exp(-t)
+    exact_dy_dx0 = np.where(t > t_star, -1.0, 0.0)
+    np.testing.assert_allclose(np.asarray(res.sensitivities_ic)[:, 0, 0], exact_dx_dx0, rtol=1e-7)
+    np.testing.assert_allclose(
+        np.asarray(res.sensitivities_ic)[:, 1, 0], exact_dy_dx0, rtol=1e-7, atol=1e-7
+    )
 
 
 def test_zero_sympy_imported_for_held_state_and_time_root_runs(tmp_path):
