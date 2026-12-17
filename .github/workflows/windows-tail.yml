@@ -113,6 +113,10 @@ on:
       - "src/rulemonkey_simulator.cpp"
       - "third_party/rulemonkey/**"
       - "include/bngsim/platform_compat.hpp"
+      # Issue #2367 — the loader every compiled library this leg runs goes
+      # through (LoadLibraryA / GetProcAddress here); its Windows half compiles
+      # only on Windows.
+      - "include/bngsim/dynamic_library.hpp"
       - "python/tests/test_codegen*.py"
       - "python/tests/test_rulemonkey.py"
       - "python/tests/test_jacobian_c_emitter.py"
