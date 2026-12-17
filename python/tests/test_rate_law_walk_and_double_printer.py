@@ -128,7 +128,6 @@ def _scope():
         clocks={},
         clock_symbols=frozenset({"time", "time()"}),
         param_names=(),
-        param_pats={},
         primary_names=frozenset(),
         param_idx={},
         values=(),

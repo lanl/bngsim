@@ -2002,7 +2002,6 @@ def _scope_over(**values):
         clocks={},
         clock_symbols=clocks,
         param_names=tuple(values),
-        param_pats={},
         primary_names=frozenset(values),
         param_idx={k: i for i, k in enumerate(values)},
         values=tuple(values.values()),

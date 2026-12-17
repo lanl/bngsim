@@ -406,7 +406,6 @@ def _solve(cond: str, t_end: float) -> float | None:
         clocks={},
         clock_symbols=frozenset({"time", "time()"}),
         param_names=(),
-        param_pats={},
         primary_names=frozenset(),
         param_idx={},
         values=(),
