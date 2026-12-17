@@ -15,13 +15,12 @@ A statement is left out where its form makes it layout and nothing else:
 
 * ``model.layout = ...``, ``model.layout.W = ...`` and
   ``model.autolayout.W = ...``;
-* ``species.W = ...``, ``reaction.W = ...`` and ``compartment.W = ...``, the
-  defaults for every element of a kind;
 * a dotted name, one of whose parts after the first is a layout word
   (``position``, ``size``, ``color``, ``fontSize`` and the rest of
   libantimony's list, or one with an alias number, ``position2``) or a part of
   a reaction arc (``b1``, ``species_end``, ``arc2``), set to a number, a
-  vector, a quoted text or a word, or given a display name.
+  vector, a quoted text or a word, or given a display name. The defaults for
+  every element of a kind (``species.color = "red"``) take this form too.
 
 The last form is layout only where the first part is no submodule: in a model
 built from submodules, ``A.x = 5`` sets parameter ``x`` of submodule ``A``.
@@ -80,13 +79,12 @@ _VALUE = (
 )
 _DOT = r"\s*\.\s*"
 _MODEL_LAYOUT = re.compile(rf"model{_DOT}(?i:layout|autolayout)(?:{_DOT}{_IDENT})?\s*=\s*{_VALUE}")
-_KIND_DEFAULT = re.compile(rf"(?:species|reaction|compartment){_DOT}{_IDENT}\s*=\s*{_VALUE}")
 _ELEMENT = re.compile(
     rf"({_IDENT}(?:{_DOT}(?:{_IDENT}|-{{2,}}))+)(?:\s*=\s*{_VALUE}|\s+is\s+{_TEXT})"
 )
 # A cheap first look: no statement is layout in a text where none of these is.
 _MAYBE = re.compile(
-    r"\b(?:model|species|reaction|compartment)\s*\.|\.\s*(?:"
+    r"\bmodel\s*\.|\.\s*(?:"
     + "|".join(sorted(_LAYOUT_WORDS))
     + r"|species_end|rxn_end|b[12]|arc[0-9]|seg[0-9])",
     re.IGNORECASE,
@@ -163,7 +161,7 @@ def _layout_part(part: str) -> bool:
 def is_layout(code: str) -> bool:
     """Whether a statement (its code, without comments) is layout and nothing else."""
     code = code.strip()
-    if _MODEL_LAYOUT.fullmatch(code) or _KIND_DEFAULT.fullmatch(code):
+    if _MODEL_LAYOUT.fullmatch(code):
         return True
     m = _ELEMENT.fullmatch(code)
     if m is None:
@@ -181,8 +179,7 @@ def without_layout(text: str, *, from_file: bool = False) -> str | None:
     file from the folder of the file that imports it, and a text read from a
     string has no folder.
     """
-    if "\x00" in text or not _MAYBE.search(text):
-        # libantimony takes a string up to its first NUL byte.
+    if not _MAYBE.search(text):
         return None
     spans = []
     for start, end, code in _statements(text):

@@ -79,6 +79,7 @@ def test_each_statement_libantimony_writes_for_a_layout_is_layout(statement):
     [
         "A.k = 5",  # a submodule's parameter
         "S1.sboTerm = 252",
+        "x.sboTerm = 252",  # a species named like a layout word
         "k.mean = 3",  # an uncertainty
         "model.conversionFactor = cf",
         "model.sboTerm = 4",
@@ -132,13 +133,23 @@ def test_a_continued_line_is_one_statement():
     [
         "// S1.position = {1, 2}\n",
         "# S1.position = {1, 2}\n",
+        "// old; S1.position = {1, 2}\n",
+        "# old; S1.position = {1, 2}\n",
         "/* S1.position = {1, 2}\n S1.size = {3, 4} */\n",
+        "/* old\nS1.position = {1, 2}\n*/\n",
         "model notes ```\nS1.position = {1, 2}\n```\n",
         'S1 is "S1.position = {1, 2}"\n',
     ],
 )
 def test_layout_in_a_comment_or_a_text_is_left_alone(text):
     assert without_layout(text) is None
+
+
+def test_a_quote_without_a_partner_on_its_line_ends_with_the_line():
+    """libantimony's lexer reads such a quote as a character, so the next line
+    is a statement of its own."""
+    text = 'k = 3 "\nS1.position = {1, 2}\n'
+    assert without_layout(text) == 'k = 3 "\n' + " " * 20 + "\n"
 
 
 def test_a_file_that_imports_another_is_not_rewritten():
@@ -207,6 +218,14 @@ def test_a_file_with_layout_builds_the_model_it_built_before(tmp_path):
     model = bngsim.Model.from_antimony(path)
     _same_model(model, _as_written(text))
     assert model.describe()["source"]["path"] == str(path)
+
+
+def test_a_file_that_is_not_utf8_is_read_as_written(tmp_path):
+    pytest.importorskip("antimony")
+    text = "// caf\u00e9\n" + MODEL.format(layout=LAYOUT)
+    path = tmp_path / "latin1.ant"
+    path.write_bytes(text.encode("latin-1"))
+    _same_model(bngsim.Model.from_antimony(path), _as_written(text))
 
 
 def test_the_sbml_read_from_a_file_with_layout_carries_none(tmp_path):
