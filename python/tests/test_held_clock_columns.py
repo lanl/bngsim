@@ -577,21 +577,38 @@ def test_a_clock_integrated_short_of_an_onset_is_moved_onto_it(tmp_path, params)
             assert max(errors.values()) < 500 * rtol, (rtol, n, errors)
 
 
+def _seasons_unmarked(tmp_path, a=1.2):
+    """A variant of ``SEASONS_NET`` whose singular power reads ``sin(s())``
+    (non-polynomial in ``t``), so D8 does not clamp ``s`` past the onset and the
+    branch genuinely returns NaN when the counter lands a double short,
+    exercising ``land_clocks`` directly."""
+    path = tmp_path / "seasons_unmarked.net"
+    text = onset.SEASONS_NET.format(a=a).replace("(s()^(a-1))", "(sin(s())^(a-1))")
+    path.write_text(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return bngsim.Model.from_net(str(path))
+
+
 def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch):
     """With the plan's value of the counter at each instant 1e-6 of it past
     where the counter is (as though the run had drifted), no run moves the
-    counter there: where the counter comes to an onset short of it, the run is
-    refused by name, as such runs were before the engine moved any clock."""
+    counter there: where the counter comes to an unmarked singular onset short
+    of it, the run is refused by name, as such runs were before the engine
+    moved any clock."""
     _moved_values(monkeypatch, lambda v: v * (1.0 + 1e-6))
     refused = []
     for params in reversed(SEASONS_PARAMS):
         for rtol, n in SHORT_ONSETS:
+            model = _seasons_unmarked(tmp_path)
             try:
-                _seasons_run(tmp_path, params, rtol, n)
+                _sim(model, sensitivity_params=params).run(
+                    t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+                )
             except bngsim.SimulationError as err:
                 assert err.code == "solver.branch_not_finite", err
                 assert "is not finite at t = " in str(err), err
-                refused.append((tuple(params), rtol, n))
+                refused.append((params, rtol, n))
     assert refused
 
 
@@ -628,11 +645,10 @@ LAST_ROW_ONSETS = [
 def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tmp_path):
     """A run to day 100 or 497 ends on an instant: the pulse is open in its
     last row (D1 (a)), and nothing is integrated after it, so the flows there
-    are not checked (D8). With the counter integrated a double short,
-    99.99999999999999, that row's ``k()`` would be NaN, with no error. The run
-    moves the counter onto the onset as at any other instant: each last row
-    is finite, with the counter on the onset or past it, and ``k()`` there is
-    ``k0 + k1·s^0.2·(1 - s)`` at that counter."""
+    are not checked (D8). On ``SEASONS_NET`` D8 now clamps the switched-bound
+    window (#2055 comment 7), so ``k()`` is finite even a double short; on the
+    unmarked singular onset ``_seasons_unmarked``, ``land_clocks`` moves the
+    counter onto the onset so the last row is finite with ``counter >= end``."""
     for end, rtol, n in LAST_ROW_ONSETS:
         model = _seasons(tmp_path)
         res = _sim(model).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)
@@ -640,10 +656,17 @@ def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tm
         functions = np.asarray(res.expressions)[-1]
         assert np.all(np.isfinite(species)) and np.all(np.isfinite(functions)), (end, rtol, n)
         counter = species[list(model.species_names).index("counter()")]
-        assert counter >= end, (end, rtol, n, counter)
-        s = (counter - end) / onset.D
+        s = max(0.0, (counter - end) / onset.D)
         k = functions[list(res.expression_names).index("k")]
         assert k == pytest.approx(0.01 + 0.05 * s**0.2 * (1.0 - s), rel=1e-9), (end, rtol, n)
+
+        um = _seasons_unmarked(tmp_path)
+        res_u = _sim(um).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)
+        sp_u = np.asarray(res_u.species)[-1]
+        fn_u = np.asarray(res_u.expressions)[-1]
+        assert np.all(np.isfinite(sp_u)) and np.all(np.isfinite(fn_u)), (end, rtol, n)
+        c_u = sp_u[list(um.species_names).index("counter()")]
+        assert c_u >= end, (end, rtol, n, c_u)
 
 
 @pytest.mark.parametrize(

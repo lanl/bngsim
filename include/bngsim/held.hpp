@@ -1,14 +1,18 @@
 // bngsim/include/bngsim/held.hpp — what a held run is told before it starts
 //
-// Issue #2052, phase 3.5 of the integrator refactor (#1781). A held run
-// integrates the held copy of a model (issue #2051), whose switches read one
-// branch slot each, and flips a slot only at the instants its plan lists. The
-// plan is worked out before the run from the model's crossing schedule (issue
-// #2050) at the run's parameter values: see python/bngsim/_held_engine.py and
+// Issue #2052, phase 3.5 of the integrator refactor (#1781), extended by issue
+// #2055 (phase 3.8) for state switches and unbracketable time switches
+// (contract D11 (a)). A held run integrates the held copy of a model (issue
+// #2051), whose switches read one branch slot each, and flips a slot only at
+// the instants its plan lists or at a located root crossing. The plan is worked
+// out before the run from the model's crossing schedule (issue #2050) and
+// switch table (issue #1922): see python/bngsim/_held_engine.py and
 // docs/development/held-engine.md.
 
 #pragma once
 
+#include <cstdint>
+#include <string>
 #include <vector>
 
 namespace bngsim {
@@ -60,9 +64,90 @@ struct HeldInstant {
     std::vector<double> clock_values;
 };
 
+// How a rooted switch's surfaces are placed over its residual u (issue #2055,
+// from #1922's switch table).
+enum class HeldSurfaceKind : std::uint8_t {
+    Zero,         // single surface g = 0
+    Floor,        // floor(u): cell [k, k+1)
+    Ceil,         // ceil(u): cell (k-1, k]
+    Trunc,        // trunc(u), frac(u), mod(a, m): continuous at 0; (-1, 1) for 0
+    HalfIntegers, // round(u), rint(u), roundn(u, n): cells (k-0.5, k+0.5)
+    Knots,        // table(u): cells split by sorted knots
+};
+
+// How a single-surface (HeldSurfaceKind::Zero) switch behaves at g = 0.
+enum class HeldHolds : std::uint8_t {
+    Gt,  // g > 0: 1 where g > 0, 0 at g <= 0 (W at 0 is 0, written_side = -1)
+    Ge,  // g >= 0: 1 where g >= 0, 0 at g < 0 (W at 0 is 1, written_side = +1)
+    Eq,  // g == 0: 1 at g == 0, else 0
+    Ne,  // g != 0 (or truth): 0 at g == 0, else 1
+    Sgn, // sgn/sign: -1 for g < 0, 0 at g == 0, +1 for g > 0
+};
+
+// One sparse species partial ∂g/∂x_j of a rooted surface, as an ExprTk
+// expression on the held copy.
+struct HeldPartial {
+    int species = -1;
+    std::string expr;
+};
+
+// One switch (branch slot) attached to a rooted surface. Multiple switches
+// sharing one surface (e.g. `X > c` in two rate laws, or `B <= 0` and `B >= 0`)
+// attach to one HeldRoot and classify together.
+struct HeldRootSlot {
+    int slot = -1;
+    int switch_id = -1;
+    bool in_rhs = true;
+    int sign = 1; // +1 if this switch's g == +surface_g, -1 if -surface_g
+    HeldHolds holds = HeldHolds::Gt;
+    HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
+    bool is_rint = false;          // true for rint (ties to even), false for round (away from 0)
+    std::string roundn_scale_expr; // non-empty for roundn(u, n): "10^(n)"
+    std::vector<double> knots;
+    std::vector<int> affects; // species indices whose reactions read this slot
+};
+
+// One distinct surface rooted by the integrator (contract G3, D11 (a), D14).
+// Single-surface roots take 1 solver root function g(t, x; b); cell-bounded
+// roots (Floor, Ceil, Trunc, HalfIntegers, Knots) take 2: (u - lo) and (hi - u).
+struct HeldRoot {
+    std::string residual_expr; // g(t, x; b) on the held copy
+    std::string gt_expr;       // ∂g/∂t on the held copy ("0" if none)
+    std::vector<HeldPartial> gx;
+    HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
+    std::vector<double> knots; // sorted knots for Knots (may include step duplicates)
+    std::vector<HeldRootSlot> slots;
+    bool reads_state = true;     // false for D11 (a) root_on_t time switches
+    bool has_jump = true;        // whether any slot on this surface jumps the RHS
+    bool reads_functions = true; // whether residual_expr reads any model function
+};
+
+// A slot with no surface of its own whose value is determined by other slots
+// (e.g. `truth` of an `if` in nested SBML piecewise). Evaluated in topological
+// order after any flip.
+struct HeldDependent {
+    int slot = -1;
+    bool in_rhs = true;
+    std::string probe_expr; // ExprTk text on the held copy
+};
+
+// D8 refusal metadata so non-finite RHS failures during a step or on a surface
+// name the offending switch (`solver.branch_not_finite`).
+struct HeldRefusal {
+    int switch_id = -1;
+    int slot = -1;
+    int side = 0; // 0 (slot != 0) or 1 (slot == 0)
+    bool on_surface = true;
+    HeldHolds holds = HeldHolds::Gt;
+    std::string residual_expr; // g(t, x; b) on the held copy
+    std::string owner;
+    std::string op_text;
+};
+
 // A held run's plan: every slot's value just after the start, the instants in
-// (t_start, t_end] in ascending order, and the stops at smooth narrow pulses
-// (issue #1286), where the run stops and no branch flips.
+// (t_start, t_end] in ascending order, the stops at smooth narrow pulses
+// (issue #1286), and any rooted surfaces (state switches and D11 (a)
+// root_on_t time switches, issue #2055).
 //
 // In a run with columns on a model with counter clocks, the τ of a crossing
 // on a clock read the clock's rows of the columns where the run starts:
@@ -75,6 +160,13 @@ struct HeldPlan {
     std::vector<double> stops;
     std::vector<int> start_species;
     std::vector<double> start_rows;
+    std::vector<HeldRoot> roots;
+    std::vector<HeldDependent> dependents;
+    std::vector<HeldRefusal> refusals;
+    // Optional per-species additive term-scale expressions for functional rate
+    // laws (e.g. `abs(k1) + abs(k2*X)` for `k1 - k2*X`), complementing
+    // NetworkModel::compute_flux_split's cross-reaction gross scale (#2055).
+    std::vector<HeldPartial> flow_scales;
 };
 
 } // namespace bngsim

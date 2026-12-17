@@ -1101,6 +1101,33 @@ static int test_a_speed_past_what_rounding_allows_reads_as_a_crossing() {
     return 0;
 }
 
+static int test_a_balanced_one_species_flow_reads_as_zero_with_scale() {
+    // Comment 2 on #2055: on X - c, a balanced flow k1 - k2*X at X = k1/k2 can leave a
+    // few ulps of rounding error in f[0]. Without flow scale, dot_plus has one term and
+    // reads it as a nonzero speed; with f_scale = |k1| + |k2*X| and 2 terms, it reads as 0.
+    const double k1 = 3.0;
+    const double residual = 4.0 * kEps * k1;
+    const Vec gx = {1.0};
+    const Vec f = {residual};
+    const Vec f_scale = {2.0 * k1};
+    const std::vector<std::size_t> f_terms = {2};
+    const cr::Sum unscaled = cr::dot_plus(gx.data(), f.data(), 1, 0.0);
+    CHECK(cr::sign_beyond_rounding(unscaled) == 1);
+    const cr::Sum scaled =
+        cr::dot_plus_scaled(gx.data(), f.data(), f_scale.data(), f_terms.data(), 1, 0.0);
+    CHECK(cr::zero_to_within_rounding(scaled));
+    CHECK(cr::sign_beyond_rounding(scaled) == 0);
+    cr::Record r = state_jump(1, 0);
+    r.x_before = r.x_after = {1.0};
+    r.f_before = {residual};
+    r.f_after = {-1.0};
+    r.f_before_scale = f_scale;
+    r.f_before_terms = f_terms;
+    r.g_x = {1.0};
+    CHECK(cr::kind(r) == cr::Kind::Grazing);
+    return 0;
+}
+
 static int test_a_sum_counts_only_its_nonzero_terms() {
     const Vec a = {1.0, 0.0, 2.0};
     const Vec b = {3.0, 5.0, 0.0};
@@ -1447,6 +1474,7 @@ int main() {
     RUN_TEST(test_a_cubic_touch_located_past_it_is_read_as_transversal);
     RUN_TEST(test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero);
     RUN_TEST(test_a_speed_past_what_rounding_allows_reads_as_a_crossing);
+    RUN_TEST(test_a_balanced_one_species_flow_reads_as_zero_with_scale);
     RUN_TEST(test_a_sum_counts_only_its_nonzero_terms);
     RUN_TEST(test_g9_takes_each_of_its_six_cases);
     RUN_TEST(test_g9_at_a_located_crossing_agrees_with_its_kind);

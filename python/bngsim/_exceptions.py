@@ -263,6 +263,13 @@ class SimulationError(BngsimError):
                 # Issue #2052: the held engine's refusal of a right-hand side
                 # that is not finite on the branches it set, not a SUNDIALS flag.
                 code = "solver.branch_not_finite"
+            elif solver_flag == "branch_not_unique":
+                # Issue #2055 (contract D16): switches located together whose
+                # joint classification has more than one valid leaving branch.
+                code = "solver.branch_not_unique"
+            elif solver_flag == "held_slide":
+                # Issue #2055: a sliding mode refused by name until #2057.
+                code = "held.slide"
             else:
                 code = SOLVER_FLAGS.get(solver_flag, "solver.failed")
                 if details is None and solver_flag:

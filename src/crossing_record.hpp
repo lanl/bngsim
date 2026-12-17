@@ -67,6 +67,37 @@ inline Sum dot_plus(const double *a, const double *b, std::size_t n, double c) {
     return s;
 }
 
+/// a·b + c over n entries, where each b[i] was itself summed from b_terms[i] nonzero terms whose
+/// magnitudes added to b_scale[i] (issue #2055: a balanced flow k1 - k2*X on a one-species surface
+/// X - c has one dot term but cancelled inside f[i]). When b_scale is null, matches dot_plus.
+inline Sum dot_plus_scaled(const double *a, const double *b, const double *b_scale,
+                           const std::size_t *b_terms, std::size_t n, double c) {
+    if (b_scale == nullptr) {
+        return dot_plus(a, b, n, c);
+    }
+    Sum s;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double ai = a[i];
+        if (ai == 0.0) {
+            continue;
+        }
+        const double term = ai * b[i];
+        const double mag = std::max(std::fabs(b[i]), b_scale[i]);
+        if (term != 0.0 || mag > 0.0) {
+            s.value += term;
+            s.scale += std::fabs(ai) * mag;
+            const std::size_t k = b_terms != nullptr && b_terms[i] > 0 ? b_terms[i] : 1;
+            s.terms += k;
+        }
+    }
+    if (c != 0.0) {
+        s.value += c;
+        s.scale += std::fabs(c);
+        ++s.terms;
+    }
+    return s;
+}
+
 /// What a sum's rounding can be: (terms + kTermEps)·ε·scale.
 inline double rounding_bound(const Sum &s) {
     return (static_cast<double>(s.terms) + kTermEps) * std::numeric_limits<double>::epsilon() *
@@ -134,17 +165,21 @@ struct Record {
     Reads reads = Reads::State;
     Effect effect = Effect::Jump;
     double t_star = 0.0;
-    std::size_t n = 0;            ///< species
-    std::size_t np = 0;           ///< columns
-    std::vector<double> x_before; ///< the state at t*; for a switch, equal to x_after
-    std::vector<double> x_after;  ///< for an event, h(x⁻, p, t*)
-    std::vector<int> b_before;    ///< the branch vector before
-    std::vector<int> b_after;     ///< and after
-    std::vector<double> f_before; ///< f(t*, x⁻, p; b⁻)
-    std::vector<double> f_after;  ///< f(t*, x⁺, p; b⁺)
-    std::vector<double> g_x;      ///< ∂g/∂x at (t*, x⁻): n
-    double g_t = 0.0;             ///< ∂g/∂t
-    std::vector<double> g_p;      ///< ∂g/∂p: np
+    std::size_t n = 0;                  ///< species
+    std::size_t np = 0;                 ///< columns
+    std::vector<double> x_before;       ///< the state at t*; for a switch, equal to x_after
+    std::vector<double> x_after;        ///< for an event, h(x⁻, p, t*)
+    std::vector<int> b_before;          ///< the branch vector before
+    std::vector<int> b_after;           ///< and after
+    std::vector<double> f_before;       ///< f(t*, x⁻, p; b⁻)
+    std::vector<double> f_after;        ///< f(t*, x⁺, p; b⁺)
+    std::vector<double> f_before_scale; ///< optional per-species |term| sum of f_before (0 or n)
+    std::vector<double> f_after_scale;  ///< optional per-species |term| sum of f_after (0 or n)
+    std::vector<std::size_t> f_before_terms; ///< optional per-species nonzero term counts (0 or n)
+    std::vector<std::size_t> f_after_terms;  ///< optional per-species nonzero term counts (0 or n)
+    std::vector<double> g_x;                 ///< ∂g/∂x at (t*, x⁻): n
+    double g_t = 0.0;                        ///< ∂g/∂t
+    std::vector<double> g_p;                 ///< ∂g/∂p: np
     std::vector<double> dT_dp;    ///< ∂T/∂p for a time or clock switch or trigger: np
     std::vector<double> s_before; ///< the columns at t*, from before: n*np
     std::optional<Fire> event;    ///< the event's fire, for Effect::Event
@@ -291,8 +326,28 @@ inline Record complete(Record r) {
         detail::refuse("a switch's state is the same on both sides of it");
     }
 
-    r.gdot_before = dot_plus(r.g_x.data(), r.f_before.data(), n, r.g_t);
-    r.gdot_after = dot_plus(r.g_x.data(), r.f_after.data(), n, r.g_t);
+    if (!r.f_before_scale.empty()) {
+        detail::need_size(r.f_before_scale, n, "f_before_scale");
+        detail::need_finite(r.f_before_scale, "f_before_scale");
+    }
+    if (!r.f_after_scale.empty()) {
+        detail::need_size(r.f_after_scale, n, "f_after_scale");
+        detail::need_finite(r.f_after_scale, "f_after_scale");
+    }
+    if (!r.f_before_terms.empty()) {
+        detail::need_size(r.f_before_terms, n, "f_before_terms");
+    }
+    if (!r.f_after_terms.empty()) {
+        detail::need_size(r.f_after_terms, n, "f_after_terms");
+    }
+
+    r.gdot_before =
+        dot_plus_scaled(r.g_x.data(), r.f_before.data(),
+                        r.f_before_scale.empty() ? nullptr : r.f_before_scale.data(),
+                        r.f_before_terms.empty() ? nullptr : r.f_before_terms.data(), n, r.g_t);
+    r.gdot_after = dot_plus_scaled(
+        r.g_x.data(), r.f_after.data(), r.f_after_scale.empty() ? nullptr : r.f_after_scale.data(),
+        r.f_after_terms.empty() ? nullptr : r.f_after_terms.data(), n, r.g_t);
     if (!std::isfinite(r.gdot_before.scale) || !std::isfinite(r.gdot_after.scale)) {
         detail::refuse("a normal speed's terms overflow");
     }
