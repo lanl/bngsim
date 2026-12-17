@@ -467,7 +467,8 @@ class NetworkModel {
         std::vector<int> species; // sorted, 0-based
         ReadPlan plan;
     };
-    std::vector<RateReads> reaction_rate_reads() const;
+    // Kept until the model's definitions change (definitions_changed).
+    const std::vector<RateReads> &reaction_rate_reads() const;
 
     // For each function group, in the order evaluate_functions() takes them
     // (issue #2349): the species its value reads, through the observables and

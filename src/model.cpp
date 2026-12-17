@@ -3112,8 +3112,8 @@ std::vector<int> NetworkModel::functions_reading_clock() const {
     return out;
 }
 
-std::vector<NetworkModel::RateReads> NetworkModel::reaction_rate_reads() const {
-    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+const std::vector<NetworkModel::RateReads> &NetworkModel::reaction_rate_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> &slot = impl_->ssa_reads;
     std::call_once(slot->rates_once, [&] {
         slot->rates = find_reaction_rate_reads_();
         ++impl_->read_walk_count;

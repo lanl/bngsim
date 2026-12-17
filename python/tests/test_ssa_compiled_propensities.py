@@ -24,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import math
+import re
 import shutil
 
 import bngsim
@@ -420,3 +421,40 @@ def test_an_edit_to_the_kernel_writer_moves_its_key(monkeypatch):
     after = _codegen._ssa_rate_key(core)
     assert before is not None and after is not None
     assert before != after
+
+
+def _few_functions(n: int):
+    """A reversible chain of n species by mass action, and one synthesis whose
+    law reads a function of the chain's last species."""
+    from bngsim import ModelBuilder
+
+    b = ModelBuilder()
+    for name, value in (("kf", 1.0), ("kb", 0.5), ("ks", 40.0), ("K", 20.0)):
+        b.add_parameter(name, value)
+    for i in range(n):
+        b.add_species(f"X{i}", 50.0 if i == 0 else 0.0)
+    for i in range(n - 1):
+        b.add_reaction([f"X{i}"], [f"X{i + 1}"], rate="kf")
+        b.add_reaction([f"X{i + 1}"], [f"X{i}"], rate="kb")
+    b.add_function("fb", f"ks*K/(K + X{n - 1})")
+    b.add_reaction([], ["X0"], law="fb")
+    b.add_reaction([f"X{n - 1}"], [], rate="kb")
+    return b.build()
+
+
+def test_only_the_rates_that_read_functions_are_compiled():
+    """Mass action is computed by the engine, as without the kernel; the kernel
+    has a case only for each rate that reads a function. Compiled whole, a
+    network of 60,000 mass-action reactions and one such rate made 8 MB of C
+    and held every reaction to the interpreter on every run, which made short
+    runs 2.5x slower than without it."""
+    model = _few_functions(40)
+    src = _ssa_rate_c.emit(model._core)
+    assert len(re.findall(r"^    case \d+: \{", src, re.MULTILINE)) == 1
+    runs = {}
+    for codegen in (None, False):
+        sim = bngsim.Simulator(_few_functions(40), method="ssa", codegen=codegen)
+        runs[codegen] = sim.run_replicates(3, seed=5, t_span=(0.0, 20.0), n_points=41)
+    assert {_backend(r) for r in runs[None]} == {"cc"}
+    assert min(float(r.solver_stats["n_steps"]) for r in runs[False]) > 50
+    _assert_same(runs[None], runs[False])

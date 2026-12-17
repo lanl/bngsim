@@ -667,6 +667,9 @@ struct SsaSimulator::Impl {
         void (*vector)(const double *, const double *, double *) = nullptr;
         double (*per_reaction)(int, const double *, const double *) = nullptr;
         int (*shape)(int) = nullptr;
+        // Which reactions per_reaction computes (issue #2349): those whose rate
+        // reads a function. The engine computes the rest itself.
+        const unsigned char *serves = nullptr;
     } propensity_lib_symbols;
     const PropensityLibSymbols *open_propensity_lib() {
         if (propensity_lib_path.empty())
@@ -683,6 +686,8 @@ struct SsaSimulator::Impl {
                 propensity_lib->try_symbol<decltype(sym.per_reaction)>("bngsim_ssa_propensity");
             sym.shape =
                 propensity_lib->try_symbol<decltype(sym.shape)>("bngsim_ssa_propensity_shape");
+            sym.serves =
+                propensity_lib->try_symbol<decltype(sym.serves)>("bngsim_ssa_propensity_serves");
         }
         return &propensity_lib_symbols;
     }
@@ -1317,6 +1322,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     std::unique_ptr<CcJit> prop_cc;
     // impl_->propensity_lib's symbols, the library kept open across runs.
     const Impl::PropensityLibSymbols *prop_lib = nullptr;
+    // Issue #2349: the reactions prop_rxn_fn computes, from the library.
+    const unsigned char *rxn_served = nullptr;
     // Issue #2349: then each species' volume factor, at p[np + i], which a
     // compiled Functional propensity reads a stored value's amount by.
     auto refresh_param_vals = [&]() {
@@ -1605,11 +1612,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             sel_set(r, 0.0);
             return;
         }
+        const bool served = prop_rxn_fn && rxn_served[r];
         double signed_prop = prop_jit_active ? a_jit[r]
-                             : prop_rxn_fn   ? prop_rxn_fn(r, conc.data(), param_vals.data())
+                             : served        ? prop_rxn_fn(r, conc.data(), param_vals.data())
                                              : model.compute_propensity(r, conc.data());
         if (!std::isfinite(signed_prop)) {
-            if (prop_rxn_fn)
+            if (served)
                 signed_prop = interpreted_propensity(r);
             if (!std::isfinite(signed_prop))
                 refuse_nonfinite_propensity(r, signed_prop, psa_now);
@@ -2537,9 +2545,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 !has_rate_rules && !pc_refresh) {
                 const auto rxn_fn = prop_lib->per_reaction;
                 const auto shape = prop_lib->shape;
-                if (rxn_fn && shape && shape(0) == static_cast<int>(model.parameters().size()) &&
-                    shape(1) == ns && shape(2) == nr) {
+                if (rxn_fn && shape && prop_lib->serves &&
+                    shape(0) == static_cast<int>(model.parameters().size()) && shape(1) == ns &&
+                    shape(2) == nr) {
                     prop_rxn_fn = rxn_fn;
+                    rxn_served = prop_lib->serves;
                     prop_backend = "cc";
                     // Small and with no events, the fast loop's flat pass, which
                     // refreshes what a firing affects (BNGSIM_SSA_GRAPH_LOOP=1
@@ -2565,6 +2575,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             prop_jit.reset();
             prop_jit_fn = nullptr;
             prop_rxn_fn = nullptr;
+            rxn_served = nullptr;
             fast_partial = false;
         }
     }
@@ -2585,12 +2596,20 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     if (live_tags)
         relive_row(0, times.t_start, conc.data());
 
+    // Each rate's reads are refreshed for it alone, as the interpreter takes a
+    // propensity again (interpreted_propensity), so the check costs what the
+    // compiled rates read, not a refresh of the whole model: a network of
+    // 60,000 reactions and one function paid 1 ms a run for it.
     auto compiled_propensities_agree = [&]() BNGSIM_SSA_COLD_LAMBDA {
         refresh_param_vals();
-        const auto agree = [&](const double *x) {
+        const auto &rate_reads = model.reaction_rate_reads();
+        const double now = model.current_time();
+        const auto agree = [&](const double *x, bool refresh) {
             for (int r = 0; r < nr; ++r) {
-                if (reactions[r].is_rate_rule_ode || reactions[r].ode_only)
+                if (!rxn_served[r] || reactions[r].is_rate_rule_ode || reactions[r].ode_only)
                     continue;
+                if (refresh)
+                    model.evaluate_read_plan(now, x, rate_reads[static_cast<std::size_t>(r)].plan);
                 const double a = prop_rxn_fn(r, x, param_vals.data());
                 const double b = model.compute_propensity(r, x);
                 if (a == b || (std::isnan(a) && std::isnan(b)))
@@ -2600,21 +2619,21 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             }
             return true;
         };
-        if (!agree(conc.data()))
+        if (!agree(conc.data(), false))
             return false;
         std::vector<double> probe(conc.size());
         for (int si = 0; si < ns; ++si)
             probe[si] = static_cast<double>(2 + (7 * si) % 11) / sp_vec_ref[si].volume_factor;
-        const double now = model.current_time();
         for (int si = 0; si < ns; ++si)
             sp_vec_ref[si].concentration = probe[si];
-        model.update_observables(probe.data());
-        model.evaluate_functions(now);
-        const bool ok = agree(probe.data());
+        const bool ok = agree(probe.data(), true);
+        // What the probe moved and refreshed, back to the run's state.
         for (int si = 0; si < ns; ++si)
             sp_vec_ref[si].concentration = conc[si];
-        model.update_observables(conc.data());
-        model.evaluate_functions(now);
+        for (int r = 0; r < nr; ++r)
+            if (rxn_served[r])
+                model.evaluate_read_plan(now, conc.data(),
+                                         rate_reads[static_cast<std::size_t>(r)].plan);
         return ok;
     };
     // Issue #2349 (part 2): the compiled propensities are held to the
@@ -2624,6 +2643,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // interpreter runs the model.
     if (prop_rxn_fn && !compiled_propensities_agree()) {
         prop_rxn_fn = nullptr;
+        rxn_served = nullptr;
         prop_backend = "interpreted";
         prop_lib = nullptr;
         if (fast_partial) {
@@ -3058,6 +3078,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // the interpreter, which refuses it below if it is one too.
             if (fast_partial) {
                 const auto refill = [&](int r) {
+                    if (!rxn_served[r]) {
+                        a_jit[r] = model.compute_propensity(r, conc.data());
+                        return;
+                    }
                     double v = prop_rxn_fn(r, conc.data(), param_vals.data());
                     if (!std::isfinite(v))
                         v = interpreted_propensity(r);

@@ -3,9 +3,17 @@
 The exact SSA recomputes a firing's affected propensities. For a Functional
 rate law the interpreter first refreshes the observables and functions the rate
 reads (a read plan), then reads the function's value from its parameter. This
-module writes the same arithmetic as C, one ``case`` per reaction:
+module writes the same arithmetic as C, one ``case`` per reaction whose rate
+reads a function:
 
     double bngsim_ssa_propensity(int r, const double* x, const double* p)
+    const unsigned char bngsim_ssa_propensity_serves[]
+
+``serves[r]`` says which reactions have a case (a dilution term that only an
+ODE run integrates has one that returns zero). The engine computes the others,
+mass action, itself, as it does without the kernel: compiled with the rest, a
+network of 60,000 such reactions and one function made a source of 8 MB, and
+each run held every reaction to the interpreter.
 
 ``x`` is the SSA's stored state and ``p`` the engine's parameter snapshot: the
 model's parameters, then each species' volume factor (``p[NP + i]``), which is
@@ -25,8 +33,9 @@ holding it to the interpreter at two states (``src/ssa_simulator.cpp``).
 
 What the C does not cover, it declines, and the interpreter runs the model:
 table functions, cycles of functions, a function that reads the clock, a rate
-whose reads are undecided, Michaelis-Menten laws, live compartment volumes,
-rate rules, and any text the C printer has no C for.
+whose reads are undecided, a Michaelis-Menten law in a rate it serves, live
+compartment volumes, rate rules, any text the C printer has no C for, and rates
+whose cases would do more work than the interpreter (:func:`kernel_cost`).
 """
 
 from __future__ import annotations
@@ -49,6 +58,7 @@ except OSError:  # pragma: no cover - a .pyc-only install
 # The symbols the engine looks up in the library (src/ssa_simulator.cpp).
 RATE_SYMBOL = "bngsim_ssa_propensity"
 SHAPE_SYMBOL = "bngsim_ssa_propensity_shape"
+SERVES_SYMBOL = "bngsim_ssa_propensity_serves"
 
 
 class Declined(Exception):
@@ -201,39 +211,46 @@ def emit(core: Any) -> str:
             terms.append(f" + {_lit(factor)} * {v}")
         return "0.0" + "".join(terms)
 
-    cases: list[str] = []
-    for r, (rx, rp) in enumerate(zip(reactions, rplans, strict=True)):
-        if rx["ode_only"]:
-            cases.append(f"    case {r}: return 0.0;")
-            continue
+    for rx in reactions:
         if rx["is_rate_rule_ode"]:
             raise Declined("a rate rule")
-        if rx["type"] not in ("elementary", "functional"):
-            raise Declined(f"a {rx['type']} rate law")
         if (rx["ssa_live_volume_idx0"] >= 0 and rx["ssa_live_volume_exp"] != 0.0) or any(
             t["exp"] != 0.0 for t in rx["ssa_live_volume_terms"]
         ):
             raise Declined("a live compartment volume")
-        if rp["reads_functions"] and (rp["full"] or not rp["decided"]):
+    cases: list[str] = []
+    serves = [0] * nr
+    reads_functions = False
+    for r, (rx, rp) in enumerate(zip(reactions, rplans, strict=True)):
+        if rx["ode_only"]:  # never fired: a dilution an ODE run integrates
+            serves[r] = 1
+            cases.append(f"    case {r}: return 0.0;")
+            continue
+        if not rp["reads_functions"]:
+            continue  # mass action, which the engine computes
+        serves[r] = 1
+        reads_functions = True
+        if rx["type"] not in ("elementary", "functional"):
+            raise Declined(f"a {rx['type']} rate law")
+        if rp["full"] or not rp["decided"]:
             raise Declined(f"what reaction {r}'s rate reads is undecided")
         k = rp["rate_param_idx0"]
         if not 0 <= k < np_:
             raise Declined(f"reaction {r} has no rate parameter")
         lines = [f"    case {r}: {{"]
-        if rp["reads_functions"]:
-            for o in rp["observables"]:
-                lines.append(f"        const double o{o} = {observable_c(o)};")
-            for g in rp["groups"]:  # ascending: the order the engine evaluates them
-                if constant(g):
-                    continue
-                if groups[g]["clock"]:
-                    raise Declined("a rate reads the clock")
-                if len(groups[g]["functions"]) != 1:
-                    raise Declined("a cycle of functions")
-                f = groups[g]["functions"][0]
-                if functions[f]["deferred"]:
-                    raise Declined(f"the deferred function {functions[f]['name']!r}")
-                lines.append(f"        const double f{f} = {function_c(f)};")
+        for o in rp["observables"]:
+            lines.append(f"        const double o{o} = {observable_c(o)};")
+        for g in rp["groups"]:  # ascending: the order the engine evaluates them
+            if constant(g):
+                continue
+            if groups[g]["clock"]:
+                raise Declined("a rate reads the clock")
+            if len(groups[g]["functions"]) != 1:
+                raise Declined("a cycle of functions")
+            f = groups[g]["functions"][0]
+            if functions[f]["deferred"]:
+                raise Declined(f"the deferred function {functions[f]['name']!r}")
+            lines.append(f"        const double f{f} = {function_c(f)};")
         # compute_rxn_rate, Elementary/Functional, discrete: the rate
         # parameter's value, as the engine holds it (a function's, where one
         # writes it), times the statistical factor ...
@@ -267,6 +284,8 @@ def emit(core: Any) -> str:
         lines.append("    }")
         cases.append("\n".join(lines))
 
+    if not reads_functions:
+        raise Declined("no rate reads a function")
     return "\n".join(
         [
             "/* Auto-generated by bngsim._ssa_rate_c - DO NOT EDIT (issue #2349) */",
@@ -277,6 +296,10 @@ def emit(core: Any) -> str:
             "#define BNGSIM_EXPORT",
             "#endif",
             *_prelude(),
+            # One more than nr, so a model of no reactions is still an array.
+            f"BNGSIM_EXPORT const unsigned char {SERVES_SYMBOL}[{nr + 1}] = {{"
+            + ",".join(map(str, [*serves, 0]))
+            + "};",
             f"BNGSIM_EXPORT int {SHAPE_SYMBOL}(int which) {{",
             f"    return which == 0 ? {np_} : which == 1 ? {ns} : {nr};",
             "}",
