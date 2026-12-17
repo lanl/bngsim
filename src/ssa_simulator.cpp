@@ -495,8 +495,11 @@ struct DependencyGraph {
             std::sort(plan.groups.begin(), plan.groups.end());
         }
         // Nothing to refresh after any firing (compiled rates, triggers that
-        // read only the clock): no refresh is called (issue #2349).
-        if (std::all_of(after_fire.begin(), after_fire.end(), [](const NetworkModel::ReadPlan &p) {
+        // read only the clock): no refresh is called (issue #2349). Not where a
+        // trigger reads a species by name: the refresh writes the species a
+        // firing moved into the slots it reads, which no plan lists.
+        if (!for_rates && trigger_reads.species.empty() &&
+            std::all_of(after_fire.begin(), after_fire.end(), [](const NetworkModel::ReadPlan &p) {
                 return !p.full && p.observables.empty() && p.groups.empty() &&
                        p.functions.empty() && p.species.empty();
             }))

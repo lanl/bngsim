@@ -360,3 +360,63 @@ def test_the_kernel_raises_a_parameter_exponent_with_rpow():
     body = src[src.index(_ssa_rate_c.RATE_SYMBOL + "(") :]
     assert "bngsim_rpow(" in body
     assert "pow(" not in body.replace("bngsim_rpow(", "")
+
+
+def _wide(n: int, readers: int) -> str:
+    """n conversions; `readers` of them read a sum over every species."""
+    lines = [f"species {', '.join(f'A{i} = 30, B{i} = 0' for i in range(n))};"]
+    lines.append("tot := " + " + ".join(f"A{i}" for i in range(n)) + ";")
+    for i in range(n):
+        law = f"0.2*A{i}*tot/(50 + tot)" if i < readers else f"0.2*A{i}"
+        lines.append(f"J{i}: A{i} => B{i}; {law};")
+        lines.append(f"K{i}: B{i} => A{i}; 0.1*B{i};")
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(("readers", "backend"), [(60, "interpreted"), (1, "cc")])
+def test_many_rates_over_one_wide_sum_stay_interpreted(readers, backend):
+    """Each case of the kernel recomputes what its rate reads; the interpreter
+    refreshes a function once a firing and reads its value for every rate. A
+    sum over 60 species read by 60 rates would be summed 60 times a firing
+    (the kernel took 3.0 us a firing here, the interpreter 2.1), so the model
+    runs interpreted; read by one rate, it compiles."""
+    text = _wide(60, readers)
+    got = _replicates(text, 5.0, codegen=None)
+    want = _replicates(text, 5.0, codegen=False)
+    assert {_backend(r) for r in got} == {backend}
+    _assert_same(got, want)
+
+
+def test_a_model_built_again_generates_no_source(monkeypatch):
+    """The kernel's library is keyed on the model's structure, so a second
+    Simulator on the same model, or on one loaded again from the same text,
+    finds it with no source generated; a model the kernel declined is not
+    walked again; and a changed function body is a new key."""
+    text, t_end = MODELS["chain"]
+    declined = _wide(60, 60)
+    for t in (text, declined):
+        bngsim.Simulator(bngsim.Model.from_antimony_string(t), method="ssa")
+    calls = []
+    real = _ssa_rate_c.emit
+    monkeypatch.setattr(_ssa_rate_c, "emit", lambda core: calls.append(1) or real(core))
+    got = _replicates(text, t_end, codegen=None)
+    assert {_backend(r) for r in got} == {"cc"}
+    assert {_backend(r) for r in _replicates(declined, 5.0, codegen=None)} == {"interpreted"}
+    assert calls == []
+    _assert_same(got, _replicates(text, t_end, codegen=False))
+    changed = text.replace("tot := A + B;", "tot := A + 2*B;")
+    assert changed != text
+    assert {_backend(r) for r in _replicates(changed, t_end, codegen=None)} == {"cc"}
+    assert calls == [1]
+
+
+def test_an_edit_to_the_kernel_writer_moves_its_key(monkeypatch):
+    """The key is the model's structure, not the source, so the writer's own
+    source is in it: an edit to _ssa_rate_c must not load a kernel the old one
+    wrote."""
+    core = bngsim.Model.from_antimony_string(MODELS["chain"][0])._core
+    before = _codegen._ssa_rate_key(core)
+    monkeypatch.setattr(_ssa_rate_c, "SOURCE_DIGEST", _ssa_rate_c.SOURCE_DIGEST + "x")
+    after = _codegen._ssa_rate_key(core)
+    assert before is not None and after is not None
+    assert before != after

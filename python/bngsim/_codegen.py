@@ -14400,19 +14400,7 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
         # Issue #2349: a model whose rates read functions gets the per-reaction
         # kernel instead (bngsim._ssa_rate_c), which the engine calls for the
         # propensities a firing affects, or stays interpreted where that declines.
-        from bngsim import _ssa_rate_c
-
-        try:
-            src = _ssa_rate_c.emit(core)
-        except _ssa_rate_c.Declined as e:
-            logger.debug("SSA rate codegen declined: %s", e)
-            return None
-        except Exception as e:  # noqa: BLE001 - defensive, as above
-            if _toolchain.codegen_strict():
-                raise _toolchain.strict_refusal("the SSA propensity library", e) from e
-            logger.debug("SSA rate codegen failed: %s", e)
-            return None
-        tag = b"ssa_propensity_v1_per_reaction"
+        return _prepare_ssa_rate_lib(core, force_recompile=force_recompile)
     if not src:
         return None
     # Content hash (the source fully determines the .so) mixed with the codegen
@@ -14436,6 +14424,89 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
             raise _toolchain.strict_refusal("the SSA propensity library", e) from e
         if isinstance(e, CodegenToolchainError):
             # Issue #1544: logged once, when the verdict was reached.
+            logger.debug("SSA propensity codegen refused, the toolchain cannot build: %s", e)
+        else:
+            _notices.log(
+                logger,
+                "codegen.ssa_propensities_interpreted",
+                "SSA propensity codegen compile failed (%s); using interpreted propensities",
+                e,
+            )
+        return None
+
+
+# Structural keys of models whose rates _ssa_rate_c declined, in this process
+# (issue #2349): the decline reads the structure only, so a model built again
+# (a fit's clones) is not walked again to be declined again.
+_SSA_RATE_DECLINED: set[str] = set()
+
+
+def _ssa_rate_key(core) -> str | None:
+    """The per-reaction kernel's cache key, from the model's structure: what
+    ``codegen_key_stream`` writes (``codegen_data()`` without parameter values or
+    initial amounts, which the kernel reads at run time or not at all) and the
+    emitter's own source. A warm cache then generates no source, as
+    :func:`compute_model_codegen_hash` keys the RHS (issue #174). The propensity
+    plan is not hashed: the engine derives it from that same structure, and
+    hashing it took 1.6 s on a network of 10,240 reactions. A kernel that a
+    change to the engine's derivation left stale is held to the interpreter
+    before it is used. None when the model cannot be keyed so; the source is the
+    key then."""
+    from bngsim import _ssa_rate_c
+
+    try:
+        h = hashlib.sha256()
+        h.update(_CODEGEN_CACHE_KEY.encode())
+        h.update(b"\0ssa_propensity_v1_per_reaction_structural\0")
+        h.update(_ssa_rate_c.SOURCE_DIGEST.encode())
+        h.update(core.codegen_key_stream())
+    except Exception as e:  # noqa: BLE001 - keyed on the source instead
+        logger.debug("SSA rate kernel: no structural key (%s)", e)
+        return None
+    return "ssaprop_" + h.hexdigest()[:16]
+
+
+def _prepare_ssa_rate_lib(core, *, force_recompile: bool = False) -> str | None:
+    """:func:`prepare_ssa_propensity_lib` for a model whose rates read functions:
+    the per-reaction kernel's library, or None where ``_ssa_rate_c`` declines."""
+    from bngsim import _ssa_rate_c
+
+    model_hash = _ssa_rate_key(core)
+    if model_hash is not None and not force_recompile:
+        if model_hash in _SSA_RATE_DECLINED:
+            return None
+        cached = get_cached_so(model_hash)
+        if cached is not None:
+            return str(cached)
+    try:
+        src = _ssa_rate_c.emit(core)
+    except _ssa_rate_c.Declined as e:
+        logger.debug("SSA rate codegen declined: %s", e)
+        if model_hash is not None:
+            _SSA_RATE_DECLINED.add(model_hash)
+        return None
+    except Exception as e:  # noqa: BLE001 - defensive
+        if _toolchain.codegen_strict():
+            raise _toolchain.strict_refusal("the SSA propensity library", e) from e
+        logger.debug("SSA rate codegen failed: %s", e)
+        return None
+    if model_hash is None:
+        h = hashlib.sha256()
+        h.update(_CODEGEN_CACHE_KEY.encode())
+        h.update(b"ssa_propensity_v1_per_reaction")
+        h.update(src.encode())
+        model_hash = "ssaprop_" + h.hexdigest()[:16]
+    if force_recompile:
+        cached = get_cached_so(model_hash)
+        if cached is not None and cached.exists():
+            with contextlib.suppress(OSError):
+                cached.unlink()
+    try:
+        return str(compile_rhs(src, model_hash))
+    except Exception as e:
+        if _toolchain.codegen_strict():
+            raise _toolchain.strict_refusal("the SSA propensity library", e) from e
+        if isinstance(e, CodegenToolchainError):
             logger.debug("SSA propensity codegen refused, the toolchain cannot build: %s", e)
         else:
             _notices.log(

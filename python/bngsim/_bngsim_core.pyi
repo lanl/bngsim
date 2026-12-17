@@ -2039,7 +2039,7 @@ def reserved_names() -> dict:
     """
 def ssa_propensity_plan(model: NetworkModel) -> dict:
     """
-    Per reaction its rate parameter, reactant multiplicities (in the order the SSA multiplies them) and read plan; per function group, in evaluation order, its functions, the parameters they write, the species it reads and whether it reads the clock; per function, the parameter it writes (issue #2349).
+    Per reaction its rate parameter, reactant multiplicities (in the order the SSA multiplies them) and read plan; per function group, in evaluation order, its functions, the parameters they write, and whether it reads a species and the clock; per function, the parameter it writes (issue #2349).
     """
 HAS_KLU: bool = ...
 HAS_LAPACK_DENSE: bool = ...

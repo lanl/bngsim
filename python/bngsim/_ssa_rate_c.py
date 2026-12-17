@@ -31,10 +31,20 @@ rate rules, and any text the C printer has no C for.
 
 from __future__ import annotations
 
+import hashlib
+import re
+from pathlib import Path
 from typing import Any
 
 from bngsim._expr_c import NoCForm, to_c
 from bngsim._expr_tree import ExpressionSyntaxError, parse
+
+# This module's source, in the kernel's cache key: the key is the model's
+# structure, so an edit here must move it (issue #2349).
+try:
+    SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+except OSError:  # pragma: no cover - a .pyc-only install
+    SOURCE_DIGEST = ""
 
 # The symbols the engine looks up in the library (src/ssa_simulator.cpp).
 RATE_SYMBOL = "bngsim_ssa_propensity"
@@ -60,6 +70,60 @@ def _volume_ref(sp: dict, i: int, np_: int) -> str:
     return f"p[{np_ + i}]" if sp["volume_param_idx0"] >= 0 else _lit(sp["volume_factor"])
 
 
+# What the kernel's cases and the interpreter each do for a sweep over the
+# rates, in units of one term of a sum (issue #2349): a case recomputes every
+# observable and function its rate reads, where the interpreter refreshes each
+# once and then reads its value for every rate. A function's node costs the
+# interpreter (ExprTk) several times what it costs in C, and so does a rate.
+_COMPILED_PER_RATE = 2
+_INTERPRETED_PER_RATE = 6
+_INTERPRETED_PER_NODE = 6
+# Past this many terms the source takes seconds to compile (issue #2349).
+_MAX_KERNEL_TERMS = 1_000_000
+_NODE = re.compile(r"[A-Za-z_]\w*|\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+|[-+*/^<>=!&|]")
+
+
+def kernel_cost(data: dict, plan: dict) -> tuple[int, int]:
+    """The terms the kernel's cases take for one sweep over the rates that read
+    functions, and the terms the interpreter takes for the same sweep: a
+    measure of which is cheaper per firing. A case pays for each observable
+    and function it reads; the interpreter pays for each once, and for each
+    rate a few terms more."""
+    observables = data["observables"]
+    functions = data["functions"]
+    groups = plan["groups"]
+    width = [len(ob["entries"]) for ob in observables]
+    size: dict[int, int] = {}
+
+    def nodes(f: int) -> int:
+        if f not in size:
+            fn = functions[f]
+            size[f] = max(1, len(_NODE.findall(fn.get("eval_expression") or fn["expression"])))
+        return size[f]
+
+    compiled = interpreted = 0
+    read_obs: set[int] = set()
+    read_fns: set[int] = set()
+    for rx, rp in zip(data["reactions"], plan["reactions"], strict=True):
+        if rx["ode_only"] or not rp["reads_functions"]:
+            continue
+        compiled += _COMPILED_PER_RATE
+        interpreted += _INTERPRETED_PER_RATE
+        for o in rp["observables"]:
+            compiled += width[o]
+            read_obs.add(o)
+        for g in rp["groups"]:
+            grp = groups[g]
+            if not grp["reads_species"] and not grp["clock"]:
+                continue  # read from p
+            for f in grp["functions"]:
+                compiled += nodes(f)
+                read_fns.add(f)
+    interpreted += sum(width[o] for o in read_obs)
+    interpreted += _INTERPRETED_PER_NODE * sum(nodes(f) for f in read_fns)
+    return compiled, interpreted
+
+
 def emit(core: Any) -> str:
     """The C source of the per-reaction propensity kernel for ``core``'s model.
 
@@ -82,9 +146,18 @@ def emit(core: Any) -> str:
     rplans = plan["reactions"]
     if len(rplans) != nr:
         raise Declined("the plan does not cover every reaction")
+    # Many rates over one wide observable (a total over a network's species):
+    # each case would sum it again, where the interpreter sums it once a firing.
+    compiled, interpreted = kernel_cost(data, plan)
+    if compiled > interpreted:
+        raise Declined(
+            f"the cases would recompute {compiled} terms a sweep, the interpreter {interpreted}"
+        )
+    if compiled > _MAX_KERNEL_TERMS:
+        raise Declined(f"a kernel of {compiled} terms")
 
     def constant(g: int) -> bool:
-        return not groups[g]["species"] and not groups[g]["clock"]
+        return not groups[g]["reads_species"] and not groups[g]["clock"]
 
     # Each name a body reads, as C. Later maps win, as the engine resolves a
     # name: parameter < species < observable < function.
