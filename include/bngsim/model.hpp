@@ -483,7 +483,9 @@ class NetworkModel {
     // Moves whenever a change after build() can change what the walks above
     // find: a function body replaced, a derived parameter detached or
     // re-attached, a table function kept. A caller that keeps their answers
-    // across runs keys them on it (issue #2349).
+    // across runs keys them on it (issue #2349). The two walks keep their own
+    // answers until it moves, shared with every clone made before then, so an
+    // engine built per batch row finds them once.
     std::uint64_t definitions_epoch() const;
 
     // Does the clock reach what a steady state solves for or reports as the
@@ -1000,6 +1002,12 @@ class NetworkModel {
     // switch's surface. Not reset by reset_rhs_counters().
     std::uint64_t function_pass_count() const;
 
+    // How many times this model walked its function bodies for
+    // reaction_rate_reads() or function_group_reads(): once for its
+    // definitions, however many clones made before they change run the SSA
+    // (issue #2349).
+    std::uint64_t read_walk_count() const;
+
     // ─── System time ────────────────────────────────────────────────────────
     double current_time() const;
     void set_current_time(double t);
@@ -1379,6 +1387,11 @@ class NetworkModel {
     /// evaluate_read_plan() does for the ones a plan names (issue #1278).
     void update_observable_(size_t oi, const double *conc);
     void evaluate_function_group_(size_t g, bool with_deferred);
+
+    // reaction_rate_reads() and function_group_reads() as found, before the
+    // slot that keeps them (issue #2349).
+    std::vector<RateReads> find_reaction_rate_reads_() const;
+    std::vector<GroupReads> find_function_group_reads_() const;
 
     /// Internal helper: register a TableFunction with the expression evaluator
     /// and bind its index pointer to the appropriate model variable.

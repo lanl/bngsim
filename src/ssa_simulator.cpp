@@ -47,6 +47,14 @@ namespace bngsim {
 #else
 #define BNGSIM_SSA_COLD __attribute__((noinline, cold))
 #endif
+// A lambda kept out of line though it is not cold (issue #2349): inlined, the
+// refresh after a firing grew the discrete loop past what clang inlines, and a
+// model that takes neither branch of it paid 2-5% a firing.
+#if defined(_MSC_VER)
+#define BNGSIM_SSA_OUT_OF_LINE
+#else
+#define BNGSIM_SSA_OUT_OF_LINE __attribute__((noinline))
+#endif
 
 // ─── Sum tree ────────────────────────────────────────────────────────────────
 //
@@ -2704,14 +2712,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // After a firing at the current t: refresh the propensities it affects.
     // `full`: leave every observable and function at the post-firing state, for
     // a caller that reads them as such (the continuous loop's next panel).
-    auto refresh_after_firing = [&](int selected, bool full) {
-        // 9. Update propensities for AFFECTED reactions only: O(k log N)
-        //    - If a propensity reads a function, refresh what the affected ones
-        //      read first: only the observables and functions the firing can
-        //      have moved (issue #2349), or every one where that is undecided
-        //    - Use the dependency graph's precomputed affected-reaction set (GH #190)
-        //    - Recompute their propensities and update the selection structure
-
+    // What a firing's refresh reads first, where a propensity or a trigger
+    // reads a function: only the observables and functions the firing can
+    // have moved (issue #2349), or every one where that is undecided.
+    auto refresh_reads = [&](int selected, bool full) BNGSIM_SSA_OUT_OF_LINE {
         if (full ? (dep_graph.has_functional_rates || dep_graph.reads_functions)
                  : (dep_graph.reads_functions && dep_graph.refresh_all)) {
             model.update_observables(conc.data());
@@ -2725,6 +2729,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             model.evaluate_read_plan(origin + t, conc.data(),
                                      dep_graph.after_fire[static_cast<std::size_t>(selected)]);
         }
+    };
+    const bool any_read_refresh = dep_graph.has_functional_rates || dep_graph.reads_functions ||
+                                  !dep_graph.after_fire.empty();
+    auto refresh_after_firing = [&](int selected, bool full) {
+        // 9. Update propensities for AFFECTED reactions only: O(k log N)
+        //    - First what they read (refresh_reads), where that can move
+        //    - Use the dependency graph's precomputed affected-reaction set (GH #190)
+        //    - Recompute their propensities and update the selection structure
+        if (any_read_refresh)
+            refresh_reads(selected, full);
 
         // GH #149: refill the JIT'd propensity buffer from the post-fire conc[]
         // before the affected reactions read it (no-op when the fast path is off).

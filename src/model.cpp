@@ -131,6 +131,16 @@ static bool reads_identifier(const std::string &text, const std::string &name) {
     return false;
 }
 
+// A change after build() to what the read walks find (issue #2349): the
+// SSA's kept dependency graph is keyed on the epoch, and the walks' own
+// answers, kept in a slot this instance may share with its clones, are dropped
+// for a new slot of its own.
+static void definitions_changed(NetworkModel::Impl &impl) {
+    ++impl.definitions_epoch;
+    impl.direct_reads_memo.clear();
+    impl.ssa_reads = std::make_shared<NetworkModel::Impl::SsaReadsSlot>();
+}
+
 NetworkModel NetworkModel::clone() const { return clone_(nullptr); }
 
 NetworkModel NetworkModel::held_copy(const HeldSpec &spec) const {
@@ -213,6 +223,10 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
     // Deep-copy mutable per-instance data
     copy.impl_->species = impl_->species;
     copy.impl_->volume_laws = impl_->volume_laws; // issue #758: found once, for every clone
+    // Issue #2349: the read walks' answers, indices only, for the same
+    // definitions. A held copy has parameters of its own, so it walks afresh.
+    if (held == nullptr)
+        copy.impl_->ssa_reads = impl_->ssa_reads;
     copy.impl_->volume_laws_at = impl_->volume_laws_at;
     copy.impl_->observables = impl_->observables;
     copy.impl_->parameters = impl_->parameters;
@@ -747,7 +761,7 @@ void NetworkModel::set_param(const std::string &name, double value, bool force_o
     // transitive, so the affected entries are not just this parameter's own.
     if (param.is_expression != was_expression || param.evaluator_id != was_evaluator_id) {
         impl_->expression_support_cache.clear();
-        ++impl_->definitions_epoch; // and what the SSA kept from it (issue #2349)
+        definitions_changed(*impl_); // and what the SSA kept from it (issue #2349)
     }
 
     // Re-evaluate remaining expression-valued parameters (e.g., "a = a__FREE"),
@@ -2727,9 +2741,9 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
     }
 
     // What each expression reads, re-parsed once however many of the sets
-    // reach it: a function read by every reaction's rate was re-parsed for
-    // each (issue #2349).
-    std::unordered_map<int, std::vector<const double *>> reads_of;
+    // reach it, and however many walks: a function read by every reaction's
+    // rate was re-parsed for each (issue #2349).
+    auto &reads_of = impl_->direct_reads_memo;
     for (size_t k = 0; k < sets.size(); ++k) {
         ReadPlan &plan = plans[k];
         // A worklist, not recursion: a trigger read through a chain of a few
@@ -3099,6 +3113,24 @@ std::vector<int> NetworkModel::functions_reading_clock() const {
 }
 
 std::vector<NetworkModel::RateReads> NetworkModel::reaction_rate_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+    std::call_once(slot->rates_once, [&] {
+        slot->rates = find_reaction_rate_reads_();
+        ++impl_->read_walk_count;
+    });
+    return slot->rates;
+}
+
+std::vector<NetworkModel::GroupReads> NetworkModel::function_group_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+    std::call_once(slot->groups_once, [&] {
+        slot->groups = find_function_group_reads_();
+        ++impl_->read_walk_count;
+    });
+    return slot->groups;
+}
+
+std::vector<NetworkModel::RateReads> NetworkModel::find_reaction_rate_reads_() const {
     const auto &reactions = impl_->shared->reactions;
     const auto &bindings = impl_->shared->var_param_bindings;
     std::vector<RateReads> out(reactions.size());
@@ -3195,7 +3227,7 @@ std::vector<NetworkModel::RateReads> NetworkModel::reaction_rate_reads() const {
     return out;
 }
 
-std::vector<NetworkModel::GroupReads> NetworkModel::function_group_reads() const {
+std::vector<NetworkModel::GroupReads> NetworkModel::find_function_group_reads_() const {
     const auto &starts = impl_->shared->function_scc_starts;
     const auto &bindings = impl_->shared->var_param_bindings;
     const std::size_t ng = starts.empty() ? 0 : starts.size() - 1;
@@ -5023,7 +5055,7 @@ bool NetworkModel::set_function_eval_expression(const std::string &name,
         impl_->expression_support_cache.clear();
         impl_->trigger_read_plan_memo.reset();
         impl_->kept_read_plans.clear();
-        ++impl_->definitions_epoch;
+        definitions_changed(*impl_);
         return true;
     }
     return false;
@@ -5350,6 +5382,7 @@ void NetworkModel::reset_rhs_counters() {
     impl_->rhs_obs_func_eval_count = 0;
 }
 std::uint64_t NetworkModel::function_pass_count() const { return impl_->function_pass_count; }
+std::uint64_t NetworkModel::read_walk_count() const { return impl_->read_walk_count; }
 
 // Helper to compute species population factor.
 // For ODE (discrete=false): simple product of concentrations.
@@ -6176,7 +6209,7 @@ void NetworkModel::keep_table_function_(std::unique_ptr<TableFunction> tf, bool 
     // read plan, found without one, no longer holds (issue #1278).
     impl_->trigger_read_plan_memo.reset();
     impl_->kept_read_plans.clear();
-    ++impl_->definitions_epoch;
+    definitions_changed(*impl_);
 }
 
 void NetworkModel::add_table_function(const std::string &name, const std::string &filepath,

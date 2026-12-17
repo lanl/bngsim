@@ -199,3 +199,88 @@ def test_a_firing_does_not_refresh_every_function(monkeypatch):
     steps = float(res.solver_stats["n_steps"])
     assert steps > 1000, steps
     assert passes < 100, (passes, steps)
+
+
+REPLACEABLE = (
+    "species A = 30, B = 0, C = 0; f := 0.1*A; J1: => A; 1; J3: A => ; 0.05*A;"
+    "J4: => B; 2; J5: B => ; 0.05*B; J2: => C; f; J6: C => ; 0.1*C;"
+)
+
+
+def _set_full(monkeypatch, full):
+    if full:
+        monkeypatch.setenv("BNGSIM_SSA_FULL_REFRESH", "1")
+    else:
+        monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+
+
+def _run(model, seed):
+    model.reset()
+    sim = bngsim.Simulator(model, method="ssa", codegen=False)
+    return np.asarray(sim.run(t_span=(0.0, 20.0), n_points=11, seed=seed).species)
+
+
+@pytest.mark.parametrize("changed", ["parent", "clone"])
+def test_a_clone_reads_its_own_function_bodies(changed, monkeypatch):
+    """What the walks found is shared with clones made before a body changes
+    (issue #2349: an engine per batch row walked every function again). A body
+    replaced on either side after the clone is read there and only there: a
+    slot left shared would hold J2 on the old body's species through every
+    firing that moves B alone."""
+
+    def runs(full):
+        _set_full(monkeypatch, full)
+        parent = bngsim.Model.from_antimony_string(REPLACEABLE)
+        first = _run(parent, 3)  # the walks run here, before the clone
+        clone = parent.clone()
+        target = parent if changed == "parent" else clone
+        assert target._core.set_function_eval_expression("f", "0.1*B")
+        return first, _run(parent, 4), _run(clone, 5)
+
+    got = runs(False)
+    want = runs(True)
+    for g, w in zip(got, want, strict=True):
+        np.testing.assert_array_equal(g, w)
+    changed_run = want[1] if changed == "parent" else want[2]
+    assert changed_run[-1, 2] > 0
+
+
+def test_batch_rows_share_the_walks_and_keep_their_trajectories(monkeypatch):
+    """Each run_batch row runs a fresh engine on a clone. The first row walks
+    the functions; the rest read what it found, and every row keeps the
+    trajectory the full refresh gives."""
+
+    def rows(full):
+        _set_full(monkeypatch, full)
+        model = bngsim.Model.from_antimony_string(REPRESSILATOR)
+        sim = bngsim.Simulator(model, method="ssa", codegen=False)
+        params = [{"n": 2.0}, {"n": 2.5}, {"n": 3.0}]
+        res = sim.run_batch(t_span=(0.0, 100.0), n_points=21, params=params, seed=11)
+        return [np.asarray(r.species) for r in res]
+
+    got = rows(False)
+    want = rows(True)
+    for g, w in zip(got, want, strict=True):
+        np.testing.assert_array_equal(g, w)
+
+
+def test_a_clone_reads_what_its_parent_walked(monkeypatch):
+    """The walks' answers are indices, the same for every clone with the same
+    definitions: a clone's engine walks nothing its parent walked already."""
+    monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+    parent = bngsim.Model.from_antimony_string(REPRESSILATOR)
+    _ = bngsim.Simulator(parent, method="ssa", codegen=False).run(
+        t_span=(0.0, 5.0), n_points=3, seed=1
+    )
+    assert parent._core.read_walk_count == 2  # the rates and the groups
+    clones = [parent.clone() for _ in range(3)]
+    for c in clones:
+        c.reset()
+        bngsim.Simulator(c, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+        assert c._core.read_walk_count == 0
+    # A clone made before anything walked shares the slot its siblings fill.
+    fresh = bngsim.Model.from_antimony_string(REPRESSILATOR)
+    a, b = fresh.clone(), fresh.clone()
+    bngsim.Simulator(a, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+    bngsim.Simulator(b, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+    assert (a._core.read_walk_count, b._core.read_walk_count) == (2, 0)
