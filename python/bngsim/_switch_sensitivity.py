@@ -2010,28 +2010,32 @@ def _whole_word(name: str) -> re.Pattern:
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
 
 
-_WORD_RUN = re.compile(r"[A-Za-z0-9_]+")
+_AN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 @functools.lru_cache(maxsize=64)
 def _names_by_kind(names: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
-    """*names* split into those made of ``[A-Za-z0-9_]`` alone and the rest."""
-    words = frozenset(n for n in names if _WORD_RUN.fullmatch(n))
-    return words, tuple(n for n in names if n not in words)
+    """*names* split into identifiers, which ExprTk's lexer reads as names, and
+    the rest."""
+    idents = frozenset(n for n in names if _AN_IDENTIFIER.fullmatch(n))
+    return idents, tuple(n for n in names if n not in idents)
 
 
 def _params_named_in(text: str, scope: SwitchConditionScope) -> set[str]:
-    """The parameters of *scope* that *text* names as whole words, as
-    :func:`_whole_word` reads one.
+    """The parameters of *scope* that *text* names.
 
-    A name of ``[A-Za-z0-9_]`` alone is a whole word of *text* exactly where
-    it is one of the longest runs of those characters in *text*, so one pass
-    over *text* answers for every such name. A pattern compiled and searched for
-    each parameter, as before, took 105 ms of BIOMD0000000235's first run, at
-    962 parameters (issue #2354). A name with any other character is still
-    searched for with its pattern."""
-    words, others = _names_by_kind(scope.param_names)
-    found = {run for run in _WORD_RUN.findall(text) if run in words}
+    A parameter whose name is an identifier is named where ExprTk's lexer reads
+    that name (:func:`_names_read`): ``2thr`` names ``thr``, since ExprTk reads
+    it as ``2*thr``, and ``k2`` names ``k2`` but not ``k``. One pass over *text*
+    answers for every such parameter. Before, a whole-word pattern was compiled
+    and searched for each parameter. On BIOMD0000000235, with 2,886 names in
+    its scope, that took 105 ms of the first run (issue #2354). It also found
+    no ``thr`` in ``2thr``, so a crossing at ``time() < 2thr`` was taken for
+    one that no parameter moves. A name with any other character, which no
+    model's file writes, is still searched for as a whole word
+    (:func:`_whole_word`)."""
+    idents, others = _names_by_kind(scope.param_names)
+    found = {n for n in _names_read(text) if n in idents}
     found.update(n for n in others if _whole_word(n).search(text))
     return found
 

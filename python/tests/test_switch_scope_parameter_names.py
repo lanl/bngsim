@@ -1,17 +1,21 @@
 """Which parameters a condition's text names, read in one pass (issue #2354).
 
-The switch-condition scope compiled a whole-word pattern for every parameter of
-the model each time it was built, and a threshold or condition was searched
-with each of them in turn. On BIOMD0000000235, at 962 parameters, that was
-105 ms of the first run. A name of ``[A-Za-z0-9_]`` alone is a whole word of a
-text exactly where it is one of the longest runs of those characters there, so
-:func:`_params_named_in` reads the text once and looks the runs up; a name with
-any other character is still searched for with its pattern.
+The switch-condition scope compiled a whole-word pattern for every name in the
+model's parameter table each time it was built, and a threshold or condition
+was searched with each of them in turn. On BIOMD0000000235, with 2,886 names,
+that was 105 ms of the first run. :func:`_params_named_in` now reads the text
+once, splitting names out the way ExprTk's lexer does, and looks them up. That
+reading also finds `thr` in `2thr`, which ExprTk reads as `2*thr` and the
+whole-word patterns missed, so a crossing at `time()<2thr` was taken for one no
+parameter moves. A name with a character outside ``[A-Za-z0-9_]``, which no
+model's file writes, is still searched for with its pattern.
 """
 
 from __future__ import annotations
 
+import logging
 import random
+import re
 
 import bngsim
 import bngsim._switch_sensitivity as sw
@@ -50,6 +54,56 @@ def _by_pattern(text: str, names) -> set[str]:
     return {n for n in names if sw._whole_word(n).search(text)}
 
 
+_DIGITS = "0123456789"
+_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+
+
+def _lexed_names(text: str) -> set[str]:
+    """Every name in *text* as ExprTk's lexer reads it, written out by hand: a
+    number is read first wherever one starts (digits, an optional `.` and
+    digits, or `.` and digits, then an exponent if digits follow the `e`), so
+    `2k` is the number 2 and the name `k`; a name starts with a letter or `_`
+    and runs over letters, digits and `_`."""
+    names: set[str] = set()
+    i, n = 0, len(text)
+
+    def digits(j: int) -> int:
+        while j < n and text[j] in _DIGITS:
+            j += 1
+        return j
+
+    while i < n:
+        c = text[i]
+        if c in _LETTERS:
+            j = i + 1
+            while j < n and (text[j] in _LETTERS or text[j] in _DIGITS):
+                j += 1
+            names.add(text[i:j])
+            i = j
+        elif c in _DIGITS or (c == "." and i + 1 < n and text[i + 1] in _DIGITS):
+            j = digits(i)
+            if j < n and text[j] == ".":
+                j = digits(j + 1)
+            if j < n and text[j] in "eE":
+                k = j + 1
+                if k < n and text[k] in "+-":
+                    k += 1
+                if k < n and text[k] in _DIGITS:
+                    j = digits(k)
+            i = j
+        else:
+            i += 1
+    return names
+
+
+def _reference(text: str, names) -> set[str]:
+    """The identifiers among *names* that ExprTk reads in *text*, and the other
+    names where their whole-word pattern finds them."""
+    lexed = _lexed_names(text)
+    idents = {n for n in names if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)}
+    return (idents & lexed) | _by_pattern(text, [n for n in names if n not in idents])
+
+
 class _Scope:
     def __init__(self, names):
         self.param_names = tuple(names)
@@ -70,6 +124,8 @@ _PIECES = (
     "<",
     ">=",
     "1e5",
+    "e",
+    "E-",
     "2",
     "3.5",
     "é",
@@ -89,20 +145,22 @@ def _text(rng, names) -> str:
 
 
 @pytest.mark.parametrize("seed", range(40))
-def test_the_names_found_are_those_the_whole_word_pattern_finds(seed):
+def test_the_names_found_are_those_exprtk_reads(seed):
     """Random names, some with characters outside ``[A-Za-z0-9_]``, in random
-    texts that glue them to numbers, letters, dots and each other: the one-pass
-    lookup finds exactly the names a search with each name's pattern finds."""
+    texts that glue them to numbers, exponents, letters, dots and each other:
+    the one-pass lookup finds exactly the identifiers ExprTk's lexer reads, by
+    a lexer written out by hand here, and the other names where their pattern
+    finds them."""
     rng = random.Random(seed)
     plain = [
-        rng.choice("abkKpx_") + "".join(rng.choices("abk_0129", k=rng.randint(0, 3)))
+        rng.choice("abekKpx_") + "".join(rng.choices("abek_0129", k=rng.randint(0, 3)))
         for _ in range(rng.randint(1, 12))
     ]
     names = list(dict.fromkeys(plain + rng.sample(_ODD, rng.randint(0, 4))))
     scope = _Scope(names)
     for _ in range(25):
         text = _text(rng, names)
-        assert sw._params_named_in(text, scope) == _by_pattern(text, names), text
+        assert sw._params_named_in(text, scope) == _reference(text, names), text
 
 
 @pytest.mark.parametrize(
@@ -110,29 +168,88 @@ def test_the_names_found_are_those_the_whole_word_pattern_finds(seed):
     [
         ("k", {"k"}),
         ("k2", {"k2"}),
-        ("2k", set()),  # ExprTk reads `2k` as 2*k, but no whole word `k` is there
+        ("2k", {"k"}),  # ExprTk reads `2k` as 2*k
+        ("1e5k", {"k"}),
+        ("2.5thr", {"thr"}),
+        ("1.5e-3*k2", {"k2"}),
         ("k_2+k", {"k"}),
+        ("K+THR", set()),
         ("p1*p10-p100", {"p1", "p10", "p100"}),
-        ("p10.5", {"p10"}),  # the pattern stops a word at `.`, as before
+        ("p10.5", {"p10"}),  # `.5` is a number after the name
         ("(thr)+thrx+xthr", {"thr"}),
         ("", set()),
     ],
 )
-def test_whole_words_of_a_models_parameters(tmp_path, text, found):
-    """Control: on a model's own scope, the edges a whole word has."""
+def test_the_parameters_a_text_names(tmp_path, text, found):
+    """On a model's own scope, the edges of a name: ExprTk reads a number
+    before it as a separate token, and a letter, digit or `_` either side as
+    part of a longer name."""
     scope = _scope(tmp_path)
-    assert sw._params_named_in(text, scope) == found == _by_pattern(text, scope.param_names)
+    assert sw._params_named_in(text, scope) == found == _reference(text, scope.param_names)
 
 
-def test_building_the_scope_compiles_no_pattern_per_parameter(tmp_path):
-    """The scope of a 303-parameter model, and a threshold read against it,
-    compile no pattern: each parameter's was compiled while the scope was
-    built, on every model's first run."""
+def test_building_the_scope_compiles_no_pattern_per_parameter(tmp_path, monkeypatch):
+    """The scope of a 303-parameter model, and thresholds read against it,
+    compile no pattern that holds a parameter's name: one was compiled for
+    each parameter, on every model's first run."""
+    path = tmp_path / "many.net"
+    path.write_text(MANY)
+    core = bngsim.Model.from_net(str(path))._core
+    compiled: list[str] = []
+    compile_one = re._compile
+
+    def recording(pattern, flags):
+        compiled.append(str(pattern))
+        return compile_one(pattern, flags)
+
     sw._whole_word.cache_clear()
-    scope = _scope(tmp_path)
+    monkeypatch.setattr(re, "_compile", recording)
+    scope = sw.switch_condition_scope(core)
     assert not sw._threshold_has_no_parameter("thr*2", scope)
     assert sw._threshold_has_no_parameter("2.5", scope)
+    monkeypatch.undo()
+    assert not [p for p in compiled if "p150" in p or "p299" in p]
     assert sw._whole_word.cache_info().currsize == 0
+
+
+DECLINED = """begin parameters
+    1 k1 0.5
+    2 k2 0.1
+    3 thr 0.25
+end parameters
+begin species
+    1 A() 10
+end species
+begin functions
+    1 f() if(time()<{threshold}, k1, k2)*abs(Atot)
+end functions
+begin reactions
+    1 1 0 f #_R1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+
+
+@pytest.mark.parametrize("threshold", ["2thr", "2.5thr", "1e0thr"])
+def test_a_number_written_against_a_parameter_names_it(tmp_path, threshold, caplog):
+    """ExprTk reads `2thr` as `2*thr`, so the crossing at `time()<2thr` moves
+    with `thr`. The whole-word patterns found no `thr` there, so the crossing
+    was taken for one no parameter moves, and when `abs()` declined the
+    analytic sensitivity RHS the warning called the difference-quotient
+    fallback correct, where for `2*thr` it says the crossing moves."""
+    path = tmp_path / "m.net"
+    path.write_text(DECLINED.format(threshold=threshold))
+    m = bngsim.Model.from_net(str(path))
+    assert not sw._threshold_has_no_parameter(threshold, sw.switch_condition_scope(m._core))
+    assert sw.model_moving_crossings(m._core) == (f"time()<{threshold}",)
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Simulator(m, method="ode", sensitivity_params=["thr"]).run(
+            t_span=(0.0, 1.0), n_points=2
+        )
+    warned = " ".join(r.getMessage() for r in caplog.records)
+    assert f"branches on 'time()<{threshold}', whose crossing time(s) move" in warned
 
 
 def test_the_parameters_a_condition_names_are_listed_sorted(tmp_path):
