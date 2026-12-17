@@ -4,6 +4,7 @@
 
 #include "reaction.hh"
 #include <stdexcept>
+#include <typeinfo>
 
 
 using namespace std;
@@ -437,7 +438,20 @@ void BasicRxnClass::init()
 
 void BasicRxnClass::prepareForSimulation()
 {
+	/* bngsim (GH #2357): setup counts the molecules into the reactions next,
+	 * so a rule whose rate is 0 is asleep from the start and lists nothing.
+	 * Its lists are empty here unless setup runs again over molecules it has
+	 * counted already, and then the rule stays as it was. */
+	bool listsEmpty = true;
+	for (unsigned int r = 0; r < n_reactants; r++)
+		if (reactantLists[r]->size() > 0) listsEmpty = false;
+	if (listsEmpty) asleep = sleepsAtZeroRate() && baseRate == 0;
+	membershipCounted = true;
+}
 
+bool BasicRxnClass::sleepsAtZeroRate() const
+{
+	return typeid(*this) == typeid(BasicRxnClass);
 }
 
 
@@ -462,6 +476,8 @@ void BasicRxnClass::prepareForSimulation()
  */
 bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 {
+	// bngsim (GH #2357): an asleep rule lists nothing (see isAsleep()).
+	if (asleep) return true;
 	if (system != 0 && system->isProfilingEnabled())
 		system->recordProfileMatchCandidate();
 
@@ -507,6 +523,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 
 void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
 {
+	// bngsim (GH #2357): an asleep rule lists nothing (see isAsleep()).
+	if (asleep) return;
 
 	//First a bit of error checking...
 	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)

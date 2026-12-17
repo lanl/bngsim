@@ -2148,6 +2148,25 @@ namespace NFcore
 			}
 			virtual void remove(Molecule *m, unsigned int reactantPos) = 0;
 
+			/* bngsim: a rule whose propensity is its base rate times its
+			 * reactant counts keeps no matches while that rate is exactly 0.
+			 * It is asleep: it cannot fire, and keeping its reactant lists
+			 * cost every firing that changed a molecule its patterns could
+			 * match (bngsim GH #2357).  bngsim keeps such a rule, as an RNF
+			 * script that sets its rate does, so that a later setParameter can
+			 * switch it on; NFsim's command line otherwise leaves it out.
+			 *
+			 * The molecule types pass an asleep rule by when they count a
+			 * molecule into its reactions, and tryToAdd() and remove() leave
+			 * its lists alone.  Setup decides before it counts any molecule
+			 * (BasicRxnClass::prepareForSimulation()).  After a parameter
+			 * change has settled every base rate,
+			 * followRateIntoOrOutOfSleep() lists every match of the molecules
+			 * present when the rate has left 0, as setup would have, and takes
+			 * every match out when it has come back to 0. */
+			bool isAsleep() const { return asleep; }
+			void followRateIntoOrOutOfSleep();
+
 			virtual double update_a() = 0;
 			/* Whether this reaction can use a conservative, endpoint-local
 			 * membership refresh after it fires. */
@@ -2392,6 +2411,17 @@ namespace NFcore
 			unsigned long long deferredMembershipUpdateGeneration = 0;
 			unsigned long long deferredFiringUpdateGeneration = 0;
 			bool readsObservable = false;
+
+			/* bngsim: see isAsleep().  A reaction class may sleep only where
+			 * a base rate of 0 makes its propensity 0 whatever its lists hold,
+			 * so that leaving them empty changes nothing but the upkeep. */
+			virtual bool sleepsAtZeroRate() const { return false; }
+			bool asleep = false;
+			/* Set by setup, which counts the molecules into the reactions
+			 * right after it prepares them.  Until then a molecule's reaction
+			 * indices are not known, and setup decides whether the rule
+			 * sleeps. */
+			bool membershipCounted = false;
 
 			unsigned int traversalLimit;
 
