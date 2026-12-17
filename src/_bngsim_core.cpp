@@ -5675,6 +5675,49 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // ── GH #190: structure-specialized SSA propensity-vector codegen ────────────
     // Emit the model's structure-specialized propensity source (rate constants
     // read from a runtime params[] arg, only the structural factor baked).
+    // Issue #2349 (part 2): what the compiled Functional SSA propensities are
+    // written from, as plain lists and dicts for bngsim._codegen.
+    m.def(
+        "ssa_propensity_plan",
+        [](const bngsim::NetworkModel &model) {
+            const auto plan = model.ssa_propensity_plan();
+            py::list rxns;
+            for (const auto &r : plan.reactions) {
+                py::dict d;
+                d["rate_param_idx0"] = r.rate_param_idx0;
+                py::list mult;
+                for (const auto &[si, count] : r.multiplicities)
+                    mult.append(py::make_tuple(si, count));
+                d["multiplicities"] = mult;
+                d["reads_functions"] = r.reads.reads_functions;
+                d["decided"] = r.reads.decided;
+                d["observables"] = r.reads.plan.observables;
+                d["groups"] = r.reads.plan.groups;
+                d["full"] = r.reads.plan.full;
+                rxns.append(d);
+            }
+            py::list groups;
+            for (const auto &g : plan.groups) {
+                py::dict d;
+                d["functions"] = g.functions;
+                d["params"] = g.params;
+                // Whether, not which: a group over a network's species listed
+                // them all, for every construction (issue #2349).
+                d["reads_species"] = !g.reads.species.empty();
+                d["clock"] = g.reads.clock;
+                groups.append(d);
+            }
+            py::dict out;
+            out["reactions"] = rxns;
+            out["groups"] = groups;
+            out["function_param"] = plan.function_param;
+            return out;
+        },
+        py::arg("model"),
+        "Per reaction its rate parameter, reactant multiplicities (in the order the "
+        "SSA multiplies them) and read plan; per function group, in evaluation order, "
+        "its functions, the parameters they write, and whether it reads a species and "
+        "the clock; per function, the parameter it writes (issue #2349).");
     m.def(
         "emit_ssa_propensity_source_structure",
         [](bngsim::NetworkModel &model) { return model.emit_ssa_propensity_source_structure(); },

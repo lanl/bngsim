@@ -47,6 +47,12 @@ namespace bngsim {
 #else
 #define BNGSIM_SSA_COLD __attribute__((noinline, cold))
 #endif
+// The same for a lambda, where MSVC takes no attribute (issue #2349).
+#if defined(_MSC_VER)
+#define BNGSIM_SSA_COLD_LAMBDA
+#else
+#define BNGSIM_SSA_COLD_LAMBDA __attribute__((noinline, cold))
+#endif
 // A lambda kept out of line though it is not cold (issue #2349): inlined, the
 // refresh after a firing grew the discrete loop past what clang inlines, and a
 // model that takes neither branch of it paid 2-5% a firing.
@@ -247,6 +253,15 @@ struct DependencyGraph {
     // a firing reads them without a sync of every slot.
     bool lean_triggers = false;
     NetworkModel::ReadPlan trigger_reads;
+    // Of trigger_reads, the groups that read the clock, in evaluation order:
+    // what a look at the triggers at another time, the state held, reads again
+    // (issue #2349), the rest being as the last refresh left it.
+    NetworkModel::ReadPlan trigger_clock;
+    // Per event, with lean_triggers: whether its trigger reads the state (a
+    // species, an observable, or a function of one). One that reads only the
+    // clock and constants cannot move with a firing, only with time, which the
+    // window probe reads (issue #2349).
+    std::vector<char> trigger_reads_state;
 
     // Build dependency graph from model. psa_product_deps: also register each
     // reaction's dependency on its product species (needed only under PSA, where
@@ -255,7 +270,11 @@ struct DependencyGraph {
     // issue #2349, every Functional rate on every species in any observable and
     // every observable and function refreshed after every firing, against
     // which the targeted refresh is held to the same trajectory bit for bit.
-    void build(const NetworkModel &model, bool psa_product_deps, bool full_refresh = false) {
+    // rates_compiled: the propensities are compiled (issue #2349, part 2), and
+    // each computes what it reads from the state itself, so a firing refreshes
+    // only what a trigger reads.
+    void build(const NetworkModel &model, bool psa_product_deps, bool full_refresh = false,
+               bool rates_compiled = false) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
         const auto &reactions = model.reactions();
@@ -268,6 +287,8 @@ struct DependencyGraph {
         after_fire.clear();
         lean_triggers = false;
         trigger_reads = {};
+        trigger_clock = {};
+        trigger_reads_state.clear();
         species_to_reactions.assign(ns, {});
         reaction_to_affected_species.resize(nr);
 
@@ -408,10 +429,25 @@ struct DependencyGraph {
             if (lean_triggers)
                 trigger_reads = tp;
         }
-        const bool for_rates = reads_functions && !refresh_all;
+        const bool for_rates = reads_functions && !refresh_all && !rates_compiled;
         if (!for_rates && !lean_triggers)
             return;
         const std::vector<NetworkModel::GroupReads> groups = model.function_group_reads();
+        if (lean_triggers) {
+            for (int g : trigger_reads.groups)
+                if (groups[static_cast<std::size_t>(g)].clock)
+                    trigger_clock.groups.push_back(g);
+            // The plan is transitive: its observables and species include those
+            // the functions it reads read.
+            const auto &events = model.events();
+            trigger_reads_state.assign(events.size(), 1);
+            for (std::size_t ei = 0; ei < events.size(); ++ei) {
+                const NetworkModel::ReadPlan &tp1 =
+                    model.kept_read_plan({events[ei].trigger_expr_idx});
+                trigger_reads_state[ei] =
+                    tp1.full || !tp1.observables.empty() || !tp1.species.empty() ? 1 : 0;
+            }
+        }
         const auto &obs_list = observables;
         std::vector<int> stamp(static_cast<std::size_t>(ns), -1);
         std::vector<int> obs_seen(obs_list.size(), -1), group_seen(groups.size(), -1);
@@ -458,6 +494,16 @@ struct DependencyGraph {
             std::sort(plan.observables.begin(), plan.observables.end());
             std::sort(plan.groups.begin(), plan.groups.end());
         }
+        // Nothing to refresh after any firing (compiled rates, triggers that
+        // read only the clock): no refresh is called (issue #2349). Not where a
+        // trigger reads a species by name: the refresh writes the species a
+        // firing moved into the slots it reads, which no plan lists.
+        if (!for_rates && trigger_reads.species.empty() &&
+            std::all_of(after_fire.begin(), after_fire.end(), [](const NetworkModel::ReadPlan &p) {
+                return !p.full && p.observables.empty() && p.groups.empty() &&
+                       p.functions.empty() && p.species.empty();
+            }))
+            after_fire.clear();
     }
 
     // GH #190 — reactions needing a propensity recompute after `fired` executes:
@@ -599,7 +645,8 @@ struct SsaSimulator::Impl {
     // functions and derived parameters, which a set_param (detaching a derived
     // parameter) or a replaced function body can change between runs.
     std::uint64_t dep_graph_epoch = 0;
-    bool dep_graph_full_refresh = false; // BNGSIM_SSA_FULL_REFRESH, see build()
+    bool dep_graph_full_refresh = false;   // BNGSIM_SSA_FULL_REFRESH, see build()
+    bool dep_graph_rates_compiled = false; // issue #2349, part 2: see build()
 
     // GH #190 — path to the cc-compiled value-specialized propensity-vector .so
     // (symbol bngsim_ssa_propensities), produced by the Python codegen layer
@@ -610,6 +657,48 @@ struct SsaSimulator::Impl {
     // model wasn't eligible / codegen was skipped, and the incremental sum-tree
     // path runs unchanged.
     std::string propensity_lib_path;
+    // The library at propensity_lib_path, opened once and kept across runs:
+    // opened and closed per run it cost 0.8 ms a run (issue #2349), which a
+    // short run, or a batch row, paid whole.
+    // Its symbols are looked up once, when it opens.
+    std::unique_ptr<DynamicLibrary> propensity_lib;
+    std::string propensity_lib_open_path;
+    struct PropensityLibSymbols {
+        void (*vector)(const double *, const double *, double *) = nullptr;
+        double (*per_reaction)(int, const double *, const double *) = nullptr;
+        int (*shape)(int) = nullptr;
+        // Which reactions per_reaction computes (issue #2349): those whose rate
+        // reads a function. The engine computes the rest itself.
+        const unsigned char *serves = nullptr;
+    } propensity_lib_symbols;
+    // The library, model definitions and parameter snapshot at which every
+    // case of the library last agreed with the interpreter (issue #2349; see
+    // compiled_propensities_agree). Empty until then, and after a mismatch.
+    std::string agreed_lib_path;
+    std::uint64_t agreed_epoch = 0;
+    std::vector<double> agreed_params;
+    // The library's cases whose rate reads a function, found at that check.
+    std::vector<int> agreed_function_cases;
+    const PropensityLibSymbols *open_propensity_lib() {
+        if (propensity_lib_path.empty())
+            return nullptr;
+        if (!propensity_lib || propensity_lib_open_path != propensity_lib_path) {
+            propensity_lib.reset();
+            propensity_lib_symbols = {};
+            propensity_lib = std::make_unique<DynamicLibrary>(propensity_lib_path);
+            propensity_lib_open_path = propensity_lib_path;
+            auto &sym = propensity_lib_symbols;
+            sym.vector =
+                propensity_lib->try_symbol<decltype(sym.vector)>("bngsim_ssa_propensities");
+            sym.per_reaction =
+                propensity_lib->try_symbol<decltype(sym.per_reaction)>("bngsim_ssa_propensity");
+            sym.shape =
+                propensity_lib->try_symbol<decltype(sym.shape)>("bngsim_ssa_propensity_shape");
+            sym.serves =
+                propensity_lib->try_symbol<decltype(sym.serves)>("bngsim_ssa_propensity_serves");
+        }
+        return &propensity_lib_symbols;
+    }
     // Issue #1213 — see SsaSimulator::set_codegen.
     bool codegen_enabled = true;
 
@@ -630,7 +719,7 @@ struct SsaSimulator::Impl {
     // Build the dependency graph if not already cached for the current topology.
     // The (ns, nr) fingerprint defends against a model whose structure changed
     // under the simulator (unusual — topology is normally fixed once loaded).
-    DependencyGraph &dependency_graph(bool use_psa) {
+    DependencyGraph &dependency_graph(bool use_psa, bool rates_compiled) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
         const std::uint64_t epoch = model.definitions_epoch();
@@ -638,14 +727,15 @@ struct SsaSimulator::Impl {
         const bool full_refresh = fr && fr[0] != '\0' && fr[0] != '0';
         if (!dep_graph_built || dep_graph_ns != ns || dep_graph_nr != nr ||
             dep_graph_psa != use_psa || dep_graph_epoch != epoch ||
-            dep_graph_full_refresh != full_refresh) {
-            dep_graph.build(model, use_psa, full_refresh);
+            dep_graph_full_refresh != full_refresh || dep_graph_rates_compiled != rates_compiled) {
+            dep_graph.build(model, use_psa, full_refresh, rates_compiled);
             dep_graph_built = true;
             dep_graph_ns = ns;
             dep_graph_nr = nr;
             dep_graph_psa = use_psa;
             dep_graph_epoch = epoch;
             dep_graph_full_refresh = full_refresh;
+            dep_graph_rates_compiled = rates_compiled;
         }
         return dep_graph;
     }
@@ -872,8 +962,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     //   unset/"fenwick"   sum tree (default; the name predates issue #713)
     //   "flat"            force the flat array
     //   "auto"            size-adaptive: flat when nr <= FLAT_SELECT_MAX_NR
+    // Unset, a small model whose propensities are compiled selects flat too
+    // (issue #2349, below), as the fast loop always has.
     constexpr int FLAT_SELECT_MAX_NR = 64;
-    const bool use_flat_select = [&] {
+    const bool select_chosen = std::getenv("BNGSIM_SSA_SELECT") != nullptr;
+    bool use_flat_select = [&] {
         const char *f = std::getenv("BNGSIM_SSA_SELECT");
         if (!f)
             return false;
@@ -1122,9 +1215,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         conc[si] = n == std::round(n) ? n / species_list[si].volume_factor : value;
     };
 
-    // ─── Build (or reuse) dependency graph ───────────────────────────────────
+    // ─── The dependency graph ────────────────────────────────────────────────
     // Cached on the Impl across run() calls — topology-only, seed-independent.
-    DependencyGraph &dep_graph = impl_->dependency_graph(use_psa);
+    // Built (or reused) once the propensity backend is chosen, below: compiled
+    // propensities read what a firing moves for themselves (issue #2349).
+    DependencyGraph &dep_graph = impl_->dep_graph;
 
     // ─── Build the selection tree ────────────────────────────────────────────
     // Stores effective propensities: unscaled for SSA, scaled for PSA.
@@ -1181,6 +1276,14 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         throw_nonfinite_propensity(model, r, value, origin + t_at, use_psa,
                                    law_state_at_refusal(model, r, conc, is_count));
     };
+    // Issue #2349: a compiled propensity that is not a number is taken again by
+    // the interpreter, from what the rate reads refreshed at this state, so a
+    // run refuses only what the interpreter refuses.
+    auto interpreted_propensity = [&](int r) BNGSIM_SSA_COLD_LAMBDA {
+        model.evaluate_read_plan(model.current_time(), conc.data(),
+                                 model.reaction_rate_reads()[static_cast<std::size_t>(r)].plan);
+        return model.compute_propensity(r, conc.data());
+    };
 
     // ─── Structure-specialized propensity-vector backend (GH #149 / #190) ─────
     // RoadRunner fills the whole propensity vector with one native call; bngsim
@@ -1205,6 +1308,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // lambdas can capture them. Any setup failure falls back to compute_propensity.
     bool prop_jit_active = false;
     bool ssa_fast_loop = false; // RR-style recompute-all + flat-scan branch
+    // Issue #2349 (part 2): the fast loop with per-reaction propensities,
+    // refreshing after a firing only the reactions it affects.
+    bool fast_partial = false;
     // GH #190 — the propensity backend actually used this run, recorded into the
     // result's SsaDiagnostics for accurate reporting. "cc"/"mir" once a compiled
     // kernel is in use, else "interpreted".
@@ -1217,14 +1323,25 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // the model at setup and refreshed after any event that can mutate a parameter.
     std::vector<double> param_vals;
     void (*prop_jit_fn)(const double *, const double *, double *) = nullptr;
+    // Issue #2349 (part 2): one reaction's propensity, Functional ones included,
+    // from the library's bngsim_ssa_propensity, for either loop.
+    double (*prop_rxn_fn)(int, const double *, const double *) = nullptr;
     std::shared_ptr<const MirJit> prop_jit; // from MirJitCache: one compile per source
     std::unique_ptr<CcJit> prop_cc;
-    std::unique_ptr<DynamicLibrary> prop_lib;
+    // impl_->propensity_lib's symbols, the library kept open across runs.
+    const Impl::PropensityLibSymbols *prop_lib = nullptr;
+    // Issue #2349: the reactions prop_rxn_fn computes, from the library.
+    const unsigned char *rxn_served = nullptr;
+    // Issue #2349: then each species' volume factor, at p[np + i], which a
+    // compiled Functional propensity reads a stored value's amount by.
     auto refresh_param_vals = [&]() {
         const auto &ps = model.parameters();
-        param_vals.resize(ps.size());
+        const auto &sl = model.species();
+        param_vals.resize(ps.size() + sl.size());
         for (std::size_t i = 0; i < ps.size(); ++i)
             param_vals[i] = ps[i].value;
+        for (std::size_t i = 0; i < sl.size(); ++i)
+            param_vals[ps.size() + i] = sl[i].volume_factor;
     };
     // Refill the whole propensity buffer from current conc[] (one native call).
     auto refresh_jit_propensities = [&]() {
@@ -1503,9 +1620,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             sel_set(r, 0.0);
             return;
         }
-        double signed_prop = prop_jit_active ? a_jit[r] : model.compute_propensity(r, conc.data());
-        if (!std::isfinite(signed_prop))
-            refuse_nonfinite_propensity(r, signed_prop, psa_now);
+        const bool served = prop_rxn_fn && rxn_served[r];
+        double signed_prop = prop_jit_active ? a_jit[r]
+                             : served        ? prop_rxn_fn(r, conc.data(), param_vals.data())
+                                             : model.compute_propensity(r, conc.data());
+        if (!std::isfinite(signed_prop)) {
+            if (served)
+                signed_prop = interpreted_propensity(r);
+            if (!std::isfinite(signed_prop))
+                refuse_nonfinite_propensity(r, signed_prop, psa_now);
+        }
         int dir = (signed_prop < 0.0) ? -1 : 1;
         double prop = (dir < 0) ? -signed_prop : signed_prop; // |signed_prop|
         rxn_dir[r] = dir;
@@ -1585,7 +1709,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // an event fires (assignments can touch any species, so the dep-graph
     // narrow-update is unsafe).
     auto recompute_all_propensities = [&]() {
-        if (prop_jit_active)
+        if (prop_jit_active || prop_rxn_fn)
             refresh_param_vals();   // an event may have mutated a rate parameter
         refresh_jit_propensities(); // GH #149: refill a_jit[] from current conc[]
         for (int r = 0; r < nr; ++r)
@@ -2140,13 +2264,24 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // Where in (lo, hi] trigger ei stops reading `at_lo`: a rise when at_lo is
     // false, a fall (which re-arms it) when true. Returns the first time with
     // the new value, to bisection precision.
+    // The model's clock moved to t_eval with the state held, for a trigger read
+    // at another time. Where what the triggers read is decided, a firing's
+    // refresh left it at the current state, so only what of it reads the clock
+    // is read again (issue #2349: a look that synced every slot was half of a
+    // firing's cost on a model with a timed event); else every function.
+    auto clock_to = [&](double t_eval) {
+        if (dep_graph.lean_triggers)
+            model.evaluate_read_plan(origin + t_eval, conc.data(), dep_graph.trigger_clock);
+        else
+            model.evaluate_functions(origin + t_eval);
+    };
     auto bisect_trigger = [&](int ei, double lo, double hi, bool at_lo) -> double {
         // State is unchanged during the τ-step; only time advances.
         for (int iter = 0; iter < BISECT_MAX_ITERS && hi - lo > bisect_tol(hi); ++iter) {
             double mid = 0.5 * (lo + hi);
             if (mid <= lo || mid >= hi)
                 break; // lo and hi are adjacent doubles: nothing left to split
-            model.evaluate_functions(origin + mid);
+            clock_to(mid);
             const bool v = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
             if (v != at_lo) {
                 hi = mid;
@@ -2363,14 +2498,17 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
         using PropFn = void (*)(const double *, const double *, double *);
         try {
-            if (use_default && !impl_->propensity_lib_path.empty()) {
-                prop_lib = std::make_unique<DynamicLibrary>(impl_->propensity_lib_path);
-                prop_jit_fn = prop_lib->symbol<PropFn>("bngsim_ssa_propensities");
+            const bool have_lib = !impl_->propensity_lib_path.empty();
+            if (have_lib && !want_inprocess && !codegen_disabled)
+                prop_lib = impl_->open_propensity_lib();
+            PropFn lib_vector = prop_lib ? prop_lib->vector : nullptr;
+            if (use_default && lib_vector) {
+                prop_jit_fn = lib_vector;
                 a_jit.assign(nr, 0.0);
                 prop_jit_active = true;
                 prop_backend = "cc";
                 ssa_fast_loop = true; // eligibility already established
-            } else if (use_default && MirJit::available()) {
+            } else if (use_default && !have_lib && MirJit::available()) {
                 // No cc .so — the host has no C compiler, so the Python codegen
                 // layer could not build one — but this distribution embeds MIR.
                 // JIT the structure-specialized propensity vector in-process so a
@@ -2406,17 +2544,47 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     ssa_fast_loop = recompute_all_opt && recompute_eligible;
                 }
             }
-            if (prop_jit_active)
+            // Issue #2349 (part 2): a library of per-reaction propensities,
+            // Functional ones included, serves the dependency-graph loop, with
+            // or without events, and the fast loop of a small model without
+            // them. Not with rates that move between firings (the continuous
+            // loop), nor PSA, which the library is not built for.
+            if (!prop_jit_active && prop_lib && !use_psa && !time_dependent_rates &&
+                !has_rate_rules && !pc_refresh) {
+                const auto rxn_fn = prop_lib->per_reaction;
+                const auto shape = prop_lib->shape;
+                if (rxn_fn && shape && prop_lib->serves &&
+                    shape(0) == static_cast<int>(model.parameters().size()) && shape(1) == ns &&
+                    shape(2) == nr) {
+                    prop_rxn_fn = rxn_fn;
+                    rxn_served = prop_lib->serves;
+                    prop_backend = "cc";
+                    // Small and with no events, the fast loop's flat pass, which
+                    // refreshes what a firing affects (BNGSIM_SSA_GRAPH_LOOP=1
+                    // keeps the dependency-graph loop, for comparison).
+                    if (use_default && !on("BNGSIM_SSA_GRAPH_LOOP")) {
+                        ssa_fast_loop = true;
+                        fast_partial = true;
+                        a_jit.assign(nr, 0.0);
+                    }
+                }
+            }
+            if (!prop_jit_active && !prop_rxn_fn)
+                prop_lib = nullptr;
+            if (prop_jit_active || prop_rxn_fn)
                 refresh_param_vals(); // snapshot the live rate-parameter values
         } catch (const std::exception &) {
             // Any backend setup failure → interpreted compute_propensity path.
             prop_jit_active = false;
             ssa_fast_loop = false;
             prop_backend = "interpreted";
-            prop_lib.reset();
+            prop_lib = nullptr;
             prop_cc.reset();
             prop_jit.reset();
             prop_jit_fn = nullptr;
+            prop_rxn_fn = nullptr;
+            rxn_served = nullptr;
+            fast_partial = false;
         }
     }
 
@@ -2435,6 +2603,107 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     }
     if (live_tags)
         relive_row(0, times.t_start, conc.data());
+
+    // Each rate's reads are refreshed for it alone, as the interpreter takes a
+    // propensity again (interpreted_propensity), so the check costs what the
+    // compiled rates read, not a refresh of the whole model: a network of
+    // 60,000 reactions and one function paid 1 ms a run for it. What the probe
+    // finds follows from the library, the model's definitions, the parameter
+    // snapshot (volumes included) and the probe's own state: a run where none
+    // of those changed since every case last agreed checks only the cases
+    // that read functions, at its own start state.
+    auto compiled_propensities_agree = [&]() BNGSIM_SSA_COLD_LAMBDA {
+        refresh_param_vals();
+        const auto &rate_reads = model.reaction_rate_reads();
+        const double now = model.current_time();
+        const bool every_case = impl_->agreed_lib_path != impl_->propensity_lib_open_path ||
+                                impl_->agreed_epoch != model.definitions_epoch() ||
+                                impl_->agreed_params != param_vals;
+        const auto agree_at = [&](int r, const double *x, bool refresh) {
+            const auto &reads = rate_reads[static_cast<std::size_t>(r)];
+            if (refresh && reads.reads_functions)
+                model.evaluate_read_plan(now, x, reads.plan);
+            const double a = prop_rxn_fn(r, x, param_vals.data());
+            const double b = model.compute_propensity(r, x);
+            return a == b || (std::isnan(a) && std::isnan(b)) ||
+                   std::fabs(a - b) <= 1e-12 * std::max(std::fabs(a), std::fabs(b));
+        };
+        // The cases that read functions, which every run checks: found by the
+        // pass over every case, and kept with what it agreed at.
+        std::vector<int> function_cases;
+        if (every_case) {
+            for (int r = 0; r < nr; ++r)
+                if (rxn_served[r] && !reactions[r].is_rate_rule_ode && !reactions[r].ode_only &&
+                    rate_reads[static_cast<std::size_t>(r)].reads_functions)
+                    function_cases.push_back(r);
+        }
+        const std::vector<int> &kept_cases = impl_->agreed_function_cases;
+        const auto agree = [&](const double *x, bool refresh) {
+            if (!every_case) {
+                for (int r : kept_cases)
+                    if (!agree_at(r, x, refresh))
+                        return false;
+                return true;
+            }
+            for (int r = 0; r < nr; ++r)
+                if (rxn_served[r] && !reactions[r].is_rate_rule_ode && !reactions[r].ode_only &&
+                    !agree_at(r, x, refresh))
+                    return false;
+            return true;
+        };
+        if (!agree(conc.data(), false)) {
+            impl_->agreed_lib_path.clear();
+            return false;
+        }
+        if (!every_case)
+            return true;
+        impl_->agreed_lib_path.clear();
+        // The volume factors are the snapshot's, after the parameters.
+        const double *volume = param_vals.data() + model.parameters().size();
+        std::vector<double> probe(conc.size());
+        for (int si = 0; si < ns; ++si) {
+            probe[si] = static_cast<double>(2 + (7 * si) % 11) / volume[si];
+            sp_vec_ref[si].concentration = probe[si];
+        }
+        const bool ok = agree(probe.data(), true);
+        // What the probe moved and refreshed, back to the run's state.
+        for (int si = 0; si < ns; ++si)
+            sp_vec_ref[si].concentration = conc[si];
+        for (int r : function_cases)
+            model.evaluate_read_plan(now, conc.data(),
+                                     rate_reads[static_cast<std::size_t>(r)].plan);
+        if (ok) {
+            impl_->agreed_lib_path = impl_->propensity_lib_open_path;
+            impl_->agreed_epoch = model.definitions_epoch();
+            impl_->agreed_params = param_vals;
+            impl_->agreed_function_cases = std::move(function_cases);
+        }
+        return ok;
+    };
+    // Issue #2349 (part 2): the compiled propensities are held to the
+    // interpreter's before the run trusts them, at this state and at one where
+    // every species holds a count of its own, so a rate that read the wrong
+    // species, volume or parameter would differ. Where they do not agree, the
+    // interpreter runs the model.
+    if (prop_rxn_fn && !compiled_propensities_agree()) {
+        prop_rxn_fn = nullptr;
+        rxn_served = nullptr;
+        prop_backend = "interpreted";
+        prop_lib = nullptr;
+        if (fast_partial) {
+            ssa_fast_loop = false;
+            fast_partial = false;
+        }
+    }
+    impl_->dependency_graph(use_psa, prop_rxn_fn != nullptr);
+    // Issue #2349: with the propensities compiled, the sum tree's updates and
+    // descent were a sixth of a firing on a small model with events (p21, 37
+    // reactions); the flat pass is the fast loop's, a fresh sum each draw.
+    if (prop_rxn_fn && !ssa_fast_loop && !select_chosen && nr <= FLAT_SELECT_MAX_NR &&
+        !use_flat_select) {
+        use_flat_select = true;
+        flat_eff.assign(static_cast<std::size_t>(nr), 0.0);
+    }
 
     // ─── Initial propensity computation (all reactions) ──────────────────────
     recompute_all_propensities();
@@ -2537,10 +2806,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         bool first = true;
         double t_prev = t_lo;
         const auto look = [&](double ts) -> bool {
-            if (first)
+            if (first && !dep_graph.lean_triggers)
                 sync_state(ts);
             else
-                model.evaluate_functions(origin + ts);
+                clock_to(ts);
             first = false;
             bool changed = false;
             for (int ei : time_triggers) {
@@ -2549,7 +2818,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     continue;
                 changed = true;
                 t_event = std::min(t_event, bisect_trigger(ei, t_prev, ts, was));
-                model.evaluate_functions(origin + ts); // the bisection moved the functions' time
+                clock_to(ts); // the bisection moved the functions' time
             }
             t_prev = ts;
             return changed;
@@ -2592,7 +2861,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // where it does not yet: `time > 2.5` is false at 2.5, and ODE and
     // libRoadRunner record that row before the event.
     auto row_before_time_change = [&](double ts) -> bool {
-        model.evaluate_functions(origin + ts);
+        clock_to(ts);
         for (int ei : time_triggers)
             if ((eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5) != trigger_was_true[ei])
                 return false;
@@ -2650,11 +2919,18 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // execution due now) is then taken from a full sync, as fire_rising_edges
     // takes it. The same triggers read the same values, so the same batch
     // fires; a firing that raises nothing costs what its triggers read.
-    auto sweep_after_firing = [&](double t_now) -> bool {
+    // clock_quiet: the window probe before the firing found no trigger move,
+    // so one that reads only the clock holds the truth it recorded (issue
+    // #2349: three timed events were a fifth of p21's firing), and is not read.
+    auto sweep_after_firing = [&](double t_now, bool clock_quiet) -> bool {
         if (!dep_graph.lean_triggers)
             return fire_rising_edges(t_now);
         firing_scratch.clear();
         for (int ei = 0; ei < n_events; ++ei) {
+            if (clock_quiet &&
+                static_cast<std::size_t>(ei) < dep_graph.trigger_reads_state.size() &&
+                !dep_graph.trigger_reads_state[static_cast<std::size_t>(ei)])
+                continue;
             const bool now_true = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
             if (now_true && !trigger_was_true[ei])
                 firing_scratch.push_back(ei); // the drain marks it true
@@ -2730,14 +3006,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                                      dep_graph.after_fire[static_cast<std::size_t>(selected)]);
         }
     };
-    const bool any_read_refresh = dep_graph.has_functional_rates || dep_graph.reads_functions ||
-                                  !dep_graph.after_fire.empty();
+    // Whether refresh_reads has anything to do, on each of its two paths.
+    const bool read_refresh_full = dep_graph.has_functional_rates || dep_graph.reads_functions;
+    const bool read_refresh_lean =
+        (dep_graph.reads_functions && dep_graph.refresh_all) || !dep_graph.after_fire.empty();
     auto refresh_after_firing = [&](int selected, bool full) {
         // 9. Update propensities for AFFECTED reactions only: O(k log N)
         //    - First what they read (refresh_reads), where that can move
         //    - Use the dependency graph's precomputed affected-reaction set (GH #190)
         //    - Recompute their propensities and update the selection structure
-        if (any_read_refresh)
+        if (full ? read_refresh_full : read_refresh_lean)
             refresh_reads(selected, full);
 
         // GH #149: refill the JIT'd propensity buffer from the post-fire conc[]
@@ -2830,6 +3108,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // |a_jit[r]| values, the same index-order sum, the same index-order scan, and
     // the same RNG draw order (one r1 for τ, one r2 for selection).
     if (ssa_fast_loop) {
+        int fast_last = -1; // the reaction fired last; -1: refresh all
         while (next_output < n_out) {
             if (budget.active() && ++steps_since_timeout_check >= TIMEOUT_CHECK_STRIDE) {
                 budget.check();
@@ -2837,8 +3116,31 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             }
 
             // One native call refills the entire propensity vector from conc[]
-            // (param_vals is constant across this events-free fast loop).
-            prop_jit_fn(conc.data(), param_vals.data(), a_jit.data());
+            // (param_vals is constant across this events-free fast loop). With
+            // per-reaction propensities, only the ones the last firing affects
+            // (issue #2349); a value that is not a number is taken again by
+            // the interpreter, which refuses it below if it is one too.
+            if (fast_partial) {
+                const auto refill = [&](int r) {
+                    if (!rxn_served[r]) {
+                        a_jit[r] = model.compute_propensity(r, conc.data());
+                        return;
+                    }
+                    double v = prop_rxn_fn(r, conc.data(), param_vals.data());
+                    if (!std::isfinite(v))
+                        v = interpreted_propensity(r);
+                    a_jit[r] = v;
+                };
+                if (fast_last < 0) {
+                    for (int r = 0; r < nr; ++r)
+                        refill(r);
+                } else {
+                    for (int r : dep_graph.affected_reactions(fast_last))
+                        refill(r);
+                }
+            } else {
+                prop_jit_fn(conc.data(), param_vals.data(), a_jit.data());
+            }
             if (rec_stats) { // GH #616 — the refilled vector is in force from t on
                 for (int r = 0; r < nr; ++r)
                     rs_bank(r, t, (a_jit[r] < 0.0) ? -a_jit[r] : a_jit[r]);
@@ -2968,6 +3270,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     first_reverse_rxn = selected;
             }
             fire_reaction(rxn, static_cast<double>(dir));
+            fast_last = selected;
 
             // Advance time only (see header note: no per-step set_current_time).
             t = t_proposed;
@@ -4260,7 +4563,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // 10. State-dependent triggers can flip false→true after this fire.
             //     (Time-only triggers were already detected by bisection above.)
             //     Sweep all events; fire rising edges through process_firing_batch.
-            if (n_events > 0 && sweep_after_firing(t))
+            if (n_events > 0 && sweep_after_firing(t, !std::isfinite(t_event)))
                 recompute_all_propensities();
         }
 

@@ -2315,6 +2315,10 @@ def reserved_names() -> dict:
     """
     Return dict of reserved constant and function names
     """
+def ssa_propensity_plan(model: NetworkModel) -> dict:
+    """
+    Per reaction its rate parameter, reactant multiplicities (in the order the SSA multiplies them) and read plan; per function group, in evaluation order, its functions, the parameters they write, and whether it reads a species and the clock; per function, the parameter it writes (issue #2349).
+    """
 HAS_KLU: bool = ...
 HAS_LAPACK_DENSE: bool = ...
 HAS_MIR: bool = ...
