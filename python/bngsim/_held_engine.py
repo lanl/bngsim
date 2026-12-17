@@ -17,12 +17,12 @@ that moves the edge of a power singular there is carried across it in a frame
 that moves with the edge, as today's engine carries it (issue #545).
 
 What it takes is switches on the time, on parameters, on a counter clock
-(contract D7), on the state, and unbracketable ``root_on_t`` time switches
-(contract D11(a)), in plain runs and with forward-sensitivity columns alike.
-Everything else is refused by name, each with a code of its own: sliding modes
-(``held.slide``, #2057), events (``held.event``, #2056), and what the engine
-does not take yet (``held.not_supported``). The engine never steps over a
-switch and never hands a run to today's engine.
+(contract D7), on the state, unbracketable ``root_on_t`` time switches
+(contract D11(a)), and SBML/Antimony events (contract G7, issue #2056), in
+plain runs and with forward-sensitivity columns alike. Everything else is
+refused by name, each with a code of its own: sliding modes (``held.slide``,
+#2057) and what the engine does not take yet (``held.not_supported``). The
+engine never steps over a switch and never hands a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -169,13 +169,6 @@ class HeldEngine:
                 "switches='held' does not take jacobian='jax'. Pass another jacobian.",
             )
         core = model._core
-        if core.n_events:
-            raise _refuse(
-                "held.event",
-                f"switches='held' does not run a model with events yet; "
-                f"this model has {core.n_events}. Leave switches out.",
-                events=int(core.n_events),
-            )
         if core.n_species == 0:
             raise _refuse(
                 "held.not_supported",
@@ -196,14 +189,7 @@ class HeldEngine:
         table = held.table
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
-            if s.where.startswith("event"):
-                raise _refuse(
-                    "held.event",
-                    f"switches='held' does not run a model with events yet: "
-                    f"{self_desc} is in an event.",
-                    switch=s.id,
-                )
-            if s.where not in _HELD_WHERE or s.delayed:
+            if (s.where not in _HELD_WHERE and not s.where.startswith("event")) or s.delayed:
                 raise _refuse(
                     "held.not_supported",
                     f"switches='held' does not take {self_desc}"
@@ -214,6 +200,7 @@ class HeldEngine:
                 )
         self.source = model
         self.held = held
+        self._n_events = int(core.n_events)
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
@@ -227,6 +214,12 @@ class HeldEngine:
             self._flow_scales,
             self._rooted_slots,
             self._root_gp_for,
+            self._event_roots,
+            self._event_meta,
+            self._switch_to_events,
+            self._has_scheduled_events,
+            self._any_event_moves_schedule,
+            self._event_root_gp_for,
         ) = _build_roots(model._core, held, self.schedule, self._slots_of)
         self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
@@ -324,7 +317,7 @@ class HeldEngine:
             tuple(columns),
             int(n_ic),
         )
-        if reads_state or self.schedule.clocks or self._has_roots:
+        if reads_state or self.schedule.clocks or self._has_roots or self._event_roots:
             key += (np.asarray(y, dtype=float).tobytes(),)
         if start:
             key += (
@@ -336,7 +329,7 @@ class HeldEngine:
 
     def _work_out(self, t_start, t_end, y, check, columns, n_ic, start):
         """The plan of a run, worked out (:meth:`plan`)."""
-        from ._bngsim_core import HeldFlip, HeldInstant, HeldPlan
+        from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
         out = HeldPlan()
@@ -350,10 +343,17 @@ class HeldEngine:
                 out.roots = list(self._roots)
             out.dependents = list(self._dependents)
             out.flow_scales = list(self._flow_scales)
+        if self._event_roots:
+            if columns:
+                out.event_roots = self._event_roots_for_columns(columns)
+            else:
+                out.event_roots = list(self._event_roots)
+        if self._event_meta:
+            out.event_meta = list(self._event_meta)
         if self._refusals:
             out.refusals = list(self._refusals)
         n = len(self.slots)
-        if n == 0 and not self.schedule.pulses:
+        if n == 0 and not self.schedule.pulses and not self._has_scheduled_events:
             return out
         live = self.held._live
         ev = self.schedule.evaluate(
@@ -364,36 +364,51 @@ class HeldEngine:
             state=y,
             sens_params=columns,
             include_non_rhs=True,
-            include_triggers=False,
+            include_triggers=bool(self._n_events),
             include_touches=True,
         )
         check()
         self._refuse_over_budget(ev, t_start, t_end)
         out.stops = [float(t) for t in ev.pulses]
-        if n == 0:
+        if n == 0 and not self._has_scheduled_events:
             return out
 
         rooted = self._rooted_slots
+        table = self.held.table
         # Each slot's own crossings: it holds one value between two of them.
         times: list[list[float]] = [[] for _ in range(n)]
         touch: list[dict[float, bool]] = [{} for _ in range(n)]
-        # The τ of each slot's jumps, by instant: one tuple a crossing there,
-        # a value a column, the initial-value columns after the parameters'.
-        # NaN in a column the crossing time has no derivative in (a tie of
-        # parameters, or a touch the column moves). A bend gives no jump
-        # (G5), and takes none. `moves` holds the same for every crossing,
-        # bends too: how fast it moves with each column, which a column
-        # carried across the edge of a singular power reads (HeldFlip.moves).
         taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
         moves: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(n)]
-        # The times among them that are the slot's own switch's crossings, not
-        # only those of a switch its expression holds.
         own: list[set[float]] = [set() for _ in range(n)]
+
+        # Scheduled event trigger crossings (issue #2056).
+        ne = self._n_events
+        ev_times: list[list[float]] = [[] for _ in range(ne)]
+        ev_touch: list[dict[float, bool]] = [{} for _ in range(ne)]
+        ev_strict: list[dict[float, bool]] = [{} for _ in range(ne)]
+        ev_taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(ne)]
+
         for c in ev.crossings:
+            t = float(c.time)
+            if c.where == "event trigger":
+                sw_holds = table[c.switch_id].holds
+                is_strict = sw_holds in (">", "<") and not bool(c.touch)
+                for ei in self._switch_to_events.get(c.switch_id, ()):
+                    if columns or n_ic:
+                        rate = _crossing_tau(c, columns, n_ic, start)
+                        ev_taus[ei].setdefault(t, []).append(rate)
+                    if not ev_times[ei] or ev_times[ei][-1] != t:
+                        ev_times[ei].append(t)
+                        ev_touch[ei][t] = bool(c.touch)
+                        ev_strict[ei][t] = is_strict
+                    else:
+                        ev_touch[ei][t] = ev_touch[ei][t] and bool(c.touch)
+                        ev_strict[ei][t] = ev_strict[ei][t] or is_strict
+                continue
             for k in self._slots_of.get(c.switch_id, ()):
                 if k in rooted:
                     continue
-                t = float(c.time)
                 if columns or n_ic:
                     rate = _crossing_tau(c, columns, n_ic, start)
                     moves[k].setdefault(t, []).append(rate)
@@ -406,7 +421,7 @@ class HeldEngine:
                     touch[k][t] = bool(c.touch)
                 else:
                     touch[k][t] = touch[k][t] and bool(c.touch)
-        beyond = self._next_after_end(live, y, t_start, t_end, times)
+        beyond = self._next_after_end(live, y, t_start, t_end, times) if n > 0 else []
 
         moving = self._moving_clocks(live, t_start, y)
         at = self._state_at(t_start, y, moving)
@@ -434,14 +449,14 @@ class HeldEngine:
                 after.update(self._after_end(live, y, t_start, t_end, [k]))
             return after[k]
 
-        start: list[float] = []
+        start_branches: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
         for k in range(n):
             if k in rooted:
                 # Rooted and dependent slots start at today's comparison at
                 # (t_start, y); C++ settle_roots classifies exact-surface starts
                 # by G9 / D13 / D16 before the first step.
-                start.append(probe(t_start, k))
+                start_branches.append(probe(t_start, k))
                 continue
             ts = times[k]
             # (a, b, b_is_crossing) for each piece the slot is constant on.
@@ -460,7 +475,7 @@ class HeldEngine:
                 values.append(
                     self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
-            start.append(values[0])
+            start_branches.append(values[0])
             for j, t in enumerate(ts):
                 if not _same(values[j + 1], values[j]) or (
                     touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
@@ -470,25 +485,140 @@ class HeldEngine:
                     # (G5): the slot is set again there, to the value it has,
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
-        out.branches = start
+        out.branches = start_branches
+
+        # Build scheduled event stops (issue #2056).
+        event_changes: dict[float, list[HeldEventStop]] = {}
+        if ne > 0:
+            ev_on_end = [
+                ei
+                for ei in range(ne)
+                if self._event_meta[ei].is_scheduled and ev_times[ei] and ev_times[ei][-1] == t_end
+            ]
+            beyond_ev = self._after_end_events(live, y, t_start, t_end, ev_on_end)
+            ev_probes = self.held.event_probes
+            for ei in range(ne):
+                ts = ev_times[ei]
+                is_sched = self._event_meta[ei].is_scheduled
+                p_idx = ev_probes[ei] if ei < len(ev_probes) else -1
+                if is_sched and p_idx >= 0 and t_end > t_start:
+                    val_start = probe(t_start, p_idx) > 0.5
+                    b0 = ts[0] if ts else t_end
+                    inside0 = [t_start + (b0 - t_start) * f for f in _READ_AT]
+                    inside0 = [pt for pt in inside0 if t_start < pt < b0]
+                    if inside0:
+                        first_val = probe(inside0[0], p_idx) > 0.5
+                    elif not ts:
+                        first_val = probe(t_end, p_idx) > 0.5
+                    else:
+                        first_val = val_start
+                    if first_val != val_start:
+                        t_plus = math.nextafter(t_start, math.inf)
+                        if t_plus <= t_end and (not ts or t_plus < ts[0]):
+                            event_changes.setdefault(t_plus, []).append(
+                                HeldEventStop(
+                                    ei,
+                                    False,
+                                    first_val,
+                                    False,
+                                    first_val,
+                                    [],
+                                )
+                            )
+                    prev_val = first_val
+                else:
+                    prev_val = False
+                if not ts:
+                    continue
+                for j, t in enumerate(ts):
+                    if j % _CHECK_EVERY == 0:
+                        check()
+                    is_touch = ev_touch[ei][t]
+                    is_strict = ev_strict[ei][t]
+                    tau = _tau(ev_taus[ei].get(t)) if (columns or n_ic) else []
+                    fires_after = False
+                    if is_sched and p_idx >= 0:
+                        if is_touch:
+                            fires_after = probe(t, p_idx) > 0.5
+                        else:
+                            if j + 1 < len(ts):
+                                b = ts[j + 1]
+                                b_cross = True
+                            elif t == t_end:
+                                b = beyond_ev.get(ei, math.nextafter(t_end, math.inf))
+                                b_cross = b > t_end
+                            else:
+                                b = t_end
+                                b_cross = False
+                            if (
+                                clocks
+                                and not b_cross
+                                and (
+                                    _same_instant(t, t_end)
+                                    or _within_clock_rounding(at(t), at(t_end))
+                                )
+                            ):
+                                far = self._after_end_events(live, y, t_start, t_end, [ei]).get(
+                                    ei, math.nextafter(t_end, math.inf)
+                                )
+                                b = far
+                                b_cross = True
+                            inside = [t + (b - t) * f for f in _READ_AT]
+                            inside = [pt for pt in inside if t < pt < b]
+                            if inside:
+                                fires_after = probe(inside[0], p_idx) > 0.5
+                            elif not b_cross:
+                                fires_after = probe(b, p_idx) > 0.5
+                            elif not is_strict:
+                                fires_after = probe(t, p_idx) > 0.5
+                            else:
+                                fires_after = not prev_val
+                            prev_val = fires_after
+                    event_changes.setdefault(t, []).append(
+                        HeldEventStop(
+                            ei,
+                            is_touch,
+                            is_strict,
+                            not is_sched,
+                            fires_after,
+                            tau,
+                        )
+                    )
+                    if is_sched and is_touch and not fires_after:
+                        t_after = math.nextafter(t, math.inf)
+                        if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
+                            event_changes.setdefault(t_after, []).append(
+                                HeldEventStop(
+                                    ei,
+                                    False,
+                                    False,
+                                    False,
+                                    True,
+                                    tau,
+                                )
+                            )
+
         instants = []
         check()
         # At an instant the system reads, each moving clock where it stands
         # there, where the run lands a clock it integrated a rounding error
         # off, if the new branches are undefined at it (HeldInstant.clocks).
         clock_ids = [i for i, _ in moving]
-        for t in sorted(changes):
+        all_times = sorted(set(changes) | set(event_changes))
+        for t in all_times:
             flips = []
-            for k, v in changes[t]:
+            for k, v in changes.get(t, ()):
                 in_rhs = bool(self._in_rhs[k])
-                tau = _tau(taus[k].get(t)) if in_rhs else []
-                rate = _tau(moves[k].get(t)) if in_rhs else []
+                need_tau = in_rhs or ne > 0
+                tau = _tau(taus[k].get(t)) if need_tau else []
+                rate = _tau(moves[k].get(t)) if need_tau else []
                 flips.append(HeldFlip(k, v, in_rhs, tau, rate))
+            ev_stops = event_changes.get(t, [])
             if clock_ids and any(fl.in_rhs for fl in flips):
                 values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
-                instants.append(HeldInstant(t, flips, clock_ids, values))
+                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops))
             else:
-                instants.append(HeldInstant(t, flips))
+                instants.append(HeldInstant(t, flips, [], [], ev_stops))
         out.instants = instants
         return out
 
@@ -532,6 +662,12 @@ class HeldEngine:
                 self._flow_scales,
                 self._rooted_slots,
                 self._root_gp_for,
+                self._event_roots,
+                self._event_meta,
+                self._switch_to_events,
+                self._has_scheduled_events,
+                self._any_event_moves_schedule,
+                self._event_root_gp_for,
             ) = _build_roots(self.source._core, self.held, self.schedule, self._slots_of)
             self._has_roots = bool(self._roots or self._dependents)
             self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
@@ -570,6 +706,146 @@ class HeldEngine:
             r.gp_complete = gp_ok
             out.append(r)
         return out
+
+    def _event_roots_for_columns(self, columns: Sequence[str]):
+        """Clone ``self._event_roots`` with per-column ``gp`` partials populated
+        for ``columns`` (zero SymPy; cached per ``(event_root, param)``)."""
+        from ._bngsim_core import HeldEventRoot, HeldParamPartial
+
+        out = []
+        for idx, base in enumerate(self._event_roots):
+            er = HeldEventRoot()
+            er.event_idx = base.event_idx
+            er.residual_expr = base.residual_expr
+            er.gt_expr = base.gt_expr
+            er.gx = list(base.gx)
+            er.has_residual = base.has_residual
+            er.reads_state = base.reads_state
+            er.reads_functions = base.reads_functions
+            er.grad_complete = base.grad_complete
+            er.is_equality = base.is_equality
+            if not base.has_residual or self._event_root_gp_for is None:
+                er.gp = []
+                er.gp_complete = False
+                out.append(er)
+                continue
+            gp_list = []
+            gp_ok = True
+            for col_idx, pname in enumerate(columns):
+                expr_str, col_ok, uses_fn = self._event_root_gp_for(idx, pname)
+                if not col_ok:
+                    gp_ok = False
+                    break
+                if expr_str is not None:
+                    gp_list.append(HeldParamPartial(col_idx, expr_str))
+                    if uses_fn:
+                        er.reads_functions = True
+            er.gp = gp_list if gp_ok else []
+            er.gp_complete = gp_ok
+            out.append(er)
+        return out
+
+    def _after_end_events(self, live, y, t_start, t_end, ev_indices) -> dict[int, float]:
+        """For each scheduled event in ``ev_indices``, its next trigger crossing
+        after ``t_end``, or a time after ``t_end`` with none in between."""
+        if not ev_indices:
+            return {}
+        ev_set = frozenset(ev_indices)
+        wanted = frozenset(
+            sid for sid, eis in self._switch_to_events.items() if not ev_set.isdisjoint(eis)
+        )
+        if not wanted:
+            far = t_end + max(t_end - t_start, 1.0)
+            return {ei: far for ei in ev_indices}
+        span = max(t_end - t_start, 1.0)
+
+        def evaluate(far: float, switch_ids: frozenset[int] | None):
+            return self.schedule.evaluate(
+                live,
+                t_end,
+                far,
+                t_ref=t_start,
+                state=y,
+                include_non_rhs=True,
+                include_triggers=True,
+                include_touches=True,
+                switch_ids=switch_ids,
+            )
+
+        while True:
+            far = t_end + span
+            if not math.isfinite(far) or not far > t_end:
+                far = math.nextafter(t_end, math.inf)
+            ev = evaluate(far, wanted)
+            over = {ob.switch_id for ob in ev.over_budget} & wanted
+            if not over:
+                break
+            if far == math.nextafter(t_end, math.inf):
+                self._refuse_over_budget(evaluate(far, None), t_end, far)
+            span /= 2
+        nxt: dict[int, float] = {}
+        for c in ev.crossings:
+            if c.where != "event trigger":
+                continue
+            for ei in self._switch_to_events.get(c.switch_id, ()):
+                if ei in ev_set and ei not in nxt and c.time > t_end:
+                    nxt[ei] = float(c.time)
+        return {ei: nxt.get(ei, far) for ei in ev_indices}
+
+    def _reschedule(
+        self,
+        t_now: float,
+        t_end: float,
+        state: Sequence[float],
+        sens_flat: Sequence[float],
+        fired_events: Sequence[int],
+        with_future: bool,
+        check: Callable[[], None],
+        columns: Sequence[str],
+        n_ic: int,
+    ):
+        """Re-evaluate the crossing schedule on ``(t_now, t_end]`` after events
+        in ``fired_events`` moved clocks, switches, or smooth pulses (#2056)."""
+        from ._bngsim_core import HeldFlip, HeldRescheduleResult
+
+        res = HeldRescheduleResult()
+        y = [float(v) for v in state]
+        n_sp = len(y)
+        n_cols = len(columns) + n_ic
+        start_clocks: dict[int, tuple[float, ...]] = {}
+        if with_future and sens_flat and n_cols > 0 and n_sp > 0:
+            for ci in self.schedule.clocks:
+                if 0 <= ci < n_sp:
+                    start_clocks[ci] = tuple(
+                        float(sens_flat[j * n_sp + ci]) for j in range(n_cols)
+                    )
+        plan_new = self._work_out(
+            t_now,
+            t_end,
+            y,
+            check,
+            columns if with_future else (),
+            n_ic if with_future else 0,
+            start_clocks,
+        )
+        moved_slots = sorted(
+            {
+                k
+                for ei in fired_events
+                if 0 <= ei < len(self._event_meta)
+                for k in self._event_meta[ei].moved_slots
+            }
+        )
+        if plan_new.branches:
+            res.immediate_flips = [
+                HeldFlip(k, float(plan_new.branches[k]), bool(self._in_rhs[k]))
+                for k in moved_slots
+                if 0 <= k < len(plan_new.branches)
+            ]
+        if with_future:
+            res.instants = list(plan_new.instants)
+            res.stops = list(plan_new.stops)
+        return res
 
     def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
@@ -871,8 +1147,25 @@ class HeldEngine:
         planned = time.monotonic() - began
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
+        reschedule_cb = None
+        if self._any_event_moves_schedule:
+            n_ic_len = len(ic)
+
+            def reschedule_cb(t_now, t_end, st, sens_flat, fired_events, with_future):
+                return self._reschedule(
+                    t_now,
+                    t_end,
+                    st,
+                    sens_flat,
+                    fired_events,
+                    with_future,
+                    check,
+                    columns,
+                    n_ic_len,
+                )
+
         try:
-            return sim.run_held(times, opts, plan)
+            return sim.run_held(times, opts, plan, reschedule_cb)
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
@@ -1025,6 +1318,8 @@ def _build_roots(core, held, schedule, slots_of):
     Returns ``(roots, dependents, refusals, flow_scales, rooted_slots, root_gp_for)``."""
     from ._bngsim_core import (
         HeldDependent,
+        HeldEventMeta,
+        HeldEventRoot,
         HeldHolds,
         HeldPartial,
         HeldRefusal,
@@ -1042,6 +1337,7 @@ def _build_roots(core, held, schedule, slots_of):
         _mul,
         _normalize_node,
         _num,
+        _sub,
         _subst,
         _try_diff,
     )
@@ -1051,6 +1347,7 @@ def _build_roots(core, held, schedule, slots_of):
         Compare,
         Func,
         If,
+        Logic,
         Neg,
         Node,
         Num,
@@ -1085,14 +1382,11 @@ def _build_roots(core, held, schedule, slots_of):
     time_root_ids = {sw.switch_id for sw in schedule.switches if sw.form == "root_on_t"}
     state_ids = {s.id for s in table if s.reads == "state"}
     primary_ids = state_ids | time_root_ids
-    if not primary_ids:
-        return (), (), tuple(refusals), (), frozenset(), None
-
     rooted_slots: set[int] = set()
     for sid in primary_ids:
         rooted_slots.update(slots_of.get(sid, ()))
-    if not rooted_slots:
-        return (), (), tuple(refusals), (), frozenset(), None
+    if not rooted_slots and not core.n_events:
+        return (), (), tuple(refusals), (), frozenset(), None, (), (), {}, False, False, None
 
     held_core = held.model._core
     held_text = ModelText.of(held_core)
@@ -1775,6 +2069,190 @@ def _build_roots(core, held, schedule, slots_of):
         gp_root_cache[key] = res
         return res
 
+    # Build event trigger roots, per-event schedule-movement metadata, and
+    # switch_id -> event_idx mapping (issue #2056).
+    event_roots: list[Any] = []
+    event_root_nodes: list[Node | None] = []
+    event_meta: list[Any] = []
+    switch_to_events: dict[int, tuple[int, ...]] = {}
+    has_scheduled_events = False
+    any_event_moves = False
+
+    if core.n_events:
+        clock_set = frozenset(schedule.clocks.keys())
+        label_to_eidxs: dict[str, list[int]] = {}
+        for ei, ev in enumerate(src_text.events):
+            label = ev.id or f"event {ei}"
+            label_to_eidxs.setdefault(label, []).append(ei)
+
+        ev_switches: list[list[Any]] = [[] for _ in range(len(src_text.events))]
+        for s in table:
+            if s.where == "event trigger":
+                eis = tuple(label_to_eidxs.get(s.owner, ()))
+                if eis:
+                    switch_to_events[s.id] = eis
+                    for ei in eis:
+                        ev_switches[ei].append(s)
+                    sw_sched = schedule.by_switch.get(s.id)
+                    if sw_sched is not None and sw_sched.form not in ("constant", "root_on_t"):
+                        has_scheduled_events = True
+
+        def _extract_event_residual(tree: Node) -> tuple[Node | None, bool]:
+            negated = False
+            cur = tree
+            while isinstance(cur, Logic) and cur.op == "not":
+                negated = not negated
+                cur = cur.left
+            if isinstance(cur, Compare):
+                op = cur.op
+                if negated:
+                    op = {
+                        ">": "<=",
+                        ">=": "<",
+                        "<": ">=",
+                        "<=": ">",
+                        "==": "!=",
+                        "!=": "==",
+                    }[op]
+                if op in (">", ">="):
+                    return _sub(cur.left, cur.right), False
+                if op in ("<", "<="):
+                    return _sub(cur.right, cur.left), False
+                if op == "==":
+                    return _sub(cur.left, cur.right), True
+            return None, False
+
+        def _trig_reads_non_clock_state(tree: Node) -> bool:
+            names = _all_names_in(tree)
+            for nm in names:
+                if nm in slot_name_to_idx and slot_name_to_idx[nm] in rooted_slots:
+                    return True
+                if nm in obs_entries:
+                    if any(sp_i not in clock_set for sp_i, _ in obs_entries[nm]):
+                        return True
+                elif nm in sp_by_name:
+                    if sp_by_name[nm] not in clock_set:
+                        return True
+                elif nm in tables:
+                    idx_nm = tables[nm].index
+                    if idx_nm is not None:
+                        if idx_nm in obs_entries and any(
+                            sp_i not in clock_set for sp_i, _ in obs_entries[idx_nm]
+                        ):
+                            return True
+                        if idx_nm in sp_by_name and sp_by_name[idx_nm] not in clock_set:
+                            return True
+                elif nm not in param_set and nm not in func_names:
+                    return True
+            return False
+
+        for ei, ev in enumerate(src_text.events):
+            sws = ev_switches[ei]
+            trig_tree = parse(ev.trigger, symbols=symbols) if ev.trigger else None
+            has_state_sw = any(s.reads == "state" for s in sws)
+            has_time_root_sw = any(s.id in time_root_ids for s in sws)
+            reads_non_clock = (
+                _trig_reads_non_clock_state(trig_tree) if trig_tree is not None else False
+            )
+            # If the trigger reads time transitively without any switch in table
+            # (e.g. a bare time expression as truth), root it as a safe fallback.
+            bare_time = (
+                trig_tree is not None
+                and not sws
+                and _contains_time_transitive(trig_tree)
+                and not any(nm in slot_name_to_idx for nm in _all_names_in(trig_tree))
+            )
+            needs_root = has_state_sw or has_time_root_sw or reads_non_clock or bare_time
+            if needs_root and trig_tree is not None:
+                g_node, is_eq = _extract_event_residual(trig_tree)
+                er = HeldEventRoot()
+                er.event_idx = ei
+                er.reads_state = has_state_sw or reads_non_clock
+                er.is_equality = is_eq
+                if g_node is not None:
+                    gx_map, gt_node, grad_ok = _expr_grad(g_node)
+                    er.has_residual = True
+                    er.residual_expr = to_exprtk(g_node)
+                    er.gt_expr = (
+                        "0" if (not grad_ok or _is_num(gt_node, 0.0)) else to_exprtk(gt_node)
+                    )
+                    er.gx = (
+                        [HeldPartial(sp_i, to_exprtk(dx)) for sp_i, dx in sorted(gx_map.items())]
+                        if grad_ok
+                        else []
+                    )
+                    er.grad_complete = grad_ok
+                    all_g_names = _all_names_in(g_node)
+                    er.reads_functions = bool(all_g_names & held_func_bodies.keys()) or any(
+                        nm not in param_set
+                        and nm not in func_names
+                        and nm not in obs_entries
+                        and nm not in sp_by_name
+                        for nm in all_g_names
+                    )
+                    if grad_ok and not er.reads_functions:
+                        if not _is_num(gt_node, 0.0) and (
+                            _names_in(gt_node) & held_func_bodies.keys()
+                        ):
+                            er.reads_functions = True
+                        else:
+                            for dx_node in gx_map.values():
+                                if _names_in(dx_node) & held_func_bodies.keys():
+                                    er.reads_functions = True
+                                    break
+                    event_root_nodes.append(g_node)
+                else:
+                    er.has_residual = False
+                    er.grad_complete = False
+                    er.gp_complete = False
+                    er.reads_functions = True
+                    event_root_nodes.append(None)
+                event_roots.append(er)
+
+            em = schedule.event_moves[ei] if ei < len(schedule.event_moves) else None
+            moved_slots = (
+                sorted(
+                    {
+                        k
+                        for sid in em.switches
+                        for k in slots_of.get(sid, ())
+                        if k not in rooted_slots
+                    }
+                )
+                if em is not None
+                else []
+            )
+            moves_sched = bool(em is not None and (em.clocks or em.switches or em.pulses))
+            if moves_sched:
+                any_event_moves = True
+            meta = HeldEventMeta()
+            meta.moves_schedule = moves_sched
+            meta.is_scheduled = not needs_root
+            meta.moved_slots = moved_slots
+            event_meta.append(meta)
+
+    gp_ev_cache: dict[tuple[int, str], tuple[str | None, bool, bool]] = {}
+
+    def _event_root_gp_for(ev_root_idx: int, param_name: str) -> tuple[str | None, bool, bool]:
+        key = (ev_root_idx, param_name)
+        cached = gp_ev_cache.get(key)
+        if cached is not None:
+            return cached
+        g_node = event_root_nodes[ev_root_idx]
+        if g_node is None:
+            res: tuple[str | None, bool, bool] = (None, False, False)
+        else:
+            dnode, ok = _diff_p(g_node, param_name)
+            if not ok:
+                res = (None, False, False)
+            elif _is_num(dnode, 0.0):
+                res = (None, True, False)
+            else:
+                uses_fn = bool(_names_in(dnode) & held_func_bodies.keys())
+                res = (to_exprtk(dnode), True, uses_fn)
+        gp_ev_cache[key] = res
+        return res
+
     return (
         tuple(roots),
         tuple(dependents),
@@ -1782,6 +2260,12 @@ def _build_roots(core, held, schedule, slots_of):
         tuple(flow_scales),
         frozenset(rooted_slots),
         _root_gp_for,
+        tuple(event_roots),
+        tuple(event_meta),
+        switch_to_events,
+        has_scheduled_events,
+        any_event_moves,
+        _event_root_gp_for if event_roots else None,
     )
 
 

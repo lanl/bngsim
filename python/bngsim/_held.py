@@ -955,6 +955,7 @@ class HeldModel:
         live_core,
         held_residuals: dict[int, Node] | None = None,
         held_probes: dict[int, Node] | None = None,
+        event_probes: Sequence[int] = (),
     ):
         from ._model import Model
 
@@ -966,6 +967,7 @@ class HeldModel:
         self._live = live_core
         self.held_residuals: dict[int, Node] = dict(held_residuals or {})
         self.held_probes: dict[int, Node] = dict(held_probes or {})
+        self.event_probes: tuple[int, ...] = tuple(event_probes)
 
     # ── b ──
 
@@ -1193,9 +1195,29 @@ def held_model(model) -> HeldModel:
             )
         )
 
+    # Event trigger probes (issue #2056): appended after slot and refusal
+    # probes so scheduled time/clock event triggers can be probed in one batch
+    # alongside switch slots on ``live``.
+    event_probes: list[int] = []
+    for ev in text.events:
+        event_probes.append(len(probes))
+        if ev.trigger:
+            trig_tree = parse(ev.trigger, symbols=symbols)
+            probes.append(to_exprtk(If(trig_tree, _ONE, _ZERO)))
+        else:
+            probes.append("0")
+
     held_core = core._held_copy([s.name for s in slots], functions, params)
     live = core.clone()
     live._set_probes(probes)
     return HeldModel(
-        model, held_core, table, slots, refusals, live, build.held_g, build.held_probe
+        model,
+        held_core,
+        table,
+        slots,
+        refusals,
+        live,
+        build.held_g,
+        build.held_probe,
+        event_probes,
     )

@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -15,10 +15,10 @@ evaluation and finds crossings by root finding.
 
 It takes plain ODE runs and forward-sensitivity columns (`sensitivity_params`,
 `sensitivity_ic`, `carry_sensitivities=True`) of models with time switches
-(#2052), counter-clock switches (#2054), state switches, and unbracketable time
-switches (`root_on_t`, #2055). Events (#2056) and sliding modes (#2057) come in
-later parts. What the engine does not take yet is refused by name, never run
-on today's engine in its place.
+(#2052), counter-clock switches (#2054), state switches, unbracketable time
+switches (`root_on_t`, #2055), and SBML/Antimony events (#2056). Sliding modes
+(#2057) come in the next part. What the engine does not take yet is refused by
+name, never run on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -62,10 +62,10 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 
 The held engine takes plain runs (both `codegen=False` and `codegen=True`) and
 forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`) of models
-with time switches, counter-clock switches, state switches, and unbracketable
-`root_on_t` time switches (D11 (a)). A model with no switch at all runs on it
-as on today's engine, to the bit: the same rows, the same columns and the same
-solver counts.
+with time switches, counter-clock switches, state switches, unbracketable
+`root_on_t` time switches (D11 (a)), and SBML/Antimony events (G7, #2056). A
+model with no switch at all runs on it as on today's engine, to the bit: the
+same rows, the same columns and the same solver counts.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
 why:
@@ -73,7 +73,6 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a sliding mode reached during a run (both flows point into a switch's surface) | #2057 |
-| `held.event` | a model with events, or a switch in an event | #2056 |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on

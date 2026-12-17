@@ -6098,6 +6098,14 @@ constexpr double kAssignedDifferenceStep = 1e-6;
 // finite-difference ∂t*/∂p of 1e-17 beside an exact 0.
 constexpr double kEventShiftRelTol = 1e-6;
 constexpr double kEventShiftFloor = 1e-9;
+// How long a trigger that starts on its threshold is held (see start_hold):
+// kStartHoldUlps·eps·|t_start| (1e4 to 2e4 doubles of t_start), past where
+// the rounding of the elapsed time decides a sign.
+constexpr double kStartHoldUlps = 1.0e4;
+// Event D6 guards shared by live and held runs (docs/development/tolerance-table.md).
+constexpr int CHATTER_LIMIT = 50;
+constexpr double REARM_TOL_FACTOR = 1024.0;
+constexpr int CASCADE_LIMIT = 100000;
 // How many instants after a switch stop an event root still counts as on it.
 // CVODE places a root within 100·ε·(|t| + |h|) of where it is.
 constexpr double kEventRootSlack = 4.0;
@@ -6508,6 +6516,7 @@ struct CvodeSimulator::Impl {
     }
 
     class CvodesIntegrator;
+    class HeldEventRuntime;
     class HeldHost;
     HeldRootRuntime compile_held_roots(const HeldPlan &plan);
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
@@ -8627,8 +8636,9 @@ static void require_finite_on_branches(const NetworkModel &model,
 
 // ─── The held engine (issues #2052, #2055) ──────────────────────────────────
 //
-// Compiled rooted surfaces for a held run (state switches and D11 (a) time
-// roots). Lives on the stack of Impl::run_held; null on unrooted runs.
+// Compiled rooted surfaces for a held run (state switches, D11 (a) time
+// roots, and state/root_on_t event triggers). Lives on the stack of
+// Impl::run_held / Impl::run_held_columns; null on unrooted runs.
 struct HeldRootRuntime {
     struct RootEntry {
         int residual_id = -1;
@@ -8641,6 +8651,16 @@ struct HeldRootRuntime {
         double lo = -std::numeric_limits<double>::infinity();
         double hi = std::numeric_limits<double>::infinity();
     };
+    struct EventRootEntry {
+        int event_idx = -1;
+        int residual_id = -1; // -1 when using trigger_expr_idx - 0.5
+        int gt_id = -1;
+        std::vector<int> gx_ids;
+        std::vector<int> gp_ids;
+        int cvode_slot = -1;
+        bool has_residual = false;
+        bool is_equality = false;
+    };
     struct FlowScaleEntry {
         int species = -1;
         int expr_id = -1;
@@ -8648,18 +8668,26 @@ struct HeldRootRuntime {
 
     const HeldPlan *plan = nullptr;
     std::vector<RootEntry> roots;
+    std::vector<EventRootEntry> event_roots;
     std::vector<int> dep_probe_ids;
     std::vector<int> refusal_residual_ids;
     std::vector<FlowScaleEntry> flow_scales;
     std::vector<int> slot_to_surface;
     std::vector<int> slot_to_boundary;
+    std::vector<int> slot_to_event_idx; // -1 for switch surface slots; event_idx for event slots
+    std::vector<int>
+        slot_to_event_root; // -1 for switch slots; index into event_roots for event slots
     int n_cvode_roots = 0;
     bool any_reads_functions = false;
     const std::vector<double> *branches = nullptr;
+    const std::vector<char> *event_dormant = nullptr;
+    const std::vector<char> *event_start_hold = nullptr;
+    const std::vector<bool> *trigger_was_true = nullptr;
+    double start_hold_end = 0.0;
     void *cvode_mem = nullptr;
 
     void sync_directions() const {
-        if (cvode_mem == nullptr || n_cvode_roots <= 0 || branches == nullptr)
+        if (cvode_mem == nullptr || n_cvode_roots <= 0)
             return;
         std::vector<int> dirs(static_cast<std::size_t>(n_cvode_roots), 0);
         for (int j = 0; j < n_cvode_roots; ++j) {
@@ -8686,8 +8714,20 @@ struct HeldRootRuntime {
         boundary = 0;
     }
 
+    int decode_event_idx(int j) const {
+        if (j >= 0 && static_cast<std::size_t>(j) < slot_to_event_idx.size())
+            return slot_to_event_idx[static_cast<std::size_t>(j)];
+        return -1;
+    }
+
     // Evaluates all CVODES root values at (t, x) into `gout` (length n_cvode_roots).
     void eval_all_cvode(NetworkModel &model, double t, const double *x, double *gout) const {
+        if (!event_roots.empty()) {
+            auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
+            const int nsp = model.n_species();
+            for (int i = 0; i < nsp; ++i)
+                sp_vec[static_cast<std::size_t>(i)].concentration = x[i];
+        }
         model.set_current_time(t);
         model.update_observables(x);
         if (any_reads_functions)
@@ -8707,13 +8747,55 @@ struct HeldRootRuntime {
                 gout[re.cvode_offset + 1] = std::isfinite(re.hi) ? (re.hi - u) : 1.0;
             }
         }
+        if (!event_roots.empty()) {
+            const auto &events = model.events();
+            for (const EventRootEntry &er : event_roots) {
+                const int ei = er.event_idx;
+                if (event_dormant != nullptr && ei >= 0 &&
+                    static_cast<std::size_t>(ei) < event_dormant->size() &&
+                    (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                    gout[er.cvode_slot] = 1.0;
+                    continue;
+                }
+                if (event_start_hold != nullptr && ei >= 0 &&
+                    static_cast<std::size_t>(ei) < event_start_hold->size() &&
+                    (*event_start_hold)[static_cast<std::size_t>(ei)] != 0 && t < start_hold_end) {
+                    gout[er.cvode_slot] = -0.5;
+                    continue;
+                }
+                if (er.has_residual && er.residual_id >= 0) {
+                    gout[er.cvode_slot] = eval.evaluate(er.residual_id);
+                } else {
+                    const double v =
+                        eval.evaluate(events[static_cast<std::size_t>(ei)].trigger_expr_idx);
+                    gout[er.cvode_slot] = (v > 0.5) ? 0.5 : -0.5;
+                }
+            }
+        }
     }
 
     // Whether CVODES root slot `j` holding value `g_val` is strictly on the
-    // wrong side of the currently held branch slots (used to detect a parked
-    // switch leaving g == 0, which CVODES's own rootfinder ignores).
+    // wrong side of the currently held branch slots (or event trigger baseline),
+    // used to detect a parked switch or parked-at-0 event leaving g == 0.
     bool is_wrong_side(int j, double g_val) const {
-        if (!std::isfinite(g_val) || g_val == 0.0 || branches == nullptr)
+        if (!std::isfinite(g_val) || g_val == 0.0)
+            return false;
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            if (event_dormant != nullptr && static_cast<std::size_t>(ei) < event_dormant->size() &&
+                (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                return false;
+            }
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            const bool is_eq = eri >= 0 && event_roots[static_cast<std::size_t>(eri)].is_equality;
+            const bool was_true = trigger_was_true != nullptr &&
+                                  static_cast<std::size_t>(ei) < trigger_was_true->size() &&
+                                  (*trigger_was_true)[static_cast<std::size_t>(ei)];
+            if (is_eq)
+                return was_true; // parked on equality: leaving 0 in either direction falls
+            return was_true ? (g_val < 0.0) : (g_val > 0.0);
+        }
+        if (branches == nullptr)
             return false;
         int r = -1;
         int boundary = 0;
@@ -8754,12 +8836,28 @@ struct HeldRootRuntime {
 
     // Whether a sign-changing crossing of root slot `j` in direction `dir`
     // (+1: neg->pos, -1: pos->neg) leaves or visits a different branch value
-    // than currently held. For Eq/Ne held off-surface, any sign change passes
-    // through g == 0 where the switch flips, so it must be accepted.
+    // (or fires/re-arms an event trigger).
     bool is_crossing_root(int j, double dir) const {
+        if (!std::isfinite(dir) || dir == 0.0)
+            return false;
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            if (event_dormant != nullptr && static_cast<std::size_t>(ei) < event_dormant->size() &&
+                (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                return false;
+            }
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            const bool is_eq = eri >= 0 && event_roots[static_cast<std::size_t>(eri)].is_equality;
+            if (is_eq)
+                return true;
+            const bool was_true = trigger_was_true != nullptr &&
+                                  static_cast<std::size_t>(ei) < trigger_was_true->size() &&
+                                  (*trigger_was_true)[static_cast<std::size_t>(ei)];
+            return was_true ? (dir < 0.0) : (dir > 0.0);
+        }
         if (is_wrong_side(j, dir))
             return true;
-        if (!std::isfinite(dir) || dir == 0.0 || branches == nullptr)
+        if (branches == nullptr)
             return false;
         int r = -1;
         int boundary = 0;
@@ -9685,8 +9783,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                         continue;
                     int surf = -1, bnd = 0;
                     roots_->decode_cvode_slot(j, surf, bnd);
-                    if (surf >= 0) {
-                        cvode_hits.push_back(RootHit{surf, bnd, dir, false});
+                    const int ev_idx = roots_->decode_event_idx(j);
+                    if (surf >= 0 || ev_idx >= 0) {
+                        cvode_hits.push_back(RootHit{surf, bnd, dir, false, false, ev_idx});
                     }
                 }
             }
@@ -9731,8 +9830,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                                     continue;
                                 int surf = -1, bnd = 0;
                                 roots_->decode_cvode_slot(j, surf, bnd);
-                                if (surf >= 0) {
-                                    hits.push_back(RootHit{surf, bnd, dir, false});
+                                const int ev_idx = roots_->decode_event_idx(j);
+                                if (surf >= 0 || ev_idx >= 0) {
+                                    hits.push_back(RootHit{surf, bnd, dir, false, false, ev_idx});
                                 }
                             }
                         }
@@ -10025,6 +10125,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             int boundary;
             int direction;
             bool parked_exit;
+            int event_idx;
         };
         std::vector<Cand> cands;
         const double inv_phi = 0.6180339887498949;
@@ -10048,9 +10149,38 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                             t_loc = std::nextafter(t_a, t_b);
                         int surf = -1, bnd = 0;
                         roots_->decode_cvode_slot(j, surf, bnd);
-                        if (surf >= 0) {
-                            cands.push_back(Cand{t_loc, surf, bnd, gp > 0.0 ? +1 : -1, bnd == 0});
+                        const int ev_idx = roots_->decode_event_idx(j);
+                        if (surf >= 0 || ev_idx >= 0) {
+                            cands.push_back(Cand{t_loc, surf, bnd, gp > 0.0 ? +1 : -1,
+                                                 surf >= 0 && bnd == 0, ev_idx});
                         }
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            // Off surface at t_a: if an event root restarted 1 ulp on the wrong
+            // side of its baseline (e.g. strict `>` fired at g == -1e-16), track
+            // entry onto the right side and any subsequent exit back to the wrong side.
+            if (roots_->decode_event_idx(j) >= 0 && roots_->is_wrong_side(j, g0)) {
+                bool saw_right = false;
+                for (int p = 1; p <= n_int + 1; ++p) {
+                    const double gp = g_at(p, uj);
+                    if (!std::isfinite(gp))
+                        continue;
+                    if (!saw_right) {
+                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
+                            saw_right = true;
+                    } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
+                        const double g_lo = g_at(p - 1, uj);
+                        double t_loc =
+                            bisect_sign(mem, j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
+                                        t_pts_buf_[static_cast<std::size_t>(p)], g_lo, root_tol);
+                        if (t_loc <= t_a && t_b > t_a)
+                            t_loc = std::nextafter(t_a, t_b);
+                        const int ev_idx = roots_->decode_event_idx(j);
+                        cands.push_back(Cand{t_loc, -1, 0, g_lo > 0.0 ? -1 : +1, false, ev_idx});
                         break;
                     }
                 }
@@ -10079,8 +10209,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                         t_loc = std::nextafter(t_a, t_b);
                     int surf = -1, bnd = 0;
                     roots_->decode_cvode_slot(j, surf, bnd);
-                    if (surf >= 0) {
-                        cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false});
+                    const int ev_idx = roots_->decode_event_idx(j);
+                    if (surf >= 0 || ev_idx >= 0) {
+                        cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, ev_idx});
                     }
                     found = true;
                     break;
@@ -10120,8 +10251,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                                 t_loc = std::nextafter(t_a, t_b);
                             int surf = -1, bnd = 0;
                             roots_->decode_cvode_slot(j, surf, bnd);
-                            if (surf >= 0) {
-                                cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false});
+                            const int ev_idx = roots_->decode_event_idx(j);
+                            if (surf >= 0 || ev_idx >= 0) {
+                                cands.push_back(
+                                    Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, ev_idx});
                             }
                             break;
                         }
@@ -10150,7 +10283,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                 t_best = c.t;
         for (const Cand &c : cands) {
             if (c.t <= t_best + root_tol)
-                best_hits.push_back(RootHit{c.surface, c.boundary, c.direction, c.parked_exit});
+                best_hits.push_back(
+                    RootHit{c.surface, c.boundary, c.direction, c.parked_exit, false, c.event_idx});
         }
     }
 
@@ -10187,15 +10321,1474 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     HeldRestartLimit restart_limit_;
 };
 
+// Event runtime for the held engine (issue #2056): SBML L3 event semantics
+// (priority, seeded RNG tie-breaking, UVFTT, delays, persistence, compartment
+// size jumps, #947 strict-beside-non-strict twins, D6 chatter/Zeno guards, and
+// EventCarry across continued legs). Lives on the stack of Impl::run_held (and
+// Impl::run_held_columns in part 2).
+class CvodeSimulator::Impl::HeldEventRuntime {
+  public:
+    HeldEventRuntime(Impl &impl, void *cvode_mem, SUNContext ctx, const HeldPlan &plan,
+                     const SolverOptions &opts, double t_start, double t_end, double rtol,
+                     double atol, const std::vector<double> &atol_v, bool sens_active = false)
+        : impl_(impl), cvode_mem_(cvode_mem), ctx_(ctx), plan_(plan), t_start_(t_start),
+          t_end_(t_end), rtol_(rtol), atol_(atol), atol_v_(atol_v), ns_(impl.model.n_species()),
+          n_events_(impl.model.n_events()), sens_active_(sens_active), event_rng_(opts.event_seed),
+          trigger_was_true(static_cast<std::size_t>(n_events_), false),
+          trigger_changed_at(static_cast<std::size_t>(n_events_),
+                             -std::numeric_limits<double>::infinity()),
+          start_hold(static_cast<std::size_t>(n_events_), 0),
+          flat_start(static_cast<std::size_t>(n_events_), 0),
+          held_residual(static_cast<std::size_t>(n_events_), 0.0),
+          event_dormant(static_cast<std::size_t>(n_events_), 0),
+          event_last_fire_time(static_cast<std::size_t>(n_events_),
+                               -std::numeric_limits<double>::infinity()),
+          event_chatter_count(static_cast<std::size_t>(n_events_), 0),
+          same_instant_fired(static_cast<std::size_t>(n_events_), 0),
+          scheduled_touch_active(static_cast<std::size_t>(n_events_), 0),
+          scheduled_touch_t(static_cast<std::size_t>(n_events_),
+                            std::numeric_limits<double>::quiet_NaN()),
+          event_to_root_idx_(static_cast<std::size_t>(n_events_), -1),
+          event_moves_sched_(static_cast<std::size_t>(n_events_), false),
+          event_is_scheduled_(static_cast<std::size_t>(n_events_), false) {
+        start_hold_end_ = t_start_ + kStartHoldUlps * std::numeric_limits<double>::epsilon() *
+                                         std::fabs(t_start_);
+        for (std::size_t k = 0; k < plan_.event_roots.size(); ++k) {
+            const int ei = plan_.event_roots[k].event_idx;
+            if (ei >= 0 && ei < n_events_)
+                event_to_root_idx_[static_cast<std::size_t>(ei)] = static_cast<int>(k);
+        }
+        for (std::size_t ei = 0;
+             ei < plan_.event_meta.size() && ei < static_cast<std::size_t>(n_events_); ++ei) {
+            event_moves_sched_[ei] = plan_.event_meta[ei].moves_schedule;
+            event_is_scheduled_[ei] = plan_.event_meta[ei].is_scheduled;
+        }
+        // Build compartment size-jump follower graph (issues #1054, #1181).
+        const auto &events = impl_.model.events();
+        model_has_size_jumps_ = std::any_of(events.begin(), events.end(), [](const Event &e) {
+            return !e.size_jump_compartment.empty();
+        });
+        if (model_has_size_jumps_) {
+            std::vector<std::vector<int>> own_sp(static_cast<std::size_t>(n_events_));
+            std::vector<std::vector<int>> fol_sp(static_cast<std::size_t>(n_events_));
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const Event &e = events[static_cast<std::size_t>(ei)];
+                if (e.size_jump_compartment.empty())
+                    continue;
+                for (std::size_t a = 0; a < e.assignments.size(); ++a) {
+                    if (is_resize_rescale(e, a)) {
+                        fol_sp[static_cast<std::size_t>(ei)].push_back(e.assignments[a].first);
+                        jumps_have_followers_ = true;
+                    } else {
+                        own_sp[static_cast<std::size_t>(ei)].push_back(e.assignments[a].first);
+                    }
+                }
+            }
+            if (jumps_have_followers_) {
+                jump_follows_.assign(static_cast<std::size_t>(n_events_), {});
+                for (int a = 0; a < n_events_; ++a) {
+                    if (fol_sp[static_cast<std::size_t>(a)].empty())
+                        continue;
+                    for (int b = 0; b < n_events_; ++b) {
+                        if (a == b || own_sp[static_cast<std::size_t>(b)].empty())
+                            continue;
+                        bool hit = false;
+                        for (int s : fol_sp[static_cast<std::size_t>(a)]) {
+                            if (std::find(own_sp[static_cast<std::size_t>(b)].begin(),
+                                          own_sp[static_cast<std::size_t>(b)].end(),
+                                          s) != own_sp[static_cast<std::size_t>(b)].end()) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                        if (hit)
+                            jump_follows_[static_cast<std::size_t>(a)].push_back(b);
+                    }
+                }
+            }
+        }
+        // Precompute species support of each event trigger (used to detect
+        // whether a scheduled pure-clock event's inputs were mutated in-batch).
+        trigger_species_support_.resize(static_cast<std::size_t>(n_events_));
+        for (int ei = 0; ei < n_events_; ++ei) {
+            impl_.model.expression_support(events[static_cast<std::size_t>(ei)].trigger_expr_idx,
+                                           &trigger_species_support_[static_cast<std::size_t>(ei)],
+                                           nullptr);
+        }
+    }
+
+    void attach_roots(HeldRootRuntime *rt) {
+        roots_ = rt;
+        if (roots_ != nullptr) {
+            roots_->event_dormant = &event_dormant;
+            roots_->event_start_hold = &start_hold;
+            roots_->trigger_was_true = &trigger_was_true;
+            roots_->start_hold_end = start_hold_end_;
+        }
+    }
+
+    void attach_branches(const std::vector<double> *b) { branches_ = b; }
+
+    int n_events() const { return n_events_; }
+
+    bool moves_schedule(int ei) const {
+        return ei >= 0 && ei < n_events_ && event_moves_sched_[static_cast<std::size_t>(ei)];
+    }
+
+    double earliest_pending() const {
+        if (pending_changed_) {
+            double best = std::numeric_limits<double>::infinity();
+            for (const PendingEvent &pe : pending_events_) {
+                if (pe.apply_time < best)
+                    best = pe.apply_time;
+            }
+            cached_earliest_pending_ = best;
+            pending_changed_ = false;
+        }
+        return cached_earliest_pending_;
+    }
+
+    void sync_event_roots() {
+        if (roots_ != nullptr)
+            roots_->sync_directions();
+    }
+
+    bool init_at_start(double t0, const double *x, std::vector<int> &t0_firing) {
+        t0_firing.clear();
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        auto &eval = model.evaluator();
+
+        const NetworkModel::EventCarry *carry = model.event_carry_for(t0, n_events_);
+        if (carry != nullptr) {
+            for (const auto &ce : carry->pending) {
+                if (ce.event_idx < 0 || ce.event_idx >= n_events_)
+                    continue;
+                pending_changed_ = true;
+                pending_events_.push_back(
+                    PendingEvent{ce.event_idx, ce.apply_time, ce.frozen_values});
+            }
+        }
+        impl_.sync_model_at(t0, x, ns_);
+        if (carry != nullptr && !pending_events_.empty()) {
+            pending_changed_ = true;
+            pending_events_.erase(
+                std::remove_if(pending_events_.begin(), pending_events_.end(),
+                               [&](const PendingEvent &pe) {
+                                   const auto &ev = events[static_cast<std::size_t>(pe.event_idx)];
+                                   return !ev.persistent &&
+                                          eval.evaluate(ev.trigger_expr_idx) <= 0.5;
+                               }),
+                pending_events_.end());
+        }
+
+        for (int i = 0; i < n_events_; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            trigger_was_true[ui] =
+                (carry != nullptr) ? (carry->trigger[ui] != 0) : events[ui].initial_value;
+            const bool now_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+            if (now_true && !trigger_was_true[ui])
+                t0_firing.push_back(i);
+            trigger_was_true[ui] = now_true;
+        }
+        return !t0_firing.empty() || t0 >= earliest_pending();
+    }
+
+    void finish_at_start(double t0, const double *x, bool t0_fired) {
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        auto &eval = model.evaluator();
+        if (t0_fired) {
+            impl_.sync_model_at(t0, x, ns_);
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const auto ui = static_cast<std::size_t>(ei);
+                trigger_was_true[ui] = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+            }
+            if (!pending_events_.empty()) {
+                pending_changed_ = true;
+                pending_events_.erase(
+                    std::remove_if(pending_events_.begin(), pending_events_.end(),
+                                   [&](const PendingEvent &pe) {
+                                       const auto &ev =
+                                           events[static_cast<std::size_t>(pe.event_idx)];
+                                       return !ev.persistent &&
+                                              eval.evaluate(ev.trigger_expr_idx) <= 0.5;
+                                   }),
+                    pending_events_.end());
+            }
+        }
+        // Issues #340, #934: triggers that start exactly on their threshold.
+        {
+            std::vector<double> t0_x;
+            double delta = 1e-6;
+            auto state_at = [&](double step) {
+                std::vector<double> f(static_cast<std::size_t>(ns_), 0.0);
+                impl_.sync_model_at(t0, t0_x.data(), ns_);
+                model.compute_derivs(t0 + step, t0_x.data(), f.data());
+                std::vector<double> xs(t0_x);
+                for (int j = 0; j < ns_; ++j)
+                    xs[static_cast<std::size_t>(j)] += step * f[static_cast<std::size_t>(j)];
+                return xs;
+            };
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const auto ui = static_cast<std::size_t>(ei);
+                if (trigger_was_true[ui])
+                    continue;
+                const int gidx = model.event_trigger_residual_expr(ei);
+                if (gidx < 0 || eval.evaluate(gidx) != 0.0)
+                    continue;
+                if (t0_x.empty()) {
+                    t0_x.assign(x, x + ns_);
+                    std::vector<double> f0(static_cast<std::size_t>(ns_), 0.0);
+                    model.compute_derivs(
+                        std::nextafter(t0, std::numeric_limits<double>::infinity()), x, f0.data());
+                    for (int j = 0; j < ns_; ++j) {
+                        const auto uj = static_cast<std::size_t>(j);
+                        if (t0_x[uj] != 0.0 && f0[uj] != 0.0)
+                            delta = std::min(delta, 1e-6 * std::fabs(t0_x[uj] / f0[uj]));
+                    }
+                }
+                const std::vector<double> x_full = state_at(delta);
+                const std::vector<double> x_half = state_at(0.5 * delta);
+                impl_.sync_model_at(t0 + delta, x_full.data(), ns_);
+                const double g_full = eval.evaluate(gidx);
+                const bool leaves_into_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+                impl_.sync_model_at(t0 + 0.5 * delta, x_half.data(), ns_);
+                const double g_half = eval.evaluate(gidx);
+                impl_.sync_model_at(t0, t0_x.data(), ns_);
+                const bool first_order =
+                    g_full != 0.0 && g_half != 0.0 && std::fabs(g_full / g_half) < 3.0;
+                start_hold[ui] = (first_order && leaves_into_true) ? 0 : 1;
+                flat_start[ui] = first_order ? 0 : 1;
+            }
+        }
+        sync_event_roots();
+    }
+
+    void on_advance(double /*t_prev*/, double t_now, const double *x, bool at_output) {
+        auto &model = impl_.model;
+        const auto &events = model.events();
+
+        // Re-arm scheduled touch triggers once t_now moves past their plateau.
+        // Kind 1 (exact scheduled touch, e.g. `time == 2 || time == 3`): true
+        // only on its plateau and false in the open interval after it, so
+        // unconditionally fall even if `t_now` lands directly on the next touch.
+        // Kind 2 (off-stop plateau read, e.g. `event_touch_tie` #1618): check
+        // live trigger once past the plateau so non-touch triggers stay true.
+        bool any_kind2 = false;
+        for (int ei = 0; ei < n_events_; ++ei) {
+            const auto ui = static_cast<std::size_t>(ei);
+            if (scheduled_touch_active[ui] == 2 &&
+                !one_switch_instant(t_now, scheduled_touch_t[ui])) {
+                any_kind2 = true;
+                break;
+            }
+        }
+        if (any_kind2)
+            impl_.sync_model_at(t_now, x, ns_);
+        bool lapsed = false;
+        for (int ei = 0; ei < n_events_; ++ei) {
+            const auto ui = static_cast<std::size_t>(ei);
+            const char kind = scheduled_touch_active[ui];
+            if (kind == 0 || one_switch_instant(t_now, scheduled_touch_t[ui]))
+                continue;
+            if (kind == 2 && read_trigger_raw(ei, t_now))
+                continue;
+            scheduled_touch_active[ui] = 0;
+            if (trigger_was_true[ui]) {
+                trigger_was_true[ui] = false;
+                trigger_changed_at[ui] = t_now;
+                if (!events[ui].persistent)
+                    lapsed = true;
+            }
+        }
+        if (lapsed && !pending_events_.empty()) {
+            pending_changed_ = true;
+            pending_events_.erase(
+                std::remove_if(pending_events_.begin(), pending_events_.end(),
+                               [&](const PendingEvent &pe) {
+                                   const auto ui = static_cast<std::size_t>(pe.event_idx);
+                                   return !trigger_was_true[ui] && !events[ui].persistent;
+                               }),
+                pending_events_.end());
+        }
+
+        // GH #95: re-arm dormant clamp events at output rows when assigned
+        // species climb back above the atol noise floor.
+        if (at_output) {
+            const double rearm_floor = REARM_TOL_FACTOR * atol_;
+            bool rearmed = false;
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const auto ui = static_cast<std::size_t>(ei);
+                if (event_dormant[ui] == 0)
+                    continue;
+                double mag = 0.0;
+                for (const auto &asg : events[ui].assignments)
+                    mag = std::max(mag, std::fabs(x[asg.first]));
+                if (mag > rearm_floor) {
+                    event_dormant[ui] = 0;
+                    event_chatter_count[ui] = 0;
+                    rearmed = true;
+                }
+            }
+            if (rearmed)
+                sync_event_roots();
+        }
+    }
+
+    bool fire_events(double t_now, double *x, const std::vector<HeldEventStop> &scheduled_stops,
+                     const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
+                     double root_tol, bool on_crossing,
+                     const std::function<void(int)> &on_after_fire, std::vector<int> &fired_events,
+                     std::vector<held::HeldEventFireInfo> *fire_records = nullptr) {
+        if (fire_records != nullptr)
+            fire_records->clear();
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        auto &eval = model.evaluator();
+
+        auto refuse_flat_start_fire = [&](int ei) {
+            if (!sens_active_ || flat_start[static_cast<std::size_t>(ei)] == 0)
+                return;
+            sunrealtype h0 = 0.0;
+            if (cvode_mem_ != nullptr)
+                CVodeGetActualInitStep(cvode_mem_, &h0);
+            const double at_start_until =
+                start_hold_end_ +
+                100.0 * std::numeric_limits<double>::epsilon() *
+                    (std::fabs(start_hold_end_) + std::fabs(static_cast<double>(h0)));
+            if (!(t_now > at_start_until)) {
+                throw SensitivityUnsupported(
+                    "Forward sensitivity (held engine): event '" +
+                    events[static_cast<std::size_t>(ei)].id + "' fires at t=" + diag_number(t_now) +
+                    " where its trigger starts on its threshold and leaves with no "
+                    "first-order motion. The time it fires has no derivative there: "
+                    "what moves the threshold, or the trajectory's first motion, moves it from the "
+                    "start to later. Drop sensitivities for this run.");
+            }
+        };
+
+        std::vector<double> chatter_y_before(x, x + ns_);
+        impl_.sync_model_at(t_now, x, ns_);
+        model.evaluate_deferred_functions();
+
+        // Map scheduled stops and root hits at this instant by event index.
+        std::vector<const HeldEventStop *> sched_by_ev(static_cast<std::size_t>(n_events_),
+                                                       nullptr);
+        for (const HeldEventStop &st : scheduled_stops) {
+            if (st.event_idx >= 0 && st.event_idx < n_events_)
+                sched_by_ev[static_cast<std::size_t>(st.event_idx)] = &st;
+        }
+        std::vector<int> root_dir_by_ev(static_cast<std::size_t>(n_events_), 0);
+        for (const RootHit &h : root_hits) {
+            if (h.event_idx >= 0 && h.event_idx < n_events_)
+                root_dir_by_ev[static_cast<std::size_t>(h.event_idx)] = h.direction;
+        }
+
+        // For rooted continuous-residual events that landed right on g == 0
+        // (e.g. strict `>` or `>=` crossing), determine post-crossing truth via
+        // directional derivative along f(t_now, x).
+        std::vector<signed char> crossing_override(static_cast<std::size_t>(n_events_), 0);
+        std::vector<double> crossing_g0(static_cast<std::size_t>(n_events_), 0.0);
+        std::vector<double> f_probe;
+        auto ensure_f_probe = [&]() {
+            if (f_probe.empty()) {
+                f_probe.assign(static_cast<std::size_t>(ns_), 0.0);
+                model.compute_derivs(t_now, x, f_probe.data());
+                impl_.sync_model_at(t_now, x, ns_);
+            }
+        };
+        auto eval_er_residual = [&](int ei) -> double {
+            const int eri = event_to_root_idx_[static_cast<std::size_t>(ei)];
+            if (eri >= 0 && roots_ != nullptr &&
+                static_cast<std::size_t>(eri) < roots_->event_roots.size()) {
+                const auto &er = roots_->event_roots[static_cast<std::size_t>(eri)];
+                if (er.has_residual && er.residual_id >= 0)
+                    return eval.evaluate(er.residual_id);
+            }
+            const int gidx = model.event_trigger_residual_expr(ei);
+            return gidx >= 0 ? eval.evaluate(gidx) : 0.0;
+        };
+        auto eval_er_gdot = [&](int ei) -> double {
+            const int eri = event_to_root_idx_[static_cast<std::size_t>(ei)];
+            if (eri < 0 || roots_ == nullptr ||
+                static_cast<std::size_t>(eri) >= roots_->event_roots.size())
+                return 0.0;
+            const auto &er = roots_->event_roots[static_cast<std::size_t>(eri)];
+            const auto &hr = plan_.event_roots[static_cast<std::size_t>(eri)];
+            if (!er.has_residual)
+                return 0.0;
+            ensure_f_probe();
+            double gdot = er.gt_id >= 0 ? eval.evaluate(er.gt_id) : 0.0;
+            for (std::size_t k = 0; k < hr.gx.size(); ++k) {
+                const int sp = hr.gx[k].species;
+                if (sp >= 0 && sp < ns_)
+                    gdot += eval.evaluate(er.gx_ids[k]) * f_probe[static_cast<std::size_t>(sp)];
+            }
+            if (gdot == 0.0 && er.residual_id >= 0) {
+                const double dt = std::max(root_tol > 0.0 ? root_tol : 0.0,
+                                           1e-12 * std::max(1.0, std::fabs(t_now)));
+                std::vector<double> xp(x, x + ns_);
+                for (int si = 0; si < ns_; ++si)
+                    xp[static_cast<std::size_t>(si)] += dt * f_probe[static_cast<std::size_t>(si)];
+                impl_.sync_model_at(t_now + dt, xp.data(), ns_);
+                const double gp = eval.evaluate(er.residual_id);
+                impl_.sync_model_at(t_now, x, ns_);
+                gdot = gp;
+            }
+            return gdot;
+        };
+
+        for (int ei = 0; ei < n_events_; ++ei) {
+            const auto ui = static_cast<std::size_t>(ei);
+            if (root_dir_by_ev[ui] == 0)
+                continue;
+            const int eri = event_to_root_idx_[ui];
+            if (eri < 0 || roots_ == nullptr ||
+                static_cast<std::size_t>(eri) >= roots_->event_roots.size())
+                continue;
+            const auto &er = roots_->event_roots[static_cast<std::size_t>(eri)];
+            if (!er.has_residual || er.is_equality)
+                continue;
+            const bool now_raw = read_trigger_raw(ei, t_now);
+            if (root_dir_by_ev[ui] > 0 && !trigger_was_true[ui] && !now_raw) {
+                if (eval_er_gdot(ei) > 0.0) {
+                    crossing_override[ui] = +1;
+                    crossing_g0[ui] = eval_er_residual(ei);
+                }
+            } else if (root_dir_by_ev[ui] < 0 && trigger_was_true[ui] && now_raw) {
+                if (eval_er_gdot(ei) < 0.0) {
+                    crossing_override[ui] = -1;
+                    crossing_g0[ui] = eval_er_residual(ei);
+                }
+            }
+        }
+
+        // Determine initial risers for this batch.
+        std::vector<int> firing_in;
+        if (!seed_risers.empty()) {
+            firing_in = seed_risers;
+        } else {
+            bool lapsed = false;
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const auto ui = static_cast<std::size_t>(ei);
+                if (t_now < trigger_changed_at[ui])
+                    continue;
+                const HeldEventStop *st = sched_by_ev[ui];
+                bool now_true = false;
+                if (st != nullptr && !st->reads_state) {
+                    if (st->touch) {
+                        if (scheduled_touch_active[ui] != 0 &&
+                            one_switch_instant(t_now, scheduled_touch_t[ui])) {
+                            now_true = trigger_was_true[ui];
+                        } else {
+                            now_true = st->fires_after || read_trigger_raw(ei, t_now);
+                        }
+                    } else {
+                        now_true = st->fires_after;
+                    }
+                } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
+                    now_true = read_trigger_at_t_plus(ei, t_now, x);
+                } else if (crossing_override[ui] != 0) {
+                    now_true = (crossing_override[ui] > 0);
+                } else {
+                    const int eri = event_to_root_idx_[ui];
+                    const bool is_eq =
+                        eri >= 0 && roots_ != nullptr &&
+                        static_cast<std::size_t>(eri) < roots_->event_roots.size() &&
+                        roots_->event_roots[static_cast<std::size_t>(eri)].is_equality;
+                    if (is_eq && root_dir_by_ev[ui] != 0 && !trigger_was_true[ui]) {
+                        now_true = true;
+                    } else {
+                        now_true = read_trigger_raw(ei, t_now);
+                    }
+                }
+
+                // Track plateau touch activations (e.g. event_touch_tie #1618).
+                if (now_true && !trigger_was_true[ui]) {
+                    if (st != nullptr && st->touch) {
+                        scheduled_touch_active[ui] = 1;
+                        scheduled_touch_t[ui] = t_now;
+                    } else if (st == nullptr && event_is_scheduled_[ui]) {
+                        scheduled_touch_active[ui] = 2;
+                        scheduled_touch_t[ui] = t_now;
+                    }
+                }
+
+                if (now_true && !trigger_was_true[ui] && event_dormant[ui] == 0) {
+                    refuse_flat_start_fire(ei);
+                    firing_in.push_back(ei);
+                }
+                if (!now_true && !events[ui].persistent)
+                    lapsed = true;
+                if (trigger_was_true[ui] != now_true)
+                    trigger_changed_at[ui] = t_now;
+                trigger_was_true[ui] = now_true;
+            }
+            if (lapsed && !pending_events_.empty()) {
+                pending_changed_ = true;
+                pending_events_.erase(
+                    std::remove_if(pending_events_.begin(), pending_events_.end(),
+                                   [&](const PendingEvent &pe) {
+                                       const auto ui = static_cast<std::size_t>(pe.event_idx);
+                                       return !trigger_was_true[ui] && !events[ui].persistent;
+                                   }),
+                    pending_events_.end());
+            }
+        }
+
+        const bool any_due = t_now >= earliest_pending();
+        if (firing_in.empty() && !any_due)
+            return false;
+
+        // ── Same-instant SBML L3 drain (faithful to process_firing_batch) ───
+        struct ExecInstance {
+            int event_idx = -1;
+            std::vector<double> snapshot_vals;
+            std::vector<double> jump_bases;
+            std::vector<double> x_at_trigger;
+            std::vector<double> b_at_trigger;
+            std::optional<std::size_t> armed_by;
+            double delay = 0.0;
+            bool done = false;
+            bool from_delay = false;
+            bool awaits_jumps = false;
+            bool stood_down = false;
+            bool is_cascade = false;
+        };
+
+        auto make_instance = [&](int ei, std::optional<std::size_t> armed_by = std::nullopt,
+                                 bool is_cascade = false) -> ExecInstance {
+            ExecInstance inst;
+            inst.event_idx = ei;
+            inst.armed_by = armed_by;
+            inst.is_cascade = is_cascade;
+            const auto &ev = events[static_cast<std::size_t>(ei)];
+            if (fire_records != nullptr) {
+                inst.x_at_trigger.assign(x, x + ns_);
+                if (branches_ != nullptr)
+                    inst.b_at_trigger = *branches_;
+            }
+            if (ev.use_values_from_trigger_time) {
+                inst.snapshot_vals.reserve(ev.assignments.size());
+                for (const auto &[sp_idx0, val_expr_idx] : ev.assignments) {
+                    (void)sp_idx0;
+                    inst.snapshot_vals.push_back(eval.evaluate(val_expr_idx));
+                }
+            }
+            double d = ev.delay;
+            if (ev.delay_expr_idx >= 0)
+                d = eval.evaluate(ev.delay_expr_idx);
+            const double tol = 1e-9 * std::max(1.0, std::fabs(t_now));
+            if (!std::isfinite(d) || d < -tol) {
+                const std::string id = ev.id.empty() ? std::to_string(ei) : ev.id;
+                throw std::runtime_error("event '" + id + "' fired at t=" + diag_number(t_now) +
+                                         " with delay " + diag_number(d) +
+                                         "; an event delay must be a finite, non-negative number");
+            }
+            inst.delay = d < 0.0 ? 0.0 : d;
+            if (jumps_have_followers_ && !ev.size_jump_compartment.empty() &&
+                ev.use_values_from_trigger_time) {
+                inst.jump_bases.reserve(ev.assignments.size());
+                for (const auto &asg : ev.assignments)
+                    inst.jump_bases.push_back(x[asg.first]);
+            }
+            return inst;
+        };
+
+        std::vector<bool> prev = trigger_was_true;
+
+        // Issue #947: hold strict comparison beside its non-strict twin on the
+        // same continuous residual to a second sub-instant.
+        std::vector<std::pair<int, int>> held_strict;
+        if (on_crossing && firing_in.size() > 1) {
+            std::vector<int> pairable;
+            for (int ei : firing_in)
+                if (events[static_cast<std::size_t>(ei)].size_jump_compartment.empty())
+                    pairable.push_back(ei);
+            held_strict = model.strict_beside_non_strict(pairable);
+        }
+        if (!held_strict.empty()) {
+            const std::vector<double> x_now(x, x + ns_);
+            std::vector<double> f_back;
+            sunrealtype h_last = 0.0;
+            sunrealtype t_cur = 0.0;
+            if (cvode_mem_ != nullptr) {
+                CVodeGetLastStep(cvode_mem_, &h_last);
+                CVodeGetCurrentTime(cvode_mem_, &t_cur);
+            }
+            const double step_from =
+                static_cast<double>(t_cur) - std::fabs(static_cast<double>(h_last));
+            NVectorGuard x_dky(ctx_ != nullptr ? N_VNew_Serial(static_cast<sunindextype>(ns_), ctx_)
+                                               : nullptr);
+            const double eps = std::numeric_limits<double>::epsilon();
+            const double delta0 =
+                2.0 *
+                std::max(100.0 * eps * (std::fabs(t_now) + std::fabs(static_cast<double>(h_last))),
+                         kSwitchInstantUlps * eps * std::max(std::fabs(t_now), 1.0));
+            std::vector<double> x_back(static_cast<std::size_t>(ns_), 0.0);
+            auto back = [&](double d) {
+                const double tb = t_now - d;
+                if (cvode_mem_ != nullptr && static_cast<N_Vector>(x_dky) != nullptr &&
+                    h_last != 0.0 && tb >= step_from && tb <= static_cast<double>(t_cur) &&
+                    CVodeGetDky(cvode_mem_, tb, 0, x_dky) == CV_SUCCESS) {
+                    impl_.sync_model_at(tb, x_dky.data(), ns_);
+                    return;
+                }
+                if (f_back.empty()) {
+                    f_back.assign(static_cast<std::size_t>(ns_), 0.0);
+                    model.compute_derivs(t_now, x_now.data(), f_back.data());
+                }
+                for (int si = 0; si < ns_; ++si)
+                    x_back[static_cast<std::size_t>(si)] = x_now[static_cast<std::size_t>(si)] -
+                                                           d * f_back[static_cast<std::size_t>(si)];
+                impl_.sync_model_at(tb, x_back.data(), ns_);
+            };
+            std::vector<std::pair<int, int>> crossing;
+            for (const auto &[ei, twin] : held_strict) {
+                const double g0 = residual_now(ei);
+                bool on_it = false;
+                double d = delta0;
+                for (int k = 0; k <= kHeldProbeDoublings && !on_it; ++k, d *= 2.0) {
+                    back(d);
+                    const bool twin_before =
+                        eval.evaluate(events[static_cast<std::size_t>(twin)].trigger_expr_idx) >
+                        0.5;
+                    const double g1 = residual_now(ei);
+                    back(2.0 * d);
+                    const double g2 = residual_now(ei);
+                    const double d1 = g0 - g1;
+                    const double d2 = g1 - g2;
+                    on_it = !twin_before && d1 * d2 > 0.0 &&
+                            std::fabs(d1 - d2) <= 0.5 * std::max(std::fabs(d1), std::fabs(d2));
+                }
+                impl_.sync_model_at(t_now, x_now.data(), ns_);
+                if (on_it)
+                    crossing.emplace_back(ei, twin);
+            }
+            held_strict = std::move(crossing);
+        }
+
+        std::vector<char> held;
+        std::vector<double> held_at;
+        if (!held_strict.empty()) {
+            held.assign(static_cast<std::size_t>(n_events_), 0);
+            held_at.assign(static_cast<std::size_t>(n_events_), 0.0);
+            for (const auto &pair : held_strict) {
+                held[static_cast<std::size_t>(pair.first)] = 1;
+                held_at[static_cast<std::size_t>(pair.first)] = residual_now(pair.first);
+            }
+        }
+
+        std::vector<ExecInstance> queue;
+        queue.reserve(firing_in.size());
+        const bool jumps_seeded =
+            model_has_size_jumps_ && std::any_of(firing_in.begin(), firing_in.end(), [&](int ei) {
+                return !events[static_cast<std::size_t>(ei)].size_jump_compartment.empty();
+            });
+        for (int ei : firing_in) {
+            if (!held.empty() && held[static_cast<std::size_t>(ei)] != 0)
+                continue;
+            if (jumps_seeded &&
+                events[static_cast<std::size_t>(ei)].size_jump_compartment.empty()) {
+                ExecInstance inst;
+                inst.event_idx = ei;
+                inst.delay = 0.0;
+                inst.awaits_jumps = true;
+                queue.push_back(std::move(inst));
+            } else {
+                queue.push_back(make_instance(ei));
+            }
+        }
+        if (jumps_seeded) {
+            // Issue #1181: rescale once per compartment when multiple size jumps coincide.
+            std::vector<std::pair<std::string, std::vector<std::size_t>>> by_comp;
+            for (std::size_t k = 0; k < queue.size(); ++k) {
+                const Event &ev = events[static_cast<std::size_t>(queue[k].event_idx)];
+                if (queue[k].done || queue[k].from_delay || ev.size_jump_compartment.empty())
+                    continue;
+                auto at = std::find_if(by_comp.begin(), by_comp.end(), [&](const auto &one) {
+                    return one.first == ev.size_jump_compartment;
+                });
+                if (at == by_comp.end())
+                    by_comp.push_back({ev.size_jump_compartment, {k}});
+                else
+                    at->second.push_back(k);
+            }
+            for (const auto &[comp, ks] : by_comp) {
+                if (ks.size() < 2)
+                    continue;
+                ExecInstance &first = queue[ks.front()];
+                const Event &ev0 = events[static_cast<std::size_t>(first.event_idx)];
+                if (ev0.size_jump_before_expr < 0 ||
+                    first.snapshot_vals.size() != ev0.assignments.size())
+                    continue;
+                std::vector<int> jumps_of_comp;
+                std::vector<char> in_batch(static_cast<std::size_t>(n_events_), 0);
+                for (int ei = 0; ei < n_events_; ++ei)
+                    if (events[static_cast<std::size_t>(ei)].size_jump_compartment == comp)
+                        jumps_of_comp.push_back(ei);
+                for (std::size_t k : ks)
+                    in_batch[static_cast<std::size_t>(queue[k].event_idx)] = 1;
+                const std::vector<double> x_now(x, x + ns_);
+                impl_.sync_model_at(t_now, x_now.data(), ns_);
+                const double before_now = eval.evaluate(ev0.size_jump_before_expr);
+                std::vector<char> trig_now(jumps_of_comp.size(), 0);
+                for (std::size_t j = 0; j < jumps_of_comp.size(); ++j)
+                    trig_now[j] = read_trigger_raw(jumps_of_comp[j], t_now) ? 1 : 0;
+                std::vector<double> f(static_cast<std::size_t>(ns_), 0.0);
+                model.compute_derivs(t_now, x_now.data(), f.data());
+                sunrealtype h_last = 0.0;
+                if (cvode_mem_ != nullptr)
+                    CVodeGetLastStep(cvode_mem_, &h_last);
+                const double eps = std::numeric_limits<double>::epsilon();
+                double delta =
+                    2.0 * std::max(100.0 * eps *
+                                       (std::fabs(t_now) + std::fabs(static_cast<double>(h_last))),
+                                   kSwitchInstantUlps * eps * std::max(std::fabs(t_now), 1.0));
+                double before_pre = std::numeric_limits<double>::quiet_NaN();
+                std::vector<double> x_pre(static_cast<std::size_t>(ns_), 0.0);
+                for (int attempt = 0; attempt < 40 && std::isnan(before_pre);
+                     ++attempt, delta *= 2.0) {
+                    const double t_pre = t_now - delta;
+                    for (int si = 0; si < ns_; ++si)
+                        x_pre[static_cast<std::size_t>(si)] =
+                            x_now[static_cast<std::size_t>(si)] -
+                            delta * f[static_cast<std::size_t>(si)];
+                    impl_.sync_model_at(t_pre, x_pre.data(), ns_);
+                    std::size_t changed = 0;
+                    bool batch_pre = true;
+                    for (std::size_t j = 0; j < jumps_of_comp.size(); ++j) {
+                        const bool pre = read_trigger_raw(jumps_of_comp[j], t_pre);
+                        changed += (pre != (trig_now[j] != 0)) ? 1 : 0;
+                        if (in_batch[static_cast<std::size_t>(jumps_of_comp[j])] != 0 && pre)
+                            batch_pre = false;
+                    }
+                    if (batch_pre && changed == 2 * ks.size())
+                        before_pre = eval.evaluate(ev0.size_jump_before_expr);
+                    else if (changed > 2 * ks.size())
+                        break;
+                }
+                impl_.sync_model_at(t_now, x_now.data(), ns_);
+                if (!std::isfinite(before_now) || before_now == 0.0) {
+                    throw std::runtime_error(
+                        "the size of compartment '" + comp + "' jumps " +
+                        std::to_string(ks.size()) + " times at t=" + diag_number(t_now) +
+                        ", and its size before the first of those jumps reads " +
+                        diag_number(before_now) +
+                        " there, which bngsim cannot rescale its concentrations by once for the "
+                        "whole instant. Give the jumps times apart.");
+                }
+                if (std::isnan(before_pre)) {
+                    throw std::runtime_error(
+                        "the size of compartment '" + comp + "' jumps " +
+                        std::to_string(ks.size()) + " times at t=" + diag_number(t_now) +
+                        ", and bngsim could not read it just before that instant, where each of "
+                        "those jumps has yet to happen and no other has, to rescale its "
+                        "concentrations once by the whole instant. Give the jumps times apart.");
+                }
+                double scale = before_pre / before_now;
+                if (!(std::fabs(before_pre - before_now) >
+                      1e-9 * std::max(std::fabs(before_pre), std::fabs(before_now))))
+                    scale = 1.0;
+                if (scale != 1.0 && sens_active_) {
+                    throw SensitivityUnsupported(
+                        "Forward sensitivity (held engine): at t=" + diag_number(t_now) +
+                        " the size of compartment '" + comp + "' jumps " +
+                        std::to_string(ks.size()) +
+                        " times in one held batch, and its concentrations are rescaled once by the "
+                        "whole instant. The derivative of that rescale is not implemented. "
+                        "The trajectory itself is unaffected; run without sensitivities, or give "
+                        "the jumps times apart.");
+                }
+                for (std::size_t a = 0; a < ev0.assignments.size(); ++a)
+                    if (!is_resize_rescale(ev0, a))
+                        first.snapshot_vals[a] *= scale;
+                for (std::size_t m = 1; m < ks.size(); ++m)
+                    queue[ks[m]].stood_down = true;
+            }
+        }
+        if (any_due) {
+            pending_changed_ = true;
+            auto keep = pending_events_.begin();
+            for (auto it = pending_events_.begin(); it != pending_events_.end(); ++it) {
+                if (!(t_now >= it->apply_time)) {
+                    if (keep != it)
+                        *keep = std::move(*it);
+                    ++keep;
+                    continue;
+                }
+                ExecInstance inst;
+                inst.event_idx = it->event_idx;
+                inst.snapshot_vals = std::move(it->frozen_values);
+                inst.delay = 0.0;
+                inst.from_delay = true;
+                queue.push_back(std::move(inst));
+            }
+            pending_events_.erase(keep, pending_events_.end());
+        }
+
+        bool any_immediate = false;
+        int fires = 0;
+        std::vector<char> written_species(static_cast<std::size_t>(ns_), 0);
+        auto event_reads_written = [&](int ei) -> bool {
+            for (int sp : trigger_species_support_[static_cast<std::size_t>(ei)]) {
+                if (sp >= 0 && sp < ns_ && written_species[static_cast<std::size_t>(sp)] != 0)
+                    return true;
+            }
+            return false;
+        };
+
+        auto eval_pri = [&](const ExecInstance &inst) -> double {
+            const auto &ev = events[static_cast<std::size_t>(inst.event_idx)];
+            const double p = (ev.priority_expr_idx >= 0) ? eval.evaluate(ev.priority_expr_idx)
+                                                         : static_cast<double>(ev.priority);
+            if (std::isnan(p))
+                throw std::runtime_error("event '" + ev.id +
+                                         "' has a priority that is NaN at t=" + diag_number(t_now) +
+                                         "; an event priority must be a number");
+            return p;
+        };
+
+        while (true) {
+            if (queue.size() > 256)
+                queue.erase(std::remove_if(queue.begin(), queue.end(),
+                                           [](const ExecInstance &inst) { return inst.done; }),
+                            queue.end());
+            bool jump_left = false;
+            if (model_has_size_jumps_) {
+                jump_left = std::any_of(queue.begin(), queue.end(), [&](const ExecInstance &inst) {
+                    return !inst.done && !events[static_cast<std::size_t>(inst.event_idx)]
+                                              .size_jump_compartment.empty();
+                });
+                if (!jump_left) {
+                    for (auto &inst : queue) {
+                        if (inst.done || !inst.awaits_jumps)
+                            continue;
+                        inst = make_instance(inst.event_idx);
+                    }
+                }
+            }
+            std::vector<char> waits;
+            if (jump_left && jumps_have_followers_) {
+                waits.assign(queue.size(), 0);
+                bool any_free = false;
+                for (std::size_t k = 0; k < queue.size(); ++k) {
+                    if (queue[k].done || events[static_cast<std::size_t>(queue[k].event_idx)]
+                                             .size_jump_compartment.empty())
+                        continue;
+                    for (std::size_t m = 0; m < queue.size() && waits[k] == 0; ++m) {
+                        if (m != k && !queue[m].done &&
+                            follows_into(queue[k].event_idx, queue[m].event_idx))
+                            waits[k] = 1;
+                    }
+                    any_free = any_free || waits[k] == 0;
+                }
+                if (!any_free)
+                    waits.clear();
+            }
+
+            double best_pri = 0.0;
+            std::vector<std::size_t> ties;
+            for (std::size_t k = 0; k < queue.size(); ++k) {
+                if (queue[k].done)
+                    continue;
+                if (jump_left && events[static_cast<std::size_t>(queue[k].event_idx)]
+                                     .size_jump_compartment.empty())
+                    continue;
+                if (!waits.empty() && waits[k] != 0)
+                    continue;
+                const double pk = eval_pri(queue[k]);
+                if (ties.empty() || pk > best_pri) {
+                    best_pri = pk;
+                    ties.clear();
+                    ties.push_back(k);
+                } else if (pk == best_pri) {
+                    ties.push_back(k);
+                }
+            }
+            if (ties.empty()) {
+                bool queued_held = false;
+                for (const auto &pair : held_strict) {
+                    const int ei = pair.first;
+                    const auto hi = static_cast<std::size_t>(ei);
+                    if (held[hi] == 0 || !prev[hi])
+                        continue;
+                    held[hi] = 0;
+                    if (sens_active_ && fire_records != nullptr && !fire_records->empty()) {
+                        std::vector<char> w_sub(static_cast<std::size_t>(ns_), 0);
+                        for (const auto &fr : *fire_records)
+                            for (const auto &asg :
+                                 events[static_cast<std::size_t>(fr.event_idx)].assignments)
+                                if (asg.first >= 0 && asg.first < ns_)
+                                    w_sub[static_cast<std::size_t>(asg.first)] = 1;
+                        bool touches = false;
+                        const Event &hev = events[hi];
+                        auto reads_w = [&](int expr) {
+                            std::vector<int> rds;
+                            model.expression_support(expr, &rds, nullptr);
+                            return std::any_of(rds.begin(), rds.end(), [&](int sp) {
+                                return sp >= 0 && sp < ns_ &&
+                                       w_sub[static_cast<std::size_t>(sp)] != 0;
+                            });
+                        };
+                        for (std::size_t a = 0; a < hev.assignments.size(); ++a) {
+                            const auto &asg = hev.assignments[a];
+                            touches = touches || (asg.first >= 0 && asg.first < ns_ &&
+                                                  w_sub[static_cast<std::size_t>(asg.first)] != 0);
+                            touches = touches || reads_w(asg.second);
+                            if (a < hev.assignment_rescale_size_expr.size() &&
+                                hev.assignment_rescale_size_expr[a] >= 0)
+                                touches = touches || reads_w(hev.assignment_rescale_size_expr[a]);
+                        }
+                        if (touches) {
+                            const int twin = pair.second;
+                            auto id_of = [&](int e) {
+                                return events[static_cast<std::size_t>(e)].id.empty()
+                                           ? std::to_string(e)
+                                           : events[static_cast<std::size_t>(e)].id;
+                            };
+                            throw SensitivityUnsupported(
+                                "Forward sensitivity (held engine): strict event '" + id_of(ei) +
+                                "' and non-strict twin '" + id_of(twin) +
+                                "' on the same residual turn true together on its crossing at t=" +
+                                diag_number(t_now) + ". The run triggers '" + id_of(ei) +
+                                "' only once events of that instant have executed, and '" +
+                                id_of(ei) +
+                                "' reads or writes a species they wrote: a second state jump at "
+                                "the same instant, which bngsim has no sensitivity jump to compose "
+                                "with the first. Separate the thresholds, or drop sensitivities "
+                                "for this run.");
+                        }
+                    }
+                    queue.push_back(make_instance(ei));
+                    queued_held = true;
+                }
+                held_strict.clear();
+                if (queued_held)
+                    continue;
+                break;
+            }
+
+            const bool unprioritised = std::all_of(ties.begin(), ties.end(), [&](std::size_t idx) {
+                const auto &ev = events[static_cast<std::size_t>(queue[idx].event_idx)];
+                return ev.priority_expr_idx < 0 && ev.priority == 0;
+            });
+            const bool immediate_tied = std::any_of(
+                ties.begin(), ties.end(), [&](std::size_t idx) { return !queue[idx].from_delay; });
+            bool delayed_in_draw = unprioritised && immediate_tied;
+            ties.erase(std::remove_if(ties.begin(), ties.end(),
+                                      [&](std::size_t idx) {
+                                          if (!queue[idx].from_delay)
+                                              return false;
+                                          const bool drop = delayed_in_draw;
+                                          delayed_in_draw = true;
+                                          return drop;
+                                      }),
+                       ties.end());
+            std::size_t k = ties[0];
+            if (ties.size() > 1) {
+                std::uniform_int_distribution<std::size_t> pick(0, ties.size() - 1);
+                k = ties[pick(event_rng_)];
+            }
+            queue[k].done = true;
+
+            if (++fires > CASCADE_LIMIT) {
+                throw std::runtime_error(
+                    "Event cascade exceeded CASCADE_LIMIT at t=" + std::to_string(t_now) +
+                    " (same-instant events appear to arm each other in an algebraic loop).");
+            }
+            if (queue[k].stood_down)
+                continue;
+
+            const int fired_ei = queue[k].event_idx;
+            const auto &ev = events[static_cast<std::size_t>(fired_ei)];
+            const double delay_now = queue[k].delay;
+
+            if (queue[k].from_delay && !ev.persistent && !read_trigger_raw(fired_ei, t_now))
+                continue;
+
+            if (delay_now > 0.0) {
+                if (sens_active_) {
+                    const std::string id = ev.id.empty() ? std::to_string(fired_ei) : ev.id;
+                    throw SensitivityUnsupported(
+                        "Forward sensitivity (held engine): event '" + id + "' fired at t=" +
+                        diag_number(t_now) + " with delay " + diag_number(delay_now) +
+                        " during a forward-sensitivity run; delayed event sensitivities are not "
+                        "yet supported on the held engine.");
+                }
+                const double apply_t = t_now + delay_now;
+                if (!(apply_t > t_now)) {
+                    // Delay rounds to zero at t_now: drain in this same batch.
+                    ExecInstance inst;
+                    inst.event_idx = fired_ei;
+                    if (ev.use_values_from_trigger_time)
+                        inst.snapshot_vals = queue[k].snapshot_vals;
+                    inst.delay = 0.0;
+                    inst.from_delay = true;
+                    queue.push_back(std::move(inst));
+                    continue;
+                }
+                PendingEvent pe;
+                pe.event_idx = fired_ei;
+                pe.apply_time = apply_t;
+                if (ev.use_values_from_trigger_time)
+                    pe.frozen_values = queue[k].snapshot_vals;
+                pending_changed_ = true;
+                pending_events_.push_back(std::move(pe));
+                continue;
+            }
+
+            const auto &assigns = ev.assignments;
+            std::vector<double> nv(assigns.size());
+            if (queue[k].from_delay) {
+                const bool use_frozen = !queue[k].snapshot_vals.empty();
+                for (std::size_t a = 0; a < assigns.size(); ++a) {
+                    const bool ode_only =
+                        a < ev.assignment_ode_only.size() && ev.assignment_ode_only[a];
+                    nv[a] = (use_frozen && !ode_only) ? queue[k].snapshot_vals[a]
+                                                      : eval.evaluate(assigns[a].second);
+                }
+            } else if (ev.use_values_from_trigger_time) {
+                nv = queue[k].snapshot_vals;
+            } else {
+                for (std::size_t a = 0; a < assigns.size(); ++a)
+                    nv[a] = eval.evaluate(assigns[a].second);
+            }
+            if (!queue[k].jump_bases.empty()) {
+                for (std::size_t a = 0; a < assigns.size(); ++a) {
+                    const double was = queue[k].jump_bases[a];
+                    const double now = x[assigns[a].first];
+                    if (!is_resize_rescale(ev, a) && now != was && was != 0.0)
+                        nv[a] = now * (nv[a] / was);
+                }
+            }
+            const bool any_held_now =
+                t_now < start_hold_end_ &&
+                std::find(start_hold.begin(), start_hold.end(), 1) != start_hold.end();
+            if (any_held_now) {
+                for (int ei = 0; ei < n_events_; ++ei) {
+                    if (start_hold[static_cast<std::size_t>(ei)] != 0)
+                        held_residual[static_cast<std::size_t>(ei)] = residual_now(ei);
+                }
+            }
+
+            std::vector<double> x_before_write;
+            std::vector<double> b_before_write;
+            if (fire_records != nullptr) {
+                x_before_write.assign(x, x + ns_);
+                if (branches_ != nullptr)
+                    b_before_write = *branches_;
+            }
+            write_event_values(ev, nv, t_now, x, fired_ei, on_after_fire);
+            for (const auto &asg : assigns) {
+                if (asg.first >= 0 && asg.first < ns_)
+                    written_species[static_cast<std::size_t>(asg.first)] = 1;
+            }
+            any_immediate = true;
+            fired_events.push_back(fired_ei);
+            std::optional<std::size_t> cur_fire_place;
+            if (fire_records != nullptr) {
+                held::HeldEventFireInfo info;
+                info.event_idx = fired_ei;
+                info.from_trigger_time = ev.use_values_from_trigger_time;
+                info.armed_by = queue[k].armed_by;
+                info.is_cascade = queue[k].is_cascade;
+                if (ev.priority_expr_idx >= 0 || ev.priority != 0)
+                    info.priority = best_pri;
+                info.x_at_read =
+                    ev.use_values_from_trigger_time ? queue[k].x_at_trigger : x_before_write;
+                info.b_at_read =
+                    ev.use_values_from_trigger_time ? queue[k].b_at_trigger : b_before_write;
+                info.values = nv;
+                cur_fire_place = fire_records->size();
+                fire_records->push_back(std::move(info));
+            }
+
+            // Refresh observables, functions, and rateOf before G7 step 4.
+            impl_.sync_model_at(t_now, x, ns_);
+            if (on_after_fire) {
+                on_after_fire(fired_ei);
+                impl_.sync_model_at(t_now, x, ns_);
+            }
+
+            // Re-check every trigger against `prev` for same-instant cascades
+            // and non-persistent cancellations.
+            for (int ei = 0; ei < n_events_; ++ei) {
+                const auto ui = static_cast<std::size_t>(ei);
+                if (t_now < trigger_changed_at[ui])
+                    continue;
+                if (start_hold[ui] != 0 && t_now < start_hold_end_ &&
+                    residual_now(ei) != held_residual[ui]) {
+                    start_hold[ui] = 0;
+                    flat_start[ui] = 0;
+                }
+                if (crossing_override[ui] != 0 && eval_er_residual(ei) != crossing_g0[ui])
+                    crossing_override[ui] = 0;
+
+                const HeldEventStop *st = sched_by_ev[ui];
+                bool now_true = false;
+                if (st != nullptr && !st->reads_state && !event_reads_written(ei)) {
+                    now_true = prev[ui];
+                } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
+                    now_true = read_trigger_at_t_plus(ei, t_now, x);
+                } else if (crossing_override[ui] != 0) {
+                    now_true = (crossing_override[ui] > 0);
+                } else {
+                    now_true = read_trigger_raw(ei, t_now);
+                }
+                const bool was = prev[ui];
+                const bool followed = now_true && !was && jumps_have_followers_ &&
+                                      !events[ui].size_jump_compartment.empty() &&
+                                      follows_into(fired_ei, ei);
+                if (now_true && !was && event_dormant[ui] == 0 && !followed) {
+                    if (!ev.size_jump_compartment.empty() &&
+                        events[ui].size_jump_compartment.empty()) {
+                        ExecInstance inst;
+                        inst.event_idx = ei;
+                        inst.delay = 0.0;
+                        inst.awaits_jumps = true;
+                        inst.armed_by = cur_fire_place;
+                        inst.is_cascade = true;
+                        queue.push_back(std::move(inst));
+                    } else {
+                        queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
+                    }
+                } else if (!now_true && was) {
+                    for (auto &inst : queue) {
+                        if (!inst.done && inst.awaits_jumps && inst.event_idx == ei)
+                            inst.done = true;
+                    }
+                    if (!events[ui].persistent) {
+                        for (auto &inst : queue) {
+                            if (!inst.done && inst.event_idx == ei)
+                                inst.done = true;
+                        }
+                        drop_pending_of(ei);
+                    }
+                }
+                if (!held.empty() && held[ui] != 0) {
+                    if (now_true != was) {
+                        held[ui] = 0;
+                    } else if (now_true && residual_now(ei) != held_at[ui]) {
+                        held[ui] = 0;
+                        if (!ev.size_jump_compartment.empty()) {
+                            ExecInstance inst;
+                            inst.event_idx = ei;
+                            inst.delay = 0.0;
+                            inst.awaits_jumps = true;
+                            queue.push_back(std::move(inst));
+                        } else {
+                            queue.push_back(make_instance(ei));
+                        }
+                    }
+                }
+                prev[ui] = now_true;
+            }
+        }
+
+        // Settle trigger baselines.
+        for (int ei = 0; ei < n_events_; ++ei) {
+            const auto ui = static_cast<std::size_t>(ei);
+            if (trigger_was_true[ui] != prev[ui])
+                trigger_changed_at[ui] = t_now;
+            trigger_was_true[ui] = prev[ui];
+        }
+        // Equality-triggered rooted events re-arm immediately if crossing cleanly through 0.
+        if (roots_ != nullptr) {
+            for (const auto &er : roots_->event_roots) {
+                if (!er.is_equality || er.event_idx < 0 || er.event_idx >= n_events_)
+                    continue;
+                const auto ui = static_cast<std::size_t>(er.event_idx);
+                if (trigger_was_true[ui] && eval_er_residual(er.event_idx) == 0.0) {
+                    f_probe.clear();
+                    if (eval_er_gdot(er.event_idx) != 0.0)
+                        trigger_was_true[ui] = false;
+                }
+            }
+        }
+
+        // D6 chatter guard (GH #95) and Zeno guard (#1158).
+        if (any_immediate && !firing_in.empty()) {
+            bool subtol = true;
+            for (int si = 0; si < ns_; ++si) {
+                const double atol_si =
+                    atol_v_.empty() ? atol_ : atol_v_[static_cast<std::size_t>(si)];
+                if (std::fabs(x[si] - chatter_y_before[static_cast<std::size_t>(si)]) >
+                    atol_si + rtol_ * std::fabs(x[si])) {
+                    subtol = false;
+                    break;
+                }
+            }
+            const double horizon = t_end_ - t_start_;
+            const double time_eps =
+                1e-6 * std::max(std::fabs(t_now), horizon > 0.0 ? horizon : 1.0);
+            double rtol_band = root_tol;
+            if (!(rtol_band > 0.0) && cvode_mem_ != nullptr) {
+                sunrealtype h_now = 0.0;
+                CVodeGetCurrentStep(cvode_mem_, &h_now);
+                rtol_band = 100.0 * std::numeric_limits<double>::epsilon() *
+                            (std::fabs(t_now) + std::fabs(static_cast<double>(h_now)));
+            }
+            const double min_step_band =
+                2.0 * (std::nextafter(t_now, std::numeric_limits<double>::infinity()) - t_now);
+            if (t_now - last_batch_time_ <= std::max(1.01 * rtol_band, min_step_band)) {
+                for (int ei : firing_in)
+                    same_instant_fired[static_cast<std::size_t>(ei)] = 1;
+                if (++same_instant_batches_ > CASCADE_LIMIT) {
+                    std::string ids;
+                    int n_named = 0;
+                    for (int ei = 0; ei < n_events_; ++ei) {
+                        if (same_instant_fired[static_cast<std::size_t>(ei)] == 0)
+                            continue;
+                        if (n_named == 8) {
+                            ids += ", ...";
+                            break;
+                        }
+                        ids += (n_named++ ? ", '" : "'") + events[static_cast<std::size_t>(ei)].id +
+                               "'";
+                    }
+                    throw std::runtime_error(
+                        "Events fired " + std::to_string(CASCADE_LIMIT) +
+                        " times in a row, each within CVODE's root tolerance of the last, "
+                        "ending at t=" +
+                        diag_number(t_now) + " (" + ids +
+                        "): an assignment among them puts a trigger back where the flow makes it "
+                        "true again at once, so they fire infinitely often at one instant (Zeno "
+                        "behaviour) and the run has no continuation past it. Change the "
+                        "assignment or the trigger so that the event leaves its trigger false "
+                        "for a time, for example by moving the state past the threshold rather "
+                        "than onto it.");
+                }
+            } else {
+                same_instant_batches_ = 0;
+                std::fill(same_instant_fired.begin(), same_instant_fired.end(), 0);
+                for (int ei : firing_in)
+                    same_instant_fired[static_cast<std::size_t>(ei)] = 1;
+            }
+            last_batch_time_ = t_now;
+            for (int ei : firing_in) {
+                const auto ui = static_cast<std::size_t>(ei);
+                const double gap = t_now - event_last_fire_time[ui];
+                event_last_fire_time[ui] = t_now;
+                if (subtol && gap <= time_eps) {
+                    if (++event_chatter_count[ui] >= CHATTER_LIMIT)
+                        event_dormant[ui] = 1;
+                } else {
+                    event_chatter_count[ui] = 0;
+                }
+            }
+        }
+
+        return any_immediate;
+    }
+
+    bool check_cascade_risers(double t_now, const double *x, std::vector<int> &risers) {
+        risers.clear();
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        impl_.sync_model_at(t_now, x, ns_);
+        bool lapsed = false;
+        for (int ei = 0; ei < n_events_; ++ei) {
+            const auto ui = static_cast<std::size_t>(ei);
+            if (t_now < trigger_changed_at[ui])
+                continue;
+            const bool now_true = read_trigger_raw(ei, t_now);
+            if (!now_true && !events[ui].persistent)
+                lapsed = true;
+            if (now_true && !trigger_was_true[ui] && event_dormant[ui] == 0)
+                risers.push_back(ei);
+            if (trigger_was_true[ui] != now_true)
+                trigger_changed_at[ui] = t_now;
+            trigger_was_true[ui] = now_true;
+        }
+        if (lapsed && !pending_events_.empty()) {
+            pending_changed_ = true;
+            pending_events_.erase(
+                std::remove_if(pending_events_.begin(), pending_events_.end(),
+                               [&](const PendingEvent &pe) {
+                                   const auto ui = static_cast<std::size_t>(pe.event_idx);
+                                   return !trigger_was_true[ui] && !events[ui].persistent;
+                               }),
+                pending_events_.end());
+        }
+        const bool already_due = queued_already_due_ || t_now >= earliest_pending();
+        queued_already_due_ = false;
+        return !risers.empty() || already_due;
+    }
+
+    void publish_carry(double final_t) {
+        auto &model = impl_.model;
+        NetworkModel::EventCarry carry;
+        carry.valid = true;
+        carry.t = final_t;
+        carry.trigger.assign(trigger_was_true.begin(), trigger_was_true.end());
+        for (auto &pe : pending_events_) {
+            carry.pending.push_back(NetworkModel::CarriedEventExecution{
+                pe.event_idx, pe.apply_time, std::move(pe.frozen_values)});
+        }
+        const bool continued = model.event_carry_for(t_start_, n_events_) != nullptr;
+        model.publish_event_carry(std::move(carry), continued);
+    }
+
+  private:
+    struct PendingEvent {
+        int event_idx = -1;
+        double apply_time = 0.0;
+        std::vector<double> frozen_values;
+    };
+
+    bool read_trigger_raw(int ei, double t) {
+        const auto ui = static_cast<std::size_t>(ei);
+        if (start_hold[ui] != 0 && t < start_hold_end_)
+            return false;
+        return impl_.model.evaluator().evaluate(impl_.model.events()[ui].trigger_expr_idx) > 0.5;
+    }
+
+    bool read_trigger_at_t_plus(int ei, double t, const double *x) {
+        const auto ui = static_cast<std::size_t>(ei);
+        if (start_hold[ui] != 0 && t < start_hold_end_)
+            return false;
+        const double t_plus = std::nextafter(t, std::numeric_limits<double>::infinity());
+        impl_.sync_model_at(t_plus, x, ns_);
+        const bool val =
+            impl_.model.evaluator().evaluate(impl_.model.events()[ui].trigger_expr_idx) > 0.5;
+        impl_.sync_model_at(t, x, ns_);
+        return val;
+    }
+
+    double residual_now(int ei) {
+        const int gidx = impl_.model.event_trigger_residual_expr(ei);
+        return gidx >= 0 ? impl_.model.evaluator().evaluate(gidx) : 0.0;
+    }
+
+    void drop_pending_of(int ei) {
+        pending_changed_ = true;
+        pending_events_.erase(
+            std::remove_if(pending_events_.begin(), pending_events_.end(),
+                           [ei](const PendingEvent &pe) { return pe.event_idx == ei; }),
+            pending_events_.end());
+    }
+
+    bool follows_into(int a, int b) const {
+        if (!jumps_have_followers_ || a < 0 || a >= n_events_)
+            return false;
+        const auto &v = jump_follows_[static_cast<std::size_t>(a)];
+        return std::find(v.begin(), v.end(), b) != v.end();
+    }
+
+    void write_event_values(const Event &ev, std::vector<double> &nv, double t_now, double *x,
+                            int fired_ei, const std::function<void(int)> &on_after_fire) {
+        auto &model = impl_.model;
+        auto &eval = model.evaluator();
+        auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
+        const auto &assigns = ev.assignments;
+        std::vector<std::pair<std::size_t, double>> rescales;
+        for (std::size_t a = 0; a < assigns.size(); ++a) {
+            if (!is_resize_rescale(ev, a))
+                continue;
+            const int b = ev.assignment_rescale_base[a];
+            const double base = b >= 0 ? nv[static_cast<std::size_t>(b)] : x[assigns[a].first];
+            rescales.emplace_back(a, base * eval.evaluate(ev.assignment_rescale_size_expr[a]));
+        }
+        for (std::size_t a = 0; a < assigns.size(); ++a) {
+            if (is_resize_rescale(ev, a))
+                continue;
+            const int sp_idx0 = assigns[a].first;
+            x[sp_idx0] = nv[a];
+            sp_vec[static_cast<std::size_t>(sp_idx0)].concentration = nv[a];
+        }
+        if (rescales.empty())
+            return;
+        auto refresh_for_size = [&]() {
+            model.update_observables(x);
+            model.evaluate_functions(t_now);
+            if (on_after_fire) {
+                on_after_fire(fired_ei);
+                model.update_observables(x);
+                model.evaluate_functions(t_now);
+            }
+        };
+        refresh_for_size();
+        const auto *exprtk = dynamic_cast<const ExprTkEvaluator *>(&eval);
+        int size_read = -1;
+        for (const auto &[a, num] : rescales) {
+            const int size_expr = ev.assignment_rescale_size_expr[a];
+            if (size_read >= 0 && size_expr != size_read &&
+                (exprtk == nullptr ||
+                 exprtk->preprocessed_expr(size_expr) != exprtk->preprocessed_expr(size_read))) {
+                refresh_for_size();
+            }
+            size_read = size_expr;
+            const double size = eval.evaluate(size_expr);
+            if (num != 0.0 && !(std::isfinite(size) && size != 0.0)) {
+                const std::string id = ev.id.empty() ? std::string("?") : ev.id;
+                throw std::runtime_error(
+                    "event '" + id + "' at t=" + diag_number(t_now) + " resizes a compartment to " +
+                    diag_number(size) +
+                    " while a species in it holds a nonzero amount, whose concentration is "
+                    "then undefined");
+            }
+            const double v = num == 0.0 ? 0.0 : num / size;
+            const int sp_idx0 = assigns[a].first;
+            x[sp_idx0] = v;
+            sp_vec[static_cast<std::size_t>(sp_idx0)].concentration = v;
+            nv[a] = v;
+        }
+    }
+
+    Impl &impl_;
+    void *cvode_mem_ = nullptr;
+    SUNContext ctx_ = nullptr;
+    const HeldPlan &plan_;
+    double t_start_;
+    double t_end_;
+    double rtol_;
+    double atol_;
+    const std::vector<double> &atol_v_;
+    int ns_;
+    int n_events_;
+    bool sens_active_ = false;
+    const std::vector<double> *branches_ = nullptr;
+    std::mt19937_64 event_rng_;
+    std::vector<bool> trigger_was_true;
+    std::vector<double> trigger_changed_at;
+    std::vector<char> start_hold;
+    std::vector<char> flat_start;
+    std::vector<double> held_residual;
+    double start_hold_end_ = 0.0;
+    std::vector<char> event_dormant;
+    std::vector<double> event_last_fire_time;
+    std::vector<int> event_chatter_count;
+    long same_instant_batches_ = 0;
+    double last_batch_time_ = -std::numeric_limits<double>::infinity();
+    std::vector<char> same_instant_fired;
+    std::vector<char> scheduled_touch_active;
+    std::vector<double> scheduled_touch_t;
+    std::vector<PendingEvent> pending_events_;
+    mutable bool pending_changed_ = true;
+    mutable double cached_earliest_pending_ = std::numeric_limits<double>::infinity();
+    bool queued_already_due_ = false;
+    bool model_has_size_jumps_ = false;
+    bool jumps_have_followers_ = false;
+    std::vector<std::vector<int>> jump_follows_;
+    std::vector<std::vector<int>> trigger_species_support_;
+    std::vector<int> event_to_root_idx_;
+    std::vector<bool> event_moves_sched_;
+    std::vector<bool> event_is_scheduled_;
+    HeldRootRuntime *roots_ = nullptr;
+};
+
 // The held loop's host on the warm path: rows by WarmRows, as run_warm records
 // them, the branch slots by NetworkModel::set_branch_values, rooted surface
 // evaluation and G9/D8/D16/slide/rest refusals.
 class CvodeSimulator::Impl::HeldHost final : public held::Host {
   public:
-    HeldHost(Impl &impl, WarmCache &w, WarmRows &rows, const WarmSettings &s,
-             const std::vector<double> &branches, WallClockBudget &budget, HeldRootRuntime *roots)
-        : impl_(impl), w_(w), rows_(rows), s_(s), branches_(branches), budget_(budget),
-          roots_(roots), row_(static_cast<std::size_t>(impl.model.n_species())) {
+    HeldHost(Impl &impl, WarmCache &w, WarmRows &rows, const WarmSettings &s, const HeldPlan &plan,
+             WallClockBudget &budget, HeldRootRuntime *roots, HeldEventRuntime *events)
+        : impl_(impl), w_(w), rows_(rows), s_(s), plan_(plan), branches_(plan.branches),
+          budget_(budget), roots_(roots), events_(events),
+          row_(static_cast<std::size_t>(impl.model.n_species())) {
         if (roots_ != nullptr)
             roots_->branches = &branches_;
     }
@@ -10316,6 +11909,97 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         held_throw_branch_not_unique(t, slots);
     }
 
+    // ── Events (issue #2056) ────────────────────────────────────────────────
+
+    int n_events() const override { return events_ != nullptr ? events_->n_events() : 0; }
+
+    bool init_events_at_start(double t0, const double *x, std::vector<int> &t0_firing) override {
+        return events_ != nullptr && events_->init_at_start(t0, x, t0_firing);
+    }
+
+    void finish_events_at_start(double t0, const double *x, bool t0_fired) override {
+        if (events_ != nullptr)
+            events_->finish_at_start(t0, x, t0_fired);
+    }
+
+    double next_pending_event_time() const override {
+        return events_ != nullptr ? events_->earliest_pending()
+                                  : std::numeric_limits<double>::infinity();
+    }
+
+    void on_event_advance(double t_prev, double t_now, const double *x, bool at_output) override {
+        if (events_ != nullptr)
+            events_->on_advance(t_prev, t_now, x, at_output);
+    }
+
+    bool fire_events(double t, double *x, const std::vector<HeldEventStop> &scheduled_stops,
+                     const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
+                     double root_tol, bool on_crossing,
+                     const std::function<void(int)> &on_after_fire, std::vector<int> &fired_events,
+                     std::vector<held::HeldEventFireInfo> *fire_records = nullptr) override {
+        return events_ != nullptr &&
+               events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
+                                    on_crossing, on_after_fire, fired_events, fire_records);
+    }
+
+    bool check_event_cascade_risers(double t, const double *x, std::vector<int> &risers) override {
+        return events_ != nullptr && events_->check_cascade_risers(t, x, risers);
+    }
+
+    bool event_moves_schedule(int ei) const override {
+        return events_ != nullptr && events_->moves_schedule(ei);
+    }
+
+    HeldRescheduleResult reschedule(double t_now, double t_end, const double *x,
+                                    const double * /*s*/, const std::vector<int> &fired_events,
+                                    bool with_future) override {
+        if (!plan_.reschedule_fn)
+            return {};
+        const int ns = impl_.model.n_species();
+        const std::vector<double> state_vec(x, x + ns);
+        const std::vector<double> empty_sens;
+        return plan_.reschedule_fn(t_now, t_end, state_vec, empty_sens, fired_events, with_future);
+    }
+
+    void sync_event_roots() override {
+        if (events_ != nullptr)
+            events_->sync_event_roots();
+    }
+
+    void note_event_on_surface(double t, const double *x, int fired_ei) override {
+        if (roots_ == nullptr || roots_->plan->roots.empty())
+            return;
+        const auto &events = impl_.model.events();
+        if (fired_ei < 0 || static_cast<std::size_t>(fired_ei) >= events.size())
+            return;
+        const auto &assigns = events[static_cast<std::size_t>(fired_ei)].assignments;
+        if (assigns.empty())
+            return;
+        const std::size_t nr = roots_->plan->roots.size();
+        if (rest_arrived_.size() != nr)
+            rest_arrived_.assign(nr, 0);
+        for (std::size_t r = 0; r < nr; ++r) {
+            if (rest_arrived_[r] == 0)
+                continue;
+            const HeldRoot &root = roots_->plan->roots[r];
+            bool touches = false;
+            for (const HeldPartial &gp : root.gx) {
+                for (const auto &asg : assigns) {
+                    if (asg.first == gp.species) {
+                        touches = true;
+                        break;
+                    }
+                }
+                if (touches)
+                    break;
+            }
+            if (!touches)
+                continue;
+            if (held_eval_root(impl_.model, roots_, static_cast<int>(r), t, x) == 0.0)
+                rest_arrived_[r] = 0;
+        }
+    }
+
     const double *last_row() const { return row_.data(); }
 
   private:
@@ -10323,9 +12007,11 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     WarmCache &w_;
     WarmRows &rows_;
     const WarmSettings &s_;
+    const HeldPlan &plan_;
     std::vector<double> branches_;
     WallClockBudget &budget_;
     HeldRootRuntime *roots_ = nullptr;
+    HeldEventRuntime *events_ = nullptr;
     std::vector<double> row_;
     std::vector<char> rest_arrived_;
     std::vector<HeldFlip> flipped_;
@@ -10388,15 +12074,58 @@ HeldRootRuntime CvodeSimulator::Impl::compile_held_roots(const HeldPlan &plan) {
         if (re.n_cvode_slots == 1) {
             rt.slot_to_surface.push_back(static_cast<int>(r));
             rt.slot_to_boundary.push_back(0);
+            rt.slot_to_event_idx.push_back(-1);
+            rt.slot_to_event_root.push_back(-1);
         } else {
             rt.slot_to_surface.push_back(static_cast<int>(r));
             rt.slot_to_boundary.push_back(-1);
+            rt.slot_to_event_idx.push_back(-1);
+            rt.slot_to_event_root.push_back(-1);
             rt.slot_to_surface.push_back(static_cast<int>(r));
             rt.slot_to_boundary.push_back(+1);
+            rt.slot_to_event_idx.push_back(-1);
+            rt.slot_to_event_root.push_back(-1);
         }
         if (root.reads_functions)
             rt.any_reads_functions = true;
         rt.roots.push_back(std::move(re));
+    }
+    const int n_ev = model.n_events();
+    rt.event_roots.reserve(plan.event_roots.size());
+    for (std::size_t k = 0; k < plan.event_roots.size(); ++k) {
+        const HeldEventRoot &her = plan.event_roots[k];
+        if (her.event_idx < 0 || her.event_idx >= n_ev)
+            throw std::invalid_argument("run_held: HeldEventRoot event_idx " +
+                                        std::to_string(her.event_idx) + " is out of range [0, " +
+                                        std::to_string(n_ev) + ")");
+        HeldRootRuntime::EventRootEntry er;
+        er.event_idx = her.event_idx;
+        er.has_residual = !her.residual_expr.empty();
+        er.is_equality = her.is_equality;
+        if (er.has_residual)
+            er.residual_id = compile_held_expr(her.residual_expr);
+        er.gt_id =
+            (!her.gt_expr.empty() && her.gt_expr != "0") ? compile_held_expr(her.gt_expr) : -1;
+        er.gx_ids.reserve(her.gx.size());
+        for (const HeldPartial &gp : her.gx) {
+            check_species(gp.species, "HeldEventRoot.gx");
+            er.gx_ids.push_back(compile_held_expr(gp.expr));
+        }
+        er.gp_ids.reserve(her.gp.size());
+        for (const HeldParamPartial &pp : her.gp) {
+            if (pp.column < 0)
+                throw std::invalid_argument("run_held: HeldEventRoot.gp column " +
+                                            std::to_string(pp.column) + " is negative");
+            er.gp_ids.push_back(compile_held_expr(pp.expr));
+        }
+        er.cvode_slot = rt.n_cvode_roots++;
+        rt.slot_to_surface.push_back(-1);
+        rt.slot_to_boundary.push_back(0);
+        rt.slot_to_event_idx.push_back(her.event_idx);
+        rt.slot_to_event_root.push_back(static_cast<int>(k));
+        if (model.n_functions() > 0)
+            rt.any_reads_functions = true;
+        rt.event_roots.push_back(std::move(er));
     }
     rt.dep_probe_ids.reserve(plan.dependents.size());
     for (const HeldDependent &dep : plan.dependents) {
@@ -10448,11 +12177,19 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
     watch_poles(pole_watch, pole_watch_off);
 
     std::optional<HeldRootRuntime> root_rt;
-    if (!plan.roots.empty() || !plan.dependents.empty() || !plan.refusals.empty()) {
+    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
+        !plan.refusals.empty()) {
         root_rt = compile_held_roots(plan);
     }
     HeldRootRuntime *rt_ptr = root_rt.has_value() ? &(*root_rt) : nullptr;
-    HeldHost host(*this, w, rows, settings, plan.branches, budget, rt_ptr);
+    std::optional<HeldEventRuntime> event_rt;
+    if (model.n_events() > 0) {
+        event_rt.emplace(*this, w.cvode_mem, w.ctx, plan, opts, times.t_start, t_out.back(),
+                         settings.rtol, settings.atol, *settings.atol_v);
+        event_rt->attach_roots(rt_ptr);
+    }
+    HeldEventRuntime *ev_ptr = event_rt.has_value() ? &(*event_rt) : nullptr;
+    HeldHost host(*this, w, rows, settings, plan, budget, rt_ptr, ev_ptr);
     if (rt_ptr != nullptr) {
         rt_ptr->sync_cells(model, times.t_start, w.y.data());
     }
@@ -10486,6 +12223,8 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
 
     record_solver_stats(w.cvode_mem, w.LS, result);
     leave_warm_model_at(times.t_end, host.last_row(), ns);
+    if (event_rt.has_value())
+        event_rt->publish_carry(times.t_end);
     w.valid = true;
     return result;
 }
@@ -23199,6 +24938,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             int direction;
             bool parked_exit;
             bool grazing_near_miss;
+            int event_idx;
         };
         std::vector<Cand> cands;
         const double inv_phi = 0.6180339887498949;
@@ -23238,7 +24978,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             if (!std::isfinite(gd_sum.value))
                 return;
             if (crossing::zero_to_within_rounding(gd_sum)) {
-                cands.push_back(Cand{t_min, surf, bnd, 0, false, true});
+                cands.push_back(Cand{t_min, surf, bnd, 0, false, true, -1});
                 return;
             }
             const double gd_min = gd_sum.value;
@@ -23268,7 +25008,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             if (std::isfinite(gd_l) && std::isfinite(gd_r) &&
                 (gd_l * gd_r <= 0.0 ||
                  std::fabs(gd_min) <= 0.5 * std::max(std::fabs(gd_l), std::fabs(gd_r)))) {
-                cands.push_back(Cand{t_min, surf, bnd, 0, false, true});
+                cands.push_back(Cand{t_min, surf, bnd, 0, false, true, -1});
             }
         };
 
@@ -23289,10 +25029,36 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                             t_loc = std::nextafter(t_a, t_b);
                         int surf = -1, bnd = 0;
                         roots_->decode_cvode_slot(j, surf, bnd);
-                        if (surf >= 0) {
-                            cands.push_back(
-                                Cand{t_loc, surf, bnd, gp > 0.0 ? +1 : -1, bnd == 0, false});
+                        const int ev_idx = roots_->decode_event_idx(j);
+                        if (surf >= 0 || ev_idx >= 0) {
+                            cands.push_back(Cand{t_loc, surf, bnd, gp > 0.0 ? +1 : -1,
+                                                 surf >= 0 && bnd == 0, false, ev_idx});
                         }
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            if (roots_->decode_event_idx(j) >= 0 && roots_->is_wrong_side(j, g0)) {
+                bool saw_right = false;
+                for (int p = 1; p <= n_int + 1; ++p) {
+                    const double gp = g_at(p, uj);
+                    if (!std::isfinite(gp))
+                        continue;
+                    if (!saw_right) {
+                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
+                            saw_right = true;
+                    } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
+                        const double g_lo = g_at(p - 1, uj);
+                        double t_loc =
+                            bisect_sign(j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
+                                        t_pts_buf_[static_cast<std::size_t>(p)], g_lo, root_tol);
+                        if (t_loc <= t_a && t_b > t_a)
+                            t_loc = std::nextafter(t_a, t_b);
+                        const int ev_idx = roots_->decode_event_idx(j);
+                        cands.push_back(
+                            Cand{t_loc, -1, 0, g_lo > 0.0 ? -1 : +1, false, false, ev_idx});
                         break;
                     }
                 }
@@ -23319,8 +25085,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                         t_loc = std::nextafter(t_a, t_b);
                     int surf = -1, bnd = 0;
                     roots_->decode_cvode_slot(j, surf, bnd);
-                    if (surf >= 0) {
-                        cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, false});
+                    const int ev_idx = roots_->decode_event_idx(j);
+                    if (surf >= 0 || ev_idx >= 0) {
+                        cands.push_back(
+                            Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, false, ev_idx});
                     }
                     found = true;
                     break;
@@ -23360,9 +25128,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                                 t_loc = std::nextafter(t_a, t_b);
                             int surf = -1, bnd = 0;
                             roots_->decode_cvode_slot(j, surf, bnd);
-                            if (surf >= 0) {
-                                cands.push_back(
-                                    Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, false});
+                            const int ev_idx = roots_->decode_event_idx(j);
+                            if (surf >= 0 || ev_idx >= 0) {
+                                cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false,
+                                                     false, ev_idx});
                             }
                             golden_crossed = true;
                             break;
@@ -23408,7 +25177,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         for (const Cand &c : cands) {
             if (c.t <= t_best + root_tol)
                 best_hits.push_back(RootHit{c.surface, c.boundary, c.direction, c.parked_exit,
-                                            c.grazing_near_miss});
+                                            c.grazing_near_miss, c.event_idx});
         }
     }
 
@@ -23620,8 +25389,9 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                         continue;
                     int surf = -1, bnd = 0;
                     roots_->decode_cvode_slot(j, surf, bnd);
-                    if (surf >= 0) {
-                        cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
+                    const int ev_idx = roots_->decode_event_idx(j);
+                    if (surf >= 0 || ev_idx >= 0) {
+                        cvode_hits.push_back(RootHit{surf, bnd, dir, false, false, ev_idx});
                     }
                 }
             }
@@ -23639,7 +25409,8 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                     for (const RootHit &sh : screen_hits) {
                         bool dup = false;
                         for (const RootHit &ch : cvode_hits) {
-                            if (ch.surface == sh.surface && ch.boundary == sh.boundary) {
+                            if (ch.surface == sh.surface && ch.boundary == sh.boundary &&
+                                ch.event_idx == sh.event_idx) {
                                 dup = true;
                                 break;
                             }
@@ -23662,16 +25433,19 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                                 continue;
                             int surf = -1, bnd = 0;
                             roots_->decode_cvode_slot(j, surf, bnd);
-                            if (surf >= 0) {
+                            const int ev_idx = roots_->decode_event_idx(j);
+                            if (surf >= 0 || ev_idx >= 0) {
                                 bool dup = false;
                                 for (const RootHit &ch : cvode_hits) {
-                                    if (ch.surface == surf && ch.boundary == bnd) {
+                                    if (ch.surface == surf && ch.boundary == bnd &&
+                                        ch.event_idx == ev_idx) {
                                         dup = true;
                                         break;
                                     }
                                 }
                                 if (!dup)
-                                    cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
+                                    cvode_hits.push_back(
+                                        RootHit{surf, bnd, dir, false, false, ev_idx});
                             }
                         }
                     }
@@ -23886,19 +25660,22 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
   public:
     HeldColumnsHost(Impl &impl, void *mem, SUNContext ctx, CvodeUserData &data,
                     SensitivityState &sens, Result &result, OutputSensitivities &outputs,
-                    const std::vector<double> &branches, double rtol, double atol,
+                    const HeldPlan &plan, double rtol, double atol,
                     const std::vector<double> &atol_v, WallClockBudget &budget,
-                    std::vector<std::string> columns, HeldRootRuntime *roots = nullptr)
+                    std::vector<std::string> columns, HeldRootRuntime *roots = nullptr,
+                    HeldEventRuntime *events = nullptr)
         : impl_(impl), mem_(mem), ctx_(ctx), data_(data), sens_(sens), result_(result),
-          outputs_(outputs), ar_copyback_(build_assignment_rule_copyback(impl.model)),
-          branches_(branches), rtol_(rtol), atol_(atol), atol_v_(atol_v), budget_(budget),
-          columns_(std::move(columns)), roots_(roots), n_(impl.model.n_species()),
+          outputs_(outputs), ar_copyback_(build_assignment_rule_copyback(impl.model)), plan_(plan),
+          branches_(plan.branches), rtol_(rtol), atol_(atol), atol_v_(atol_v), budget_(budget),
+          columns_(std::move(columns)), roots_(roots), events_(events), n_(impl.model.n_species()),
           row_(static_cast<std::size_t>(n_)),
           obs_buf_(static_cast<std::size_t>(impl.model.n_observables())),
           ptrs_(static_cast<std::size_t>(sens.n_total)),
           row_view_(N_VMake_Serial(static_cast<sunindextype>(n_), row_.data(), ctx)) {
         if (roots_ != nullptr)
             roots_->branches = &branches_;
+        if (events_ != nullptr)
+            events_->attach_branches(&branches_);
     }
 
     const std::vector<double> *branches_ptr() const { return &branches_; }
@@ -24207,6 +25984,653 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         held_throw_branch_not_unique(t, slots);
     }
 
+    // ── Events (issue #2056 Part 2) ─────────────────────────────────────────
+
+    int n_events() const override { return events_ != nullptr ? events_->n_events() : 0; }
+
+    bool init_events_at_start(double t0, const double *x, std::vector<int> &t0_firing) override {
+        restore_nominal();
+        return events_ != nullptr && events_->init_at_start(t0, x, t0_firing);
+    }
+
+    void finish_events_at_start(double t0, const double *x, bool t0_fired) override {
+        restore_nominal();
+        if (events_ != nullptr)
+            events_->finish_at_start(t0, x, t0_fired);
+    }
+
+    double next_pending_event_time() const override {
+        return events_ != nullptr ? events_->earliest_pending()
+                                  : std::numeric_limits<double>::infinity();
+    }
+
+    void on_event_advance(double t_prev, double t_now, const double *x, bool at_output) override {
+        if (events_ != nullptr) {
+            restore_nominal();
+            events_->on_advance(t_prev, t_now, x, at_output);
+        }
+    }
+
+    bool fire_events(double t, double *x, const std::vector<HeldEventStop> &scheduled_stops,
+                     const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
+                     double root_tol, bool on_crossing,
+                     const std::function<void(int)> &on_after_fire, std::vector<int> &fired_events,
+                     std::vector<held::HeldEventFireInfo> *fire_records = nullptr) override {
+        restore_nominal();
+        return events_ != nullptr &&
+               events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
+                                    on_crossing, on_after_fire, fired_events, fire_records);
+    }
+
+    bool event_moves_schedule(int ei) const override {
+        return events_ != nullptr && events_->moves_schedule(ei);
+    }
+
+    HeldRescheduleResult reschedule(double t_now, double t_end, const double *x, const double *s,
+                                    const std::vector<int> &fired_events,
+                                    bool with_future) override {
+        if (!plan_.reschedule_fn)
+            return {};
+        const std::vector<double> state_vec(x, x + n_);
+        std::vector<double> sens_vec;
+        if (with_future && s != nullptr && sens_.n_total > 0)
+            sens_vec.assign(s, s + static_cast<std::size_t>(n_) *
+                                       static_cast<std::size_t>(sens_.n_total));
+        return plan_.reschedule_fn(t_now, t_end, state_vec, sens_vec, fired_events, with_future);
+    }
+
+    void sync_event_roots() override {
+        if (events_ != nullptr)
+            events_->sync_event_roots();
+    }
+
+    void note_event_on_surface(double t, const double *x, int fired_ei) override {
+        if (roots_ == nullptr || roots_->plan->roots.empty())
+            return;
+        restore_nominal();
+        const auto &events = impl_.model.events();
+        if (fired_ei < 0 || static_cast<std::size_t>(fired_ei) >= events.size())
+            return;
+        const auto &assigns = events[static_cast<std::size_t>(fired_ei)].assignments;
+        if (assigns.empty())
+            return;
+        const std::size_t nr = roots_->plan->roots.size();
+        if (rest_arrived_.size() != nr)
+            rest_arrived_.assign(nr, 0);
+        for (std::size_t r = 0; r < nr; ++r) {
+            if (rest_arrived_[r] == 0)
+                continue;
+            const HeldRoot &root = roots_->plan->roots[r];
+            bool touches = false;
+            for (const HeldPartial &gp : root.gx) {
+                for (const auto &asg : assigns) {
+                    if (asg.first == gp.species) {
+                        touches = true;
+                        break;
+                    }
+                }
+                if (touches)
+                    break;
+            }
+            if (!touches)
+                continue;
+            if (held_eval_root(impl_.model, roots_, static_cast<int>(r), t, x) == 0.0)
+                rest_arrived_[r] = 0;
+        }
+    }
+
+    held::HeldEventRootTau eval_event_root_tau(int event_idx, double t, double t_span,
+                                               const double *x, const double *s,
+                                               const std::vector<double> &f_before,
+                                               const std::vector<double> &f_scale,
+                                               const std::vector<std::size_t> &f_terms) override {
+        held::HeldEventRootTau out;
+        const int nc = sens_.n_total;
+        out.tau.assign(static_cast<std::size_t>(nc), 0.0);
+        if (roots_ == nullptr || nc <= 0)
+            return out;
+        int eri = -1;
+        for (std::size_t k = 0; k < roots_->event_roots.size(); ++k) {
+            if (roots_->event_roots[k].event_idx == event_idx) {
+                eri = static_cast<int>(k);
+                break;
+            }
+        }
+        if (eri < 0)
+            return out;
+        restore_nominal();
+        const auto &her = plan_.event_roots[static_cast<std::size_t>(eri)];
+        const auto &er = roots_->event_roots[static_cast<std::size_t>(eri)];
+        out.reads_state = her.reads_state;
+        if (!er.has_residual || er.residual_id < 0) {
+            const std::vector<double> xm(x, x + n_);
+            std::vector<std::vector<double>> sm(static_cast<std::size_t>(nc),
+                                                std::vector<double>(static_cast<std::size_t>(n_)));
+            for (int c = 0; c < nc; ++c)
+                std::copy(s + static_cast<std::size_t>(c) * n_,
+                          s + static_cast<std::size_t>(c + 1) * n_,
+                          sm[static_cast<std::size_t>(c)].begin());
+            std::vector<double> cand;
+            if (impl_.state_trigger_dtstar(event_idx, t, n_, xm, f_before, sm, sens_, cand) &&
+                cand.size() == static_cast<std::size_t>(nc)) {
+                out.tau = std::move(cand);
+            }
+            return out;
+        }
+        auto &model = impl_.model;
+        auto &eval = model.evaluator();
+        impl_.sync_model_at(t, x, n_);
+
+        std::vector<int> sp;
+        std::vector<double> gx;
+        double gt = 0.0;
+        if (her.grad_complete) {
+            sp.reserve(her.gx.size());
+            gx.reserve(her.gx.size());
+            for (std::size_t k = 0; k < her.gx.size(); ++k) {
+                sp.push_back(her.gx[k].species);
+                gx.push_back(eval.evaluate(er.gx_ids[k]));
+            }
+            gt = er.gt_id >= 0 ? eval.evaluate(er.gt_id) : 0.0;
+        } else {
+            std::vector<double> xw(x, x + n_);
+            for (int j = 0; j < n_; ++j) {
+                const double xj = x[j];
+                double h = 1e-6 * std::fabs(xj);
+                if (h == 0.0)
+                    h = 1e-9;
+                xw[static_cast<std::size_t>(j)] = xj + h;
+                impl_.sync_model_at(t, xw.data(), n_);
+                const double gp_v = eval.evaluate(er.residual_id);
+                xw[static_cast<std::size_t>(j)] = xj - h;
+                impl_.sync_model_at(t, xw.data(), n_);
+                const double gm_v = eval.evaluate(er.residual_id);
+                xw[static_cast<std::size_t>(j)] = xj;
+                const double d = (gp_v - gm_v) / (2.0 * h);
+                if (std::isfinite(d) && d != 0.0) {
+                    sp.push_back(j);
+                    gx.push_back(d);
+                }
+            }
+            const double ht = std::max(1e-6 * std::fabs(t), 1e-12);
+            impl_.sync_model_at(t + ht, x, n_);
+            const double gt_hi = eval.evaluate(er.residual_id);
+            impl_.sync_model_at(t - ht, x, n_);
+            const double gt_lo = eval.evaluate(er.residual_id);
+            gt = (gt_hi - gt_lo) / (2.0 * ht);
+            if (!std::isfinite(gt))
+                gt = 0.0;
+            impl_.sync_model_at(t, x, n_);
+        }
+
+        std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+        if (her.gp_complete) {
+            for (std::size_t k = 0; k < her.gp.size(); ++k) {
+                const int col = her.gp[k].column;
+                if (col >= 0 && col < sens_.n_p)
+                    gp[static_cast<std::size_t>(col)] = eval.evaluate(er.gp_ids[k]);
+            }
+        } else {
+            auto &params = const_cast<std::vector<Parameter> &>(model.parameters());
+            for (int c = 0; c < sens_.n_p; ++c) {
+                const int pidx = sens_.param_indices[static_cast<std::size_t>(c)];
+                const double p0 = params[static_cast<std::size_t>(pidx)].value;
+                double h = 1e-6 * std::fabs(p0);
+                if (h == 0.0)
+                    h = 1e-9;
+                params[static_cast<std::size_t>(pidx)].value = p0 + h;
+                model.refresh_derived_params(pidx);
+                refresh_volume_factors();
+                impl_.sync_model_at(t, x, n_);
+                const double g_hi = eval.evaluate(er.residual_id);
+                params[static_cast<std::size_t>(pidx)].value = p0 - h;
+                model.refresh_derived_params(pidx);
+                refresh_volume_factors();
+                impl_.sync_model_at(t, x, n_);
+                const double g_lo = eval.evaluate(er.residual_id);
+                restore_nominal();
+                const double d = (g_hi - g_lo) / (2.0 * h);
+                gp[static_cast<std::size_t>(c)] = std::isfinite(d) ? d : 0.0;
+            }
+            impl_.sync_model_at(t, x, n_);
+        }
+
+        const std::size_t m = sp.size();
+        std::vector<double> fv(m), fs(m);
+        std::vector<std::size_t> ft(m);
+        for (std::size_t k = 0; k < m; ++k) {
+            const auto sk = static_cast<std::size_t>(sp[k]);
+            fv[k] = f_before[sk];
+            fs[k] = f_scale[sk];
+            ft[k] = f_terms[sk];
+        }
+        const crossing::Sum gdot =
+            crossing::dot_plus_scaled(gx.data(), fv.data(), fs.data(), ft.data(), m, gt);
+
+        double sum_sq = 0.0;
+        for (std::size_t k = 0; k < m; ++k) {
+            const int j = sp[k];
+            const double atj = atol_v_.empty() ? atol_ : atol_v_[static_cast<std::size_t>(j)];
+            const double unit = rtol_ * std::fabs(x[j]) + atj;
+            const double c = std::fabs(gx[k]) * unit;
+            sum_sq += c * c;
+        }
+        const double tol_g = std::sqrt(sum_sq);
+
+        out.grazing = crossing::zero_to_within_rounding(gdot) ||
+                      (her.reads_state && tol_g > 0.0 &&
+                       std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
+        if (!out.grazing && std::fabs(gdot.value) > 0.0)
+            out.sigma_t = tol_g / std::fabs(gdot.value);
+
+        for (int j = 0; j < nc; ++j) {
+            const double *sj = s + static_cast<std::size_t>(j) * n_;
+            crossing::Sum num;
+            for (std::size_t k = 0; k < m; ++k) {
+                const double term = gx[k] * sj[sp[k]];
+                if (term != 0.0) {
+                    num.value += term;
+                    num.scale += std::fabs(term);
+                    ++num.terms;
+                }
+            }
+            const double gpj = gp[static_cast<std::size_t>(j)];
+            if (gpj != 0.0) {
+                num.value += gpj;
+                num.scale += std::fabs(gpj);
+                ++num.terms;
+            }
+            if (out.grazing) {
+                out.tau[static_cast<std::size_t>(j)] =
+                    (num.terms > 0 && !crossing::zero_to_within_rounding(num))
+                        ? std::numeric_limits<double>::quiet_NaN()
+                        : 0.0;
+            } else {
+                out.tau[static_cast<std::size_t>(j)] = -num.value / gdot.value;
+            }
+        }
+        return out;
+    }
+
+    double event_jump_rel_tol() const override { return kEventJumpRelTol; }
+
+    void build_event_fire_jacobian(double t_evt, const held::HeldEventFireInfo &info,
+                                   const std::vector<double> & /*x_before*/,
+                                   const std::vector<char> &assigned_before,
+                                   const std::vector<char> &species_moves, bool any_tau_moves,
+                                   crossing::Fire &out) override {
+        out = {};
+        out.reads_trigger_time = info.from_trigger_time;
+        out.armed_by = info.armed_by;
+        out.priority = info.priority;
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        if (info.event_idx < 0 || static_cast<std::size_t>(info.event_idx) >= events.size())
+            return;
+        const Event &ev = events[static_cast<std::size_t>(info.event_idx)];
+        const int nc = sens_.n_total;
+        auto &eval = model.evaluator();
+        auto &params = const_cast<std::vector<Parameter> &>(model.parameters());
+        auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
+
+        restore_nominal();
+        const std::vector<double> saved_branches = branches_;
+        if (!info.b_at_read.empty() && info.b_at_read.size() == branches_.size())
+            model.set_branch_values(info.b_at_read);
+
+        std::vector<double> xread = info.x_at_read;
+        std::vector<double> xwork = xread;
+        auto sync_state = [&](double t_eval) {
+            for (int i = 0; i < n_; ++i)
+                sp_vec[static_cast<std::size_t>(i)].concentration =
+                    xwork[static_cast<std::size_t>(i)];
+            model.update_observables(xwork.data());
+            model.evaluate_functions(t_eval);
+            if (model.uses_rateof()) {
+                model.refresh_rateof_derivs(t_eval, xwork.data());
+                model.evaluate_functions(t_eval);
+            }
+        };
+        auto perturbed_sync = [&](int skip_idx) {
+            sync_state(t_evt);
+            model.refresh_derived_params(skip_idx);
+            refresh_volume_factors();
+            sync_state(t_evt);
+        };
+        auto widen_diff = [&](const std::function<double(double)> &value_at, double h,
+                              double value_here, double value_size, double &d, double &rounding) {
+            if (!std::isfinite(d) || !(rounding > kAssignedDerivativeRelTol * std::fabs(d)))
+                return;
+            const double eps = std::numeric_limits<double>::epsilon();
+            const double narrow = d;
+            const double narrow_rounding = rounding;
+            std::vector<double> steps;
+            for (double wide = 1e-6 * value_size; wide > 4.0 * h; wide *= 1e-2)
+                steps.push_back(wide);
+            double last = d;
+            double last_rounding = rounding;
+            double last_width = h;
+            double width = h;
+            bool climbed = true;
+            for (auto step = steps.rbegin(); step != steps.rend(); ++step) {
+                const double wide = *step;
+                const double w_hi = value_at(wide);
+                const double w_lo = value_at(-wide);
+                const double h_hi = value_at(0.5 * wide);
+                const double h_lo = value_at(-0.5 * wide);
+                const double d_wide = (w_hi - w_lo) / (2.0 * wide);
+                const double d_half = (h_hi - h_lo) / wide;
+                const double bend = (w_hi - value_here) - (value_here - w_lo);
+                const double half_rounding = 4.0 * eps * value_size / wide;
+                if (!(std::isfinite(d_wide) && std::fabs(bend) <= 16.0 * eps * value_size &&
+                      std::fabs(d_wide - d_half) <= half_rounding + 1e-9 * std::fabs(d_wide) &&
+                      std::fabs(d_wide - last) <= last_rounding + 1e-9 * std::fabs(d_wide))) {
+                    climbed = false;
+                    break;
+                }
+                d = last;
+                rounding = last_rounding;
+                width = last_width;
+                last = d_wide;
+                last_rounding = 2.0 * eps * value_size / wide;
+                last_width = wide;
+            }
+            if (climbed) {
+                d = last;
+                rounding = last_rounding;
+                width = last_width;
+            }
+            if (width > h && d != 0.0) {
+                const double probe = 16.0 * eps * value_size / std::fabs(d);
+                if (probe < 0.25 * width) {
+                    const double p_hi = value_at(probe);
+                    const double p_lo = value_at(-probe);
+                    const double d_probe = (p_hi - p_lo) / (2.0 * probe);
+                    const double p_round = 4.0 * eps * value_size / probe;
+                    if (!std::isfinite(d_probe) ||
+                        std::fabs(d_probe - d) > p_round + 0.5 * std::fabs(d)) {
+                        d = narrow;
+                        rounding = narrow_rounding;
+                    }
+                }
+            }
+        };
+        auto smooth_across = [&](const std::function<double(double)> &value_at, double h, double lo,
+                                 double here, double hi, double reach, double moved) -> bool {
+            const double span = std::fabs(hi - here) + std::fabs(here - lo);
+            if (!std::isfinite(span))
+                return false;
+            if (span == 0.0) {
+                const double off = 0.6180339887498949 * h;
+                const double may =
+                    std::max(std::min(16.0 * std::numeric_limits<double>::epsilon() * reach,
+                                      2.0 * kAssignedDifferenceStep * kAssignedSmoothRelTol *
+                                          std::fabs(here)),
+                             std::numeric_limits<double>::min());
+                return std::fabs(value_at(off) - here) <= may &&
+                       std::fabs(value_at(-off) - here) <= may;
+            }
+            const double half_hi = value_at(0.5 * h);
+            const double half_lo = value_at(-0.5 * h);
+            const double whole = (hi - here) - (here - lo);
+            const double half = (half_hi - here) - (here - half_lo);
+            const double size = std::max({std::fabs(lo), std::fabs(here), std::fabs(hi)});
+            const double rounding =
+                std::min(16.0 * std::numeric_limits<double>::epsilon() * reach,
+                         2.0 * kAssignedDifferenceStep * kAssignedSmoothRelTol * size);
+            const double allowed = std::max(
+                {kAssignedSmoothRelTol * span, rounding, std::numeric_limits<double>::min()});
+            if (std::fabs((hi - lo) - 2.0 * (half_hi - half_lo)) <= allowed &&
+                std::fabs(half - 0.25 * whole) <= allowed)
+                return true;
+            const double up = hi - here;
+            const double down = lo - here;
+            const double half_up = half_hi - here;
+            const double half_down = half_lo - here;
+            auto as_a_power = [](double ws, double hs) {
+                if (ws == 0.0)
+                    return hs == 0.0;
+                const double ratio = hs / ws;
+                return ratio > 1.0 / 4096.0 && ratio <= 0.3;
+            };
+            const double even = std::max(rounding, std::numeric_limits<double>::min());
+            if (up != 0.0 && std::fabs(up - down) <= even &&
+                std::fabs(half_up - half_down) <= even && as_a_power(up, half_up))
+                return true;
+            const double moves = std::max(std::fabs(up), std::fabs(down));
+            const double scale = std::fabs(here) <= moves ? 1.0 : std::min(std::fabs(here), 1.0);
+            const double cap = kAssignedFlatSlope * scale * h / std::max(moved, 1.0);
+            return as_a_power(up, half_up) && as_a_power(down, half_down) && moves <= cap;
+        };
+
+        sync_state(t_evt);
+
+        std::vector<std::size_t> assign_order;
+        std::vector<int> row_pos(static_cast<std::size_t>(n_), -1);
+        for (std::size_t a = 0; a < ev.assignments.size(); ++a) {
+            const int k = ev.assignments[a].first;
+            if (k < 0 || k >= n_)
+                continue;
+            if (row_pos[static_cast<std::size_t>(k)] >= 0) {
+                assign_order[static_cast<std::size_t>(row_pos[static_cast<std::size_t>(k)])] = a;
+            } else {
+                row_pos[static_cast<std::size_t>(k)] = static_cast<int>(assign_order.size());
+                assign_order.push_back(a);
+            }
+        }
+        const std::size_t m = assign_order.size();
+        out.rows.reserve(m);
+        out.h_x.assign(m * static_cast<std::size_t>(n_), 0.0);
+        out.h_p.assign(m * static_cast<std::size_t>(nc), 0.0);
+        out.h_t.assign(m, 0.0);
+
+        auto restore_all = [&]() {
+            restore_nominal();
+            if (!saved_branches.empty())
+                model.set_branch_values(saved_branches);
+            impl_.sync_model_at(t_evt, xread.data(), n_);
+        };
+
+        for (std::size_t r = 0; r < m; ++r) {
+            const std::size_t a = assign_order[r];
+            const int k = ev.assignments[a].first;
+            const int vexpr = ev.assignments[a].second;
+            out.rows.push_back(static_cast<std::size_t>(k));
+
+            if (is_resize_rescale(ev, a) && a < info.values.size()) {
+                bool moved = false;
+                if (info.from_trigger_time) {
+                    std::vector<int> sup;
+                    const bool own = ev.assignment_rescale_base[a] >= 0;
+                    model.expression_support(own ? ev.assignment_rescale_size_expr[a] : vexpr, &sup,
+                                             nullptr);
+                    for (int j : sup)
+                        if (j >= 0 && j < n_ &&
+                            static_cast<std::size_t>(j) < assigned_before.size() &&
+                            assigned_before[static_cast<std::size_t>(j)] != 0 && (own || j != k))
+                            moved = true;
+                }
+                const double v_expr = eval.evaluate(vexpr);
+                const double v = info.values[a];
+                if (moved || !(std::fabs(v_expr - v) <=
+                               1e-9 * std::max({1.0, std::fabs(v), std::fabs(v_expr)}))) {
+                    restore_all();
+                    const std::string id = ev.id.empty() ? std::to_string(info.event_idx) : ev.id;
+                    throw SensitivityUnsupported(
+                        "Forward sensitivity (held engine): event '" + id +
+                        "' resizes a compartment after an earlier same-instant held event "
+                        "changed the compartment's size or what its new size reads, and the "
+                        "derivative of that composition is not implemented. The trajectory itself "
+                        "is unaffected; run without sensitivities, or give the events different "
+                        "times.");
+                }
+            }
+
+            std::vector<int> x_support, p_support;
+            model.expression_support(vexpr, &x_support, &p_support);
+            const std::unordered_set<int> p_support_set(p_support.begin(), p_support.end());
+            auto refuse_not_smooth = [&](const std::string &in) {
+                restore_all();
+                throw SensitivityRefusedForParameters(
+                    "Forward sensitivity: the value event '" + ev.id + "' assigns to '" +
+                    model.species()[static_cast<std::size_t>(k)].name +
+                    "' at t=" + std::to_string(t_evt) + " is not smooth in " + in +
+                    " where it is read: it steps, bends or turns within a part in a million of "
+                    "that point, is not finite there, or rounds by more than a part in 1e3 of "
+                    "what it moves by there, so the derivative the sensitivity needs is not "
+                    "defined, or is not what a difference across it gives. Move the step away "
+                    "from the event, or drop the parameters that reach it from "
+                    "sensitivity_params.");
+            };
+
+            const double value_here = eval.evaluate(vexpr);
+            double reach = std::fabs(value_here);
+            for (int j : x_support)
+                reach = std::max(reach, std::fabs(xread[static_cast<std::size_t>(j)]));
+            for (int pi : p_support)
+                reach = std::max(reach, std::fabs(params[static_cast<std::size_t>(pi)].value));
+
+            for (int j : x_support) {
+                if (j < 0 || j >= n_)
+                    continue;
+                const bool j_moves = static_cast<std::size_t>(j) >= species_moves.size() ||
+                                     species_moves[static_cast<std::size_t>(j)] != 0;
+                const double xj = xread[static_cast<std::size_t>(j)];
+                double h = kAssignedDifferenceStep * std::fabs(xj);
+                if (h == 0.0)
+                    h = 1e-9;
+                xwork[static_cast<std::size_t>(j)] = xj + h;
+                sync_state(t_evt);
+                const double f_hi = eval.evaluate(vexpr);
+                xwork[static_cast<std::size_t>(j)] = xj - h;
+                sync_state(t_evt);
+                const double f_lo = eval.evaluate(vexpr);
+                double d = (f_hi - f_lo) / (2.0 * h);
+                const double vsize = std::max(std::fabs(f_hi), std::fabs(f_lo));
+                double rounding = 2.0 * std::numeric_limits<double>::epsilon() * vsize / h;
+                const std::function<double(double)> value_at = [&](double offset) {
+                    xwork[static_cast<std::size_t>(j)] = xj + offset;
+                    sync_state(t_evt);
+                    return eval.evaluate(vexpr);
+                };
+                if (j_moves) {
+                    const bool smooth =
+                        smooth_across(value_at, h, f_lo, value_here, f_hi, reach, std::fabs(xj));
+                    if (!smooth) {
+                        xwork[static_cast<std::size_t>(j)] = xj;
+                        refuse_not_smooth("the species '" +
+                                          model.species()[static_cast<std::size_t>(j)].name + "'");
+                    }
+                }
+                widen_diff(value_at, h, value_here, vsize, d, rounding);
+                xwork[static_cast<std::size_t>(j)] = xj;
+                out.h_x[r * static_cast<std::size_t>(n_) + static_cast<std::size_t>(j)] =
+                    std::isfinite(d) ? d : 0.0;
+            }
+            sync_state(t_evt);
+
+            for (int col = 0; col < sens_.n_p; ++col) {
+                const int pidx = sens_.param_indices[static_cast<std::size_t>(col)];
+                if (p_support_set.count(pidx) == 0)
+                    continue;
+                const double p0 = params[static_cast<std::size_t>(pidx)].value;
+                double h = kAssignedDifferenceStep * std::fabs(p0);
+                if (h == 0.0)
+                    h = 1e-9;
+                params[static_cast<std::size_t>(pidx)].value = p0 + h;
+                perturbed_sync(pidx);
+                const double f_hi = eval.evaluate(vexpr);
+                params[static_cast<std::size_t>(pidx)].value = p0 - h;
+                perturbed_sync(pidx);
+                const double f_lo = eval.evaluate(vexpr);
+                double d = (f_hi - f_lo) / (2.0 * h);
+                const double vsize = std::max(std::fabs(f_hi), std::fabs(f_lo));
+                double rounding = 2.0 * std::numeric_limits<double>::epsilon() * vsize / h;
+                const std::function<double(double)> value_at = [&](double offset) {
+                    params[static_cast<std::size_t>(pidx)].value = p0 + offset;
+                    perturbed_sync(pidx);
+                    return eval.evaluate(vexpr);
+                };
+                const bool smooth =
+                    smooth_across(value_at, h, f_lo, value_here, f_hi, reach, std::fabs(p0));
+                widen_diff(value_at, h, value_here, vsize, d, rounding);
+                params[static_cast<std::size_t>(pidx)].value = p0;
+                perturbed_sync(pidx);
+                if (!smooth)
+                    refuse_not_smooth("the parameter '" +
+                                      params[static_cast<std::size_t>(pidx)].name + "'");
+                out.h_p[r * static_cast<std::size_t>(nc) + static_cast<std::size_t>(col)] =
+                    std::isfinite(d) ? d : 0.0;
+            }
+            sync_state(t_evt);
+
+            if (any_tau_moves) {
+                const double ht = std::max(kAssignedDifferenceStep * std::fabs(t_evt), 1e-12);
+                const std::function<double(double)> at_offset = [&](double offset) {
+                    sync_state(t_evt + offset);
+                    return eval.evaluate(vexpr);
+                };
+                const double c_hi = at_offset(ht);
+                const double c_lo = at_offset(-ht);
+                const double dcdt = (c_hi - c_lo) / (2.0 * ht);
+                const bool smooth =
+                    smooth_across(at_offset, ht, c_lo, value_here, c_hi, reach, std::fabs(t_evt));
+                sync_state(t_evt);
+                if (!smooth)
+                    refuse_not_smooth("the time");
+                out.h_t[r] = std::isfinite(dcdt) ? dcdt : 0.0;
+            }
+        }
+        restore_all();
+    }
+
+    void eval_events_map(double t, const std::vector<double> &x_in,
+                         const std::vector<int> &event_indices,
+                         std::vector<double> &x_out) override {
+        x_out = x_in;
+        if (event_indices.empty())
+            return;
+        restore_nominal();
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        auto &eval = model.evaluator();
+        for (int ei : event_indices) {
+            if (ei < 0 || static_cast<std::size_t>(ei) >= events.size())
+                continue;
+            impl_.sync_model_at(t, x_out.data(), n_);
+            const Event &ev = events[static_cast<std::size_t>(ei)];
+            std::vector<double> nv(ev.assignments.size());
+            for (std::size_t a = 0; a < ev.assignments.size(); ++a)
+                nv[a] = eval.evaluate(ev.assignments[a].second);
+            for (std::size_t a = 0; a < ev.assignments.size(); ++a) {
+                const int sp = ev.assignments[a].first;
+                if (sp >= 0 && sp < n_)
+                    x_out[static_cast<std::size_t>(sp)] = nv[a];
+            }
+        }
+        impl_.sync_model_at(t, x_in.data(), n_);
+    }
+
+    bool eval_event_orders_commute(double t, const std::vector<double> &x_before,
+                                   const std::vector<int> &order_a,
+                                   const std::vector<int> &order_b) override {
+        std::vector<double> xa, xb;
+        eval_events_map(t, x_before, order_a, xa);
+        eval_events_map(t, x_before, order_b, xb);
+        for (int i = 0; i < n_; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (!std::isfinite(xa[ui]) || !std::isfinite(xb[ui]))
+                return false;
+            crossing::Sum diff;
+            diff.value = xa[ui] - xb[ui];
+            diff.scale = std::fabs(xa[ui]) + std::fabs(xb[ui]);
+            diff.terms = (xa[ui] != 0.0 ? 1 : 0) + (xb[ui] != 0.0 ? 1 : 0);
+            if (!crossing::zero_to_within_rounding(diff))
+                return false;
+        }
+        return true;
+    }
+
     void tick() override {
         if (budget_.active())
             budget_.check();
@@ -24246,6 +26670,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     Result &result_;
     OutputSensitivities &outputs_;
     std::vector<std::pair<int, int>> ar_copyback_;
+    const HeldPlan &plan_;
     std::vector<double> branches_;
     double rtol_;
     double atol_;
@@ -24253,6 +26678,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     WallClockBudget &budget_;
     std::vector<std::string> columns_;
     HeldRootRuntime *roots_ = nullptr;
+    HeldEventRuntime *events_ = nullptr;
     int n_;
     std::vector<double> row_;
     std::vector<double> obs_buf_;
@@ -24367,7 +26793,7 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     held_equalities.clear();
     last_fixed_restart_t = std::numeric_limits<double>::quiet_NaN();
     last_moving_restart_t = std::numeric_limits<double>::quiet_NaN();
-    setup_comoving_frames(sens, ns, 0, user_data);
+    setup_comoving_frames(sens, ns, model.n_events(), user_data);
     rate_constant.clear();
     exact_species.clear();
     residual_plan_set = false;
@@ -24388,11 +26814,15 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     // run() leaves its ladder alone while a switch time a column moves lies
     // ahead (see CvodesColumnsIntegrator::advance).
     double last_moving_instant = -std::numeric_limits<double>::infinity();
-    for (const HeldInstant &in : plan.instants)
+    for (const HeldInstant &in : plan.instants) {
         for (const HeldFlip &fl : in.flips)
             if (fl.in_rhs &&
                 std::any_of(fl.tau.begin(), fl.tau.end(), [](double v) { return v != 0.0; }))
                 last_moving_instant = std::max(last_moving_instant, in.t);
+        for (const HeldEventStop &es : in.event_stops)
+            if (std::any_of(es.tau.begin(), es.tau.end(), [](double v) { return v != 0.0; }))
+                last_moving_instant = std::max(last_moving_instant, in.t);
+    }
 
     // As today's engine refuses them: a column that moves the edge of a
     // singular power and has no case for it (issue #1003), at every crossing
@@ -24409,11 +26839,19 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
         comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
 
     std::optional<HeldRootRuntime> col_root_rt;
-    if (!plan.roots.empty() || !plan.dependents.empty() || !plan.refusals.empty())
+    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
+        !plan.refusals.empty())
         col_root_rt = compile_held_roots(plan);
     HeldRootRuntime *rt_ptr = col_root_rt.has_value() ? &(*col_root_rt) : nullptr;
-    HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan.branches,
-                         rtol_run, atol_run, atol_v, budget, std::move(columns), rt_ptr);
+    std::optional<HeldEventRuntime> col_event_rt;
+    if (model.n_events() > 0) {
+        col_event_rt.emplace(*this, cvode_mem, ctx, plan, opts, times.t_start, t_out.back(),
+                             rtol_run, atol_run, atol_v, /*sens_active=*/true);
+        col_event_rt->attach_roots(rt_ptr);
+    }
+    HeldEventRuntime *ev_ptr = col_event_rt.has_value() ? &(*col_event_rt) : nullptr;
+    HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan, rtol_run,
+                         atol_run, atol_v, budget, std::move(columns), rt_ptr, ev_ptr);
     if (rt_ptr != nullptr) {
         restore_nominal_params(sens);
         rt_ptr->sync_cells(model, times.t_start, y.data());
@@ -24460,13 +26898,17 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
             user_data.keep_put_below && user_data.put_below.size() == static_cast<std::size_t>(ns);
         model.add_carried_marks(y_final, kept ? user_data.put_below : std::vector<char>{});
     }
-    // ...and the event state that goes with it (issue #693): none, as run()
-    // publishes for a model with no events.
-    NetworkModel::EventCarry carry;
-    carry.valid = true;
-    carry.t = final_t;
-    const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
-    model.publish_event_carry(std::move(carry), continued);
+    if (col_event_rt.has_value()) {
+        col_event_rt->publish_carry(final_t);
+    } else {
+        // ...and the event state that goes with it (issue #693): none, as run()
+        // publishes for a model with no events.
+        NetworkModel::EventCarry carry;
+        carry.valid = true;
+        carry.t = final_t;
+        const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
+        model.publish_event_carry(std::move(carry), continued);
+    }
     return result;
 }
 
@@ -24480,9 +26922,7 @@ static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOpt
     // A loader's discontinuity triggers (SBML marks its time conditions so)
     // are left alone: the held engine registers no root, and its plan holds
     // the instants those triggers would have found.
-    if (model.n_events() > 0)
-        what = "an event";
-    else if (!opts.crossing_stops.empty() || !opts.crossing_probes.empty())
+    if (!opts.crossing_stops.empty() || !opts.crossing_probes.empty())
         what = "crossing stops";
     else if (!opts.sensitivity.switch_times.empty() ||
              !opts.sensitivity.switch_pinned_params.empty())
@@ -24539,7 +26979,7 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
         std::any_of(plan.roots.begin(), plan.roots.end(),
                     [](const HeldRoot &r) { return !r.reads_state || r.gt_expr != "0"; });
     if (const double origin = ode_elapsed_clock_origin(times);
-        origin != 0.0 && plan.instants.empty() && plan.stops.empty() &&
+        origin != 0.0 && plan.instants.empty() && plan.stops.empty() && model.n_events() == 0 &&
         !model.functions_use_time() && !roots_read_time) {
         const std::vector<double> asked = times.output_times();
         TimeSpec elapsed = times;
@@ -25102,9 +27542,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // re-armed (at an output point) if its assigned species climb back above the
     // atol noise floor — so a real recovery is never permanently missed, while a
     // decay-to-zero clamp stays suppressed. See the detection and re-arm blocks
-    // in the integration loop below.
-    constexpr int CHATTER_LIMIT = 50;
-    constexpr double REARM_TOL_FACTOR = 1024.0;
+    // in the integration loop below (uses file-scope CHATTER_LIMIT and
+    // REARM_TOL_FACTOR).
     std::vector<char> event_dormant(n_events, 0);
     std::vector<double> event_last_fire_time(n_events, 0.0);
     std::vector<int> event_chatter_count(n_events, 0);
@@ -25993,9 +28432,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         return false;
     };
 
-    // Guard against a same-instant algebraic loop (mutually-arming events).
-    // Far above any legitimate cascade depth (00978 fires ~11; 01533 ~106).
-    constexpr int CASCADE_LIMIT = 100000;
+    // Guard against a same-instant algebraic loop (mutually-arming events):
+    // uses file-scope CASCADE_LIMIT above (00978 fires ~11; 01533 ~106).
 
     // Write one event's values into the state (issue #936). nv holds them as
     // the caller formed them, frozen at the trigger or read now; a resize's
@@ -26104,7 +28542,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // the rounding of the elapsed time decides a sign. That rounding is
     // t_start's own spacing, so a run that starts at 0 has none to hold over
     // and is read from its first root, as libRoadRunner reads it.
-    constexpr double kStartHoldUlps = 1.0e4;
     const double start_hold_end = times.t_start + kStartHoldUlps *
                                                       std::numeric_limits<double>::epsilon() *
                                                       std::fabs(times.t_start);

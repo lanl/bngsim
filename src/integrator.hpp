@@ -39,14 +39,15 @@ enum class AdvanceOutcome : std::uint8_t {
     Root,    // stopped at a located root at time() <= min(tout, stop)
 };
 
-// One surface crossing reported by Integrator::advance().
+// One surface or event-trigger crossing reported by Integrator::advance().
 struct RootHit {
-    int surface = -1;         // index into HeldPlan::roots
+    int surface = -1;         // index into HeldPlan::roots (-1 for event root)
     int boundary = 0;         // 0: single-surface g=0; -1: cell lower bound; +1: cell upper bound
     int direction = 0;        // +1: negative->positive, -1: positive->negative, 0: left/hit 0
     bool parked_exit = false; // true when a parked root strictly left g == 0
     bool grazing_near_miss =
-        false; // true when a jump root grazed within tolerance without crossing
+        false;          // true when a jump root grazed within tolerance without crossing
+    int event_idx = -1; // index into NetworkModel::events() (-1 for switch surface root)
 };
 
 struct AdvanceResult {

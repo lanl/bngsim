@@ -1,0 +1,395 @@
+"""Held engine (``switches='held'``) plain-run tests for SBML/Antimony events (#2056).
+
+Covers contract G7 (7-step single-instant batching), D2(a) (1-ulp apart fixed
+instants), D6 (chatter & Zeno guards), D14 (interior trigger screening), dynamic
+rescheduling on moved clocks/parameters, G9 surface landings, and run-state
+round trips (set_param, reset, save/set concentrations, start='initial',
+continued legs with EventCarry, rerun, ode-compiled).
+"""
+
+from __future__ import annotations
+
+import math
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim._exceptions import NotSupportedError, SimulationError
+
+
+def _held(model: bngsim.Model, **kwargs) -> bngsim.Simulator:
+    return bngsim.Simulator(model, method="ode", switches="held", **kwargs)
+
+
+# ── G7 basics: scheduled, state-triggered, priorities, UVFTT, cascades ──────
+
+
+def test_scheduled_time_event_matches_closed_form_and_right_continuity():
+    """D1(a): row at the event instant reports the post-event state."""
+    text = "species X; X = 10; k = 0.5; te = 2\nJ0: X -> ; k*X\nE1: at (time >= te): X = X + 5\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 1.0, 2.0, 4.0], rtol=1e-10, atol=1e-12)
+    x_pre = 10.0 * math.exp(-1.0)
+    x_post = x_pre + 5.0
+    assert res.species["X"][2] == pytest.approx(x_post, rel=1e-8)
+    assert res.species["X"][3] == pytest.approx(x_post * math.exp(-1.0), rel=1e-8)
+
+
+def test_strict_time_event_at_start_fires_at_zero_plus():
+    """``time > 0`` is false at t = 0 (row 0 stays pre-event) and fires at 0+."""
+    text = "species X; X = 1\nJ0: -> X; 0\nE1: at (time > 0): X = 5\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.5, 1.0], rtol=1e-10, atol=1e-12)
+    assert res.species["X"][0] == pytest.approx(1.0, rel=1e-12)
+    assert res.species["X"][1] == pytest.approx(5.0, rel=1e-12)
+    assert res.species["X"][2] == pytest.approx(5.0, rel=1e-12)
+
+
+def test_event_with_initial_value_false_fires_at_t0():
+    """SBML ``initialValue='false'`` on a trigger true at t0 fires at t = 0."""
+    sbml = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="t0_fire">
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="X" compartment="c" initialConcentration="2" hasOnlySubstanceUnits="false"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfEvents>
+      <event id="E0" useValuesFromTriggerTime="true">
+        <trigger initialValue="false" persistent="true">
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><gt/><ci>X</ci><cn>1</cn></apply>
+          </math>
+        </trigger>
+        <listOfEventAssignments>
+          <eventAssignment variable="X">
+            <math xmlns="http://www.w3.org/1998/Math/MathML"><cn>10</cn></math>
+          </eventAssignment>
+        </listOfEventAssignments>
+      </event>
+    </listOfEvents>
+  </model>
+</sbml>"""
+    m = bngsim.Model.from_sbml_string(sbml)
+    res = _held(m).run(sample_times=[0.0, 1.0], rtol=1e-10, atol=1e-12)
+    assert res.species["X"][0] == pytest.approx(10.0, rel=1e-12)
+    assert res.species["X"][1] == pytest.approx(10.0, rel=1e-12)
+
+
+def test_state_triggered_event_matches_closed_form():
+    """State-rooted trigger ``X <= 2`` fires at t* = ln(5)/0.5."""
+    text = (
+        "species X, N; X = 10; N = 0; k = 0.5\nJ0: X -> ; k*X\nE1: at (X <= 2): X = 8, N = N + 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    t_star = math.log(5.0) / 0.5
+    res = _held(m).run(sample_times=[0.0, 3.0, 5.0], rtol=1e-10, atol=1e-12)
+    assert res.species["N"][1] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["N"][2] == pytest.approx(1.0, abs=1e-12)
+    want_x5 = 8.0 * math.exp(-0.5 * (5.0 - t_star))
+    assert res.species["X"][2] == pytest.approx(want_x5, rel=1e-8)
+
+
+def test_priority_uvftt_and_seeded_tie_breaking():
+    """Priority orders same-instant events; UVFTT snapshots vs live reads; seed is reproducible."""
+    text = (
+        "species A, B; A = 1; B = 0\n"
+        "E_hi: at (time >= 1), priority = 10: A = 5\n"
+        "E_lo_uvftt: at (time >= 1), priority = 1, fromTrigger = true: B = A + 100\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 1.0, 2.0], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][1] == pytest.approx(5.0, rel=1e-12)
+    assert res.species["B"][1] == pytest.approx(101.0, rel=1e-12)
+
+    text_live_read = (
+        "species A, B; A = 1; B = 0\n"
+        "E_hi: at (time >= 1), priority = 10: A = 5\n"
+        "E_lo_exec: at (time >= 1), priority = 1, fromTrigger = false: B = A + 100\n"
+    )
+    m2 = bngsim.Model.from_antimony_string(text_live_read)
+    res2 = _held(m2).run(sample_times=[0.0, 1.0, 2.0], rtol=1e-10, atol=1e-12)
+    assert res2.species["B"][1] == pytest.approx(105.0, rel=1e-12)
+
+    # Tied priorities: deterministic under seed.
+    text_tie = (
+        "species X; X = 2\n"
+        "E1: at (time >= 1), fromTrigger = false: X = X + 1\n"
+        "E2: at (time >= 1), fromTrigger = false: X = 2*X\n"
+    )
+    m3 = bngsim.Model.from_antimony_string(text_tie)
+    r_a = _held(m3).run(sample_times=[0.0, 2.0], start="initial", seed=42)
+    r_b = _held(m3).run(sample_times=[0.0, 2.0], start="initial", seed=42)
+    assert r_a.species["X"][-1] == r_b.species["X"][-1]
+    assert r_a.species["X"][-1] in (pytest.approx(5.0), pytest.approx(6.0))
+
+
+def test_same_instant_cascade_and_step4_switch_reread():
+    """G7 steps 3 & 4: E1 triggers E2 at the same instant and flips a state switch."""
+    text = (
+        "species X, Y, Z; X = 0; Y = 0; Z = 0\n"
+        "J0: -> Z; piecewise(3, X >= 5, 0)\n"
+        "E1: at (time >= 1): X = 10\n"
+        "E2: at (X >= 5): Y = 7\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 1.0, 3.0], rtol=1e-10, atol=1e-12)
+    assert res.species["X"][1] == pytest.approx(10.0, rel=1e-12)
+    assert res.species["Y"][1] == pytest.approx(7.0, rel=1e-12)
+    assert res.species["Z"][2] == pytest.approx(6.0, rel=1e-9)
+
+
+def test_delayed_event_persistent_vs_non_persistent():
+    """Delayed persistent event fires after trigger lapses; non-persistent cancels."""
+    text = (
+        "species X, P, NP; X = 0; P = 0; NP = 0\n"
+        "E_on: at (time >= 1): X = 10\n"
+        "E_off: at (time >= 1.5): X = 0\n"
+        "E_p: at 1.0 after (X > 5), persistent = true: P = 1\n"
+        "E_np: at 1.0 after (X > 5), persistent = false: NP = 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 1.5, 2.0, 3.0], rtol=1e-10, atol=1e-12)
+    assert res.species["P"][1] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["P"][2] == pytest.approx(1.0, rel=1e-12)
+    assert res.species["NP"][-1] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_compartment_resize_event_rescales_concentrations():
+    """Compartment resize event rescales species concentration cleanly."""
+    text = "compartment C = 1\nspecies X in C; X = 4\nE1: at (time >= 1): C = 2\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.5, 1.0, 2.0], rtol=1e-10, atol=1e-12)
+    assert res.species["X"][1] == pytest.approx(4.0, rel=1e-12)
+    assert res.species["X"][2] == pytest.approx(2.0, rel=1e-12)
+    assert res.species["X"][3] == pytest.approx(2.0, rel=1e-12)
+
+
+def test_scheduled_equality_touch_and_inequality_touch():
+    """Scheduled equality touch re-arms across instants; ``time != 2`` falls and re-rises."""
+    text_eq = "species N; N = 0\nE1: at (time == 2 || time == 3): N = N + 1\n"
+    m_eq = bngsim.Model.from_antimony_string(text_eq)
+    r_eq = _held(m_eq).run(sample_times=[0.0, 1.0, 2.0, 3.0, 4.0], rtol=1e-10, atol=1e-12)
+    assert list(r_eq.species["N"]) == pytest.approx([0.0, 0.0, 1.0, 2.0, 2.0], abs=1e-12)
+
+    text_ne = "species N; N = 0\nE1: at (time != 2): N = N + 1\n"
+    m_ne = bngsim.Model.from_antimony_string(text_ne)
+    r_ne = _held(m_ne).run(sample_times=[0.0, 1.0, 2.0, 2.5, 4.0], rtol=1e-10, atol=1e-12)
+    assert r_ne.species["N"][2] == pytest.approx(0.0, abs=1e-12)
+    assert r_ne.species["N"][3] == pytest.approx(1.0, abs=1e-12)
+
+
+def test_strict_beside_non_strict_twins_947():
+    """GH #947: strict and non-strict triggers sharing one threshold both fire cleanly."""
+    text = (
+        "species X, A, B; X = 0; A = 0; B = 0\n"
+        "J0: -> X; 1\n"
+        "E_ge: at (X >= 2): A = 1\n"
+        "E_gt: at (X > 2): B = 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 1.0, 3.0], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][-1] == pytest.approx(1.0, abs=1e-12)
+    assert res.species["B"][-1] == pytest.approx(1.0, abs=1e-12)
+
+
+# ── D2(a): two fixed instants 1 ulp apart ───────────────────────────────────
+
+
+def test_d2a_two_events_one_ulp_apart():
+    """#1627 / D2(a): 0.3 vs 0.1*3 = 0.30000000000000004 execute as two distinct instants."""
+    text = "species X; X = 1\nE1: at (time >= 0.3): X = X + 1\nE2: at (time >= 0.1*3): X = 2*X\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.2, 0.5], rtol=1e-10, atol=1e-12)
+    # 0.3 < 0.1*3, so E1 runs first (1 -> 2), then E2 (2 -> 4).
+    assert res.species["X"][-1] == pytest.approx(4.0, rel=1e-12)
+
+
+def test_d2a_switch_and_event_one_ulp_apart():
+    """D2(a): switch at 0.3 and event 1 ulp away (and swapped) run without CV_TOO_CLOSE."""
+    t_lo = 0.3
+    t_hi = math.nextafter(t_lo, math.inf)
+    for c_val, te_val in [(t_lo, t_hi), (t_hi, t_lo)]:
+        text = (
+            f"species X, Y; X = 0; Y = 0; c = {c_val!r}; te = {te_val!r}\n"
+            "J0: -> X; 2\n"
+            "J1: -> Y; piecewise(X, time >= c, 0)\n"
+            "E1: at (time >= te): X = 10\n"
+        )
+        m = bngsim.Model.from_antimony_string(text)
+        res = _held(m).run(sample_times=[0.0, 0.2, 1.0], rtol=1e-10, atol=1e-12)
+        # X jumps to 10 at te (~0.3) and grows at rate 2 -> X(1) = 10 + 2*0.7 = 11.4.
+        assert res.species["X"][-1] == pytest.approx(10.0 + 2.0 * (1.0 - te_val), rel=1e-9)
+        assert np.all(np.isfinite(res.species["Y"]))
+
+
+# ── D6: chatter & Zeno guards ───────────────────────────────────────────────
+
+
+def test_d6_zeno_cascade_is_refused():
+    """D6: infinite same-instant cascade hits CASCADE_LIMIT and raises SimulationError."""
+    text = (
+        "species A; A = 0\n"
+        "E1: at (time >= 1 && A == 0): A = 1\n"
+        "E2: at (time >= 1 && A == 1): A = 0\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    with pytest.raises(SimulationError):
+        _held(m).run(sample_times=[0.0, 2.0], rtol=1e-8, atol=1e-10)
+
+
+def test_d6_clamp_event_chatter_goes_dormant_and_runs_to_completion():
+    """D6 / GH #95: a clamp event driven into chatter goes dormant instead of hanging."""
+    text = "species X; X = 1e-12\nJ0: X -> ; 10*X + 1e-11\nE_clamp: at (X < 0): X = 0\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.5, 1.0], rtol=1e-8, atol=1e-10)
+    assert np.all(np.isfinite(res.species["X"]))
+
+
+# ── D14: interior trigger screening ─────────────────────────────────────────
+
+
+def test_d14_narrow_band_window_event_fires_on_coarse_grid():
+    """D14: an event whose trigger opens and closes inside one CVODE step still fires."""
+    text = "species X, N; X = 0; N = 0\nJ0: -> X; 1\nE1: at (X > 2.0 && X < 2.02): N = N + 1\n"
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 5.0, 10.0], rtol=1e-6, atol=1e-8)
+    assert res.species["N"][-1] == pytest.approx(1.0, abs=1e-12)
+
+
+# ── Dynamic rescheduling (G7 steps 4 & 7) ───────────────────────────────────
+
+
+def test_dynamic_reschedule_after_clock_reset():
+    """G7 step 7: resetting a counter clock moves a downstream clock switch cleanly."""
+    text = (
+        "species C, Y; C = 0; Y = 0; te = 2; c = 4\n"
+        "J0: -> C; 1\n"
+        "J1: -> Y; piecewise(5, C >= c, 0)\n"
+        "E1: at (time >= te): C = 0\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 2.0, 4.0, 6.0, 8.0], rtol=1e-10, atol=1e-12)
+    # Without reset C reaches 4 at t = 4; with reset at t = 2, C reaches 4 at t = 6.
+    assert res.species["Y"][2] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["Y"][3] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["Y"][4] == pytest.approx(10.0, rel=1e-9)
+
+
+def test_dynamic_reschedule_after_parameter_assignment():
+    """G7 step 7: an event changing a non-constant parameter moves a scheduled time switch."""
+    text = (
+        "species Y; Y = 0; var c = 2\n"
+        "J0: -> Y; piecewise(3, time >= c, 0)\n"
+        "E1: at (time >= 1): c = 4\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 2.0, 3.0, 4.0, 6.0], rtol=1e-10, atol=1e-12)
+    assert res.species["Y"][2] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["Y"][3] == pytest.approx(0.0, abs=1e-12)
+    assert res.species["Y"][4] == pytest.approx(6.0, rel=1e-9)
+
+
+# ── G9 surface landing & sliding-mode refusal ───────────────────────────────
+
+
+def test_event_landing_on_equality_surface_parked_and_exits():
+    """parked_event_onto: event sets B = 0 onto B == 0 without #1548 rest refusal."""
+    text = (
+        "species A, B, Y; A = 10; B = 1; Y = 0\n"
+        "a = 0.5; q = 2; kb = 1; kp = 1; te = 1\n"
+        "J1: A -> ; a*A\n"
+        "J2: -> B; kp*piecewise(q - A, q - A > 0, 0)\n"
+        "J3: -> Y; piecewise(kb, B == 0, 0)\n"
+        "E1: at (time >= te): B = 0\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    t_star = math.log(10.0 / 2.0) / 0.5
+    res = _held(m).run(sample_times=[0.0, 1.0, 5.0], rtol=1e-10, atol=1e-12)
+    assert res.species["Y"][-1] == pytest.approx(t_star - 1.0, rel=1e-8)
+
+
+def test_event_landing_on_sliding_surface_is_refused_with_held_slide():
+    """G9: event landing on a sliding surface refuses with held.slide until #2057."""
+    text = (
+        "species X, Y; X = 0; Y = 0; th = 1; te = 1; a = -3; b = 1\n"
+        "J0: -> X; piecewise(a, X > th, b)\n"
+        "J1: -> Y; piecewise(2, X > th, 0)\n"
+        "E1: at (time >= te): X = th\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    with pytest.raises(NotSupportedError) as exc:
+        _held(m).run(sample_times=[0.0, 2.0], rtol=1e-8, atol=1e-10)
+    assert exc.value.code == "held.slide"
+
+
+# ── Run-state round trips & codegen parity ──────────────────────────────────
+
+
+def test_round_trips_set_param_reset_save_concentrations_rerun_and_carry():
+    """Full run-state round trips: set_param + revert, reset, save/set_concentration,
+    start='initial', continued legs with EventCarry (baseline + pending delay), rerun."""
+    text = (
+        "species X, D; X = 1; D = 0; te = 2; gain = 5\n"
+        "J0: -> X; 1\n"
+        "E1: at (time >= te): X = X + gain\n"
+        "E2: at 1.5 after (time >= te): D = 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    sim = _held(m)
+
+    # 1. Baseline run.
+    r0 = sim.run(sample_times=[0.0, 2.0, 3.0, 4.0], rtol=1e-10, atol=1e-12)
+    assert r0.species["X"][-1] == pytest.approx(10.0, rel=1e-9)
+    assert r0.species["D"][2] == pytest.approx(0.0, abs=1e-12)
+    assert r0.species["D"][3] == pytest.approx(1.0, abs=1e-12)
+
+    # 2. set_param + revert.
+    m.set_param("gain", 20.0)
+    r_hi = sim.run(sample_times=[0.0, 2.0, 4.0], start="initial", rtol=1e-10, atol=1e-12)
+    assert r_hi.species["X"][-1] == pytest.approx(25.0, rel=1e-9)
+    m.set_param("gain", 5.0)
+    r_rev = sim.run(sample_times=[0.0, 2.0, 4.0], start="initial", rtol=1e-10, atol=1e-12)
+    assert r_rev.species["X"][-1] == pytest.approx(10.0, rel=1e-9)
+
+    # 3. reset + save_concentrations + set_concentration.
+    m.reset()
+    m.save_concentrations()
+    m.set_concentration("X", 10.0)
+    r_conc = sim.run(sample_times=[0.0, 4.0], start="live", rtol=1e-10, atol=1e-12)
+    assert r_conc.species["X"][-1] == pytest.approx(19.0, rel=1e-9)
+    m.reset()
+
+    # 4. Continued legs carry both trigger_was_true (E1 does not refire!) and pending E2 delay!
+    leg1 = sim.run(sample_times=[0.0, 2.0, 3.0], start="initial", rtol=1e-10, atol=1e-12)
+    assert leg1.species["X"][-1] == pytest.approx(9.0, rel=1e-9)
+    assert leg1.species["D"][-1] == pytest.approx(0.0, abs=1e-12)
+    leg2 = sim.run(sample_times=[3.0, 3.5, 4.0], start="live", rtol=1e-10, atol=1e-12)
+    assert leg2.species["X"][-1] == pytest.approx(10.0, rel=1e-9)
+    assert leg2.species["D"][1] == pytest.approx(1.0, abs=1e-12)
+    assert leg2.species["D"][2] == pytest.approx(1.0, abs=1e-12)
+
+    # 5. rerun() reproduces r0 on the held engine.
+    r_re = r0.rerun()
+    np.testing.assert_allclose(r_re.species["X"], r0.species["X"], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(r_re.species["D"], r0.species["D"], rtol=1e-12, atol=1e-12)
+
+
+def test_codegen_compiled_matches_interpreted_on_events():
+    """``codegen=True`` matches interpreted ``codegen=False`` on events."""
+    text = (
+        "species X, Y; X = 10; Y = 0; k = 0.4; te = 1.5\n"
+        "J0: X -> ; k*X\n"
+        "J1: -> Y; piecewise(X, X >= 4, 0)\n"
+        "E1: at (time >= te): X = X + 3\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    r_interp = bngsim.Simulator(m, method="ode", switches="held", codegen=False).run(
+        sample_times=[0.0, 1.5, 3.0, 5.0], start="initial", rtol=1e-10, atol=1e-12
+    )
+    r_comp = bngsim.Simulator(m, method="ode", switches="held", codegen=True).run(
+        sample_times=[0.0, 1.5, 3.0, 5.0], start="initial", rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(r_comp.species["X"], r_interp.species["X"], rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(r_comp.species["Y"], r_interp.species["Y"], rtol=1e-9, atol=1e-11)

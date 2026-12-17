@@ -185,16 +185,9 @@ REFUSED = {
         for check in D.STEADY_METHODS
     },
 }
-# The held engine refuses events by name (#2053, _held_check) until #2056.
-# It takes the triangles and ramps (counter clock Tobs, #2054) plain and with
-# columns, and equality-dwell (state switch, #2055 Part 1) plain.
-HELD_REFUSED = {
-    **{
-        (shape, check): "held.event"
-        for shape in ("event-at-a-sample", "pulse-width-event", "pulse-width-event-midpulse")
-        for check in D.HELD_CHECKS
-    },
-}
+# The held engine takes time switches (#2052), counter clocks (#2054), state
+# switches (#2055), and events (#2056) plain and with forward-sensitivity columns.
+HELD_REFUSED: dict[tuple[str, str], str] = {}
 REFUSED.update(dict.fromkeys(HELD_REFUSED, "unsupported"))
 # Empty since #1254 was fixed (KLU's colored difference quotient steps on the
 # error weights); a newly found bug goes here.
