@@ -14188,7 +14188,9 @@ class Simulator:
         """Wall seconds spent symbolically deriving this model's analytical
         Functional Jacobian (GH #76, ``sympy`` ``sp.diff``), with SymPy already
         imported — the one-time SymPy import is process-warmup, measured
-        separately, not here. ``≈0.0`` for an all-Elementary model, an FD fallback,
+        separately, not here. Where an earlier derivation of the same model kept
+        its terms in the codegen cache (issue #2354), the time to read and attach
+        them instead. ``≈0.0`` for an all-Elementary model, an FD fallback,
         an over-budget derivation (GH #95), or ``BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0``.
         A bngsim-only per-model cost — RoadRunner uses a difference-quotient
         Jacobian and has no analog. Setup-time only; the per-step integration hot

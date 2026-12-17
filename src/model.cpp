@@ -131,6 +131,16 @@ static bool reads_identifier(const std::string &text, const std::string &name) {
     return false;
 }
 
+// A change after build() to what the read walks find (issue #2349): the
+// SSA's kept dependency graph is keyed on the epoch, and the walks' own
+// answers, kept in a slot this instance may share with its clones, are dropped
+// for a new slot of its own.
+static void definitions_changed(NetworkModel::Impl &impl) {
+    ++impl.definitions_epoch;
+    impl.direct_reads_memo.clear();
+    impl.ssa_reads = std::make_shared<NetworkModel::Impl::SsaReadsSlot>();
+}
+
 NetworkModel NetworkModel::clone() const { return clone_(nullptr); }
 
 NetworkModel NetworkModel::held_copy(const HeldSpec &spec) const {
@@ -213,6 +223,10 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
     // Deep-copy mutable per-instance data
     copy.impl_->species = impl_->species;
     copy.impl_->volume_laws = impl_->volume_laws; // issue #758: found once, for every clone
+    // Issue #2349: the read walks' answers, indices only, for the same
+    // definitions. A held copy has parameters of its own, so it walks afresh.
+    if (held == nullptr)
+        copy.impl_->ssa_reads = impl_->ssa_reads;
     copy.impl_->volume_laws_at = impl_->volume_laws_at;
     copy.impl_->observables = impl_->observables;
     copy.impl_->parameters = impl_->parameters;
@@ -745,8 +759,10 @@ void NetworkModel::set_param(const std::string &name, double value, bool force_o
     // while detached would keep the primaries out, so an event jump writes
     // dh/dp = 0 for them (issue #773). Drop the whole memo: the walk is
     // transitive, so the affected entries are not just this parameter's own.
-    if (param.is_expression != was_expression || param.evaluator_id != was_evaluator_id)
+    if (param.is_expression != was_expression || param.evaluator_id != was_evaluator_id) {
         impl_->expression_support_cache.clear();
+        definitions_changed(*impl_); // and what the SSA kept from it (issue #2349)
+    }
 
     // Re-evaluate remaining expression-valued parameters (e.g., "a = a__FREE"),
     // so derived parameters pick up the new value — the whole chain of them,
@@ -2690,14 +2706,20 @@ void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_ou
 }
 
 NetworkModel::ReadPlan NetworkModel::read_plan(const std::vector<int> &expr_ids) const {
-    ReadPlan plan;
+    return std::move(read_plans({expr_ids}).front());
+}
+
+std::vector<NetworkModel::ReadPlan>
+NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
+    std::vector<ReadPlan> plans(sets.size());
     if (!impl_->table_functions.empty()) {
-        plan.full = true;
-        return plan;
+        for (ReadPlan &plan : plans)
+            plan.full = true;
+        return plans;
     }
-    std::unordered_set<const double *> species_addr;
-    for (const Species &sp : impl_->species) {
-        species_addr.insert(&sp.concentration);
+    std::unordered_map<const double *, int> species_of;
+    for (int i = 0; i < static_cast<int>(impl_->species.size()); ++i) {
+        species_of.emplace(&impl_->species[static_cast<size_t>(i)].concentration, i);
     }
     std::unordered_map<const double *, int> obs_of;
     for (int i = 0; i < static_cast<int>(impl_->observables.size()); ++i) {
@@ -2718,59 +2740,75 @@ NetworkModel::ReadPlan NetworkModel::read_plan(const std::vector<int> &expr_ids)
         }
     }
 
-    // A worklist, not recursion: a trigger read through a chain of a few
-    // thousand functions would take a stack frame per link.
-    std::set<int> observables;
-    std::set<int> groups;
-    std::unordered_set<int> visited;
-    std::vector<int> todo(expr_ids.begin(), expr_ids.end());
-    while (!todo.empty()) {
-        const int eid = todo.back();
-        todo.pop_back();
-        if (eid < 0 || !visited.insert(eid).second) {
-            continue;
-        }
-        // (The clock is time(), a function, so it is no address here.)
-        for (const double *addr : impl_->evaluator->referenced_variable_addresses(eid)) {
-            if (species_addr.count(addr) != 0) {
+    // What each expression reads, re-parsed once however many of the sets
+    // reach it, and however many walks: a function read by every reaction's
+    // rate was re-parsed for each (issue #2349).
+    auto &reads_of = impl_->direct_reads_memo;
+    for (size_t k = 0; k < sets.size(); ++k) {
+        ReadPlan &plan = plans[k];
+        // A worklist, not recursion: a trigger read through a chain of a few
+        // thousand functions would take a stack frame per link.
+        std::set<int> observables;
+        std::set<int> groups;
+        std::set<int> species;
+        std::unordered_set<int> visited;
+        std::vector<int> todo(sets[k].begin(), sets[k].end());
+        while (!todo.empty() && !plan.full) {
+            const int eid = todo.back();
+            todo.pop_back();
+            if (eid < 0 || !visited.insert(eid).second) {
                 continue;
             }
-            if (auto ob = obs_of.find(addr); ob != obs_of.end()) {
-                observables.insert(ob->second);
-                continue;
-            }
-            auto pa = param_of.find(addr);
-            if (pa == param_of.end()) {
-                plan.full = true; // a rateOf accessor, or something unmodelled
-                return plan;
-            }
-            auto fg = group_of_param.find(pa->second);
-            if (fg == group_of_param.end()) {
-                // A plain or derived parameter: evaluate_functions() does not
-                // write it, so it reads the same either way.
-                continue;
-            }
-            const int g = fg->second;
-            if (groups.insert(g).second) {
-                for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
-                     bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
-                    todo.push_back(
-                        impl_->functions[static_cast<size_t>(bindings[bi].first)].evaluator_id);
+            auto memo = reads_of.find(eid);
+            if (memo == reads_of.end())
+                memo = reads_of.emplace(eid, impl_->evaluator->referenced_variable_addresses(eid))
+                           .first;
+            // (The clock is time(), a function, so it is no address here.)
+            for (const double *addr : memo->second) {
+                if (auto sp = species_of.find(addr); sp != species_of.end()) {
+                    species.insert(sp->second);
+                    continue;
+                }
+                if (auto ob = obs_of.find(addr); ob != obs_of.end()) {
+                    observables.insert(ob->second);
+                    continue;
+                }
+                auto pa = param_of.find(addr);
+                if (pa == param_of.end()) {
+                    plan.full = true; // a rateOf accessor, or something unmodelled
+                    break;
+                }
+                auto fg = group_of_param.find(pa->second);
+                if (fg == group_of_param.end()) {
+                    // A plain or derived parameter: evaluate_functions() does not
+                    // write it, so it reads the same either way.
+                    continue;
+                }
+                const int g = fg->second;
+                if (groups.insert(g).second) {
+                    for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
+                         bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
+                        todo.push_back(
+                            impl_->functions[static_cast<size_t>(bindings[bi].first)].evaluator_id);
+                    }
                 }
             }
         }
-    }
-    plan.observables.assign(observables.begin(), observables.end());
-    plan.groups.assign(groups.begin(), groups.end());
-    std::set<int> functions;
-    for (int g : plan.groups) {
-        for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
-             bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
-            functions.insert(bindings[bi].first);
+        if (plan.full)
+            continue;
+        plan.observables.assign(observables.begin(), observables.end());
+        plan.groups.assign(groups.begin(), groups.end());
+        plan.species.assign(species.begin(), species.end());
+        std::set<int> functions;
+        for (int g : plan.groups) {
+            for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
+                 bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
+                functions.insert(bindings[bi].first);
+            }
         }
+        plan.functions.assign(functions.begin(), functions.end());
     }
-    plan.functions.assign(functions.begin(), functions.end());
-    return plan;
+    return plans;
 }
 
 // Found once and kept: re-parsing every trigger and every function they reach
@@ -3073,6 +3111,163 @@ std::vector<int> NetworkModel::functions_reading_clock() const {
     }
     return out;
 }
+
+std::vector<NetworkModel::RateReads> NetworkModel::reaction_rate_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+    std::call_once(slot->rates_once, [&] {
+        slot->rates = find_reaction_rate_reads_();
+        ++impl_->read_walk_count;
+    });
+    return slot->rates;
+}
+
+std::vector<NetworkModel::GroupReads> NetworkModel::function_group_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+    std::call_once(slot->groups_once, [&] {
+        slot->groups = find_function_group_reads_();
+        ++impl_->read_walk_count;
+    });
+    return slot->groups;
+}
+
+std::vector<NetworkModel::RateReads> NetworkModel::find_reaction_rate_reads_() const {
+    const auto &reactions = impl_->shared->reactions;
+    const auto &bindings = impl_->shared->var_param_bindings;
+    std::vector<RateReads> out(reactions.size());
+    if (bindings.empty())
+        return out; // no function writes a parameter, so no rate reads one
+    const int np = static_cast<int>(impl_->parameters.size());
+    const int ns = static_cast<int>(impl_->species.size());
+    std::vector<int> written_by(static_cast<std::size_t>(np), -1);
+    for (const auto &[func_idx, param_idx] : bindings)
+        if (param_idx >= 0 && param_idx < np)
+            written_by[static_cast<std::size_t>(param_idx)] = func_idx;
+    const auto &starts = impl_->shared->function_scc_starts;
+    std::vector<int> group_of_func(impl_->functions.size(), -1);
+    for (std::size_t g = 0; g + 1 < starts.size(); ++g)
+        for (auto bi = static_cast<std::size_t>(starts[g]);
+             bi < static_cast<std::size_t>(starts[g + 1]); ++bi)
+            group_of_func[static_cast<std::size_t>(bindings[bi].first)] = static_cast<int>(g);
+
+    // A rate reads a function where one writes a rate parameter. Only there:
+    // a derived parameter is evaluated when a parameter is set, not as the
+    // state moves (no SSA refresh writes one), so a rate constant derived from
+    // a function's value holds through a run whatever the function does.
+    std::vector<std::vector<int>> sets;
+    std::vector<std::vector<int>> own_groups;
+    std::vector<std::size_t> owner;
+    std::vector<int> params;
+    for (std::size_t r = 0; r < reactions.size(); ++r) {
+        params.clear();
+        append_rate_params(reactions[r], params);
+        std::vector<int> ids, groups;
+        for (int p : params) {
+            if (p < 0 || p >= np || written_by[static_cast<std::size_t>(p)] < 0)
+                continue;
+            const auto f = static_cast<std::size_t>(written_by[static_cast<std::size_t>(p)]);
+            ids.push_back(impl_->functions[f].evaluator_id);
+            groups.push_back(group_of_func[f]);
+        }
+        if (ids.empty())
+            continue;
+        out[r].reads_functions = true;
+        sets.push_back(std::move(ids));
+        own_groups.push_back(std::move(groups));
+        owner.push_back(r);
+    }
+    std::vector<ReadPlan> plans = read_plans(sets);
+    for (std::size_t k = 0; k < owner.size(); ++k) {
+        RateReads &rr = out[owner[k]];
+        rr.plan = std::move(plans[k]);
+        if (rr.plan.full) {
+            rr.decided = false;
+            continue;
+        }
+        // read_plan() names the groups an expression reads; the function that
+        // writes a rate parameter is read by the rate itself, so its own group
+        // joins the plan (a law written into `R` and read as `R/V` through
+        // `_vd_R` reads both groups).
+        bool grew = false;
+        for (int g : own_groups[k]) {
+            if (g < 0 || std::binary_search(rr.plan.groups.begin(), rr.plan.groups.end(), g))
+                continue;
+            rr.plan.groups.insert(std::lower_bound(rr.plan.groups.begin(), rr.plan.groups.end(), g),
+                                  g);
+            grew = true;
+        }
+        if (grew) {
+            std::set<int> functions;
+            for (int g : rr.plan.groups)
+                for (auto bi = static_cast<std::size_t>(starts[static_cast<std::size_t>(g)]);
+                     bi < static_cast<std::size_t>(starts[static_cast<std::size_t>(g) + 1]); ++bi)
+                    functions.insert(bindings[bi].first);
+            rr.plan.functions.assign(functions.begin(), functions.end());
+        }
+        // The species the propensity reads, as compute_rxn_rate reads them:
+        // its reactants, its falling factorial's, a live compartment volume,
+        // and what the functions behind its rate parameters read.
+        const Reaction &rxn = reactions[owner[k]];
+        std::set<int> species(rr.plan.species.begin(), rr.plan.species.end());
+        const auto add = [&](int si) {
+            if (si >= 0 && si < ns)
+                species.insert(si);
+        };
+        for (int ri : rxn.reactant_indices)
+            add(ri - 1);
+        for (const auto &[si, mult] : rxn.ssa_falling_factorial)
+            add(si);
+        add(rxn.ssa_live_volume_idx0);
+        for (const auto &lt : rxn.ssa_live_volume_terms)
+            add(lt.live_idx0);
+        for (int oi : rr.plan.observables)
+            for (const auto &entry : impl_->observables[static_cast<std::size_t>(oi)].entries)
+                add(entry.species_index - 1);
+        rr.species.assign(species.begin(), species.end());
+    }
+    return out;
+}
+
+std::vector<NetworkModel::GroupReads> NetworkModel::find_function_group_reads_() const {
+    const auto &starts = impl_->shared->function_scc_starts;
+    const auto &bindings = impl_->shared->var_param_bindings;
+    const std::size_t ng = starts.empty() ? 0 : starts.size() - 1;
+    const int ns = static_cast<int>(impl_->species.size());
+    std::vector<GroupReads> out(ng);
+    if (ng == 0)
+        return out;
+    std::vector<char> clock(impl_->functions.size(), 0);
+    for (int f : functions_reading_clock())
+        clock[static_cast<std::size_t>(f)] = 1;
+    // Each group's read plan: the observables and the species it reads, through
+    // the groups it reads, in one walk that parses each body once.
+    std::vector<std::vector<int>> sets(ng);
+    for (std::size_t g = 0; g < ng; ++g)
+        for (auto bi = static_cast<std::size_t>(starts[g]);
+             bi < static_cast<std::size_t>(starts[g + 1]); ++bi) {
+            const auto f = static_cast<std::size_t>(bindings[bi].first);
+            if (clock[f])
+                out[g].clock = true;
+            sets[g].push_back(impl_->functions[f].evaluator_id);
+        }
+    const std::vector<ReadPlan> plans = read_plans(sets);
+    for (std::size_t g = 0; g < ng; ++g) {
+        const ReadPlan &plan = plans[g];
+        if (plan.full) { // a rateOf read or a table: every species
+            out[g].species.resize(static_cast<std::size_t>(ns));
+            std::iota(out[g].species.begin(), out[g].species.end(), 0);
+            continue;
+        }
+        std::set<int> species(plan.species.begin(), plan.species.end());
+        for (int oi : plan.observables)
+            for (const auto &entry : impl_->observables[static_cast<std::size_t>(oi)].entries)
+                if (entry.species_index >= 1 && entry.species_index <= ns)
+                    species.insert(entry.species_index - 1);
+        out[g].species.assign(species.begin(), species.end());
+    }
+    return out;
+}
+
+std::uint64_t NetworkModel::definitions_epoch() const { return impl_->definitions_epoch; }
 
 bool NetworkModel::state_reads_clock() const {
     if (rate_laws_read_clock())
@@ -3681,6 +3876,11 @@ bool NetworkModel::set_functional_jacobian(const std::vector<FunctionalJacobianI
     }
 
     auto find_csc = [&](int row, int col) -> int64_t {
+        // A column the pattern does not have, such as a species index past the
+        // model's in the caller's terms, has no slot. Reading col_ptrs there read
+        // past its end and crashed the process (issue #2354's review).
+        if (col < 0 || static_cast<size_t>(col) + 1 >= sp.col_ptrs.size())
+            return -1;
         int64_t lo = sp.col_ptrs[col], hi = sp.col_ptrs[col + 1];
         while (lo < hi) {
             int64_t mid = lo + (hi - lo) / 2;
@@ -4860,6 +5060,7 @@ bool NetworkModel::set_function_eval_expression(const std::string &name,
         impl_->expression_support_cache.clear();
         impl_->trigger_read_plan_memo.reset();
         impl_->kept_read_plans.clear();
+        definitions_changed(*impl_);
         return true;
     }
     return false;
@@ -5186,6 +5387,7 @@ void NetworkModel::reset_rhs_counters() {
     impl_->rhs_obs_func_eval_count = 0;
 }
 std::uint64_t NetworkModel::function_pass_count() const { return impl_->function_pass_count; }
+std::uint64_t NetworkModel::read_walk_count() const { return impl_->read_walk_count; }
 
 // Helper to compute species population factor.
 // For ODE (discrete=false): simple product of concentrations.
@@ -6012,6 +6214,7 @@ void NetworkModel::keep_table_function_(std::unique_ptr<TableFunction> tf, bool 
     // read plan, found without one, no longer holds (issue #1278).
     impl_->trigger_read_plan_memo.reset();
     impl_->kept_read_plans.clear();
+    definitions_changed(*impl_);
 }
 
 void NetworkModel::add_table_function(const std::string &name, const std::string &filepath,

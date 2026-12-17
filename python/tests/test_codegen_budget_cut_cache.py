@@ -18,6 +18,7 @@ imported sympy already. Each clock now starts after it.
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import textwrap
@@ -245,12 +246,18 @@ class TestTheCount:
 
 def _fresh(script: str) -> str:
     """Run *script* in a new process, one that has not imported sympy, and
-    return what it printed."""
+    return what it printed.
+
+    With the Jacobian term records off (issue #2354): the process reads the
+    suite's codegen cache, which a local run keeps, and a record an earlier run
+    left there would attach the terms without the derivation these tests time.
+    """
     out = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],
         capture_output=True,
         text=True,
         timeout=300,
+        env={**os.environ, "BNGSIM_JAC_TERMS_CACHE": "0"},
     )
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()

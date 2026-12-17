@@ -729,6 +729,11 @@ class NetworkModel:
         Whether a reaction's rate reads the clock, through time, a time-indexed table, or a function or derived parameter that does; a rate accessor is not the clock (issue #961). A model whose rates read none has a steady state to solve for.
         """
     @property
+    def read_walk_count(self) -> int:
+        """
+        Number of times this model walked its function bodies for what the SSA's rates and function groups read (issue #2349). The answers are kept until a body changes and shared with clones made before then, so an engine per batch row walks once in all.
+        """
+    @property
     def reported_species_indices(self) -> list[int]:
         """
         Issue #2018: the 0-based state entries a result reports as its species columns, in their order.
