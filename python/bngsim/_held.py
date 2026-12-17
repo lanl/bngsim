@@ -405,6 +405,8 @@ class _Build:
                     self.held_g[s.id] = _minus(a, z)
                 elif op in ("<", "<="):
                     self.held_g[s.id] = _minus(z, a)
+                else:
+                    self.held_g[s.id] = _minus(a, z)
             elif c in ("equal", "not_equal"):
                 self.held_g[s.id] = _minus(kids[0], kids[1])
             return b[0]

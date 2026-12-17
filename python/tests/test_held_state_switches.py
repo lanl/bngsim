@@ -1005,3 +1005,120 @@ end groups
         t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
     )
     assert np.asarray(ok.species)[-1, 1] == pytest.approx(20.0, rel=1e-7)
+
+
+# ── Review regressions (nested ==, transitive rateOf/deps, rateOf cache) ────
+
+
+def test_equality_wrapping_inner_state_switch_is_dependent():
+    """Compare('=='/'!=') wrapping an inner switch must become a HeldDependent,
+    not a CVODES root with a live if() residual."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        """\
+model eq_inner
+    X = 1.0
+    Y = 0.0
+    X' = -X
+    Y' = piecewise(2.0, piecewise(1.0, X < 0.5, 0.0) == 1.0, 1.0)
+end
+"""
+    )
+    sim = _sim(model)
+    assert len(sim._held._roots) == 1
+    assert len(sim._held._dependents) == 1
+    held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
+    live = bngsim.Simulator(model, method="ode").run(
+        t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-8, atol=1e-10
+    )
+
+
+def test_rateof_through_helper_function_is_rooted_and_crosses():
+    """A switch reading rateOf(X) through an assignment-rule helper function
+    must be rooted (not dropped as a dependent) and cross accurately."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        """\
+model rateof_via_func_cross
+    X = 1.0
+    Z = 0.0
+    v := rateOf(X)
+    X' = -X + 0.3 + 0.5 * time
+    Z' = piecewise(1.0, v < 0, 2.0)
+end
+"""
+    )
+    sim = _sim(model)
+    assert len(sim._held._roots) == 1
+    held = sim.run(t_span=(0.0, 3.0), n_points=11, **TIGHT)
+    live = bngsim.Simulator(model, method="ode").run(
+        t_span=(0.0, 3.0), n_points=11, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+def test_reverse_declared_dependent_function_chain_sorts_topologically():
+    """Chained dependent switches through functions declared in reverse order
+    must sort in topological order (inner before outer) and match live."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        """\
+model chain_deps_4
+    X = 1.0
+    Y = 0.0
+    f4 := piecewise(10.0, f3 > 5.0, 0.0)
+    f3 := piecewise(10.0, f2 > 5.0, 0.0)
+    f2 := piecewise(10.0, f1 > 0.5, 0.0)
+    f1 := piecewise(1.0, X < 0.5, 0.0)
+    X' = -X
+    Y' = f4
+end
+"""
+    )
+    sim = _sim(model)
+    # Dependents must be ordered inner -> outer: f1 before f2 before f3.
+    probes = [d.probe_expr for d in sim._held._dependents]
+    assert len(probes) == 3
+    assert "f1" in probes[0] and "f2" in probes[1] and "f3" in probes[2]
+    held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
+    live = bngsim.Simulator(model, method="ode").run(
+        t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+def test_rateof_plan_cache_invalidates_when_kinetic_param_changes():
+    """Changing a kinetic parameter that feeds rateOf(X) must invalidate the
+    held plan cache so the starting branch reflects the new ODE rate."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        """\
+model rateof_cache
+    k = 1.0
+    X = 1.0
+    Z = 0.0
+    X' = -k * X + 0.3
+    Z' = piecewise(1.0, rateOf(X) < 0, 2.0)
+end
+"""
+    )
+    sim = _sim(model)
+    sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
+    model.set_param("k", 0.1)
+    sim._held.sync_in()
+    plan = sim._held.plan(0.0, 2.0, [1.0, 0.0])
+    assert list(plan.branches) == [0.0]
+    held = sim.run(t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, method="ode").run(
+        t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )

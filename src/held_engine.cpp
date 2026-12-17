@@ -775,13 +775,17 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         }
     };
 
-    // Snapshot original slot values before classification.
+    // Snapshot original slot values (both rooted and dependent) before classification.
     std::vector<HeldFlip> orig_flips;
     for (const SurfaceTask &tk : tasks) {
         const HeldRoot &root = plan.roots[static_cast<std::size_t>(tk.surface)];
         for (const HeldRootSlot &sl : root.slots)
             orig_flips.push_back(HeldFlip{sl.slot, host.branch(sl.slot), sl.in_rhs, {}, {}});
     }
+    std::vector<double> orig_dep_vals;
+    orig_dep_vals.reserve(plan.dependents.size());
+    for (const HeldDependent &dep : plan.dependents)
+        orig_dep_vals.push_back(host.branch(dep.slot));
 
     std::vector<int> chosen_side(m, 0);
     std::vector<double> f(static_cast<std::size_t>(n), 0.0);
@@ -1031,9 +1035,16 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
     }
     host.flip(final_flips);
     bool dep_rhs = false;
-    const bool dep_changed = host.update_dependents(t, x, dep_rhs);
-    any_changed = any_changed || dep_changed;
-    rhs_changed = rhs_changed || dep_rhs;
+    host.update_dependents(t, x, dep_rhs);
+    for (std::size_t k = 0; k < plan.dependents.size(); ++k) {
+        const double nv = host.branch(plan.dependents[k].slot);
+        const double ov = orig_dep_vals[k];
+        if (!(nv == ov || (std::isnan(nv) && std::isnan(ov)))) {
+            any_changed = true;
+            if (plan.dependents[k].in_rhs)
+                rhs_changed = true;
+        }
+    }
     integ.parameters_changed();
     return any_changed;
 }
@@ -1137,32 +1148,26 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
     sweep_others();
 
     if (!tasks.empty()) {
-        bool cls_rhs = false;
-        const bool cls_changed =
-            classify_surfaces(integ, host, plan, t, x, tasks, cls_rhs, limit_f, has_limit);
-        any_changed = any_changed || cls_changed;
-        rhs_changed = rhs_changed || cls_rhs;
-        if (cls_changed)
-            root_changed = true;
-        // A root flip (e.g. mod_state's `b_mod`) can change another root's
-        // residual (`0.5 - (X - b_mod)`); sweep once more to settle dependents!
-        if (cls_changed) {
+        // A root flip (e.g. mod_state's `b_mod`) can move another root's
+        // residual (`0.5 - (X - b_mod)`); iterate until no new roots flip.
+        for (int pass = 0; pass <= nr && !tasks.empty(); ++pass) {
+            bool cls_rhs = false;
+            std::vector<double> lim_pass;
+            bool has_lim_pass = false;
+            const bool cls_changed =
+                classify_surfaces(integ, host, plan, t, x, tasks, cls_rhs, lim_pass, has_lim_pass);
+            any_changed = any_changed || cls_changed;
+            rhs_changed = rhs_changed || cls_rhs;
+            if (cls_changed)
+                root_changed = true;
+            if (has_lim_pass) {
+                limit_f = std::move(lim_pass);
+                has_limit = true;
+            }
+            if (!cls_changed)
+                break;
             tasks.clear();
             sweep_others();
-            if (!tasks.empty()) {
-                bool cls2_rhs = false;
-                std::vector<double> lim2;
-                bool has_lim2 = false;
-                if (classify_surfaces(integ, host, plan, t, x, tasks, cls2_rhs, lim2, has_lim2)) {
-                    any_changed = true;
-                    root_changed = true;
-                    rhs_changed = rhs_changed || cls2_rhs;
-                }
-                if (has_lim2) {
-                    limit_f = std::move(lim2);
-                    has_limit = true;
-                }
-            }
         }
     }
 

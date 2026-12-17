@@ -321,9 +321,14 @@ class HeldEngine:
             return None
         positions, reads_state = reads
         live = self.held._live
+        param_bytes = (
+            live.get_param_values().tobytes()
+            if live.uses_rateof
+            else live.get_param_values()[positions].tobytes()
+        )
         key: tuple = (
             struct.pack("dd", t_start, t_end),
-            live.get_param_values()[positions].tobytes(),
+            param_bytes,
             tuple(columns),
             int(n_ic),
         )
@@ -809,6 +814,7 @@ class HeldEngine:
                 "held.not_supported",
                 "switches='held' does not take steady_state=True yet. Leave switches out.",
             )
+        self._refresh_schedule()
         columns, ic = list(columns), list(ic)
         if columns or ic:
             if self._state_switches:
@@ -1150,6 +1156,57 @@ def _build_roots(core, held, schedule, slots_of):
                 out.add(n.name)
         return out
 
+    # Transitive name & time-dependency closure through held functions and
+    # derived parameters (so e.g. `v := rateOf(X)` or `h() = tgamma(Xobs)` or
+    # chained dependent functions `f3 -> f2 -> f1` are seen through calls).
+    trans_names_cache: dict[str, set[str]] = {}
+    trans_names_visiting: set[str] = set()
+    trans_time_cache: dict[str, bool] = {}
+    trans_time_visiting: set[str] = set()
+
+    def _body_of(nm: str) -> Node | None:
+        return held_func_bodies.get(nm) or held_derived_bodies.get(nm)
+
+    def _trans_names_of_sym(nm: str) -> set[str]:
+        if nm in trans_names_cache:
+            return trans_names_cache[nm]
+        if nm in trans_names_visiting:
+            return set()
+        trans_names_visiting.add(nm)
+        out: set[str] = {nm}
+        body = _body_of(nm)
+        if body is not None:
+            for sub in _names_in(body):
+                out.update(_trans_names_of_sym(sub))
+        trans_names_visiting.discard(nm)
+        trans_names_cache[nm] = out
+        return out
+
+    def _all_names_in(node: Node) -> set[str]:
+        out: set[str] = set()
+        for nm in _names_in(node):
+            out.update(_trans_names_of_sym(nm))
+        return out
+
+    def _trans_time_of_sym(nm: str) -> bool:
+        if nm in trans_time_cache:
+            return trans_time_cache[nm]
+        if nm in trans_time_visiting:
+            return False
+        trans_time_visiting.add(nm)
+        body = _body_of(nm)
+        res = False
+        if body is not None:
+            res = _contains_time(body) or any(_trans_time_of_sym(sub) for sub in _names_in(body))
+        trans_time_visiting.discard(nm)
+        trans_time_cache[nm] = res
+        return res
+
+    def _contains_time_transitive(node: Node) -> bool:
+        if _contains_time(node):
+            return True
+        return any(_trans_time_of_sym(nm) for nm in _names_in(node))
+
     def _diff_time(node: Node) -> Node:
         if not _contains_time(node):
             return _ZERO
@@ -1303,13 +1360,16 @@ def _build_roots(core, held, schedule, slots_of):
         s = table[sl.switch]
         g_node = held.held_residuals.get(s.id, s.residual)
         gx_map, gt_node = _expr_grad(g_node)
-        has_time = not _is_num(gt_node, 0.0) or _contains_time(g_node)
-        # Only classify as a pure HeldDependent if g_node reads no state or
-        # rateOf(...) symbols (e.g. SBML `rate_of__x8` has empty gx_map because
-        # it is an evaluator RHS symbol rather than an observable, yet still
-        # varies continuously with state and must be rooted).
-        g_names = _names_in(g_node)
-        reads_external_state = any(nm not in param_set and nm not in func_names for nm in g_names)
+        has_time = not _is_num(gt_node, 0.0) or _contains_time_transitive(g_node)
+        # Only classify as a pure HeldDependent if g_node (transitively through
+        # helper functions and derived parameters) reads no state, time, or
+        # rateOf(...) symbols (e.g. SBML `v := rateOf(X)` or `tgamma(Xobs)` has
+        # empty gx_map yet still varies continuously with state and must be
+        # rooted).
+        all_g_names = _all_names_in(g_node)
+        reads_external_state = any(
+            nm not in param_set and nm not in func_names for nm in all_g_names
+        )
         if not gx_map and not has_time and not reads_external_state:
             dep_entries[k] = (bool(s.in_rhs), _dependent_probe(s, g_node))
             continue
@@ -1380,9 +1440,9 @@ def _build_roots(core, held, schedule, slots_of):
             return
         dep_visiting.add(k)
         _, pnode = dep_entries[k]
-        for nm in sorted(_names_in(pnode)):
+        for nm in sorted(_all_names_in(pnode)):
             other = slot_name_to_idx.get(nm)
-            if other is not None and other in dep_entries:
+            if other is not None and other != k and other in dep_entries:
                 _visit_dep(other)
         dep_visiting.discard(k)
         dep_visited.add(k)

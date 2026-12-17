@@ -9512,22 +9512,28 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         const int m = roots_->n_cvode_roots;
         const int n_pts = held::kHeldScreenPoints;
 
-        // Sample all roots once at each of the n_pts evenly spaced interior times.
-        std::vector<double> t_pts(static_cast<std::size_t>(n_pts + 2));
-        std::vector<std::vector<double>> g_pts(static_cast<std::size_t>(n_pts + 2));
-        t_pts[0] = t_a;
-        g_pts[0] = g_prev_;
-        t_pts[static_cast<std::size_t>(n_pts + 1)] = t_b;
-        g_pts[static_cast<std::size_t>(n_pts + 1)] = g_cur_;
+        // Sample all roots once at each strictly interior point (deduplicating
+        // sub-ulp intervals so bisection never runs on a zero-width bracket).
+        std::vector<double> t_pts;
+        t_pts.reserve(static_cast<std::size_t>(n_pts + 2));
+        std::vector<std::vector<double>> g_pts;
+        g_pts.reserve(static_cast<std::size_t>(n_pts + 2));
+        t_pts.push_back(t_a);
+        g_pts.push_back(g_prev_);
 
         for (int p = 1; p <= n_pts; ++p) {
             const double frac = static_cast<double>(p) / static_cast<double>(n_pts + 1);
             const double tp = t_a + frac * (t_b - t_a);
-            t_pts[static_cast<std::size_t>(p)] = tp;
-            g_pts[static_cast<std::size_t>(p)].assign(static_cast<std::size_t>(m),
-                                                      std::numeric_limits<double>::quiet_NaN());
-            eval_dky_roots(mem, tp, g_pts[static_cast<std::size_t>(p)]);
+            if (!(tp > t_pts.back() && tp < t_b))
+                continue;
+            t_pts.push_back(tp);
+            g_pts.emplace_back(static_cast<std::size_t>(m),
+                               std::numeric_limits<double>::quiet_NaN());
+            eval_dky_roots(mem, tp, g_pts.back());
         }
+        t_pts.push_back(t_b);
+        g_pts.push_back(g_cur_);
+        const int n_int = static_cast<int>(t_pts.size()) - 2;
 
         struct Cand {
             double t;
@@ -9546,12 +9552,14 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
 
             if (g0 == 0.0) {
                 // Parked at t_a: look for first point where g leaves 0 onto the wrong side.
-                for (int p = 1; p <= n_pts + 1; ++p) {
+                for (int p = 1; p <= n_int + 1; ++p) {
                     const double gp = g_pts[static_cast<std::size_t>(p)][uj];
                     if (roots_->is_wrong_side(j, gp)) {
-                        const double t_loc =
+                        double t_loc =
                             bisect_parked_exit(mem, j, t_pts[static_cast<std::size_t>(p - 1)],
                                                t_pts[static_cast<std::size_t>(p)], root_tol);
+                        if (t_loc <= t_a && t_b > t_a)
+                            t_loc = std::nextafter(t_a, t_b);
                         int surf = -1, bnd = 0;
                         roots_->decode_cvode_slot(j, surf, bnd);
                         if (surf >= 0) {
@@ -9574,15 +9582,16 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             int min_p = -1;
             double min_abs = std::numeric_limits<double>::infinity();
 
-            for (int p = 1; p <= n_pts; ++p) {
+            for (int p = 1; p <= n_int; ++p) {
                 const double gp = g_pts[static_cast<std::size_t>(p)][uj];
                 if (!std::isfinite(gp))
                     continue;
                 if (gp * s0 <= 0.0) {
                     const double g_lo = g_pts[static_cast<std::size_t>(p - 1)][uj];
-                    const double t_loc =
-                        bisect_sign(mem, j, t_pts[static_cast<std::size_t>(p - 1)],
-                                    t_pts[static_cast<std::size_t>(p)], g_lo, root_tol);
+                    double t_loc = bisect_sign(mem, j, t_pts[static_cast<std::size_t>(p - 1)],
+                                               t_pts[static_cast<std::size_t>(p)], g_lo, root_tol);
+                    if (t_loc <= t_a && t_b > t_a)
+                        t_loc = std::nextafter(t_a, t_b);
                     int surf = -1, bnd = 0;
                     roots_->decode_cvode_slot(j, surf, bnd);
                     if (surf >= 0) {
@@ -9618,7 +9627,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                     for (int it = 0; it < held::kHeldScreenGolden; ++it) {
                         if (fc <= 0.0 || fd <= 0.0) {
                             const double t_cross = fc <= 0.0 ? c : d;
-                            const double t_loc = bisect_sign(mem, j, a, t_cross, g_left, root_tol);
+                            double t_loc = bisect_sign(mem, j, a, t_cross, g_left, root_tol);
+                            if (t_loc <= t_a && t_b > t_a)
+                                t_loc = std::nextafter(t_a, t_b);
                             int surf = -1, bnd = 0;
                             roots_->decode_cvode_slot(j, surf, bnd);
                             if (surf >= 0) {
@@ -9821,19 +9832,26 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         impl_.model.update_observables(x);
         impl_.model.evaluate_functions(t);
         auto &eval = impl_.model.evaluator();
+        const std::size_t nd = roots_->plan->dependents.size();
         bool any = false;
-        for (std::size_t k = 0; k < roots_->plan->dependents.size(); ++k) {
-            const HeldDependent &dep = roots_->plan->dependents[k];
-            const double val = eval.evaluate(roots_->dep_probe_ids[k]);
-            double &cur = branches_[static_cast<std::size_t>(dep.slot)];
-            if (!(val == cur || (std::isnan(val) && std::isnan(cur)))) {
-                cur = val;
-                any = true;
-                if (dep.in_rhs)
-                    rhs_changed = true;
-                impl_.model.set_branch_values(branches_);
-                impl_.model.evaluate_functions(t);
+        for (std::size_t pass = 0; pass < nd; ++pass) {
+            bool pass_changed = false;
+            for (std::size_t k = 0; k < nd; ++k) {
+                const HeldDependent &dep = roots_->plan->dependents[k];
+                const double val = eval.evaluate(roots_->dep_probe_ids[k]);
+                double &cur = branches_[static_cast<std::size_t>(dep.slot)];
+                if (!(val == cur || (std::isnan(val) && std::isnan(cur)))) {
+                    cur = val;
+                    any = true;
+                    pass_changed = true;
+                    if (dep.in_rhs)
+                        rhs_changed = true;
+                    impl_.model.set_branch_values(branches_);
+                    impl_.model.evaluate_functions(t);
+                }
             }
+            if (!pass_changed)
+                break;
         }
         return any;
     }
@@ -10116,7 +10134,7 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
             << " both flows point into the surface of ";
         for (std::size_t k = 0; k < slots.size(); ++k)
             msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
-        msg << ". Leave switches out until sliding mode support lands (#2057).";
+        msg << ". Leave switches out until sliding mode support lands.";
         throw SolverFailure(msg.str(), "held_slide");
     }
 
