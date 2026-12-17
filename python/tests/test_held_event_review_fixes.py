@@ -198,30 +198,35 @@ def test_a_switch_time_in_a_state_crossings_band_is_refused_past_an_event_stop(e
 
 @pytest.mark.parametrize("op", [">", ">="])
 def test_a_leg_that_ends_on_a_time_trigger_fires_it_once(op):
-    """``at (time > 5)``, one leg to 5 and the next from 5. The first leg
-    fires the strict trigger on its last instant; the second found it false at
-    5 (5 > 5) and fired it again just after: A(10) came back 1.2131 for
-    e^-0.5 = 0.6065."""
+    """``at (time > 5)``, one leg to 5 and the next from 5. The plan fired the
+    strict trigger at 5, on the first leg's last instant, where it is false;
+    the second leg found it false at 5 and fired it again just after: A(10)
+    came back 1.2131 for e^-0.5 = 0.6065. It fires once, just after 5, in the
+    second leg (``>=`` at 5, in the first), as on today's engine."""
     text = f"species A; A = 0; dose = 1\nJ0: A -> ; 0.1*A\nE1: at (time {op} 5): A = A + dose\n"
-    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode", switches="held")
-    sim.run(sample_times=[0.0, 5.0], rtol=1e-10, atol=1e-12)
-    out = sim.run(sample_times=[5.0, 10.0], start="live", rtol=1e-10, atol=1e-12)
-    assert out.species[-1, 0] == pytest.approx(math.exp(-0.5), rel=1e-8)
+    for switches in ("held", "live"):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_antimony_string(text), method="ode", switches=switches
+        )
+        first = sim.run(sample_times=[0.0, 5.0], rtol=1e-10, atol=1e-12)
+        out = sim.run(sample_times=[5.0, 10.0], start="live", rtol=1e-10, atol=1e-12)
+        assert first.species[-1, 0] == (0.0 if op == ">" else 1.0), switches
+        assert out.species[-1, 0] == pytest.approx(math.exp(-0.5), rel=1e-8), switches
 
 
 def test_a_leg_that_ends_on_a_time_trigger_whose_threshold_moved_fires_it_later():
-    """Control. The threshold moved to 7 between the legs: the carried rise at
-    5 is not this trigger's, and it fires at 7."""
+    """Control. The threshold moved to 7 between the legs: the first leg did
+    not fire ``time > 5`` (false at 5), and the trigger fires at 7 alone."""
     text = (
         "species A; A = 0; dose = 1; te = 5\nJ0: A -> ; 0.1*A\nE1: at (time > te): A = A + dose\n"
     )
-    model = bngsim.Model.from_antimony_string(text)
-    sim = bngsim.Simulator(model, method="ode", switches="held")
-    sim.run(sample_times=[0.0, 5.0], rtol=1e-10, atol=1e-12)
-    model.set_param("te", 7.0)
-    out = sim.run(sample_times=[5.0, 10.0], start="live", rtol=1e-10, atol=1e-12)
-    want = math.exp(-0.5) + math.exp(-0.3)
-    assert out.species[-1, 0] == pytest.approx(want, rel=1e-8)
+    for switches in ("held", "live"):
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, method="ode", switches=switches)
+        sim.run(sample_times=[0.0, 5.0], rtol=1e-10, atol=1e-12)
+        model.set_param("te", 7.0)
+        out = sim.run(sample_times=[5.0, 10.0], start="live", rtol=1e-10, atol=1e-12)
+        assert out.species[-1, 0] == pytest.approx(math.exp(-0.3), rel=1e-8), switches
 
 
 @pytest.mark.parametrize(

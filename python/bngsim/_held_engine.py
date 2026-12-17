@@ -201,6 +201,7 @@ class HeldEngine:
         self.source = model
         self.held = held
         self._n_events = int(core.n_events)
+        self._event_ids: list[str] | None = None
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
@@ -327,7 +328,7 @@ class HeldEngine:
             )
         return key
 
-    def _work_out(self, t_start, t_end, y, check, columns, n_ic, start):
+    def _work_out(self, t_start, t_end, y, check, columns, n_ic, start, at_run_start=True):
         """The plan of a run, worked out (:meth:`plan`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
@@ -489,6 +490,9 @@ class HeldEngine:
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
+        # Fires a strict trigger moved to a double after its crossing, with
+        # the crossing: their order against what else happens at the crossing.
+        moved_fires: list[tuple[float, HeldEventStop]] = []
         if ne > 0:
             ev_on_end = [
                 ei
@@ -497,6 +501,8 @@ class HeldEngine:
             ]
             beyond_ev = self._after_end_events(live, y, t_start, t_end, ev_on_end)
             ev_probes = self.held.event_probes
+            if (columns or n_ic) and at_run_start:
+                self._refuse_start_crossings(live, y, t_start, columns, n_ic, start, probe)
             for ei in range(ne):
                 ts = ev_times[ei]
                 is_sched = self._event_meta[ei].is_scheduled
@@ -515,6 +521,19 @@ class HeldEngine:
                     if first_val != val_start:
                         t_plus = math.nextafter(t_start, math.inf)
                         if t_plus <= t_end and (not ts or t_plus < ts[0]):
+                            # A strict trigger that turns true just after the
+                            # start (`time > T` in a run from T) fires there. At
+                            # the run's start a column that moves its crossing
+                            # at T is refused (:meth:`_refuse_start_crossings`);
+                            # a replan from T, where another event fired, has the
+                            # run pass through the crossing, and refuses such a
+                            # column at the fire, where the two events' order is
+                            # not read here.
+                            start_tau = (
+                                self._replan_start_tau(live, y, t_start, ei, columns, n_ic, start)
+                                if (columns or n_ic) and not at_run_start
+                                else []
+                            )
                             event_changes.setdefault(t_plus, []).append(
                                 HeldEventStop(
                                     ei,
@@ -522,7 +541,7 @@ class HeldEngine:
                                     first_val,
                                     False,
                                     first_val,
-                                    [],
+                                    start_tau,
                                 )
                             )
                     prev_val = first_val
@@ -573,7 +592,35 @@ class HeldEngine:
                                 fires_after = probe(t, p_idx) > 0.5
                             else:
                                 fires_after = not prev_val
+                            before = prev_val
                             prev_val = fires_after
+                            # The trigger at the crossing itself can differ from
+                            # the open interval after it: `time > 5` is false at
+                            # 5 and fires just after it, so the row at 5 is
+                            # before the event, as in today's engine;
+                            # `(time % 12) == 0` is true at 12 alone and fires
+                            # there. The run takes the value at the crossing
+                            # there, where it changes, and the value after it a
+                            # double later. A crossing a clock's rounding from
+                            # where a replan starts is the crossing the run has
+                            # just taken, seen again from the integrated clock:
+                            # it keeps its one stop.
+                            at_val = probe(t, p_idx) > 0.5
+                            echo = clocks and _within_clock_rounding(at(t), at(t_start))
+                            if at_val != fires_after and not echo:
+                                if at_val != before:
+                                    event_changes.setdefault(t, []).append(
+                                        HeldEventStop(ei, False, is_strict, False, at_val, tau)
+                                    )
+                                t_after = math.nextafter(t, math.inf)
+                                if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
+                                    after_stop = HeldEventStop(
+                                        ei, False, False, False, fires_after, tau
+                                    )
+                                    event_changes.setdefault(t_after, []).append(after_stop)
+                                    if fires_after and (columns or n_ic):
+                                        moved_fires.append((t, after_stop))
+                                continue
                     event_changes.setdefault(t, []).append(
                         HeldEventStop(
                             ei,
@@ -604,6 +651,29 @@ class HeldEngine:
                                     tau,
                                 )
                             )
+
+        # A fire moved a double past its crossing comes after a switch that
+        # flips at the crossing, or an event that fires there. A column that
+        # moves the two apart moves one past the other, where the order is
+        # no longer this one: its τ is NaN there, which the run refuses.
+        n_cols = len(columns) + n_ic
+        for t, stop in moved_fires:
+            own = list(stop.tau) or [0.0] * n_cols
+            others: list[list[float]] = [
+                _tau(moves[k].get(t)) or [0.0] * n_cols for k, _ in changes.get(t, ())
+            ]
+            others += [
+                list(o.tau) or [0.0] * n_cols
+                for o in event_changes.get(t, ())
+                if o.event_idx != stop.event_idx and (o.reads_state or o.fires_after)
+            ]
+            if not others:
+                continue
+            for c in range(n_cols):
+                if any(len(o) != n_cols or not _same(o[c], own[c]) for o in others):
+                    own[c] = math.nan
+            if any(math.isnan(v) for v in own):
+                stop.tau = own
 
         instants = []
         check()
@@ -752,6 +822,114 @@ class HeldEngine:
             out.append(er)
         return out
 
+    def _refuse_start_crossings(self, live, y, t_start, columns, n_ic, start, probe) -> None:
+        """Refuse each column that moves a scheduled trigger's crossing at the
+        run's start itself, where the trigger turns there (`time > tau`,
+        `time >= tau`, tau = t_start). Moved later, the event fires later;
+        moved earlier, the trigger starts on the far side of its threshold,
+        where the event fires at the start or not at all, as the trigger's
+        initial value says. The time it fires has no derivative there."""
+        ev_probes = self.held.event_probes
+        wanted = frozenset(
+            sid
+            for sid, eis in self._switch_to_events.items()
+            if any(self._event_meta[ei].is_scheduled for ei in eis)
+        )
+        if not wanted:
+            return
+        before = math.nextafter(t_start, -math.inf)
+        ev = self.schedule.evaluate(
+            live,
+            before,
+            t_start,
+            t_ref=t_start,
+            state=y,
+            sens_params=columns,
+            include_non_rhs=True,
+            include_triggers=True,
+            include_touches=True,
+            switch_ids=wanted,
+        )
+        names = [*columns, *(f"initial value {i}" for i in range(n_ic))]
+        refused: dict[str, set[str]] = {}
+        for c in ev.crossings:
+            if c.where != "event trigger" or float(c.time) != t_start:
+                continue
+            tau = _crossing_tau(c, columns, n_ic, start)
+            moving = [names[j] for j, v in enumerate(tau) if v != 0.0]
+            if not moving:
+                continue
+            for ei in self._switch_to_events.get(c.switch_id, ()):
+                p_idx = ev_probes[ei] if ei < len(ev_probes) else -1
+                if not self._event_meta[ei].is_scheduled or p_idx < 0:
+                    continue
+                seen = {
+                    probe(t, p_idx) > 0.5
+                    for t in (before, t_start, math.nextafter(t_start, math.inf))
+                }
+                if len(seen) > 1:
+                    refused.setdefault(self._event_label(ei), set()).update(moving)
+        if refused:
+            from ._exceptions import SensitivityRefusedForParametersError
+
+            params = sorted({p for ps in refused.values() for p in ps})
+            events = ", ".join(f"'{e}'" for e in sorted(refused))
+            raise SensitivityRefusedForParametersError(
+                f"Forward sensitivity is refused for {', '.join(params)}: the trigger of event "
+                f"{events} crosses its threshold at the run's start, t={t_start!r}, and "
+                f"{'these parameters move' if len(params) > 1 else 'this parameter moves'} "
+                "that crossing. Moved later, the event fires later; moved earlier, the "
+                "trigger starts past its threshold, where the event fires at the start or "
+                "not at all. The time it fires has no derivative there. Start the run "
+                "before or after the crossing, or drop these parameters.",
+                code="sens.refused_for_parameters",
+                details={"parameters": params, "t": t_start},
+            )
+
+    def _replan_start_tau(self, live, y, t_start, ei, columns, n_ic, start) -> list[float]:
+        """The τ of a fire just after a replan's start, of scheduled event
+        ``ei`` whose crossing is the start itself, where an event that fired
+        there moved the schedule: its crossing's τ, NaN in each column that
+        moves another crossing there apart from it (the fire comes after
+        them, and such a column swaps them), which the run refuses."""
+        own_ids = frozenset(sid for sid, eis in self._switch_to_events.items() if ei in eis)
+        if not own_ids:
+            return []
+        ev = self.schedule.evaluate(
+            live,
+            math.nextafter(t_start, -math.inf),
+            t_start,
+            t_ref=t_start,
+            state=y,
+            sens_params=columns,
+            include_non_rhs=True,
+            include_triggers=True,
+            include_touches=True,
+        )
+        own: list[tuple[float, ...]] = []
+        others: list[tuple[float, ...]] = []
+        for c in ev.crossings:
+            if float(c.time) != t_start:
+                continue
+            rate = _crossing_tau(c, columns, n_ic, start)
+            (own if c.switch_id in own_ids else others).append(rate)
+        if not own:
+            return []
+        n_cols = len(columns) + n_ic
+        full = list(_tau(own)) or [0.0] * n_cols
+        for j in range(n_cols):
+            if any(not _same(o[j], full[j]) for o in others):
+                full[j] = math.nan
+        return full if any(v != 0.0 for v in full) else []
+
+    def _event_label(self, ei: int) -> str:
+        if self._event_ids is None:
+            from ._switch_table import ModelText
+
+            self._event_ids = [ev.id for ev in ModelText.of(self.source._core).events]
+        ids = self._event_ids
+        return (ids[ei] if ei < len(ids) else "") or f"event {ei}"
+
     def _after_end_events(self, live, y, t_start, t_end, ev_indices) -> dict[int, float]:
         """For each scheduled event in ``ev_indices``, its next trigger crossing
         after ``t_end``, or a time after ``t_end`` with none in between."""
@@ -834,6 +1012,7 @@ class HeldEngine:
             columns if with_future else (),
             n_ic if with_future else 0,
             start_clocks,
+            at_run_start=False,
         )
         moved_slots = sorted(
             {
@@ -2172,6 +2351,13 @@ def _build_roots(core, held, schedule, slots_of):
             needs_root = has_state_sw or has_time_root_sw or reads_non_clock or bare_time
             if needs_root and trig_tree is not None:
                 g_node, is_eq = _extract_event_residual(trig_tree)
+                if is_eq:
+                    # An equality of integrated state (`x == 2`) almost never
+                    # holds at a double: today's engine reads it where the run
+                    # stops and does not fire it where x passes 2, and the
+                    # events guide says so. Read the trigger itself, not a
+                    # residual whose crossing is taken for the equality.
+                    g_node, is_eq = None, False
                 er = HeldEventRoot()
                 er.event_idx = ei
                 er.reads_state = has_state_sw or reads_non_clock

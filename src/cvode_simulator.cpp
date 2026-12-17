@@ -10337,6 +10337,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
           trigger_was_true(static_cast<std::size_t>(n_events_), false),
           trigger_changed_at(static_cast<std::size_t>(n_events_),
                              -std::numeric_limits<double>::infinity()),
+          fell_in_batch_at(static_cast<std::size_t>(n_events_),
+                           -std::numeric_limits<double>::infinity()),
           start_hold(static_cast<std::size_t>(n_events_), 0),
           flat_start(static_cast<std::size_t>(n_events_), 0),
           held_residual(static_cast<std::size_t>(n_events_), 0.0),
@@ -10489,13 +10491,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const bool now_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
             if (now_true && !trigger_was_true[ui])
                 t0_firing.push_back(i);
-            // A strict trigger on the time that the leg before fired on its
-            // last instant (`time > 5`, the leg ending at 5): false here and
-            // true just after, and its rise is already taken. The plan's stop
-            // just after t0 finds it true and does not fire it again.
-            const bool rise_taken = carry != nullptr && trigger_was_true[ui] && !now_true &&
-                                    event_is_scheduled_[ui] && read_trigger_at_t_plus(i, t0, x);
-            trigger_was_true[ui] = now_true || rise_taken;
+            trigger_was_true[ui] = now_true;
         }
         return !t0_firing.empty() || t0 >= earliest_pending();
     }
@@ -10792,6 +10788,17 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         }
                     } else {
                         now_true = st->fires_after;
+                        // A trigger that fell on what a batch wrote and rises
+                        // again within one instant of it fell by its clock's
+                        // rounding alone: an event that set its clock to its
+                        // value at the trigger (`at 2 after (S >= 1.5),
+                        // fromTrigger=true: S = S`, SBML 01798) set it to the
+                        // threshold, where the trigger holds, a rounding error
+                        // short of it. It holds still and does not fire again.
+                        if (now_true && !trigger_was_true[ui] &&
+                            std::isfinite(fell_in_batch_at[ui]) &&
+                            one_switch_instant(t_now, fell_in_batch_at[ui]))
+                            trigger_was_true[ui] = true;
                     }
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
@@ -11498,6 +11505,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const auto ui = static_cast<std::size_t>(ei);
             if (trigger_was_true[ui] != prev[ui])
                 trigger_changed_at[ui] = t_now;
+            if (trigger_was_true[ui] && !prev[ui])
+                fell_in_batch_at[ui] = t_now;
             trigger_was_true[ui] = prev[ui];
         }
         // Equality-triggered rooted events re-arm immediately if crossing cleanly through 0.
@@ -11606,6 +11615,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 risers.push_back(ei);
             if (trigger_was_true[ui] != now_true)
                 trigger_changed_at[ui] = t_now;
+            if (trigger_was_true[ui] && !now_true)
+                fell_in_batch_at[ui] = t_now;
             trigger_was_true[ui] = now_true;
         }
         if (lapsed && !pending_events_.empty()) {
@@ -11759,6 +11770,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::mt19937_64 event_rng_;
     std::vector<bool> trigger_was_true;
     std::vector<double> trigger_changed_at;
+    // Where each trigger last fell on what a batch of events wrote, not on
+    // a crossing of its own (-inf where it has not).
+    std::vector<double> fell_in_batch_at;
     std::vector<char> start_hold;
     std::vector<char> flat_start;
     std::vector<double> held_residual;
@@ -25585,16 +25599,28 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 // of single steps, ends the ladder.
                 if (t_now_ <= t_before || ++single_steps_ >= impl_.max_steps) {
                     rung_ = rungs_.size();
-                    continue;
+                } else {
+                    bool crossed = false;
+                    while (rung_ < rungs_.size() && rungs_[rung_] <= t_now_ + 1e-15) {
+                        ++rung_;
+                        crossed = true;
+                    }
+                    sunrealtype t_tmp;
+                    if (crossed && CVodeGetSens(mem_, &t_tmp, sens_.yS.arr) == CV_SUCCESS)
+                        impl_.refresh_sens_error_floor(mem_, t_now_, y_, data_, sens_, n_);
                 }
-                bool crossed = false;
-                while (rung_ < rungs_.size() && rungs_[rung_] <= t_now_ + 1e-15) {
-                    ++rung_;
-                    crossed = true;
+                // The step after a stop can outrun the one CVODES reported
+                // next: it reports the step it cut to land on the stop. A
+                // single step that passes the target leaves the state at its
+                // end; the state at the target is read from the step, as
+                // CV_NORMAL reads it (the columns are, in sensitivities()).
+                if (t_now_ > target) {
+                    if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS)
+                        throw std::runtime_error(
+                            "CVODES could not read the state at t=" + std::to_string(target) +
+                            " inside the step that passed it");
+                    break;
                 }
-                sunrealtype t_tmp;
-                if (crossed && CVodeGetSens(mem_, &t_tmp, sens_.yS.arr) == CV_SUCCESS)
-                    impl_.refresh_sens_error_floor(mem_, t_now_, y_, data_, sens_, n_);
                 continue;
             }
             if (t_now_ >= target - 1e-12)
