@@ -29,6 +29,7 @@ import warnings
 import bngsim
 import numpy as np
 import pytest
+from bngsim._seed import derived_seeds
 
 scipy_stats = pytest.importorskip("scipy.stats")
 
@@ -265,10 +266,10 @@ def test_an_ode_batch_seeds_each_point_from_its_seed():
     uses run()'s default."""
     m = _clock_model()
     sim = bngsim.Simulator(m, method="ode")
-    rows = [
-        _y(r)
-        for r in sim.run_batch(t_span=(0.0, 1.5), n_points=2, params=[{"k": 1.0}] * 3, seed=4)
-    ]
+    batch = sim.run_batch(t_span=(0.0, 1.5), n_points=2, params=[{"k": 1.0}] * 3, seed=4)
+    rows = [_y(r) for r in batch]
+    # Each row reports the seed its stream took, as a stochastic row does.
+    assert [r.seed for r in batch] == list(derived_seeds(4, 3))
     alone = _y(
         bngsim.Simulator(m, method="ode").run(
             start="initial", t_span=(0.0, 1.5), n_points=2, seed=4
@@ -316,7 +317,8 @@ def _ties():
 def test_a_model_without_a_draw_breaks_its_ties_as_before():
     """Oracle: the default seed's tie order, which every unseeded run of a
     model without a draw keeps (as before the draws), so repeated runs, a run
-    from a state set back by hand and an unseeded scan all agree."""
+    from a state set back by hand, and a scan or a batch, seeded or not, all
+    agree; an ODE batch row of such a model reports no seed, as before."""
     m = _ties()
     sim = bngsim.Simulator(m, method="ode")
 
@@ -336,6 +338,15 @@ def test_a_model_without_a_draw_breaks_its_ties_as_before():
     m.reset()
     scan = [x(r) for r in sim.parameter_scan("k", [1.0] * 3, t_span=(0.0, 6.5), n_points=2)]
     assert scan == [alone] * 3
+    # Seeds 4 and 5 give these six ties other orders (x = 11 and 12 at a
+    # point) when they reach the stream; here they must not.
+    for seed in (4, 5):
+        m.reset()
+        scan = sim.parameter_scan("k", [1.0] * 3, t_span=(0.0, 6.5), n_points=2, seed=seed)
+        assert [x(r) for r in scan] == [alone] * 3
+        batch = sim.run_batch(t_span=(0.0, 6.5), n_points=2, params=[{"k": 1.0}] * 3, seed=seed)
+        assert [x(r) for r in batch] == [alone] * 3
+        assert [r.seed for r in batch] == [None] * 3
 
 
 def test_an_unseeded_ode_scan_of_a_model_that_draws_repeats():

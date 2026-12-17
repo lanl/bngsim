@@ -7900,9 +7900,12 @@ class Simulator:
         # for any future hybrid path; the value is simply ignored when
         # method='ode' on the per-sim path.
         base_seed = _resolve_seed(seed) if self._method != "ode" else 0
-        if self._method == "ode" and seed is not None:
-            # The rows' event streams (issue #2351): derived from the seed as a
-            # stochastic batch's are; unset, every row uses run()'s default.
+        # The rows' event streams (issue #2351): for a model that draws, derived
+        # from the seed as a stochastic batch's are; unset, or for a model
+        # without a draw (whose rows break ties as before), every row uses
+        # run()'s default.
+        seed_rows = self._method != "ode" or (seed is not None and self._model._core.events_draw)
+        if self._method == "ode" and seed_rows:
             base_seed = _check_seed(seed)
 
         # Every row starts from the initial conditions (a clone's reset()), as
@@ -7935,7 +7938,7 @@ class Simulator:
         # Each row's seed, derived from the base (issue #1365), before any row
         # runs, so a thread draws the same seed for a row as the sequential path.
         # An ODE row reads none.
-        if self._method != "ode" or seed is not None:
+        if seed_rows:
             row_seeds = derived_seeds(base_seed, n_sims)
         else:
             row_seeds = [_DEFAULT_EVENT_SEED] * n_sims
@@ -9273,11 +9276,12 @@ class Simulator:
 
         base_seed = _resolve_seed(seed) if self._method != "ode" else 0
         # Point i's seed, derived from the base (issue #1365). An ODE point's
-        # seeds its event stream (issue #2351); unset, every point takes the
-        # default, as run_batch's rows do.
+        # seeds its event stream for a model that draws (issue #2351); unset,
+        # or for a model without a draw, every point takes the default, as
+        # run_batch's rows do.
         if self._method != "ode":
             scan_seeds = derived_seeds(base_seed, len(values))
-        elif seed is not None:
+        elif seed is not None and self._model._core.events_draw:
             scan_seeds = derived_seeds(_check_seed(seed), len(values))
         else:
             scan_seeds = [_DEFAULT_EVENT_SEED] * len(values)
@@ -9753,7 +9757,7 @@ class Simulator:
             raise SimulationError(f"Batch simulation {index} failed: {e}") from e
 
         result = Result(core_result)
-        if self._method != "ode" or clone._core.n_events > 0:
+        if self._method != "ode" or clone._core.events_draw:
             result._seed = row_seed
         if self._method in ("ssa", "psa"):
             # run() and run_replicates warn per result; a batch row rounded or

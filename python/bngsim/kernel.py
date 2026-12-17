@@ -44,7 +44,9 @@ Example
 
 Advancing a model step-wise through the kernel reproduces a single standalone
 ``Simulator.run`` over the same horizon (to integrator tolerance); see
-``python/tests/test_kernel.py``.
+``python/tests/test_kernel.py``. The exception is a model whose events draw
+(``distrib_*``, issue #2351): each step draws anew from its own seed, so the
+draws differ from one run's.
 """
 
 from __future__ import annotations

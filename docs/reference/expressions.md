@@ -188,12 +188,16 @@ run keeps for its events: SSA and PSA seed it from the run's `seed`, ODE from
 on the same build. The stream that picks reactions is not touched, so a model
 without a draw runs as it did before. An ODE run with no `seed` of a model that
 draws, continuing the model's state (a `run_until` or `ReactionKernel.advance` step, or a later
-`run()`) continues the stream from where the last ODE run left it, so each step
-draws anew; `Model.reset()` or `start="initial"` starts it again from the
-default. A run given a `seed` starts the stream from that seed, so two legs
-given the same seed draw the same numbers. In `run_batch` and `parameter_scan`
-each point's stream is seeded from `seed` as for SSA; with none, every point
-uses the default.
+`run()`), takes a seed derived from the last ODE run's, so each step draws
+anew; the steps do not draw the numbers one run over the whole span draws.
+`Model.reset()` or `start="initial"` starts again from the default. A run given
+a `seed` starts the stream from that seed, so two legs given the same seed draw
+the same numbers. `Model.clone()`, `Simulator.snapshot()` and `restore()` keep
+the stream's place, and a `parameter_scan` leaves it where it was. In
+`run_batch` and `parameter_scan` of a model that draws, each point's stream is
+seeded from `seed` as for SSA; with none, every point uses the default. An ODE
+batch or scan of a model without a draw breaks its event ties with the default
+seed whatever its `seed`, as before.
 
 A draw anywhere else (a rate law, a function, an initial value, a rule, or an
 event's trigger, delay or priority) is refused when the model is built, with
@@ -202,7 +206,8 @@ have no one value to draw. Sensitivities of a model with a draw are refused.
 Arguments outside a distribution's domain, such as a negative `stdev`, stop the
 run with an error naming the call, as do binomial trials, a gamma shape or
 chi-square degrees of freedom above 2^48, a Poisson rate above 2^53, and a draw
-that overflows to an infinity. The SBML loader does not yet read
+that overflows to an infinity. (The caps are where the samplers of the
+macOS build were measured to keep their spread.) The SBML loader does not yet read
 `distrib` annotations.
 
 ## Logical Operators
