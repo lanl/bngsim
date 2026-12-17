@@ -846,21 +846,22 @@ end groups
 
 def test_pin_kHeldScreenPoints(tmp_path):
     """Pins ``kHeldScreenPoints`` (= 15 in src/held_engine.hpp): a multi-window
-    oscillatory root_on_t switch whose crests are narrower than a single ODE
-    step (same sign at both step endpoints and multiple crests per step, so
-    fewer interior screen points miss crests)."""
-    # g(t) = sin(16*t) - 0.9: 5 crests inside [0, 2], each of width
-    # (pi - 2*arcsin(0.9)) / 16 ≈ 0.0564. With a single constant-ODE step
-    # spanning [0, 2], 15 interior points catch every crest.
+    quasi-periodic ``root_on_t`` switch whose crests are wider than ``2.0 / 16``
+    but narrower than a single constant-ODE step spanning ``[0, 2]``, so 15
+    interior screen points catch every crest while fewer miss crests."""
+    # g(t) = sin(16*t) + 1e-9*sin(sqrt(2)*t) - 0.5: irrational frequency pair
+    # guarantees form == 'root_on_t' (not closed-form 'periodic'). Over [0, 2]
+    # each crest of sin(16*t) > 0.5 has width (pi - 2*arcsin(0.5)) / 16 = pi/24 ≈ 0.1309,
+    # just above the 15-point screen spacing 2/16 = 0.125.
     model = _load_net(
         tmp_path,
         """\
 begin parameters
     1 w 16.0
-    2 th 0.9
+    2 th 0.5
 end parameters
 begin functions
-    1 fy() if(sin(w * time()) > th, 10.0, 0.0)
+    1 fy() if(sin(w * time()) + 1e-9 * sin(1.4142135623730951 * time()) > th, 10.0, 0.0)
 end functions
 begin species
     1 Y() 0.0
@@ -873,11 +874,13 @@ begin groups
 end groups
 """,
     )
-    # Exact number of full crests of sin(16*t) > 0.9 in [0, 2]:
-    # centers at (pi/2 + 2*k*pi)/16 for k = 0,1,2,3,4 (last at 1.669, next at 2.062 > 2).
-    crest_width = (math.pi - 2.0 * math.asin(0.9)) / 16.0
-    exact_y = 5.0 * 10.0 * crest_width
-    res = _sim(model).run(t_span=(0.0, 2.0), n_points=2, rtol=1e-8, atol=1e-10)
+    sim = _sim(model)
+    assert len(sim._held._roots) == 1
+    # 5 full crests inside [0, 2] plus the rising partial crest at t=2 (sin(32)=0.5514 > 0.5):
+    crest_width = (math.pi - 2.0 * math.asin(0.5)) / 16.0
+    t6_start = (math.asin(0.5) + 10.0 * math.pi) / 16.0
+    exact_y = 10.0 * (5.0 * crest_width + (2.0 - t6_start))
+    res = sim.run(t_span=(0.0, 2.0), n_points=2, rtol=1e-8, atol=1e-10)
     assert np.asarray(res.species)[-1, 0] == pytest.approx(exact_y, rel=1e-4)
 
 

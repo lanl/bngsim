@@ -10371,7 +10371,7 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
         rt_ptr->sync_cells(model, times.t_start, w.y.data());
     }
 
-    CvodesIntegrator integ(*this, w, times.t_start, t_out.back(), opts.max_steps, budget, rt_ptr,
+    CvodesIntegrator integ(*this, w, times.t_start, t_out.back(), w.max_steps, budget, rt_ptr,
                            host.branches_ptr());
     struct HeldRootsGuard {
         WarmCache &w;
