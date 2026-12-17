@@ -179,7 +179,14 @@ inclusive for `binomial` and `poisson`. A truncated draw is drawn again until it
 falls inside; bounds that hold too little of the distribution stop the run.
 
 ```python
+import bngsim
+
+b = bngsim.ModelBuilder()
+b.add_species("X", 100.0)
+# At t = 10, X jumps to a normal draw around itself, truncated to X >= 0.
 b.add_event("time() >= 10", {"X": "distrib_normal(X, 0.1*X, 0, 1e308)"})
+model = b.build()
+result = bngsim.Simulator(model, method="ode").run(t_span=(0, 20), n_points=3, seed=1)
 ```
 
 Each call is its own draw, taken when the event executes from the stream the
