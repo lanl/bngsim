@@ -146,7 +146,8 @@ def test_a_continued_line_is_one_statement():
     ],
 )
 def test_layout_in_a_comment_or_a_text_is_left_alone(text):
-    assert without_layout(text) is None
+    # S1 is named first, so only the comment or text keeps the statement in.
+    assert without_layout("S1 = 1\n" + text) is None
 
 
 def test_a_quote_without_a_partner_on_its_line_ends_with_the_line():
