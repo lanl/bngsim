@@ -194,7 +194,6 @@ class HeldEngine:
                     f"switches='held' cannot make the held copy of this model: {e}",
                 ) from e
         table = held.table
-        state_switches = []
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
             if s.where.startswith("event"):
@@ -213,15 +212,9 @@ class HeldEngine:
                     switch=s.id,
                     owner=s.owner,
                 )
-            if s.reads == "state":
-                state_switches.append(s)
         self.source = model
         self.held = held
         self.schedule = _schedule_of(model, table)
-        self._state_switches = tuple(state_switches)
-        self._time_root_switches = tuple(
-            sw for sw in self.schedule.switches if sw.form == "root_on_t"
-        )
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
@@ -531,9 +524,6 @@ class HeldEngine:
         now = _attachment(self.source._core)
         if now != self._schedule_for:
             self.schedule = _schedule_of(self.source, self.held.table)
-            self._time_root_switches = tuple(
-                sw for sw in self.schedule.switches if sw.form == "root_on_t"
-            )
             self._schedule_for = now
             (
                 self._roots,
@@ -1032,7 +1022,7 @@ def _build_roots(core, held, schedule, slots_of):
     """Build the rooted surfaces, dependent slots, D8 refusals, and per-species
     additive flow-scale expressions for a held run (issue #2055, zero SymPy).
 
-    Returns ``(roots, dependents, refusals, flow_scales, rooted_slots)``."""
+    Returns ``(roots, dependents, refusals, flow_scales, rooted_slots, root_gp_for)``."""
     from ._bngsim_core import (
         HeldDependent,
         HeldHolds,

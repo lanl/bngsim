@@ -506,7 +506,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      surface (G9/D13) refuse off-surface and kind-border columns.
    - **Coupled SCC ties & D15 near-ties**: two coupled surfaces in one SCC
      whose `τ` values differ in column `j` refuse column `j` (`at_a_tie`); a
-     state crossing within `kHeldOrderBand·σ_t` (= `100 · tol_g / |ġ⁻|`) of a
+     state crossing within `kHeldOrderBand·σ_t` (= `50 · tol_g / |ġ⁻|`) of a
      scheduled stop or another state crossing runs a 4-corner commutativity and
      surface-coupling check so commuting ties (`state_time_sum`) return values
      while order-dependent ties (`state_time_and`) refuse only the columns
@@ -602,7 +602,7 @@ The held engine's five new constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
 `kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), `kHeldRestBand` (4.0),
-and `kHeldOrderBand` (100.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
+and `kHeldOrderBand` (50.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many

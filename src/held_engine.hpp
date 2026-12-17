@@ -42,12 +42,11 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 inline constexpr double kHeldRestBand = 4.0;
 
 // G7, D15: order-tie band multiplier on a state crossing's location
-// uncertainty σ_t = tol_g / |ġ⁻| (replaces today's kOrderWindowTolerances = 100).
-// When a state crossing falls within kHeldOrderBand·σ_t of a scheduled instant
-// or another coupled state crossing, columns whose value depends on the order
-// of the two crossings are refused (contract D15); columns unaffected by the
-// order still return.
-inline constexpr double kHeldOrderBand = 100.0;
+// uncertainty σ_t = tol_g / |ġ⁻|. When a state crossing falls within
+// kHeldOrderBand·σ_t of a scheduled instant or another coupled state crossing,
+// columns whose value depends on the order of the two crossings are refused
+// (contract D15); columns unaffected by the order still return.
+inline constexpr double kHeldOrderBand = 50.0;
 
 // What the loop asks of the run beyond the integrator: the model's slots,
 // rooted surfaces, rows, and refusals.

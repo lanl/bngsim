@@ -53,6 +53,7 @@
 #include "bngsim/mir_jit.hpp"
 #include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/sundials_guards.hpp"
+#include "crossing_record.hpp"
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
 #include "held_engine.hpp"
 #include "integrator.hpp"
@@ -23054,6 +23055,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             enter_frames(ahead_of(*ahead, true), f);
         }
         reinit(at);
+        std::copy(state(), state() + n_, y_internal_.begin());
         t_internal_ = at;
         t_scanned_ = at;
         cvode_mid_step_ = false;
@@ -23221,10 +23223,29 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 return;
             std::vector<double> f_min(static_cast<std::size_t>(n_), 0.0);
             impl_.model.compute_derivs(t_min, x_min, f_min.data());
-            double gd_min = gt;
-            for (std::size_t k = 0; k < sp.size(); ++k)
-                gd_min += gx[k] * f_min[static_cast<std::size_t>(sp[k])];
-            const double dt_probe = std::max(root_tol, 1e-6 * std::max(1.0, std::fabs(t_min)));
+            crossing::Sum gd_sum;
+            gd_sum.value = gt;
+            gd_sum.scale = std::fabs(gt);
+            if (gt != 0.0)
+                ++gd_sum.terms;
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                const double term = gx[k] * f_min[static_cast<std::size_t>(sp[k])];
+                gd_sum.value += term;
+                gd_sum.scale += std::fabs(term);
+                if (term != 0.0)
+                    ++gd_sum.terms;
+            }
+            if (!std::isfinite(gd_sum.value))
+                return;
+            if (crossing::zero_to_within_rounding(gd_sum)) {
+                cands.push_back(Cand{t_min, surf, bnd, 0, false, true});
+                return;
+            }
+            const double gd_min = gd_sum.value;
+            const double sigma_t = tol_g / std::fabs(gd_min);
+            const double step_cap = std::max(root_tol, 0.1 * (t_b - t_a));
+            const double dt_probe =
+                std::min(step_cap, std::max(root_tol, held::kHeldRestBand * sigma_t));
             auto gdot_shifted = [&](double dir) -> double {
                 const double tp = t_min + dir * dt_probe;
                 std::vector<double> xp(static_cast<std::size_t>(n_));
@@ -23612,6 +23633,21 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 if (screen_earlier) {
                     return deliver_root(t_screen_hit, std::move(screen_hits), root_tol, nullptr);
                 }
+                // Merge any coincident screen hits (parked exits, D14 interior
+                // crossings, near-miss grazes) within [t_cvode - root_tol, t_cvode + root_tol].
+                if (std::isfinite(t_screen_hit) && t_screen_hit <= t_cvode + root_tol) {
+                    for (const RootHit &sh : screen_hits) {
+                        bool dup = false;
+                        for (const RootHit &ch : cvode_hits) {
+                            if (ch.surface == sh.surface && ch.boundary == sh.boundary) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup)
+                            cvode_hits.push_back(sh);
+                    }
+                }
                 const double t_hi = std::min(t_b, t_cvode + root_tol);
                 if (t_hi > t_cvode && eval_dky_roots(t_hi, g_tmp_)) {
                     for (int j = 0; j < m; ++j) {
@@ -23627,7 +23663,15 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                             int surf = -1, bnd = 0;
                             roots_->decode_cvode_slot(j, surf, bnd);
                             if (surf >= 0) {
-                                cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
+                                bool dup = false;
+                                for (const RootHit &ch : cvode_hits) {
+                                    if (ch.surface == surf && ch.boundary == bnd) {
+                                        dup = true;
+                                        break;
+                                    }
+                                }
+                                if (!dup)
+                                    cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
                             }
                         }
                     }
@@ -23664,8 +23708,13 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                     return AdvanceResult{};
                 }
                 reinit_mid_step(t_b);
-                if (std::isfinite(stop))
-                    CVodeSetStopTime(mem_, stop);
+                if (std::isfinite(stop)) {
+                    const int sflag = CVodeSetStopTime(mem_, stop);
+                    if (sflag != CV_SUCCESS)
+                        throw std::runtime_error(
+                            "CVODES would not take the held run's stop time t = " +
+                            std::to_string(stop) + ": flag " + std::to_string(sflag));
+                }
                 continue;
             }
             if (t_b >= target || flag == CV_TSTOP_RETURN) {
@@ -24015,11 +24064,13 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
             return;
         }
         // Central-difference fallback for residuals whose ∂g/∂p could not be
-        // differentiated symbolically (e.g. SBML `rateOf(S)` or `tgamma`).
+        // differentiated symbolically (e.g. SBML `rateOf(S)`, `tgamma`, or
+        // multi-species `amount_valued` compartment volumes).
         auto &params = const_cast<std::vector<Parameter> &>(impl_.model.parameters());
         auto eval_perturbed = [&](int skip_idx) -> double {
-            impl_.sync_model_at(t, x, n_);
             impl_.model.refresh_derived_params(skip_idx);
+            refresh_volume_factors();
+            impl_.sync_model_at(t, x, n_);
             return held_eval_root(impl_.model, roots_, r, t, x);
         };
         for (int c = 0; c < sens_.n_p; ++c) {
@@ -24032,11 +24083,10 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
             const double g_hi = eval_perturbed(pidx);
             params[static_cast<std::size_t>(pidx)].value = p0 - h;
             const double g_lo = eval_perturbed(pidx);
-            params[static_cast<std::size_t>(pidx)].value = p0;
+            restore_nominal();
             const double d = (g_hi - g_lo) / (2.0 * h);
             gp[static_cast<std::size_t>(c)] = std::isfinite(d) ? d : 0.0;
         }
-        restore_nominal();
         impl_.sync_model_at(t, x, n_);
     }
 
@@ -24080,21 +24130,27 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                 pidx = sens_.param_indices[static_cast<std::size_t>(c)];
                 p0 = params[static_cast<std::size_t>(pidx)].value;
                 h = 1e-6 * std::max(1.0, std::fabs(p0));
+            } else {
+                double max_x = 1.0;
+                for (int i = 0; i < n_; ++i) {
+                    if (sc[i] != 0.0)
+                        max_x = std::max(max_x, std::fabs(x[i]));
+                }
+                h = 1e-6 * max_x;
             }
             auto probe = [&](double dir) -> double {
                 for (int i = 0; i < n_; ++i)
                     xp[static_cast<std::size_t>(i)] = x[i] + dir * h * sc[i];
                 if (is_param) {
                     params[static_cast<std::size_t>(pidx)].value = p0 + dir * h;
-                    impl_.sync_model_at(t, xp.data(), n_);
                     impl_.model.refresh_derived_params(pidx);
+                    refresh_volume_factors();
+                    impl_.sync_model_at(t, xp.data(), n_);
                 }
                 return eval_gdot(xp.data());
             };
             const double gd_hi = probe(+1.0);
             const double gd_lo = probe(-1.0);
-            if (is_param)
-                params[static_cast<std::size_t>(pidx)].value = p0;
             restore_nominal();
             impl_.sync_model_at(t, x, n_);
             if (!std::isfinite(gd_hi) || !std::isfinite(gd_lo)) {
@@ -24159,11 +24215,26 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     const double *last_row() const { return row_.data(); }
 
   private:
+    // Updates Species::volume_factor from the current parameter values without
+    // touching initial_conc / concentration (used during FD perturbations of
+    // compartment volume parameters and on nominal restoration).
+    void refresh_volume_factors() {
+        const auto &params = impl_.model.parameters();
+        auto &sps = const_cast<std::vector<Species> &>(impl_.model.species());
+        for (auto &sp : sps) {
+            if (sp.volume_param_idx0 >= 0 &&
+                static_cast<std::size_t>(sp.volume_param_idx0) < params.size()) {
+                sp.volume_factor = params[static_cast<std::size_t>(sp.volume_param_idx0)].value;
+            }
+        }
+    }
+
     // Restores nominal sensitivity parameters while preserving the currently
     // held branch slots (which may have been flipped before parameters_changed
     // propagates them back into sens_.p_nominal).
     void restore_nominal() {
         impl_.restore_nominal_params(sens_);
+        refresh_volume_factors();
         if (!branches_.empty())
             impl_.model.set_branch_values(branches_);
     }

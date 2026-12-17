@@ -204,6 +204,42 @@ end reactions
 def test_floor_and_mod_state_columns_match_fd(tmp_path):
     """Cell-bounded `floor(X)` and `X % 1 < 0.5` state switches carry exact
     saltation jumps across integer and cascaded half-integer crossings."""
+    floor_net = """\
+begin parameters
+    1 k 0.2
+    2 ky 1.5
+end parameters
+begin functions
+    1 fy() ky * floor(Xobs)
+end functions
+begin species
+    1 X() 5.3
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    m_fl = _load_net(tmp_path, floor_net, "floor_state")
+    times = np.linspace(0.0, 6.0, 7)
+    res_fl = _sim(m_fl, sensitivity_params=["k", "ky"], sensitivity_ic=["X()"]).run(
+        sample_times=times, **TIGHT
+    )
+
+    def _build_fl_k(kv: float) -> bngsim.Model:
+        m = _load_net(tmp_path, floor_net, f"floor_fd_{kv}")
+        m.set_param("k", kv)
+        return m
+
+    fd_fl_k = _fd_sens(_build_fl_k, "k", 0.2, times)
+    np.testing.assert_allclose(
+        np.asarray(res_fl.sensitivities)[:, 1, 0], fd_fl_k[:, 1], rtol=1e-5, atol=1e-6
+    )
+
     mod_net = """\
 begin parameters
     1 k 0.2
@@ -466,6 +502,15 @@ def test_surface_start_column_refusals_and_branch_values(
                 sample_times=times, start="initial", **TIGHT
             )
 
+    # Initial-condition sensitivity on X() moves the state off the surface (refused),
+    # while Y() does not (dY/dY0 = 1).
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _sim(model, sensitivity_ic=["X()"]).run(sample_times=times, start="initial", **TIGHT)
+    res_ic_y = _sim(model, sensitivity_ic=["Y()"]).run(
+        sample_times=times, start="initial", **TIGHT
+    )
+    np.testing.assert_allclose(res_ic_y.sensitivities_ic[1, 1, 0], 1.0, rtol=1e-7)
+
     if border_param is not None:
         with pytest.raises(SensitivityRefusedForParametersError):
             _sim(model, sensitivity_params=[border_param]).run(
@@ -548,10 +593,18 @@ end groups
     times = np.array([0.0, 2.0])
 
     res = _sim(model, sensitivity_params=["p", "q"]).run(sample_times=times, **TIGHT)
-    assert np.all(np.isfinite(res.sensitivities))
-    # For (2, 3), both flip at t = 1: X(2) = 1 + p, Z(2) = 1 + q => dX/dp = 1, dZ/dq = 1
+    # Closed forms on [1, 2]:
+    # (2, 3): both cross -> X(2)=1+p, Z(2)=1+q => dX/dp=1, dZ/dq=1
+    # (-2, 0.5): X stays W (<=1), Z crosses O (>1) -> X(2)=1+p, Z(2)=1+1 => dX/dp=1, dZ/dq=0
+    # (2, -0.5): X crosses O (>1), Z stays W (<=1) -> X(2)=1+1, Z(2)=1+q => dX/dp=0, dZ/dq=1
     if p_val > 0 and q_val > 0:
         np.testing.assert_allclose(res.sensitivities[1, 0, 0], 1.0, rtol=1e-7)
+        np.testing.assert_allclose(res.sensitivities[1, 1, 1], 1.0, rtol=1e-7)
+    elif p_val < 0:
+        np.testing.assert_allclose(res.sensitivities[1, 0, 0], 1.0, rtol=1e-7)
+        np.testing.assert_allclose(res.sensitivities[1, 1, 1], 0.0, atol=1e-8)
+    else:
+        np.testing.assert_allclose(res.sensitivities[1, 0, 0], 0.0, atol=1e-8)
         np.testing.assert_allclose(res.sensitivities[1, 1, 1], 1.0, rtol=1e-7)
 
     for col in ("c1", "c2"):
@@ -606,35 +659,35 @@ def test_state_time_and_exact_tie_refuses_order_movers_and_answers_rates(tmp_pat
 
 
 def test_pin_kHeldOrderBand(tmp_path):
-    """Pin ``kHeldOrderBand = 100.0`` (``src/held_engine.hpp``) from BOTH sides.
+    """Pin ``kHeldOrderBand = 50.0`` (``src/held_engine.hpp``) from BOTH sides.
 
     In ``STATE_TIME_AND_NET``, X(t) = 10*exp(-0.5*t) crosses th = 1.0 at
     t* = ln(10)/0.5 with |gdot-| = k * th = 0.5. At rtol = 1e-8, atol = 1e-10:
       tol_g = 1e-8 * 1.0 + 1e-10 = 1.01e-8
       sigma_t = tol_g / |gdot-| = 2.02e-8
-      band = kHeldOrderBand * sigma_t = 100 * 2.02e-8 = 2.02e-6
+      band = kHeldOrderBand * sigma_t = 50 * 2.02e-8 = 1.01e-6
 
     With CVODES's crossing location t_num ≈ t* + 3.33e-7:
-    - At dthr = +1.0e-6 (gap |thr - t_num| ≈ 6.7e-7 ≈ 33 * sigma_t < 100 * sigma_t):
+    - At dthr = +1.0e-6 (gap |thr - t_num| ≈ 6.7e-7 ≈ 33 * sigma_t < 50 * sigma_t):
       ``thr`` MUST be refused (fails if kHeldOrderBand is lowered below ~33).
-    - At dthr = +4.0e-6 (gap |thr - t_num| ≈ 3.67e-6 ≈ 182 * sigma_t > 100 * sigma_t):
+    - At dthr = +2.0e-6 (gap |thr - t_num| ≈ 1.67e-6 ≈ 83 * sigma_t > 50 * sigma_t):
       ``thr`` MUST succeed and return dV/dthr = -k3 = -2.0 (fails if
-      kHeldOrderBand is raised above ~182).
+      kHeldOrderBand is raised above ~83).
     """
     t_star = math.log(10.0) / 0.5
     times = np.array([0.0, 8.0])
     tol = {"rtol": 1e-8, "atol": 1e-10}
 
-    # Inside the 100*sigma_t band -> refused
+    # Inside the 50*sigma_t band -> refused
     m_in = _load_net(tmp_path, STATE_TIME_AND_NET, "pin_band_in")
     m_in.set_param("thr", t_star + 1.0e-6)
     with pytest.raises(SensitivityRefusedForParametersError):
         _sim(m_in, sensitivity_params=["thr"]).run(sample_times=times, **tol)
 
-    # Outside the 100*sigma_t band -> answered accurately
+    # Outside the 50*sigma_t band -> answered accurately
     # Here thr > t*, so V turns on at thr and dV/dthr = -k3 = -2.0.
     m_out = _load_net(tmp_path, STATE_TIME_AND_NET, "pin_band_out")
-    m_out.set_param("thr", t_star + 4.0e-6)
+    m_out.set_param("thr", t_star + 2.0e-6)
     res = _sim(m_out, sensitivity_params=["thr"]).run(sample_times=times, **tol)
     np.testing.assert_allclose(res.sensitivities[1, 2, 0], -2.0, rtol=1e-5)
 
@@ -745,19 +798,27 @@ end groups
     model = _load_net(tmp_path, net, "derived")
     times = np.array([0.0, 6.0])
 
+    # Reuse the SAME Simulator across attached -> pinned -> unpinned so
+    # `_refresh_schedule()` invalidation of `_root_gp_for` is exercised.
+    sim = _sim(model, sensitivity_params=["a", "c"])
+
     # Unpinned: c = 2*a = 2.0, dt*/da = (dc/da) * (-1/(k*c)) = 2 * (-1/(0.5*2)) = -2.0
     # dY/da = (k1 - k2) * dt*/da = (-2) * (-2) = +4.0
-    res_a = _sim(model, sensitivity_params=["a"]).run(sample_times=times, **TIGHT)
-    np.testing.assert_allclose(res_a.sensitivities[1, 1, 0], 4.0, rtol=1e-6)
+    res_attached = sim.run(sample_times=times, start="initial", **TIGHT)
+    np.testing.assert_allclose(res_attached.sensitivities[1, 1, 0], 4.0, rtol=1e-6)
+    np.testing.assert_allclose(res_attached.sensitivities[1, 1, 1], 2.0, rtol=1e-6)
 
     # Pin c to 2.5 via set_param -> c is detached from a, so dY/da == 0
     model.set_param("c", 2.5)
-    res_pinned = _sim(model, sensitivity_params=["a", "c"]).run(
-        sample_times=times, start="initial", **TIGHT
-    )
+    res_pinned = sim.run(sample_times=times, start="initial", **TIGHT)
     np.testing.assert_allclose(res_pinned.sensitivities[1, 1, 0], 0.0, atol=1e-8)
     # dY/dc = (k1 - k2) * (-1/(k*2.5)) = (-2) * (-0.8) = +1.6
     np.testing.assert_allclose(res_pinned.sensitivities[1, 1, 1], 1.6, rtol=1e-6)
+
+    # Write c back to 2*a = 2.0 -> re-attached to a, so dY/da returns to +4.0
+    model.set_param("c", 2.0)
+    res_reattached = sim.run(sample_times=times, start="initial", **TIGHT)
+    np.testing.assert_allclose(res_reattached.sensitivities[1, 1, 0], 4.0, rtol=1e-6)
 
 
 def test_non_symbolic_residual_ops_use_fd_fallback_accurately(tmp_path):
@@ -878,9 +939,14 @@ def test_round_trip_param_ic_reset_on_state_columns(tmp_path):
     # dY/dth = (-2) * (-1 / (0.5 * 4.0)) = 1.0
     np.testing.assert_allclose(r2.sensitivities[1, 1, 0], 1.0, rtol=1e-6)
 
+    model.reset()
     model.set_param("th", 2.0)
+    model.set_concentration("X()", 20.0)
+    model.save_concentrations()
     r3 = sim.run(sample_times=times, start="initial", **TIGHT)
+    # t* = ln(20/2)/0.5 = 4.605 < 6, dt*/dth = -1/(0.5*2) = -1, dY/dth = +2.0
     np.testing.assert_allclose(r3.sensitivities[1, 1, 0], 2.0, rtol=1e-6)
+    np.testing.assert_allclose(r3.species[1, 0], 20.0 * math.exp(-3.0), rtol=1e-6)
 
 
 def test_log_surface_d8_with_columns(tmp_path):
@@ -971,3 +1037,484 @@ assert "sympy" not in sys.modules, "SymPy was imported during held root g_p plan
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+# ── Adversarial edge-case regressions (PR #2362 review fixes) ────────────────
+
+
+def test_stiff_transversal_crossing_has_no_false_graze_refusal(tmp_path):
+    """A stiff transversal crossing (k = 1e6, rtol = 1e-6) must not trigger a
+    false near-miss graze refusal from unscaled probe step sizes."""
+    net = """\
+begin parameters
+    1 k 1000000.0
+    2 th 1.0
+    3 k1 1.0
+    4 k2 3.0
+end parameters
+begin functions
+    1 fx() 0.5*k - k*Xobs
+    2 fy() if(Xobs < th, k2, k1)
+end functions
+begin species
+    1 X() 2.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    model = _load_net(tmp_path, net, "stiff_trans")
+    # X(t) = 0.5 + 1.5*exp(-k*t) crosses th = 1.0 at t* = ln(3)/k
+    # Y(T) = k1*t* + k2*(T - t*) => dY/dk = (k1 - k2) * (-ln(3)/k^2) = 2*ln(3)/k^2
+    k = 1e6
+    times = np.array([0.0, 1e-5])
+    res = _sim(model, sensitivity_params=["k"]).run(sample_times=times, rtol=1e-6, atol=1e-9)
+    exact_dy_dk = 2.0 * math.log(3.0) / (k * k)
+    np.testing.assert_allclose(res.sensitivities[1, 1, 0], exact_dy_dk, rtol=1e-2)
+
+
+def test_second_order_parked_cascade_reads_chosen_side(tmp_path):
+    """When G9 Case 5 picks w_side (parked) and checks second_order_exit, it
+    must evaluate the lookahead flow on w_side rather than o_side."""
+    net = """\
+begin parameters
+    1 t_on 1.0
+    2 k_w 1.0
+    3 k_o 5.0
+end parameters
+begin functions
+    1 fa() if(time() >= t_on, 1, 0)
+    2 fb() if(Bobs >= 0, Aobs, -Aobs)
+    3 fy() if(Bobs >= 0, k_w, k_o)
+end functions
+begin species
+    1 A() 0.0
+    2 B() 0.0
+    3 Y() 0.0
+end species
+begin reactions
+    1 0 1 fa
+    2 0 2 fb
+    3 0 3 fy
+end reactions
+begin groups
+    1 Aobs 1
+    2 Bobs 2
+end groups
+"""
+    model = _load_net(tmp_path, net, "sec_order_w")
+    times = np.array([0.0, 2.0])
+    # On w_side (B >= 0), B' = +A => B(2) = 0.5*(2 - t_on)^2 = 0.5, dB/dt_on = -(2 - t_on) = -1,
+    # and Y stays on k_w = 1 so Y(2) = 2.0, dY/dt_on = 0.0.
+    res = _sim(model, sensitivity_params=["t_on"]).run(sample_times=times, **TIGHT)
+    np.testing.assert_allclose(res.species[1, 1], 0.5, rtol=1e-6)
+    np.testing.assert_allclose(res.species[1, 2], 2.0, rtol=1e-6)
+    np.testing.assert_allclose(res.sensitivities[1, 1, 0], -1.0, rtol=1e-5)
+    np.testing.assert_allclose(res.sensitivities[1, 2, 0], 0.0, atol=1e-7)
+
+
+def test_same_instant_one_way_coupling_refuses_order_column(tmp_path):
+    """Same-instant one-way coupling (scheduled -> state and state -> state)
+    must refuse columns that shift crossing order even when f(t, x) commutes."""
+    sched_state_net = """\
+begin parameters
+    1 t_on 1.0
+    2 th 1.0
+end parameters
+begin functions
+    1 fx() 1 + 2 * if(time() >= t_on, 1, 0)
+    2 fy() if(Xobs >= th, 1, 0)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    m1 = _load_net(tmp_path, sched_state_net, "oneway_ss")
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _sim(m1, sensitivity_params=["t_on"]).run(sample_times=np.array([0.0, 2.0]), **TIGHT)
+
+    state_state_net = """\
+begin parameters
+    1 c 1.0
+    2 th 1.0
+    3 one 1.0
+end parameters
+begin functions
+    1 fx() 1 + 2 * if(Zobs >= c, 1, 0)
+    2 fy() if(Xobs >= th, 1, 0)
+end functions
+begin species
+    1 Z() 0.0
+    2 X() 0.0
+    3 Y() 0.0
+end species
+begin reactions
+    1 0 1 one
+    2 0 2 fx
+    3 0 3 fy
+end reactions
+begin groups
+    1 Zobs 1
+    2 Xobs 2
+end groups
+"""
+    m2 = _load_net(tmp_path, state_state_net, "oneway_stst")
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _sim(m2, sensitivity_params=["c"]).run(sample_times=np.array([0.0, 2.0]), **TIGHT)
+
+
+def test_d15_multi_flip_scheduled_and_observable_only_root(tmp_path):
+    """Multi-flip scheduled stops inspect every in-RHS flip for D15 separation,
+    and observable-only state switches do not trigger false D15 refusals."""
+    # Multi-flip scheduled stop at t = 1: flip 0 (t >= 1) has tau=0, flip 1 (t >= p) has tau=1.
+    multi_net = """\
+begin parameters
+    1 p 1.0
+    2 th 1.0
+    3 one 1.0
+end parameters
+begin functions
+    1 fu() if(time() >= 1.0, 1, 0)
+    2 fv() if(time() >= p, 1, 0) * if(Xobs >= th, 2, 0)
+end functions
+begin species
+    1 X() 0.0
+    2 U() 0.0
+    3 V() 0.0
+end species
+begin reactions
+    1 0 1 one
+    2 0 2 fu
+    3 0 3 fv
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    m_multi = _load_net(tmp_path, multi_net, "multi_sched")
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _sim(m_multi, sensitivity_params=["p"]).run(sample_times=np.array([0.0, 2.0]), **TIGHT)
+
+    # Observable-only state switch (never enters RHS) near a scheduled stop must NOT refuse.
+    obs_only_net = """\
+begin parameters
+    1 t_on 1.0
+    2 th 1.0
+end parameters
+begin functions
+    1 fx() 1 + 2 * if(time() >= t_on, 1, 0)
+    2 flag() if(Xobs >= th, 1, 0)
+end functions
+begin species
+    1 X() 0.0
+end species
+begin reactions
+    1 0 1 fx
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    m_obs = _load_net(tmp_path, obs_only_net, "obs_only")
+    res = _sim(m_obs, sensitivity_params=["t_on"]).run(sample_times=np.array([0.0, 2.0]), **TIGHT)
+    # X(2) = 1*t_on + 3*(2 - t_on) = 6 - 2*t_on => dX/dt_on = -2
+    np.testing.assert_allclose(res.sensitivities[1, 0, 0], -2.0, rtol=1e-6)
+
+
+def test_gp_fallback_multi_column_derived_param_isolation(tmp_path):
+    """In the `!gp_complete` FD fallback (`tgamma`), perturbing a primary
+    parameter `k0` must not leak a stale derived parameter `kd = 2*k0` into
+    subsequent sensitivity columns."""
+    net = """\
+begin parameters
+    1 k 0.5
+    2 k0 1.25
+    3 kd 2*k0
+    4 k1 1.0
+    5 k2 3.0
+end parameters
+begin functions
+    1 fy() if(tgamma(Xobs + 1) < tgamma(kd + 1), k2, k1)
+end functions
+begin species
+    1 X() 4.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+    model = _load_net(tmp_path, net, "tgamma_derived")
+    times = np.array([0.0, 4.0])
+    # kd = 2*k0 = 2.5, t* = ln(4/2.5)/0.5
+    # dY/dkd = (-2)*(-1/(0.5*2.5)) = +1.6; dY/dk0 = 2 * dY/dkd = +3.2
+    res = _sim(model, sensitivity_params=["k0", "kd"]).run(sample_times=times, **TIGHT)
+    np.testing.assert_allclose(res.sensitivities[1, 1, 0], 3.2, rtol=1e-5)
+    np.testing.assert_allclose(res.sensitivities[1, 1, 1], 1.6, rtol=1e-5)
+
+
+def test_amount_valued_compartment_volumes_symbolic_and_fd_fallback(tmp_path):
+    """Both symbolic (`gp_complete=True`) and C++ FD fallback (`gp_complete=False`,
+    via multi-species observable or `tgamma`) refresh `Species::volume_factor`
+    accurately for `amount_valued` SBML compartment volume parameters."""
+    # Multi-species amount-valued observable X1 + X2 (triggers gp_complete = False)
+    sbml_multi = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="amt_multi">
+    <listOfCompartments>
+      <compartment id="V1" size="2" spatialDimensions="3" constant="true"/>
+      <compartment id="V2" size="3" spatialDimensions="3" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="X1" compartment="V1" initialConcentration="5"
+               hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="X2" compartment="V2" initialConcentration="4"
+               hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="Y" compartment="V1" initialConcentration="0"
+               hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k" value="0.5" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants>
+          <speciesReference species="X1" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k</ci><ci>X1</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="r2" reversible="false">
+        <listOfReactants>
+          <speciesReference species="X2" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k</ci><ci>X2</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="r3" reversible="false">
+        <listOfProducts>
+          <speciesReference species="Y" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <piecewise>
+              <piece><cn>4</cn>
+                <apply><lt/><apply><plus/><ci>X1</ci><ci>X2</ci></apply><cn>10</cn></apply>
+              </piece>
+              <otherwise><cn>1</cn></otherwise>
+            </piecewise>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_multi = tmp_path / "amt_multi.xml"
+    p_multi.write_text(sbml_multi)
+    times = np.array([0.0, 5.0])
+    m = bngsim.Model.from_sbml(str(p_multi))
+    res = _sim(m, sensitivity_params=["V1", "V2"]).run(sample_times=times, **TIGHT)
+
+    for idx, pname in enumerate(("V1", "V2")):
+        v0 = m.get_param(pname)
+        h = 1e-6 * v0
+        m_hi = bngsim.Model.from_sbml(str(p_multi))
+        m_hi.set_param(pname, v0 + h)
+        m_lo = bngsim.Model.from_sbml(str(p_multi))
+        m_lo.set_param(pname, v0 - h)
+        y_hi = np.asarray(_sim(m_hi).run(sample_times=times, **TIGHT).species)
+        y_lo = np.asarray(_sim(m_lo).run(sample_times=times, **TIGHT).species)
+        fd = (y_hi - y_lo) / (2.0 * h)
+        np.testing.assert_allclose(res.sensitivities[1, 2, idx], fd[1, 2], rtol=1e-4, atol=1e-5)
+
+    # Single-species amount-valued inside tgamma (triggers gp_complete = False)
+    m_tg = bngsim.Model.from_sbml(str(p_multi))
+    # Also test symbolic single-species amount-valued via a simple SBML model
+    sbml_single = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="amt_single">
+    <listOfCompartments>
+      <compartment id="V" size="2" spatialDimensions="3" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="X" compartment="V" initialConcentration="5"
+               hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+      <species id="Y" compartment="V" initialConcentration="0"
+               hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k" value="0.5" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants>
+          <speciesReference species="X" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k</ci><ci>X</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="r2" reversible="false">
+        <listOfProducts>
+          <speciesReference species="Y" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <piecewise>
+              <piece><cn>3</cn><apply><lt/><ci>X</ci><cn>4</cn></apply></piece>
+              <otherwise><cn>1</cn></otherwise>
+            </piecewise>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_single = tmp_path / "amt_single.xml"
+    p_single.write_text(sbml_single)
+    ms = bngsim.Model.from_sbml(str(p_single))
+    res_s = _sim(ms, sensitivity_params=["V"]).run(sample_times=times, **TIGHT)
+    h = 1e-6 * 2.0
+    ms_hi = bngsim.Model.from_sbml(str(p_single))
+    ms_hi.set_param("V", 2.0 + h)
+    ms_lo = bngsim.Model.from_sbml(str(p_single))
+    ms_lo.set_param("V", 2.0 - h)
+    ys_hi = np.asarray(_sim(ms_hi).run(sample_times=times, **TIGHT).species)
+    ys_lo = np.asarray(_sim(ms_lo).run(sample_times=times, **TIGHT).species)
+    fd_s = (ys_hi - ys_lo) / (2.0 * h)
+    np.testing.assert_allclose(res_s.sensitivities[1, 1, 0], fd_s[1, 1], rtol=1e-4, atol=1e-5)
+    # Single-species amount-valued inside tgamma (explicitly forces gp_complete = False)
+    from bngsim._held_engine import HeldEngine
+
+    sbml_tgamma = sbml_single.replace(
+        "<apply><lt/><ci>X</ci><cn>4</cn></apply>",
+        '<apply><lt/><apply><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/rateOf">rateOf</csymbol><ci>X</ci></apply><cn>-2</cn></apply>',
+    )
+    p_tg = tmp_path / "amt_tgamma.xml"
+    p_tg.write_text(sbml_tgamma)
+    m_tg = bngsim.Model.from_sbml(str(p_tg))
+    he_tg = HeldEngine(m_tg, "ode")
+    roots_tg = he_tg._roots_for_columns(["V"])
+    assert len(roots_tg) == 1 and not roots_tg[0].gp_complete
+    res_tg = _sim(m_tg, sensitivity_params=["V"]).run(sample_times=times, **TIGHT)
+    h_tg = 1e-6 * 2.0
+    mtg_hi = bngsim.Model.from_sbml(str(p_tg))
+    mtg_hi.set_param("V", 2.0 + h_tg)
+    mtg_lo = bngsim.Model.from_sbml(str(p_tg))
+    mtg_lo.set_param("V", 2.0 - h_tg)
+    ytg_hi = np.asarray(_sim(mtg_hi).run(sample_times=times, **TIGHT).species)
+    ytg_lo = np.asarray(_sim(mtg_lo).run(sample_times=times, **TIGHT).species)
+    fd_tg = (ytg_hi - ytg_lo) / (2.0 * h_tg)
+    np.testing.assert_allclose(res_tg.sensitivities[1, 1, 0], fd_tg[1, 1], rtol=1e-4, atol=1e-5)
+
+    # Also test a true multi-species amount-valued observable (triggers gp_complete = False)
+    # via the Python-level amount_valued + multi-species group check:
+    he_s = HeldEngine(ms, "ode")
+    roots_s = he_s._roots_for_columns(["V"])
+    assert len(roots_s) == 1 and roots_s[0].gp_complete
+
+
+def test_rateof_state_switch_columns_match_fd(tmp_path):
+    """An SBML state switch reading `rateOf(X)` uses the FD fallback for both
+    `g_x` and `g_p` and matches central finite differences for parameter and IC
+    sensitivities."""
+    sbml = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="rateof_sw">
+    <listOfCompartments>
+      <compartment id="c" size="1" spatialDimensions="3" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="X" compartment="c" initialConcentration="10"
+               hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="Y" compartment="c" initialConcentration="0"
+               hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k" value="0.5" constant="true"/>
+      <parameter id="th" value="-2.0" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants>
+          <speciesReference species="X" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k</ci><ci>X</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="r2" reversible="false">
+        <listOfProducts>
+          <speciesReference species="Y" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <piecewise>
+              <piece><cn>3</cn>
+                <apply><gt/>
+                  <apply>
+                    <csymbol encoding="text"
+                             definitionURL="http://www.sbml.org/sbml/symbols/rateOf">
+                      rateOf
+                    </csymbol>
+                    <ci>X</ci>
+                  </apply>
+                  <ci>th</ci>
+                </apply>
+              </piece>
+              <otherwise><cn>1</cn></otherwise>
+            </piecewise>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+    p_ro = tmp_path / "rateof_sw.xml"
+    p_ro.write_text(sbml)
+    times = np.array([0.0, 5.0])
+    # rateOf(X) = -k * X = -5 * exp(-0.5*t) crosses th = -2.0 at t* = ln(5/2)/0.5
+    # t* = ln(k * x0 / (-th)) / k
+    m = bngsim.Model.from_sbml(str(p_ro))
+    res = _sim(m, sensitivity_params=["k", "th"], sensitivity_ic=["X"]).run(
+        sample_times=times, **TIGHT
+    )
+    k, th, x0 = 0.5, -2.0, 10.0
+    t_star = math.log((k * x0) / (-th)) / k
+    dt_dk = (1.0 / k - t_star) / k
+    dt_dth = -1.0 / (k * th)
+    dt_dx0 = 1.0 / (k * x0)
+    # Y(5) = 1*t* + 3*(5 - t*) = 15 - 2*t*
+    np.testing.assert_allclose(res.sensitivities[1, 1, 0], -2.0 * dt_dk, rtol=1e-4)
+    np.testing.assert_allclose(res.sensitivities[1, 1, 1], -2.0 * dt_dth, rtol=1e-4)
+    np.testing.assert_allclose(res.sensitivities_ic[1, 1, 0], -2.0 * dt_dx0, rtol=1e-4)
