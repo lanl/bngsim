@@ -245,16 +245,22 @@ def _kernel(model, edit) -> str:
     ids=["at_the_start", "elsewhere"],
 )
 def test_a_kernel_that_parts_from_the_interpreter_is_not_used(edit):
+    """And not on the next run either, which starts where the first did."""
     text, t_end = MODELS["many"]
+
+    def runs(sim, model):
+        first = sim.run(t_span=(0.0, t_end), n_points=21, seed=4)
+        model.reset()
+        return [first, sim.run(t_span=(0.0, t_end), n_points=21, seed=4)]
+
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ssa")
     sim._sim.set_propensity_library(_kernel(model, edit))
-    got = sim.run(t_span=(0.0, t_end), n_points=21, seed=4)
-    want = (
-        bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ssa", codegen=False)
-    ).run(t_span=(0.0, t_end), n_points=21, seed=4)
-    assert _backend(got) == "interpreted"
-    _assert_same([got], [want])
+    got = runs(sim, model)
+    plain = bngsim.Model.from_antimony_string(text)
+    want = runs(bngsim.Simulator(plain, method="ssa", codegen=False), plain)
+    assert [_backend(r) for r in got] == ["interpreted", "interpreted"]
+    _assert_same(got, want)
 
 
 @pytest.mark.parametrize(("name", "si", "at"), [("chain", 1, 7.0), ("many", 1, 7.0)])
@@ -442,19 +448,78 @@ def _few_functions(n: int):
     return b.build()
 
 
-def test_only_the_rates_that_read_functions_are_compiled():
-    """Mass action is computed by the engine, as without the kernel; the kernel
-    has a case only for each rate that reads a function. Compiled whole, a
+@pytest.mark.parametrize(("n", "cases"), [(40, 80), (1001, 1)])
+def test_past_2000_reactions_only_the_rates_that_read_functions_are_compiled(n, cases):
+    """Up to 2,000 reactions the kernel has a case for each, mass action
+    included; past that only for each rate that reads a function, and the
+    engine computes mass action as without the kernel. Compiled whole, a
     network of 60,000 mass-action reactions and one such rate made 8 MB of C
     and held every reaction to the interpreter on every run, which made short
     runs 2.5x slower than without it."""
-    model = _few_functions(40)
-    src = _ssa_rate_c.emit(model._core)
-    assert len(re.findall(r"^    case \d+: \{", src, re.MULTILINE)) == 1
+    src = _ssa_rate_c.emit(_few_functions(n)._core)
+    assert len(re.findall(r"^    case \d+: \{", src, re.MULTILINE)) == cases
     runs = {}
     for codegen in (None, False):
-        sim = bngsim.Simulator(_few_functions(40), method="ssa", codegen=codegen)
-        runs[codegen] = sim.run_replicates(3, seed=5, t_span=(0.0, 20.0), n_points=41)
+        sim = bngsim.Simulator(_few_functions(n), method="ssa", codegen=codegen)
+        runs[codegen] = sim.run_replicates(2, seed=5, t_span=(0.0, 20.0), n_points=41)
     assert {_backend(r) for r in runs[None]} == {"cc"}
     assert min(float(r.solver_stats["n_steps"]) for r in runs[False]) > 50
     _assert_same(runs[None], runs[False])
+
+
+def _equal_rates():
+    """kf = kb and ks = K: a case that reads one for the other agrees until a
+    parameter sets them apart."""
+    from bngsim import ModelBuilder
+
+    b = ModelBuilder()
+    for name, value in (("kf", 1.0), ("kb", 1.0), ("ks", 5.0), ("K", 5.0)):
+        b.add_parameter(name, value)
+    for name, value in (("A", 50.0), ("B", 0.0), ("C", 0.0)):
+        b.add_species(name, value)
+    b.add_function("f", "ks*K/(K + B)")
+    b.add_reaction([], ["A"], law="f")
+    b.add_reaction(["A"], ["B"], rate="kf")
+    b.add_reaction(["B"], ["A"], rate="kb")
+    b.add_reaction(["B"], ["C"], rate="kb")
+    return b.build()
+
+
+@pytest.mark.parametrize(
+    ("param", "old", "new"),
+    [
+        # A mass-action case: kf's reaction reads kb.
+        ("kf", "double rate = p[0] *", "double rate = p[1] *"),
+        # A case that reads a function: f reads K for ks.
+        ("ks", "p[2]*p[3]/(p[3]+o1)", "p[3]*p[3]/(p[3]+o1)"),
+    ],
+    ids=["mass_action", "function"],
+)
+def test_a_case_is_held_to_the_interpreter_again_once_a_parameter_moves(param, old, new):
+    """A mass-action case is checked again only when the library, the model's
+    definitions or a parameter changed since every case last agreed. A kernel
+    whose case reads the wrong parameter agrees while the two are equal; after
+    set_param sets them apart, the next run finds it and runs interpreted, and
+    so does the one after."""
+
+    def edit(src):
+        assert src.count(old) == 1
+        return src.replace(old, new)
+
+    def runs(sim, model):
+        first = sim.run(t_span=(0.0, 20.0), n_points=21, seed=4)
+        model.reset()
+        model.set_param(param, 2.5)
+        second = sim.run(t_span=(0.0, 20.0), n_points=21, seed=4)
+        model.reset()
+        third = sim.run(t_span=(0.0, 20.0), n_points=21, seed=4)
+        return [first, second, third]
+
+    model = _equal_rates()
+    sim = bngsim.Simulator(model, method="ssa")
+    sim._sim.set_propensity_library(_kernel(model, edit))
+    got = runs(sim, model)
+    plain = _equal_rates()
+    want = runs(bngsim.Simulator(plain, method="ssa", codegen=False), plain)
+    assert [_backend(r) for r in got] == ["cc", "interpreted", "interpreted"]
+    _assert_same(got, want)

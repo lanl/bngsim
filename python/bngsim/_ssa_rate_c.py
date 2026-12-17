@@ -3,17 +3,18 @@
 The exact SSA recomputes a firing's affected propensities. For a Functional
 rate law the interpreter first refreshes the observables and functions the rate
 reads (a read plan), then reads the function's value from its parameter. This
-module writes the same arithmetic as C, one ``case`` per reaction whose rate
-reads a function:
+module writes the same arithmetic as C, one ``case`` per reaction:
 
     double bngsim_ssa_propensity(int r, const double* x, const double* p)
     const unsigned char bngsim_ssa_propensity_serves[]
 
 ``serves[r]`` says which reactions have a case (a dilution term that only an
-ODE run integrates has one that returns zero). The engine computes the others,
-mass action, itself, as it does without the kernel: compiled with the rest, a
-network of 60,000 such reactions and one function made a source of 8 MB, and
-each run held every reaction to the interpreter.
+ODE run integrates has one that returns zero). Past ``_MAX_MASS_ACTION_NR``
+reactions only the rates that read functions have one, and the engine computes
+mass action itself, as it does without the kernel: a case for each of 60,000
+mass-action reactions made 8 MB of C that compiled in 12 s, for no gain a
+firing. A law the C does not cover (Michaelis-Menten) has a case only where it
+reads a function, where the writer declines it.
 
 ``x`` is the SSA's stored state and ``p`` the engine's parameter snapshot: the
 model's parameters, then each species' volume factor (``p[NP + i]``), which is
@@ -90,6 +91,10 @@ _INTERPRETED_PER_RATE = 6
 _INTERPRETED_PER_NODE = 6
 # Past this many terms the source takes seconds to compile (issue #2349).
 _MAX_KERNEL_TERMS = 1_000_000
+# Past this many reactions, mass action is left to the engine (issue #2349): one
+# switch over every reaction compiles superlinearly, as the ODE RHS does past
+# _codegen._DEFAULT_CHUNK_THRESHOLD, the same 2,000.
+_MAX_MASS_ACTION_NR = 2000
 _NODE = re.compile(r"[A-Za-z_]\w*|\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+|[-+*/^<>=!&|]")
 
 
@@ -221,36 +226,40 @@ def emit(core: Any) -> str:
     cases: list[str] = []
     serves = [0] * nr
     reads_functions = False
+    mass_action = nr <= _MAX_MASS_ACTION_NR
     for r, (rx, rp) in enumerate(zip(reactions, rplans, strict=True)):
         if rx["ode_only"]:  # never fired: a dilution an ODE run integrates
             serves[r] = 1
             cases.append(f"    case {r}: return 0.0;")
             continue
-        if not rp["reads_functions"]:
-            continue  # mass action, which the engine computes
+        covered = rx["type"] in ("elementary", "functional")
+        if rp["reads_functions"]:
+            if not covered:
+                raise Declined(f"a {rx['type']} rate law")
+            if rp["full"] or not rp["decided"]:
+                raise Declined(f"what reaction {r}'s rate reads is undecided")
+            reads_functions = True
+        elif not (mass_action and covered):
+            continue  # the engine computes it
         serves[r] = 1
-        reads_functions = True
-        if rx["type"] not in ("elementary", "functional"):
-            raise Declined(f"a {rx['type']} rate law")
-        if rp["full"] or not rp["decided"]:
-            raise Declined(f"what reaction {r}'s rate reads is undecided")
         k = rp["rate_param_idx0"]
         if not 0 <= k < np_:
             raise Declined(f"reaction {r} has no rate parameter")
         lines = [f"    case {r}: {{"]
-        for o in rp["observables"]:
-            lines.append(f"        const double o{o} = {observable_c(o)};")
-        for g in rp["groups"]:  # ascending: the order the engine evaluates them
-            if constant(g):
-                continue
-            if groups[g]["clock"]:
-                raise Declined("a rate reads the clock")
-            if len(groups[g]["functions"]) != 1:
-                raise Declined("a cycle of functions")
-            f = groups[g]["functions"][0]
-            if functions[f]["deferred"]:
-                raise Declined(f"the deferred function {functions[f]['name']!r}")
-            lines.append(f"        const double f{f} = {function_c(f)};")
+        if rp["reads_functions"]:
+            for o in rp["observables"]:
+                lines.append(f"        const double o{o} = {observable_c(o)};")
+            for g in rp["groups"]:  # ascending: the order the engine evaluates them
+                if constant(g):
+                    continue
+                if groups[g]["clock"]:
+                    raise Declined("a rate reads the clock")
+                if len(groups[g]["functions"]) != 1:
+                    raise Declined("a cycle of functions")
+                f = groups[g]["functions"][0]
+                if functions[f]["deferred"]:
+                    raise Declined(f"the deferred function {functions[f]['name']!r}")
+                lines.append(f"        const double f{f} = {function_c(f)};")
         # compute_rxn_rate, Elementary/Functional, discrete: the rate
         # parameter's value, as the engine holds it (a function's, where one
         # writes it), times the statistical factor ...

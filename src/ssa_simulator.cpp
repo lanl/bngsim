@@ -671,6 +671,14 @@ struct SsaSimulator::Impl {
         // reads a function. The engine computes the rest itself.
         const unsigned char *serves = nullptr;
     } propensity_lib_symbols;
+    // The library, model definitions and parameter snapshot at which every
+    // case of the library last agreed with the interpreter (issue #2349; see
+    // compiled_propensities_agree). Empty until then, and after a mismatch.
+    std::string agreed_lib_path;
+    std::uint64_t agreed_epoch = 0;
+    std::vector<double> agreed_params;
+    // The library's cases whose rate reads a function, found at that check.
+    std::vector<int> agreed_function_cases;
     const PropensityLibSymbols *open_propensity_lib() {
         if (propensity_lib_path.empty())
             return nullptr;
@@ -2599,41 +2607,77 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // Each rate's reads are refreshed for it alone, as the interpreter takes a
     // propensity again (interpreted_propensity), so the check costs what the
     // compiled rates read, not a refresh of the whole model: a network of
-    // 60,000 reactions and one function paid 1 ms a run for it.
+    // 60,000 reactions and one function paid 1 ms a run for it. What the probe
+    // finds follows from the library, the model's definitions, the parameter
+    // snapshot (volumes included) and the probe's own state: a run where none
+    // of those changed since every case last agreed checks only the cases
+    // that read functions, at its own start state.
     auto compiled_propensities_agree = [&]() BNGSIM_SSA_COLD_LAMBDA {
         refresh_param_vals();
         const auto &rate_reads = model.reaction_rate_reads();
         const double now = model.current_time();
+        const bool every_case = impl_->agreed_lib_path != impl_->propensity_lib_open_path ||
+                                impl_->agreed_epoch != model.definitions_epoch() ||
+                                impl_->agreed_params != param_vals;
+        const auto agree_at = [&](int r, const double *x, bool refresh) {
+            const auto &reads = rate_reads[static_cast<std::size_t>(r)];
+            if (refresh && reads.reads_functions)
+                model.evaluate_read_plan(now, x, reads.plan);
+            const double a = prop_rxn_fn(r, x, param_vals.data());
+            const double b = model.compute_propensity(r, x);
+            return a == b || (std::isnan(a) && std::isnan(b)) ||
+                   std::fabs(a - b) <= 1e-12 * std::max(std::fabs(a), std::fabs(b));
+        };
+        // The cases that read functions, which every run checks: found by the
+        // pass over every case, and kept with what it agreed at.
+        std::vector<int> function_cases;
+        if (every_case) {
+            for (int r = 0; r < nr; ++r)
+                if (rxn_served[r] && !reactions[r].is_rate_rule_ode && !reactions[r].ode_only &&
+                    rate_reads[static_cast<std::size_t>(r)].reads_functions)
+                    function_cases.push_back(r);
+        }
+        const std::vector<int> &kept_cases = impl_->agreed_function_cases;
         const auto agree = [&](const double *x, bool refresh) {
-            for (int r = 0; r < nr; ++r) {
-                if (!rxn_served[r] || reactions[r].is_rate_rule_ode || reactions[r].ode_only)
-                    continue;
-                if (refresh)
-                    model.evaluate_read_plan(now, x, rate_reads[static_cast<std::size_t>(r)].plan);
-                const double a = prop_rxn_fn(r, x, param_vals.data());
-                const double b = model.compute_propensity(r, x);
-                if (a == b || (std::isnan(a) && std::isnan(b)))
-                    continue;
-                if (!(std::fabs(a - b) <= 1e-12 * std::max(std::fabs(a), std::fabs(b))))
-                    return false;
+            if (!every_case) {
+                for (int r : kept_cases)
+                    if (!agree_at(r, x, refresh))
+                        return false;
+                return true;
             }
+            for (int r = 0; r < nr; ++r)
+                if (rxn_served[r] && !reactions[r].is_rate_rule_ode && !reactions[r].ode_only &&
+                    !agree_at(r, x, refresh))
+                    return false;
             return true;
         };
-        if (!agree(conc.data(), false))
+        if (!agree(conc.data(), false)) {
+            impl_->agreed_lib_path.clear();
             return false;
+        }
+        if (!every_case)
+            return true;
+        impl_->agreed_lib_path.clear();
+        // The volume factors are the snapshot's, after the parameters.
+        const double *volume = param_vals.data() + model.parameters().size();
         std::vector<double> probe(conc.size());
-        for (int si = 0; si < ns; ++si)
-            probe[si] = static_cast<double>(2 + (7 * si) % 11) / sp_vec_ref[si].volume_factor;
-        for (int si = 0; si < ns; ++si)
+        for (int si = 0; si < ns; ++si) {
+            probe[si] = static_cast<double>(2 + (7 * si) % 11) / volume[si];
             sp_vec_ref[si].concentration = probe[si];
+        }
         const bool ok = agree(probe.data(), true);
         // What the probe moved and refreshed, back to the run's state.
         for (int si = 0; si < ns; ++si)
             sp_vec_ref[si].concentration = conc[si];
-        for (int r = 0; r < nr; ++r)
-            if (rxn_served[r])
-                model.evaluate_read_plan(now, conc.data(),
-                                         rate_reads[static_cast<std::size_t>(r)].plan);
+        for (int r : function_cases)
+            model.evaluate_read_plan(now, conc.data(),
+                                     rate_reads[static_cast<std::size_t>(r)].plan);
+        if (ok) {
+            impl_->agreed_lib_path = impl_->propensity_lib_open_path;
+            impl_->agreed_epoch = model.definitions_epoch();
+            impl_->agreed_params = param_vals;
+            impl_->agreed_function_cases = std::move(function_cases);
+        }
         return ok;
     };
     // Issue #2349 (part 2): the compiled propensities are held to the
