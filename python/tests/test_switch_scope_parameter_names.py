@@ -63,7 +63,10 @@ def _lexed_names(text: str) -> set[str]:
     number is read first wherever one starts (digits, an optional `.` and
     digits, or `.` and digits, then an exponent if digits follow the `e`), so
     `2k` is the number 2 and the name `k`; a name starts with a letter or `_`
-    and runs over letters, digits and `_`."""
+    and runs over letters, digits and `_`. A `.` ends a name here, where ExprTk
+    reads `a.b` as one dotted symbol: no model's name holds a dot, so a dotted
+    symbol is one ExprTk refuses, and reading `a` in it only names one more
+    parameter than the text can."""
     names: set[str] = set()
     i, n = 0, len(text)
 
@@ -153,7 +156,7 @@ def test_the_names_found_are_those_exprtk_reads(seed):
     finds them."""
     rng = random.Random(seed)
     plain = [
-        rng.choice("abekKpx_") + "".join(rng.choices("abek_0129", k=rng.randint(0, 3)))
+        rng.choice("abeEkKpx_") + "".join(rng.choices("abek_0129", k=rng.randint(0, 3)))
         for _ in range(rng.randint(1, 12))
     ]
     names = list(dict.fromkeys(plain + rng.sample(_ODD, rng.randint(0, 4))))
@@ -175,7 +178,7 @@ def test_the_names_found_are_those_exprtk_reads(seed):
         ("k_2+k", {"k"}),
         ("K+THR", set()),
         ("p1*p10-p100", {"p1", "p10", "p100"}),
-        ("p10.5", {"p10"}),  # `.5` is a number after the name
+        ("p10.5", {"p10"}),  # one dotted symbol to ExprTk, which no model names
         ("(thr)+thrx+xthr", {"thr"}),
         ("", set()),
     ],
@@ -188,6 +191,28 @@ def test_the_parameters_a_text_names(tmp_path, text, found):
     assert sw._params_named_in(text, scope) == found == _reference(text, scope.param_names)
 
 
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("e+E+e5+E5", {"e", "E", "e5", "E5"}),
+        ("1e5", set()),
+        ("1.e5", set()),
+        ("1E5", set()),
+        (".5e5", set()),
+        ("2e-3", set()),
+        ("2E+3", set()),
+        ("1.e5k", {"k"}),
+        ("1E-3k", {"k"}),
+    ],
+)
+def test_an_exponent_is_part_of_its_number(text, found):
+    """With parameters named `e`, `E`, `e5` and `E5`: the exponent of a number,
+    in either case, signed or not, after `1.` or `.5`, is part of the number,
+    as ExprTk reads it, and names no parameter."""
+    names = ("e", "E", "e5", "E5", "k")
+    assert sw._params_named_in(text, _Scope(names)) == found == _reference(text, names)
+
+
 def test_building_the_scope_compiles_no_pattern_per_parameter(tmp_path, monkeypatch):
     """The scope of a 303-parameter model, and thresholds read against it,
     compile no pattern that holds a parameter's name: one was compiled for
@@ -198,9 +223,9 @@ def test_building_the_scope_compiles_no_pattern_per_parameter(tmp_path, monkeypa
     compiled: list[str] = []
     compile_one = re._compile
 
-    def recording(pattern, flags):
+    def recording(pattern, *args, **kwargs):
         compiled.append(str(pattern))
-        return compile_one(pattern, flags)
+        return compile_one(pattern, *args, **kwargs)
 
     sw._whole_word.cache_clear()
     monkeypatch.setattr(re, "_compile", recording)
@@ -259,3 +284,30 @@ def test_the_parameters_a_condition_names_are_listed_sorted(tmp_path):
     scope = _scope(tmp_path)
     reason = sw._not_a_clock_threshold("A*k2>k+p10+p1x", "A*k2>k+p10+p1x", scope)
     assert "the parameters 'k', 'k2', 'p10' appear in the condition" in str(reason)
+
+
+PLAIN = DECLINED.replace("*abs(Atot)", "*Atot")
+
+
+@pytest.mark.parametrize(
+    ("glued", "product"),
+    [("floor(2thr)+0.5", "floor(2*thr)+0.5"), ("0thr+0.5", "0*thr+0.5")],
+)
+def test_a_glued_threshold_is_refused_as_its_product_is(tmp_path, glued, product):
+    """A threshold that names `thr` but has no partial in it is refused for a
+    sensitivity run: nothing places its crossing. Main refused `floor(2*thr)+0.5`
+    and `0*thr+0.5`, but ran their glued spellings, having found no parameter
+    in them and taken the crossing for one nothing moves. Both spellings now
+    get the same refusal."""
+
+    def refusal(threshold: str) -> str:
+        path = tmp_path / "m.net"
+        path.write_text(PLAIN.format(threshold=threshold))
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["thr"]
+        )
+        with pytest.raises(bngsim.SensitivityUnsupportedError) as raised:
+            sim.run(t_span=(0.0, 1.0), n_points=2)
+        return str(raised.value)
+
+    assert refusal(glued).replace(glued, product) == refusal(product)
