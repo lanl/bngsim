@@ -29,7 +29,7 @@ import math
 import bngsim
 import numpy as np
 import pytest
-from bngsim._antimony_layout import is_layout, without_layout
+from bngsim._antimony_layout import _layout_names, is_layout, without_layout
 
 # ── Which statements are layout ──────────────────────────────────────────────
 
@@ -98,13 +98,17 @@ def test_a_statement_that_is_not_layout_by_form_is_kept(statement):
 
 
 def test_the_layout_block_is_blanked_and_every_other_line_kept():
-    text = f"model m()\n  J1: S1 -> S2; k*S1\n  S1 = 10; S2 = 0; k = 0.5\n{WRITTEN}end\n"
+    text = (
+        "model m()\n  J1: S1 -> S2; k*S1\n  J2: S2 -> ; k*S2\n  S1 = 10; S2 = 0; k = 0.5\n"
+        f"{WRITTEN}end\n"
+    )
     out = without_layout(text)
     assert out is not None and len(out) == len(text)
     kept = [line for line in out.splitlines() if line.strip()]
     assert kept == [
         "model m()",
         "  J1: S1 -> S2; k*S1",
+        "  J2: S2 -> ; k*S2",
         "  S1 = 10; S2 = 0; k = 0.5",
         "  // General layout options",
         "  // Species layout defaults",
@@ -117,14 +121,14 @@ def test_the_layout_block_is_blanked_and_every_other_line_kept():
 
 
 def test_only_the_layout_statement_of_a_line_is_blanked():
-    text = "S1.position = {1, 2}; k = 3; S1.size = {3, 4} // sized\n"
-    assert without_layout(text) == " " * 21 + " k = 3;" + " " * 26 + "\n"
+    text = "S1 = 1\nS1.position = {1, 2}; k = 3; S1.size = {3, 4} // sized\n"
+    assert without_layout(text) == "S1 = 1\n" + " " * 21 + " k = 3;" + " " * 26 + "\n"
 
 
 def test_a_continued_line_is_one_statement():
     assert (
-        without_layout("S1.position = \\\n  {1, 2}\nk = 3\n")
-        == " " * 15 + "\n" + " " * 8 + "\nk = 3\n"
+        without_layout("S1 = 1\nS1.position = \\\n  {1, 2}\nk = 3\n")
+        == "S1 = 1\n" + " " * 15 + "\n" + " " * 8 + "\nk = 3\n"
     )
 
 
@@ -148,12 +152,43 @@ def test_layout_in_a_comment_or_a_text_is_left_alone(text):
 def test_a_quote_without_a_partner_on_its_line_ends_with_the_line():
     """libantimony's lexer reads such a quote as a character, so the next line
     is a statement of its own."""
-    text = 'k = 3 "\nS1.position = {1, 2}\n'
-    assert without_layout(text) == 'k = 3 "\n' + " " * 20 + "\n"
+    text = 'S1 = 1; k = 3 "\nS1.position = {1, 2}\n'
+    assert without_layout(text) == 'S1 = 1; k = 3 "\n' + " " * 20 + "\n"
+
+
+@pytest.mark.parametrize(
+    ("statement", "names"),
+    [
+        ("model.layout.size = {1000, 1000}", set()),
+        ('species.color = "#a0e0a030"', set()),
+        ("S1.position = {70, 30}", {"S1"}),
+        ("x.position = {70, 30}", {"x"}),  # a species named like a layout word
+        ("S1.position.J1.J2 = {70, 30}", {"S1", "J1", "J2"}),
+        ("J1.S1.b1 = {10, 20}", {"J1", "S1"}),
+        ("J1.--.position = {5, 5}", {"J1"}),
+    ],
+)
+def test_a_layout_statement_names_its_elements(statement, names):
+    assert _layout_names(statement) == names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "S2.x = 5\nS1 -> S2; k*S1\n",
+        "S1 = 1; J1.S1.b1 = {1, 2}\nJ1: S1 -> ; k*S1\n",
+        "// S2\nS2.x = 5\nS1 -> S2; k*S1\n",  # a comment names nothing
+        'S1 is "S2"\nS2.x = 5\nS1 -> S2; k*S1\n',  # nor does quoted text
+    ],
+)
+def test_a_text_where_layout_names_an_element_first_is_not_rewritten(text):
+    """libantimony makes an element where the text first names it: without
+    that layout statement, the element would come later in the model."""
+    assert without_layout(text) is None
 
 
 def test_a_file_that_imports_another_is_not_rewritten():
-    text = 'import "sub.ant"\nS1.position = {1, 2}\n'
+    text = 'import "sub.ant"\nS1 = 1\nS1.position = {1, 2}\n'
     assert without_layout(text, from_file=True) is None
     assert without_layout(text) is not None
 
@@ -218,6 +253,16 @@ def test_a_file_with_layout_builds_the_model_it_built_before(tmp_path):
     model = bngsim.Model.from_antimony(path)
     _same_model(model, _as_written(text))
     assert model.describe()["source"]["path"] == str(path)
+
+
+def test_elements_laid_out_before_they_are_defined_keep_their_order():
+    pytest.importorskip("antimony")
+    text = MODEL.format(layout="").replace(
+        "model m()\n", "model m()\n  S2.position = {130, 30}\n  J2.position = {100, 60}\n"
+    )
+    model = bngsim.Model.from_antimony_string(text)
+    assert list(model.species_names) == ["S2", "S1"]
+    _same_model(model, _as_written(text))
 
 
 def test_a_file_that_is_not_utf8_is_read_as_written(tmp_path):

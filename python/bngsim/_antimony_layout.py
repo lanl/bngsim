@@ -27,6 +27,12 @@ built from submodules, ``A.x = 5`` sets parameter ``x`` of submodule ``A``.
 :func:`one_module` tells the loader whether libantimony read the text as one
 module; where it did not, the loader reads the text as written.
 
+libantimony makes an element where the text first names it, and a layout
+statement names one too. Leaving out a layout statement that names an element
+first would move that element later in the model's species, compartments or
+reactions, so :func:`without_layout` rewrites a text only where every element
+a layout statement names was named before it.
+
 A layout statement that libantimony would refuse (``model.layout = off``, a
 position on a parameter) is left out too: bngsim neither builds nor checks a
 layout.
@@ -90,6 +96,11 @@ _MAYBE = re.compile(
     re.IGNORECASE,
 )
 _IMPORT = re.compile(r"import\b")
+_NAME = re.compile(_IDENT)
+# Quoted text and notes, which name no element.
+_QUOTED = re.compile(rf"```.*?```|{_TEXT}", re.DOTALL)
+# The first part of a default for every element of a kind, which is no element.
+_KINDS = frozenset({"species", "reaction", "compartment"})
 _SPECIAL = re.compile(r'[;\r\n\\/#"`]')
 
 
@@ -158,23 +169,41 @@ def _layout_part(part: str) -> bool:
     return alias is not None and alias.group(1) in _LAYOUT_WORDS
 
 
-def is_layout(code: str) -> bool:
-    """Whether a statement (its code, without comments) is layout and nothing else."""
+def _layout_names(code: str) -> frozenset[str] | None:
+    """The elements a layout statement names, or None where *code* (a statement
+    without its comments) is no layout statement.
+
+    ``J1.S1.b1`` names reaction ``J1`` and species ``S1``;
+    ``species.color`` and ``model.layout`` name none.
+    """
     code = code.strip()
     if _MODEL_LAYOUT.fullmatch(code):
-        return True
+        return frozenset()
     m = _ELEMENT.fullmatch(code)
     if m is None:
-        return False
-    parts = [p.strip() for p in m.group(1).split(".")]
-    return any(_layout_part(p) for p in parts[1:])
+        return None
+    first, *rest = (p.strip() for p in m.group(1).split("."))
+    if not any(_layout_part(p) for p in rest):
+        return None
+    names = {p for p in rest if not p.startswith("-") and not _layout_part(p)}
+    if first not in _KINDS:
+        names.add(first)
+    return frozenset(names)
+
+
+def is_layout(code: str) -> bool:
+    """Whether a statement (its code, without comments) is layout and nothing else."""
+    return _layout_names(code) is not None
 
 
 def without_layout(text: str, *, from_file: bool = False) -> str | None:
     """*text* with its layout statements blanked, or None where it has none.
 
     Each character of a layout statement but a line end becomes a space, so
-    every other statement keeps its line and column. With *from_file*, a text
+    every other statement keeps its line and column. A text where a layout
+    statement names an element before any other statement does gives None:
+    without that statement, the element would come later in the model. With
+    *from_file*, a text
     that imports another file gives None too: libantimony finds the imported
     file from the folder of the file that imports it, and a text read from a
     string has no folder.
@@ -182,12 +211,18 @@ def without_layout(text: str, *, from_file: bool = False) -> str | None:
     if not _MAYBE.search(text):
         return None
     spans = []
+    named: set[str] = set()
     for start, end, code in _statements(text):
         if from_file and _IMPORT.match(code.lstrip()):
             return None
-        if is_layout(code):
-            # The ';' that ends the statement goes with it.
-            spans.append((start, end + 1 if text.startswith(";", end) else end))
+        names = _layout_names(code)
+        if names is None:
+            named.update(_NAME.findall(_QUOTED.sub(" ", code)))
+            continue
+        if not names <= named:
+            return None
+        # The ';' that ends the statement goes with it.
+        spans.append((start, end + 1 if text.startswith(";", end) else end))
     if not spans:
         return None
     pieces = []

@@ -378,10 +378,13 @@ or `J1.S1.b1 = {15, 25}`. Any of these makes libantimony lay out the whole
 model, and the time that takes grows with the square of the model's size:
 BIOMD0000001065 (148 species, 480 reactions) took 26 s to load with its
 layout and takes under half a second without it. The model built is the
-same. A text with more than one module, and a file that imports another, are
-read as written, because there `A.x` can be variable `x` of submodule `A`.
-A layout statement libantimony would refuse, such as `model.layout = off`, is
-left out too rather than refused.
+same. Where leaving the layout out could change the model, BNGsim reads the
+text as written: a text with more than one module (there `A.x` can be variable
+`x` of submodule `A`), a file that imports another, and a text where a layout
+statement names an element before any other statement does (libantimony
+orders elements by where the text first names them). A layout statement
+libantimony would refuse, such as `model.layout = off`, is left out too rather
+than refused.
 
 **SBML Level 3 packages.** A document that marks a package
 `required="true"` is refused by name unless BNGsim supports that package.
