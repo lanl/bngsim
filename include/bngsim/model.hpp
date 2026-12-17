@@ -488,6 +488,29 @@ class NetworkModel {
     // engine built per batch row finds them once.
     std::uint64_t definitions_epoch() const;
 
+    // What the compiled SSA propensities are written from (issue #2349, part
+    // 2): for each reaction, its rate parameter, its reactant multiplicities in
+    // the order compute_rxn_rate multiplies them, and its reaction_rate_reads();
+    // for each function group, in evaluation order, its functions with the
+    // parameter each writes and its function_group_reads(); and for each
+    // function, the parameter it writes (-1 for none).
+    struct SsaPropensityPlan {
+        struct Rxn {
+            int rate_param_idx0 = -1;
+            std::vector<std::pair<int, int>> multiplicities;
+            RateReads reads;
+        };
+        struct Group {
+            std::vector<int> functions;
+            std::vector<int> params;
+            GroupReads reads;
+        };
+        std::vector<Rxn> reactions;
+        std::vector<Group> groups;
+        std::vector<int> function_param;
+    };
+    SsaPropensityPlan ssa_propensity_plan() const;
+
     // Does the clock reach what a steady state solves for or reports as the
     // state (issues #710, #961)? A rate that reads it (rate_laws_read_clock), a
     // species an assignment rule reports through a function that reads it (a

@@ -14373,11 +14373,17 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
     end-to-end (memory-bound in the SSA loop), so this is how bngsim gets the
     RR-parity recompute-all SSA path with NO MIR.
 
-    Returns the .so path as a string, or ``None`` when the model is not fully
-    mass-action (``n_unsupported > 0`` — the JIT'd vector would be incomplete) or
-    compilation fails (the caller then keeps the interpreted ``compute_propensity``
-    path). The C++ ``SsaSimulator`` makes the final eligibility/size decision; this
-    just provides the artifact.
+    A model that is not fully mass action (``n_unsupported > 0``), any SBML
+    kinetic law that reads a function, gets a per-reaction library instead,
+    ``bngsim_ssa_propensity(r, x, p)`` (``bngsim._ssa_rate_c``, issue #2349),
+    which both of the engine's loops call for the propensities a firing affects.
+
+    Returns the .so path as a string, or ``None`` when ``_ssa_rate_c`` declines
+    the model (a table function, a rate rule, a function that reads the clock,
+    ...) or compilation fails (the caller then keeps the interpreted
+    ``compute_propensity`` path). The C++ ``SsaSimulator`` makes the final
+    eligibility/size decision, and holds a per-reaction library to the
+    interpreter before it uses one; this just provides the artifact.
     """
     core = getattr(model, "_core", model)
     try:
@@ -14389,7 +14395,25 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
             raise _toolchain.strict_refusal("the SSA propensity library", e) from e
         logger.debug("emit_ssa_propensity_source_structure failed: %s", e)
         return None
-    if n_unsupported != 0 or not src:
+    tag = b"ssa_propensity_v2_structure"
+    if n_unsupported != 0 and src:
+        # Issue #2349: a model whose rates read functions gets the per-reaction
+        # kernel instead (bngsim._ssa_rate_c), which the engine calls for the
+        # propensities a firing affects, or stays interpreted where that declines.
+        from bngsim import _ssa_rate_c
+
+        try:
+            src = _ssa_rate_c.emit(core)
+        except _ssa_rate_c.Declined as e:
+            logger.debug("SSA rate codegen declined: %s", e)
+            return None
+        except Exception as e:  # noqa: BLE001 - defensive, as above
+            if _toolchain.codegen_strict():
+                raise _toolchain.strict_refusal("the SSA propensity library", e) from e
+            logger.debug("SSA rate codegen failed: %s", e)
+            return None
+        tag = b"ssa_propensity_v1_per_reaction"
+    if not src:
         return None
     # Content hash (the source fully determines the .so) mixed with the codegen
     # version and a tag, so the propensity .so never collides with an RHS .so and
@@ -14397,7 +14421,7 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
     # signature (params runtime arg); invalidates any v1 value-specialized .so.
     h = hashlib.sha256()
     h.update(_CODEGEN_CACHE_KEY.encode())
-    h.update(b"ssa_propensity_v2_structure")
+    h.update(tag)
     h.update(src.encode())
     model_hash = "ssaprop_" + h.hexdigest()[:16]
     if force_recompile:

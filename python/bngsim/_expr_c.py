@@ -841,6 +841,7 @@ def to_c(
     calls: Mapping[str, str] | None = None,
     time_ref: str | None = "t",
     bare_time_is_clock: bool = True,
+    runtime_power: str | None = None,
 ) -> str:
     """C for ``node``, a double-valued expression.
 
@@ -852,7 +853,10 @@ def to_c(
     derivative emission for ``mratio_dz`` → ``bngsim_mratio_dz``). Raises
     :class:`NoCForm` for a name ``refs`` does not hold, a call with arguments
     not in ``calls``, ``xor``, ``nand``, ``nor``, ``xnor``, ``true``,
-    ``false``, an inline table function, a delay and an algebraic equation."""
+    ``false``, an inline table function, a delay and an algebraic equation.
+    ``runtime_power``, when given, is the C helper that raises a base to an
+    exponent that is no constant, in place of ``pow`` (the SSA propensities'
+    ``bngsim_rpow``, issue #2349)."""
     if isinstance(node, AlgebraicEquation):
         raise NoCForm("an algebraic equation", "no engine solves one")
 
@@ -870,6 +874,8 @@ def to_c(
         n = multiplied_power(base_folded, exponent_folded)
         if n is not None:
             return int_power_c(base, n)
+        if runtime_power is not None and exponent_folded.kind != "constant":
+            return f"{runtime_power}({base}, {exponent})"
         return f"pow({base}, {exponent})"
 
     def combine(n: Node, kids: list[str], views: list[Folded]) -> str:

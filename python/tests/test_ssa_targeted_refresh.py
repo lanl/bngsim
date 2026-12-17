@@ -115,7 +115,36 @@ J3: Z => Y; 0.3*Z;
 J4: Y => ; 0.05*Y;
 """
 
+# Triggers that read the clock through a function, one of them with a species:
+# between two firings the triggers are looked at with the state held, and the
+# look re-reads only the groups of theirs that read the clock (issue #2349).
+CLOCK_TRIGGER = """
+species S = 0, P = 0, E = 5;
+ramp := time*E/40;
+J1: => S; 2*E/(1 + E);
+J2: S => P; 0.1*S;
+J3: P => ; 0.2*P;
+E1: at ramp >= 6: E = 1;
+E2: at ramp*S >= 40: S = floor(S/2);
+"""
+
+# E1 reads only the clock, rising and falling five times in the run: after a
+# window in which the probe saw no trigger move, the sweep after a firing
+# leaves it out. E2 reads the clock and S, through g, so is read after every
+# firing all the same.
+PERIODIC = """
+species S = 0, P = 0, X = 0, Y = 0;
+g := S*time/50;
+J1: => S; 3;
+J2: S => P; 0.1*S;
+J3: P => ; 0.2*P;
+E1: at sin(time/2) > 0.5: X = X + 1;
+E2: at g > 30: S = floor(S/2), Y = Y + 1;
+"""
+
 MODELS = {
+    "clock_trigger": (CLOCK_TRIGGER, 60.0),
+    "periodic": (PERIODIC, 60.0),
     "dimerisation": (DIMERISATION, 50.0),
     "repressilator": (REPRESSILATOR, 200.0),
     "chain": (CHAIN, 40.0),
