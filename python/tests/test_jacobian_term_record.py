@@ -410,47 +410,44 @@ def test_sympy_version_is_read_once_without_importing_sympy():
     assert out.stdout.split() == ["False", "False", "1", "True", "True"]
 
 
-def _sympy_at(monkeypatch, tmp_path, release: str | None, *, readable: bool = True) -> str:
+#: A ``release.py`` that is a directory: reading it fails on every platform and
+#: for every user, root included, as a file of mode 000 does not.
+_UNREADABLE = "<a directory>"
+
+
+def _sympy_at(monkeypatch, tmp_path, release: str | None) -> str:
     """What ``_read_sympy_version`` makes of a SymPy whose ``release.py`` holds
-    *release* (``None``: there is none)."""
+    *release* (``None``: there is none; ``_UNREADABLE``: it cannot be read)."""
     import importlib.machinery
     import importlib.util
 
     pkg = tmp_path / "sympy"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
-    if release is not None:
+    if release == _UNREADABLE:
+        (pkg / "release.py").mkdir()
+    elif release is not None:
         (pkg / "release.py").write_text(release)
-        if not readable:
-            (pkg / "release.py").chmod(0)
     spec = importlib.machinery.ModuleSpec("sympy", None, origin=str(pkg / "__init__.py"))
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: spec)
-    try:
-        return J._read_sympy_version()
-    finally:
-        if release is not None:
-            (pkg / "release.py").chmod(0o644)
+    return J._read_sympy_version()
 
 
 @pytest.mark.parametrize(
-    ("release", "readable", "expected"),
+    ("release", "expected"),
     [
-        ('__version__ = "1.99.0"\n', True, "1.99.0"),
-        (None, True, "unknown"),
-        ('__version__ = "1.99.0"\n', False, "unknown"),
-        ("version = (1, 99)\n", True, "unknown"),
+        ('__version__ = "1.99.0"\n', "1.99.0"),
+        (None, "unknown"),
+        (_UNREADABLE, "unknown"),
+        ("version = (1, 99)\n", "unknown"),
     ],
     ids=["control", "no release.py", "unreadable", "no version line"],
 )
-def test_a_sympy_version_that_cannot_be_read_is_unknown(
-    monkeypatch, tmp_path, release, readable, expected
-):
+def test_a_sympy_version_that_cannot_be_read_is_unknown(monkeypatch, tmp_path, release, expected):
     """``"unknown"`` is what keeps a record off (a review finding: an unreadable
     ``release.py`` read as ``"none"``, a version like any other, would not have
     failed a test)."""
-    if not readable and os.geteuid() == 0:
-        pytest.skip("root reads a file of mode 000")
-    assert _sympy_at(monkeypatch, tmp_path, release, readable=readable) == expected
+    assert _sympy_at(monkeypatch, tmp_path, release) == expected
 
 
 def test_sympy_not_installed_is_none(monkeypatch):
