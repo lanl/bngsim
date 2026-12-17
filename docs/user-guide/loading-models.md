@@ -370,6 +370,19 @@ changes over time (no reaction, event or rate rule, and no rule that reads
 time), BNGsim loads the last model defined instead. A `ConversionWarning` names anything the top
 level held that was left out.
 
+**Antimony layout statements.** BNGsim does not use a model's layout, so it
+leaves Antimony's layout statements out of the text libantimony reads:
+`model.layout = on`, defaults such as `species.color = "red"`, and the
+statements that place or style one element, such as `S1.position = {10, 20}`
+or `J1.S1.b1 = {15, 25}`. Any of these makes libantimony lay out the whole
+model, and the time that takes grows with the square of the model's size:
+BIOMD0000001065 (148 species, 480 reactions) took 26 s to load with its
+layout and takes under half a second without it. The model built is the
+same. A text with more than one module, and a file that imports another, are
+read as written, because there `A.x` can be variable `x` of submodule `A`.
+A layout statement libantimony would refuse, such as `model.layout = off`, is
+left out too rather than refused.
+
 **SBML Level 3 packages.** A document that marks a package
 `required="true"` is refused by name unless BNGsim supports that package.
 `comp` loads; the model is flattened first, and a file a submodel is read
