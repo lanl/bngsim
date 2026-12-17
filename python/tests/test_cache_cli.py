@@ -351,6 +351,17 @@ class TestClassify:
             # compile leaves now.
             ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.lib", False, ch.KIND_PARTIAL_LIB),
             ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.exp", False, ch.KIND_PARTIAL_LIB),
+            # Issue #2354: a Jacobian term record, and the name it is written
+            # under on its way into place. A .json of any other body is not ours.
+            ("rhs_28+0123456789abcdef_jac_fedcba9876543210.json", False, ch.KIND_JAC_TERMS),
+            (
+                "rhs_28+0123456789abcdef_jac_fedcba9876543210.4711_0.json",
+                False,
+                ch.KIND_PARTIAL_LIB,
+            ),
+            ("rhs_28+0123456789abcdef_fedcba9876543210.json", False, ch.KIND_FOREIGN),
+            ("rhs_28+0123456789abcdef_fedcba9876543210.4711_0.json", False, ch.KIND_FOREIGN),
+            ("rhs_28+0123456789abcdef_jac_fedcba9876543210.so", False, ch.KIND_RHS),
             ("bngsim_shard_p4711_a1b2c3", True, ch.KIND_SHARD),
             # Pre-#557, before the PID was in the name. Still bngsim's scratch.
             ("bngsim_shard_a1b2c3", True, ch.KIND_SHARD),
@@ -490,6 +501,30 @@ class TestInfo:
         assert not ch.codegen_cache_info().atime_is_live
         write_entry(cache, artifact_name("b" * 16), age_days=40, used_days=2)
         assert ch.codegen_cache_info().atime_is_live
+
+    def test_a_jacobian_term_record_does_not_say_access_times_are_recorded(
+        self, cache: Path
+    ) -> None:
+        """Issue #2354: a record's reader sets its access time itself, so a record
+        used since it was written says nothing of the filesystem, and on a
+        ``noatime`` mount the libraries beside it still order by build time."""
+        write_entry(cache, artifact_name("a" * 16), age_days=40, used_days=40)
+        record = write_entry(
+            cache, artifact_name("jac_" + "c" * 16, ".json"), age_days=40, used_days=2
+        )
+        assert ch.classify(record) == ch.KIND_JAC_TERMS
+        assert not ch.codegen_cache_info().atime_is_live
+
+    def test_a_cache_of_records_only_says_when_they_were_used(self, cache: Path) -> None:
+        """Their reader sets a record's use time whatever the filesystem does, so
+        a cache that holds nothing else has them (a review finding: it said they
+        were not recorded). Control: the libraries' message is unchanged."""
+        write_entry(cache, artifact_name("jac_" + "c" * 16, ".json"), age_days=40, used_days=2)
+        out = ch._format_info(ch.codegen_cache_info(), now=time.time())
+        assert "last used:" in out and "not recorded" not in out
+        write_entry(cache, artifact_name("a" * 16), age_days=40, used_days=40)
+        out = ch._format_info(ch.codegen_cache_info(), now=time.time())
+        assert "not recorded by this filesystem" in out
 
     def test_to_dict_is_json_serializable_with_stable_keys(self, cache: Path) -> None:
         write_entry(cache, artifact_name("a" * 16), size=64)

@@ -718,7 +718,9 @@ def test_a_network_free_run_names_the_xml_it_ran(data_dir: Path) -> None:
     r = sim.run(t_span=(0, 1), n_points=3, seed=1)
     assert r.record["run"]["method"] == "nfsim"
     assert r.record["run"]["xml"] == {
-        "path": str(xml.resolve()),
+        # As given, made absolute: a data directory reached through a symlink
+        # (/tmp on macOS) is named through it, not resolved.
+        "path": os.path.abspath(xml),
         "sha256": hashlib.sha256(xml.read_bytes()).hexdigest(),
     }
     assert r.record["model"]["format"] == "net"
