@@ -1,0 +1,286 @@
+"""SSA refreshes only what a firing moved (issue #2349).
+
+After every firing the SSA re-evaluated every function and every observable
+whenever any rate law was Functional, which is every SBML kinetic law that is
+not plain mass action, and made each Functional rate depend on every species in
+any observable. On the repressilator and UCH-L1 (BIOMD12, BIOMD293) that
+refresh was over half the run. A rate that reads a function now depends on the
+species it reads, and a firing refreshes only the observables and function
+groups that an affected rate (or, with events, a trigger) reads and that the
+firing could have moved: an observable over a species it changed, a group
+whose value reads one, or the clock.
+
+The oracle is the run before the change: ``BNGSIM_SSA_FULL_REFRESH=1``
+restores the old dependency graph and the refresh of every slot, and the same
+seed must give the same trajectory bit for bit. The function passes a run makes
+show the refresh is no longer one per firing.
+"""
+
+from __future__ import annotations
+
+import bngsim
+import numpy as np
+import pytest
+
+pytest.importorskip("antimony")
+
+# A law written into a function and read divided by the compartment, as the
+# SBML loader writes it (`R` read through `_vd_R`), that reads a product: the
+# firing moves what the rate reads but is not one of its reactants.
+DIMERISATION = """
+compartment C = 2;
+species P2 in C;
+P2 = 0;
+k1 = 0.002; k2 = 0.1;
+J1: => P2; k1*(100 - 2*P2*C)*((100 - 2*P2*C) - 1)/2;
+J2: P2 => ; k2*P2;
+"""
+
+# The repressilator's shape: constants set by assignment rules, Hill laws on a
+# species that is not a reactant, decays on species read through constants.
+REPRESSILATOR = """
+species X = 0, Y = 20, Z = 0, PX = 0, PY = 0, PZ = 0;
+tau_m = 2; tau_p = 10; eff = 20; KM = 40; n = 2; a = 0.5; a0 = 0.0005;
+kd_m := log(2)/tau_m;
+kd_p := log(2)/tau_p;
+k_tl := eff/(tau_m/log(2));
+a_tr := (a - a0)*60;
+a0_tr := a0*60;
+R1: X => ; kd_m*X;
+R2: Y => ; kd_m*Y;
+R3: Z => ; kd_m*Z;
+R4: => PX; k_tl*X;
+R5: => PY; k_tl*Y;
+R6: => PZ; k_tl*Z;
+R7: PX => ; kd_p*PX;
+R8: PY => ; kd_p*PY;
+R9: PZ => ; kd_p*PZ;
+R10: => X; a0_tr + a_tr*KM^n/(KM^n + PZ^n);
+R11: => Y; a0_tr + a_tr*KM^n/(KM^n + PX^n);
+R12: => Z; a0_tr + a_tr*KM^n/(KM^n + PY^n);
+"""
+
+# A function read through another (a total), and a rate that reads a second
+# function as well as its own reactants.
+CHAIN = """
+species A = 40, B = 10, C = 0;
+k = 0.01; v = 5; K = 20;
+tot := A + B;
+frac := tot/(K + tot);
+J1: A => B; k*A*frac;
+J2: B => A; v*frac*B/(K + B);
+J3: => C; 0.2*tot;
+J4: C => ; 0.05*C;
+"""
+
+# Events: one triggered by a species a Functional rate reads, one by the
+# clock, each assigning a species that a rate reads through a function.
+EVENTS = """
+species S = 0, P = 0, E = 5;
+k = 3; kd = 0.1; kc = 0.4;
+act := E/(2 + E);
+J1: => S; k*act;
+J2: S => P; kd*S;
+J3: P => ; kc*P*act;
+E1: at S >= 25: E = E/2;
+E2: at time >= 30: E = 8;
+E3: at P >= 20: S = S - 5;
+"""
+
+# A rate held between breakpoints: a step in time inside a law that also reads
+# a species through a function (a clock group the refresh must re-read). J5
+# reads that group and X, which the group does not read: a firing that moves X
+# alone past the step at 10 must re-read the group on the step's new side,
+# where the breakpoint's refresh left it on the old one.
+STEP = """
+species X = 0, Y = 5, Z = 0;
+ky = 0.3;
+g := piecewise(4, time > 10, 1)*Y/(3 + Y);
+J1: => X; g;
+J2: X => ; 0.2*X;
+J3: => Y; 1;
+J4: Y => ; ky*Y;
+J5: => Z; g*(1 + X);
+"""
+
+# A rate that reads the clock everywhere (the continuous loop) beside static
+# Functional rates whose refresh the loop's lean path now targets.
+MOVING = """
+species X = 0, Y = 10, Z = 0;
+f := 1 + sin(time);
+h := Y/(4 + Y);
+J1: => X; 2*f;
+J2: X => Z; 0.5*X*h;
+J3: Z => Y; 0.3*Z;
+J4: Y => ; 0.05*Y;
+"""
+
+MODELS = {
+    "dimerisation": (DIMERISATION, 50.0),
+    "repressilator": (REPRESSILATOR, 200.0),
+    "chain": (CHAIN, 40.0),
+    "events": (EVENTS, 60.0),
+    "step": (STEP, 30.0),
+    "moving": (MOVING, 20.0),
+}
+
+
+def _species(text, t_end, *, method="ssa", seed=7, n=4, monkeypatch, full, **kw):
+    if full:
+        monkeypatch.setenv("BNGSIM_SSA_FULL_REFRESH", "1")
+    else:
+        monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, method=method, codegen=False, **kw)
+    res = sim.run_replicates(n, seed=seed, t_span=(0.0, t_end), n_points=41)
+    return np.stack([np.asarray(r.species) for r in res]), [
+        float((r.solver_stats or {}).get("n_steps", 0)) for r in res
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_the_targeted_refresh_gives_the_full_refresh_trajectory(name, monkeypatch):
+    text, t_end = MODELS[name]
+    got, steps = _species(text, t_end, monkeypatch=monkeypatch, full=False)
+    want, want_steps = _species(text, t_end, monkeypatch=monkeypatch, full=True)
+    assert min(steps) > 50, steps  # the runs fire enough to tell
+    assert steps == want_steps
+    np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("name", ["repressilator", "chain", "events"])
+def test_the_targeted_refresh_gives_the_full_refresh_trajectory_under_psa(name, monkeypatch):
+    text, t_end = MODELS[name]
+    got, _ = _species(text, t_end, method="psa", poplevel=50, monkeypatch=monkeypatch, full=False)
+    want, _ = _species(text, t_end, method="psa", poplevel=50, monkeypatch=monkeypatch, full=True)
+    np.testing.assert_array_equal(got, want)
+
+
+def test_a_replaced_function_body_is_read_on_the_next_run(monkeypatch):
+    """The graph is kept across runs; a function body replaced between them can
+    read other species, so the graph is found again (definitions_epoch). A and B
+    move apart: a graph kept from the first run would leave J2 on its first
+    value of f through every firing that moves B alone."""
+
+    def runs(full):
+        if full:
+            monkeypatch.setenv("BNGSIM_SSA_FULL_REFRESH", "1")
+        else:
+            monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+        model = bngsim.Model.from_antimony_string(
+            "species A = 30, B = 0, C = 0; f := 0.1*A; J1: => A; 1; J3: A => ; 0.05*A;"
+            "J4: => B; 2; J5: B => ; 0.05*B; J2: => C; f; J6: C => ; 0.1*C;"
+        )
+        sim = bngsim.Simulator(model, method="ssa", codegen=False)
+        first = sim.run(t_span=(0.0, 20.0), n_points=11, seed=3)
+        assert model._core.set_function_eval_expression("f", "0.1*B")
+        model.reset()
+        second = sim.run(t_span=(0.0, 20.0), n_points=11, seed=4)
+        return np.asarray(first.species), np.asarray(second.species)
+
+    got = runs(False)
+    want = runs(True)
+    np.testing.assert_array_equal(got[0], want[0])
+    np.testing.assert_array_equal(got[1], want[1])
+    # The second run's J2 reads B, which starts at 0 and only J4 raises.
+    assert want[1][-1, 2] > 0
+
+
+def test_a_firing_does_not_refresh_every_function(monkeypatch):
+    """The repressilator's 17 functions were evaluated after every firing:
+    tens of thousands of passes over all of them in a run. The runs make one
+    pass per output row and a handful more."""
+    monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+    model = bngsim.Model.from_antimony_string(REPRESSILATOR)
+    sim = bngsim.Simulator(model, method="ssa", codegen=False)
+    before = model._core.function_pass_count
+    res = sim.run(t_span=(0.0, 200.0), n_points=21, seed=5)
+    passes = model._core.function_pass_count - before
+    steps = float(res.solver_stats["n_steps"])
+    assert steps > 1000, steps
+    assert passes < 100, (passes, steps)
+
+
+REPLACEABLE = (
+    "species A = 30, B = 0, C = 0; f := 0.1*A; J1: => A; 1; J3: A => ; 0.05*A;"
+    "J4: => B; 2; J5: B => ; 0.05*B; J2: => C; f; J6: C => ; 0.1*C;"
+)
+
+
+def _set_full(monkeypatch, full):
+    if full:
+        monkeypatch.setenv("BNGSIM_SSA_FULL_REFRESH", "1")
+    else:
+        monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+
+
+def _run(model, seed):
+    model.reset()
+    sim = bngsim.Simulator(model, method="ssa", codegen=False)
+    return np.asarray(sim.run(t_span=(0.0, 20.0), n_points=11, seed=seed).species)
+
+
+@pytest.mark.parametrize("changed", ["parent", "clone"])
+def test_a_clone_reads_its_own_function_bodies(changed, monkeypatch):
+    """What the walks found is shared with clones made before a body changes
+    (issue #2349: an engine per batch row walked every function again). A body
+    replaced on either side after the clone is read there and only there: a
+    slot left shared would hold J2 on the old body's species through every
+    firing that moves B alone."""
+
+    def runs(full):
+        _set_full(monkeypatch, full)
+        parent = bngsim.Model.from_antimony_string(REPLACEABLE)
+        first = _run(parent, 3)  # the walks run here, before the clone
+        clone = parent.clone()
+        target = parent if changed == "parent" else clone
+        assert target._core.set_function_eval_expression("f", "0.1*B")
+        return first, _run(parent, 4), _run(clone, 5)
+
+    got = runs(False)
+    want = runs(True)
+    for g, w in zip(got, want, strict=True):
+        np.testing.assert_array_equal(g, w)
+    changed_run = want[1] if changed == "parent" else want[2]
+    assert changed_run[-1, 2] > 0
+
+
+def test_batch_rows_share_the_walks_and_keep_their_trajectories(monkeypatch):
+    """Each run_batch row runs a fresh engine on a clone. The first row walks
+    the functions; the rest read what it found, and every row keeps the
+    trajectory the full refresh gives."""
+
+    def rows(full):
+        _set_full(monkeypatch, full)
+        model = bngsim.Model.from_antimony_string(REPRESSILATOR)
+        sim = bngsim.Simulator(model, method="ssa", codegen=False)
+        params = [{"n": 2.0}, {"n": 2.5}, {"n": 3.0}]
+        res = sim.run_batch(t_span=(0.0, 100.0), n_points=21, params=params, seed=11)
+        return [np.asarray(r.species) for r in res]
+
+    got = rows(False)
+    want = rows(True)
+    for g, w in zip(got, want, strict=True):
+        np.testing.assert_array_equal(g, w)
+
+
+def test_a_clone_reads_what_its_parent_walked(monkeypatch):
+    """The walks' answers are indices, the same for every clone with the same
+    definitions: a clone's engine walks nothing its parent walked already."""
+    monkeypatch.delenv("BNGSIM_SSA_FULL_REFRESH", raising=False)
+    parent = bngsim.Model.from_antimony_string(REPRESSILATOR)
+    _ = bngsim.Simulator(parent, method="ssa", codegen=False).run(
+        t_span=(0.0, 5.0), n_points=3, seed=1
+    )
+    assert parent._core.read_walk_count == 2  # the rates and the groups
+    clones = [parent.clone() for _ in range(3)]
+    for c in clones:
+        c.reset()
+        bngsim.Simulator(c, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+        assert c._core.read_walk_count == 0
+    # A clone made before anything walked shares the slot its siblings fill.
+    fresh = bngsim.Model.from_antimony_string(REPRESSILATOR)
+    a, b = fresh.clone(), fresh.clone()
+    bngsim.Simulator(a, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+    bngsim.Simulator(b, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
+    assert (a._core.read_walk_count, b._core.read_walk_count) == (2, 0)

@@ -520,6 +520,30 @@ struct NetworkModel::Impl {
     // ids asked for: the same walk, reset wherever trigger_read_plan_memo is,
     // and left empty by clone() as it is.
     std::map<std::vector<int>, NetworkModel::ReadPlan> kept_read_plans;
+    // NetworkModel::definitions_epoch() (issue #2349): moved wherever the memos
+    // above are dropped, so a caller that keeps what the walks found (the SSA's
+    // dependency graph, across runs) knows when to find it again.
+    std::uint64_t definitions_epoch = 0;
+    // What read_plans() found each expression reads directly, by expression id
+    // (issue #2349): one parse per body for the rate, group and trigger walks
+    // together, where each walk parsed it again. Addresses into this instance,
+    // so clone() leaves it empty. A replaced body compiles to a new id (compile()
+    // only appends), so no entry goes stale; it is dropped where
+    // definitions_epoch moves all the same, in case an id is ever reused.
+    std::unordered_map<int, std::vector<const double *>> direct_reads_memo;
+    // reaction_rate_reads() and function_group_reads(), found once for these
+    // definitions (issue #2349). Indices only, so clone() shares the slot: a
+    // run_batch row's clone and fresh engine read what the first row found,
+    // where each row walked every function again. A change to the definitions
+    // gives this instance a new slot and leaves its clones theirs.
+    struct SsaReadsSlot {
+        std::once_flag rates_once;
+        std::once_flag groups_once;
+        std::vector<NetworkModel::RateReads> rates;
+        std::vector<NetworkModel::GroupReads> groups;
+    };
+    std::shared_ptr<SsaReadsSlot> ssa_reads = std::make_shared<SsaReadsSlot>();
+    std::uint64_t read_walk_count = 0; // the walks this instance made into a slot
 
     // ── Rate-law state-switch residuals (issue #150) ─────────────────────
     // Memo for NetworkModel::state_switch(), keyed by the condition's SOURCE

@@ -2472,6 +2472,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Number of RHS evaluations that ran update_observables + evaluate_functions.")
         .def("reset_rhs_counters", &bngsim::NetworkModel::reset_rhs_counters,
              "Reset the RHS instrumentation counters to zero.")
+        .def_property_readonly("read_walk_count", &bngsim::NetworkModel::read_walk_count,
+                               "Number of times this model walked its function bodies for what the SSA's rates and function groups read (issue #2349). The answers are kept until a body changes and shared with clones made before then, so an engine per batch row walks once in all.")
         .def_property_readonly(
             "function_pass_count", &bngsim::NetworkModel::function_pass_count,
             "Number of evaluate_functions passes so far, from the RHS or elsewhere; "

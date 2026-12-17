@@ -2503,20 +2503,39 @@ std::vector<const double *> ExprTkEvaluator::referenced_variable_addresses(int e
     // parentheses silently lost its dt*/dp term or its jump (issue #779).
     // A re-parse that fails now raises instead: an unknown dependency set must
     // not read as an empty one.
-    Impl::Parser collector;
-    Impl::configure_parser(collector);
-    collector.dec().collect_variables() = true;
-    Impl::Expression scratch;
-    scratch.register_symbol_table(impl_->symbol_table);
-    const std::string &text = impl_->preprocessed_strings[expr_id];
-    if (!collector.compile(text, scratch)) {
-        throw std::runtime_error("ExprTk: could not re-parse expression '" + text +
-                                 "' to collect the model variables it reads (" + collector.error() +
-                                 "). Its dependencies are unknown, so it cannot be classified "
-                                 "for sensitivity analysis.");
-    }
+    //
+    // It is re-read by the parser that compiled it, with the collection
+    // switched on for this one compile: a parser built per call was most of
+    // the cost of the walks that call this, a few hundred of them on a
+    // model's first SSA run (issue #2349), and a second one kept per evaluator
+    // would hold some 450 KB on every clone of a batch. compile() clears what
+    // the last compile collected; the flag goes back however this one ends.
+    Impl::Parser &collector = impl_->acquire_parser();
+    struct Collecting {
+        Impl::Parser &p;
+        const bool was;
+        explicit Collecting(Impl::Parser &q) : p(q), was(q.dec().collect_variables()) {
+            p.dec().collect_variables() = true;
+        }
+        ~Collecting() { p.dec().collect_variables() = was; }
+        Collecting(const Collecting &) = delete;
+        Collecting &operator=(const Collecting &) = delete;
+    };
     std::deque<Impl::Parser::dependent_entity_collector::symbol_t> symbols;
-    collector.dec().symbols(symbols);
+    {
+        const Collecting collecting(collector);
+        Impl::Expression scratch;
+        scratch.register_symbol_table(impl_->symbol_table);
+        const std::string &text = impl_->preprocessed_strings[expr_id];
+        if (!collector.compile(text, scratch)) {
+            throw std::runtime_error(
+                "ExprTk: could not re-parse expression '" + text +
+                "' to collect the model variables it reads (" + collector.error() +
+                "). Its dependencies are unknown, so it cannot be classified for sensitivity "
+                "analysis.");
+        }
+        collector.dec().symbols(symbols);
+    }
     std::unordered_set<const double *> seen;
     out.reserve(symbols.size());
     for (const auto &sym : symbols) {
