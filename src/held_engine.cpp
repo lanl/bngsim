@@ -590,10 +590,11 @@ void flows_on_side(Integrator &integ, double t, const double *x, int n, const st
     }
     if (!(norm2 > 0.0) || !std::isfinite(norm2))
         return;
+    const double norm = std::sqrt(norm2);
     const double delta = std::ldexp(1.0, -40) * x_scale;
     const auto eval_at = [&](double mult, std::vector<double> &out) {
         std::vector<double> xp(x, x + n);
-        const double step = static_cast<double>(side) * mult * delta / norm2;
+        const double step = static_cast<double>(side) * mult * delta / norm;
         for (std::size_t i = 0; i < sp.size(); ++i)
             xp[static_cast<std::size_t>(sp[i])] += step * gx[i];
         out.assign(static_cast<std::size_t>(n), 0.0);
@@ -603,6 +604,7 @@ void flows_on_side(Integrator &integ, double t, const double *x, int n, const st
     eval_at(0.5, fh);
     eval_at(1.0, f1);
     eval_at(2.0, f2);
+    const double eps = std::numeric_limits<double>::epsilon();
     for (int i = 0; i < n; ++i) {
         const auto ui = static_cast<std::size_t>(i);
         if (!std::isfinite(fh[ui]) || !std::isfinite(f1[ui]) || !std::isfinite(f2[ui]))
@@ -611,7 +613,11 @@ void flows_on_side(Integrator &integ, double t, const double *x, int n, const st
         const double d_lo = std::fabs(f1[ui] - fh[ui]);
         const double d_hi = std::fabs(f2[ui] - f1[ui]);
         // Must be converging to a finite limit as step halves (rules out log(x), 1/x).
-        if (!(d_lo <= 1e-4 * mag && d_lo <= 0.75 * d_hi + 1e-12 * mag))
+        // When f[ui] is non-finite on the surface, require tight rounding-level
+        // convergence (64*eps*mag) so scaled logarithmic poles like 1e5 + 1e-7*log(x)
+        // never bypass D8's solver.branch_not_finite refusal.
+        const double conv_floor = (!std::isfinite(f[ui]) ? 64.0 * eps : 1e-12) * mag;
+        if (!(d_lo <= 1e-4 * mag && d_lo <= 0.75 * d_hi + conv_floor))
             continue;
         const double limit = 2.0 * fh[ui] - f1[ui];
         const double tol = 100.0 * std::max(d_hi, 1e-12 * mag);
@@ -813,9 +819,16 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         return s;
     };
 
+    auto sum_finite = [](const std::vector<double> &fv, const crossing::Sum &gd) {
+        return std::isfinite(gd.value) && std::isfinite(gd.scale) && all_finite(fv);
+    };
+
+    // Track which task (if any) requested a one-sided surface limit so we can
+    // recompute it cleanly on the final settled branches if multiple surfaces flip.
+    int limit_task_idx = -1;
+
     // Process SCCs in topological order (dependencies first).
     for (const std::vector<std::size_t> &comp : sccs) {
-
         if (comp.size() == 1) {
             const std::size_t idx = comp[0];
             const SurfaceTask &tk = tasks[idx];
@@ -852,28 +865,49 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                 bool lim_o = false;
                 const crossing::Sum gdot_o = eval_side(o_side, f_o, fs_o, ft_o, lim_o);
 
-                crossing::OnSurface on;
-                on.written = w_side;
-                on.other = o_side;
-                on.written_side = w_side;
-                on.written_speed = gdot_w;
-                on.other_speed = gdot_o;
-                const crossing::Side res = crossing::side_on_surface(on);
-                if (res.motion == crossing::Motion::Slides) {
-                    host.refuse_slide(t, slot_ids);
-                }
-                chosen_side[idx] = res.branch;
-                // If this was a parked exit where both speeds still read 0 right at
-                // t_exit, follow the side it strictly exited onto.
-                if (res.motion == crossing::Motion::Parks && tk.parked_exit_side != 0) {
-                    chosen_side[idx] = tk.parked_exit_side;
-                }
-                if (chosen_side[idx] == w_side && lim_w) {
-                    limit_f = f_w;
-                    has_limit = true;
-                } else if (chosen_side[idx] == o_side && lim_o) {
-                    limit_f = f_o;
-                    has_limit = true;
+                const bool w_ok = sum_finite(f_w, gdot_w);
+                const bool o_ok = sum_finite(f_o, gdot_o);
+                if (!w_ok) {
+                    // Written branch is non-finite on the surface: pick W so
+                    // check_flows raises D8's solver.branch_not_finite rather
+                    // than misclassifying NaN as a slide.
+                    chosen_side[idx] = w_side;
+                } else if (!o_ok) {
+                    const int w_sgn = w_side * crossing::sign_beyond_rounding(gdot_w);
+                    chosen_side[idx] = (w_sgn < 0) ? o_side : w_side;
+                    if (chosen_side[idx] == w_side && lim_w) {
+                        limit_f = f_w;
+                        has_limit = true;
+                        limit_task_idx = static_cast<int>(idx);
+                    }
+                } else {
+                    crossing::OnSurface on;
+                    on.written = w_side;
+                    on.other = o_side;
+                    on.written_side = w_side;
+                    on.written_speed = gdot_w;
+                    on.other_speed = gdot_o;
+                    const crossing::Side res = crossing::side_on_surface(on);
+                    if (res.motion == crossing::Motion::Slides) {
+                        host.refuse_slide(t, slot_ids);
+                    }
+                    chosen_side[idx] = res.branch;
+                    // If this was a parked exit where both speeds still read 0 right at
+                    // t_exit, follow the side it strictly exited onto.
+                    if (res.motion == crossing::Motion::Parks && tk.parked_exit_side != 0) {
+                        chosen_side[idx] = tk.parked_exit_side;
+                    }
+                    if (res.motion != crossing::Motion::Parks) {
+                        if (chosen_side[idx] == w_side && lim_w) {
+                            limit_f = f_w;
+                            has_limit = true;
+                            limit_task_idx = static_cast<int>(idx);
+                        } else if (chosen_side[idx] == o_side && lim_o) {
+                            limit_f = f_o;
+                            has_limit = true;
+                            limit_task_idx = static_cast<int>(idx);
+                        }
+                    }
                 }
             } else {
                 // 3-state surface (Eq, Ne, Sgn, or mixed Gt/Ge on same surface).
@@ -882,24 +916,31 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                 std::vector<std::size_t> ft_0(static_cast<std::size_t>(n));
                 bool lim_0 = false;
                 const crossing::Sum gdot_0 = eval_side(0, f_0, fs_0, ft_0, lim_0);
-                const int s0 = crossing::sign_beyond_rounding(gdot_0);
-                if (s0 == 0) {
-                    chosen_side[idx] = tk.parked_exit_side != 0 ? tk.parked_exit_side : 0;
+                if (!sum_finite(f_0, gdot_0)) {
+                    chosen_side[idx] = 0;
                 } else {
-                    const int target_side = s0 > 0 ? +1 : -1;
-                    std::vector<double> f_t(static_cast<std::size_t>(n)),
-                        fs_t(static_cast<std::size_t>(n));
-                    std::vector<std::size_t> ft_t(static_cast<std::size_t>(n));
-                    bool lim_t = false;
-                    const crossing::Sum gdot_t = eval_side(target_side, f_t, fs_t, ft_t, lim_t);
-                    const int st = crossing::sign_beyond_rounding(gdot_t);
-                    if (st * target_side < 0) {
-                        host.refuse_slide(t, slot_ids);
-                    }
-                    chosen_side[idx] = target_side;
-                    if (lim_t) {
-                        limit_f = f_t;
-                        has_limit = true;
+                    const int s0 = crossing::sign_beyond_rounding(gdot_0);
+                    if (s0 == 0) {
+                        chosen_side[idx] = tk.parked_exit_side != 0 ? tk.parked_exit_side : 0;
+                    } else {
+                        const int target_side = s0 > 0 ? +1 : -1;
+                        std::vector<double> f_t(static_cast<std::size_t>(n)),
+                            fs_t(static_cast<std::size_t>(n));
+                        std::vector<std::size_t> ft_t(static_cast<std::size_t>(n));
+                        bool lim_t = false;
+                        const crossing::Sum gdot_t = eval_side(target_side, f_t, fs_t, ft_t, lim_t);
+                        if (sum_finite(f_t, gdot_t)) {
+                            const int st = crossing::sign_beyond_rounding(gdot_t);
+                            if (st * target_side < 0) {
+                                host.refuse_slide(t, slot_ids);
+                            }
+                        }
+                        chosen_side[idx] = target_side;
+                        if (lim_t) {
+                            limit_f = f_t;
+                            has_limit = true;
+                            limit_task_idx = static_cast<int>(idx);
+                        }
                     }
                 }
             }
@@ -941,11 +982,14 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         }
 
         std::vector<std::vector<int>> valid;
+        std::vector<std::vector<int>> valid_sgs;
+        std::vector<std::vector<int>> nonfinite_assigns;
         std::vector<int> written_vec(k);
         for (std::size_t p = 0; p < k; ++p)
             written_vec[p] = tasks[comp[p]].written_side;
 
         std::vector<int> assign(k, 0);
+        std::vector<int> assign_sg(k, 0);
         for (std::size_t mask = 0; mask < total_combos; ++mask) {
             std::size_t tmp = mask;
             std::vector<HeldFlip> fl;
@@ -961,11 +1005,22 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
             integ.parameters_changed();
             integ.flows_with_scale(t, x, f.data(), f_scale.data(), f_terms.data());
 
+            if (!all_finite(f)) {
+                nonfinite_assigns.push_back(assign);
+                continue;
+            }
             bool ok = true;
+            bool any_nan = false;
             for (std::size_t p = 0; p < k; ++p) {
                 const SurfaceTask &tk = tasks[comp[p]];
                 const crossing::Sum gd = task_gdot(tk, f, f_scale, f_terms);
+                if (!std::isfinite(gd.value) || !std::isfinite(gd.scale)) {
+                    any_nan = true;
+                    ok = false;
+                    break;
+                }
                 const int sg = crossing::sign_beyond_rounding(gd);
+                assign_sg[p] = sg;
                 if (assign[p] == 0) {
                     if (sg != 0) {
                         ok = false;
@@ -981,24 +1036,53 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
                     break;
                 }
             }
-            if (ok)
+            if (any_nan) {
+                nonfinite_assigns.push_back(assign);
+            } else if (ok) {
                 valid.push_back(assign);
+                valid_sgs.push_back(assign_sg);
+            }
         }
 
-        if (valid.empty()) {
-            host.refuse_slide(t, all_slots);
-        }
         std::vector<int> pick;
-        if (valid.size() == 1) {
+        if (valid.empty()) {
+            if (!nonfinite_assigns.empty()) {
+                // Defer non-finite branch refusal to check_flows (D8) rather
+                // than misreporting a sliding mode.
+                auto it =
+                    std::find(nonfinite_assigns.begin(), nonfinite_assigns.end(), written_vec);
+                pick = (it != nonfinite_assigns.end()) ? *it : nonfinite_assigns[0];
+            } else {
+                host.refuse_slide(t, all_slots);
+            }
+        } else if (valid.size() == 1) {
             pick = valid[0];
         } else {
             // Multiple valid solutions: D13 allows W if W itself is valid;
-            // otherwise D16 refuses with solver.branch_not_unique (joint_corner).
+            // otherwise filter out parked-on-O solutions where W also holds
+            // (G9 case 5), and refuse with solver.branch_not_unique if still
+            // ambiguous (D16, joint_corner).
             auto it = std::find(valid.begin(), valid.end(), written_vec);
             if (it != valid.end()) {
                 pick = *it;
             } else {
-                host.refuse_branch_not_unique(t, all_slots);
+                std::vector<std::size_t> preferred;
+                for (std::size_t vi = 0; vi < valid.size(); ++vi) {
+                    bool prefers_w_on_park = true;
+                    for (std::size_t p = 0; p < k; ++p) {
+                        if (valid_sgs[vi][p] == 0 && valid[vi][p] != written_vec[p]) {
+                            prefers_w_on_park = false;
+                            break;
+                        }
+                    }
+                    if (prefers_w_on_park)
+                        preferred.push_back(vi);
+                }
+                if (preferred.size() == 1) {
+                    pick = valid[preferred[0]];
+                } else {
+                    host.refuse_branch_not_unique(t, all_slots);
+                }
             }
         }
         std::vector<HeldFlip> apply;
@@ -1046,6 +1130,17 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         }
     }
     integ.parameters_changed();
+    // If multiple surfaces were classified together and an earlier surface
+    // captured a one-sided limit, recompute it on the final settled branches so
+    // it never carries stale flows from another surface's old branch.
+    if (has_limit && limit_task_idx >= 0 && m > 1) {
+        const SurfaceTask &ltk = tasks[static_cast<std::size_t>(limit_task_idx)];
+        bool recomputed = false;
+        flows_on_side(integ, t, x, n, ltk.sp, ltk.gx,
+                      chosen_side[static_cast<std::size_t>(limit_task_idx)], ltk.exact_on, limit_f,
+                      f_scale, f_terms, recomputed);
+        has_limit = recomputed;
+    }
     return any_changed;
 }
 
@@ -1077,8 +1172,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
         if (root.surface_kind == HeldSurfaceKind::Zero) {
             tk.boundary = 0.0;
             tk.exact_on = (u == 0.0);
-            if (h.direction != 0 && u != 0.0 && h.boundary == 2) {
-                // boundary == 2 marks a parked-exit root where g left 0 onto side h.direction.
+            if (h.parked_exit && u != 0.0) {
                 tk.parked_exit_side = u > 0.0 ? +1 : -1;
             }
         } else {
@@ -1163,6 +1257,10 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
             if (has_lim_pass) {
                 limit_f = std::move(lim_pass);
                 has_limit = true;
+            } else if (pass > 0 && cls_rhs) {
+                // A later cascade pass flipped an RHS slot without producing a
+                // fresh limit, invalidating any earlier pass's limit vector.
+                has_limit = false;
             }
             if (!cls_changed)
                 break;

@@ -185,10 +185,9 @@ REFUSED = {
         for check in D.STEADY_METHODS
     },
 }
-# The held engine refuses these shapes by name (#2053, _held_check) until the
-# phase-3 step that takes each: a switch on the state and events, plain and with
-# columns. It takes the triangles and ramps, whose switches read the counter
-# clock Tobs, plain and with columns (#2054).
+# The held engine refuses events by name (#2053, _held_check) until #2056.
+# It takes the triangles and ramps (counter clock Tobs, #2054) plain and with
+# columns, and equality-dwell (state switch, #2055 Part 1) plain.
 HELD_REFUSED = {
     **{
         (shape, check): "held.event"

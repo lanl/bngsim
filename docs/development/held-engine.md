@@ -439,7 +439,7 @@ held engine, as a restart too soon after a switch time.
 ## State switches and `root_on_t` roots (#2055)
 
 A model with state switches or unbracketable `root_on_t` time switches (D11 (a))
-augments `HeldPlan` with three root tables built without SymPy (using the
+augments `HeldPlan` with four root tables built without SymPy (using the
 symbolic expression differentiator from `_crossing_schedule`):
 
 - **roots** (`HeldPlan.roots`): deduplicated root residuals `g(t, x; b)` (zero
@@ -509,6 +509,7 @@ and nothing else, so that CVODES and IDAS can both sit under it. Today
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
+| `flows_with_scale(t, x, f, f_scale, f_terms)` | evaluates the right-hand side together with per-species additive flow term scales and counts for `dot_plus_scaled` (G9, #2055) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
 | `set_restart_limit(t, x, f)` | attaches a one-sided surface limit `f` for the restart RHS evaluation at `(t, x)` when leaving a removable singularity such as `atan(1/X)` at `X = 0` (#2055) |
 | `frame_owns(column, rate)` | whether the integrator carries the column, as it stands, in a frame of its own whose edge moves at `rate`; the loop jumps it at such a bend (above). One with no frames carries none |
@@ -596,11 +597,13 @@ singles out, not a tolerance.
 
 ## Checks
 
-`python/tests/test_held_engine.py` holds each guarantee above on small models
-whose exact solution is known, the columns' included (a step, a pulse, a
-sawtooth, Kepler's crossing, a tie with and without a derivative, a table's
-step), and holds the no-switch identity on each code path (interpreted and
-generated, with columns, a continued run included).
+`python/tests/test_held_engine.py` and `python/tests/test_held_state_switches.py`
+hold each guarantee above on small models whose exact solution is known, the
+columns' included (a step, a pulse, a sawtooth, Kepler's crossing, a tie with
+and without a derivative, a table's step, state and `root_on_t` crossings,
+G9/D13/D16 surface classification, D14 step screens, and D8 refusals), and hold
+the no-switch identity on each code path (interpreted and generated, with
+columns, a continued run included).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the

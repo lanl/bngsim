@@ -41,9 +41,10 @@ enum class AdvanceOutcome : std::uint8_t {
 
 // One surface crossing reported by Integrator::advance().
 struct RootHit {
-    int surface = -1;  // index into HeldPlan::roots
-    int boundary = 0;  // 0: single-surface g=0; -1: cell lower bound; +1: cell upper bound
-    int direction = 0; // +1: negative->positive, -1: positive->negative, 0: left/hit 0
+    int surface = -1;         // index into HeldPlan::roots
+    int boundary = 0;         // 0: single-surface g=0; -1: cell lower bound; +1: cell upper bound
+    int direction = 0;        // +1: negative->positive, -1: positive->negative, 0: left/hit 0
+    bool parked_exit = false; // true when a parked root strictly left g == 0
 };
 
 struct AdvanceResult {

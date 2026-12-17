@@ -413,7 +413,9 @@ class _Build:
         if c in _VALUED:
             s = parts[0]
             if c == "roundn":
-                self.held_g[s.id] = Arith("*", kids[0], Arith("^", Num("10"), kids[1]))
+                # Match ExprTk / bngsim_roundn digit clamping: clamp(0, floor(n), 16).
+                clamped_n = Func("clamp", (Num("0"), Func("floor", (kids[1],)), Num("16")))
+                self.held_g[s.id] = Arith("*", kids[0], Arith("^", Num("10"), clamped_n))
             else:
                 self.held_g[s.id] = kids[0]
             return b[0]
@@ -1052,10 +1054,10 @@ class HeldModel:
             # Second: if multiple branches are simultaneously non-finite, keep
             # only one candidate on its marked side and flip the others away.
             if len(late_hits) > 1:
-                for idx, (r, side, g) in enumerate(late_hits):
+                for r, side, g in late_hits:
                     trial = list(b)
-                    for jdx, (other, _, _) in enumerate(late_hits):
-                        if jdx != idx:
+                    for other, _, _ in late_hits:
+                        if other.slot != r.slot:
                             trial[other.slot] = 0.0 if b[other.slot] != 0 else 1.0
                     core._set_branch_values(trial)
                     if not all(math.isfinite(v) for v in core._eval_rhs(t_f, y_list)):

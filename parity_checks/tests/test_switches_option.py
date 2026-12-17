@@ -32,7 +32,6 @@ for _d in (
     if str(REPO / _d) not in sys.path:
         sys.path.insert(0, str(REPO / _d))
 NO_SWITCH_NET = REPO / "tests" / "data" / "derived_rate_const.net"
-STATE_SWITCH_NET = REPO / "tests" / "data" / "hill_rewrite.net"
 
 # A one-species SBML model whose rate switches on the species: the held engine
 # refuses it by name (held.state_switch), today's engine runs it.

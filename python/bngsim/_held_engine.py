@@ -16,15 +16,16 @@ too, through the rows the run's columns start with (issue #2054). A column
 that moves the edge of a power singular there is carried across it in a frame
 that moves with the edge, as today's engine carries it (issue #545).
 
-What it takes is switches on the time, on parameters and on a counter clock, in
-functions and derived parameters, in plain runs and with columns: a clock is
-followed from where the run starts at its rate there (contract D7). Everything
-else is refused by name, each with a code of its own, before the run: a switch
-on the state (``held.state_switch``, #2055), on the time or a clock where the
-schedule cannot place its crossings and a root would have to find them
-(``held.time_root``, #2055), an event (``held.event``, #2056), and what the
-engine does not take yet (``held.not_supported``). The engine never steps over
-a switch and never hands a run to today's engine.
+What it takes is switches on the time, on parameters, on a counter clock
+(contract D7), on the state, and unbracketable ``root_on_t`` time switches
+(contract D11(a)) in plain runs, and time/parameter/counter-clock switches with
+forward-sensitivity columns. Everything else is refused by name, each with a
+code of its own: forward sensitivities on state switches
+(``held.state_switch``, #2055 Part 2) or ``root_on_t`` switches
+(``held.time_root``, #2055 Part 2), sliding modes (``held.slide``, #2057),
+events (``held.event``, #2056), and what the engine does not take yet
+(``held.not_supported``). The engine never steps over a switch and never hands
+a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -506,11 +507,9 @@ class HeldEngine:
     def _state_at(
         self, t_start: float, y: list[float], moving: list[tuple[int, float]]
     ) -> Callable[[float], list[float]]:
-        """The state a slot's probe reads at ``t``: the run's start ``y``,
-        with each counter clock of ``moving`` where it stands at ``t``
-        (:func:`_clock_at`). A probe reads the time, the parameters and the
-        clocks, and no other part of the state: a switch on the state is
-        refused."""
+        """The state a scheduled slot's probe reads at ``t``: the run's start
+        ``y``, with each counter clock of ``moving`` where it stands at ``t``
+        (:func:`_clock_at`)."""
         if not moving:
             return lambda t: y
 
@@ -1036,6 +1035,7 @@ def _build_roots(core, held, schedule, slots_of):
         _contains_time,
         _is_num,
         _mul,
+        _normalize_node,
         _num,
         _subst,
         _try_diff,
@@ -1117,13 +1117,16 @@ def _build_roots(core, held, schedule, slots_of):
     data = core.codegen_data()
     src_param_names = [p["name"] for p in data["parameters"]]
     species_vol: list[Node | None] = []
+    species_ode_vol: list[Node | None] = []
     for sp in data["species"]:
+        v_idx = int(sp.get("volume_param_idx0", -1))
+        vf = float(sp.get("volume_factor", 1.0))
+        vol_node: Node | None = (
+            Sym(src_param_names[v_idx]) if v_idx >= 0 else (_num(vf) if vf != 1.0 else None)
+        )
+        species_ode_vol.append(vol_node)
         if bool(sp.get("amount_valued", False)):
-            v_idx = int(sp.get("volume_param_idx0", -1))
-            if v_idx >= 0:
-                species_vol.append(Sym(src_param_names[v_idx]))
-            else:
-                species_vol.append(_num(float(sp.get("volume_factor", 1.0))))
+            species_vol.append(vol_node if vol_node is not None else _num(1.0))
         else:
             species_vol.append(None)
 
@@ -1207,29 +1210,41 @@ def _build_roots(core, held, schedule, slots_of):
             return True
         return any(_trans_time_of_sym(nm) for nm in _names_in(node))
 
-    def _diff_time(node: Node) -> Node:
+    def _diff_time(node: Node) -> Node | None:
         if not _contains_time(node):
             return _ZERO
         sentinel = "__bngsim_held_time__"
         while sentinel in symbols:
             sentinel += "_"
         d = _try_diff(_subst(node, {}, time_repl=Sym(sentinel)), sentinel)
-        return _ZERO if d is None else _subst(d, {sentinel: Time()})
+        return None if d is None else _subst(d, {sentinel: Time()})
 
-    # Memoized exact gradients (gx_map, gt_node) of held functions.
-    func_grad_cache: dict[str, tuple[dict[int, Node], Node]] = {}
+    # Memoized exact gradients (gx_map, gt_node, complete) of held functions.
+    # If any state/time-bearing subexpression cannot be differentiated (e.g.
+    # SBML rateOf(S) or tgamma(X)), `complete` is False and the caller leaves
+    # gx/gt empty so C++ cleanly uses the directional-derivative fallback
+    # instead of a corrupted partial gradient.
+    func_grad_cache: dict[str, tuple[dict[int, Node], Node, bool]] = {}
     func_grad_visiting: set[str] = set()
 
-    def _expr_grad(node: Node) -> tuple[dict[int, Node], Node]:
+    def _expr_grad(raw_node: Node) -> tuple[dict[int, Node], Node, bool]:
+        node = _normalize_node(raw_node)
         gx: dict[int, Node] = {}
-        gt: Node = _diff_time(node)
+        gt_opt = _diff_time(node)
+        if gt_opt is None:
+            return {}, _ZERO, False
+        gt: Node = gt_opt
         for nm in sorted(_names_in(node)):
             if nm in held_func_bodies:
-                f_gx, f_gt = _func_grad(nm)
+                f_gx, f_gt, f_ok = _func_grad(nm)
+                if not f_ok:
+                    return {}, _ZERO, False
                 if not f_gx and _is_num(f_gt, 0.0):
                     continue
                 d_nm = _try_diff(node, nm)
-                if d_nm is None or _is_num(d_nm, 0.0):
+                if d_nm is None:
+                    return {}, _ZERO, False
+                if _is_num(d_nm, 0.0):
                     continue
                 for sp_i, f_dx in f_gx.items():
                     term = _mul(d_nm, f_dx)
@@ -1242,7 +1257,9 @@ def _build_roots(core, held, schedule, slots_of):
                 if not entries:
                     continue
                 d_nm = _try_diff(node, nm)
-                if d_nm is None or _is_num(d_nm, 0.0):
+                if d_nm is None:
+                    return {}, _ZERO, False
+                if _is_num(d_nm, 0.0):
                     continue
                 for sp_i, w in entries:
                     term = _mul(d_nm, w)
@@ -1250,18 +1267,24 @@ def _build_roots(core, held, schedule, slots_of):
                         gx[sp_i] = _add(gx[sp_i], term) if sp_i in gx else term
             elif nm in sp_by_name:
                 d_nm = _try_diff(node, nm)
-                if d_nm is None or _is_num(d_nm, 0.0):
+                if d_nm is None:
+                    return {}, _ZERO, False
+                if _is_num(d_nm, 0.0):
                     continue
                 sp_i = sp_by_name[nm]
                 gx[sp_i] = _add(gx[sp_i], d_nm) if sp_i in gx else d_nm
+            elif nm not in param_set and nm not in func_names:
+                # External state symbol (e.g. SBML `rate_of__X`): no symbolic
+                # partial derivative, so fall back to directional derivative.
+                return {}, _ZERO, False
         gx = {sp_i: expr for sp_i, expr in gx.items() if not _is_num(expr, 0.0)}
-        return gx, gt
+        return gx, gt, True
 
-    def _func_grad(fname: str) -> tuple[dict[int, Node], Node]:
+    def _func_grad(fname: str) -> tuple[dict[int, Node], Node, bool]:
         if fname in func_grad_cache:
             return func_grad_cache[fname]
         if fname in func_grad_visiting:
-            return {}, _ZERO
+            return {}, _ZERO, False
         func_grad_visiting.add(fname)
         try:
             res = _expr_grad(held_func_bodies[fname])
@@ -1359,7 +1382,7 @@ def _build_roots(core, held, schedule, slots_of):
         sl = slots[k]
         s = table[sl.switch]
         g_node = held.held_residuals.get(s.id, s.residual)
-        gx_map, gt_node = _expr_grad(g_node)
+        gx_map, gt_node, grad_ok = _expr_grad(g_node)
         has_time = not _is_num(gt_node, 0.0) or _contains_time_transitive(g_node)
         # Only classify as a pure HeldDependent if g_node (transitively through
         # helper functions and derived parameters) reads no state, time, or
@@ -1383,8 +1406,12 @@ def _build_roots(core, held, schedule, slots_of):
         group_key = (surf_kind, tuple(knots), canon_text)
 
         if group_key not in root_groups:
-            if sign == -1:
-                c_gx, c_gt = _expr_grad(canon_node)
+            if not grad_ok:
+                c_gx, c_gt = {}, _ZERO
+            elif sign == -1:
+                c_gx, c_gt, c_ok = _expr_grad(canon_node)
+                if not c_ok:
+                    c_gx, c_gt = {}, _ZERO
             else:
                 c_gx, c_gt = gx_map, gt_node
             reads_fn = reads_external_state or bool(
@@ -1612,9 +1639,18 @@ def _build_roots(core, held, schedule, slots_of):
                 )
                 if sf != 1.0:
                     scale_expr = Arith("*", _num(abs(sf)), scale_expr)
+            per_sp_vol = bool(
+                r_idx < len(rxn_data) and rxn_data[r_idx].get("per_species_volume_scaling", False)
+            )
             for sp_i in hit_sp:
                 net = abs(stoich[sp_i])
                 contrib = scale_expr if net == 1 else Arith("*", _num(float(net)), scale_expr)
+                if (
+                    per_sp_vol
+                    and sp_i < len(species_ode_vol)
+                    and species_ode_vol[sp_i] is not None
+                ):
+                    contrib = Arith("/", contrib, Func("abs", (species_ode_vol[sp_i],)))
                 flow_scale_nodes[sp_i] = (
                     Arith("+", flow_scale_nodes[sp_i], contrib)
                     if sp_i in flow_scale_nodes

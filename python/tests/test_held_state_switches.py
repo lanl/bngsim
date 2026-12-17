@@ -642,17 +642,12 @@ end groups
     )
     tbl = read_switches(ModelText.of(model))
     assert tbl.marks == ()
-    # Crossing at t = 0.2 (a10*y0 + a11*y1 = t - 0.2 = 0):
-    try:
-        res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
-        live = bngsim.Simulator(model).run(
-            t_span=(0.0, 1.0), n_points=11, start="initial", **TIGHT
-        )
-        np.testing.assert_allclose(
-            np.asarray(res.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
-        )
-    except SimulationError as err:
-        assert err.code == "solver.branch_not_finite"
+    # Crossing at t = 0.2 (a10*y0 + a11*y1 = t - 0.2 = 0): runs cleanly matching live
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 1.0), n_points=11, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(res.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
+    )
 
 
 def test_comment7_sir_v4_switched_bound_window_gets_d8_mark_and_runs(tmp_path):
@@ -850,58 +845,58 @@ end groups
 
 
 def test_pin_kHeldScreenPoints(tmp_path):
-    """Pins ``kHeldScreenPoints`` (= 15 in src/held_engine.hpp): a narrow state
-    window where X dips into a band [0.48, 0.52] and exits within one large ODE
-    step (same sign at both ends of the step, so CVODES's own rootfinder sees
-    no sign change and D14's interior screen must catch the pair)."""
-    # Smooth parabola X(t) = 1 - (t - 5)^2 / 25 -> X(t) stays near 1, only
-    # crosses X > 0.999 inside [4.84, 5.16] (width 0.32 inside a 10-unit span).
+    """Pins ``kHeldScreenPoints`` (= 15 in src/held_engine.hpp): a multi-window
+    oscillatory root_on_t switch whose crests are narrower than a single ODE
+    step (same sign at both step endpoints and multiple crests per step, so
+    fewer interior screen points miss crests)."""
+    # g(t) = sin(16*t) - 0.9: 5 crests inside [0, 2], each of width
+    # (pi - 2*arcsin(0.9)) / 16 ≈ 0.0564. With a single constant-ODE step
+    # spanning [0, 2], 15 interior points catch every crest.
     model = _load_net(
         tmp_path,
         """\
 begin parameters
-    1 c 0.998
+    1 w 16.0
+    2 th 0.9
 end parameters
 begin functions
-    1 fx() -0.08 * (time() - 5.0)
-    2 fy() if(Xobs > c, 10.0, 0.0)
+    1 fy() if(sin(w * time()) > th, 10.0, 0.0)
 end functions
 begin species
-    1 X() 0.0
-    2 Y() 0.0
+    1 Y() 0.0
 end species
 begin reactions
-    1 0 1 fx
-    2 0 2 fy
+    1 0 1 fy
 end reactions
 begin groups
-    1 Xobs 1
+    1 Yobs 1
 end groups
 """,
     )
-    # X(t) = 1 - 0.04*(t - 5)^2; X > 0.998 for |t - 5| < sqrt(0.002 / 0.04) = sqrt(0.05)
-    half_width = math.sqrt(0.05)
-    exact_y = 10.0 * 2.0 * half_width
-    res = _sim(model).run(t_span=(0.0, 10.0), n_points=2, rtol=1e-6, atol=1e-8)
-    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y, rel=1e-4)
+    # Exact number of full crests of sin(16*t) > 0.9 in [0, 2]:
+    # centers at (pi/2 + 2*k*pi)/16 for k = 0,1,2,3,4 (last at 1.669, next at 2.062 > 2).
+    crest_width = (math.pi - 2.0 * math.asin(0.9)) / 16.0
+    exact_y = 5.0 * 10.0 * crest_width
+    res = _sim(model).run(t_span=(0.0, 2.0), n_points=2, rtol=1e-8, atol=1e-10)
+    assert np.asarray(res.species)[-1, 0] == pytest.approx(exact_y, rel=1e-4)
 
 
 def test_pin_kHeldScreenGolden(tmp_path):
     """Pins ``kHeldScreenGolden`` (= 24 in src/held_engine.hpp): a razor-thin
-    dip of g(t) across 0 narrower than a single screen interval h/(N+1), where
-    the 15 screen points all stay on the same side and golden-section search
-    around the minimum interior sample must bracket the crossing pair."""
-    # X(t) = 1 - 0.04*(t - 5)^2; X > 0.999999 for |t - 5| < sqrt(1e-6 / 0.04) = 0.005
-    # (window width 0.01 inside a step of width ~1.0 -> narrower than 1/16!).
+    dip of g(t) across 0 much narrower than a single screen subinterval
+    h/(N+1), where golden-section search around the minimum interior sample
+    needs >12 iterations to bracket the crossing pair."""
+    # X(t) = 1 - 0.04*(t - 5)^2; X > 1 - 1e-10 for |t - 5| < sqrt(1e-10 / 0.04) = 5e-5
+    # (window width 1e-4 inside a step of width ~1.0 -> ~1/600 of a screen subinterval!).
     model = _load_net(
         tmp_path,
         """\
 begin parameters
-    1 c 0.999999
+    1 c 0.9999999999
 end parameters
 begin functions
     1 fx() -0.08 * (time() - 5.0)
-    2 fy() if(Xobs > c, 100.0, 0.0)
+    2 fy() if(Xobs > c, 10000.0, 0.0)
 end functions
 begin species
     1 X() 0.0
@@ -916,55 +911,52 @@ begin groups
 end groups
 """,
     )
-    half_width = math.sqrt(1e-6 / 0.04)
-    exact_y = 100.0 * 2.0 * half_width
-    res = _sim(model).run(t_span=(0.0, 10.0), n_points=2, rtol=1e-10, atol=1e-12)
-    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y, rel=1e-4)
+    half_width = math.sqrt(1e-10 / 0.04)
+    exact_y = 10000.0 * 2.0 * half_width
+    res = _sim(model).run(t_span=(0.0, 10.0), n_points=2, rtol=1e-12, atol=1e-14)
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y, rel=2e-2)
 
 
 def test_pin_kHeldRootTolUlps(tmp_path):
-    """Pins ``kHeldRootTolUlps`` (= 100.0 in src/held_engine.hpp): matches
-    CVODES's 100*uround*(|t|+|h|) root tolerance for both D14 bisection and G7
-    coincident-root gathering."""
-    # Two distinct surfaces that cross at the exact same t* = ln(2):
-    # X(t) = e^-t crosses 0.5 at ln(2); Z(t) = 2*e^-t crosses 1.0 at ln(2).
+    """Pins ``kHeldRootTolUlps`` (= 100.0 in src/held_engine.hpp): two coupled
+    switches crossing within 40*eps (~9e-15) of t* = 0.5 are gathered into one
+    G7 instant (refused as solver.branch_not_unique under D16), whereas a
+    smaller root tolerance fails to gather them and misses the corner."""
+    eps = float(np.finfo(float).eps)
+    y0 = 1.0 + 40.0 * eps
     model = _load_net(
         tmp_path,
-        """\
+        f"""\
 begin parameters
-    1 k1 1.0
-    2 th1 0.5
-    3 th2 1.0
+    1 th 0.5
 end parameters
 begin functions
-    1 fy() if(Xobs < th1, 2.0, 0.0) + if(Zobs < th2, 3.0, 0.0)
+    1 fx() if(Yobs > th, -1.0, 1.0)
+    2 fy() if(Xobs > th, -1.0, 1.0)
 end functions
 begin species
     1 X() 1.0
-    2 Z() 2.0
-    3 Y() 0.0
+    2 Y() {y0!r}
 end species
 begin reactions
-    1 1 0 k1
-    2 2 0 k1
-    3 0 3 fy
+    1 0 1 fx
+    2 0 2 fy
 end reactions
 begin groups
     1 Xobs 1
-    2 Zobs 2
+    2 Yobs 2
 end groups
 """,
     )
-    t_star = math.log(2.0)
-    exact_y = 5.0 * (2.0 - t_star)
-    res = _sim(model).run(t_span=(0.0, 2.0), n_points=3, rtol=1e-12, atol=1e-14)
-    assert np.asarray(res.species)[-1, 2] == pytest.approx(exact_y, rel=1e-10, abs=1e-12)
+    with pytest.raises(SimulationError) as err:
+        _sim(model).run(t_span=(0.0, 1.0), n_points=3, rtol=1e-10, atol=1e-12)
+    assert err.value.code == "solver.branch_not_unique"
 
 
 def test_pin_kHeldRestBand(tmp_path):
-    """Pins ``kHeldRestBand`` (= 4.0 in src/held_engine.hpp): #1548 rest
-    refusal refuses an asymptotic approach that settles onto a jump threshold
-    (dl = 0) while allowing one that stops safely short of it (dl = 1e-3)."""
+    """Pins ``kHeldRestBand`` (= 4.0 in src/held_engine.hpp) from both sides:
+    at rtol=1e-8, atol=1e-10, th=10 (N=2), 4*sqrt(2)*(rtol*10+atol) ≈ 5.66e-7,
+    so dl = 2e-7 is refused as come to rest while dl = 2e-6 runs cleanly."""
 
     def _asymp(dl: float, name: str):
         return _load_net(
@@ -989,19 +981,20 @@ begin reactions
 end reactions
 begin groups
     1 Xobs 1
+    2 Yobs 2
 end groups
 """,
             name,
         )
 
-    # dl = 0: X approaches th = 10 asymptotically and comes to rest within the band
+    # dl = 2e-7 < 5.66e-7: X settles inside the 4*sqrt(N) rest band -> refused
     with pytest.raises(SimulationError, match="come to rest on the surface"):
-        _sim(_asymp(0.0, "rest_hit.net")).run(
+        _sim(_asymp(2e-7, "rest_hit.net")).run(
             t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
         )
 
-    # dl = 1e-3: X settles 1e-3 below th (well outside band) -> runs cleanly
-    ok = _sim(_asymp(1e-3, "rest_clear.net")).run(
+    # dl = 2e-6 > 5.66e-7: X settles outside the 4*sqrt(N) rest band -> runs cleanly
+    ok = _sim(_asymp(2e-6, "rest_clear.net")).run(
         t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
     )
     assert np.asarray(ok.species)[-1, 1] == pytest.approx(20.0, rel=1e-7)
@@ -1122,3 +1115,214 @@ end
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )
+
+
+def test_eq_and_ne_approached_from_off_surface_park_on_surface(tmp_path):
+    """C++ review blocking #2: B == 0 and B != 0 approached from B(0) = 1.0
+    must trigger root detection and park at B = 0 rather than running through."""
+    for expr, fname in [
+        ("if(Bobs == 0, 0, -1)", "eq_park.net"),
+        ("if(Bobs != 0, -1, 0)", "ne_park.net"),
+    ]:
+        model = _load_net(
+            tmp_path,
+            f"""\
+begin parameters
+    1 k 1.0
+end parameters
+begin functions
+    1 fb() {expr}
+end functions
+begin species
+    1 B() 1.0
+end species
+begin reactions
+    1 0 1 fb
+end reactions
+begin groups
+    1 Bobs 1
+end groups
+""",
+            fname,
+        )
+        res = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+        assert np.asarray(res.species)[-1, 0] == pytest.approx(0.0, abs=1e-10)
+
+
+def test_partial_gradient_mixed_rateof_and_species_uses_directional_fallback():
+    """Python review blocking #1a: X + rateOf(X) > 0 at t=0 has exact gdot=+3
+    (not -1 from dropping rateOf(X)), so Y(1) = +10."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        """\
+model mixed_rateof
+    X = 1.0
+    Y = 0.0
+    X' = -1.0 + 4.0 * time
+    Y' = piecewise(10.0, X + rateOf(X) > 0, -10.0)
+end
+"""
+    )
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(10.0, rel=1e-7)
+
+
+def test_partial_gradient_sum_and_avg_normalized_correctly(tmp_path):
+    """Python review blocking #1b: sum(Yobs, Yobs) must be normalized before
+    differentiation so Xobs + sum(Yobs, Yobs) > 3 picks +10."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k 1.0
+end parameters
+begin functions
+    1 fx() -Xobs
+    2 fy() 3.0 * Yobs
+    3 fz() if(Xobs + sum(Yobs, Yobs) > 3.0, 10.0, -10.0)
+end functions
+begin species
+    1 X() 1.0
+    2 Y() 1.0
+    3 Z() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+    3 0 3 fz
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    assert np.asarray(res.species)[-1, 2] == pytest.approx(10.0, rel=1e-7)
+
+
+@pytest.mark.parametrize("digits", [-1.0, 1.5], ids=["neg", "frac"])
+def test_roundn_clamps_digits_matching_live(tmp_path, digits):
+    """Python review blocking #2: roundn(Xobs, n) clamps digits to
+    clamp(0, floor(n), 16), matching ExprTk and live runs."""
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k 0.4
+    2 n {digits}
+end parameters
+begin functions
+    1 fy() roundn(Xobs, n)
+end functions
+begin species
+    1 X() 3.2
+    2 Y() 0.0
+end species
+begin reactions
+    1 1 0 k
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+        f"roundn_{digits}.net",
+    )
+    held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
+    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_expr", ["sqrt(-Xobs - 1.0)", "log(-Xobs)"], ids=["sqrt_neg", "log_neg"]
+)
+def test_nan_branch_on_surface_refuses_d8_not_slide(tmp_path, bad_expr):
+    """C++ review blocking #5: entering a NaN/Inf branch on a surface must
+    refuse with solver.branch_not_finite (D8), never held.slide."""
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 c 1.0
+end parameters
+begin functions
+    1 fx() if(Xobs > 0, {bad_expr}, 1.0)
+end functions
+begin species
+    1 X() 0.0
+end species
+begin reactions
+    1 0 1 fx
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model).run(t_span=(0.0, 1.0), n_points=5, **TIGHT)
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_scaled_log_pole_does_not_bypass_d8_via_flows_on_side(tmp_path):
+    """C++ review blocking #8b: 1e5 + 1e-7*log(Xobs) at X=0 is a logarithmic
+    pole and must still be refused as solver.branch_not_finite, not replaced
+    by a fake one-sided limit."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 k 1.0
+end parameters
+begin functions
+    1 fy() if(Xobs > 0, 1e5 + 1e-7 * log(Xobs), 0.0)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 k
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model).run(t_span=(0.0, 1.0), n_points=5, **TIGHT)
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_scaled_surface_atan_one_sided_limit(tmp_path):
+    """C++ review blocking #8a: flows_on_side scales step by 1/||gx|| (unit
+    normal), so g = 1e6*(Xobs - 1) with atan(1/(Xobs - 1)) reads -pi/2."""
+    model = _load_net(
+        tmp_path,
+        """\
+begin parameters
+    1 neg1 -1.0
+end parameters
+begin functions
+    1 fy() if(1e6 * (Xobs - 1.0) < 0, atan(1.0 / (Xobs - 1.0)), 1.0)
+end functions
+begin species
+    1 X() 1.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 neg1
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+""",
+    )
+    res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
+    exact_y1 = -(math.pi / 4.0 + 0.5 * math.log(2.0))
+    assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y1, rel=1e-7)

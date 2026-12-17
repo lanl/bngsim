@@ -115,7 +115,7 @@ struct HeldRoot {
     std::string gt_expr;       // ∂g/∂t on the held copy ("0" if none)
     std::vector<HeldPartial> gx;
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
-    std::vector<double> knots; // sorted unique knots for Knots
+    std::vector<double> knots; // sorted knots for Knots (may include step duplicates)
     std::vector<HeldRootSlot> slots;
     bool reads_state = true;     // false for D11 (a) root_on_t time switches
     bool has_jump = true;        // whether any slot on this surface jumps the RHS

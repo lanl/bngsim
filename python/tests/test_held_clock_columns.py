@@ -598,14 +598,17 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
     moved any clock."""
     _moved_values(monkeypatch, lambda v: v * (1.0 + 1e-6))
     refused = []
-    for rtol, n in SHORT_ONSETS:
-        model = _seasons_unmarked(tmp_path)
-        try:
-            _sim(model).run(t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100)
-        except bngsim.SimulationError as err:
-            assert err.code == "solver.branch_not_finite", err
-            assert "is not finite at t = " in str(err), err
-            refused.append((rtol, n))
+    for params in reversed(SEASONS_PARAMS):
+        for rtol, n in SHORT_ONSETS:
+            model = _seasons_unmarked(tmp_path)
+            try:
+                _sim(model, sensitivity_params=params).run(
+                    t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+                )
+            except bngsim.SimulationError as err:
+                assert err.code == "solver.branch_not_finite", err
+                assert "is not finite at t = " in str(err), err
+                refused.append((params, rtol, n))
     assert refused
 
 
