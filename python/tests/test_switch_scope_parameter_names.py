@@ -19,6 +19,7 @@ import re
 
 import bngsim
 import bngsim._switch_sensitivity as sw
+import numpy as np
 import pytest
 
 _N_PARAMS = 300
@@ -63,7 +64,10 @@ def _lexed_names(text: str) -> set[str]:
     number is read first wherever one starts (digits, an optional `.` and
     digits, or `.` and digits, then an exponent if digits follow the `e`), so
     `2k` is the number 2 and the name `k`; a name starts with a letter or `_`
-    and runs over letters, digits and `_`. A `.` ends a name here, where ExprTk
+    and runs over letters, digits and `_`. ExprTk refuses an `e` after a number
+    with no digit after it (`2e`, `2e+k`), and a `_` against a number (`2_k`),
+    where this reads a name: no model holding either loads, so that reading
+    reaches no run. A `.` ends a name here, where ExprTk
     reads `a.b` as one dotted symbol: no model's name holds a dot, so a dotted
     symbol is one ExprTk refuses, and reading `a` in it only names one more
     parameter than the text can."""
@@ -311,3 +315,24 @@ def test_a_glued_threshold_is_refused_as_its_product_is(tmp_path, glued, product
         return str(raised.value)
 
     assert refusal(glued).replace(glued, product) == refusal(product)
+
+
+@pytest.mark.parametrize("threshold", ["5.e-1", "5.E-1"])
+def test_an_exponent_after_a_dot_names_no_parameter(tmp_path, threshold):
+    """ExprTk reads `5.e-1` as the number 0.5. With parameters named `e` and
+    `E`, main's whole-word patterns found one after the dot, took the crossing
+    for one that parameter moves, and refused a sensitivity run that the `0.5`
+    spelling runs. Now the two spellings give the same run, bit for bit."""
+    net = PLAIN.replace("    3 thr 0.25\n", "    3 e 2.0\n    4 E 3.0\n")
+
+    def run(text: str):
+        path = tmp_path / "m.net"
+        path.write_text(net.format(threshold=text))
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["k1"]
+        )
+        return sim.run(t_span=(0.0, 1.0), n_points=5)
+
+    written, number = run(threshold), run("0.5")
+    assert np.array_equal(np.asarray(written.sensitivities), np.asarray(number.sensitivities))
+    assert np.array_equal(np.asarray(written.species["A()"]), np.asarray(number.species["A()"]))

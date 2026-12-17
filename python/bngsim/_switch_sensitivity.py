@@ -2096,8 +2096,10 @@ _LEXED_NAME = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|([A-Za-z_][A-Za-
 
 def _names_read(text: str) -> list[str]:
     """Every name in *text*, a number written against it included, for a cache
-    key that has to hold each parameter an answer reads (issue #2209). A
-    superset of :data:`_IDENTIFIER`'s, which is harmless in a key."""
+    key that has to hold each parameter an answer reads (issue #2209), and for
+    :func:`_params_named_in`. A superset of :data:`_IDENTIFIER`'s, which is
+    harmless in a key. Where it differs from ExprTk's own lexer (`2e`, `2_k`,
+    the dotted symbol `a.b`), ExprTk refuses the text, so no model holds it."""
     return [name for name in _LEXED_NAME.findall(text) if name]
 
 
