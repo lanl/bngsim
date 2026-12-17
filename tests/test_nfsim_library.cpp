@@ -1072,6 +1072,21 @@ static bool rate_zero_rule_case(const string &xml, bool connectivity, string &wh
         why = "at t = 10 with kf = 0 the running total is not the sum of the rates";
         return false;
     }
+    // Offered a free A or B by hand, as a molecule type's loops would, the
+    // rule still takes nothing: those loops pass it by, and so must any other
+    // way in.
+    MoleculeType *aType = s->getMoleculeTypeByName("A");
+    MoleculeType *bType = s->getMoleculeTypeByName("B");
+    for (int m = 0; m < aType->getMoleculeCount(); m++)
+        bind->tryToAdd(aType->getMolecule(m), 0);
+    for (int m = 0; m < bType->getMoleculeCount(); m++)
+        bind->tryToAdd(bType->getMolecule(m), 1);
+    c = bind_counts(bind);
+    if (c.a != 0 || c.b != 0 || c.propensity != 0) {
+        why = "at t = 10 with kf = 0, offered every A and B: " + show_counts(c) +
+              ", expected none listed";
+        return false;
+    }
 
     // Switched on again, the rule lists what is free now, not what was at setup.
     s->setParameter("kf", 0.01);

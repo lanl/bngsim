@@ -7,7 +7,8 @@
       <Parameter id="ku" type="Constant" value="1" expr="1"/>
       <Parameter id="kb" type="Constant" value="0" expr="0"/>
       <Parameter id="kr" type="Constant" value="1" expr="1"/>
-      <Parameter id="NA" type="Constant" value="200" expr="200"/>
+      <Parameter id="NA0" type="Constant" value="100" expr="100"/>
+      <Parameter id="NA1" type="Constant" value="100" expr="100"/>
       <Parameter id="NB" type="Constant" value="100" expr="100"/>
     </ListOfParameters>
     <ListOfMoleculeTypes>
@@ -15,6 +16,12 @@
         <ListOfComponentTypes>
           <ComponentType id="a"/>
           <ComponentType id="b"/>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
         </ListOfComponentTypes>
       </MoleculeType>
       <MoleculeType id="B">
@@ -26,21 +33,33 @@
     <ListOfCompartments>
     </ListOfCompartments>
     <ListOfSpecies>
-      <Species id="S1"  concentration="NA" name="A(a,b)">
+      <Species id="S1"  concentration="NA0" name="A(a,b,s~0)">
         <ListOfMolecules>
           <Molecule id="S1_M1" name="A">
             <ListOfComponents>
               <Component id="S1_M1_C1" name="a" numberOfBonds="0"/>
               <Component id="S1_M1_C2" name="b" numberOfBonds="0"/>
+              <Component id="S1_M1_C3" name="s" state="0" numberOfBonds="0"/>
             </ListOfComponents>
           </Molecule>
         </ListOfMolecules>
       </Species>
-      <Species id="S2"  concentration="NB" name="B(a)">
+      <Species id="S2"  concentration="NA1" name="A(a,b,s~1)">
         <ListOfMolecules>
-          <Molecule id="S2_M1" name="B">
+          <Molecule id="S2_M1" name="A">
             <ListOfComponents>
               <Component id="S2_M1_C1" name="a" numberOfBonds="0"/>
+              <Component id="S2_M1_C2" name="b" numberOfBonds="0"/>
+              <Component id="S2_M1_C3" name="s" state="1" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S3"  concentration="NB" name="B(a)">
+        <ListOfMolecules>
+          <Molecule id="S3_M1" name="B">
+            <ListOfComponents>
+              <Component id="S3_M1_C1" name="a" numberOfBonds="0"/>
             </ListOfComponents>
           </Molecule>
         </ListOfMolecules>
@@ -310,6 +329,34 @@
               <Molecule id="O3_P1_M1" name="B">
                 <ListOfComponents>
                   <Component id="O3_P1_M1_C1" name="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O4" name="A1_paired" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O4_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O4_P1_M1" name="A">
+                <ListOfComponents>
+                  <Component id="O4_P1_M1_C1" name="a" numberOfBonds="+"/>
+                  <Component id="O4_P1_M1_C2" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O5" name="A1_bound" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O5_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O5_P1_M1" name="A">
+                <ListOfComponents>
+                  <Component id="O5_P1_M1_C1" name="b" numberOfBonds="+"/>
+                  <Component id="O5_P1_M1_C2" name="s" state="1" numberOfBonds="0"/>
                 </ListOfComponents>
               </Molecule>
             </ListOfMolecules>
