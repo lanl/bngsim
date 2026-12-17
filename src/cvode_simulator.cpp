@@ -10489,7 +10489,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const bool now_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
             if (now_true && !trigger_was_true[ui])
                 t0_firing.push_back(i);
-            trigger_was_true[ui] = now_true;
+            // A strict trigger on the time that the leg before fired on its
+            // last instant (`time > 5`, the leg ending at 5): false here and
+            // true just after, and its rise is already taken. The plan's stop
+            // just after t0 finds it true and does not fire it again.
+            const bool rise_taken = carry != nullptr && trigger_was_true[ui] && !now_true &&
+                                    event_is_scheduled_[ui] && read_trigger_at_t_plus(i, t0, x);
+            trigger_was_true[ui] = now_true || rise_taken;
         }
         return !t0_firing.empty() || t0 >= earliest_pending();
     }
@@ -11165,7 +11171,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     for (auto &inst : queue) {
                         if (inst.done || !inst.awaits_jumps)
                             continue;
-                        inst = make_instance(inst.event_idx);
+                        inst = make_instance(inst.event_idx, inst.armed_by, inst.is_cascade);
                     }
                 }
             }
@@ -25944,6 +25950,11 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
 
     void check_root_comoving(double t, const std::vector<double> &tau) override {
         impl_.comoving_refuse_without_a_case(sens_, t, tau);
+        // Issue #958: with the frames off for the model's events, a column
+        // that would have entered one here is refused, as run()'s
+        // comoving_enter refuses it at a state crossing.
+        if (sens_.comoving.off_for_events)
+            impl_.comoving_refuse_without_a_frame(sens_, t, tau, kComovingStateSwitchRelTol);
     }
 
     double eval_roundn_scale(int r, int slot_idx, double t, const double *x) override {
@@ -26832,8 +26843,14 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     // under a singular power from the start (issue #948).
     for (const HeldInstant &in : plan.instants)
         for (const HeldFlip &fl : in.flips)
-            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total))
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total)) {
                 comoving_refuse_without_a_case(sens, in.t, fl.moves);
+                // Issue #958: with the frames off for the model's events, a
+                // column that would have entered one at this switch time is
+                // refused ahead of the run, as run() refuses it.
+                if (sens.comoving.off_for_events)
+                    comoving_refuse_without_a_frame(sens, in.t, fl.moves, 1e-9);
+            }
     held_refuse_a_frame_that_keeps_a_power(sens, plan);
     if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
         comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);

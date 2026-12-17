@@ -585,8 +585,15 @@ class HeldEngine:
                         )
                     )
                     if is_sched and is_touch and not fires_after:
+                        # The trigger rises just after the touch only where it
+                        # is true there (`time != 2`), not where another factor
+                        # holds it false (`time == 5 && k > 2`, k = 1).
                         t_after = math.nextafter(t, math.inf)
-                        if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
+                        if (
+                            t_after <= t_end
+                            and (j + 1 >= len(ts) or t_after < ts[j + 1])
+                            and probe(t_after, p_idx) > 0.5
+                        ):
                             event_changes.setdefault(t_after, []).append(
                                 HeldEventStop(
                                     ei,

@@ -117,7 +117,6 @@ struct StopSchedule {
 
     bool has_next() const { return idx < stops.size(); }
     const Stop *peek() const { return idx < stops.size() ? &stops[idx] : nullptr; }
-    const Stop *peek_next() const { return (idx + 1 < stops.size()) ? &stops[idx + 1] : nullptr; }
     double next_time() const {
         return idx < stops.size() ? stops[idx].t : std::numeric_limits<double>::infinity();
     }
@@ -2416,6 +2415,13 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             sw_new_all.push_back(std::move(fl));
         }
 
+        // Comoving-frame requirements on moving rooted jumps/bends (issues
+        // #1003, #958), as apply_rooted_columns_batch checks them.
+        for (const HeldFlip &fl : root_new_flips) {
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc))
+                host.check_root_comoving(t_evt, fl.moves);
+        }
+
         // 3. G7 steps 3-5: fire events with step-4 branch re-reads.
         const std::vector<HeldEventStop> empty_ev_stops;
         const std::vector<HeldEventStop> &sched_ev_stops =
@@ -2819,6 +2825,17 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             check_d15_sw_ev(last_root.orig_flips, last_root.new_flips, last_root.surfaces, x_before,
                             x_after, ev_tv, fires);
         }
+        // A scheduled stop arriving within a recent state crossing's D15 band,
+        // as apply_rooted_columns_batch's step 6d checks it: an intervening
+        // stop (an event's, a non-RHS switch's or a smooth pulse's) sat between
+        // them, so the crossing's own look at the next stop did not see this one.
+        if (has_sched_flips && sched_rhs && last_root.valid && t_evt > last_root.t &&
+            t_evt - last_root.t <= last_root.band) {
+            check_d15_pair(integ, host, plan, t_evt, x_before.data(), sched_orig, sched_new, {},
+                           last_root.orig_flips, last_root.new_flips, last_root.surfaces,
+                           extra_at_a_tie);
+            restore_post_branches();
+        }
 
         // 7. G7 step 6: compute s⁺ column by column via crossing::batch_jump.
         std::vector<double> s_after = s_before;
@@ -3178,6 +3195,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             check_flows(t_evt, s_after.data(), has_lim ? &lim : nullptr);
             restart = true;
         }
+        // The columns reach the row only through a restart: one that jumped,
+        // or a batch that fired, at the last output too (as apply_stop and
+        // apply_rooted_columns_batch hand theirs over), or that row reports
+        // the state after the batch beside the columns before it.
+        if (!restart && (any_ev_fired || s_after != s_before))
+            restart = true;
         if (restart) {
             integ.restart(t_evt, integ.state(), s_after.data());
             if (has_lim)
@@ -3747,7 +3770,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     auto apply_stop = [&](const Stop &s, const std::vector<RootHit> &extra_hits,
                           double root_tol = 0.0) {
         if (has_roots && nc > 0) {
-            apply_rooted_columns_batch(s.t, &s, extra_hits, root_tol, sched.peek_next());
+            // The rooted path has consumed `s`, so peek() is the stop after it.
+            apply_rooted_columns_batch(s.t, &s, extra_hits, root_tol, sched.peek());
             return;
         }
         const bool steps_on = s.t < t_last;
