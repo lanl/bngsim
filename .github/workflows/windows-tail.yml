@@ -11,7 +11,10 @@ name: windows-tail
 # value-specialized propensity library (GH #190) is resolved by name from the
 # built DLL, so it needs the same __declspec(dllexport) tag #5 added for the
 # Python-side codegen entry points — test_ssa_propensity_export.py fails here if
-# the emit drops it.
+# the emit drops it. The per-reaction kernel for rate laws that read functions
+# (python/bngsim/_ssa_rate_c.py, issue #2349) exports its three symbols the same
+# way, and test_ssa_compiled_propensities.py runs it here: no other leg builds
+# it with MSVC or loads it from a DLL.
 #
 # KLU off is what makes this the ONLY job that can run the no-KLU half of
 # test_force_sparse_linear_solver.py (issue #29). force_sparse_linear_solver
@@ -71,6 +74,9 @@ on:
       - "python/bngsim/_codegen.py"
       # Issue #1544: the toolchain probe this leg builds under MSVC.
       - "python/bngsim/_codegen_toolchain.py"
+      # Issue #2349: the SSA kernel for rate laws that read functions, built by
+      # the same cc path and exported from a DLL the same way (see the note above).
+      - "python/bngsim/_ssa_rate_c.py"
       # In _CODEGEN_SOURCE_MODULES alongside _codegen.py, i.e. it decides what
       # gets emitted (the derivation budgets and every symbolic derivative).
       - "python/bngsim/_jacobian.py"
@@ -113,6 +119,7 @@ on:
       - "python/tests/test_model_codegen_sensitivity.py"
       - "python/tests/test_periodic_step_stops.py"
       - "python/tests/test_ssa_propensity_export.py"
+      - "python/tests/test_ssa_compiled_propensities.py"
       - "python/tests/test_timeout.py"
       - "python/tests/test_seed_semantics.py"
       - "python/tests/test_seed_count_rounding.py"
@@ -290,6 +297,7 @@ jobs:
             python/tests/test_codegen_name_scan.py \
             python/tests/test_codegen_name_sets_once.py \
             python/tests/test_ssa_propensity_export.py \
+            python/tests/test_ssa_compiled_propensities.py \
             python/tests/test_ic_sensitivity_seed.py \
             python/tests/test_model_load_dispatch.py \
             python/tests/test_compartment_size_write.py \
