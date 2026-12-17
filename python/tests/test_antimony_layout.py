@@ -274,6 +274,15 @@ def test_a_file_that_is_not_utf8_is_read_as_written(tmp_path):
     _same_model(bngsim.Model.from_antimony(path), _as_written(text))
 
 
+def test_a_text_given_as_bytes_builds_the_model_it_built_before():
+    """libantimony takes bytes too: UTF-8 has its layout left out, and any
+    other encoding is read as written."""
+    pytest.importorskip("antimony")
+    text = "// caf\u00e9\n" + MODEL.format(layout=LAYOUT)
+    for data in (text.encode("utf-8"), text.encode("latin-1")):
+        _same_model(bngsim.Model.from_antimony_string(data), _as_written(text))
+
+
 def test_the_sbml_read_from_a_file_with_layout_carries_none(tmp_path):
     """The autolayout's work shows as a layout in the SBML libantimony writes."""
     pytest.importorskip("antimony")

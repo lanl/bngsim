@@ -4317,7 +4317,7 @@ def _antimony_main_module_sbml(ant, what: str) -> str:
     return ant.getSBMLString(chosen)
 
 
-def _antimony_sbml_without_layout(ant, text: str | None, what: str, *, from_file: bool):
+def _antimony_sbml_without_layout(ant, text: str | bytes | None, what: str, *, from_file: bool):
     """The SBML of the main module of *text*, read with its layout statements
     blanked (issue #1951), or None where the text must be read as written.
 
@@ -4328,6 +4328,13 @@ def _antimony_sbml_without_layout(ant, text: str | None, what: str, *, from_file
     cannot read is read again as written, for libantimony's own error."""
     from bngsim._antimony_layout import one_module, without_layout
 
+    if text is not None and not isinstance(text, str):
+        # libantimony also takes bytes. Like a file's, they are read as written
+        # unless they are UTF-8.
+        try:
+            text = bytes(text).decode("utf-8")
+        except (TypeError, UnicodeDecodeError):
+            return None
     stripped = None if text is None else without_layout(text, from_file=from_file)
     if stripped is None:
         return None
