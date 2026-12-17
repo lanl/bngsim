@@ -7905,7 +7905,7 @@ class Simulator:
         # without a draw (whose rows break ties as before), every row uses
         # run()'s default.
         seed_rows = self._method != "ode" or (seed is not None and self._model._core.events_draw)
-        if self._method == "ode" and seed_rows:
+        if self._method == "ode" and seed_rows and seed is not None:
             base_seed = _check_seed(seed)
 
         # Every row starts from the initial conditions (a clone's reset()), as

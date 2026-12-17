@@ -351,6 +351,9 @@ class Model:
         # False for all-Elementary models and for legitimate FD fallbacks, which
         # would make a non-differentiable model re-run SymPy on every solve.
         self._jac_attempted: bool = False
+        # The seed an ODE run continuing this state starts its event stream from
+        # (issue #2351); None until an ODE run of a model that draws.
+        self._event_seed_next: int | None = None
         # Issues #506/#538: why the attempt declined, {"kind", "reason", ...}, for
         # analytical_jacobian_status and analytical_jacobian_decline.
         self._jac_decline: dict | None = None
