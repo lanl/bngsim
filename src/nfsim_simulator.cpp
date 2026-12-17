@@ -1051,7 +1051,9 @@ struct NfsimSimulator::Impl {
             // here, and then a set_param() that switches the rate on reaches no
             // rule (GH #44; RuleWorld/nfsim#140). push_overrides_to_system
             // rewrites dependents such as _rateLawN as well as the parameters a
-            // user sets, so every name in the XML is passed.
+            // user sets, so every name in the XML is passed. A rule kept at rate
+            // 0 lists no matches until its rate leaves 0, so it costs a firing
+            // nothing (GH #2357).
             const std::set<std::string> changeable_parameters =
                 bngsim::paramxml::xml_parameter_names(xml_to_load.string());
             system = NFinput::initializeFromXML(

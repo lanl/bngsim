@@ -553,6 +553,30 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-zero-rate-rule-asleep",
+        "kind": "local",
+        "status": (
+            "List no matches for a rule while its rate is 0. bngsim hands NFsim every parameter "
+            "as changeable, so NFsim keeps a rule whose rate is 0 at load, and that rule kept "
+            "its reactant lists up to date at every firing though it could not fire; on "
+            "blbr_heterogeneity it took a fifth of a run (GH #2357). A plain rule (BasicRxnClass, "
+            "not a subclass) at rate 0 is asleep: setup and the molecule types leave it out, "
+            "and tryToAdd() and remove() do nothing. updateSystemWithNewParameters() lists "
+            "every match, in the order setup counts the molecules, when a rule's rate leaves 0, "
+            "and lets every match go when it comes back to 0. A rate switched on before the "
+            "first step gives the trajectory of a rule on at load, and each corpus model and "
+            "fixture gives the same output at seed 1, complex bookkeeping on and off. Upstream "
+            "keeps such a rule only when an RNF script may set its rate (#140), and then keeps "
+            "its lists too; keep the carry until upstream lets a rule at rate 0 sleep."
+        ),
+        "commits": [
+            {
+                "commit": "a9ef62d261995f9d353df7be160ca387ab5b7744",
+                "summary": "bngsim: list no matches for a rule while its rate is 0",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

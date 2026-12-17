@@ -413,6 +413,32 @@ Current carry topics:
   output at seed 1, complex bookkeeping on and off
   (`scripts/nfsim_seed_fingerprints.py`). Keep it until upstream drops the
   allocations
+- no matches listed for a rule while its rate is 0
+  (bngsim/carry-zero-rate-rule-asleep, GH #2357). bngsim names every XML
+  parameter in `changeableParameters`, so `initializeFromXML` keeps a rule
+  whose rate is 0 at load (the table above, 0013), and that rule kept its
+  reactant lists up to date: at setup, and at every firing that changed a
+  molecule its patterns could match, though it could not fire. On
+  `blbr_heterogeneity`, 8 of 41 rules are at rate 0, and a firing took 83,000
+  instructions against 65,400 with those rules cut from the XML. A
+  `BasicRxnClass` (not a subclass: a functional, Michaelis-Menten, DOR or
+  energy rule works out its propensity in a way of its own) whose base rate
+  is 0 is asleep (`ReactionClass::isAsleep()`). `BasicRxnClass::prepareForSimulation()`
+  decides, before setup counts the molecules into the reactions; the
+  molecule types' loops pass an asleep rule by, and its `tryToAdd()` and
+  `remove()` do nothing. Once `System::updateSystemWithNewParameters()` has
+  settled every base rate, `followRateIntoOrOutOfSleep()` lists every match
+  of a rule whose rate has left 0, taking each reactant's molecule type's
+  molecules in the order setup counts them, and takes out every match of a
+  rule whose rate has come back to 0. A rate switched on before the first
+  step gives the trajectory of a rule on at load, seed for seed. A run that
+  switches no rule on lists the same molecules in the same order as before,
+  so each corpus model and fixture gives the same output at seed 1, complex
+  bookkeeping on and off. `test_nfsim_library`'s Test 15 reads the lists, and
+  `python/tests/test_nfsim_zero_rate_rules.py` checks the trajectories and
+  equilibria (`zero_rate_rules.bngl`). Upstream keeps such a rule only when
+  an RNF script may set its rate, and then keeps its lists too. Keep it until
+  upstream lets a rule at rate 0 sleep
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
