@@ -523,3 +523,55 @@ def test_a_case_is_held_to_the_interpreter_again_once_a_parameter_moves(param, o
     want = runs(bngsim.Simulator(plain, method="ssa", codegen=False), plain)
     assert [_backend(r) for r in got] == ["cc", "interpreted", "interpreted"]
     _assert_same(got, want)
+
+
+# A Michaelis-Menten law that reads no function, next to a rate that reads one.
+MM_NET = """begin parameters
+    1 kcat 1.0
+    2 Km 50.0
+    3 E_0 10.0
+    4 S_0 100.0
+    5 ks 8.0
+    6 K 40.0
+    7 kd 0.05
+    8 kb 0.02
+end parameters
+begin species
+    1 E() E_0
+    2 S() S_0
+    3 P() 0
+end species
+begin functions
+    1 fsyn() ks*K/(K+Ptot)
+end functions
+begin reactions
+    1 1,2 1,3 MM kcat Km
+    2 0 2 fsyn
+    3 3 0 kd
+    4 3 2 kb
+end reactions
+begin groups
+    1 Ptot 3
+end groups
+"""
+
+
+@pytest.mark.parametrize("graph_loop", [False, True], ids=["fast_loop", "graph_loop"])
+def test_a_law_the_kernel_leaves_to_the_engine_runs_as_interpreted(
+    tmp_path, monkeypatch, graph_loop
+):
+    """The kernel has no case for a Michaelis-Menten law that reads no function;
+    the engine computes it, in either loop, next to the kernel's cases."""
+    path = tmp_path / "mm.net"
+    path.write_text(MM_NET)
+    src = _ssa_rate_c.emit(bngsim.Model.from_net(str(path))._core)
+    assert "bngsim_ssa_propensity_serves[5] = {0,1,1,1,0};" in src
+    if graph_loop:
+        monkeypatch.setenv("BNGSIM_SSA_GRAPH_LOOP", "1")
+    runs = {}
+    for codegen in (None, False):
+        sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ssa", codegen=codegen)
+        runs[codegen] = sim.run_replicates(3, seed=7, t_span=(0.0, 50.0), n_points=41)
+    assert {_backend(r) for r in runs[None]} == {"cc"}
+    assert min(float(r.solver_stats["n_steps"]) for r in runs[False]) > 50
+    _assert_same(runs[None], runs[False])
