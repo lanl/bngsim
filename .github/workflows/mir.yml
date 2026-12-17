@@ -95,6 +95,10 @@ on:
     branches: [main]
     paths: &mir_paths
       - "include/bngsim/mir_jit.hpp"
+      # Issue #2367 — the loader test_mir_equivalence.py's cc baseline is loaded
+      # through (cvode_simulator.cpp; LoadLibraryA on the Windows leg, a MinGW gcc
+      # build); its Windows half compiles only on Windows.
+      - "include/bngsim/dynamic_library.hpp"
       # Issue #2190 — the process-wide cache of MIR builds every solver takes its
       # module from, and its test.
       - "include/bngsim/mir_jit_cache.hpp"
