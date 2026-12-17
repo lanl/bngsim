@@ -489,6 +489,10 @@ of them.
 | constant (file) | value and scale | what it guards | how it was set | first needed by | pinned by | phase 3 |
 |---|---|---|---|---|---|---|
 | `kTermEps` (`src/crossing_record.hpp`) | 16·ε of each term's size: a sum of k nonzero terms whose sizes add to S is zero to within its rounding where its size is at most (k + 16)·ε·S | The contract's "zero to within its rounding" of a normal speed `ġ = g_x·f + g_t`: a grazing crossing (`ġ⁻`), the edge of a slide (`ġ⁺`), and a flow that holds a state on its surface (G9). A column's numerator `g_p + g_x·s⁻` is not judged by it: it is taken as computed, and at a graze every column whose numerator has a nonzero term is refused | **derived**: forming k terms and summing them in order rounds by at most γ_k = k·u/(1 − k·u) of S, with u = ε/2 (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., §3.1), which k·ε covers about twice over. Each term is a product of two factors, each taken to be within 8·ε of its exact value, as a value computed in at most 16 rounded operations with no cancellation is; so each term is within 16·ε of its own size | #2049 (phase 3.2); no case yet ("What no case checks yet" in the contract lists a grazing crossing) | **pinned** both ways, to [13.98, 18): `tests/test_crossing_record.cpp::test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero` (a product difference that is exactly 0, each factor just above 1 and moved 8·ε the way that grows it, must read as 0) and `::test_a_speed_past_what_rounding_allows_reads_as_a_crossing` (a speed of 40·ε over two terms of 1 must read as a crossing) | new; it takes the place of `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` |
+| `kHeldScreenPoints` (`src/held_engine.hpp`) | 15 interior points per CVODES step (even spacing `h / (N + 1)`) | D14's per-step screen of every rooted surface on the interpolant, catching a pair of crossings that open and close a window inside one step where both step endpoints stay on the same side | **measured** (#2071): 15 evenly spaced interior points (matching today's `kEven`) finds all 10 windows of `band_window` at every rtol | #2055 (phase 3.8): state switches and `root_on_t`, D14 step screen (`band_window`) | **pinned** against a fall: `test_held_state_switches.py::test_pin_kHeldScreenPoints` (quasi-periodic `root_on_t` `sin(16*t) + 1e-9*sin(sqrt(2)*t) > 0.5` crests of width `0.1309` over `[0, 2]` inside a single step, just above the 15-point spacing `2/16 = 0.125`) | new; replaces `kEven`, `kScreenSpan`, and `kLooksInsideAt` |
+| `kHeldScreenGolden` (`src/held_engine.hpp`) | 24 golden-section iterations (`φ⁻¹^24 ≈ 1e-5` of one screen subinterval) | D14's refinement around the deepest interior screen point when a narrow dip crosses 0 between two adjacent screen points (e.g. `graze_close`) | **derived**: 24 golden-section steps narrow the bracket around a local extremum to `((√5−1)/2)^24 ≈ 9.6e-6` of the subinterval (matching today's `kGolden`) | #2055 (phase 3.8): D14 narrow-dip screen (`graze_close`) | **pinned** against a fall: `test_held_state_switches.py::test_pin_kHeldScreenGolden` (a razor-thin parabolic dip of width `1e-4` inside a step of width `~1.0`, `~1/600` of a screen subinterval, requiring golden-section refinement to bracket) | new; replaces `kGolden` |
+| `kHeldRootTolUlps` (`src/held_engine.hpp`) | 100·ε of `abs(t) + abs(h)` | Root-location bracket width for D14 bisection and G7 coincident-root gathering | **derived**: matches CVODES's own root-finder bracket `cv_ttol = 100 * uround * (|t| + |h|)` in `cvodes.c` | #2055 (phase 3.8): G7 coincident state crossings and D14 bisection | **pinned** against a fall: `test_held_state_switches.py::test_pin_kHeldRootTolUlps` (two coupled switches crossing `40·ε` apart at `t* = 0.5`, which G7 gathers into one D16 corner only while `kHeldRootTolUlps` covers the gap) | new; replaces `kEventRootSlack` and `kStateSwitchTauAgreeTol` for state roots |
+| `kHeldRestBand` (`src/held_engine.hpp`) | 4 tolerance bands (`4 · √N` in WRMS norm, matching `kStateSwitchResolveMargin`) | G9's #1548 rest test: refuses a state that comes to rest within the band of a jumping surface where both sides hold it still | **derived**: matches today's `kStateSwitchResolveMargin` (`4 · √N` tolerance bands for N species) | #2055 (phase 3.8): G9 rest refusal (`#1548`) | **pinned** both ways: `test_held_state_switches.py::test_pin_kHeldRestBand` (at `4·√2·(1e-8·10+1e-10) ≈ 5.66e-7`, refuses `dl = 2e-7` inside the band and allows `dl = 2e-6` outside it) | new; carries #1548's rest band in the held engine |
 
 `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` sit at 1e-8 and 1e-6 of
 the same terms, about 4.5e7 and 4.5e9 ulps, set for factors that were
@@ -502,14 +506,15 @@ What the rule does not catch:
 
 - **A flow computed with a cancellation in it**, such as the difference of two
   nearly equal rates, can be off by far more than 8·ε of its own size, and the
-  rule then reads its error as a speed. The record holds each flow, not the
-  terms it was summed from. On the commonest surface, one species against a
-  threshold (`X − c`), ġ has one term, which is never within its own rounding:
-  such a crossing grazes, sits at the edge of a slide, or has a flow that holds
-  it (G9's cases 3 and 5), only where that flow is exactly 0. A balanced flow,
-  `k1 − k2·X` at `X = k1/k2`, reads as a small speed off the surface. Catching
-  it would need each flow's own terms in the record, which the contract's
-  record does not hold.
+  bare dot product then reads its error as a speed. In #2055 (comment 2 item 2),
+  the held engine's plan carries each species' additive flow term scale
+  (`HeldPlan::flow_scales`) — the sum of magnitudes of the reaction rates and
+  top-level additive terms of functional rate laws feeding that species — and
+  `dot_plus_scaled` in `src/crossing_record.hpp` uses `max(|f_i|, scale_i)` in
+  the `kTermEps` bound. On a balanced one-species surface (`k1 − k2·X` at
+  `X = k1/k2`), the 1-ulp cancellation residual now reads as zero to within
+  rounding. Cancellations nested inside nonlinear subexpressions (e.g. inside
+  `sin(...)` or `exp(...)`) remain outside the additive term sum.
 - **A speed just past the bound keeps few of τ's digits.** τ divides by ġ⁻, so
   its relative error is about the bound over |ġ⁻|. Two terms of about 1 whose
   true speed is 14·ε, each factor 8·ε off, compute as 38·ε: the crossing reads

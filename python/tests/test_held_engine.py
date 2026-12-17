@@ -410,16 +410,6 @@ def _event_model() -> bngsim.Model:
 
 
 _REFUSED = {
-    "state": (
-        lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
-        "held.state_switch",
-        "a switch on the state",
-    ),
-    "time_root": (
-        lambda p: _load(p, _net("if(sin(time())+sin(1.4142135623730951*time())>0.8,k1,0)")),
-        "held.time_root",
-        "a root would have to find them",
-    ),
     "event": (lambda p: _event_model(), "held.event", "a model with events"),
 }
 
@@ -429,6 +419,37 @@ def test_what_the_engine_does_not_take_is_refused_by_name(tmp_path, kind):
     make, code, what = _REFUSED[kind]
     with pytest.raises(NotSupportedError) as e:
         _held(make(tmp_path))
+    assert e.value.code == code
+    assert what in str(e.value)
+    assert "Leave switches out" in str(e.value)
+
+
+_REFUSED_SENS = {
+    "state": (
+        lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
+        "held.state_switch",
+        "forward sensitivities",
+    ),
+    "time_root": (
+        lambda p: _load(p, _net("if(sin(time())+sin(1.4142135623730951*time())>0.8,k1,0)")),
+        "held.time_root",
+        "forward sensitivities",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_REFUSED_SENS))
+def test_sensitivities_on_rooted_switches_are_refused_by_name(tmp_path, kind):
+    """Plain runs on state switches and D11 (a) time roots succeed (#2055 Part 1),
+    while forward-sensitivity columns are refused by name until Part 2."""
+    make, code, what = _REFUSED_SENS[kind]
+    model = make(tmp_path)
+    # Plain run succeeds
+    res = _held(model).run(t_span=(0.0, 2.0), n_points=5)
+    assert np.all(np.isfinite(res.species))
+    # Sensitivity run is refused by name
+    with pytest.raises(NotSupportedError) as e:
+        _held(model, sensitivity_params=["k1"]).run(t_span=(0.0, 2.0), n_points=5, start="initial")
     assert e.value.code == code
     assert what in str(e.value)
     assert "Leave switches out" in str(e.value)
@@ -1468,17 +1489,24 @@ end reactions
 """
 
 
-def test_a_window_whose_bounds_split_past_the_cap_is_refused_by_name(tmp_path):
+def test_a_window_whose_bounds_split_past_the_cap_runs_via_time_root(tmp_path):
     """SIR_v5's yearly window, its start and its length each four-deep
     piecewise functions of the time. Its end's residual has 25 branch
-    combinations, past the schedule's cap of 16, and the schedule placed only
-    the first time it shuts (t = 340.3): over (0, 500) the held engine held the
-    window open from 340.3 to 365 and gave Z(500) = 500, with no warning, where
-    today's engine gives 475.3. It is now refused by name when the Simulator
-    is built. With two-deep bounds every crossing is placed, and the run is
-    the closed form: Z grows until 340.3, and again from 365."""
+    combinations, past the schedule's cap of 16, so the schedule classifies it
+    as ``root_on_t`` (contract D11 (a)). With #2055 plain runs route it to the
+    rootfinder and match the closed form (Z grows until 340.3, and again from
+    365), while sensitivity runs are still refused by name as ``held.time_root``
+    until Part 2. With two-deep bounds every crossing is scheduled."""
+    deep = _load(tmp_path, _yearly_window(deep=True))
+    res_deep = _held(deep).run(t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12)
+    t_deep = np.asarray(res_deep.time)
+    exact_deep = np.minimum(t_deep, 340.3) + np.maximum(t_deep - 365.0, 0.0)
+    np.testing.assert_allclose(np.asarray(res_deep.species)[:, 0], exact_deep, rtol=0, atol=1e-7)
+
     with pytest.raises(NotSupportedError) as e:
-        _held(_load(tmp_path, _yearly_window(deep=True)))
+        _held(deep, sensitivity_params=["D1"]).run(
+            t_span=(0.0, 500.0), n_points=11, start="initial"
+        )
     assert e.value.code == "held.time_root"
     assert "branch combinations" in str(e.value)
 

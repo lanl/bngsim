@@ -1,10 +1,11 @@
 // bngsim/src/integrator.hpp — the integrator under the held engine's loop
 //
-// Issue #2052, phase 3.5 of the integrator refactor (#1781). The held loop
-// (held_engine.cpp) is written against this interface and nothing else of the
-// solver, so that CVODES (today, the integrators in cvode_simulator.cpp) and
-// IDAS (issue #2032) can both sit under it. docs/development/held-engine.md
-// writes the whole interface down, the parts later phases add included.
+// Issue #2052, phase 3.5 of the integrator refactor (#1781), extended for roots
+// by issue #2055 (phase 3.8). The held loop (held_engine.cpp) is written
+// against this interface and nothing else of the solver, so that CVODES (today,
+// the integrators in cvode_simulator.cpp) and IDAS (issue #2032) can both sit
+// under it. docs/development/held-engine.md writes the whole interface down,
+// the parts later phases add included.
 //
 // What it holds, and what it leaves to whoever builds it:
 //
@@ -19,13 +20,38 @@
 //   crossing::batch_jump (contract G5, G7). They are column-major: column j of
 //   the n-by-columns() block is [j*n, (j+1)*n), as the crossing record holds
 //   them.
-// * Roots: not in this interface yet. A state switch (#2055) needs them: a
-//   root function over the state, and advance() returning at a root as it
-//   returns at a stop. The page above says how they will enter.
+// * Roots: when the plan has rooted surfaces (state switches and D11 (a)
+//   root_on_t time switches), advance() returns AdvanceOutcome::Root at each
+//   located crossing (from CVODES's rootfinder or D14's step screen) with the
+//   surface indices that triggered.
 
 #pragma once
 
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 namespace bngsim {
+
+enum class AdvanceOutcome : std::uint8_t {
+    Reached, // reached min(tout, stop) with no root
+    Root,    // stopped at a located root at time() <= min(tout, stop)
+};
+
+// One surface crossing reported by Integrator::advance().
+struct RootHit {
+    int surface = -1;         // index into HeldPlan::roots
+    int boundary = 0;         // 0: single-surface g=0; -1: cell lower bound; +1: cell upper bound
+    int direction = 0;        // +1: negative->positive, -1: positive->negative, 0: left/hit 0
+    bool parked_exit = false; // true when a parked root strictly left g == 0
+};
+
+struct AdvanceResult {
+    AdvanceOutcome outcome = AdvanceOutcome::Reached;
+    std::vector<RootHit> hits;
+    double root_tol = 0.0; // root finder's bracket width at the located time
+};
 
 class Integrator {
   public:
@@ -50,11 +76,10 @@ class Integrator {
     // advance(), restart() or this.
     virtual const double *sensitivities() = 0;
 
-    // Advances toward `tout`, never past `stop` (+inf: no stop), and returns
-    // with time() at min(tout, stop) exactly and state() there. A stop is hit
-    // exactly: the time returned is the double `stop`, whatever step the
-    // solver would otherwise take (contract G2).
-    virtual void advance(double tout, double stop) = 0;
+    // Advances toward `tout`, never past `stop` (+inf: no stop). Returns
+    // Reached with time() at min(tout, stop) exactly (contract G2), or Root
+    // with time() at the located crossing (contract G3, D14) and state() there.
+    virtual AdvanceResult advance(double tout, double stop) = 0;
 
     // Restarts at (t, x) with the columns `s` (null in a plain run), dropping
     // the history: the next advance() takes a first step from t (contract
@@ -79,9 +104,32 @@ class Integrator {
     // The right-hand side alone.
     void flows(double t, const double *x, double *f) { flows(t, x, f, nullptr, nullptr); }
 
+    // The right-hand side at (t, x) together with each species's reaction term
+    // scale (sum of |term|) and term count, for G9's zero-to-within-rounding
+    // check on balanced one-species flows (issue #2055). Default uses |f[i]|.
+    virtual void flows_with_scale(double t, const double *x, double *f, double *f_scale,
+                                  std::size_t *f_terms) {
+        flows(t, x, f);
+        const int n = size();
+        for (int i = 0; i < n; ++i) {
+            f_scale[i] = std::fabs(f[i]);
+            f_terms[i] = f[i] != 0.0 ? 1 : 0;
+        }
+    }
+
     // The model's parameters changed (a branch slot was set): the
     // integrator reads them again before its next evaluation.
     virtual void parameters_changed() = 0;
+
+    // Optional one-sided limit of the right-hand side at a restart exactly on
+    // a surface (PR #2302 review, #2055: e.g. atan(1/X) at X = 0 on X < 0).
+    // When set, the integrator returns `f_limit` for an evaluation at `(t, x)`
+    // to the bit, while keeping `x` unmoved (contract G3). Cleared on restart.
+    virtual void set_restart_limit(double t, const double *x, const double *f_limit) {
+        (void)t;
+        (void)x;
+        (void)f_limit;
+    }
 
     // Whether the integrator carries column `column`, as it stands, in a
     // frame of its own whose edge moves at `rate` in it (CVODES' comoving

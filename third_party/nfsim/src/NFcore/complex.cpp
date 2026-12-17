@@ -132,7 +132,8 @@ const int Node::IS_MOLECULE = -1;
 
 Complex::Complex(System * s, int ID_complex, Molecule * m)
 	: is_canonical( false ), canonical_label(""),
-	  _speciesObsCache(0), _speciesObsCacheSize(0), _speciesObsDirty(true)
+	  _speciesObsCache(0), _speciesObsCacheSize(0), _speciesObsDirty(true),
+	  listMark(0)
 {
 	this->system = s;
 	this->ID_complex = ID_complex;

@@ -79,6 +79,7 @@ __all__ = [
     "DEFAULT_MIN_AGE",
     "KINDS",
     "KIND_FOREIGN",
+    "KIND_JAC_TERMS",
     "KIND_NOTE",
     "KIND_PARTIAL_C",
     "KIND_PARTIAL_LIB",
@@ -122,6 +123,17 @@ KIND_SRC = "src"
 structural model key cannot be serialized. Its presence in a cache is a signal —
 it means some model took the slow path that re-derives the source every time."""
 
+KIND_JAC_TERMS = "jac-terms"
+"""``rhs_<key>_jac_<hash>.json``: the analytical Jacobian terms a model's
+functional rate laws derived to, or the record that they were declined as too
+long written out (issue #2354), read back by a later ``Model`` of the same model
+instead of deriving them again. One per model that has functional rate laws,
+from a few kilobytes to a megabyte or two (BIOMD0000000470's is 1.3 MB). Not
+compiled, but used as an artifact is: under the key of the code that derived
+it, by any later process, so ``prune`` judges it as one, live or orphaned, by
+age and by size. A read sets its access time, which a filesystem that records
+none would not; :attr:`CacheInfo.atime_is_live` leaves records out for that."""
+
 KIND_PARTIAL_C = "partial-c"
 """A ``rhs_<key>_<hash>.<pid>_<n>.c`` left behind by an interrupted compile.
 ``compile_rhs`` unlinks it in a ``finally``, so one on disk means the process died
@@ -130,7 +142,9 @@ outright."""
 KIND_PARTIAL_LIB = "partial-lib"
 """The library half of the same leak: the process-unique temp artifact a killed
 compile never got to ``os.replace()`` into place, plus the ``.lib``/``.exp``
-sidecars MSVC writes beside its ``/Fe:`` output."""
+sidecars MSVC writes beside its ``/Fe:`` output. Also a Jacobian term record
+(:data:`KIND_JAC_TERMS`) under the process-unique name it is written to before
+it is moved into place."""
 
 KIND_SHARD = "shard"
 """A ``bngsim_shard_*`` scratch directory from a parallel (sharded) compile,
@@ -158,6 +172,7 @@ KINDS: tuple[str, ...] = (
     KIND_RHS,
     KIND_SSAPROP,
     KIND_SRC,
+    KIND_JAC_TERMS,
     KIND_NOTE,
     KIND_PARTIAL_C,
     KIND_PARTIAL_LIB,
@@ -165,8 +180,8 @@ KINDS: tuple[str, ...] = (
     KIND_FOREIGN,
 )
 
-ARTIFACT_KINDS = frozenset({KIND_RHS, KIND_SSAPROP, KIND_SRC})
-"""Kinds that are a usable compiled artifact — what ``prune`` evicts."""
+ARTIFACT_KINDS = frozenset({KIND_RHS, KIND_SSAPROP, KIND_SRC, KIND_JAC_TERMS})
+"""Kinds that are a usable artifact — what ``prune`` evicts."""
 
 PARTIAL_KINDS = frozenset({KIND_PARTIAL_C, KIND_PARTIAL_LIB, KIND_SHARD})
 """Kinds that are debris from a compile that did not finish — what ``clean`` sweeps."""
@@ -176,6 +191,7 @@ _KIND_LABELS: dict[str, str] = {
     KIND_RHS: "rhs",
     KIND_SSAPROP: "ssaprop",
     KIND_SRC: "src (fallback)",
+    KIND_JAC_TERMS: "jac terms",
     KIND_NOTE: "note",
     KIND_PARTIAL_C: "partial (.c)",
     KIND_PARTIAL_LIB: "partial (lib)",
@@ -231,6 +247,13 @@ _NOTE_EXT = _codegen._SENS_DECLINE_NOTE_EXT
 #: And the note of an artifact's output-sensitivity support (issue #1004), which
 #: is named, paired and swept as the decline note is.
 _NOTE_EXTS = (_NOTE_EXT, _codegen._OUTPUT_SENS_NOTE_EXT)
+
+#: How a Jacobian term record (issue #2354) is named after its key field, and
+#: its extension, read from ``_codegen`` for the reason above. Not from
+#: ``_jacobian``, which writes them: importing it here put 1 ms on every
+#: ``import bngsim`` and 0.2 ms on the setup of a mass-action model.
+_JAC_TERMS_BODY = _codegen._JAC_TERMS_RECORD_PREFIX
+_JAC_TERMS_EXT = _codegen._JAC_TERMS_RECORD_EXT
 
 
 def _other_arch_twin(field: str | None, ours: str) -> bool:
@@ -327,16 +350,20 @@ def classify(path: str | os.PathLike[str], *, is_dir: bool | None = None) -> str
         # no artifact of its own name, which is what makes ``prune`` collect it.
         return KIND_NOTE
     stem, suffix = PurePath(name).stem, PurePath(name).suffix.lower()
+    _, body = _split_stem(stem)
     if _TEMP_TOKEN.search(stem):
         if suffix == ".c":
             return KIND_PARTIAL_C
         if suffix in _LIB_SUFFIXES or suffix in _SIDECAR_SUFFIXES:
             return KIND_PARTIAL_LIB
+        if suffix == _JAC_TERMS_EXT and body.startswith(_JAC_TERMS_BODY):
+            return KIND_PARTIAL_LIB
         # `rhs_x.1_2.whatever` — shaped like ours but not a name we write.
         return KIND_FOREIGN
+    if suffix == _JAC_TERMS_EXT and body.startswith(_JAC_TERMS_BODY):
+        return KIND_JAC_TERMS
     if suffix not in _LIB_SUFFIXES:
         return KIND_FOREIGN
-    _, body = _split_stem(stem)
     if body.startswith("ssaprop_"):
         return KIND_SSAPROP
     if body.startswith("src_"):
@@ -544,7 +571,9 @@ class CacheInfo:
         here. Either way it says the same operational thing: ``prune``'s LRU order
         on this box degrades to build order.
         """
-        return any(e.last_used > e.mtime + 1.0 for e in self.entries)
+        # Not a Jacobian term record's: its reader sets its access time itself
+        # (KIND_JAC_TERMS), which says nothing of whether the filesystem does.
+        return any(e.last_used > e.mtime + 1.0 for e in self.entries if e.kind != KIND_JAC_TERMS)
 
     def to_dict(self) -> dict[str, object]:
         """JSON-serializable form, as ``bngsim-cache info --json`` prints it."""
@@ -1275,7 +1304,10 @@ def _format_info(info: CacheInfo, *, now: float) -> str:
         f"  built:     {_fmt_date(built[0])}{_fmt_age(built[0], now)}"
         f" .. {_fmt_date(built[1])}{_fmt_age(built[1], now)}"
     )
-    if info.atime_is_live:
+    # A cache of Jacobian term records only has its use times whatever the
+    # filesystem does: their reader sets them (KIND_JAC_TERMS).
+    records_only = bool(info.entries) and all(e.kind == KIND_JAC_TERMS for e in info.entries)
+    if info.atime_is_live or records_only:
         lines.append(
             f"  last used: {_fmt_date(used[0])}{_fmt_age(used[0], now)}"
             f" .. {_fmt_date(used[1])}{_fmt_age(used[1], now)}"

@@ -155,7 +155,7 @@ def test_the_length_is_asked_before_the_text_is_written(monkeypatch):
     model, funcs = _context(30)
     law = funcs["cv"]
     assert J._inlined_length(law, funcs) > 100 * J._INLINE_TEXT_LIMIT
-    assert J._written_out_length(law, funcs) == J._inlined_length(law, funcs)
+    assert J._written_out_measure(law, funcs)[0] == J._inlined_length(law, funcs)
 
     def refuse(*_a, **_k):
         raise AssertionError("the law was written out")
@@ -173,7 +173,7 @@ def test_a_law_that_collects_past_the_limit_is_not_declined():
     rules.update({f"r{i}": f"r{i - 1} + r{i - 2}" for i in range(2, 26)})
     law = "k*r25"
     assert J._inlined_length(law, rules) > J._INLINE_TEXT_LIMIT
-    assert J._written_out_length(law, rules) == 0
+    assert J._written_out_measure(law, rules)[0] == 0
     assert len(J._inline_functions(law, rules)) < J._INLINE_TEXT_LIMIT
 
 

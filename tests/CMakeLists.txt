@@ -3,6 +3,19 @@
 # Resolve test data directory at compile time
 set(TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+# NFsim is compiled for link-time optimization in a release build
+# (NFSIM_ENABLE_LTO). Where it is a static archive (BNGSIM_BUILD_PYTHON), its
+# objects can hold only the compiler's intermediate code, so a test that links
+# it must be linked with LTO as well. GCC's linker plugin and Apple's and
+# Microsoft's linkers do that unasked; Clang with GNU ld does not (GH #1810).
+if(TARGET nfsim)
+    get_target_property(_bngsim_nfsim_ipo nfsim INTERPROCEDURAL_OPTIMIZATION_RELEASE)
+    get_target_property(_bngsim_nfsim_type nfsim TYPE)
+    if(_bngsim_nfsim_ipo AND _bngsim_nfsim_type STREQUAL "STATIC_LIBRARY")
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    endif()
+endif()
+
 add_executable(test_bngsim test_bngsim.cpp)
 # test_concurrent_clone_compile_evaluate (issue #257) spawns std::threads. On
 # Apple that needs no extra link, but on glibc/libstdc++ std::thread without

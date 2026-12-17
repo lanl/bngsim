@@ -1895,9 +1895,10 @@ class Model:
     @property
     def last_jacobian_sec(self) -> float:
         """Wall seconds spent symbolically deriving this model's analytical
-        Functional Jacobian (GH #76). ``0.0`` until the derivation runs (it is
-        lazy since GH #145, and never runs on the SSA/PSA/NFsim paths). See
-        :attr:`Simulator.last_jacobian_sec`."""
+        Functional Jacobian (GH #76), or reading the terms an earlier derivation
+        kept in the codegen cache (issue #2354), and attaching them. ``0.0``
+        until the derivation runs (it is lazy since GH #145, and never runs on
+        the SSA/PSA/NFsim paths). See :attr:`Simulator.last_jacobian_sec`."""
         return float(self._jac_derive_sec)
 
     # ─── Clone ────────────────────────────────────────────────────────────
