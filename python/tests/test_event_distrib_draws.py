@@ -627,3 +627,28 @@ def test_a_binomial_draw_with_many_trials_is_near_its_mean(seed):
 def test_the_draws_are_reserved_names():
     functions = set(bngsim.reserved_names()["functions"])
     assert {name.split("(")[0] for name, _ in DISTRIBUTIONS} <= functions
+
+
+def test_a_rateof_model_whose_event_draws_runs_and_draws_exactly():
+    """A model that reads rateOf has every event expression re-read for the
+    variables it reads, the drawing assignment too; that re-read must know the
+    draws. Exact oracles: a zero-spread normal draw is its mean (3), and a
+    uniform draw on [7, 7] is 7."""
+    from bngsim._bngsim_core import ModelBuilder as CoreBuilder
+
+    b = CoreBuilder()
+    b.enable_rateof()
+    b.add_parameter("k", 0.1)
+    a = b.add_species("A", 100.0)
+    y = b.add_species("y", 0.0)
+    z = b.add_species("z", 0.0)
+    w = b.add_species("w", 0.0)
+    b.add_function("fB", "0 - rate_of__A")
+    b.add_reaction([a], [], "elementary", "k", 1.0)
+    b.add_reaction([], [w], "functional", "fB")
+    b.add_event("E", "time() >= 1", [(y, "distrib_normal(3, 0)"), (z, "distrib_uniform(7, 7)")])
+    r = bngsim.Simulator(bngsim.Model(_core=b.build()), method="ode").run(
+        t_span=(0.0, 2.0), n_points=3, seed=5
+    )
+    assert list(_species(r, "y")) == [0.0, 3.0, 3.0]
+    assert list(_species(r, "z")) == [0.0, 7.0, 7.0]
