@@ -91,6 +91,14 @@ struct HeldPartial {
     std::string expr;
 };
 
+// One sparse parameter partial ∂g/∂p_c of a rooted surface for sensitivity
+// column `column` (0 <= column < n_p), as an ExprTk expression on the held
+// copy.
+struct HeldParamPartial {
+    int column = -1;
+    std::string expr;
+};
+
 // One switch (branch slot) attached to a rooted surface. Multiple switches
 // sharing one surface (e.g. `X > c` in two rate laws, or `B <= 0` and `B >= 0`)
 // attach to one HeldRoot and classify together.
@@ -98,7 +106,8 @@ struct HeldRootSlot {
     int slot = -1;
     int switch_id = -1;
     bool in_rhs = true;
-    int sign = 1; // +1 if this switch's g == +surface_g, -1 if -surface_g
+    bool is_jump = true; // true for jump switches, false for bends (max/min/abs)
+    int sign = 1;        // +1 if this switch's g == +surface_g, -1 if -surface_g
     HeldHolds holds = HeldHolds::Gt;
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
     bool is_rint = false;          // true for rint (ties to even), false for round (away from 0)
@@ -114,12 +123,15 @@ struct HeldRoot {
     std::string residual_expr; // g(t, x; b) on the held copy
     std::string gt_expr;       // ∂g/∂t on the held copy ("0" if none)
     std::vector<HeldPartial> gx;
+    std::vector<HeldParamPartial> gp; // sparse ∂g/∂p_c for sensitivity columns
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
     std::vector<double> knots; // sorted knots for Knots (may include step duplicates)
     std::vector<HeldRootSlot> slots;
     bool reads_state = true;     // false for D11 (a) root_on_t time switches
     bool has_jump = true;        // whether any slot on this surface jumps the RHS
     bool reads_functions = true; // whether residual_expr reads any model function
+    bool grad_complete = true;   // false when symbolic gx/gt needs FD fallback (e.g. rateOf)
+    bool gp_complete = true;     // false when symbolic gp needs FD fallback
 };
 
 // A slot with no surface of its own whose value is determined by other slots

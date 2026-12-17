@@ -430,13 +430,12 @@ def test_a_singular_close_s_held_columns_agree(tmp_path):
     assert sens.extra["bits"] or sens.extra["margin"] <= 1.0
 
 
-def test_a_switch_on_the_state_is_refused_by_its_code(tmp_path):
-    """Plain runs on state switches succeed (#2055 Part 1); sensitivity runs
-    remain refused by name (``held.state_switch``) until Part 2."""
+def test_a_switch_on_the_state_passes_plain_and_sens(tmp_path):
+    """Plain and sensitivity runs on state switches both pass (#2055)."""
     base = D.Base(_job(tmp_path, STATE_NET.format(a="2.0")))
     assert H.check_held(base).status == "pass"
     sens = H.check_held_sens(base)
-    assert (sens.status, sens.extra["code"]) == ("unsupported", "held.state_switch"), sens.note
+    assert sens.status == "pass", sens.note
 
 
 class _Off:

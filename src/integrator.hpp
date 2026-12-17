@@ -45,6 +45,8 @@ struct RootHit {
     int boundary = 0;         // 0: single-surface g=0; -1: cell lower bound; +1: cell upper bound
     int direction = 0;        // +1: negative->positive, -1: positive->negative, 0: left/hit 0
     bool parked_exit = false; // true when a parked root strictly left g == 0
+    bool grazing_near_miss =
+        false; // true when a jump root grazed within tolerance without crossing
 };
 
 struct AdvanceResult {

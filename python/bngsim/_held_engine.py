@@ -18,14 +18,11 @@ that moves with the edge, as today's engine carries it (issue #545).
 
 What it takes is switches on the time, on parameters, on a counter clock
 (contract D7), on the state, and unbracketable ``root_on_t`` time switches
-(contract D11(a)) in plain runs, and time/parameter/counter-clock switches with
-forward-sensitivity columns. Everything else is refused by name, each with a
-code of its own: forward sensitivities on state switches
-(``held.state_switch``, #2055 Part 2) or ``root_on_t`` switches
-(``held.time_root``, #2055 Part 2), sliding modes (``held.slide``, #2057),
-events (``held.event``, #2056), and what the engine does not take yet
-(``held.not_supported``). The engine never steps over a switch and never hands
-a run to today's engine.
+(contract D11(a)), in plain runs and with forward-sensitivity columns alike.
+Everything else is refused by name, each with a code of its own: sliding modes
+(``held.slide``, #2057), events (``held.event``, #2056), and what the engine
+does not take yet (``held.not_supported``). The engine never steps over a
+switch and never hands a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -197,7 +194,6 @@ class HeldEngine:
                     f"switches='held' cannot make the held copy of this model: {e}",
                 ) from e
         table = held.table
-        state_switches = []
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
             if s.where.startswith("event"):
@@ -216,15 +212,9 @@ class HeldEngine:
                     switch=s.id,
                     owner=s.owner,
                 )
-            if s.reads == "state":
-                state_switches.append(s)
         self.source = model
         self.held = held
         self.schedule = _schedule_of(model, table)
-        self._state_switches = tuple(state_switches)
-        self._time_root_switches = tuple(
-            sw for sw in self.schedule.switches if sw.form == "root_on_t"
-        )
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
         self._schedule_for = _attachment(model._core)
@@ -236,6 +226,7 @@ class HeldEngine:
             self._refusals,
             self._flow_scales,
             self._rooted_slots,
+            self._root_gp_for,
         ) = _build_roots(model._core, held, self.schedule, self._slots_of)
         self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
@@ -353,7 +344,10 @@ class HeldEngine:
             out.start_species = sorted(start)
             out.start_rows = [v for i in sorted(start) for v in start[i]]
         if self._has_roots:
-            out.roots = list(self._roots)
+            if columns and self._roots:
+                out.roots = self._roots_for_columns(columns)
+            else:
+                out.roots = list(self._roots)
             out.dependents = list(self._dependents)
             out.flow_scales = list(self._flow_scales)
         if self._refusals:
@@ -530,9 +524,6 @@ class HeldEngine:
         now = _attachment(self.source._core)
         if now != self._schedule_for:
             self.schedule = _schedule_of(self.source, self.held.table)
-            self._time_root_switches = tuple(
-                sw for sw in self.schedule.switches if sw.form == "root_on_t"
-            )
             self._schedule_for = now
             (
                 self._roots,
@@ -540,10 +531,45 @@ class HeldEngine:
                 self._refusals,
                 self._flow_scales,
                 self._rooted_slots,
+                self._root_gp_for,
             ) = _build_roots(self.source._core, self.held, self.schedule, self._slots_of)
             self._has_roots = bool(self._roots or self._dependents)
             self._plan_reads = _plan_reads(self.source._core, self.held.table, self.schedule)
             self._plans.clear()
+
+    def _roots_for_columns(self, columns: Sequence[str]):
+        """Clone ``self._roots`` with per-column ``gp`` partials populated for
+        ``columns`` (zero SymPy; cached per ``(surface, param)``)."""
+        from ._bngsim_core import HeldParamPartial, HeldRoot
+
+        out = []
+        for idx, base in enumerate(self._roots):
+            r = HeldRoot()
+            r.residual_expr = base.residual_expr
+            r.gt_expr = base.gt_expr
+            r.gx = list(base.gx)
+            r.surface_kind = base.surface_kind
+            r.knots = list(base.knots)
+            r.slots = list(base.slots)
+            r.reads_state = base.reads_state
+            r.has_jump = base.has_jump
+            r.reads_functions = base.reads_functions
+            r.grad_complete = base.grad_complete
+            gp_list = []
+            gp_ok = True
+            for col_idx, pname in enumerate(columns):
+                expr_str, col_ok, uses_fn = self._root_gp_for(idx, pname)
+                if not col_ok:
+                    gp_ok = False
+                    break
+                if expr_str is not None:
+                    gp_list.append(HeldParamPartial(col_idx, expr_str))
+                    if uses_fn:
+                        r.reads_functions = True
+            r.gp = gp_list if gp_ok else []
+            r.gp_complete = gp_ok
+            out.append(r)
+        return out
 
     def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
@@ -815,28 +841,6 @@ class HeldEngine:
             )
         self._refresh_schedule()
         columns, ic = list(columns), list(ic)
-        if columns or ic:
-            if self._state_switches:
-                s = self._state_switches[0]
-                raise _refuse(
-                    "held.state_switch",
-                    f"switches='held' does not compute forward sensitivities on a model with "
-                    f"a state switch yet: switch {s.id} ({s.construct} in {s.where} {s.owner!r}) "
-                    f"reads the state. Leave switches out.",
-                    switch=s.id,
-                    owner=s.owner,
-                )
-            if self._time_root_switches:
-                sw = self._time_root_switches[0]
-                raise _refuse(
-                    "held.time_root",
-                    f"switches='held' does not compute forward sensitivities on a model whose "
-                    f"time switch {sw.switch_id} ({sw.construct} in {sw.where} {sw.owner!r}) "
-                    f"requires rootfinding yet ({sw.reason or 'no closed form'}). "
-                    f"Leave switches out.",
-                    switch=sw.switch_id,
-                    owner=sw.owner,
-                )
         start = (
             self._start_columns(columns, ic, bool(opts.carry_sensitivities))
             if columns or ic
@@ -1018,7 +1022,7 @@ def _build_roots(core, held, schedule, slots_of):
     """Build the rooted surfaces, dependent slots, D8 refusals, and per-species
     additive flow-scale expressions for a held run (issue #2055, zero SymPy).
 
-    Returns ``(roots, dependents, refusals, flow_scales, rooted_slots)``."""
+    Returns ``(roots, dependents, refusals, flow_scales, rooted_slots, root_gp_for)``."""
     from ._bngsim_core import (
         HeldDependent,
         HeldHolds,
@@ -1033,6 +1037,7 @@ def _build_roots(core, held, schedule, slots_of):
         _ZERO,
         _add,
         _contains_time,
+        _div,
         _is_num,
         _mul,
         _normalize_node,
@@ -1081,13 +1086,13 @@ def _build_roots(core, held, schedule, slots_of):
     state_ids = {s.id for s in table if s.reads == "state"}
     primary_ids = state_ids | time_root_ids
     if not primary_ids:
-        return (), (), tuple(refusals), (), frozenset()
+        return (), (), tuple(refusals), (), frozenset(), None
 
     rooted_slots: set[int] = set()
     for sid in primary_ids:
         rooted_slots.update(slots_of.get(sid, ()))
     if not rooted_slots:
-        return (), (), tuple(refusals), (), frozenset()
+        return (), (), tuple(refusals), (), frozenset(), None
 
     held_core = held.model._core
     held_text = ModelText.of(held_core)
@@ -1407,13 +1412,15 @@ def _build_roots(core, held, schedule, slots_of):
 
         if group_key not in root_groups:
             if not grad_ok:
-                c_gx, c_gt = {}, _ZERO
+                c_gx, c_gt, c_grad_ok = {}, _ZERO, False
             elif sign == -1:
                 c_gx, c_gt, c_ok = _expr_grad(canon_node)
                 if not c_ok:
-                    c_gx, c_gt = {}, _ZERO
+                    c_gx, c_gt, c_grad_ok = {}, _ZERO, False
+                else:
+                    c_grad_ok = True
             else:
-                c_gx, c_gt = gx_map, gt_node
+                c_gx, c_gt, c_grad_ok = gx_map, gt_node, True
             reads_fn = reads_external_state or bool(
                 _names_in(canon_node) & held_func_bodies.keys()
             )
@@ -1425,6 +1432,7 @@ def _build_roots(core, held, schedule, slots_of):
                         reads_fn = True
                         break
             root_groups[group_key] = {
+                "canon_node": canon_node,
                 "residual_expr": canon_text,
                 "gt_expr": "0" if _is_num(c_gt, 0.0) else to_exprtk(c_gt),
                 "gx": [HeldPartial(sp_i, to_exprtk(dx)) for sp_i, dx in sorted(c_gx.items())],
@@ -1434,6 +1442,7 @@ def _build_roots(core, held, schedule, slots_of):
                 "reads_state": bool(c_gx) or reads_external_state,
                 "has_jump": False,
                 "reads_functions": reads_fn,
+                "grad_complete": c_grad_ok,
             }
             root_order.append(group_key)
 
@@ -1448,6 +1457,7 @@ def _build_roots(core, held, schedule, slots_of):
         rs.slot = k
         rs.switch_id = s.id
         rs.in_rhs = bool(s.in_rhs)
+        rs.is_jump = s.kind == "jump"
         rs.sign = sign
         rs.holds = holds_enum
         rs.surface_kind = surf_kind
@@ -1532,6 +1542,7 @@ def _build_roots(core, held, schedule, slots_of):
             slot_affects.setdefault(k, set()).update(changed)
 
     roots = []
+    root_canon_nodes: list[Node] = []
     watched_species: set[int] = set()
     for key in root_order:
         grp = root_groups[key]
@@ -1544,10 +1555,12 @@ def _build_roots(core, held, schedule, slots_of):
         r.reads_state = grp["reads_state"]
         r.has_jump = grp["has_jump"]
         r.reads_functions = grp["reads_functions"]
+        r.grad_complete = grp["grad_complete"]
         for rs in grp["slots"]:
             rs.affects = sorted(slot_affects.get(rs.slot, ()))
         r.slots = grp["slots"]
         roots.append(r)
+        root_canon_nodes.append(grp["canon_node"])
         for gp in r.gx:
             watched_species.add(gp.species)
 
@@ -1661,12 +1674,114 @@ def _build_roots(core, held, schedule, slots_of):
         HeldPartial(sp_i, to_exprtk(node)) for sp_i, node in sorted(flow_scale_nodes.items())
     ]
 
+    # Lazy, memoized exact ∂g/∂p_c builder (zero SymPy; chains through attached
+    # derived parameters and held functions, falling back to C++ central FD via
+    # `gp_complete = False` on external symbols like `rateOf(S)` or `tgamma`).
+    attached_flags = list(core.param_is_expression)
+    attached_derived: dict[str, Node] = {
+        nm: held_derived_bodies[nm]
+        for idx, nm in enumerate(src_param_names)
+        if idx < len(attached_flags) and attached_flags[idx] and nm in held_derived_bodies
+    }
+    gp_body_cache: dict[tuple[str, str], tuple[Node, bool]] = {}
+    gp_visiting: set[tuple[str, str]] = set()
+    gp_root_cache: dict[tuple[int, str], tuple[str | None, bool, bool]] = {}
+
+    def _diff_p(raw_node: Node, target_p: str) -> tuple[Node, bool]:
+        node = _normalize_node(raw_node)
+        acc: Node = _ZERO
+        for nm in sorted(_names_in(node)):
+            if nm == target_p:
+                d_nm = _try_diff(node, nm)
+                if d_nm is None:
+                    return _ZERO, False
+                if not _is_num(d_nm, 0.0):
+                    acc = _add(acc, d_nm)
+            elif nm in held_func_bodies:
+                f_dp, f_ok = _sym_diff_p(nm, target_p, held_func_bodies[nm])
+                if not f_ok:
+                    return _ZERO, False
+                if not _is_num(f_dp, 0.0):
+                    d_nm = _try_diff(node, nm)
+                    if d_nm is None:
+                        return _ZERO, False
+                    if not _is_num(d_nm, 0.0):
+                        acc = _add(acc, _mul(d_nm, f_dp))
+            elif nm in attached_derived:
+                d_dp, d_ok = _sym_diff_p(nm, target_p, attached_derived[nm])
+                if not d_ok:
+                    return _ZERO, False
+                if not _is_num(d_dp, 0.0):
+                    d_nm = _try_diff(node, nm)
+                    if d_nm is None:
+                        return _ZERO, False
+                    if not _is_num(d_nm, 0.0):
+                        acc = _add(acc, _mul(d_nm, d_dp))
+            elif nm in obs_entries:
+                entries = obs_entries[nm]
+                vols = [
+                    species_vol[sp_i] if sp_i < len(species_vol) else None for sp_i, _ in entries
+                ]
+                if any(v is not None for v in vols):
+                    if len(entries) == 1 and vols[0] is not None:
+                        v_dp, v_ok = _diff_p(vols[0], target_p)
+                        if not v_ok:
+                            return _ZERO, False
+                        if not _is_num(v_dp, 0.0):
+                            d_nm = _try_diff(node, nm)
+                            if d_nm is None:
+                                return _ZERO, False
+                            if not _is_num(d_nm, 0.0):
+                                acc = _add(acc, _mul(d_nm, _mul(_div(Sym(nm), vols[0]), v_dp)))
+                    else:
+                        for v in vols:
+                            if v is not None:
+                                v_dp, v_ok = _diff_p(v, target_p)
+                                if not v_ok or not _is_num(v_dp, 0.0):
+                                    return _ZERO, False
+            elif nm not in param_set and nm not in func_names and nm not in sp_by_name:
+                # External symbol such as `rate_of__X`: may depend on target_p
+                # through the ODE RHS; fall back to C++ central FD.
+                return _ZERO, False
+        return _normalize_node(acc), True
+
+    def _sym_diff_p(name: str, target_p: str, body: Node) -> tuple[Node, bool]:
+        key = (name, target_p)
+        if key in gp_body_cache:
+            return gp_body_cache[key]
+        if key in gp_visiting:
+            return _ZERO, False
+        gp_visiting.add(key)
+        try:
+            res = _diff_p(body, target_p)
+        finally:
+            gp_visiting.discard(key)
+        gp_body_cache[key] = res
+        return res
+
+    def _root_gp_for(surface_idx: int, param_name: str) -> tuple[str | None, bool, bool]:
+        key = (surface_idx, param_name)
+        cached = gp_root_cache.get(key)
+        if cached is not None:
+            return cached
+        dnode, ok = _diff_p(root_canon_nodes[surface_idx], param_name)
+        if not ok:
+            res: tuple[str | None, bool, bool] = (None, False, False)
+        elif _is_num(dnode, 0.0):
+            res = (None, True, False)
+        else:
+            uses_fn = bool(_names_in(dnode) & held_func_bodies.keys())
+            res = (to_exprtk(dnode), True, uses_fn)
+        gp_root_cache[key] = res
+        return res
+
     return (
         tuple(roots),
         tuple(dependents),
         tuple(refusals),
         tuple(flow_scales),
         frozenset(rooted_slots),
+        _root_gp_for,
     )
 
 

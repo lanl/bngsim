@@ -33,8 +33,8 @@ for _d in (
         sys.path.insert(0, str(REPO / _d))
 NO_SWITCH_NET = REPO / "tests" / "data" / "derived_rate_const.net"
 
-# A one-species SBML model whose rate switches on the species: the held engine
-# refuses it by name (held.state_switch), today's engine runs it.
+# A one-species SBML model whose rate switches on the species: both the held
+# engine and today's engine run it (#2055).
 STATE_SWITCH_SBML = """<?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
   <model id="state_switch">

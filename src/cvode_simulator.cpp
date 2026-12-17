@@ -53,6 +53,7 @@
 #include "bngsim/mir_jit.hpp"
 #include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/sundials_guards.hpp"
+#include "crossing_record.hpp"
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
 #include "held_engine.hpp"
 #include "integrator.hpp"
@@ -8633,6 +8634,7 @@ struct HeldRootRuntime {
         int residual_id = -1;
         int gt_id = -1;
         std::vector<int> gx_ids;
+        std::vector<int> gp_ids;
         std::vector<int> roundn_scale_ids;
         int cvode_offset = 0;
         int n_cvode_slots = 1; // 1 for Zero, 2 for cell-bounded [lo, hi]
@@ -9030,6 +9032,407 @@ static void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntim
         }
         maybe_refuse_d8_branch(model, rt, branches, t, x_on.data());
     }
+}
+
+// ── Shared rooted-surface helpers for HeldHost and HeldColumnsHost (#2055) ──
+
+static double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
+                             const double *x) {
+    model.set_current_time(t);
+    model.update_observables(x);
+    if (roots->any_reads_functions)
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+    return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
+}
+
+static void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
+                                const double *x, std::vector<int> &species, std::vector<double> &gx,
+                                double &gt) {
+    const HeldRoot &root = roots->plan->roots[static_cast<std::size_t>(r)];
+    const auto &re = roots->roots[static_cast<std::size_t>(r)];
+    if (!root.grad_complete) {
+        // Central-difference fallback for residuals with symbols without
+        // symbolic partials (e.g. SBML `rateOf(S)` or `tgamma(X)`).
+        const int n = model.n_species();
+        std::vector<double> xp(x, x + n);
+        species.clear();
+        gx.clear();
+        for (int i = 0; i < n; ++i) {
+            const double x0 = x[i];
+            const double h = 1e-7 * std::max(1.0, std::fabs(x0));
+            xp[static_cast<std::size_t>(i)] = x0 + h;
+            const double g_hi = held_eval_root(model, roots, r, t, xp.data());
+            xp[static_cast<std::size_t>(i)] = x0 - h;
+            const double g_lo = held_eval_root(model, roots, r, t, xp.data());
+            xp[static_cast<std::size_t>(i)] = x0;
+            const double d = (g_hi - g_lo) / (2.0 * h);
+            if (std::isfinite(d) && d != 0.0) {
+                species.push_back(i);
+                gx.push_back(d);
+            }
+        }
+        const double ht = 1e-7 * std::max(1.0, std::fabs(t));
+        const double gt_hi = held_eval_root(model, roots, r, t + ht, x);
+        const double gt_lo = held_eval_root(model, roots, r, t - ht, x);
+        const double dt = (gt_hi - gt_lo) / (2.0 * ht);
+        gt = std::isfinite(dt) ? dt : 0.0;
+        held_eval_root(model, roots, r, t, x);
+        return;
+    }
+    model.set_current_time(t);
+    model.update_observables(x);
+    model.evaluate_functions(t, /*with_deferred=*/false);
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+    auto &eval = model.evaluator();
+    species.resize(root.gx.size());
+    gx.resize(root.gx.size());
+    for (std::size_t k = 0; k < root.gx.size(); ++k) {
+        species[k] = root.gx[k].species;
+        gx[k] = eval.evaluate(re.gx_ids[k]);
+    }
+    gt = re.gt_id >= 0 ? eval.evaluate(re.gt_id) : 0.0;
+}
+
+static double held_eval_roundn_scale(NetworkModel &model, const HeldRootRuntime *roots, int r,
+                                     int slot_idx, double t, const double *x) {
+    const auto &re = roots->roots[static_cast<std::size_t>(r)];
+    if (slot_idx < 0 || static_cast<std::size_t>(slot_idx) >= re.roundn_scale_ids.size())
+        return 1.0;
+    const int id = re.roundn_scale_ids[static_cast<std::size_t>(slot_idx)];
+    if (id < 0)
+        return 1.0;
+    model.set_current_time(t);
+    model.update_observables(x);
+    model.evaluate_functions(t, /*with_deferred=*/false);
+    return model.evaluator().evaluate(id);
+}
+
+static bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
+                                   std::vector<double> &branches, double t, const double *x,
+                                   bool &rhs_changed) {
+    rhs_changed = false;
+    if (roots == nullptr || roots->plan->dependents.empty())
+        return false;
+    model.set_current_time(t);
+    model.update_observables(x);
+    model.evaluate_functions(t);
+    auto &eval = model.evaluator();
+    const std::size_t nd = roots->plan->dependents.size();
+    bool any = false;
+    for (std::size_t pass = 0; pass < nd; ++pass) {
+        bool pass_changed = false;
+        for (std::size_t k = 0; k < nd; ++k) {
+            const HeldDependent &dep = roots->plan->dependents[k];
+            const double val = eval.evaluate(roots->dep_probe_ids[k]);
+            double &cur = branches[static_cast<std::size_t>(dep.slot)];
+            if (!(val == cur || (std::isnan(val) && std::isnan(cur)))) {
+                cur = val;
+                any = true;
+                pass_changed = true;
+                if (dep.in_rhs)
+                    rhs_changed = true;
+                model.set_branch_values(branches);
+                model.evaluate_functions(t);
+            }
+        }
+        if (!pass_changed)
+            break;
+    }
+    return any;
+}
+
+static void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
+                                          const std::vector<double> &branches, double t,
+                                          const double *x, const std::vector<RootHit> &hits) {
+    if (roots == nullptr || roots->plan == nullptr || roots->plan->refusals.empty() || hits.empty())
+        return;
+    const int n = model.n_species();
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    std::vector<double> x_proj(x, x + n);
+
+    for (const RootHit &h : hits) {
+        if (h.grazing_near_miss)
+            continue;
+        if (h.surface < 0 || static_cast<std::size_t>(h.surface) >= roots->plan->roots.size())
+            continue;
+        const HeldRoot &root = roots->plan->roots[static_cast<std::size_t>(h.surface)];
+        for (const HeldRefusal &ref : roots->plan->refusals) {
+            if (!ref.on_surface)
+                continue;
+            bool matched = false;
+            for (const HeldRootSlot &sl : root.slots) {
+                if (sl.switch_id == ref.switch_id) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched)
+                continue;
+            const int cur_side = branches[static_cast<std::size_t>(ref.slot)] != 0.0 ? 0 : 1;
+            if (cur_side != ref.side)
+                continue;
+            maybe_refuse_d8_branch(model, roots, branches, t, x);
+            const double g = held_eval_root(model, roots, h.surface, t, x);
+            if (!std::isfinite(g))
+                continue;
+            held_eval_root_grad(model, roots, h.surface, t, x, sp, gx, gt);
+            double norm2 = 0.0;
+            for (double v : gx)
+                norm2 += v * v;
+            double t_test = t;
+            std::copy(x, x + n, x_proj.begin());
+            if (norm2 > 0.0) {
+                const double step = g / norm2;
+                for (std::size_t k = 0; k < sp.size(); ++k)
+                    x_proj[static_cast<std::size_t>(sp[k])] -= step * gx[k];
+                const double g2 = held_eval_root(model, roots, h.surface, t_test, x_proj.data());
+                if (std::isfinite(g2) && g2 != 0.0 &&
+                    ((g > 0.0 && g2 > 0.0) || (g < 0.0 && g2 < 0.0))) {
+                    const double step2 = 2.0 * g2 / norm2;
+                    for (std::size_t k = 0; k < sp.size(); ++k)
+                        x_proj[static_cast<std::size_t>(sp[k])] -= step2 * gx[k];
+                }
+            } else if (gt != 0.0) {
+                t_test = t - g / gt;
+            }
+            maybe_refuse_d8_branch(model, roots, branches, t_test, x_proj.data());
+        }
+    }
+}
+
+static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
+                            std::vector<double> &branches, std::vector<char> &rest_arrived,
+                            double rtol, double atol, const std::vector<double> &atol_v, double t,
+                            double t_prev, double t_end, const double *x, bool from_root) {
+    if (roots == nullptr || roots->plan->roots.empty())
+        return;
+    const std::size_t nr = roots->plan->roots.size();
+    if (rest_arrived.size() != nr)
+        rest_arrived.assign(nr, 0);
+    const double horizon = t_end - t_prev;
+    const int n = model.n_species();
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    std::vector<double> f_cur(static_cast<std::size_t>(n));
+    std::vector<double> f_other(static_cast<std::size_t>(n));
+    std::vector<double> f_later(static_cast<std::size_t>(n));
+
+    for (std::size_t r = 0; r < nr; ++r) {
+        const HeldRoot &root = roots->plan->roots[r];
+        if (!root.reads_state || !root.has_jump || root.surface_kind != HeldSurfaceKind::Zero)
+            continue;
+        const double g = held_eval_root(model, roots, static_cast<int>(r), t, x);
+        if (!std::isfinite(g))
+            continue;
+        if (rest_arrived[r] == 0 && g == 0.0)
+            continue; // parked on surface since start, never left
+        held_eval_root_grad(model, roots, static_cast<int>(r), t, x, sp, gx, gt);
+        if (sp.empty())
+            continue;
+        double sum_sq = 0.0;
+        for (std::size_t k = 0; k < sp.size(); ++k) {
+            const int j = sp[k];
+            const double atj = atol_v.empty() ? atol : atol_v[static_cast<std::size_t>(j)];
+            const double unit = rtol * std::fabs(x[j]) + atj;
+            const double c = std::fabs(gx[k]) * unit;
+            sum_sq += c * c;
+        }
+        const double band =
+            held::kHeldRestBand * std::sqrt(static_cast<double>(sp.size())) * std::sqrt(sum_sq);
+        if (!(band > 0.0) || !std::isfinite(band))
+            continue;
+        if (std::fabs(g) > band) {
+            rest_arrived[r] = 1;
+            continue;
+        }
+        if (rest_arrived[r] == 0)
+            continue;
+        if (!(horizon > 0.0))
+            continue;
+        if (!from_root && g == 0.0)
+            continue; // parked exactly on surface (G9), not rest
+
+        model.compute_derivs(t, x, f_cur.data());
+        auto gdot_of = [&](const std::vector<double> &fv, double gt_val) {
+            double d = gt_val;
+            for (std::size_t k = 0; k < sp.size(); ++k)
+                d += gx[k] * fv[static_cast<std::size_t>(sp[k])];
+            return d;
+        };
+        const double gdot_cur = gdot_of(f_cur, gt);
+        if (std::fabs(gdot_cur) * horizon > band)
+            continue;
+
+        auto flip_root_slots = [&]() {
+            for (const HeldRootSlot &sl : root.slots) {
+                double &bv = branches[static_cast<std::size_t>(sl.slot)];
+                bv = (sl.holds == HeldHolds::Sgn) ? (bv > 0.0 ? -1.0 : 1.0)
+                                                  : (bv != 0.0 ? 0.0 : 1.0);
+            }
+        };
+        std::vector<double> saved = branches;
+        flip_root_slots();
+        model.set_branch_values(branches);
+        bool dummy_rhs = false;
+        held_update_dependents(model, roots, branches, t, x, dummy_rhs);
+        model.compute_derivs(t, x, f_other.data());
+        branches = std::move(saved);
+        model.set_branch_values(branches);
+
+        const double gdot_other = gdot_of(f_other, gt);
+        if (std::fabs(gdot_other) * horizon > band)
+            continue;
+
+        const double t_ahead = std::min(t_end, t + 0.1 * horizon);
+        if (t_ahead > t) {
+            model.compute_derivs(t_ahead, x, f_later.data());
+            std::vector<int> sp2;
+            std::vector<double> gx2;
+            double gt2 = 0.0;
+            held_eval_root_grad(model, roots, static_cast<int>(r), t_ahead, x, sp2, gx2, gt2);
+            double gdot_ahead = gt2;
+            for (std::size_t k = 0; k < sp2.size(); ++k)
+                gdot_ahead += gx2[k] * f_later[static_cast<std::size_t>(sp2[k])];
+            if (std::fabs(gdot_ahead) * horizon > band)
+                continue;
+        }
+
+        std::vector<double> f_on_cur = f_cur;
+        std::vector<double> f_on_other = f_other;
+        std::vector<double> f_2x_cur;
+        std::vector<double> f_2x_other;
+        std::vector<char> projected_ok(static_cast<std::size_t>(n), 0);
+        double norm2 = 0.0;
+        for (double v : gx)
+            norm2 += v * v;
+        if (norm2 > 0.0 && g != 0.0) {
+            const double step = g / norm2;
+            std::vector<double> x_on(x, x + n);
+            for (std::size_t k = 0; k < sp.size(); ++k)
+                x_on[static_cast<std::size_t>(sp[k])] -= step * gx[k];
+            std::vector<double> fc_on(static_cast<std::size_t>(n));
+            std::vector<double> fo_on(static_cast<std::size_t>(n));
+            model.compute_derivs(t, x_on.data(), fc_on.data());
+            std::vector<double> saved2 = branches;
+            flip_root_slots();
+            model.set_branch_values(branches);
+            bool dummy2 = false;
+            held_update_dependents(model, roots, branches, t, x_on.data(), dummy2);
+            model.compute_derivs(t, x_on.data(), fo_on.data());
+            branches = std::move(saved2);
+            model.set_branch_values(branches);
+            bool any_nonfinite_on = false;
+            for (int i = 0; i < n; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                if (std::isfinite(fc_on[ui]) && std::isfinite(fo_on[ui])) {
+                    f_on_cur[ui] = fc_on[ui];
+                    f_on_other[ui] = fo_on[ui];
+                    projected_ok[ui] = 1;
+                } else {
+                    any_nonfinite_on = true;
+                }
+            }
+            if (any_nonfinite_on) {
+                std::vector<double> x_2x(x, x + n);
+                for (std::size_t k = 0; k < sp.size(); ++k)
+                    x_2x[static_cast<std::size_t>(sp[k])] += step * gx[k];
+                f_2x_cur.resize(static_cast<std::size_t>(n));
+                f_2x_other.resize(static_cast<std::size_t>(n));
+                model.compute_derivs(t, x_2x.data(), f_2x_cur.data());
+                std::vector<double> saved3 = branches;
+                flip_root_slots();
+                model.set_branch_values(branches);
+                bool dummy3 = false;
+                held_update_dependents(model, roots, branches, t, x_2x.data(), dummy3);
+                model.compute_derivs(t, x_2x.data(), f_2x_other.data());
+                branches = std::move(saved3);
+                model.set_branch_values(branches);
+            }
+        }
+        int jump_sp = -1;
+        double jump_size = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (!std::isfinite(f_on_cur[ui]) || !std::isfinite(f_on_other[ui]))
+                continue;
+            const double df = std::fabs(f_on_cur[ui] - f_on_other[ui]);
+            if (!projected_ok[ui] && !f_2x_cur.empty() && std::isfinite(f_2x_cur[ui]) &&
+                std::isfinite(f_2x_other[ui])) {
+                const double df_2x = std::fabs(f_2x_cur[ui] - f_2x_other[ui]);
+                if (!(std::fabs(df_2x - df) <= 0.5 * df))
+                    continue;
+            }
+            const double ati = atol_v.empty() ? atol : atol_v[ui];
+            const double unit = rtol * std::fabs(x[i]) + ati;
+            if (df * horizon > unit && df > jump_size) {
+                jump_sp = i;
+                jump_size = df;
+            }
+        }
+        if (jump_sp < 0)
+            continue;
+
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "At t=" << t
+            << " the state has come to rest on the surface of a state-dependent "
+            << "rate-law switch (residual '" << root.residual_expr << "' = " << g << ", within the "
+            << band
+            << " the run's tolerances leave it): neither side's flow carries it onto the "
+               "surface by more than that before t="
+            << t_end << ", and across the surface the rate law jumps by " << jump_size << " in d"
+            << model.species_names()[static_cast<std::size_t>(jump_sp)]
+            << "/dt. Which branch the run reads from here is set by rounding, not by the "
+               "model, so bngsim refuses rather than return either.";
+        throw std::runtime_error(msg.str());
+    }
+}
+
+[[noreturn]] static void held_throw_slide(double t, const std::vector<int> &slots) {
+    std::ostringstream msg;
+    msg << std::setprecision(17)
+        << "switches='held' does not follow a sliding mode yet: at t = " << t
+        << " both flows point into the surface of ";
+    for (std::size_t k = 0; k < slots.size(); ++k)
+        msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
+    msg << ". Leave switches out until sliding mode support lands.";
+    throw SolverFailure(msg.str(), "held_slide");
+}
+
+[[noreturn]] static void held_throw_branch_not_unique(double t, const std::vector<int> &slots) {
+    std::ostringstream msg;
+    msg << std::setprecision(17) << "At t = " << t
+        << " the joint classification of switches located together (";
+    for (std::size_t k = 0; k < slots.size(); ++k)
+        msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
+    msg << ") has more than one valid leaving branch, and the condition as written holds on "
+           "none of them (contract D16).";
+    throw SolverFailure(msg.str(), "branch_not_unique");
+}
+
+static double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
+                              const std::vector<double> &atol_v, const double *x,
+                              const std::vector<int> &species, const std::vector<double> &gx) {
+    if (!root.reads_state || species.empty())
+        return 0.0;
+    double sum_sq = 0.0;
+    for (std::size_t k = 0; k < species.size(); ++k) {
+        const int j = species[k];
+        const double atj = atol_v.empty() ? atol : atol_v[static_cast<std::size_t>(j)];
+        const double unit = rtol * std::fabs(x[j]) + atj;
+        const double c = std::fabs(gx[k]) * unit;
+        sum_sq += c * c;
+    }
+    return std::sqrt(sum_sq);
 }
 
 // CVODES under the held loop's Integrator interface (integrator.hpp), on the
@@ -9868,82 +10271,20 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     }
 
     double eval_root(int r, double t, const double *x) override {
-        impl_.model.set_current_time(t);
-        impl_.model.update_observables(x);
-        if (roots_->any_reads_functions)
-            impl_.model.evaluate_functions(t, /*with_deferred=*/false);
-        if (impl_.model.uses_rateof()) {
-            impl_.model.refresh_rateof_derivs(t, x);
-            impl_.model.evaluate_functions(t, /*with_deferred=*/false);
-        }
-        return impl_.model.evaluator().evaluate(
-            roots_->roots[static_cast<std::size_t>(r)].residual_id);
+        return held_eval_root(impl_.model, roots_, r, t, x);
     }
 
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
                         std::vector<double> &gx, double &gt) override {
-        const HeldRoot &root = roots_->plan->roots[static_cast<std::size_t>(r)];
-        const auto &re = roots_->roots[static_cast<std::size_t>(r)];
-        impl_.model.set_current_time(t);
-        impl_.model.update_observables(x);
-        impl_.model.evaluate_functions(t, /*with_deferred=*/false);
-        if (impl_.model.uses_rateof()) {
-            impl_.model.refresh_rateof_derivs(t, x);
-            impl_.model.evaluate_functions(t, /*with_deferred=*/false);
-        }
-        auto &eval = impl_.model.evaluator();
-        species.resize(root.gx.size());
-        gx.resize(root.gx.size());
-        for (std::size_t k = 0; k < root.gx.size(); ++k) {
-            species[k] = root.gx[k].species;
-            gx[k] = eval.evaluate(re.gx_ids[k]);
-        }
-        gt = re.gt_id >= 0 ? eval.evaluate(re.gt_id) : 0.0;
+        held_eval_root_grad(impl_.model, roots_, r, t, x, species, gx, gt);
     }
 
     double eval_roundn_scale(int r, int slot_idx, double t, const double *x) override {
-        const auto &re = roots_->roots[static_cast<std::size_t>(r)];
-        if (slot_idx < 0 || static_cast<std::size_t>(slot_idx) >= re.roundn_scale_ids.size())
-            return 1.0;
-        const int id = re.roundn_scale_ids[static_cast<std::size_t>(slot_idx)];
-        if (id < 0)
-            return 1.0;
-        impl_.model.set_current_time(t);
-        impl_.model.update_observables(x);
-        impl_.model.evaluate_functions(t, /*with_deferred=*/false);
-        return impl_.model.evaluator().evaluate(id);
+        return held_eval_roundn_scale(impl_.model, roots_, r, slot_idx, t, x);
     }
 
     bool update_dependents(double t, const double *x, bool &rhs_changed) override {
-        rhs_changed = false;
-        if (roots_ == nullptr || roots_->plan->dependents.empty())
-            return false;
-        impl_.model.set_current_time(t);
-        impl_.model.update_observables(x);
-        impl_.model.evaluate_functions(t);
-        auto &eval = impl_.model.evaluator();
-        const std::size_t nd = roots_->plan->dependents.size();
-        bool any = false;
-        for (std::size_t pass = 0; pass < nd; ++pass) {
-            bool pass_changed = false;
-            for (std::size_t k = 0; k < nd; ++k) {
-                const HeldDependent &dep = roots_->plan->dependents[k];
-                const double val = eval.evaluate(roots_->dep_probe_ids[k]);
-                double &cur = branches_[static_cast<std::size_t>(dep.slot)];
-                if (!(val == cur || (std::isnan(val) && std::isnan(cur)))) {
-                    cur = val;
-                    any = true;
-                    pass_changed = true;
-                    if (dep.in_rhs)
-                        rhs_changed = true;
-                    impl_.model.set_branch_values(branches_);
-                    impl_.model.evaluate_functions(t);
-                }
-            }
-            if (!pass_changed)
-                break;
-        }
-        return any;
+        return held_update_dependents(impl_.model, roots_, branches_, t, x, rhs_changed);
     }
 
     void sync_root_cells(double t, const double *x) override {
@@ -9958,283 +10299,21 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
 
     void check_departing_refusals(double t, const double *x,
                                   const std::vector<RootHit> &hits) override {
-        if (roots_ == nullptr || roots_->plan == nullptr || roots_->plan->refusals.empty() ||
-            hits.empty())
-            return;
-        const int n = impl_.model.n_species();
-        std::vector<int> sp;
-        std::vector<double> gx;
-        double gt = 0.0;
-        std::vector<double> x_proj(x, x + n);
-
-        for (const RootHit &h : hits) {
-            if (h.surface < 0 || static_cast<std::size_t>(h.surface) >= roots_->plan->roots.size())
-                continue;
-            const HeldRoot &root = roots_->plan->roots[static_cast<std::size_t>(h.surface)];
-            for (const HeldRefusal &ref : roots_->plan->refusals) {
-                if (!ref.on_surface)
-                    continue;
-                bool matched = false;
-                for (const HeldRootSlot &sl : root.slots) {
-                    if (sl.switch_id == ref.switch_id) {
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched)
-                    continue;
-                const int cur_side = branches_[static_cast<std::size_t>(ref.slot)] != 0.0 ? 0 : 1;
-                if (cur_side != ref.side)
-                    continue;
-                // Evaluate RHS on the departing branch at (t, x); if finite
-                // because root location stopped 1 ulp on the interior side,
-                // project onto g = 0 along gx (or t along gt) and test there.
-                maybe_refuse_d8_branch(impl_.model, roots_, branches_, t, x);
-                const double g = eval_root(h.surface, t, x);
-                if (!std::isfinite(g))
-                    continue;
-                eval_root_grad(h.surface, t, x, sp, gx, gt);
-                double norm2 = 0.0;
-                for (double v : gx)
-                    norm2 += v * v;
-                double t_test = t;
-                std::copy(x, x + n, x_proj.begin());
-                if (norm2 > 0.0) {
-                    const double step = g / norm2;
-                    for (std::size_t k = 0; k < sp.size(); ++k)
-                        x_proj[static_cast<std::size_t>(sp[k])] -= step * gx[k];
-                    // If rounding left x_proj 1 ulp on the interior side, cross 0.
-                    const double g2 = eval_root(h.surface, t_test, x_proj.data());
-                    if (std::isfinite(g2) && g2 != 0.0 &&
-                        ((g > 0.0 && g2 > 0.0) || (g < 0.0 && g2 < 0.0))) {
-                        const double step2 = 2.0 * g2 / norm2;
-                        for (std::size_t k = 0; k < sp.size(); ++k)
-                            x_proj[static_cast<std::size_t>(sp[k])] -= step2 * gx[k];
-                    }
-                } else if (gt != 0.0) {
-                    t_test = t - g / gt;
-                }
-                maybe_refuse_d8_branch(impl_.model, roots_, branches_, t_test, x_proj.data());
-            }
-        }
+        held_check_departing_refusals(impl_.model, roots_, branches_, t, x, hits);
     }
 
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override {
-        if (roots_ == nullptr || roots_->plan->roots.empty())
-            return;
-        const std::size_t nr = roots_->plan->roots.size();
-        if (rest_arrived_.size() != nr)
-            rest_arrived_.assign(nr, 0);
-        const double horizon = t_end - t_prev;
-        const int n = impl_.model.n_species();
-        std::vector<int> sp;
-        std::vector<double> gx;
-        double gt = 0.0;
-        std::vector<double> f_cur(static_cast<std::size_t>(n));
-        std::vector<double> f_other(static_cast<std::size_t>(n));
-        std::vector<double> f_later(static_cast<std::size_t>(n));
-
-        for (std::size_t r = 0; r < nr; ++r) {
-            const HeldRoot &root = roots_->plan->roots[r];
-            if (!root.reads_state || !root.has_jump || root.surface_kind != HeldSurfaceKind::Zero)
-                continue;
-            const double g = eval_root(static_cast<int>(r), t, x);
-            if (!std::isfinite(g))
-                continue;
-            if (rest_arrived_[r] == 0 && g == 0.0)
-                continue; // parked on surface since start, never left
-            eval_root_grad(static_cast<int>(r), t, x, sp, gx, gt);
-            if (sp.empty())
-                continue;
-            double sum_sq = 0.0;
-            for (std::size_t k = 0; k < sp.size(); ++k) {
-                const int j = sp[k];
-                const double atj =
-                    s_.atol_v->empty() ? s_.atol : (*s_.atol_v)[static_cast<std::size_t>(j)];
-                const double unit = s_.rtol * std::fabs(x[j]) + atj;
-                const double c = std::fabs(gx[k]) * unit;
-                sum_sq += c * c;
-            }
-            const double band =
-                held::kHeldRestBand * std::sqrt(static_cast<double>(sp.size())) * std::sqrt(sum_sq);
-            if (!(band > 0.0) || !std::isfinite(band))
-                continue;
-            if (std::fabs(g) > band) {
-                rest_arrived_[r] = 1;
-                continue;
-            }
-            if (rest_arrived_[r] == 0)
-                continue;
-            if (!(horizon > 0.0))
-                continue;
-            if (!from_root && g == 0.0)
-                continue; // parked exactly on surface (G9), not #1548
-
-            // Evaluate flow on current side and on the opposite side of surface r.
-            impl_.model.compute_derivs(t, x, f_cur.data());
-            auto gdot_of = [&](const std::vector<double> &fv, double gt_val) {
-                double d = gt_val;
-                for (std::size_t k = 0; k < sp.size(); ++k)
-                    d += gx[k] * fv[static_cast<std::size_t>(sp[k])];
-                return d;
-            };
-            const double gdot_cur = gdot_of(f_cur, gt);
-            if (std::fabs(gdot_cur) * horizon > band)
-                continue;
-
-            // Temporarily flip surface r's slots to the opposite side.
-            auto flip_root_slots = [&]() {
-                for (const HeldRootSlot &sl : root.slots) {
-                    double &bv = branches_[static_cast<std::size_t>(sl.slot)];
-                    bv = (sl.holds == HeldHolds::Sgn) ? (bv > 0.0 ? -1.0 : 1.0)
-                                                      : (bv != 0.0 ? 0.0 : 1.0);
-                }
-            };
-            std::vector<double> saved = branches_;
-            flip_root_slots();
-            impl_.model.set_branch_values(branches_);
-            bool dummy_rhs = false;
-            update_dependents(t, x, dummy_rhs);
-            impl_.model.compute_derivs(t, x, f_other.data());
-            branches_ = std::move(saved);
-            impl_.model.set_branch_values(branches_);
-
-            const double gdot_other = gdot_of(f_other, gt);
-            if (std::fabs(gdot_other) * horizon > band)
-                continue;
-
-            // Distinguish a genuine rest from an instantaneous time-varying graze
-            // (e.g. X' = a*(T - t) at t = T): check if the flow moves ahead in time.
-            const double t_ahead = std::min(t_end, t + 0.1 * horizon);
-            if (t_ahead > t) {
-                impl_.model.compute_derivs(t_ahead, x, f_later.data());
-                std::vector<int> sp2;
-                std::vector<double> gx2;
-                double gt2 = 0.0;
-                eval_root_grad(static_cast<int>(r), t_ahead, x, sp2, gx2, gt2);
-                double gdot_ahead = gt2;
-                for (std::size_t k = 0; k < sp2.size(); ++k)
-                    gdot_ahead += gx2[k] * f_later[static_cast<std::size_t>(sp2[k])];
-                if (std::fabs(gdot_ahead) * horizon > band)
-                    continue;
-            }
-
-            // Refuse only where the rate law actually jumps ON the surface
-            // itself (projecting x onto g = 0 filters continuous kinks such as
-            // `if(A > 1e-300, k*A, 0)`; if g = 0 evaluates non-finite like 0/0,
-            // compare the jump at x vs x + (g/||gx||^2)*gx so linear kinks that
-            // double with |g| are also filtered out).
-            std::vector<double> f_on_cur = f_cur;
-            std::vector<double> f_on_other = f_other;
-            std::vector<double> f_2x_cur;
-            std::vector<double> f_2x_other;
-            std::vector<char> projected_ok(static_cast<std::size_t>(n), 0);
-            double norm2 = 0.0;
-            for (double v : gx)
-                norm2 += v * v;
-            if (norm2 > 0.0 && g != 0.0) {
-                const double step = g / norm2;
-                std::vector<double> x_on(x, x + n);
-                for (std::size_t k = 0; k < sp.size(); ++k)
-                    x_on[static_cast<std::size_t>(sp[k])] -= step * gx[k];
-                std::vector<double> fc_on(static_cast<std::size_t>(n));
-                std::vector<double> fo_on(static_cast<std::size_t>(n));
-                impl_.model.compute_derivs(t, x_on.data(), fc_on.data());
-                std::vector<double> saved2 = branches_;
-                flip_root_slots();
-                impl_.model.set_branch_values(branches_);
-                bool dummy2 = false;
-                update_dependents(t, x_on.data(), dummy2);
-                impl_.model.compute_derivs(t, x_on.data(), fo_on.data());
-                branches_ = std::move(saved2);
-                impl_.model.set_branch_values(branches_);
-                bool any_nonfinite_on = false;
-                for (int i = 0; i < n; ++i) {
-                    const auto ui = static_cast<std::size_t>(i);
-                    if (std::isfinite(fc_on[ui]) && std::isfinite(fo_on[ui])) {
-                        f_on_cur[ui] = fc_on[ui];
-                        f_on_other[ui] = fo_on[ui];
-                        projected_ok[ui] = 1;
-                    } else {
-                        any_nonfinite_on = true;
-                    }
-                }
-                if (any_nonfinite_on) {
-                    std::vector<double> x_2x(x, x + n);
-                    for (std::size_t k = 0; k < sp.size(); ++k)
-                        x_2x[static_cast<std::size_t>(sp[k])] += step * gx[k];
-                    f_2x_cur.resize(static_cast<std::size_t>(n));
-                    f_2x_other.resize(static_cast<std::size_t>(n));
-                    impl_.model.compute_derivs(t, x_2x.data(), f_2x_cur.data());
-                    std::vector<double> saved3 = branches_;
-                    flip_root_slots();
-                    impl_.model.set_branch_values(branches_);
-                    bool dummy3 = false;
-                    update_dependents(t, x_2x.data(), dummy3);
-                    impl_.model.compute_derivs(t, x_2x.data(), f_2x_other.data());
-                    branches_ = std::move(saved3);
-                    impl_.model.set_branch_values(branches_);
-                }
-            }
-            int jump_sp = -1;
-            double jump_size = 0.0;
-            for (int i = 0; i < n; ++i) {
-                const auto ui = static_cast<std::size_t>(i);
-                if (!std::isfinite(f_on_cur[ui]) || !std::isfinite(f_on_other[ui]))
-                    continue;
-                const double df = std::fabs(f_on_cur[ui] - f_on_other[ui]);
-                if (!projected_ok[ui] && !f_2x_cur.empty() && std::isfinite(f_2x_cur[ui]) &&
-                    std::isfinite(f_2x_other[ui])) {
-                    const double df_2x = std::fabs(f_2x_cur[ui] - f_2x_other[ui]);
-                    if (!(std::fabs(df_2x - df) <= 0.5 * df))
-                        continue; // scales with |g|, no step jump on the surface
-                }
-                const double ati = s_.atol_v->empty() ? s_.atol : (*s_.atol_v)[ui];
-                const double unit = s_.rtol * std::fabs(x[i]) + ati;
-                if (df * horizon > unit && df > jump_size) {
-                    jump_sp = i;
-                    jump_size = df;
-                }
-            }
-            if (jump_sp < 0)
-                continue;
-
-            std::ostringstream msg;
-            msg << std::setprecision(17) << "At t=" << t
-                << " the state has come to rest on the surface of a state-dependent "
-                << "rate-law switch (residual '" << root.residual_expr << "' = " << g
-                << ", within the " << band
-                << " the run's tolerances leave it): neither side's flow carries it onto the "
-                   "surface by more than that before t="
-                << t_end << ", and across the surface the rate law jumps by " << jump_size
-                << " in d" << impl_.model.species_names()[static_cast<std::size_t>(jump_sp)]
-                << "/dt. Which branch the run reads from here is set by rounding, not by the "
-                   "model, so bngsim refuses rather than return either.";
-            throw std::runtime_error(msg.str());
-        }
+        held_check_rest(impl_.model, roots_, branches_, rest_arrived_, s_.rtol, s_.atol, *s_.atol_v,
+                        t, t_prev, t_end, x, from_root);
     }
 
     [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override {
-        std::ostringstream msg;
-        msg << std::setprecision(17)
-            << "switches='held' does not follow a sliding mode yet: at t = " << t
-            << " both flows point into the surface of ";
-        for (std::size_t k = 0; k < slots.size(); ++k)
-            msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
-        msg << ". Leave switches out until sliding mode support lands.";
-        throw SolverFailure(msg.str(), "held_slide");
+        held_throw_slide(t, slots);
     }
 
     [[noreturn]] void refuse_branch_not_unique(double t, const std::vector<int> &slots) override {
-        std::ostringstream msg;
-        msg << std::setprecision(17) << "At t = " << t
-            << " the joint classification of switches located together (";
-        for (std::size_t k = 0; k < slots.size(); ++k)
-            msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
-        msg << ") has more than one valid leaving branch, and the condition as written holds on "
-               "none of them (contract D16).";
-        throw SolverFailure(msg.str(), "branch_not_unique");
+        held_throw_branch_not_unique(t, slots);
     }
 
     const double *last_row() const { return row_.data(); }
@@ -10287,6 +10366,13 @@ HeldRootRuntime CvodeSimulator::Impl::compile_held_roots(const HeldPlan &plan) {
         for (const HeldPartial &gp : root.gx) {
             check_species(gp.species, "HeldRoot.gx");
             re.gx_ids.push_back(compile_held_expr(gp.expr));
+        }
+        re.gp_ids.reserve(root.gp.size());
+        for (const HeldParamPartial &pp : root.gp) {
+            if (pp.column < 0)
+                throw std::invalid_argument("run_held: HeldRoot.gp column " +
+                                            std::to_string(pp.column) + " is negative");
+            re.gp_ids.push_back(compile_held_expr(pp.expr));
         }
         re.roundn_scale_ids.reserve(root.slots.size());
         for (const HeldRootSlot &sl : root.slots) {
@@ -22397,20 +22483,36 @@ void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
 // and the loop is not told of them.
 class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
   public:
-    CvodesColumnsIntegrator(Impl &impl, void *mem, N_Vector y, CvodeUserData &data,
+    CvodesColumnsIntegrator(Impl &impl, void *mem, SUNContext ctx, N_Vector y, CvodeUserData &data,
                             SensitivityState &sens, std::vector<double> &codegen_param_buf,
-                            WallClockBudget &budget, double t0, std::vector<double> rungs,
-                            double last_moving_instant, double rtol, double atol,
-                            const std::vector<double> &atol_v, const HeldPlan &plan)
-        : impl_(impl), mem_(mem), y_(y), data_(data), sens_(sens),
+                            WallClockBudget &budget, double t0, double t_end, int max_steps,
+                            std::vector<double> rungs, double last_moving_instant, double rtol,
+                            double atol, const std::vector<double> &atol_v, const HeldPlan &plan,
+                            HeldRootRuntime *roots, const std::vector<double> *branches)
+        : impl_(impl), mem_(mem), ctx_(ctx), y_(y), data_(data), sens_(sens),
           codegen_param_buf_(codegen_param_buf), budget_(budget), rungs_(std::move(rungs)),
           last_moving_instant_(last_moving_instant), rtol_(rtol), atol_(atol), atol_v_(atol_v),
-          n_(impl.model.n_species()), nc_(sens.n_total), t_restart_(t0), t_now_(t0),
-          cols_(static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_)) {
+          n_(impl.model.n_species()), nc_(sens.n_total), max_steps_(std::max(1, max_steps)),
+          roots_(roots), branches_(branches), t_end_(t_end), t_restart_(t0), t_now_(t0),
+          t_internal_(t0), t_scanned_(t0),
+          cols_(static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_)),
+          y_internal_(static_cast<std::size_t>(n_), 0.0) {
+        const double *y0 = N_VGetArrayPointer(y_);
+        std::copy(y0, y0 + n_, y_internal_.begin());
         // The seed setup_forward_sensitivities gave CVODES.
         for (int c = 0; c < nc_; ++c) {
             const double *col = N_VGetArrayPointer(sens_.yS[c]);
             std::copy(col, col + n_, cols_.begin() + static_cast<std::ptrdiff_t>(c) * n_);
+        }
+        if (has_roots()) {
+            const int m = roots_->n_cvode_roots;
+            g_prev_.assign(static_cast<std::size_t>(m), 0.0);
+            g_cur_.assign(static_cast<std::size_t>(m), 0.0);
+            g_tmp_.assign(static_cast<std::size_t>(m), 0.0);
+            rootsfound_.assign(static_cast<std::size_t>(m), 0);
+            dky_tmp_ = NVectorGuard(N_VNew_Serial(static_cast<sunindextype>(n_), ctx_));
+            impl_.restore_nominal_params(sens_);
+            roots_->eval_all_cvode(impl_.model, t0, y0, g_prev_.data());
         }
         // The places the loop restarts at: an instant with a flip the system
         // reads, and a smooth pulse's stop; one entry where both are on one
@@ -22476,7 +22578,13 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         read_at_ = std::numeric_limits<double>::quiet_NaN();
         while (frame_stop_ > t_now_ && frame_stop_ <= target) {
             const double at = frame_stop_;
-            step_to(at, at);
+            if (has_roots()) {
+                AdvanceResult res = step_to_rooted(at, at);
+                if (res.outcome == AdvanceOutcome::Root)
+                    return res;
+            } else {
+                step_to(at, at);
+            }
             take_frame_stop(at);
         }
         if (t_now_ < target) {
@@ -22489,7 +22597,15 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             } else {
                 // CVODES never steps past a frame stop still ahead: it could
                 // not be set on a later call.
-                step_to(tout, frame_stop_ > t_now_ && frame_stop_ < stop ? frame_stop_ : stop);
+                const double eff_stop =
+                    frame_stop_ > t_now_ && frame_stop_ < stop ? frame_stop_ : stop;
+                if (has_roots()) {
+                    AdvanceResult res = step_to_rooted(tout, eff_stop);
+                    if (res.outcome == AdvanceOutcome::Root)
+                        return res;
+                } else {
+                    step_to(tout, eff_stop);
+                }
             }
         }
         // S of the columns in a frame, read on the branches they were
@@ -22506,6 +22622,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         double *y = N_VGetArrayPointer(y_);
         if (x != y)
             std::copy(x, x + n_, y);
+        std::copy(y, y + n_, y_internal_.begin());
+        pending_root_.active = false;
+        restart_limit_.active = false;
+        data_.nonfinite_witness = {};
         if (s != nullptr && s != cols_.data())
             std::copy(s, s + cols_.size(), cols_.begin());
         ComovingFrames &frames = sens_.comoving;
@@ -22527,7 +22647,14 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         }
         reinit(t);
         t_now_ = t;
+        t_internal_ = t;
+        t_scanned_ = t;
+        cvode_mid_step_ = false;
         read_at_ = std::numeric_limits<double>::quiet_NaN();
+        if (has_roots()) {
+            impl_.restore_nominal_params(sens_);
+            roots_->eval_all_cvode(impl_.model, t, y, g_prev_.data());
+        }
         plan_frame_stop(t);
     }
 
@@ -22577,6 +22704,45 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         }
         return true;
     }
+
+    void flows_with_scale(double t, const double *x, double *f, double *f_scale,
+                          std::size_t *f_terms) override {
+        impl_.restore_nominal_params(sens_);
+        if (impl_.model.uses_rateof())
+            impl_.model.refresh_rateof_derivs(t, x);
+        impl_.model.compute_flux_split(t, x, nullptr, f, f_scale);
+        for (int i = 0; i < n_; ++i) {
+            const double af = std::fabs(f[i]);
+            if (f_scale[i] > af) {
+                f_terms[i] = 2;
+            } else {
+                f_scale[i] = af;
+                f_terms[i] = af > 0.0 ? 1 : 0;
+            }
+        }
+        if (roots_ != nullptr && !roots_->flow_scales.empty()) {
+            auto &eval = impl_.model.evaluator();
+            for (const auto &fs : roots_->flow_scales) {
+                if (fs.species >= 0 && fs.species < n_ && fs.expr_id >= 0) {
+                    const double s = std::fabs(eval.evaluate(fs.expr_id));
+                    if (std::isfinite(s) && s > f_scale[fs.species]) {
+                        f_scale[fs.species] = s;
+                        if (s > std::fabs(f[fs.species]))
+                            f_terms[fs.species] = 2;
+                    }
+                }
+            }
+        }
+    }
+
+    void set_restart_limit(double t, const double *x, const double *f_limit) override {
+        restart_limit_.active = true;
+        restart_limit_.t = t;
+        restart_limit_.x.assign(x, x + n_);
+        restart_limit_.f.assign(f_limit, f_limit + n_);
+    }
+
+    const HeldRestartLimit *restart_limit_ptr() const { return &restart_limit_; }
 
     // Whether column `column` is in a frame whose c is `rate`, as run()
     // matches a crossing to a frame (same_rate).
@@ -22889,7 +23055,681 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             enter_frames(ahead_of(*ahead, true), f);
         }
         reinit(at);
+        std::copy(state(), state() + n_, y_internal_.begin());
+        t_internal_ = at;
+        t_scanned_ = at;
+        cvode_mid_step_ = false;
         read_at_ = std::numeric_limits<double>::quiet_NaN();
+        if (has_roots()) {
+            impl_.restore_nominal_params(sens_);
+            roots_->eval_all_cvode(impl_.model, at, state(), g_prev_.data());
+        }
+    }
+
+    bool has_roots() const { return roots_ != nullptr && roots_->n_cvode_roots > 0; }
+
+    // Reads plain sensitivity columns S at time `t_at` (with state `x_at`) from
+    // CVODES's current step interpolant into `out_s` (length n_ * nc_).
+    void read_cols_at(double t_at, const double *x_at, std::vector<double> &out_s) {
+        int flag = CVodeGetSensDky(mem_, static_cast<sunrealtype>(t_at), 0, sens_.yS.arr);
+        if (flag != CV_SUCCESS) {
+            sunrealtype t_s = 0.0;
+            flag = CVodeGetSens(mem_, &t_s, sens_.yS.arr);
+        }
+        if (flag != CV_SUCCESS) {
+            std::ostringstream msg;
+            msg << "CVODES could not read the sensitivities at t=" << std::setprecision(17) << t_at
+                << ", flag " << flag << ": its interpolation does not reach that time.";
+            throw std::runtime_error(msg.str());
+        }
+        out_s.resize(static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_));
+        for (int c = 0; c < nc_; ++c) {
+            const double *col = N_VGetArrayPointer(sens_.yS[c]);
+            std::copy(col, col + n_, out_s.begin() + static_cast<std::ptrdiff_t>(c) * n_);
+        }
+        if (sens_.comoving.n_active > 0) {
+            f_at(t_at, x_at, f_scratch_);
+            shift_frames(out_s.data(), f_scratch_, -1.0);
+        }
+    }
+
+    // Reinitializes CVODES cleanly at (t_internal_, y_internal_) when resuming
+    // past a filtered or non-restarting CV_ROOT_RETURN, preserving comoving frames.
+    void reinit_mid_step(double t_at) {
+        double *y = N_VGetArrayPointer(y_);
+        std::copy(y_internal_.begin(), y_internal_.end(), y);
+        if (CVodeGetSensDky(mem_, static_cast<sunrealtype>(t_at), 0, sens_.yS.arr) != CV_SUCCESS) {
+            sunrealtype t_s = 0.0;
+            CVodeGetSens(mem_, &t_s, sens_.yS.arr);
+        }
+        reinit(t_at);
+        t_internal_ = t_at;
+        t_scanned_ = t_at;
+        cvode_mid_step_ = false;
+        impl_.restore_nominal_params(sens_);
+        roots_->eval_all_cvode(impl_.model, t_at, y, g_prev_.data());
+    }
+
+    bool eval_dky_roots(double t_at, std::vector<double> &out) {
+        if (CVodeGetDky(mem_, static_cast<sunrealtype>(t_at), 0, dky_tmp_) != CV_SUCCESS)
+            return false;
+        impl_.restore_nominal_params(sens_);
+        roots_->eval_all_cvode(impl_.model, t_at, N_VGetArrayPointer(dky_tmp_), out.data());
+        return true;
+    }
+
+    double bisect_sign(int j, double lo, double hi, double g_lo, double root_tol) {
+        const auto uj = static_cast<std::size_t>(j);
+        for (int iter = 0; iter < 100 && hi - lo > root_tol; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            if (!(mid > lo && mid < hi))
+                break;
+            if (!eval_dky_roots(mid, g_tmp_))
+                break;
+            const double gm = g_tmp_[uj];
+            if (!std::isfinite(gm))
+                break;
+            if (gm == 0.0 || (gm > 0.0) != (g_lo > 0.0)) {
+                hi = mid;
+            } else {
+                lo = mid;
+                g_lo = gm;
+            }
+        }
+        return hi;
+    }
+
+    double bisect_parked_exit(int j, double lo, double hi, double root_tol) {
+        const auto uj = static_cast<std::size_t>(j);
+        for (int iter = 0; iter < 100 && hi - lo > root_tol; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            if (!(mid > lo && mid < hi))
+                break;
+            if (!eval_dky_roots(mid, g_tmp_))
+                break;
+            if (roots_->is_wrong_side(j, g_tmp_[uj])) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return hi;
+    }
+
+    // D14 step screen + parked-exit detector + near-miss grazing detector
+    // (for jumping surfaces with sensitivity columns, issue #2055 Part 2).
+    void screen_step(double t_a, double t_b, double root_tol, bool include_right_endpoint,
+                     double &t_best, std::vector<RootHit> &best_hits) {
+        t_best = std::numeric_limits<double>::infinity();
+        best_hits.clear();
+        const int m = roots_->n_cvode_roots;
+        const int n_pts = held::kHeldScreenPoints;
+
+        t_pts_buf_.clear();
+        t_pts_buf_.push_back(t_a);
+        for (int p = 1; p <= n_pts; ++p) {
+            const double frac = static_cast<double>(p) / static_cast<double>(n_pts + 1);
+            const double tp = t_a + frac * (t_b - t_a);
+            if (tp > t_pts_buf_.back() && tp < t_b)
+                t_pts_buf_.push_back(tp);
+        }
+        t_pts_buf_.push_back(t_b);
+        const int n_total = static_cast<int>(t_pts_buf_.size());
+        const int n_int = n_total - 2;
+        const auto um = static_cast<std::size_t>(m);
+        g_pts_buf_.assign(static_cast<std::size_t>(n_total) * um,
+                          std::numeric_limits<double>::quiet_NaN());
+        std::copy(g_prev_.begin(), g_prev_.end(), g_pts_buf_.begin());
+        std::copy(g_cur_.begin(), g_cur_.end(),
+                  g_pts_buf_.begin() + static_cast<std::ptrdiff_t>((n_total - 1) * m));
+        for (int p = 1; p <= n_int; ++p) {
+            if (eval_dky_roots(t_pts_buf_[static_cast<std::size_t>(p)], g_tmp_)) {
+                std::copy(g_tmp_.begin(), g_tmp_.end(),
+                          g_pts_buf_.begin() + static_cast<std::ptrdiff_t>(p * m));
+            }
+        }
+        auto g_at = [&](int p, std::size_t uj) -> double {
+            return g_pts_buf_[static_cast<std::size_t>(p) * um + uj];
+        };
+
+        struct Cand {
+            double t;
+            int surface;
+            int boundary;
+            int direction;
+            bool parked_exit;
+            bool grazing_near_miss;
+        };
+        std::vector<Cand> cands;
+        const double inv_phi = 0.6180339887498949;
+        const int p_end = include_right_endpoint ? (n_int + 1) : n_int;
+
+        auto check_near_miss_graze = [&](int surf, int bnd, double t_min, double g_min) {
+            if (surf < 0 || bnd != 0)
+                return;
+            const HeldRoot &root = roots_->plan->roots[static_cast<std::size_t>(surf)];
+            if (!root.has_jump || !root.reads_state)
+                return;
+            if (CVodeGetDky(mem_, static_cast<sunrealtype>(t_min), 0, dky_tmp_) != CV_SUCCESS)
+                return;
+            const double *x_min = N_VGetArrayPointer(dky_tmp_);
+            impl_.restore_nominal_params(sens_);
+            std::vector<int> sp;
+            std::vector<double> gx;
+            double gt = 0.0;
+            held_eval_root_grad(impl_.model, roots_, surf, t_min, x_min, sp, gx, gt);
+            const double tol_g = held_root_tol_g(root, rtol_, atol_, atol_v_, x_min, sp, gx);
+            if (!(tol_g > 0.0) || std::fabs(g_min) > held::kHeldRestBand * tol_g)
+                return;
+            std::vector<double> f_min(static_cast<std::size_t>(n_), 0.0);
+            impl_.model.compute_derivs(t_min, x_min, f_min.data());
+            crossing::Sum gd_sum;
+            gd_sum.value = gt;
+            gd_sum.scale = std::fabs(gt);
+            if (gt != 0.0)
+                ++gd_sum.terms;
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                const double term = gx[k] * f_min[static_cast<std::size_t>(sp[k])];
+                gd_sum.value += term;
+                gd_sum.scale += std::fabs(term);
+                if (term != 0.0)
+                    ++gd_sum.terms;
+            }
+            if (!std::isfinite(gd_sum.value))
+                return;
+            if (crossing::zero_to_within_rounding(gd_sum)) {
+                cands.push_back(Cand{t_min, surf, bnd, 0, false, true});
+                return;
+            }
+            const double gd_min = gd_sum.value;
+            const double sigma_t = tol_g / std::fabs(gd_min);
+            const double step_cap = std::max(root_tol, 0.1 * (t_b - t_a));
+            const double dt_probe =
+                std::min(step_cap, std::max(root_tol, held::kHeldRestBand * sigma_t));
+            auto gdot_shifted = [&](double dir) -> double {
+                const double tp = t_min + dir * dt_probe;
+                std::vector<double> xp(static_cast<std::size_t>(n_));
+                for (int i = 0; i < n_; ++i)
+                    xp[static_cast<std::size_t>(i)] =
+                        x_min[i] + dir * dt_probe * f_min[static_cast<std::size_t>(i)];
+                std::vector<double> fp(static_cast<std::size_t>(n_), 0.0);
+                impl_.model.compute_derivs(tp, xp.data(), fp.data());
+                std::vector<int> spp;
+                std::vector<double> gxp;
+                double gtp = 0.0;
+                held_eval_root_grad(impl_.model, roots_, surf, tp, xp.data(), spp, gxp, gtp);
+                double gd = gtp;
+                for (std::size_t k = 0; k < spp.size(); ++k)
+                    gd += gxp[k] * fp[static_cast<std::size_t>(spp[k])];
+                return gd;
+            };
+            const double gd_l = gdot_shifted(-1.0);
+            const double gd_r = gdot_shifted(+1.0);
+            if (std::isfinite(gd_l) && std::isfinite(gd_r) &&
+                (gd_l * gd_r <= 0.0 ||
+                 std::fabs(gd_min) <= 0.5 * std::max(std::fabs(gd_l), std::fabs(gd_r)))) {
+                cands.push_back(Cand{t_min, surf, bnd, 0, false, true});
+            }
+        };
+
+        for (int j = 0; j < m; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const double g0 = g_at(0, uj);
+            if (!std::isfinite(g0))
+                continue;
+
+            if (g0 == 0.0) {
+                for (int p = 1; p <= n_int + 1; ++p) {
+                    const double gp = g_at(p, uj);
+                    if (roots_->is_wrong_side(j, gp)) {
+                        double t_loc =
+                            bisect_parked_exit(j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
+                                               t_pts_buf_[static_cast<std::size_t>(p)], root_tol);
+                        if (t_loc <= t_a && t_b > t_a)
+                            t_loc = std::nextafter(t_a, t_b);
+                        int surf = -1, bnd = 0;
+                        roots_->decode_cvode_slot(j, surf, bnd);
+                        if (surf >= 0) {
+                            cands.push_back(
+                                Cand{t_loc, surf, bnd, gp > 0.0 ? +1 : -1, bnd == 0, false});
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            const double s0 = g0 > 0.0 ? 1.0 : -1.0;
+            if (!roots_->is_crossing_root(j, -s0))
+                continue;
+            bool found = false;
+            int min_p = -1;
+            double min_abs = std::numeric_limits<double>::infinity();
+
+            for (int p = 1; p <= p_end; ++p) {
+                const double gp = g_at(p, uj);
+                if (!std::isfinite(gp))
+                    continue;
+                if (gp * s0 <= 0.0) {
+                    const double g_lo = g_at(p - 1, uj);
+                    double t_loc =
+                        bisect_sign(j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
+                                    t_pts_buf_[static_cast<std::size_t>(p)], g_lo, root_tol);
+                    if (t_loc <= t_a && t_b > t_a)
+                        t_loc = std::nextafter(t_a, t_b);
+                    int surf = -1, bnd = 0;
+                    roots_->decode_cvode_slot(j, surf, bnd);
+                    if (surf >= 0) {
+                        cands.push_back(Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, false});
+                    }
+                    found = true;
+                    break;
+                }
+                if (p <= n_int) {
+                    const double ag = std::fabs(gp);
+                    if (ag < min_abs) {
+                        min_abs = ag;
+                        min_p = p;
+                    }
+                }
+            }
+
+            if (!found && min_p >= 1) {
+                const double g_left = g_at(min_p - 1, uj);
+                const double g_right = g_at(min_p + 1, uj);
+                if (std::isfinite(g_left) && std::isfinite(g_right) && g_left * s0 > 0.0 &&
+                    g_right * s0 > 0.0 &&
+                    min_abs < std::min(std::fabs(g_left), std::fabs(g_right))) {
+                    double a = t_pts_buf_[static_cast<std::size_t>(min_p - 1)];
+                    double b = t_pts_buf_[static_cast<std::size_t>(min_p + 1)];
+                    double c = b - inv_phi * (b - a);
+                    double d = a + inv_phi * (b - a);
+                    auto eval_scaled = [&](double t_probe) {
+                        if (eval_dky_roots(t_probe, g_tmp_) && std::isfinite(g_tmp_[uj]))
+                            return g_tmp_[uj] * s0;
+                        return std::numeric_limits<double>::infinity();
+                    };
+                    double fc = eval_scaled(c);
+                    double fd = eval_scaled(d);
+                    bool golden_crossed = false;
+                    for (int it = 0; it < held::kHeldScreenGolden; ++it) {
+                        if (fc <= 0.0 || fd <= 0.0) {
+                            const double t_cross = fc <= 0.0 ? c : d;
+                            double t_loc = bisect_sign(j, a, t_cross, g_left, root_tol);
+                            if (t_loc <= t_a && t_b > t_a)
+                                t_loc = std::nextafter(t_a, t_b);
+                            int surf = -1, bnd = 0;
+                            roots_->decode_cvode_slot(j, surf, bnd);
+                            if (surf >= 0) {
+                                cands.push_back(
+                                    Cand{t_loc, surf, bnd, s0 > 0.0 ? -1 : +1, false, false});
+                            }
+                            golden_crossed = true;
+                            break;
+                        }
+                        if (fc < fd) {
+                            b = d;
+                            d = c;
+                            fd = fc;
+                            c = b - inv_phi * (b - a);
+                            fc = eval_scaled(c);
+                        } else {
+                            a = c;
+                            c = d;
+                            fc = fd;
+                            d = a + inv_phi * (b - a);
+                            fd = eval_scaled(d);
+                        }
+                    }
+                    if (!golden_crossed) {
+                        const double t_min = 0.5 * (a + b);
+                        const double g_min = std::min(fc, fd);
+                        int surf = -1, bnd = 0;
+                        roots_->decode_cvode_slot(j, surf, bnd);
+                        check_near_miss_graze(surf, bnd, t_min, g_min);
+                    }
+                }
+            }
+            if (!found) {
+                const double g_end = g_at(n_int + 1, uj);
+                if (std::isfinite(g_end) && g_end * s0 > 0.0 && std::fabs(g_end) < std::fabs(g0)) {
+                    int surf = -1, bnd = 0;
+                    roots_->decode_cvode_slot(j, surf, bnd);
+                    check_near_miss_graze(surf, bnd, t_b, g_end);
+                }
+            }
+        }
+
+        if (cands.empty())
+            return;
+        for (const Cand &c : cands)
+            if (c.t < t_best)
+                t_best = c.t;
+        for (const Cand &c : cands) {
+            if (c.t <= t_best + root_tol)
+                best_hits.push_back(RootHit{c.surface, c.boundary, c.direction, c.parked_exit,
+                                            c.grazing_near_miss});
+        }
+    }
+
+    // Rooted stepping with CVODES sensitivities (issue #2055 Part 2): mirrors
+    // CvodesIntegrator::advance's rooted path while interpolating BOTH state
+    // and sensitivity columns at every located root and intermediate output row.
+    AdvanceResult step_to_rooted(double tout, double stop) {
+        const double target = std::min(tout, stop);
+        double *y_ptr = N_VGetArrayPointer(y_);
+
+        if (pending_root_.active) {
+            if (pending_root_.t <= target) {
+                std::copy(pending_root_.y.begin(), pending_root_.y.end(), y_ptr);
+                cols_ = pending_root_.s;
+                t_now_ = pending_root_.t;
+                read_at_ = t_now_;
+                t_scanned_ = t_now_;
+                impl_.restore_nominal_params(sens_);
+                roots_->eval_all_cvode(impl_.model, t_now_, y_ptr, g_prev_.data());
+                AdvanceResult out = std::move(pending_root_.result);
+                pending_root_.active = false;
+                return out;
+            }
+            if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
+                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+            }
+            t_now_ = target;
+            read_at_ = std::numeric_limits<double>::quiet_NaN();
+            return AdvanceResult{};
+        }
+
+        const int m = roots_->n_cvode_roots;
+        const double eps = std::numeric_limits<double>::epsilon();
+
+        auto deliver_root = [&](double t_hit, std::vector<RootHit> hits, double root_tol,
+                                const double *y_known) -> AdvanceResult {
+            std::vector<double> y_hit(static_cast<std::size_t>(n_), 0.0);
+            if (y_known != nullptr) {
+                std::copy(y_known, y_known + n_, y_hit.begin());
+            } else if (CVodeGetDky(mem_, static_cast<sunrealtype>(t_hit), 0, dky_tmp_) ==
+                       CV_SUCCESS) {
+                const double *yh = N_VGetArrayPointer(dky_tmp_);
+                std::copy(yh, yh + n_, y_hit.begin());
+            } else {
+                std::copy(y_internal_.begin(), y_internal_.end(), y_hit.begin());
+            }
+            std::vector<double> s_hit;
+            read_cols_at(t_hit, y_hit.data(), s_hit);
+            stepped_ = true;
+            if (t_hit <= target) {
+                std::copy(y_hit.begin(), y_hit.end(), y_ptr);
+                cols_ = std::move(s_hit);
+                t_now_ = t_hit;
+                read_at_ = t_hit;
+                t_scanned_ = t_hit;
+                impl_.restore_nominal_params(sens_);
+                roots_->eval_all_cvode(impl_.model, t_hit, y_ptr, g_prev_.data());
+                return AdvanceResult{AdvanceOutcome::Root, std::move(hits), root_tol};
+            }
+            pending_root_.active = true;
+            pending_root_.t = t_hit;
+            pending_root_.y = std::move(y_hit);
+            pending_root_.s = std::move(s_hit);
+            pending_root_.result = AdvanceResult{AdvanceOutcome::Root, std::move(hits), root_tol};
+            if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
+                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+            }
+            t_now_ = target;
+            read_at_ = std::numeric_limits<double>::quiet_NaN();
+            return AdvanceResult{};
+        };
+
+        if (stepped_ && t_scanned_ < t_internal_) {
+            sunrealtype h_s = 0.0;
+            CVodeGetLastStep(mem_, &h_s);
+            const double h_last = std::fabs(static_cast<double>(h_s));
+            const double root_tol =
+                held::kHeldRootTolUlps * eps * (std::fabs(t_internal_) + h_last);
+            impl_.restore_nominal_params(sens_);
+            roots_->eval_all_cvode(impl_.model, t_internal_, y_internal_.data(), g_cur_.data());
+            double t_hit = std::numeric_limits<double>::infinity();
+            std::vector<RootHit> hits;
+            screen_step(t_scanned_, t_internal_, root_tol, /*include_right_endpoint=*/true, t_hit,
+                        hits);
+            if (std::isfinite(t_hit) && !hits.empty()) {
+                return deliver_root(t_hit, std::move(hits), root_tol, nullptr);
+            }
+            g_prev_ = g_cur_;
+            t_scanned_ = t_internal_;
+        }
+
+        if (stepped_ && t_internal_ >= target) {
+            if (target == t_internal_) {
+                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+            } else if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
+                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+            }
+            t_now_ = target;
+            read_at_ = std::numeric_limits<double>::quiet_NaN();
+            return AdvanceResult{};
+        }
+
+        if (cvode_mid_step_) {
+            reinit_mid_step(t_internal_);
+        }
+
+        int flag = std::isfinite(stop) ? CVodeSetStopTime(mem_, stop) : CVodeClearStopTime(mem_);
+        if (flag != CV_SUCCESS)
+            throw std::runtime_error("CVODES would not take the held run's stop time t = " +
+                                     std::to_string(stop) + ": flag " + std::to_string(flag));
+
+        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
+        const bool ladder = !(t_now_ < last_moving_instant_);
+        int stagnant_steps = 0;
+        double t_prev_step = t_internal_;
+        while (true) {
+            if (budget_.active())
+                budget_.check();
+            while (rung_ < rungs_.size() && rungs_[rung_] <= t_internal_ + 1e-15)
+                ++rung_;
+            sunrealtype t_ret = 0.0;
+            flag = CVode(mem_, cv_tout, y_, &t_ret, CV_ONE_STEP);
+            if (flag >= 0)
+                refuse_a_clock_past_the_doubles(mem_);
+            if (flag < 0) {
+                if (data_.nonfinite_witness.captured && branches_ != nullptr) {
+                    impl_.restore_nominal_params(sens_);
+                    maybe_refuse_d8_branch(impl_.model, roots_, *branches_,
+                                           data_.nonfinite_witness.t,
+                                           data_.nonfinite_witness.y.data());
+                }
+                rethrow_pending_callback_error(data_);
+                sunrealtype t_int = t_now_;
+                CVodeGetCurrentTime(mem_, &t_int);
+                throw SolverFailure(
+                    cvode_failure_message(target, flag, data_, static_cast<double>(t_int)),
+                    cvode_failure_flag(flag, data_));
+            }
+
+            sunrealtype tn_s = 0.0;
+            sunrealtype h_s = 0.0;
+            CVodeGetCurrentTime(mem_, &tn_s);
+            CVodeGetLastStep(mem_, &h_s);
+            const double t_b = static_cast<double>(tn_s);
+            const double h_last = std::fabs(static_cast<double>(h_s));
+            if (flag != CV_ROOT_RETURN && flag != CV_TSTOP_RETURN && !(t_b > t_prev_step)) {
+                if (++stagnant_steps >= max_steps_) {
+                    throw SolverFailure(
+                        "CVODE stalled at t = " + std::to_string(t_b) +
+                            ": step size collapsed below double precision (t + h == t) for " +
+                            std::to_string(stagnant_steps) + " consecutive steps.",
+                        "stalled");
+                }
+            } else {
+                stagnant_steps = 0;
+                t_prev_step = t_b;
+            }
+            const double t_a = std::max(t_scanned_, std::max(t_restart_, t_b - h_last));
+            const double root_tol = held::kHeldRootTolUlps * eps * (std::fabs(t_b) + h_last);
+
+            t_internal_ = t_b;
+            cvode_mid_step_ = (flag == CV_ROOT_RETURN);
+            if (flag == CV_ROOT_RETURN) {
+                if (CVodeGetDky(mem_, static_cast<sunrealtype>(t_b), 0, dky_tmp_) == CV_SUCCESS) {
+                    const double *yb = N_VGetArrayPointer(dky_tmp_);
+                    std::copy(yb, yb + n_, y_internal_.begin());
+                } else {
+                    std::copy(y_ptr, y_ptr + n_, y_internal_.begin());
+                }
+            } else {
+                std::copy(y_ptr, y_ptr + n_, y_internal_.begin());
+                if (ladder && rung_ < rungs_.size()) {
+                    bool crossed = false;
+                    while (rung_ < rungs_.size() && rungs_[rung_] <= t_b + 1e-15) {
+                        ++rung_;
+                        crossed = true;
+                    }
+                    sunrealtype t_tmp = 0.0;
+                    if (crossed && CVodeGetSens(mem_, &t_tmp, sens_.yS.arr) == CV_SUCCESS)
+                        impl_.refresh_sens_error_floor(mem_, t_b, y_, data_, sens_, n_);
+                }
+            }
+
+            const double t_screen_end = (flag == CV_ROOT_RETURN) ? static_cast<double>(t_ret) : t_b;
+            impl_.restore_nominal_params(sens_);
+            if (flag == CV_ROOT_RETURN) {
+                roots_->eval_all_cvode(impl_.model, t_screen_end, y_ptr, g_cur_.data());
+            } else {
+                roots_->eval_all_cvode(impl_.model, t_b, y_internal_.data(), g_cur_.data());
+            }
+
+            double t_screen_hit = std::numeric_limits<double>::infinity();
+            std::vector<RootHit> screen_hits;
+            if (t_screen_end > t_a) {
+                screen_step(t_a, t_screen_end, root_tol, /*include_right_endpoint=*/false,
+                            t_screen_hit, screen_hits);
+            }
+
+            const bool cvode_root = (flag == CV_ROOT_RETURN);
+            const double t_cvode = static_cast<double>(t_ret);
+            std::vector<RootHit> cvode_hits;
+            if (cvode_root) {
+                CVodeGetRootInfo(mem_, rootsfound_.data());
+                for (int j = 0; j < m; ++j) {
+                    const int dir = rootsfound_[static_cast<std::size_t>(j)];
+                    if (dir == 0)
+                        continue;
+                    if (!roots_->is_crossing_root(j, static_cast<double>(dir)))
+                        continue;
+                    int surf = -1, bnd = 0;
+                    roots_->decode_cvode_slot(j, surf, bnd);
+                    if (surf >= 0) {
+                        cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
+                    }
+                }
+            }
+            const bool has_cvode_hit = !cvode_hits.empty();
+            const bool screen_earlier = std::isfinite(t_screen_hit) &&
+                                        (!has_cvode_hit || t_screen_hit < t_cvode - root_tol);
+
+            if (screen_earlier || has_cvode_hit) {
+                if (screen_earlier) {
+                    return deliver_root(t_screen_hit, std::move(screen_hits), root_tol, nullptr);
+                }
+                // Merge any coincident screen hits (parked exits, D14 interior
+                // crossings, near-miss grazes) within [t_cvode - root_tol, t_cvode + root_tol].
+                if (std::isfinite(t_screen_hit) && t_screen_hit <= t_cvode + root_tol) {
+                    for (const RootHit &sh : screen_hits) {
+                        bool dup = false;
+                        for (const RootHit &ch : cvode_hits) {
+                            if (ch.surface == sh.surface && ch.boundary == sh.boundary) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup)
+                            cvode_hits.push_back(sh);
+                    }
+                }
+                const double t_hi = std::min(t_b, t_cvode + root_tol);
+                if (t_hi > t_cvode && eval_dky_roots(t_hi, g_tmp_)) {
+                    for (int j = 0; j < m; ++j) {
+                        if (rootsfound_[static_cast<std::size_t>(j)] != 0)
+                            continue;
+                        const double g0 = g_cur_[static_cast<std::size_t>(j)];
+                        const double g1 = g_tmp_[static_cast<std::size_t>(j)];
+                        if (std::isfinite(g0) && std::isfinite(g1) &&
+                            ((g0 < 0.0 && g1 >= 0.0) || (g0 > 0.0 && g1 <= 0.0))) {
+                            const int dir = g1 >= g0 ? +1 : -1;
+                            if (!roots_->is_crossing_root(j, static_cast<double>(dir)))
+                                continue;
+                            int surf = -1, bnd = 0;
+                            roots_->decode_cvode_slot(j, surf, bnd);
+                            if (surf >= 0) {
+                                bool dup = false;
+                                for (const RootHit &ch : cvode_hits) {
+                                    if (ch.surface == surf && ch.boundary == bnd) {
+                                        dup = true;
+                                        break;
+                                    }
+                                }
+                                if (!dup)
+                                    cvode_hits.push_back(RootHit{surf, bnd, dir, false, false});
+                            }
+                        }
+                    }
+                }
+                return deliver_root(t_cvode, std::move(cvode_hits), root_tol, y_ptr);
+            }
+
+            g_prev_ = g_cur_;
+            t_scanned_ = t_screen_end;
+            stepped_ = true;
+            if (cvode_mid_step_) {
+                impl_.restore_nominal_params(sens_);
+                roots_->eval_all_cvode(impl_.model, t_b, y_internal_.data(), g_cur_.data());
+                double t_rem_hit = std::numeric_limits<double>::infinity();
+                std::vector<RootHit> rem_hits;
+                screen_step(t_scanned_, t_b, root_tol, /*include_right_endpoint=*/true, t_rem_hit,
+                            rem_hits);
+                if (std::isfinite(t_rem_hit) && !rem_hits.empty()) {
+                    return deliver_root(t_rem_hit, std::move(rem_hits), root_tol, nullptr);
+                }
+                g_prev_ = g_cur_;
+                t_scanned_ = t_b;
+                if (t_b >= target) {
+                    if (t_b > target) {
+                        if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) !=
+                            CV_SUCCESS) {
+                            std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+                        }
+                    } else {
+                        std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+                    }
+                    t_now_ = target;
+                    read_at_ = std::numeric_limits<double>::quiet_NaN();
+                    return AdvanceResult{};
+                }
+                reinit_mid_step(t_b);
+                if (std::isfinite(stop)) {
+                    const int sflag = CVodeSetStopTime(mem_, stop);
+                    if (sflag != CV_SUCCESS)
+                        throw std::runtime_error(
+                            "CVODES would not take the held run's stop time t = " +
+                            std::to_string(stop) + ": flag " + std::to_string(sflag));
+                }
+                continue;
+            }
+            if (t_b >= target || flag == CV_TSTOP_RETURN) {
+                if (t_b > target) {
+                    if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
+                        std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+                    }
+                } else {
+                    std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
+                }
+                t_now_ = target;
+                read_at_ = std::numeric_limits<double>::quiet_NaN();
+                return AdvanceResult{};
+            }
+        }
     }
 
     // To min(tout, stop), as run() integrates to an output with columns.
@@ -22983,8 +23823,17 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         t_now_ = target;
     }
 
+    struct PendingRoot {
+        bool active = false;
+        double t = 0.0;
+        std::vector<double> y;
+        std::vector<double> s;
+        AdvanceResult result;
+    };
+
     Impl &impl_;
     void *mem_;
+    SUNContext ctx_;
     N_Vector y_;
     CvodeUserData &data_;
     SensitivityState &sens_;
@@ -22999,8 +23848,15 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     const std::vector<double> &atol_v_;
     int n_;
     int nc_;
+    int max_steps_;
+    HeldRootRuntime *roots_ = nullptr;
+    const std::vector<double> *branches_ = nullptr;
+    double t_end_;
     double t_restart_;
     double t_now_;
+    double t_internal_;
+    double t_scanned_;
+    bool cvode_mid_step_ = false;
     bool stepped_ = false;
     std::vector<double> cols_;
     // The time cols_ was last read from CVODES at (sensitivities()).
@@ -23011,6 +23867,16 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     double frame_stop_ = std::numeric_limits<double>::quiet_NaN();
     const HeldInstant *frame_ahead_ = nullptr;
     std::vector<double> f_scratch_;
+    std::vector<double> y_internal_;
+    std::vector<double> g_prev_;
+    std::vector<double> g_cur_;
+    std::vector<double> g_tmp_;
+    std::vector<double> t_pts_buf_;
+    std::vector<double> g_pts_buf_;
+    std::vector<int> rootsfound_;
+    NVectorGuard dky_tmp_;
+    PendingRoot pending_root_;
+    HeldRestartLimit restart_limit_;
 };
 
 // The held loop's host in a run with columns: rows as run() records a
@@ -23022,7 +23888,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                     SensitivityState &sens, Result &result, OutputSensitivities &outputs,
                     const std::vector<double> &branches, double rtol, double atol,
                     const std::vector<double> &atol_v, WallClockBudget &budget,
-                    std::vector<std::string> columns, const HeldRootRuntime *roots = nullptr)
+                    std::vector<std::string> columns, HeldRootRuntime *roots = nullptr)
         : impl_(impl), mem_(mem), ctx_(ctx), data_(data), sens_(sens), result_(result),
           outputs_(outputs), ar_copyback_(build_assignment_rule_copyback(impl.model)),
           branches_(branches), rtol_(rtol), atol_(atol), atol_v_(atol_v), budget_(budget),
@@ -23030,12 +23896,18 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
           row_(static_cast<std::size_t>(n_)),
           obs_buf_(static_cast<std::size_t>(impl.model.n_observables())),
           ptrs_(static_cast<std::size_t>(sens.n_total)),
-          row_view_(N_VMake_Serial(static_cast<sunindextype>(n_), row_.data(), ctx)) {}
+          row_view_(N_VMake_Serial(static_cast<sunindextype>(n_), row_.data(), ctx)) {
+        if (roots_ != nullptr)
+            roots_->branches = &branches_;
+    }
+
+    const std::vector<double> *branches_ptr() const { return &branches_; }
 
     void flip(const std::vector<HeldFlip> &flips) override {
-        impl_.restore_nominal_params(sens_);
+        restore_nominal();
         set_held_branches(impl_.model, branches_, flips);
         flipped_ = flips;
+        has_flipped_ = true;
     }
 
     double branch(int slot) const override { return held_branch(branches_, slot); }
@@ -23088,7 +23960,19 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     }
 
     void require_finite(double t, const double *x, const double *f, const double *fs) override {
-        require_finite_on_branches(impl_.model, &flipped_, t, x, f, fs, columns_);
+        bool ok = true;
+        for (int i = 0; i < n_; ++i) {
+            if (!std::isfinite(f[i]) || !std::isfinite(x[i])) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok && roots_ != nullptr && !roots_->roots.empty()) {
+            restore_nominal();
+            maybe_refuse_d8_branch(impl_.model, roots_, branches_, t, x);
+        }
+        require_finite_on_branches(impl_.model, has_flipped_ ? &flipped_ : nullptr, t, x, f, fs,
+                                   columns_);
     }
 
     void require_finite_before(double t, const double *x, const double *f,
@@ -23133,7 +24017,194 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
 
     void check_departing_instant_refusals(double t, const double *x,
                                           const HeldInstant &instant) override {
+        restore_nominal();
         check_departing_instant_d8(impl_.model, roots_, branches_, t, x, instant);
+    }
+
+    // ── Rooted surface hooks (issue #2055 Part 2) ───────────────────────────
+
+    int n_roots() const override {
+        return roots_ != nullptr ? static_cast<int>(roots_->roots.size()) : 0;
+    }
+
+    double eval_root(int r, double t, const double *x) override {
+        restore_nominal();
+        return held_eval_root(impl_.model, roots_, r, t, x);
+    }
+
+    void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
+                        std::vector<double> &gx, double &gt) override {
+        restore_nominal();
+        held_eval_root_grad(impl_.model, roots_, r, t, x, species, gx, gt);
+    }
+
+    void eval_root_gp(int r, double t, const double *x, std::vector<double> &gp) override {
+        gp.assign(static_cast<std::size_t>(sens_.n_total), 0.0);
+        if (roots_ == nullptr || r < 0 || static_cast<std::size_t>(r) >= roots_->plan->roots.size())
+            return;
+        restore_nominal();
+        const HeldRoot &root = roots_->plan->roots[static_cast<std::size_t>(r)];
+        const auto &re = roots_->roots[static_cast<std::size_t>(r)];
+        if (root.gp_complete) {
+            if (root.gp.empty())
+                return;
+            impl_.model.set_current_time(t);
+            impl_.model.update_observables(x);
+            impl_.model.evaluate_functions(t, /*with_deferred=*/false);
+            if (impl_.model.uses_rateof()) {
+                impl_.model.refresh_rateof_derivs(t, x);
+                impl_.model.evaluate_functions(t, /*with_deferred=*/false);
+            }
+            auto &eval = impl_.model.evaluator();
+            for (std::size_t k = 0; k < root.gp.size(); ++k) {
+                const int col = root.gp[k].column;
+                if (col >= 0 && col < sens_.n_p)
+                    gp[static_cast<std::size_t>(col)] = eval.evaluate(re.gp_ids[k]);
+            }
+            return;
+        }
+        // Central-difference fallback for residuals whose ∂g/∂p could not be
+        // differentiated symbolically (e.g. SBML `rateOf(S)`, `tgamma`, or
+        // multi-species `amount_valued` compartment volumes).
+        auto &params = const_cast<std::vector<Parameter> &>(impl_.model.parameters());
+        auto eval_perturbed = [&](int skip_idx) -> double {
+            impl_.model.refresh_derived_params(skip_idx);
+            refresh_volume_factors();
+            impl_.sync_model_at(t, x, n_);
+            return held_eval_root(impl_.model, roots_, r, t, x);
+        };
+        for (int c = 0; c < sens_.n_p; ++c) {
+            const int pidx = sens_.param_indices[static_cast<std::size_t>(c)];
+            const double p0 = params[static_cast<std::size_t>(pidx)].value;
+            double h = 1e-6 * std::fabs(p0);
+            if (h == 0.0)
+                h = 1e-9;
+            params[static_cast<std::size_t>(pidx)].value = p0 + h;
+            const double g_hi = eval_perturbed(pidx);
+            params[static_cast<std::size_t>(pidx)].value = p0 - h;
+            const double g_lo = eval_perturbed(pidx);
+            restore_nominal();
+            const double d = (g_hi - g_lo) / (2.0 * h);
+            gp[static_cast<std::size_t>(c)] = std::isfinite(d) ? d : 0.0;
+        }
+        impl_.sync_model_at(t, x, n_);
+    }
+
+    double root_tol_g(int r, double /*t*/, const double *x, const std::vector<int> &species,
+                      const std::vector<double> &gx) const override {
+        if (roots_ == nullptr || r < 0 || static_cast<std::size_t>(r) >= roots_->plan->roots.size())
+            return 0.0;
+        return held_root_tol_g(roots_->plan->roots[static_cast<std::size_t>(r)], rtol_, atol_,
+                               atol_v_, x, species, gx);
+    }
+
+    void eval_gdot_column_moves(int r, double t, const double *x, const double *s,
+                                const std::vector<int> & /*species*/,
+                                const std::vector<double> & /*gx*/, double /*gt*/,
+                                std::vector<int> &moving_cols) override {
+        moving_cols.clear();
+        if (roots_ == nullptr || r < 0 || static_cast<std::size_t>(r) >= roots_->plan->roots.size())
+            return;
+        restore_nominal();
+        auto &params = const_cast<std::vector<Parameter> &>(impl_.model.parameters());
+        std::vector<double> f_tmp(static_cast<std::size_t>(n_), 0.0);
+        std::vector<int> sp_tmp;
+        std::vector<double> gx_tmp;
+        double gt_tmp = 0.0;
+        auto eval_gdot = [&](const double *x_at) -> double {
+            impl_.model.compute_derivs(t, x_at, f_tmp.data());
+            held_eval_root_grad(impl_.model, roots_, r, t, x_at, sp_tmp, gx_tmp, gt_tmp);
+            double gd = gt_tmp;
+            for (std::size_t k = 0; k < sp_tmp.size(); ++k)
+                gd += gx_tmp[k] * f_tmp[static_cast<std::size_t>(sp_tmp[k])];
+            return gd;
+        };
+        std::vector<double> xp(static_cast<std::size_t>(n_));
+        for (int c = 0; c < sens_.n_total; ++c) {
+            const double *sc = s + static_cast<std::size_t>(c) * n_;
+            double h = 1e-6;
+            const bool is_param = (c < sens_.n_p);
+            int pidx = -1;
+            double p0 = 0.0;
+            if (is_param) {
+                pidx = sens_.param_indices[static_cast<std::size_t>(c)];
+                p0 = params[static_cast<std::size_t>(pidx)].value;
+                h = 1e-6 * std::max(1.0, std::fabs(p0));
+            } else {
+                double max_x = 1.0;
+                for (int i = 0; i < n_; ++i) {
+                    if (sc[i] != 0.0)
+                        max_x = std::max(max_x, std::fabs(x[i]));
+                }
+                h = 1e-6 * max_x;
+            }
+            auto probe = [&](double dir) -> double {
+                for (int i = 0; i < n_; ++i)
+                    xp[static_cast<std::size_t>(i)] = x[i] + dir * h * sc[i];
+                if (is_param) {
+                    params[static_cast<std::size_t>(pidx)].value = p0 + dir * h;
+                    impl_.model.refresh_derived_params(pidx);
+                    refresh_volume_factors();
+                    impl_.sync_model_at(t, xp.data(), n_);
+                }
+                return eval_gdot(xp.data());
+            };
+            const double gd_hi = probe(+1.0);
+            const double gd_lo = probe(-1.0);
+            restore_nominal();
+            impl_.sync_model_at(t, x, n_);
+            if (!std::isfinite(gd_hi) || !std::isfinite(gd_lo)) {
+                moving_cols.push_back(c);
+                continue;
+            }
+            const double deriv = (gd_hi - gd_lo) / (2.0 * h);
+            const double floor_scale = std::max(1.0, std::fabs(gd_hi) + std::fabs(gd_lo)) *
+                                       std::sqrt(std::numeric_limits<double>::epsilon());
+            if (std::fabs(deriv) > floor_scale)
+                moving_cols.push_back(c);
+        }
+    }
+
+    void check_root_comoving(double t, const std::vector<double> &tau) override {
+        impl_.comoving_refuse_without_a_case(sens_, t, tau);
+    }
+
+    double eval_roundn_scale(int r, int slot_idx, double t, const double *x) override {
+        restore_nominal();
+        return held_eval_roundn_scale(impl_.model, roots_, r, slot_idx, t, x);
+    }
+
+    bool update_dependents(double t, const double *x, bool &rhs_changed) override {
+        restore_nominal();
+        return held_update_dependents(impl_.model, roots_, branches_, t, x, rhs_changed);
+    }
+
+    void sync_root_cells(double t, const double *x) override {
+        if (roots_ != nullptr) {
+            restore_nominal();
+            roots_->sync_cells(impl_.model, t, x);
+        }
+    }
+
+    void check_departing_refusals(double t, const double *x,
+                                  const std::vector<RootHit> &hits) override {
+        restore_nominal();
+        held_check_departing_refusals(impl_.model, roots_, branches_, t, x, hits);
+    }
+
+    void check_rest(double t, double t_prev, double t_end, const double *x,
+                    bool from_root) override {
+        restore_nominal();
+        held_check_rest(impl_.model, roots_, branches_, rest_arrived_, rtol_, atol_, atol_v_, t,
+                        t_prev, t_end, x, from_root);
+    }
+
+    [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override {
+        held_throw_slide(t, slots);
+    }
+
+    [[noreturn]] void refuse_branch_not_unique(double t, const std::vector<int> &slots) override {
+        held_throw_branch_not_unique(t, slots);
     }
 
     void tick() override {
@@ -23144,6 +24215,29 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     const double *last_row() const { return row_.data(); }
 
   private:
+    // Updates Species::volume_factor from the current parameter values without
+    // touching initial_conc / concentration (used during FD perturbations of
+    // compartment volume parameters and on nominal restoration).
+    void refresh_volume_factors() {
+        const auto &params = impl_.model.parameters();
+        auto &sps = const_cast<std::vector<Species> &>(impl_.model.species());
+        for (auto &sp : sps) {
+            if (sp.volume_param_idx0 >= 0 &&
+                static_cast<std::size_t>(sp.volume_param_idx0) < params.size()) {
+                sp.volume_factor = params[static_cast<std::size_t>(sp.volume_param_idx0)].value;
+            }
+        }
+    }
+
+    // Restores nominal sensitivity parameters while preserving the currently
+    // held branch slots (which may have been flipped before parameters_changed
+    // propagates them back into sens_.p_nominal).
+    void restore_nominal() {
+        impl_.restore_nominal_params(sens_);
+        refresh_volume_factors();
+        if (!branches_.empty())
+            impl_.model.set_branch_values(branches_);
+    }
     Impl &impl_;
     void *mem_;
     SUNContext ctx_;
@@ -23158,13 +24252,15 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     const std::vector<double> &atol_v_;
     WallClockBudget &budget_;
     std::vector<std::string> columns_;
-    const HeldRootRuntime *roots_ = nullptr;
+    HeldRootRuntime *roots_ = nullptr;
     int n_;
     std::vector<double> row_;
     std::vector<double> obs_buf_;
     std::vector<const double *> ptrs_;
     NVectorGuard row_view_;
+    std::vector<char> rest_arrived_;
     std::vector<HeldFlip> flipped_;
+    bool has_flipped_ = false;
 };
 
 // The plan's τ of a crossing on a counter clock read the clock's rows of the
@@ -23312,16 +24408,44 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
         comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
 
-    CvodesColumnsIntegrator integ(*this, cvode_mem, y, user_data, sens, codegen_param_buf, budget,
-                                  times.t_start, sens_floor_ladder(sens, times.t_start, t_out),
-                                  last_moving_instant, rtol_run, atol_run, atol_v, plan);
-    require_the_plans_start(model, plan, sens, integ.sensitivities());
     std::optional<HeldRootRuntime> col_root_rt;
-    if (!plan.refusals.empty())
+    if (!plan.roots.empty() || !plan.dependents.empty() || !plan.refusals.empty())
         col_root_rt = compile_held_roots(plan);
+    HeldRootRuntime *rt_ptr = col_root_rt.has_value() ? &(*col_root_rt) : nullptr;
     HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan.branches,
-                         rtol_run, atol_run, atol_v, budget, std::move(columns),
-                         col_root_rt.has_value() ? &(*col_root_rt) : nullptr);
+                         rtol_run, atol_run, atol_v, budget, std::move(columns), rt_ptr);
+    if (rt_ptr != nullptr) {
+        restore_nominal_params(sens);
+        rt_ptr->sync_cells(model, times.t_start, y.data());
+    }
+    CvodesColumnsIntegrator integ(
+        *this, cvode_mem, ctx, y, user_data, sens, codegen_param_buf, budget, times.t_start,
+        t_out.back(), max_steps_run, sens_floor_ladder(sens, times.t_start, t_out),
+        last_moving_instant, rtol_run, atol_run, atol_v, plan, rt_ptr, host.branches_ptr());
+    require_the_plans_start(model, plan, sens, integ.sensitivities());
+    struct HeldColumnsRootsGuard {
+        CvodeUserData &data;
+        void *mem;
+        bool installed = false;
+        ~HeldColumnsRootsGuard() {
+            data.held_roots = nullptr;
+            data.held_restart_limit = nullptr;
+            if (installed && mem != nullptr)
+                CVodeRootInit(mem, 0, nullptr);
+        }
+    } roots_guard{user_data, cvode_mem, false};
+    if (rt_ptr != nullptr && rt_ptr->n_cvode_roots > 0) {
+        user_data.held_roots = rt_ptr;
+        user_data.held_restart_limit = integ.restart_limit_ptr();
+        rt_ptr->cvode_mem = cvode_mem;
+        const int rflag = CVodeRootInit(cvode_mem, rt_ptr->n_cvode_roots, cvode_held_root_fn);
+        if (rflag != CV_SUCCESS)
+            throw std::runtime_error("CVodeRootInit failed for held sensitivity roots: flag " +
+                                     std::to_string(rflag));
+        CVodeSetNoInactiveRootWarn(cvode_mem);
+        roots_guard.installed = true;
+        rt_ptr->sync_directions();
+    }
     held::run(integ, host, plan, t_out);
     integ.finish();
 
@@ -23376,9 +24500,6 @@ static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOpt
         what = "a model with no species";
     else if (plan.branches.size() != model.branch_values().size())
         what = "a plan whose branches do not match the model's slots";
-    else if (!plan.roots.empty() &&
-             (!opts.sensitivity.param_names.empty() || !opts.sensitivity.ic_species_names.empty()))
-        what = "forward-sensitivity columns on state or unbracketed time switches yet";
     if (what != nullptr)
         throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what);
 }

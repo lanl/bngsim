@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -172,6 +172,20 @@ class HeldInstant:
     @t.setter
     def t(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class HeldParamPartial:
+    expr: str
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, column: typing.SupportsInt | typing.SupportsIndex, expr: str) -> None:
+        ...
+    @property
+    def column(self) -> int:
+        ...
+    @column.setter
+    def column(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
 class HeldPartial:
     expr: str
     @typing.overload
@@ -270,6 +284,8 @@ class HeldRefusal:
     def switch_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldRoot:
+    gp_complete: bool
+    grad_complete: bool
     gt_expr: str
     has_jump: bool
     reads_functions: bool
@@ -277,6 +293,12 @@ class HeldRoot:
     residual_expr: str
     surface_kind: HeldSurfaceKind
     def __init__(self) -> None:
+        ...
+    @property
+    def gp(self) -> list[HeldParamPartial]:
+        ...
+    @gp.setter
+    def gp(self, arg0: collections.abc.Sequence[HeldParamPartial]) -> None:
         ...
     @property
     def gx(self) -> list[HeldPartial]:
@@ -299,6 +321,7 @@ class HeldRoot:
 class HeldRootSlot:
     holds: HeldHolds
     in_rhs: bool
+    is_jump: bool
     is_rint: bool
     roundn_scale_expr: str
     surface_kind: HeldSurfaceKind

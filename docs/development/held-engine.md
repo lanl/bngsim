@@ -13,11 +13,10 @@ exactly, flips the branch there and restarts the solver. The default,
 `switches="live"`, is today's engine, which compares the live state at every
 evaluation and finds crossings by root finding.
 
-It takes plain ODE runs of models with time switches (#2052), counter-clock
-switches (#2054), state switches, and unbracketable time switches
-(`root_on_t`, #2055 Part 1), and forward-sensitivity columns on time and
-counter-clock switches. Forward-sensitivity columns for state and `root_on_t`
-switches (#2055 Part 2), events (#2056), and sliding modes (#2057) come in
+It takes plain ODE runs and forward-sensitivity columns (`sensitivity_params`,
+`sensitivity_ic`, `carry_sensitivities=True`) of models with time switches
+(#2052), counter-clock switches (#2054), state switches, and unbracketable time
+switches (`root_on_t`, #2055). Events (#2056) and sliding modes (#2057) come in
 later parts. What the engine does not take yet is refused by name, never run
 on today's engine in its place.
 
@@ -61,21 +60,18 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 
 ## What it takes and what it refuses
 
-The held engine takes plain runs of models with time switches, counter-clock
-switches, state switches, and unbracketable `root_on_t` time switches (D11 (a)),
-with both interpreted and compiled backends (`codegen=False` and
-`codegen=True`). It takes forward-sensitivity columns (`sensitivity_params`,
-`sensitivity_ic`) on models whose switches read the time, the parameters, and
-counter clocks. A model with no switch at all runs on it as on today's engine,
-to the bit: the same rows, the same columns and the same solver counts.
+The held engine takes plain runs (both `codegen=False` and `codegen=True`) and
+forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`) of models
+with time switches, counter-clock switches, state switches, and unbracketable
+`root_on_t` time switches (D11 (a)). A model with no switch at all runs on it
+as on today's engine, to the bit: the same rows, the same columns and the same
+solver counts.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
 why:
 
 | code | what | where it will be taken |
 |---|---|---|
-| `held.state_switch` | forward sensitivities on a model with a switch on the state | #2055 Part 2 |
-| `held.time_root` | forward sensitivities on a model with a `root_on_t` time switch | #2055 Part 2 |
 | `held.slide` | a sliding mode reached during a run (both flows point into a switch's surface) | #2057 |
 | `held.event` | a model with events, or a switch in an event | #2056 |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
@@ -492,6 +488,29 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 4. **No spurious restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch.
+5. **Forward-sensitivity columns (#2055 Part 2)**:
+   - **Exact `∂g/∂p` without SymPy**: for each requested sensitivity parameter,
+     `_held_engine._root_gp_for` symbolically differentiates the root residual
+     through held functions, attached derived parameters (respecting
+     `param_is_expression` pinning), and single-species `amount_valued`
+     compartment volumes; ops outside the symbolic table (`rateOf(S)`,
+     `tgamma`, etc.) mark `grad_complete` / `gp_complete = false` and fall back
+     to central finite differences at the crossing.
+   - **Unified G7 batch saltation jump**: `CvodesColumnsIntegrator::step_to_rooted`
+     interpolates both state (`CVodeGetDky`) and columns (`CVodeGetSensDky`) at
+     every root and applies scheduled stops, rooted crossings, and cascaded
+     flips (including second-order parked exits such as `parked_zero_window`
+     and `mod_state` inner switches) in one batch with `τ = −(g_p + g_x·s⁻)/ġ⁻`.
+     Continuous bends keep `s⁺ = s⁻`; grazing and cubic-touch jumps refuse only
+     moving columns (`sens.refused_for_parameters`); starts on a jumping
+     surface (G9/D13) refuse off-surface and kind-border columns.
+   - **Coupled SCC ties & D15 near-ties**: two coupled surfaces in one SCC
+     whose `τ` values differ in column `j` refuse column `j` (`at_a_tie`); a
+     state crossing within `kHeldOrderBand·σ_t` (= `50 · tol_g / |ġ⁻|`) of a
+     scheduled stop or another state crossing runs a 4-corner commutativity and
+     surface-coupling check so commuting ties (`state_time_sum`) return values
+     while order-dependent ties (`state_time_and`) refuse only the columns
+     whose order is undecided.
 
 ## The integrator interface
 
@@ -528,9 +547,6 @@ a frame its comoving right-hand side.
 
 What later parts add to the interface:
 
-- **State-root sensitivity columns** (#2055 Part 2). Forward-sensitivity jumps
-  at state and `root_on_t` crossings (`g_p + g_x·s⁻` / `ġ⁻`) and D15 order-tie
-  refusals.
 - **Events** (#2056). An event's assignment is an instant whose flips are the
   state's own values. It restarts as a flip does, and may move the schedule
   (`event_moves`).
@@ -582,11 +598,11 @@ The simulator's other calls are refused with `held.not_supported` for now:
 
 ## Numbers
 
-The held engine's four new constants live in `src/held_engine.hpp` and are
+The held engine's five new constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
-`kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), and `kHeldRestBand`
-(4.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
+`kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), `kHeldRestBand` (4.0),
+and `kHeldOrderBand` (50.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
@@ -597,12 +613,14 @@ singles out, not a tolerance.
 
 ## Checks
 
-`python/tests/test_held_engine.py` and `python/tests/test_held_state_switches.py`
-hold each guarantee above on small models whose exact solution is known, the
-columns' included (a step, a pulse, a sawtooth, Kepler's crossing, a tie with
-and without a derivative, a table's step, state and `root_on_t` crossings,
-G9/D13/D16 surface classification, D14 step screens, and D8 refusals), and hold
-the no-switch identity on each code path (interpreted and generated, with
+`python/tests/test_held_engine.py`, `python/tests/test_held_state_switches.py`,
+and `python/tests/test_held_state_columns.py` hold each guarantee above on small
+models whose exact solution is known, the columns' included (a step, a pulse, a
+sawtooth, Kepler's crossing, a tie with and without a derivative, a table's
+step, state and `root_on_t` crossings and saltation jumps, G9/D13/D16 surface
+classification and start refusals, D14 step screens, D15 order-tie bands,
+grazing and cubic-touch refusals, and D8 refusals), and hold the no-switch
+identity on each code path (interpreted and generated, with
 columns, a continued run included).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)

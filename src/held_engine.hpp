@@ -41,6 +41,13 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
 
+// G7, D15: order-tie band multiplier on a state crossing's location
+// uncertainty σ_t = tol_g / |ġ⁻|. When a state crossing falls within
+// kHeldOrderBand·σ_t of a scheduled instant or another coupled state crossing,
+// columns whose value depends on the order of the two crossings are refused
+// (contract D15); columns unaffected by the order still return.
+inline constexpr double kHeldOrderBand = 50.0;
+
 // What the loop asks of the run beyond the integrator: the model's slots,
 // rooted surfaces, rows, and refusals.
 class Host {
@@ -112,6 +119,52 @@ class Host {
         species.clear();
         gx.clear();
         gt = 0.0;
+    }
+
+    // Evaluates ∂g/∂p of rooted surface `r` at (t, x; b) into `gp` (length nc;
+    // parameter columns in [0, n_p), 0.0 for IC columns in [n_p, nc)).
+    virtual void eval_root_gp(int r, double t, const double *x, std::vector<double> &gp) {
+        (void)r;
+        (void)t;
+        (void)x;
+        gp.clear();
+    }
+
+    // Returns the ODE solver's WRMS tolerance band tol_g on surface `r`'s
+    // residual at (t, x), used for D15 order-tie bands and grazing sensitivity
+    // checks. Returns 0.0 for unrooted or time-only roots.
+    virtual double root_tol_g(int r, double t, const double *x, const std::vector<int> &species,
+                              const std::vector<double> &gx) const {
+        (void)r;
+        (void)t;
+        (void)x;
+        (void)species;
+        (void)gx;
+        return 0.0;
+    }
+
+    // For a jumping surface `r` parked at t = t_start (g == 0 and gdot == 0),
+    // reports which columns move gdot off 0 on the chosen branch (contract G9:
+    // border of G9 kinds, such as a = 0 on park_o or b = 0 on park_w/d13).
+    virtual void eval_gdot_column_moves(int r, double t, const double *x, const double *s,
+                                        const std::vector<int> &species,
+                                        const std::vector<double> &gx, double gt,
+                                        std::vector<int> &moving_cols) {
+        (void)r;
+        (void)t;
+        (void)x;
+        (void)s;
+        (void)species;
+        (void)gx;
+        (void)gt;
+        moving_cols.clear();
+    }
+
+    // Checks whether any column moving a located root crossing at `t` with
+    // speed `tau` requires a comoving frame that has no emitted case.
+    virtual void check_root_comoving(double t, const std::vector<double> &tau) {
+        (void)t;
+        (void)tau;
     }
 
     // Evaluates roundn's scale `10^n` for a HalfIntegers slot with a scale
