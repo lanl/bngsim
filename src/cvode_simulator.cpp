@@ -3502,6 +3502,31 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
         os << " Its ∂f/∂p half is finite there, so the non-finite half is the Jacobian times the "
               "sensitivity.";
     }
+    // A derivative that is 0/0 or 0*inf at a species that is exactly 0, though its
+    // value there is finite. Said first where a species is 0: at the start of a
+    // run, before any threshold is reached, it is the likelier case.
+    int n_zero = 0;
+    for (std::size_t i = 0; i < w.y.size(); ++i) {
+        if (w.y[i] != 0.0)
+            continue;
+        if (++n_zero > kMaxNamed) {
+            os << ", ...";
+            break;
+        }
+        if (n_zero == 1) {
+            os << " A derivative can be 0/0 or 0*inf, and so NaN, where a species is 0 though its "
+                  "value there is finite: d/dA of k*exp(-1/A) is k*exp(-1/A)/A^2, 0*inf at "
+                  "A = 0, where it is 0. bngsim reads a derivative whose divisor holds a quotient "
+                  "by a species, or a root of one, with its quotients joined over one "
+                  "denominator, so k/(1 + Km/A) and sqrt(k*A) run from A = 0; a law it cannot "
+                  "rewrite that way is refused here. Species at 0 here: ";
+        } else {
+            os << ", ";
+        }
+        os << (i < species.size() ? species[i] : std::to_string(i + 1));
+    }
+    if (n_zero > 0 && n_zero <= kMaxNamed)
+        os << ".";
     os << kOnsetPowerNote << kOverflowNote;
     return os.str();
 }
