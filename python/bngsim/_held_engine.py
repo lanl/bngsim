@@ -561,6 +561,7 @@ class HeldEngine:
                                     False,
                                     first_val,
                                     start_tau,
+                                    moved_from_crossing=bool(first_val and not at_run_start),
                                 )
                             )
                     prev_val = first_val
@@ -681,16 +682,18 @@ class HeldEngine:
                             and (j + 1 >= len(ts) or t_after < ts[j + 1])
                             and probe(t_after, p_idx) > 0.5
                         ):
-                            event_changes.setdefault(t_after, []).append(
-                                HeldEventStop(
-                                    ei,
-                                    False,
-                                    False,
-                                    False,
-                                    True,
-                                    tau,
-                                )
+                            after_stop = HeldEventStop(
+                                ei,
+                                False,
+                                False,
+                                False,
+                                True,
+                                tau,
+                                moved_from_crossing=True,
                             )
+                            event_changes.setdefault(t_after, []).append(after_stop)
+                            if columns or n_ic:
+                                moved_fires.append((t, after_stop))
 
         # A fire moved a double past its crossing comes after another event that
         # fires at the crossing; a column that moves them apart swaps their order,
@@ -951,7 +954,13 @@ class HeldEngine:
             if float(c.time) != t_start:
                 continue
             rate = _crossing_tau(c, columns, n_ic, start)
-            (own if c.switch_id in own_ids else others).append(rate)
+            if c.switch_id in own_ids:
+                own.append(rate)
+            elif c.switch_id in self._switch_to_events:
+                # Only other event triggers force an event-vs-event tie here;
+                # switch flips at t_start are checked for commutation at run
+                # time via `moved_from_crossing` (issue #2376).
+                others.append(rate)
         if not own:
             return []
         n_cols = len(columns) + n_ic

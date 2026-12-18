@@ -26654,6 +26654,55 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         impl_.sync_model_at(t, x_in.data(), n_);
     }
 
+    void eval_event_apply(double t, const std::vector<double> &x_read, int event_idx,
+                          std::vector<double> &x_target) override {
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= events.size())
+            return;
+        restore_nominal();
+        impl_.sync_model_at(t, x_read.data(), n_);
+        const Event &ev = events[static_cast<std::size_t>(event_idx)];
+        auto &eval = model.evaluator();
+        std::vector<double> nv(ev.assignments.size());
+        for (std::size_t a = 0; a < ev.assignments.size(); ++a)
+            nv[a] = eval.evaluate(ev.assignments[a].second);
+        for (std::size_t a = 0; a < ev.assignments.size(); ++a) {
+            const int sp = ev.assignments[a].first;
+            if (sp >= 0 && sp < n_)
+                x_target[static_cast<std::size_t>(sp)] = nv[a];
+        }
+    }
+
+    void eval_event_triggers(double t, const std::vector<double> &x,
+                             std::vector<char> &truths) override {
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        truths.assign(events.size(), 0);
+        if (events.empty())
+            return;
+        restore_nominal();
+        impl_.sync_model_at(t, x.data(), n_);
+        auto &eval = model.evaluator();
+        for (std::size_t ei = 0; ei < events.size(); ++ei) {
+            if (events[ei].trigger_expr_idx >= 0)
+                truths[ei] = (eval.evaluate(events[ei].trigger_expr_idx) > 0.5) ? 1 : 0;
+        }
+    }
+
+    double eval_event_priority(double t, const std::vector<double> &x, int event_idx) override {
+        auto &model = impl_.model;
+        const auto &events = model.events();
+        if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= events.size())
+            return 0.0;
+        const Event &ev = events[static_cast<std::size_t>(event_idx)];
+        if (ev.priority_expr_idx < 0)
+            return static_cast<double>(ev.priority);
+        restore_nominal();
+        impl_.sync_model_at(t, x.data(), n_);
+        return model.evaluator().evaluate(ev.priority_expr_idx);
+    }
+
     bool eval_event_orders_commute(double t, const std::vector<double> &x_before,
                                    const std::vector<int> &order_a,
                                    const std::vector<int> &order_b) override {

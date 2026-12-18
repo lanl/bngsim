@@ -437,6 +437,35 @@ class Host {
         (void)event_indices;
         x_out = x_in;
     }
+
+    // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
+    // held branches and writes the assigned species into `x_target` (leaving
+    // unassigned species untouched).
+    virtual void eval_event_apply(double t, const std::vector<double> &x_read, int event_idx,
+                                  std::vector<double> &x_target) {
+        (void)t;
+        (void)x_read;
+        (void)event_idx;
+        (void)x_target;
+    }
+
+    // Evaluates the boolean truth of every model event's trigger at `(t, x)`
+    // on the currently held branches.
+    virtual void eval_event_triggers(double t, const std::vector<double> &x,
+                                     std::vector<char> &truths) {
+        (void)t;
+        (void)x;
+        truths.clear();
+    }
+
+    // Evaluates `event_idx`'s priority at `(t, x)` on the currently held
+    // branches.
+    virtual double eval_event_priority(double t, const std::vector<double> &x, int event_idx) {
+        (void)t;
+        (void)x;
+        (void)event_idx;
+        return 0.0;
+    }
 };
 
 // Runs a held plan over the output times `t_out`, the first at the start,
