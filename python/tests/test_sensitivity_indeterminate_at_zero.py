@@ -582,3 +582,18 @@ def test_the_searches_run_after_every_derivation_the_build_needs(tmp_path, monke
     assert src is not None and " != d0" in src
     assert calls.count("needed") == 2 and calls.count("search") == 2
     assert calls.index("search") > max(i for i, c in enumerate(calls) if c == "needed")
+
+
+def test_past_the_deadline_no_joined_form_is_looked_for():
+    """The joined form is optional: with the build's deadline passed it is not
+    looked for, and with time left it is."""
+    import sympy as sp
+    from bngsim import _jacobian
+    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+
+    refs = {"Aobs": "obs[0]", "k": "p[0]", "Km": "p[2]"}.get
+    d = sp.diff(parse_to_sympy("k/(1 + Km/Aobs)"), sp.Symbol("Aobs"))
+    primary = emit_sympy_c(d, refs)
+    now = _jacobian._derivation_clock()
+    assert _codegen._limit_form_c(d, refs, primary, now - 1.0) is None
+    assert _codegen._limit_form_c(d, refs, primary, now + 600.0) is not None
