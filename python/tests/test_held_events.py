@@ -125,6 +125,303 @@ def test_priority_uvftt_and_seeded_tie_breaking():
     assert r_a.species["X"][-1] in (pytest.approx(5.0), pytest.approx(6.0))
 
 
+# ── #2375: a trigger that gates a counter clock with state ──────────────────
+#
+# E1's trigger compares the clock c and reads the state X; E2's compares c
+# alone. Both turn true at the same instant, so both fire in one batch, and
+# with values from the trigger time the later of the two sets A: E2 first
+# (priority 2) leaves 2*3 = 6, E1 first leaves 3 + 1 = 4. Firing apart, as
+# the held engine did, compounds the two assignments instead.
+
+_GATED = (
+    "species X, A, B, c, d; X = 20; A = 3; B = 0; c = {c0}; d = 0\n"
+    "J0: X -> ; 0.1*X\nJ1: -> c; {rate}\nJ2: -> d; 0.5\n"
+)
+
+
+def _gated(events: str, sample_times, *, c0=0.0, rate=1.0) -> dict:
+    text = _GATED.format(c0=c0, rate=rate) + events
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=sample_times, rtol=1e-10, atol=1e-12
+    )
+    return {name: res.species[name].tolist() for name in ("A", "B")}
+
+
+@pytest.mark.parametrize(
+    ("e1_priority", "e2_priority", "want"),
+    [(1, 2, 6.0), (2, 1, 4.0)],
+    ids=["E2_first", "E1_first"],
+)
+def test_state_gated_clock_trigger_fires_with_its_clock_twin_2375(e1_priority, e2_priority, want):
+    events = (
+        f"E1: at (c > 5 && X > 1), priority={e1_priority}: A = A*2\n"
+        f"E2: at (c > 5), priority={e2_priority}: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0])["A"] == [3.0, want]
+
+
+@pytest.mark.parametrize(
+    ("threshold", "rate", "c0"),
+    [(5.0, 1.0, 0.0), (2.2, 1.3, 0.3), (0.7, 0.5, 0.0), (9.1, 4.1, 0.3), (5.0, 3.0, 0.0)],
+)
+def test_state_gated_clock_trigger_sweep_2375(threshold, rate, c0):
+    """The crossing lands at assorted roundings of (threshold - c0)/rate."""
+    events = (
+        f"E1: at (c > {threshold} && X > 1), priority=1: A = A*2\n"
+        f"E2: at (c > {threshold}), priority=2: A = A + 1\n"
+    )
+    t_after = (threshold - c0) / rate + 1.0
+    assert _gated(events, [0.0, t_after], c0=c0, rate=rate)["A"] == [3.0, 6.0]
+
+
+@pytest.mark.parametrize(
+    ("e1", "e2", "rate"),
+    [
+        ("c >= 5 && X > 1", "c >= 5", 1.0),
+        ("c < -5 && X > 1", "c < -5", -1.0),
+        ("c > 5 || X < 1", "c > 5", 1.0),
+        ("c > 5 && time > 2 && X > 1", "c > 5", 1.0),
+        ("c > 5 && d > 2 && X > 1", "c > 5", 1.0),
+        ("c > 5 && X < 15", "c > 5", 1.0),
+    ],
+    ids=["non_strict", "falling", "or", "time_too", "two_clocks", "gate_opened_earlier"],
+)
+def test_state_gated_clock_trigger_shapes_2375(e1, e2, rate):
+    events = f"E1: at ({e1}), priority=1: A = A*2\nE2: at ({e2}), priority=2: A = A + 1\n"
+    assert _gated(events, [0.0, 6.0], rate=rate)["A"] == [3.0, 6.0]
+
+
+def test_state_gated_clock_trigger_non_persistent_and_at_start_2375():
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1, persistent=false: A = A*2\n"
+        "E2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0])["A"] == [3.0, 6.0]
+    # c starts on the threshold: both turn true at 0+.
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 1.0], c0=5.0)["A"] == [3.0, 6.0]
+    # c starts past it, and each trigger counts as false before the start:
+    # both fire at 0, so the slot must start on the comparison's true side.
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1, t0=false: A = A*2\n"
+        "E2: at (c > 5), priority=2, t0=false: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 1.0], c0=6.0)["A"] == [6.0, 6.0]
+
+
+def test_state_gated_clock_trigger_rearms_after_its_clock_is_reset_2375():
+    """E3 writes the clock back to 0 at c = 7; each pass fires E1 and E2 together."""
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1: A = A*2\n"
+        "E2: at (c > 5), priority=2: A = A + 1\n"
+        "E3: at (c > 7): c = 0\n"
+    )
+    got = _gated(events, [0.0, 6.0, 13.0, 20.0, 27.0])
+    assert got["A"] == [3.0, 6.0, 12.0, 24.0, 48.0]
+
+
+@pytest.mark.parametrize(
+    "e3",
+    [
+        "E3: at (time >= 4): r = 2",
+        "E3: at (time >= 5), priority=3: r = 2",
+        "E3: at (time >= 3): c = 4",
+    ],
+    ids=["rate_before", "rate_at_crossing", "clock_written"],
+)
+def test_state_gated_clock_trigger_after_its_clock_moves_2375(e3):
+    """Another event moves the clock: the slot's crossing is planned again."""
+    text = (
+        "species X, A, c; X = 20; A = 3; c = 0; r = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; r\n"
+        "E1: at (c > 5 && X > 1), priority=1: A = A*2\n"
+        f"E2: at (c > 5), priority=2: A = A + 1\n{e3}\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 6.0], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist() == [3.0, 6.0]
+
+
+def test_state_gated_clock_trigger_across_legs_2375():
+    """A leg that ends on the crossing leaves both fires to the next leg, at 5+."""
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    sim = _held(bngsim.Model.from_antimony_string(_GATED.format(c0=0, rate=1) + events))
+    leg1 = sim.run(sample_times=[0.0, 5.0], rtol=1e-10, atol=1e-12)
+    leg2 = sim.run(sample_times=[5.0, 6.0], start="live", rtol=1e-10, atol=1e-12)
+    assert leg1.species["A"].tolist() == [3.0, 3.0]
+    assert leg2.species["A"].tolist() == [3.0, 6.0]
+
+
+_AT_CROSSING = "species X, A, c; X = 20; A = 3; c = 1.3; k = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; k\n"
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+@pytest.mark.parametrize(
+    "events",
+    [
+        "E1: at (c {op} 5 && X > 1): A = A*2\nE2: at (c {op} 5): k = 2",
+        "E1: at (c {op} 5 && X > 1): A = A*2, k = 2*k",
+        "E1: at (c {op} 5 && X > 1): A = A*2\nE3: at (time > 3.7): k = 0.5",
+    ],
+    ids=["twin_sets_rate", "itself_sets_rate", "time_event_just_after"],
+)
+def test_state_gated_clock_trigger_fires_once_where_its_clock_is_moved_at_the_crossing_2375(
+    events, op
+):
+    """An event at the crossing, or a double after it, sets the clock's rate,
+    and the plan is worked out again from where the integrated clock stands
+    on the threshold or a rounding short of it: the slot keeps the side the
+    crossing gave it, and E1 does not fire a second time."""
+    text = _AT_CROSSING + events.format(op=op) + "\n"
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 6.0], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist() == [3.0, 6.0]
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+@pytest.mark.parametrize(
+    "split",
+    [2.0, math.nextafter(2.0, math.inf), 2.0 + 1e-13],
+    ids=["at", "a_double_after", "after"],
+)
+def test_state_gated_clock_trigger_fires_once_across_legs_split_at_its_crossing_2375(op, split):
+    """A leg ends on the crossing or just past it, where the integrated clock
+    can stand a rounding short of it: the next leg starts the slot where the
+    last left it, and E1 fires once."""
+    text = (
+        "species X, A, c; X = 20; A = 3; c = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; 1\n"
+        f"E1: at (c {op} 3 && X > 1): A = A*2\n"
+    )
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    sim.run(sample_times=[0.0, split], rtol=1e-10, atol=1e-12)
+    leg2 = sim.run(sample_times=[split, 4.0], start="live", rtol=1e-10, atol=1e-12)
+    assert leg2.species["A"].tolist()[-1] == 6.0
+
+
+_NX = math.nextafter(2.0, math.inf)
+
+
+@pytest.mark.parametrize(
+    ("events", "splits"),
+    [
+        ("E1: at (c >= 3 && X > 1): A = A*2\nE2: at (c >= 3): k = 2", [0.0, 2.0, 4.0]),
+        ("E1: at (c > 3 && X > 1): A = A*2\nE2: at (c > 3): k = 2", [0.0, _NX, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2, k = 2*k", [0.0, 2.0, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2\nE2: at (time >= 2): k = 3", [0.0, 2.0, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2", [0.0, 2.0, _NX, 5.0]),
+        ("E1: at (c >= 3 && X > 1 && time > 0.5): A = A*2\nE2: at (c >= 3): k = 3", [0.0, _NX]),
+        (
+            "E1: at (c > 3 && X > 1 && time > 0.5): A = A*2\nE2: at (c > 3): k = 3",
+            [0.0, math.nextafter(_NX, math.inf)],
+        ),
+    ],
+    ids=[
+        "twin_sets_rate",
+        "strict",
+        "itself",
+        "time_event",
+        "three_legs",
+        "run_ends",
+        "run_ends_strict",
+    ],
+)
+def test_state_gated_clock_trigger_fires_once_where_a_run_ends_at_its_fire_2375(events, splits):
+    """A leg, or the run, ends where E1 fires, or a double after: the replan
+    there, or the next leg, has no span of its own in which to see the
+    crossing again, and looks past the end for it."""
+    text = (
+        f"species X, A, c; X = 20; A = 3; c = 1; k = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; k\n{events}\n"
+    )
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    for i, (a, b) in enumerate(zip(splits[:-1], splits[1:], strict=True)):
+        how = {"start": "live"} if i else {}
+        res = sim.run(sample_times=[a, b], rtol=1e-10, atol=1e-12, **how)
+    assert res.species["A"].tolist()[-1] == 6.0
+
+
+# (start, rate, threshold, what E1 also writes, E5's trigger, what E5 writes):
+# cases that missed E1's fire before the fix, over several roundings of the
+# crossing and several kinds of write (a rate, the threshold, the clock, a
+# species, a parameter nothing reads).
+_EVENT_AT_CROSSING = [
+    (1.3, 1.0, 5.0, "q = 2", "c >= p", "B = B + 1"),
+    (1.3, 1.0, 5.0, "k = 2*k", "c >= p && X > 1", "B = B + 1"),
+    (1.3, 1.0, 5.0, "p = p + 100", "time >= t*", "q = 5"),
+    (1.0, 1.0, 3.0, "c = c + 1", "c >= p", "B = B + 1"),
+    (1.0, 1.0, 3.0, "X = X + 1", "time >= t*", "B = B + 1"),
+    (0.5, 0.25, 2.0, "k = k/2", "c >= p && X > 1", "q = 5"),
+    (0.0, 0.7, 2.1, "c = c + 1", "time >= t*", "B = B + 1"),
+    (0.1, 0.3, 0.7, "X = X + 1", "c >= p", "B = B + 1"),
+    (1.3, 0.001, 1.31, "c = c + 1", "time >= t*", "B = B + 1"),
+]
+
+
+@pytest.mark.parametrize(
+    ("c0", "rate", "threshold", "e1_writes", "e5", "e5_writes"), _EVENT_AT_CROSSING
+)
+def test_state_gated_strict_trigger_fires_after_an_event_at_its_crossing_2375(
+    c0, rate, threshold, e1_writes, e5, e5_writes
+):
+    """E5 fires at the crossing t*, a double before E1's strict slot turns,
+    and the plan is worked out again there, with the integrated clock already
+    a rounding past the threshold: the slot must still turn, a double later,
+    and E1 fire once, as it does on today's engine."""
+    t_cross = (threshold - c0) / rate
+    text = (
+        f"species X, A, B, c; X = 20; A = 3; B = 0; c = {c0}; k = {rate}; p = {threshold}\n"
+        "q = 1\nJ0: X -> ; 0.01*X\nJ1: -> c; k\n"
+        f"E1: at (c > p && X > 1): A = A*2, {e1_writes}\n"
+        f"E5: at ({e5.replace('t*', repr(t_cross))}): {e5_writes}\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 2 * t_cross + 1], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist()[-1] == 6.0
+    assert res.species["B"].tolist()[-1] == (1.0 if e5_writes == "B = B + 1" else 0.0)
+
+
+@pytest.mark.parametrize("gate", ["A > 4", "A == 5"])
+def test_state_gated_trigger_on_an_event_written_value_fires_inside_the_batch_2375(gate):
+    """A, which only events write, is a clock at rate 0: ``A > 4`` is a slot,
+    and ``A == 5`` is left to the root finder. E2 sets A and E3 clears it in
+    one batch; E1, between them by priority, must see it set."""
+    events = (
+        "E2: at (c > 5), priority=3: A = 5\n"
+        f"E1: at ({gate} && X > 1), priority=2: B = B + 1\n"
+        "E3: at (c > 5), priority=1: A = 0\n"
+    )
+    assert _gated(events, [0.0, 6.0]) == {"A": [3.0, 0.0], "B": [0.0, 1.0]}
+
+
+def test_state_gated_clock_trigger_still_waits_for_its_state_2375():
+    """The clock side is held; the state side still roots where X crosses."""
+    # X(5) = 20 exp(-0.5) is above 10: E1 waits for X < 10 at t = 10 ln 2.
+    events = (
+        "E1: at (c > 5 && X < 10), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0, 6.9, 7.0])["A"] == [3.0, 4.0, 4.0, 8.0]
+    # X never climbs back over 15: E1 never fires.
+    events = (
+        "E1: at (c > 5 && X > 15), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0, 20.0])["A"] == [3.0, 4.0, 4.0]
+
+
+def test_state_gated_periodic_clock_trigger_2375():
+    """A sawtooth of the clock, at rate 2, gated by state: counts as on the clock alone."""
+    events = (
+        "E1: at (c - floor(c/0.4)*0.4 < 0.2 && X > 1): A = A + 1\n"
+        "E2: at (c - floor(c/0.4)*0.4 < 0.2): B = B + 1\n"
+    )
+    got = _gated(events, [0.0, 3.9], rate=2.0)
+    assert got == {"A": [3.0, 22.0], "B": [0.0, 19.0]}
+
+
 def test_same_instant_cascade_and_step4_switch_reread():
     """G7 steps 3 & 4: E1 triggers E2 at the same instant and flips a state switch."""
     text = (

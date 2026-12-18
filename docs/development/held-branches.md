@@ -62,7 +62,12 @@ Each switch #1922's [switch table](switch-table.md) lists in a function or a
 derived parameter gets one slot, an internal parameter appended after the
 model's own, so no index the model has moves. A rate law reads functions and
 parameters, so these are every switch the right-hand side reads; an event's
-switches are its trigger's, which the engine locates as it does today.
+switches are its trigger's, which the engine locates as it does today. The
+exception is an inequality of a counter clock in a trigger that also compares
+the state, such as `c > 5` in `c > 5 && X > 1`: it gets a slot too, set where
+a trigger on `c > 5` alone turns, so the two events fire at the same instant
+(issue #2375). Such a slot is in no function or derived parameter and marks
+no branch of the right-hand side.
 
 | construct | the slot | the copy reads |
 |---|---|---|

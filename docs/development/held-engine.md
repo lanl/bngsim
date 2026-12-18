@@ -145,6 +145,32 @@ clock holds there, so the clock is not nudged onto its threshold, but for one
 case: where the side just set cannot be evaluated at the clock as integrated
 (below, under the run loop).
 
+An event trigger that compares the state as well as a counter clock, such as
+`c > 5 && X > 1`, is rooted, and its clock comparison reads a slot
+([held branches](held-branches.md)). The plan sets that slot where a
+scheduled trigger on `c > 5` alone turns, at the same instants, so the
+trigger never reads the integrated clock a rounding short of its threshold
+where `c > 5` alone has already fired (issue #2375).
+
+Where the plan is worked out again at or just after such a crossing (an event
+there moves the clock, G7 steps 4 and 7), or a run goes on from a leg that
+ended there, the integrated clock can stand on the threshold or a rounding
+short of it, and the comparison read there gives the side before the
+crossing. The slot keeps the side it holds where its comparison is back on
+that side at once: its first crossing is within its clocks' rounding of the
+instant, or it takes that side on the first stretch after it. Both are looked
+for over at least one time unit past the instant, so a leg that ends at the
+crossing still sees the side after it. Where the integrated clock is instead a
+rounding past a strict threshold at a replan (another event fired at the
+crossing, a double before the slot's own turn) the new plan's slot line
+starts on the far side and plans no turn, and the replan sets at its start
+only the slots the events that fired moved; so the slot keeps its side at the
+start and turns a double later, as its line would have. A run that goes
+on where the last left off starts its trigger slots where that run left them.
+Only inequalities get such slots: an equality holds at its crossing alone, so
+the side after it is not the other side of the side before, and it is left to
+the root finder, as before.
+
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
 its two reads on either side of the threshold, or both on the side before it.
