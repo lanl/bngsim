@@ -119,7 +119,6 @@ def test_the_scan_the_issue_named_is_read_in_time():
         clocks={},
         clock_symbols=frozenset(),
         param_names=(),
-        param_pats={},
         primary_names=frozenset(),
         param_idx={},
         values=(),

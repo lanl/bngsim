@@ -4014,19 +4014,38 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs)
         .def_readwrite("tau", &bngsim::HeldFlip::tau)
         .def_readwrite("moves", &bngsim::HeldFlip::moves);
+    py::class_<bngsim::HeldEventStop>(m, "HeldEventStop")
+        .def(py::init<>())
+        .def(py::init([](int event_idx, bool touch, bool strict, bool reads_state, bool fires_after,
+                         std::vector<double> tau) {
+                 return bngsim::HeldEventStop{event_idx,   touch,       strict,
+                                              reads_state, fires_after, std::move(tau)};
+             }),
+             py::arg("event_idx"), py::arg("touch") = false, py::arg("strict") = false,
+             py::arg("reads_state") = false, py::arg("fires_after") = false,
+             py::arg("tau") = std::vector<double>{})
+        .def_readwrite("event_idx", &bngsim::HeldEventStop::event_idx)
+        .def_readwrite("touch", &bngsim::HeldEventStop::touch)
+        .def_readwrite("strict", &bngsim::HeldEventStop::strict)
+        .def_readwrite("reads_state", &bngsim::HeldEventStop::reads_state)
+        .def_readwrite("fires_after", &bngsim::HeldEventStop::fires_after)
+        .def_readwrite("tau", &bngsim::HeldEventStop::tau);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
         .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, std::vector<int> clocks,
-                         std::vector<double> clock_values) {
+                         std::vector<double> clock_values,
+                         std::vector<bngsim::HeldEventStop> event_stops) {
                  return bngsim::HeldInstant{t, std::move(flips), std::move(clocks),
-                                            std::move(clock_values)};
+                                            std::move(clock_values), std::move(event_stops)};
              }),
              py::arg("t"), py::arg("flips"), py::arg("clocks") = std::vector<int>{},
-             py::arg("clock_values") = std::vector<double>{})
+             py::arg("clock_values") = std::vector<double>{},
+             py::arg("event_stops") = std::vector<bngsim::HeldEventStop>{})
         .def_readwrite("t", &bngsim::HeldInstant::t)
         .def_readwrite("flips", &bngsim::HeldInstant::flips)
         .def_readwrite("clocks", &bngsim::HeldInstant::clocks)
-        .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values);
+        .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values)
+        .def_readwrite("event_stops", &bngsim::HeldInstant::event_stops);
     py::enum_<bngsim::HeldSurfaceKind>(m, "HeldSurfaceKind")
         .value("Zero", bngsim::HeldSurfaceKind::Zero)
         .value("Floor", bngsim::HeldSurfaceKind::Floor)
@@ -4048,11 +4067,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
              py::arg("species"), py::arg("expr"))
         .def_readwrite("species", &bngsim::HeldPartial::species)
         .def_readwrite("expr", &bngsim::HeldPartial::expr);
+    py::class_<bngsim::HeldParamPartial>(m, "HeldParamPartial")
+        .def(py::init<>())
+        .def(py::init([](int column, std::string expr) {
+                 return bngsim::HeldParamPartial{column, std::move(expr)};
+             }),
+             py::arg("column"), py::arg("expr"))
+        .def_readwrite("column", &bngsim::HeldParamPartial::column)
+        .def_readwrite("expr", &bngsim::HeldParamPartial::expr);
     py::class_<bngsim::HeldRootSlot>(m, "HeldRootSlot")
         .def(py::init<>())
         .def_readwrite("slot", &bngsim::HeldRootSlot::slot)
         .def_readwrite("switch_id", &bngsim::HeldRootSlot::switch_id)
         .def_readwrite("in_rhs", &bngsim::HeldRootSlot::in_rhs)
+        .def_readwrite("is_jump", &bngsim::HeldRootSlot::is_jump)
         .def_readwrite("sign", &bngsim::HeldRootSlot::sign)
         .def_readwrite("holds", &bngsim::HeldRootSlot::holds)
         .def_readwrite("surface_kind", &bngsim::HeldRootSlot::surface_kind)
@@ -4065,12 +4093,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("residual_expr", &bngsim::HeldRoot::residual_expr)
         .def_readwrite("gt_expr", &bngsim::HeldRoot::gt_expr)
         .def_readwrite("gx", &bngsim::HeldRoot::gx)
+        .def_readwrite("gp", &bngsim::HeldRoot::gp)
         .def_readwrite("surface_kind", &bngsim::HeldRoot::surface_kind)
         .def_readwrite("knots", &bngsim::HeldRoot::knots)
         .def_readwrite("slots", &bngsim::HeldRoot::slots)
         .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
         .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
-        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions);
+        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions)
+        .def_readwrite("grad_complete", &bngsim::HeldRoot::grad_complete)
+        .def_readwrite("gp_complete", &bngsim::HeldRoot::gp_complete);
     py::class_<bngsim::HeldDependent>(m, "HeldDependent")
         .def(py::init<>())
         .def(py::init([](int slot, bool in_rhs, std::string probe_expr) {
@@ -4090,6 +4121,29 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("residual_expr", &bngsim::HeldRefusal::residual_expr)
         .def_readwrite("owner", &bngsim::HeldRefusal::owner)
         .def_readwrite("op_text", &bngsim::HeldRefusal::op_text);
+    py::class_<bngsim::HeldEventRoot>(m, "HeldEventRoot")
+        .def(py::init<>())
+        .def_readwrite("event_idx", &bngsim::HeldEventRoot::event_idx)
+        .def_readwrite("residual_expr", &bngsim::HeldEventRoot::residual_expr)
+        .def_readwrite("gt_expr", &bngsim::HeldEventRoot::gt_expr)
+        .def_readwrite("gx", &bngsim::HeldEventRoot::gx)
+        .def_readwrite("gp", &bngsim::HeldEventRoot::gp)
+        .def_readwrite("has_residual", &bngsim::HeldEventRoot::has_residual)
+        .def_readwrite("reads_state", &bngsim::HeldEventRoot::reads_state)
+        .def_readwrite("reads_functions", &bngsim::HeldEventRoot::reads_functions)
+        .def_readwrite("grad_complete", &bngsim::HeldEventRoot::grad_complete)
+        .def_readwrite("gp_complete", &bngsim::HeldEventRoot::gp_complete)
+        .def_readwrite("is_equality", &bngsim::HeldEventRoot::is_equality);
+    py::class_<bngsim::HeldEventMeta>(m, "HeldEventMeta")
+        .def(py::init<>())
+        .def_readwrite("moves_schedule", &bngsim::HeldEventMeta::moves_schedule)
+        .def_readwrite("is_scheduled", &bngsim::HeldEventMeta::is_scheduled)
+        .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots);
+    py::class_<bngsim::HeldRescheduleResult>(m, "HeldRescheduleResult")
+        .def(py::init<>())
+        .def_readwrite("immediate_flips", &bngsim::HeldRescheduleResult::immediate_flips)
+        .def_readwrite("instants", &bngsim::HeldRescheduleResult::instants)
+        .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
@@ -4100,7 +4154,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("roots", &bngsim::HeldPlan::roots)
         .def_readwrite("dependents", &bngsim::HeldPlan::dependents)
         .def_readwrite("refusals", &bngsim::HeldPlan::refusals)
-        .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales);
+        .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales)
+        .def_readwrite("event_roots", &bngsim::HeldPlan::event_roots)
+        .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta);
 
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),
@@ -4124,15 +4180,31 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(
             "run_held",
             [](bngsim::CvodeSimulator &self, const bngsim::TimeSpec &times,
-               const bngsim::SolverOptions &opts, const bngsim::HeldPlan &plan) {
+               const bngsim::SolverOptions &opts, const bngsim::HeldPlan &plan,
+               py::object reschedule) {
                 bngsim::Result result;
-                {
+                if (reschedule.is_none()) {
                     py::gil_scoped_release release;
                     result = self.run_held(times, opts, plan);
+                } else {
+                    bngsim::HeldPlan local_plan = plan;
+                    PyObject *cb_ptr = reschedule.ptr();
+                    local_plan.reschedule_fn =
+                        [cb_ptr](double t_now, double t_end, const std::vector<double> &state,
+                                 const std::vector<double> &sens,
+                                 const std::vector<int> &fired_events,
+                                 bool with_future) -> bngsim::HeldRescheduleResult {
+                        py::gil_scoped_acquire acquire;
+                        py::object ret = py::reinterpret_borrow<py::object>(cb_ptr)(
+                            t_now, t_end, state, sens, fired_events, with_future);
+                        return ret.cast<bngsim::HeldRescheduleResult>();
+                    };
+                    py::gil_scoped_release release;
+                    result = self.run_held(times, opts, local_plan);
                 }
                 return result;
             },
-            py::arg("times"), py::arg("opts"), py::arg("plan"),
+            py::arg("times"), py::arg("opts"), py::arg("plan"), py::arg("reschedule") = py::none(),
             "Run a held copy on the held engine by its plan (releases GIL)")
         .def("set_tolerances",
              py::overload_cast<double, double>(&bngsim::CvodeSimulator::set_tolerances),
@@ -5665,6 +5737,49 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // ── GH #190: structure-specialized SSA propensity-vector codegen ────────────
     // Emit the model's structure-specialized propensity source (rate constants
     // read from a runtime params[] arg, only the structural factor baked).
+    // Issue #2349 (part 2): what the compiled Functional SSA propensities are
+    // written from, as plain lists and dicts for bngsim._codegen.
+    m.def(
+        "ssa_propensity_plan",
+        [](const bngsim::NetworkModel &model) {
+            const auto plan = model.ssa_propensity_plan();
+            py::list rxns;
+            for (const auto &r : plan.reactions) {
+                py::dict d;
+                d["rate_param_idx0"] = r.rate_param_idx0;
+                py::list mult;
+                for (const auto &[si, count] : r.multiplicities)
+                    mult.append(py::make_tuple(si, count));
+                d["multiplicities"] = mult;
+                d["reads_functions"] = r.reads.reads_functions;
+                d["decided"] = r.reads.decided;
+                d["observables"] = r.reads.plan.observables;
+                d["groups"] = r.reads.plan.groups;
+                d["full"] = r.reads.plan.full;
+                rxns.append(d);
+            }
+            py::list groups;
+            for (const auto &g : plan.groups) {
+                py::dict d;
+                d["functions"] = g.functions;
+                d["params"] = g.params;
+                // Whether, not which: a group over a network's species listed
+                // them all, for every construction (issue #2349).
+                d["reads_species"] = !g.reads.species.empty();
+                d["clock"] = g.reads.clock;
+                groups.append(d);
+            }
+            py::dict out;
+            out["reactions"] = rxns;
+            out["groups"] = groups;
+            out["function_param"] = plan.function_param;
+            return out;
+        },
+        py::arg("model"),
+        "Per reaction its rate parameter, reactant multiplicities (in the order the "
+        "SSA multiplies them) and read plan; per function group, in evaluation order, "
+        "its functions, the parameters they write, and whether it reads a species and "
+        "the clock; per function, the parameter it writes (issue #2349).");
     m.def(
         "emit_ssa_propensity_source_structure",
         [](bngsim::NetworkModel &model) { return model.emit_ssa_propensity_source_structure(); },

@@ -257,27 +257,6 @@ Raised as `NotSupportedError` or `UsageError`. A call or option this object does
 
 Read the message for what does.
 
-(code-held-event)=
-### `held.event`
-
-Raised as `NotSupportedError`. ``switches='held'`` was asked of a model with events, which the held engine does not run yet.
-
-Leave ``switches`` out, to run the model on today's engine.
-
-(code-held-state-switch)=
-### `held.state_switch`
-
-Raised as `NotSupportedError`. ``switches='held'`` was asked for forward sensitivities on a model with a switch on the state, which the held engine does not take yet.
-
-Leave ``switches`` out, or run without sensitivities. ``details['switch']`` and ``details['owner']`` name the switch.
-
-(code-held-time-root)=
-### `held.time_root`
-
-Raised as `NotSupportedError`. ``switches='held'`` was asked for forward sensitivities on a model with a switch on the time whose crossings are located by a root, which the held engine does not take yet.
-
-Leave ``switches`` out, or run without sensitivities. ``details['switch']`` names the switch.
-
 (code-held-slide)=
 ### `held.slide`
 

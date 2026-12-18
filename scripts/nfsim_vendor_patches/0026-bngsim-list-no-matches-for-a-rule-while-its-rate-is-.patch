@@ -1,0 +1,269 @@
+From a9ef62d261995f9d353df7be160ca387ab5b7744 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Wed, 16 Dec 2026 20:07:35 -0700
+Subject: [PATCH 26/26] bngsim: list no matches for a rule while its rate is 0
+
+bngsim hands NFsim every parameter of a model as one a caller may
+change, so NFsim keeps a rule whose rate is 0 at load, which a later
+parameter change can switch on. Such a rule kept its reactant lists up
+to date: at setup, and at every firing that changed a molecule its
+patterns could match, though at rate 0 it could not fire. On a model
+with many of them that bookkeeping took a fifth of a run
+(lanl/bngsim#2357).
+
+A plain rule (BasicRxnClass, not a subclass) whose rate is 0 now lists
+nothing: it is asleep. Setup decides, as it prepares the rule just
+before it counts the molecules into the reactions; tryToAdd() and
+remove() do nothing while it sleeps, and the molecule types skip it.
+System::updateSystemWithNewParameters() tells every rule, once every
+base rate is settled, to follow its rate. A rule whose rate has left 0
+lists every molecule of each reactant's molecule type that matches, in
+the order setup counts them, so a rate switched on before the first
+step gives the trajectory of a rule on at load. A rule whose rate has
+come back to 0 lets every molecule go. Either way its propensity is
+then computed again. A rule whose rate is NaN stays awake.
+
+The rules this leaves alone (functional, Michaelis-Menten, DOR and
+energy rules) work out their propensity in ways of their own and keep
+their lists as before.
+---
+ src/NFcore/NFcore.hh                   | 30 ++++++++++++++++++++++++++
+ src/NFcore/moleculeType.cpp            | 12 +++++++++++
+ src/NFcore/reactionClass.cpp           | 27 +++++++++++++++++++++++
+ src/NFcore/system.cpp                  |  5 +++++
+ src/NFreactions/reactions/reaction.cpp | 18 ++++++++++++++++
+ src/NFreactions/reactions/reaction.hh  |  7 ++++++
+ 6 files changed, 99 insertions(+)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 1c92eaf..79e7cbc 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -2148,6 +2148,25 @@ namespace NFcore
+ 			}
+ 			virtual void remove(Molecule *m, unsigned int reactantPos) = 0;
+ 
++			/* bngsim: a rule whose propensity is its base rate times its
++			 * reactant counts keeps no matches while that rate is exactly 0.
++			 * It is asleep: it cannot fire, and keeping its reactant lists
++			 * cost every firing that changed a molecule its patterns could
++			 * match (bngsim GH #2357).  bngsim keeps such a rule, as an RNF
++			 * script that sets its rate does, so that a later setParameter can
++			 * switch it on; NFsim's command line otherwise leaves it out.
++			 *
++			 * The molecule types pass an asleep rule by when they count a
++			 * molecule into its reactions, and tryToAdd() and remove() leave
++			 * its lists alone.  Setup decides before it counts any molecule
++			 * (BasicRxnClass::prepareForSimulation()).  After a parameter
++			 * change has settled every base rate,
++			 * followRateIntoOrOutOfSleep() lists every match of the molecules
++			 * present when the rate has left 0, as setup would have, and takes
++			 * every match out when it has come back to 0. */
++			bool isAsleep() const { return asleep; }
++			void followRateIntoOrOutOfSleep();
++
+ 			virtual double update_a() = 0;
+ 			/* Whether this reaction can use a conservative, endpoint-local
+ 			 * membership refresh after it fires. */
+@@ -2393,6 +2412,17 @@ namespace NFcore
+ 			unsigned long long deferredFiringUpdateGeneration = 0;
+ 			bool readsObservable = false;
+ 
++			/* bngsim: see isAsleep().  A reaction class may sleep only where
++			 * a base rate of 0 makes its propensity 0 whatever its lists hold,
++			 * so that leaving them empty changes nothing but the upkeep. */
++			virtual bool sleepsAtZeroRate() const { return false; }
++			bool asleep = false;
++			/* Set by setup, which counts the molecules into the reactions
++			 * right after it prepares them.  Until then a molecule's reaction
++			 * indices are not known, and setup decides whether the rule
++			 * sleeps. */
++			bool membershipCounted = false;
++
+ 			unsigned int traversalLimit;
+ 
+ 			/* Used for scanning all reactants and products to infer connectivity
+diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
+index 9ca3283..6da099c 100644
+--- a/src/NFcore/moleculeType.cpp
++++ b/src/NFcore/moleculeType.cpp
+@@ -770,6 +770,8 @@ void MoleculeType::prepareForSimulation()
+   		//Check each reaction and add this molecule as a reactant if we have to
+ 		for(rxnIter = reactions.begin(), r=0; rxnIter != reactions.end(); rxnIter++, r++ )
+ 		{
++			// bngsim (GH #2357): an asleep rule lists nothing.
++			if ((*rxnIter)->isAsleep()) continue;
+ 			if ((*rxnIter)->usesIncrementalMembership())
+ 				(*rxnIter)->tryToAddWithIndex(
+ 						mol, reactionPositions.at(r), r);
+@@ -940,6 +942,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+ 						it != entry.reactionIndices.end(); ++it) {
+ 					unsigned int r = *it;
+ 					ReactionClass *rxn = reactions.at(r);
++					// bngsim (GH #2357): an asleep rule lists nothing.
++					if (rxn->isAsleep()) continue;
+ 					if (useCompactPartnerPoolIndex &&
+ 							compactMembershipBitIsSet(*partnerCandidates, r)) {
+ 						if (!compactPartnerPoolChanged) continue;
+@@ -1027,6 +1031,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+ 				unsigned int r = static_cast<unsigned int>((wordIndex << 6) + bit);
+ 				candidates &= candidates - 1;
+ 				ReactionClass *rxn = reactions[r];
++				// bngsim (GH #2357): an asleep rule lists nothing.
++				if (rxn->isAsleep()) continue;
+ 				std::uint64_t reactionBit = std::uint64_t(1) << bit;
+ 				bool contextCandidate =
+ 						(contextCandidateBits & reactionBit) != 0;
+@@ -1098,6 +1104,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+ 	for( unsigned int r=0; r<reactions.size(); r++ )
+ 	{
+ 		ReactionClass * rxn=reactions.at(r);
++		// bngsim (GH #2357): an asleep rule lists nothing.
++		if (rxn->isAsleep()) continue;
+ 		if (useCompactPartnerPoolIndex &&
+ 				compactMembershipBitIsSet(*partnerCandidates, r)) {
+ 			if (!compactPartnerPoolChanged) continue;
+@@ -1187,6 +1195,8 @@ void MoleculeType::updateConnectedRxnMembership(Molecule * m,
+ 	for (unsigned int c=0; c<connectedIdx.size(); c++) {
+ 		const unsigned int r = (unsigned int)connectedIdx[c];
+ 		rxn = reactions[r];
++		// bngsim (GH #2357): an asleep rule lists nothing.
++		if (rxn->isAsleep()) continue;
+ 		if (!rxn->shouldUpdateMembership(m, firedReaction, directProduct))
+ 			continue;
+ 		int pos = reactionPositions.at(r);
+@@ -1277,6 +1287,8 @@ void MoleculeType::removeFromRxns(Molecule * m)
+ 		/* A molecule deleted by a firing leaves its reactions while the
+ 		 * firing's products are out of the observables: a rate that reads one
+ 		 * is computed when the firing is done (issue #115). */
++		// bngsim (GH #2357): an asleep rule lists nothing.
++		if ((*rxnIter)->isAsleep()) continue;
+ 		if (this->system->holdFiringPropensityUpdate(*rxnIter)) {
+ 			(*rxnIter)->remove(m, reactionPositions.at(r));
+ 			continue;
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index cf457d5..ce3555d 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -527,6 +527,33 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
+ 
+ }
+ 
++/* bngsim (GH #2357): see isAsleep().  Called once a parameter change has
++ * settled every base rate (System::updateSystemWithNewParameters()). */
++void ReactionClass::followRateIntoOrOutOfSleep() {
++	if (!membershipCounted) return;
++	const bool sleep = sleepsAtZeroRate() && baseRate == 0;
++	if (sleep == asleep) return;
++	if (sleep) {
++		for (unsigned int r = 0; r < n_reactants; r++) {
++			MoleculeType *mt = reactantTemplates[r]->getMoleculeType();
++			for (int m = 0; m < mt->getMoleculeCount(); m++)
++				remove(mt->getMolecule(m), r);
++		}
++		asleep = true;
++	} else {
++		// Each reactant's list takes the molecules in the order setup counts
++		// them, so a rate switched on before the first step lists the matches
++		// as a rule awake from the start does.
++		asleep = false;
++		for (unsigned int r = 0; r < n_reactants; r++) {
++			MoleculeType *mt = reactantTemplates[r]->getMoleculeType();
++			for (int m = 0; m < mt->getMoleculeCount(); m++)
++				tryToAdd(mt->getMolecule(m), r);
++		}
++	}
++	update_a();
++}
++
+ void ReactionClass::applyZeroOrderVolumeScaling(Compartment *productCompartment) {
+ 	zeroOrderCompartment = productCompartment;
+ 	zeroOrderVolumeScaling = productCompartment != 0;
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index c595cbd..235534e 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -2941,6 +2941,11 @@ void System::updateSystemWithNewParameters() {
+ 		if (allReactions.at(r)->usesZeroOrderVolumeScaling())
+ 			allReactions.at(r)->update_a();
+ 	}
++	// bngsim (GH #2357): with every base rate settled, a rule whose rate has
++	// left 0 lists its matches, and one whose rate has come back to 0 lets them
++	// go (see ReactionClass::isAsleep()).
++	for(unsigned int r=0; r<n_rxns; r++)
++		allReactions.at(r)->followRateIntoOrOutOfSleep();
+ 
+ 
+ 	//Update Atot (the total propensity of the system)
+diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
+index 0c7655f..7b0fb1c 100644
+--- a/src/NFreactions/reactions/reaction.cpp
++++ b/src/NFreactions/reactions/reaction.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "reaction.hh"
+ #include <stdexcept>
++#include <typeinfo>
+ 
+ 
+ using namespace std;
+@@ -437,7 +438,20 @@ void BasicRxnClass::init()
+ 
+ void BasicRxnClass::prepareForSimulation()
+ {
++	/* bngsim (GH #2357): setup counts the molecules into the reactions next,
++	 * so a rule whose rate is 0 is asleep from the start and lists nothing.
++	 * Its lists are empty here unless setup runs again over molecules it has
++	 * counted already, and then the rule stays as it was. */
++	bool listsEmpty = true;
++	for (unsigned int r = 0; r < n_reactants; r++)
++		if (reactantLists[r]->size() > 0) listsEmpty = false;
++	if (listsEmpty) asleep = sleepsAtZeroRate() && baseRate == 0;
++	membershipCounted = true;
++}
+ 
++bool BasicRxnClass::sleepsAtZeroRate() const
++{
++	return typeid(*this) == typeid(BasicRxnClass);
+ }
+ 
+ 
+@@ -462,6 +476,8 @@ void BasicRxnClass::prepareForSimulation()
+  */
+ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
+ {
++	// bngsim (GH #2357): an asleep rule lists nothing (see isAsleep()).
++	if (asleep) return true;
+ 	if (system != 0 && system->isProfilingEnabled())
+ 		system->recordProfileMatchCandidate();
+ 
+@@ -507,6 +523,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
+ 
+ void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
+ {
++	// bngsim (GH #2357): an asleep rule lists nothing (see isAsleep()).
++	if (asleep) return;
+ 
+ 	//First a bit of error checking...
+ 	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)
+diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
+index 28b32b5..0eb2cce 100644
+--- a/src/NFreactions/reactions/reaction.hh
++++ b/src/NFreactions/reactions/reaction.hh
+@@ -58,6 +58,13 @@ namespace NFcore
+ 
+ 			virtual void printFullDetails() const;
+ 
++		protected:
++			/* bngsim: the propensity is the base rate times the reactant
++			 * counts, so a rule at rate 0 can keep no matches (GH #2357).  Not
++			 * a FunctionalRxnClass or an MMRxnClass, whose rates are not their
++			 * base rates, nor any other class derived from this one. */
++			virtual bool sleepsAtZeroRate() const;
++
+ 				protected:
+ 					virtual void pickRuleMonkeyMappingSets(double randNumber) const;
+ 					virtual double exactRuleMonkey_a();
+-- 
+2.54.0 (Apple Git-157)
+

@@ -58,6 +58,13 @@ namespace NFcore
 
 			virtual void printFullDetails() const;
 
+		protected:
+			/* bngsim: the propensity is the base rate times the reactant
+			 * counts, so a rule at rate 0 can keep no matches (GH #2357).  Not
+			 * a FunctionalRxnClass or an MMRxnClass, whose rates are not their
+			 * base rates, nor any other class derived from this one. */
+			virtual bool sleepsAtZeroRate() const;
+
 				protected:
 					virtual void pickRuleMonkeyMappingSets(double randNumber) const;
 					virtual double exactRuleMonkey_a();

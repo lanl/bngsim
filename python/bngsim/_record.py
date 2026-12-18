@@ -622,16 +622,36 @@ def _same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+# Leaves whose ``==`` is :func:`_same` between values of one type, but for NaN.
+_SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
+
+
 def _agree(values: list[Any], path: str, differ: list[str]) -> Any:
     """What *values* agree on: a dict key by key, and anything else whole,
     ``None`` where they differ, whose *path* is then added to *differ*."""
     first = values[0]
     if all(isinstance(v, dict) for v in values):
-        keys = list(dict.fromkeys(k for v in values for k in v))
+        keys = tuple(first)
+        if all(tuple(v) == keys for v in values):
+            # One key order, as the rows of one call have: taken column by
+            # column, with no lookup per row and key (issue #2349: merging an
+            # ensemble's records was a third of a short replicate's time).
+            columns = zip(*(v.values() for v in values), strict=True)
+            return {
+                k: _agree(list(column), f"{path}.{k}" if path else k, differ)
+                for k, column in zip(keys, columns, strict=True)
+            }
         return {
             k: _agree([v.get(k, _DIFFER) for v in values], f"{path}.{k}" if path else k, differ)
-            for k in keys
+            for k in dict.fromkeys(k for v in values for k in v)
         }
+    kind = type(first)
+    if (
+        kind in _SCALAR_TYPES
+        and all(type(v) is kind for v in values)
+        and values.count(first) == len(values)
+    ):
+        return first  # alike, by C's comparisons; a NaN goes the long way
     if any(v is _DIFFER for v in values) or not all(_same(v, first) for v in values[1:]):
         differ.append(path)
         return None

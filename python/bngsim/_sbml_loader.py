@@ -4317,11 +4317,53 @@ def _antimony_main_module_sbml(ant, what: str) -> str:
     return ant.getSBMLString(chosen)
 
 
+def _antimony_sbml_without_layout(ant, text: str | bytes | None, what: str, *, from_file: bool):
+    """The SBML of the main module of *text*, read with its layout statements
+    blanked (issue #1951), or None where the text must be read as written.
+
+    Any layout statement turns on libantimony's autolayout, whose cost grows
+    with the square of the model's size, and bngsim builds no layout. The text
+    without layout is used where it has layout to leave out and libantimony
+    reads it as one module (see :mod:`bngsim._antimony_layout`); a text it
+    cannot read is read again as written, for libantimony's own error."""
+    from bngsim._antimony_layout import one_module, without_layout
+
+    if text is not None and not isinstance(text, str):
+        # libantimony also takes bytes. Like a file's, they are read as written
+        # unless they are UTF-8.
+        try:
+            text = bytes(text).decode("utf-8")
+        except (TypeError, UnicodeDecodeError):
+            return None
+    stripped = None if text is None else without_layout(text, from_file=from_file)
+    if stripped is None:
+        return None
+    ant.clearPreviousLoads()
+    if ant.loadString(stripped) == -1 or not one_module(ant):
+        ant.clearPreviousLoads()
+        return None
+    return _antimony_main_module_sbml(ant, what)
+
+
+def _antimony_file_text(path: str | Path) -> str | None:
+    """The text of an Antimony file, for :func:`_antimony_sbml_without_layout`,
+    or None where it is to be read by its path only: a file that cannot be
+    read here or is not UTF-8 (libantimony reads its bytes), and an SBML or
+    CellML file, which ``loadFile`` also reads and which can name other files
+    by a path relative to it."""
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None if text.lstrip("\ufeff \t\r\n").startswith("<") else text
+
+
 def antimony_file_sbml(path: str | Path, *, warn: bool = True) -> str:
     """The SBML an Antimony file loads as: Antimony's reading of the file by
     its path (an import resolves against its directory), under a "C"
     ``LC_NUMERIC`` (issue #1235), of the module the loader takes for main
-    (issue #1508). :meth:`bngsim.Result.check`'s second engines read the file
+    (issue #1508), with its layout statements left out where that is safe
+    (issue #1951). :meth:`bngsim.Result.check`'s second engines read the file
     again through this, so they read the model the load read, with *warn*
     False: the load warned of what it left out already."""
     import warnings
@@ -4333,19 +4375,24 @@ def antimony_file_sbml(path: str | Path, *, warn: bool = True) -> str:
     # Only a re-read enters catch_warnings(): entering it resets every
     # module's once-per-location record, which the load leaves alone.
     quiet = contextlib.nullcontext() if warn else warnings.catch_warnings()
+    what = f"Antimony file {path}"
     with _antimony_numbers_in_c_locale(), quiet:
         if not warn:
             warnings.simplefilter("ignore", ConversionWarning)
-        ret = ant.loadFile(str(path))
-        if ret == -1:
-            err = ant.getLastError()
-            from bngsim._exceptions import ModelError
+        sbml_str = _antimony_sbml_without_layout(
+            ant, _antimony_file_text(path), what, from_file=True
+        )
+        if sbml_str is None:
+            ret = ant.loadFile(str(path))
+            if ret == -1:
+                err = ant.getLastError()
+                from bngsim._exceptions import ModelError
 
-            raise ModelError(
-                f"Failed to parse Antimony file {path}: {err}", code="model.unreadable_file"
-            )
+                raise ModelError(
+                    f"Failed to parse Antimony file {path}: {err}", code="model.unreadable_file"
+                )
 
-        sbml_str = _antimony_main_module_sbml(ant, f"Antimony file {path}")
+            sbml_str = _antimony_main_module_sbml(ant, what)
     if not sbml_str or len(sbml_str) < 10:
         from bngsim._exceptions import ModelError
 
@@ -4386,17 +4433,20 @@ def load_antimony_string_via_sbml(
     ant = _import_antimony()
 
     ant.clearPreviousLoads()
+    what = "the Antimony string"
     with _antimony_numbers_in_c_locale():
-        ret = ant.loadString(text)
-        if ret == -1:
-            err = ant.getLastError()
-            from bngsim._exceptions import ModelError
+        sbml_str = _antimony_sbml_without_layout(ant, text, what, from_file=False)
+        if sbml_str is None:
+            ret = ant.loadString(text)
+            if ret == -1:
+                err = ant.getLastError()
+                from bngsim._exceptions import ModelError
 
-            raise ModelError(
-                f"Failed to parse Antimony string: {err}", code="model.unreadable_file"
-            )
+                raise ModelError(
+                    f"Failed to parse Antimony string: {err}", code="model.unreadable_file"
+                )
 
-        sbml_str = _antimony_main_module_sbml(ant, "the Antimony string")
+            sbml_str = _antimony_main_module_sbml(ant, what)
     if not sbml_str or len(sbml_str) < 10:
         from bngsim._exceptions import ModelError
 

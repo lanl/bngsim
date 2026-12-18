@@ -2941,6 +2941,11 @@ void System::updateSystemWithNewParameters() {
 		if (allReactions.at(r)->usesZeroOrderVolumeScaling())
 			allReactions.at(r)->update_a();
 	}
+	// bngsim (GH #2357): with every base rate settled, a rule whose rate has
+	// left 0 lists its matches, and one whose rate has come back to 0 lets them
+	// go (see ReactionClass::isAsleep()).
+	for(unsigned int r=0; r<n_rxns; r++)
+		allReactions.at(r)->followRateIntoOrOutOfSleep();
 
 
 	//Update Atot (the total propensity of the system)

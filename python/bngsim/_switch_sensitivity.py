@@ -1986,7 +1986,6 @@ class SwitchConditionScope(NamedTuple):
     clocks: dict[str, int]
     clock_symbols: frozenset[str]
     param_names: tuple[str, ...]
-    param_pats: dict[str, re.Pattern]
     primary_names: frozenset[str]
     param_idx: dict[str, int]
     values: tuple[float, ...]
@@ -2007,11 +2006,38 @@ class SwitchConditionScope(NamedTuple):
 
 @functools.lru_cache(maxsize=16384)
 def _whole_word(name: str) -> re.Pattern:
-    """*name* as a whole word. Kept: the scope is built before every run that
-    asks about a crossing, and a model with more parameters than :mod:`re`
-    keeps patterns for compiled every one of them again each time, 20 ms a
-    run at 800."""
+    """*name* as a whole word: not run on from, or into, one of ``[A-Za-z0-9_]``."""
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+
+
+_AN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+@functools.lru_cache(maxsize=64)
+def _names_by_kind(names: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """*names* split into identifiers, which ExprTk's lexer reads as names, and
+    the rest."""
+    idents = frozenset(n for n in names if _AN_IDENTIFIER.fullmatch(n))
+    return idents, tuple(n for n in names if n not in idents)
+
+
+def _params_named_in(text: str, scope: SwitchConditionScope) -> set[str]:
+    """The parameters of *scope* that *text* names.
+
+    A parameter whose name is an identifier is named where ExprTk's lexer reads
+    that name (:func:`_names_read`): ``2thr`` names ``thr``, since ExprTk reads
+    it as ``2*thr``, and ``k2`` names ``k2`` but not ``k``. One pass over *text*
+    answers for every such parameter. Before, a whole-word pattern was compiled
+    and searched for each parameter. On BIOMD0000000235, with 2,886 names in
+    its scope, that took 105 ms of the first run (issue #2354). It also found
+    no ``thr`` in ``2thr``, so a crossing at ``time() < 2thr`` was taken for
+    one that no parameter moves. A name with any other character, which no
+    model's file writes, is still searched for as a whole word
+    (:func:`_whole_word`)."""
+    idents, others = _names_by_kind(scope.param_names)
+    found = {n for n in _names_read(text) if n in idents}
+    found.update(n for n in others if _whole_word(n).search(text))
+    return found
 
 
 def switch_condition_scope(core, ctx=None, *, clock_candidates=None) -> SwitchConditionScope:
@@ -2039,7 +2065,6 @@ def switch_condition_scope(core, ctx=None, *, clock_candidates=None) -> SwitchCo
         clocks=clocks,
         clock_symbols=clock_symbols,
         param_names=tuple(param_names),
-        param_pats={n: _whole_word(n) for n in param_names},
         primary_names=frozenset(n for i, n in enumerate(param_names) if not is_expr[i]),
         param_idx={n: i for i, n in enumerate(param_names)},
         values=tuple(core.get_param(n) for n in param_names),
@@ -2071,8 +2096,10 @@ _LEXED_NAME = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|([A-Za-z_][A-Za-
 
 def _names_read(text: str) -> list[str]:
     """Every name in *text*, a number written against it included, for a cache
-    key that has to hold each parameter an answer reads (issue #2209). A
-    superset of :data:`_IDENTIFIER`'s, which is harmless in a key."""
+    key that has to hold each parameter an answer reads (issue #2209), and for
+    :func:`_params_named_in`. A superset of :data:`_IDENTIFIER`'s, which is
+    harmless in a key. Where it differs from ExprTk's own lexer (`2e`, `2_k`,
+    the dotted symbol `a.b`), ExprTk refuses the text, so no model holds it."""
     return [name for name in _LEXED_NAME.findall(text) if name]
 
 
@@ -7847,7 +7874,7 @@ def _threshold_has_no_parameter(threshold_expr: str, scope: SwitchConditionScope
     """True when no model parameter appears in *threshold_expr* once derived
     references are inlined."""
     thr_flat = _inline_derived_param_refs(threshold_expr, scope.derived_exprs) or threshold_expr
-    return not any(scope.param_pats[n].search(thr_flat) for n in scope.param_names)
+    return not _params_named_in(thr_flat, scope)
 
 
 def _fixed_threshold_expr(threshold_expr: str, scope: SwitchConditionScope) -> bool:
@@ -12015,7 +12042,7 @@ def _not_a_clock_threshold(
     case issue #68 was most concerned with — and otherwise says that the crossing
     moves through the trajectory instead.
     """
-    named = sorted(n for n in scope.param_names if scope.param_pats[n].search(atom_flat))
+    named = sorted(_params_named_in(atom_flat, scope))
     if named:
         many = len(named) > 1
         return UncompensatedCrossingReason(

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,8 +47,18 @@ struct HeldFlip {
     std::vector<double> moves;
 };
 
-// Everything that happens at one instant (contract G7): its time and its
-// flips, applied as one batch.
+// One scheduled crossing of an event trigger at an instant (issue #2056).
+struct HeldEventStop {
+    int event_idx = -1;       // 0-based index into NetworkModel::events()
+    bool touch = false;       // true for == or tangent touch (e.g. sin >= 1)
+    bool strict = false;      // true when a strict inequality (>, <) crosses here
+    bool reads_state = false; // true if the event trigger also reads non-clock state
+    bool fires_after = false; // for time/clock-only triggers: probed truth at t*+ (or t* if touch)
+    std::vector<double> tau; // ∂t*/∂θ per sensitivity column (empty if none / all 0; NaN at kink)
+};
+
+// Everything that happens at one instant (contract G7): its time, its switch
+// flips, and any scheduled event trigger crossings, applied as one batch.
 //
 // `clocks` lists the model's moving counter clocks at an instant that sets a
 // slot the system reads, and `clock_values` where each stands at `t` by the
@@ -62,6 +73,7 @@ struct HeldInstant {
     std::vector<HeldFlip> flips;
     std::vector<int> clocks;
     std::vector<double> clock_values;
+    std::vector<HeldEventStop> event_stops;
 };
 
 // How a rooted switch's surfaces are placed over its residual u (issue #2055,
@@ -91,6 +103,14 @@ struct HeldPartial {
     std::string expr;
 };
 
+// One sparse parameter partial ∂g/∂p_c of a rooted surface for sensitivity
+// column `column` (0 <= column < n_p), as an ExprTk expression on the held
+// copy.
+struct HeldParamPartial {
+    int column = -1;
+    std::string expr;
+};
+
 // One switch (branch slot) attached to a rooted surface. Multiple switches
 // sharing one surface (e.g. `X > c` in two rate laws, or `B <= 0` and `B >= 0`)
 // attach to one HeldRoot and classify together.
@@ -98,7 +118,8 @@ struct HeldRootSlot {
     int slot = -1;
     int switch_id = -1;
     bool in_rhs = true;
-    int sign = 1; // +1 if this switch's g == +surface_g, -1 if -surface_g
+    bool is_jump = true; // true for jump switches, false for bends (max/min/abs)
+    int sign = 1;        // +1 if this switch's g == +surface_g, -1 if -surface_g
     HeldHolds holds = HeldHolds::Gt;
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
     bool is_rint = false;          // true for rint (ties to even), false for round (away from 0)
@@ -114,12 +135,15 @@ struct HeldRoot {
     std::string residual_expr; // g(t, x; b) on the held copy
     std::string gt_expr;       // ∂g/∂t on the held copy ("0" if none)
     std::vector<HeldPartial> gx;
+    std::vector<HeldParamPartial> gp; // sparse ∂g/∂p_c for sensitivity columns
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
     std::vector<double> knots; // sorted knots for Knots (may include step duplicates)
     std::vector<HeldRootSlot> slots;
     bool reads_state = true;     // false for D11 (a) root_on_t time switches
     bool has_jump = true;        // whether any slot on this surface jumps the RHS
     bool reads_functions = true; // whether residual_expr reads any model function
+    bool grad_complete = true;   // false when symbolic gx/gt needs FD fallback (e.g. rateOf)
+    bool gp_complete = true;     // false when symbolic gp needs FD fallback
 };
 
 // A slot with no surface of its own whose value is determined by other slots
@@ -144,16 +168,53 @@ struct HeldRefusal {
     std::string op_text;
 };
 
+// One event whose trigger must be rooted by the integrator and screened by D14
+// because it reads non-clock state, a D11 (a) root_on_t switch, or an
+// expression the crossing schedule cannot place (issue #2056).
+struct HeldEventRoot {
+    int event_idx = -1;
+    std::string residual_expr;        // signed residual g(t, x; b) (> 0 when true), or ""
+    std::string gt_expr;              // ∂g/∂t on the held copy ("0" if none)
+    std::vector<HeldPartial> gx;      // sparse ∂g/∂x
+    std::vector<HeldParamPartial> gp; // sparse ∂g/∂p for sensitivity columns
+    bool has_residual = false; // true => root on residual_expr; false => trigger ? +0.5 : -0.5
+    bool reads_state = true;   // false for D11 (a) root_on_t event triggers
+    bool reads_functions = true;
+    bool grad_complete = true;
+    bool gp_complete = true;
+    bool is_equality = false; // true for g == 0 state event trigger
+};
+
+// Per-event metadata supplied by the crossing schedule (issue #2056).
+struct HeldEventMeta {
+    bool moves_schedule = false;  // true if firing moves any clock, scheduled switch, or pulse
+    bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
+    std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
+};
+
+// Result of re-evaluating the crossing schedule after an event moves clocks,
+// switches, or smooth pulses (contract G2, G7 steps 4 and 7; issue #2056).
+struct HeldRescheduleResult {
+    std::vector<HeldFlip> immediate_flips; // new branch values at t_now+ for moved scheduled slots
+    std::vector<HeldInstant> instants;     // replacement scheduled instants in (t_now, t_end]
+    std::vector<double> stops;             // replacement smooth-pulse stops in (t_now, t_end]
+};
+
+using HeldRescheduleFn = std::function<HeldRescheduleResult(
+    double /*t_now*/, double /*t_end*/, const std::vector<double> & /*state*/,
+    const std::vector<double> & /*sensitivities_or_empty*/,
+    const std::vector<int> & /*fired_events*/, bool /*with_future*/)>;
+
 // A held run's plan: every slot's value just after the start, the instants in
 // (t_start, t_end] in ascending order, the stops at smooth narrow pulses
-// (issue #1286), and any rooted surfaces (state switches and D11 (a)
-// root_on_t time switches, issue #2055).
+// (issue #1286), any rooted surfaces (state switches and D11 (a) root_on_t
+// time switches, issue #2055), and event trigger roots/metadata (issue #2056).
 //
 // In a run with columns on a model with counter clocks, the τ of a crossing
 // on a clock read the clock's rows of the columns where the run starts:
 // `start_species` lists the clocks, and `start_rows` their rows, the row of
 // start_species[k] at [k * columns, (k + 1) * columns). The run checks them
-// against the columns it starts with. Empty otherwise.
+// against the columns it seeds before it takes a step. Empty otherwise.
 struct HeldPlan {
     std::vector<double> branches;
     std::vector<HeldInstant> instants;
@@ -167,6 +228,11 @@ struct HeldPlan {
     // laws (e.g. `abs(k1) + abs(k2*X)` for `k1 - k2*X`), complementing
     // NetworkModel::compute_flux_split's cross-reaction gross scale (#2055).
     std::vector<HeldPartial> flow_scales;
+    // Event trigger roots, per-event schedule-movement metadata, and dynamic
+    // rescheduling callback (issue #2056).
+    std::vector<HeldEventRoot> event_roots;
+    std::vector<HeldEventMeta> event_meta;
+    HeldRescheduleFn reschedule_fn;
 };
 
 } // namespace bngsim

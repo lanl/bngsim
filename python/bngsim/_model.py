@@ -699,6 +699,9 @@ class Model:
         via libsbml for correct SBML semantics. A text with more than one
         module is loaded at its main module, as libantimony names it (issue
         #1508); see the user guide's "Antimony and SBML model loading".
+        Layout statements are left out of the text libantimony reads, since
+        BNGsim does not use a layout and laying one out takes libantimony a
+        time that grows with the square of the model's size (issue #1951).
 
         Requires: ``pip install antimony python-libsbml``
 
@@ -751,7 +754,8 @@ class Model:
         """Load a model from an Antimony string.
 
         A text with more than one module is loaded at its main module, as
-        :meth:`from_antimony` loads a file (issue #1508).
+        :meth:`from_antimony` loads a file (issue #1508). Layout statements
+        are left out, as :meth:`from_antimony` leaves them out (issue #1951).
 
         Parameters
         ----------

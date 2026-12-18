@@ -114,6 +114,9 @@ on:
       - "src/model_builder.cpp"
       - "include/bngsim/codegen_abi.hpp"
       - "include/bngsim/platform_compat.hpp"
+      # Issue #2367 — the loader that resolves bngsim_codegen_jac_sparse by name
+      # (GetProcAddress here); its Windows half compiles only on Windows.
+      - "include/bngsim/dynamic_library.hpp"
       # The build side: KLU discovery/link, and this leg's SuiteSparse.
       - "CMakeLists.txt"
       - "ci/build_suitesparse.ps1"

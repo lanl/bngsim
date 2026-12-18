@@ -3113,8 +3113,8 @@ std::vector<int> NetworkModel::functions_reading_clock() const {
     return out;
 }
 
-std::vector<NetworkModel::RateReads> NetworkModel::reaction_rate_reads() const {
-    const std::shared_ptr<Impl::SsaReadsSlot> slot = impl_->ssa_reads;
+const std::vector<NetworkModel::RateReads> &NetworkModel::reaction_rate_reads() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> &slot = impl_->ssa_reads;
     std::call_once(slot->rates_once, [&] {
         slot->rates = find_reaction_rate_reads_();
         ++impl_->read_walk_count;
@@ -3269,6 +3269,35 @@ std::vector<NetworkModel::GroupReads> NetworkModel::find_function_group_reads_()
 }
 
 std::uint64_t NetworkModel::definitions_epoch() const { return impl_->definitions_epoch; }
+
+NetworkModel::SsaPropensityPlan NetworkModel::ssa_propensity_plan() const {
+    SsaPropensityPlan out;
+    const auto &reactions = impl_->shared->reactions;
+    std::vector<RateReads> reads = reaction_rate_reads();
+    out.reactions.resize(reactions.size());
+    for (std::size_t r = 0; r < reactions.size(); ++r) {
+        out.reactions[r].rate_param_idx0 = reactions[r].rate_param_idx0;
+        out.reactions[r].multiplicities = reactions[r].reactant_multiplicities;
+        out.reactions[r].reads = std::move(reads[r]);
+    }
+    const auto &starts = impl_->shared->function_scc_starts;
+    const auto &bindings = impl_->shared->var_param_bindings;
+    std::vector<GroupReads> groups = function_group_reads();
+    out.groups.resize(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        for (auto bi = static_cast<std::size_t>(starts[g]);
+             bi < static_cast<std::size_t>(starts[g + 1]); ++bi) {
+            out.groups[g].functions.push_back(bindings[bi].first);
+            out.groups[g].params.push_back(bindings[bi].second);
+        }
+        out.groups[g].reads = std::move(groups[g]);
+    }
+    out.function_param.assign(impl_->functions.size(), -1);
+    for (const auto &[func_idx, param_idx] : bindings)
+        if (func_idx >= 0 && static_cast<std::size_t>(func_idx) < out.function_param.size())
+            out.function_param[static_cast<std::size_t>(func_idx)] = param_idx;
+    return out;
+}
 
 bool NetworkModel::state_reads_clock() const {
     if (rate_laws_read_clock())

@@ -20,6 +20,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -952,6 +954,205 @@ static bool test_function_product_runs(const string & /*xml_path*/) {
     return true;
 }
 
+// ─── Test 15: a rule at rate 0 keeps no matches until its rate leaves 0 ─────
+// bngsim keeps a rule whose rate is 0 at load, so that set_param can switch it
+// on (GH #44). Keeping its reactant lists up to date cost every firing that
+// changed a molecule its patterns could match, and it could not fire (GH #2357).
+// In switchable_rate.xml, A(b) + B(b) -> A(b!1).B(b!1) is at kf = 0 and the
+// unbinding is at kr = 1. The binding rule lists nothing while kf = 0; when kf
+// leaves 0 it lists every free A and B present, and when kf comes back to 0 it
+// lets them go. Run with and without NFsim's reaction connectivity, which
+// refreshes a molecule's reactions along another path.
+namespace {
+struct BindCounts {
+    int a = -1, b = -1;
+    double propensity = -1;
+};
+BindCounts bind_counts(ReactionClass *bind) {
+    BindCounts c;
+    c.a = bind->getReactantCount(0);
+    c.b = bind->getReactantCount(1);
+    c.propensity = bind->get_a();
+    return c;
+}
+string show_counts(const BindCounts &c) {
+    std::ostringstream o;
+    o << c.a << " A and " << c.b << " B listed, a = " << c.propensity;
+    return o.str();
+}
+}  // namespace
+
+static bool rate_zero_rule_case(const string &xml, bool connectivity, string &why) {
+    int suggestedTraversalLimit = -1;
+    const set<string> changeable = {"scale", "Ntot", "kf", "kr"};
+    System *s = NFinput::initializeFromXML(std::filesystem::absolute(xml).string(), true, 200000,
+                                           false, suggestedTraversalLimit, true, connectivity,
+                                           changeable);
+    if (s == nullptr) {
+        why = "initializeFromXML returned nullptr";
+        return false;
+    }
+    std::unique_ptr<System> owner(s);
+    s->registerOutputFileLocation("/dev/null");
+    s->outputAllObservableNames();
+    s->seedRNG(3);
+    s->prepareForSimulation();
+
+    ReactionClass *bind = nullptr;
+    for (ReactionClass *r : s->getAllReactions())
+        if (r->getName() == "bind")
+            bind = r;
+    Observable *ab = s->getObservableByName("AB");
+    Observable *aFree = s->getObservableByName("A_free");
+    if (bind == nullptr || ab == nullptr || aFree == nullptr) {
+        why = "rule bind or observable AB or A_free not found";
+        return false;
+    }
+    auto total = [&]() { return (s->*(&TotalPropensityReader::get_A_tot))(); };
+    auto sum = [&]() {
+        double t = 0;
+        for (ReactionClass *r : s->getAllReactions())
+            t += r->get_a();
+        return t;
+    };
+    // Every A and B starts free: 100 of each.
+    BindCounts c = bind_counts(bind);
+    if (c.a != 0 || c.b != 0 || c.propensity != 0) {
+        why = "at kf = 0 after setup: " + show_counts(c) + ", expected none listed";
+        return false;
+    }
+
+    s->setParameter("kf", 0.01);
+    s->updateSystemWithNewParameters();
+    c = bind_counts(bind);
+    if (c.a != 100 || c.b != 100 || c.propensity != 0.01 * 100 * 100) {
+        why = "after kf = 0.01 at t = 0: " + show_counts(c) + ", expected 100 A and 100 B, a = 100";
+        return false;
+    }
+    if (total() != sum()) {
+        why = "after kf = 0.01 the running total is not the sum of the rates";
+        return false;
+    }
+
+    s->stepTo(5.0);
+    const int bound = ab->getCount();
+    c = bind_counts(bind);
+    if (bound == 0 || c.a != aFree->getCount() || c.b != 100 - bound) {
+        std::ostringstream o;
+        o << "at t = 5 with " << bound << " AB and " << aFree->getCount()
+          << " free A: " << show_counts(c);
+        why = o.str();
+        return false;
+    }
+
+    s->setParameter("kf", 0.0);
+    s->updateSystemWithNewParameters();
+    c = bind_counts(bind);
+    if (c.a != 0 || c.b != 0 || c.propensity != 0) {
+        why = "after kf = 0 at t = 5: " + show_counts(c) + ", expected none listed";
+        return false;
+    }
+    const int fired = bind->getFireCounter();
+    s->stepTo(10.0);
+    if (bind->getFireCounter() != fired || ab->getCount() > bound) {
+        why = "bind fired with kf = 0";
+        return false;
+    }
+    // The pairs that came apart while kf = 0 freed an A and a B each, and the
+    // rule took neither.
+    c = bind_counts(bind);
+    if (ab->getCount() == bound || c.a != 0 || c.b != 0 || c.propensity != 0) {
+        std::ostringstream o;
+        o << "at t = 10 with kf = 0, " << bound - ab->getCount() << " pairs apart since t = 5: "
+          << show_counts(c) << ", expected none listed";
+        why = o.str();
+        return false;
+    }
+    if (total() != sum()) {
+        why = "at t = 10 with kf = 0 the running total is not the sum of the rates";
+        return false;
+    }
+    // Offered a free A or B by hand, as a molecule type's loops would, the
+    // rule still takes nothing: those loops pass it by, and so must any other
+    // way in.
+    MoleculeType *aType = s->getMoleculeTypeByName("A");
+    MoleculeType *bType = s->getMoleculeTypeByName("B");
+    for (int m = 0; m < aType->getMoleculeCount(); m++)
+        bind->tryToAdd(aType->getMolecule(m), 0);
+    for (int m = 0; m < bType->getMoleculeCount(); m++)
+        bind->tryToAdd(bType->getMolecule(m), 1);
+    c = bind_counts(bind);
+    if (c.a != 0 || c.b != 0 || c.propensity != 0) {
+        why = "at t = 10 with kf = 0, offered every A and B: " + show_counts(c) +
+              ", expected none listed";
+        return false;
+    }
+
+    // Switched on again, the rule lists what is free now, not what was at setup.
+    s->setParameter("kf", 0.01);
+    s->updateSystemWithNewParameters();
+    c = bind_counts(bind);
+    const int freeA = aFree->getCount();
+    if (c.a != freeA || c.b != 100 - ab->getCount() ||
+        c.propensity != 0.01 * freeA * (100 - ab->getCount())) {
+        std::ostringstream o;
+        o << "after kf = 0.01 again at t = 10 with " << ab->getCount() << " AB and " << freeA
+          << " free A: " << show_counts(c);
+        why = o.str();
+        return false;
+    }
+    if (total() != sum()) {
+        why = "after kf = 0.01 again the running total is not the sum of the rates";
+        return false;
+    }
+    s->stepTo(15.0);
+    c = bind_counts(bind);
+    if (c.a != aFree->getCount() || c.b != 100 - ab->getCount()) {
+        std::ostringstream o;
+        o << "at t = 15 with " << ab->getCount() << " AB and " << aFree->getCount()
+          << " free A: " << show_counts(c);
+        why = o.str();
+        return false;
+    }
+    return true;
+}
+
+static bool test_rate_zero_rule_keeps_no_matches(const string & /*xml_path*/) {
+    cout << "  Test 15: a rule at rate 0 keeps no matches until its rate leaves 0 ... ";
+
+    const string name = "switchable_rate.xml";
+    const string configured = string(NFSIM_TEST_DATA_DIR) + "/" + name;
+    const string relative = string("../../../tests/data/nfsim/") + name;
+    string xml;
+    for (const auto &c : {configured, relative}) {
+        if (file_exists(c)) {
+            xml = c;
+            break;
+        }
+    }
+    if (xml.empty()) {
+        cout << "FAILED (" << name << " not found; tried " << configured << " and "
+             << relative << ")" << endl;
+        return false;
+    }
+    for (bool connectivity : {false, true}) {
+        string why;
+        bool ok = false;
+        try {
+            ok = rate_zero_rule_case(xml, connectivity, why);
+        } catch (const std::exception &e) {
+            why = string("threw: ") + e.what();
+        }
+        if (!ok) {
+            cout << "FAILED (connectivity " << (connectivity ? "on" : "off") << ", " << why << ")"
+                 << endl;
+            return false;
+        }
+    }
+    cout << "OK" << endl;
+    return true;
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 int main(int argc, char *argv[]) {
     cout << "\n=== NFsim Library Integration Test (Phase C.5 Step 1) ===" << endl;
@@ -1011,6 +1212,7 @@ int main(int argc, char *argv[]) {
     run(test_running_total_stays_near_its_sum);
     run(test_run_hangs_on_its_own_seed);
     run(test_function_product_runs);
+    run(test_rate_zero_rule_keeps_no_matches);
     run(test_system_destruction);
 
     cout << "\n=== Results: " << passed << " passed, " << failed << " failed ===" << endl;

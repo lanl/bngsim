@@ -117,6 +117,11 @@ TYPED = {
     "within roundoff after an output point": "#950",
     "crosses at exactly the instant t=": "#150, a switch on an event",
     "triggers within the step the solver takes past": "#150, a fire inside the step",
+    "starts on its threshold and leaves with no": "#2056, held flat-start event (#934)",
+    "times in one held batch, and its concentrations": "#2056, held multi-jump rescale (#1181)",
+    "and non-strict twin '": "#2056, held #947 strict twin",
+    "delayed event sensitivities are not": "#2056, held delayed event (#146)",
+    "after an earlier same-instant held event": "#2056, held resize composition (#936)",
 }
 
 
@@ -372,7 +377,9 @@ UNTYPED = {"' was found triggered at t=": "GH #205/#910, a fire found and not lo
 # 33 with #2054's: a column in a frame at an instant where another switch is
 # the edge of a singular power on the side the frame runs on, and a held
 # restart too close before such an edge, which today's engine refuses too.
-REFUSED_FOR_PARAMETERS = 33
+# 34 with #2056's: an event's assigned value not smooth where it is read on the
+# held engine (#915).
+REFUSED_FOR_PARAMETERS = 34
 
 _KEPT = re.compile(r"(\w+) = msg\.str\(\);")
 

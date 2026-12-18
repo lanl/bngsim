@@ -405,54 +405,76 @@ def test_a_right_hand_side_not_finite_at_the_start_is_refused_by_name(tmp_path):
 
 def _event_model() -> bngsim.Model:
     return bngsim.Model.from_antimony_string(
-        "model m\n X = 1\n J1: X -> ; X\n E1: at (time > 1): X = 1\nend"
+        "model m\n X = 1; k = 1\n J1: X -> ; k*X\n E1: at (time > 1): X = 1\nend"
     )
 
 
-_REFUSED = {
-    "event": (lambda p: _event_model(), "held.event", "a model with events"),
-}
+def test_events_run_plain_and_with_sensitivities():
+    """Models with events run on the held engine plain and with forward sensitivities (#2056)."""
+    model = _event_model()
+    plain = _held(model).run(t_span=(0.0, 2.0), n_points=5, rtol=1e-9, atol=1e-11)
+    assert np.all(np.isfinite(plain.species))
+    held_res = _held(model, sensitivity_params=["k"]).run(
+        t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+    )
+    live_res = bngsim.Simulator(model, sensitivity_params=["k"]).run(
+        t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        held_res.sensitivities[-1], live_res.sensitivities[-1], rtol=1e-6, atol=1e-8
+    )
 
 
-@pytest.mark.parametrize("kind", sorted(_REFUSED))
-def test_what_the_engine_does_not_take_is_refused_by_name(tmp_path, kind):
-    make, code, what = _REFUSED[kind]
-    with pytest.raises(NotSupportedError) as e:
-        _held(make(tmp_path))
-    assert e.value.code == code
-    assert what in str(e.value)
-    assert "Leave switches out" in str(e.value)
-
-
-_REFUSED_SENS = {
-    "state": (
-        lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
-        "held.state_switch",
-        "forward sensitivities",
-    ),
-    "time_root": (
-        lambda p: _load(p, _net("if(sin(time())+sin(1.4142135623730951*time())>0.8,k1,0)")),
-        "held.time_root",
-        "forward sensitivities",
+_ROOTED_SENS = {
+    "state": lambda p: _load(p, _net("if(Xobs>0.5,k1,0)")),
+    "time_root": lambda p: _load(
+        p, _net("if(sin(time())+sin(1.4142135623730951*time())>0.8,k1,0)")
     ),
 }
 
 
-@pytest.mark.parametrize("kind", sorted(_REFUSED_SENS))
-def test_sensitivities_on_rooted_switches_are_refused_by_name(tmp_path, kind):
-    """Plain runs on state switches and D11 (a) time roots succeed (#2055 Part 1),
-    while forward-sensitivity columns are refused by name until Part 2."""
-    make, code, what = _REFUSED_SENS[kind]
-    model = make(tmp_path)
-    # Plain run succeeds
-    res = _held(model).run(t_span=(0.0, 2.0), n_points=5)
-    assert np.all(np.isfinite(res.species))
-    # Sensitivity run is refused by name
-    with pytest.raises(NotSupportedError) as e:
-        _held(model, sensitivity_params=["k1"]).run(t_span=(0.0, 2.0), n_points=5, start="initial")
-    assert e.value.code == code
-    assert what in str(e.value)
-    assert "Leave switches out" in str(e.value)
+@pytest.mark.parametrize("kind", sorted(_ROOTED_SENS))
+def test_sensitivities_on_rooted_switches_match_reference(tmp_path, kind):
+    """Plain and forward-sensitivity runs on state switches and D11 (a) time
+    roots both succeed on the held engine (#2055)."""
+    model = _ROOTED_SENS[kind](tmp_path)
+    res_plain = _held(model).run(t_span=(0.0, 2.0), n_points=5, rtol=1e-9, atol=1e-11)
+    assert np.all(np.isfinite(res_plain.species))
+
+    held_res = _held(model, sensitivity_params=["k1"]).run(
+        t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+    )
+    if kind == "state":
+        live_res = bngsim.Simulator(model, sensitivity_params=["k1"]).run(
+            t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+        )
+        np.testing.assert_allclose(
+            np.asarray(held_res.species), np.asarray(live_res.species), rtol=1e-6, atol=1e-8
+        )
+        np.testing.assert_allclose(
+            np.asarray(held_res.sensitivities),
+            np.asarray(live_res.sensitivities),
+            rtol=1e-6,
+            atol=1e-8,
+        )
+    else:
+        # Today's engine refuses k1 on an unbracketable time condition (#2082);
+        # verify held's column against central FD of plain trajectories.
+        h = 1e-6
+        m_hi = _ROOTED_SENS[kind](tmp_path)
+        m_hi.set_param("k1", model.get_param("k1") + h)
+        m_lo = _ROOTED_SENS[kind](tmp_path)
+        m_lo.set_param("k1", model.get_param("k1") - h)
+        y_hi = np.asarray(
+            _held(m_hi).run(t_span=(0.0, 2.0), n_points=5, rtol=1e-10, atol=1e-12).species
+        )
+        y_lo = np.asarray(
+            _held(m_lo).run(t_span=(0.0, 2.0), n_points=5, rtol=1e-10, atol=1e-12).species
+        )
+        fd = (y_hi - y_lo) / (2.0 * h)
+        np.testing.assert_allclose(
+            np.asarray(held_res.sensitivities)[:, :, 0], fd, rtol=1e-5, atol=1e-6
+        )
 
 
 @pytest.mark.parametrize(
@@ -1493,22 +1515,24 @@ def test_a_window_whose_bounds_split_past_the_cap_runs_via_time_root(tmp_path):
     """SIR_v5's yearly window, its start and its length each four-deep
     piecewise functions of the time. Its end's residual has 25 branch
     combinations, past the schedule's cap of 16, so the schedule classifies it
-    as ``root_on_t`` (contract D11 (a)). With #2055 plain runs route it to the
-    rootfinder and match the closed form (Z grows until 340.3, and again from
-    365), while sensitivity runs are still refused by name as ``held.time_root``
-    until Part 2. With two-deep bounds every crossing is scheduled."""
+    as ``root_on_t`` (contract D11 (a)). With #2055 both plain and
+    forward-sensitivity runs route it to the rootfinder and match the closed
+    form (Z grows until 340.3, and again from 365; dZ/dD1 jumps from 0 to 1
+    at 340.3). With two-deep bounds every crossing is scheduled."""
     deep = _load(tmp_path, _yearly_window(deep=True))
     res_deep = _held(deep).run(t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12)
     t_deep = np.asarray(res_deep.time)
     exact_deep = np.minimum(t_deep, 340.3) + np.maximum(t_deep - 365.0, 0.0)
     np.testing.assert_allclose(np.asarray(res_deep.species)[:, 0], exact_deep, rtol=0, atol=1e-7)
 
-    with pytest.raises(NotSupportedError) as e:
-        _held(deep, sensitivity_params=["D1"]).run(
-            t_span=(0.0, 500.0), n_points=11, start="initial"
-        )
-    assert e.value.code == "held.time_root"
-    assert "branch combinations" in str(e.value)
+    sens_deep = _held(deep, sensitivity_params=["D1"]).run(
+        t_span=(0.0, 500.0), n_points=11, start="initial", rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(np.asarray(sens_deep.species)[:, 0], exact_deep, rtol=0, atol=1e-7)
+    exact_dz_dd1 = np.where(t_deep > 340.3, 1.0, 0.0)
+    np.testing.assert_allclose(
+        np.asarray(sens_deep.sensitivities)[:, 0, 0], exact_dz_dd1, rtol=0, atol=1e-7
+    )
 
     res = _held(_load(tmp_path, _yearly_window(deep=False), "two")).run(
         t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12

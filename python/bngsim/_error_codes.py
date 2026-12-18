@@ -269,30 +269,6 @@ _CODES = (
         "Read the message for what does.",
     ),
     ErrorCode(
-        "held.event",
-        "NotSupportedError",
-        "``switches='held'`` was asked of a model with events, which the held engine "
-        "does not run yet.",
-        "Leave ``switches`` out, to run the model on today's engine.",
-    ),
-    ErrorCode(
-        "held.state_switch",
-        "NotSupportedError",
-        "``switches='held'`` was asked for forward sensitivities on a model with a "
-        "switch on the state, which the held engine does not take yet.",
-        "Leave ``switches`` out, or run without sensitivities. ``details['switch']`` "
-        "and ``details['owner']`` name the switch.",
-    ),
-    ErrorCode(
-        "held.time_root",
-        "NotSupportedError",
-        "``switches='held'`` was asked for forward sensitivities on a model with a "
-        "switch on the time whose crossings are located by a root, which the held "
-        "engine does not take yet.",
-        "Leave ``switches`` out, or run without sensitivities. ``details['switch']`` "
-        "names the switch.",
-    ),
-    ErrorCode(
         "held.slide",
         "NotSupportedError",
         "``switches='held'`` reached a sliding mode (both flows point into a switch's "
