@@ -7023,12 +7023,24 @@ class Simulator:
 
         # Resolve the run seed. Stochastic methods draw a fresh seed from entropy
         # when the caller omits one; the ODE path is deterministic except for
-        # random tie-breaking among simultaneous equal-priority events (GH #242),
-        # so it uses a FIXED default when unset (reproducible out of the box) and
-        # honors an explicit seed for an independent event-ordering realization.
+        # random tie-breaking among simultaneous equal-priority events (GH #242)
+        # and the distrib draws of event assignments (issue #2351), so it uses a
+        # FIXED default when unset (reproducible out of the box) and honors an
+        # explicit seed for an independent realization. Unset, a run of a model
+        # that draws, continuing the model's state, continues its event stream:
+        # it takes the seed the last ODE run left (derived from that run's), so
+        # a stepped run draws anew at each step; Model.reset() or
+        # start="initial" starts it again from the default. A model without a
+        # draw keeps the default, as before.
         used_seed: int
         if self._method == "ode":
-            used_seed = _DEFAULT_EVENT_SEED if seed is None else _check_seed(seed)
+            if seed is not None:
+                used_seed = _check_seed(seed)
+            elif start == "initial":
+                used_seed = _DEFAULT_EVENT_SEED
+            else:
+                next_seed = getattr(self._model, "_event_seed_next", None)
+                used_seed = _DEFAULT_EVENT_SEED if next_seed is None else next_seed
         else:
             used_seed = _resolve_seed(seed)
 
@@ -7154,8 +7166,9 @@ class Simulator:
                 opts.steady_state = bool(steady_state)
                 opts.steady_state_tol = ss_tol_value
                 opts.carry_sensitivities = bool(carry_sensitivities)
-                # Seed for random equal-priority event tie-breaking (GH #242).
-                # Inert unless the model has simultaneous equal-priority events.
+                # Seed of the run's event stream: random equal-priority event
+                # tie-breaking (GH #242) and the distrib draws of event
+                # assignments (issue #2351).
                 opts.event_seed = used_seed
                 eff_max_step = self._resolve_max_step(max_step)
                 if eff_max_step is not None:
@@ -7353,6 +7366,10 @@ class Simulator:
         )
         result._started_from = started_from
         result._start_state = start_state
+        if self._method == "ode" and core.events_draw:
+            # The seed a run continuing this state starts its event stream from
+            # (issue #2351); Model.reset() clears it.
+            self._model._event_seed_next = derived_seeds(used_seed, 2)[1]
         self._record_run(
             result,
             start_params,
@@ -7883,6 +7900,13 @@ class Simulator:
         # for any future hybrid path; the value is simply ignored when
         # method='ode' on the per-sim path.
         base_seed = _resolve_seed(seed) if self._method != "ode" else 0
+        # The rows' event streams (issue #2351): for a model that draws, derived
+        # from the seed as a stochastic batch's are; unset, or for a model
+        # without a draw (whose rows break ties as before), every row uses
+        # run()'s default.
+        seed_rows = self._method != "ode" or (seed is not None and self._model._core.events_draw)
+        if self._method == "ode" and seed_rows and seed is not None:
+            base_seed = _check_seed(seed)
 
         # Every row starts from the initial conditions (a clone's reset()), as
         # documented. Where the model is elsewhere, from a set_concentration or
@@ -7914,7 +7938,10 @@ class Simulator:
         # Each row's seed, derived from the base (issue #1365), before any row
         # runs, so a thread draws the same seed for a row as the sequential path.
         # An ODE row reads none.
-        row_seeds = derived_seeds(base_seed, n_sims) if self._method != "ode" else [0] * n_sims
+        if seed_rows:
+            row_seeds = derived_seeds(base_seed, n_sims)
+        else:
+            row_seeds = [_DEFAULT_EVENT_SEED] * n_sims
 
         def _run_one(i: int) -> Result:
             """Run simulation i (thread-safe, GIL released)."""
@@ -8834,12 +8861,15 @@ class Simulator:
         plus, minus = out
         return (plus - minus) / (2.0 * h), np.maximum(np.abs(plus), np.abs(minus))
 
-    def _capture_start_undo(self) -> tuple[np.ndarray, Any, bool, dict, dict | None]:
+    def _capture_start_undo(
+        self,
+    ) -> tuple[np.ndarray, Any, bool, dict, dict | None, int | None]:
         """What ``run(start="initial")``'s reset changes, to put back if the run
         raises before it has a result (issue #1701): the state, the carry-over
         :meth:`_capture_carryover_state` holds (which the reset clears), the SSA
         counts mark, the declared IC sensitivities the reset drops, and the
-        species set in the state (issue #2014)."""
+        species set in the state (issue #2014), and the ODE event stream's
+        next seed (issue #2351)."""
         core = self._model._core
         held = self._model._conc_set
         return (
@@ -8848,21 +8878,23 @@ class Simulator:
             bool(core.ssa_counts_stored),
             {k: dict(v) for k, v in self._model._declared_ic_sens.items()},
             None if held is None else dict(held),
+            getattr(self._model, "_event_seed_next", None),
         )
 
     def _undo_start_reset(
-        self, undo: tuple[np.ndarray, Any, bool, dict, dict | None] | None
+        self, undo: tuple[np.ndarray, Any, bool, dict, dict | None, int | None] | None
     ) -> None:
         """Put back what :meth:`_capture_start_undo` captured; no-op for ``None``."""
         if undo is None:
             return
-        state, carry, ssa_counts, declared, held = undo
+        state, carry, ssa_counts, declared, held, event_seed = undo
         core = self._model._core
         core.set_state(state)
         core.ssa_counts_stored = ssa_counts
         self._restore_carryover_state(carry)
         self._model._declared_ic_sens = declared
         self._model._conc_set = held
+        self._model._event_seed_next = event_seed
 
     def _capture_carryover_state(
         self, core: Any = None
@@ -9158,6 +9190,7 @@ class Simulator:
         # ...and so is the record of the run that left the state (issue #1701),
         # so a run after the scan is compared with the run before it.
         invocation_run_end = self._model._last_run_end
+        invocation_event_seed = getattr(self._model, "_event_seed_next", None)
 
         # Issue #196 — freeze the absolute tolerance at the invocation state,
         # before the first point moves the model. Passing the resolved value to
@@ -9242,8 +9275,16 @@ class Simulator:
                 )
 
         base_seed = _resolve_seed(seed) if self._method != "ode" else 0
-        # Point i's seed, derived from the base (issue #1365). An ODE point reads none.
-        scan_seeds = derived_seeds(base_seed, len(values)) if self._method != "ode" else []
+        # Point i's seed, derived from the base (issue #1365). An ODE point's
+        # seeds its event stream for a model that draws (issue #2351); unset,
+        # or for a model without a draw, every point takes the default, as
+        # run_batch's rows do.
+        if self._method != "ode":
+            scan_seeds = derived_seeds(base_seed, len(values))
+        elif seed is not None and self._model._core.events_draw:
+            scan_seeds = derived_seeds(_check_seed(seed), len(values))
+        else:
+            scan_seeds = [_DEFAULT_EVENT_SEED] * len(values)
 
         results: list[Result] = []
         try:
@@ -9353,7 +9394,7 @@ class Simulator:
                         scan_atol,
                         self._freeze_atol(atol, scan_rtol, where="parameter_scan(atol=...)"),
                     )
-                point_seed = None if self._method == "ode" else scan_seeds[i]
+                point_seed = scan_seeds[i] if scan_seeds else None
                 try:
                     result = self.run(
                         t_span=t_span,
@@ -9406,6 +9447,7 @@ class Simulator:
             self._model._conc_set = None if invocation_held is None else dict(invocation_held)
             self._current_time = invocation_time
             self._model._last_run_end = invocation_run_end
+            self._model._event_seed_next = invocation_event_seed
             self._restore_carryover_state(invocation_sens)
             self._recreate_interactive_sim()
 
@@ -9609,6 +9651,8 @@ class Simulator:
                     opts.codegen_so_path = self._codegen_so_path
                 if self._codegen_c_source:
                     opts.codegen_c_source = self._codegen_c_source
+                # The row's event stream (issue #2351), as run() seeds its own.
+                opts.event_seed = row_seed
                 # This row's own discontinuity crossings, for the same reason the
                 # switch times below are detected on the clone (issue #305).
                 covered = self._apply_crossing_stops(opts, t_span[0], t_span[1], model=clone)
@@ -9713,7 +9757,7 @@ class Simulator:
             raise SimulationError(f"Batch simulation {index} failed: {e}") from e
 
         result = Result(core_result)
-        if self._method != "ode":
+        if self._method != "ode" or clone._core.events_draw:
             result._seed = row_seed
         if self._method in ("ssa", "psa"):
             # run() and run_replicates warn per result; a batch row rounded or
@@ -13780,6 +13824,10 @@ class Simulator:
         kept = getattr(self._sim, "trajectory_clamp_kept", None)
         if kept is not None:
             snap["clamp_kept"] = kept()
+        # ...and where the ODE event stream of a model that draws goes on
+        # from (issue #2351), so a step from the restored state draws again
+        # what it drew.
+        snap["event_seed_next"] = getattr(self._model, "_event_seed_next", None)
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
             "Snapshot captured at t=%.6g",
@@ -13840,6 +13888,8 @@ class Simulator:
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.
         self._model._core.set_event_carry_state(snapshot.get("events"))
+        if "event_seed_next" in snapshot:
+            self._model._event_seed_next = snapshot["event_seed_next"]
         # ...and the model's clock, at which get_concentration reads a
         # compartment an assignment rule sizes (issue #1754).
         self._model._core.current_time = snapshot.get("clock", snapshot["current_time"])

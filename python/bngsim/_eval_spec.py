@@ -449,7 +449,8 @@ class EvaluationSpec:
         # at the seed, so Result.seed is the spec's, and the leg before it at
         # the second seed derived from it. An unseeded stochastic spec draws
         # its seed first, so the seed it reports reruns both legs; an unseeded
-        # ODE spec keeps the fixed event seed on both.
+        # ODE spec leaves both to run(): the fixed event seed, which the output
+        # leg of a model that draws continues from the leg before (#2351).
         seed = self.seed
         if seed is None and sim.method != "ode":
             seed = _resolve_seed(None)

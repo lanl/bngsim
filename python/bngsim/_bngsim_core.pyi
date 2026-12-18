@@ -958,6 +958,9 @@ class NetworkModel:
         Per event, the compartment whose piecewise assignment-rule size jumps where the event rescales its concentrations (issue #1054), or '' for an event of the model's own. n_events counts both.
         """
     @property
+    def events_draw(self) -> bool:
+        ...
+    @property
     def function_eval_expressions(self) -> list[str]:
         """
         Per-function evaluation expression, parallel to ``function_names``. Empty where the value is computed from the declared expression, which is every function the issue #333 zero-base logarithm guard did not rewrite.

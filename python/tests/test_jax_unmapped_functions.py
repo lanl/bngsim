@@ -89,8 +89,10 @@ def test_the_constants_and_the_bare_clock(expr, want):
 def test_every_reserved_name_translates_or_is_one_of_the_refused():
     """The refused list is measured against the engine's own, not written from
     memory: every reserved constant translates, and of the reserved functions
-    exactly these seven are refused. `time` and `if` are rewritten structurally
-    and covered above and in the #564 file."""
+    exactly these seven are refused, with the twelve distrib draws (issue
+    #2351), which only an event assignment may call, so no rate law holds one.
+    `time` and `if` are rewritten structurally and covered above and in the
+    #564 file."""
     import bngsim
 
     names = bngsim.reserved_names()
@@ -102,7 +104,14 @@ def test_every_reserved_name_translates_or_is_one_of_the_refused():
             _t(f"{fn}(B)")
         except ValueError:
             refused.add(fn)
-    assert refused == {"erf", "erfc", "tgamma", "clamp", "avg", "sum", "mratio"}
+    draws = {
+        "distrib_" + name
+        for name in (
+            "normal", "uniform", "bernoulli", "binomial", "cauchy", "chisquare",
+            "exponential", "gamma", "laplace", "lognormal", "poisson", "rayleigh",
+        )
+    }  # fmt: skip
+    assert refused == {"erf", "erfc", "tgamma", "clamp", "avg", "sum", "mratio"} | draws
 
 
 @pytest.mark.parametrize(

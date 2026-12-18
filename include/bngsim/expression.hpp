@@ -9,6 +9,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -207,6 +208,24 @@ class ExprTkEvaluator : public ExpressionEvaluator {
     // Must be called after construction, before compiling time-dependent expressions.
     void set_time_ptr(double *time_addr);
 
+    // ─── Draws (issue #2351) ─────────────────────────────────────────────
+    //
+    // The SBML distrib functions, `distrib_normal(mean, stdev)` and the eleven
+    // others (expression.cpp, "SBML distrib draws"), draw from the stream a run
+    // keeps for its events. compile() refuses a call of one: only an event
+    // assignment, compiled with compile_event_assignment(), may draw, because
+    // only there does a run evaluate the expression once per firing with that
+    // stream at hand.
+    int compile_event_assignment(const std::string &expr);
+
+    // Whether compiled expression `expr_id` calls a `distrib_*` function. Read
+    // from the cached text, so a clone answers as the original does.
+    bool draws(int expr_id) const;
+
+    // The stream a draw takes its numbers from: a simulator's event stream for
+    // the length of a run, and nullptr outside one, where a draw throws.
+    void set_event_rng(std::mt19937_64 *rng);
+
     // Stop (or resume) reporting a builtin's non-finite value on stderr. Set
     // around evaluations at times the caller chose rather than the run reached.
     void set_nonfinite_warnings_muted(bool muted);
@@ -237,8 +256,9 @@ class ExprTkEvaluator : public ExpressionEvaluator {
 
     // compile_preprocessed() compiles text ExprTk reads as it is: what
     // compile() compiled before (preprocessed_expr), or text built from it.
-    // It asks no printer.
-    int compile_preprocessed(const std::string &preprocessed_expr);
+    // It asks no printer. `allow_draws` compiles it as an event assignment
+    // (issue #2351): NetworkModel::clone() passes draws() of the original.
+    int compile_preprocessed(const std::string &preprocessed_expr, bool allow_draws = false);
 
     // compile_preprocessed(), but where the text computes one parenthesised
     // subexpression in more than one place, it is computed once (issue

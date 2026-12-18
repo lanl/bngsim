@@ -44,7 +44,9 @@ Example
 
 Advancing a model step-wise through the kernel reproduces a single standalone
 ``Simulator.run`` over the same horizon (to integrator tolerance); see
-``python/tests/test_kernel.py``.
+``python/tests/test_kernel.py``. The exception is a model whose events draw
+(``distrib_*``, issue #2351): each step draws anew from its own seed, so the
+draws differ from one run's.
 """
 
 from __future__ import annotations
@@ -223,8 +225,10 @@ class ReactionKernel:
             which is all an orchestrator needs and keeps recording cheap; the
             full sub-step trajectory is available via :attr:`last_result`.
         seed : int, optional
-            Random seed for stochastic backends (``ssa`` / ``psa``). Ignored
-            by ``ode``. ``None`` draws a fresh seed each step.
+            Random seed for stochastic backends (``ssa`` / ``psa``); ``None``
+            draws a fresh seed each step. For ``ode`` it seeds the event stream
+            (equal-priority tie-breaking and ``distrib_*`` draws in event
+            assignments); ``None`` continues the stream from the last step.
         **run_kwargs
             Forwarded to ``Simulator.run_until`` (e.g. ``rtol``, ``atol``,
             ``max_steps``).

@@ -148,6 +148,10 @@ class Model:
         "_codegen_c_source",
         "_codegen_attachment",
         "_codegen_for_sens",
+        # The seed an ODE run continuing this state starts its event stream
+        # from (issue #2351); unset until an ODE run of a model that draws,
+        # cleared by reset().
+        "_event_seed_next",
         "_codegen_sec",
         "_codegen_cache_hit",
         "_codegen_sens_decline",
@@ -347,6 +351,9 @@ class Model:
         # False for all-Elementary models and for legitimate FD fallbacks, which
         # would make a non-differentiable model re-run SymPy on every solve.
         self._jac_attempted: bool = False
+        # The seed an ODE run continuing this state starts its event stream from
+        # (issue #2351); None until an ODE run of a model that draws.
+        self._event_seed_next: int | None = None
         # Issues #506/#538: why the attempt declined, {"kind", "reason", ...}, for
         # analytical_jacobian_status and analytical_jacobian_decline.
         self._jac_decline: dict | None = None
@@ -1937,6 +1944,8 @@ class Model:
         # from another time continues that run as the original's would. Shared,
         # not copied: the vector is read-only, and the record is only replaced.
         m._last_run_end = self._last_run_end
+        # A clone continues the original's event stream (issue #2351).
+        m._event_seed_next = getattr(self, "_event_seed_next", None)
         # A copy all the way down: a BioModels listing is a list of dicts.
         m._source = copy.deepcopy(self._source)
         m._source_text = self._source_text
@@ -2530,6 +2539,8 @@ class Model:
         parameter's value as of now (issue #79).
         """
         self._core.reset()
+        # A run from here starts the ODE event stream again (issue #2351).
+        self._event_seed_next = None
         # Wholesale IC change: any declared ∂x(0)/∂θ described the assignment this
         # just discarded (issue #111).
         self._declared_ic_sens.clear()

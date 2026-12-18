@@ -10334,6 +10334,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         : impl_(impl), cvode_mem_(cvode_mem), ctx_(ctx), plan_(plan), t_start_(t_start),
           t_end_(t_end), rtol_(rtol), atol_(atol), atol_v_(atol_v), ns_(impl.model.n_species()),
           n_events_(impl.model.n_events()), sens_active_(sens_active), event_rng_(opts.event_seed),
+          draw_binding_(impl.model, event_rng_),
           trigger_was_true(static_cast<std::size_t>(n_events_), false),
           trigger_changed_at(static_cast<std::size_t>(n_events_),
                              -std::numeric_limits<double>::infinity()),
@@ -11773,6 +11774,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     bool sens_active_ = false;
     const std::vector<double> *branches_ = nullptr;
     std::mt19937_64 event_rng_;
+    // A draw in an event assignment takes its number from event_rng_, as on
+    // run()'s loop (issue #2351), for as long as this runtime lives: the
+    // whole of a held run, plain or with columns. Declared after event_rng_,
+    // so it is bound to a stream that exists and let go before the stream is.
+    EventRngBinding draw_binding_;
     std::vector<bool> trigger_was_true;
     std::vector<double> trigger_changed_at;
     // Where each trigger last fell on what a batch of events wrote, or at a
@@ -12461,6 +12467,13 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     const int n_sens = sens.n_total;
     if (n_sens == 0) {
         return;
+    }
+    // Issue #2351: the Python guard (event_sensitivity_unsupported_reason)
+    // refuses this first; a caller of the engine that skips it is refused here.
+    if (model.events_draw()) {
+        throw std::runtime_error(
+            "Sensitivities: an event assignment draws a random number (a distrib_* "
+            "function), which has no derivative with respect to a parameter.");
     }
 
     // Aliases onto `sens`: every array below backs a raw pointer handed to
@@ -27577,6 +27590,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // to the old lowest-index behavior; a model WITH ties is reproducible for a
     // fixed opts.event_seed (default fixed → deterministic out of the box).
     std::mt19937_64 event_rng(opts.event_seed);
+    // A draw in an event assignment takes its number from the same stream
+    // (issue #2351), so a model without one runs exactly as before.
+    EventRngBinding event_rng_binding(model, event_rng);
 
     // ─── Chatter guard state (GH #95) ────────────────────────────────────────
     // event_dormant[i] != 0 suppresses event i's trigger root (see

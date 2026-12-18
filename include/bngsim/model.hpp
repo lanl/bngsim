@@ -1322,6 +1322,13 @@ class NetworkModel {
                                             const std::vector<double> &times,
                                             double shift = 0.0) const;
 
+    // ─── Draws in event assignments (issue #2351) ────────────────────────────
+    // Whether an event assignment calls a `distrib_*` function.
+    bool events_draw() const;
+    // Hand the evaluator the stream a run keeps for its events (nullptr: none).
+    // SSA, PSA and ODE set it for the length of a run and clear it after.
+    void set_event_rng(std::mt19937_64 *rng);
+
     // ─── Expression evaluator access ─────────────────────────────────────────
     ExpressionEvaluator &evaluator();
 
@@ -1474,6 +1481,22 @@ class NetworkModel {
     /// and the state-dependent-trigger classification both read it, so the two
     /// cannot disagree about what makes a trigger state-dependent.
     bool is_state_address(const double *addr) const;
+};
+
+// Hands `model`'s evaluator a run's event stream for the life of the object, so
+// a draw in an event assignment takes its number from it, and takes it back
+// when the run ends, however it ends (issue #2351).
+class EventRngBinding {
+  public:
+    EventRngBinding(NetworkModel &model, std::mt19937_64 &rng) : model_(model) {
+        model_.set_event_rng(&rng);
+    }
+    ~EventRngBinding() { model_.set_event_rng(nullptr); }
+    EventRngBinding(const EventRngBinding &) = delete;
+    EventRngBinding &operator=(const EventRngBinding &) = delete;
+
+  private:
+    NetworkModel &model_;
 };
 
 } // namespace bngsim

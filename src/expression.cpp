@@ -39,12 +39,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -1216,6 +1218,427 @@ template <typename T> struct TimeFunction : public exprtk::ifunction<T> {
     T operator()() override { return time_ptr ? static_cast<T>(*time_ptr) : T(0); }
 };
 
+// ─── SBML distrib draws (issue #2351) ────────────────────────────────────────
+//
+// The twelve functions of the SBML Level 3 Distributions package (Version 1,
+// Release 1, Table 1), named `distrib_<name>` as BNG3's SBML reader writes
+// them. A call draws a random number from the stream a run keeps for its events
+// (the one SSA, PSA and ODE already draw from to break a tie between
+// simultaneous events), which the simulator hands the evaluator for the length
+// of the run (set_event_rng). So a draw is legal only where a run evaluates the
+// expression once per firing, with that stream at hand: an event assignment.
+// The functions live in a symbol table of their own (Impl::draw_table) that an
+// expression is compiled against only when it is an event assignment
+// (compile_event_assignment), so a call anywhere else does not compile: the
+// refusal holds whatever the text looks like, and compile() names the function
+// in its error where it can find it (drawn_function_in).
+//
+// Arguments, as the specification defines them. Two more than a function's own
+// truncate it to [min, max): `min` is inclusive, `max` is exclusive for the
+// continuous distributions and inclusive for binomial and poisson, and either
+// may be infinite. One-argument cauchy and laplace take the scale, with
+// location 0. lognormal(mean, stdev) is exp of normal(mean, stdev), the mean
+// and standard deviation of the underlying normal.
+//
+// A draw comes from the <random> distribution of the same name where the
+// standard library has one, and from the inverse CDF of a uniform draw where it
+// does not (laplace, rayleigh). A truncated draw is drawn again until it falls
+// in its bounds. The C++ standard fixes the engine's output but not how a
+// distribution turns it into a value, so equal seeds give equal draws on one
+// build, not across standard libraries.
+//
+// Arguments outside a distribution's domain (a negative standard deviation, a
+// probability above 1, a non-integer number of trials, bounds that hold no
+// value), and a draw that is not finite, throw, naming the call: the run is
+// refused rather than handed a NaN or an infinity.
+
+namespace {
+
+enum class Distrib {
+    Normal,
+    Uniform,
+    Bernoulli,
+    Binomial,
+    Cauchy,
+    Chisquare,
+    Exponential,
+    Gamma,
+    Laplace,
+    Lognormal,
+    Poisson,
+    Rayleigh,
+};
+
+struct DistribSpec {
+    const char *name;
+    Distrib kind;
+    // ExprTk parameter sequences, one per argument count the specification
+    // allows ("T" is one scalar). ExprTk refuses any other count at compile.
+    const char *sequences;
+    // The arguments of the untruncated form; a call with two more is
+    // truncated. cauchy and laplace also take one, the scale.
+    std::size_t own_args;
+    bool discrete;
+};
+
+constexpr DistribSpec kDistribSpecs[] = {
+    {"distrib_normal", Distrib::Normal, "TT|TTTT", 2, false},
+    {"distrib_uniform", Distrib::Uniform, "TT", 2, false},
+    {"distrib_bernoulli", Distrib::Bernoulli, "T", 1, true},
+    {"distrib_binomial", Distrib::Binomial, "TT|TTTT", 2, true},
+    {"distrib_cauchy", Distrib::Cauchy, "T|TT|TTTT", 2, false},
+    {"distrib_chisquare", Distrib::Chisquare, "T|TTT", 1, false},
+    {"distrib_exponential", Distrib::Exponential, "T|TTT", 1, false},
+    {"distrib_gamma", Distrib::Gamma, "TT|TTTT", 2, false},
+    {"distrib_laplace", Distrib::Laplace, "T|TT|TTTT", 2, false},
+    {"distrib_lognormal", Distrib::Lognormal, "TT|TTTT", 2, false},
+    {"distrib_poisson", Distrib::Poisson, "T|TTT", 1, true},
+    {"distrib_rayleigh", Distrib::Rayleigh, "T|TTT", 1, false},
+};
+
+// The first `distrib_*` function `text` calls, or nullptr: a name standing as
+// a whole identifier with a bracket after it. ExprTk's strings ('...') and
+// comments (#, // and /* */) are skipped, and a number is read as ExprTk reads
+// one, so `2distrib_normal(0, 1)` (two times a draw) is found. A name for
+// which `is_own` holds is the model's own symbol, read with a bracket, not a
+// draw.
+const char *drawn_function_in(const std::string &text,
+                              const std::function<bool(const std::string &)> &is_own = {}) {
+    auto is_digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
+    auto starts = [](char c) {
+        return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    auto continues = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '.';
+    };
+    const std::size_t n = text.size();
+    // Past the blanks and comments from `i`.
+    auto skip_gap = [&](std::size_t i) {
+        while (i < n) {
+            if (std::isspace(static_cast<unsigned char>(text[i])) != 0) {
+                ++i;
+            } else if (text[i] == '#' || text.compare(i, 2, "//") == 0) {
+                const std::size_t eol = text.find('\n', i);
+                i = eol == std::string::npos ? n : eol + 1;
+            } else if (text.compare(i, 2, "/*") == 0) {
+                const std::size_t close = text.find("*/", i + 2);
+                i = close == std::string::npos ? n : close + 2;
+            } else {
+                break;
+            }
+        }
+        return i;
+    };
+    std::size_t i = 0;
+    while ((i = skip_gap(i)) < n) {
+        const char c = text[i];
+        if (c == '\'') {
+            const std::size_t close = text.find('\'', i + 1);
+            i = close == std::string::npos ? n : close + 1;
+        } else if (is_digit(c) || (c == '.' && i + 1 < n && is_digit(text[i + 1]))) {
+            // digits [. digits] [e|E [+|-] digits]
+            while (i < n && is_digit(text[i])) {
+                ++i;
+            }
+            if (i < n && text[i] == '.') {
+                ++i;
+                while (i < n && is_digit(text[i])) {
+                    ++i;
+                }
+            }
+            if (i < n && (text[i] == 'e' || text[i] == 'E')) {
+                std::size_t j = i + 1;
+                if (j < n && (text[j] == '+' || text[j] == '-')) {
+                    ++j;
+                }
+                if (j < n && is_digit(text[j])) {
+                    i = j;
+                    while (i < n && is_digit(text[i])) {
+                        ++i;
+                    }
+                }
+            }
+        } else if (starts(c)) {
+            const std::size_t start = i;
+            while (i < n && continues(text[i])) {
+                ++i;
+            }
+            const std::size_t after = skip_gap(i);
+            if (after < n && text[after] == '(') {
+                const std::string word = text.substr(start, i - start);
+                for (const DistribSpec &spec : kDistribSpecs) {
+                    if (word == spec.name && !(is_own && is_own(word))) {
+                        return spec.name;
+                    }
+                }
+            }
+        } else {
+            ++i;
+        }
+    }
+    return nullptr;
+}
+
+// A truncated draw is drawn again at most this many times before the call is
+// refused for bounds that hold too little of the distribution. A draw takes
+// tens of nanoseconds, so the refusal comes within a fraction of a second.
+constexpr int kDistribMaxTries = 1000000;
+
+// 2^53, the largest count a double holds with every whole number below it:
+// the Poisson rate's bound.
+constexpr double kDistribMaxWhole = 9007199254740992.0;
+// 2^48: the gamma sampler's spread is 1% too wide by a shape of 2^52 and 10%
+// at 2^53, and sound at 2^48; binomial trials split by two gamma draws.
+constexpr double kDistribMaxShape = 281474976710656.0;
+
+// A binomial(n, p) draw by Knuth's recursion (TAOCP vol. 2, 3.4.1, F): the
+// a-th smallest of n uniforms is Y ~ beta(a, n + 1 - a); the count below p is
+// binomial(a - 1, p/Y) if Y >= p, and a + binomial(n - a, (p - Y)/(1 - Y))
+// otherwise. Each step halves n, and from 64 down the uniforms are counted.
+// Not std::binomial_distribution: libc++'s finds its mode's probability from
+// differences of lgamma, and past ~1e6 trials it sometimes walks n/2 steps and
+// returns 0 (about 3 draws in 1000 at 2^40 trials, p = 1/2).
+double binomial_draw(double n, double p, std::mt19937_64 &rng) {
+    double count = 0.0;
+    while (n > 64.0) {
+        const double a = std::floor(n / 2.0) + 1.0;
+        const double b = n - a + 1.0;
+        const double ga = std::gamma_distribution<double>(a, 1.0)(rng);
+        const double gb = std::gamma_distribution<double>(b, 1.0)(rng);
+        const double y = ga / (ga + gb);
+        if (y >= p) {
+            n = a - 1.0;
+            p = p / y;
+        } else {
+            count += a;
+            n = b - 1.0;
+            p = (p - y) / (1.0 - y);
+        }
+    }
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    for (int i = 0; i < static_cast<int>(n); ++i) {
+        count += uniform(rng) < p ? 1.0 : 0.0;
+    }
+    return count;
+}
+
+std::string distrib_call(const DistribSpec &spec, const std::vector<double> &a) {
+    std::string s = std::string(spec.name) + "(";
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        s += (i ? ", " : "") + mratio_arg(a[i]);
+    }
+    return s + ")";
+}
+
+double draw_distrib(const DistribSpec &spec, const std::vector<double> &a, std::mt19937_64 &rng) {
+    const std::size_t n = a.size();
+    const bool truncated = n == spec.own_args + 2;
+    const std::size_t own = truncated ? n - 2 : n;
+    auto refuse = [&](const std::string &why) {
+        return std::runtime_error(distrib_call(spec, a) + ": " + why);
+    };
+    for (std::size_t i = 0; i < own; ++i) {
+        if (!std::isfinite(a[i])) {
+            throw refuse("its arguments must be finite");
+        }
+    }
+    auto uniform01 = [&rng]() { return std::uniform_real_distribution<double>(0.0, 1.0)(rng); };
+    std::function<double()> one;
+    switch (spec.kind) {
+    case Distrib::Normal:
+    case Distrib::Lognormal: {
+        const double mean = a[0], sd = a[1];
+        if (sd < 0.0) {
+            throw refuse("the standard deviation must not be negative");
+        }
+        const bool log = spec.kind == Distrib::Lognormal;
+        if (sd == 0.0) {
+            one = [mean, log]() { return log ? std::exp(mean) : mean; };
+        } else if (log) {
+            one = [&rng, mean, sd]() { return std::lognormal_distribution<double>(mean, sd)(rng); };
+        } else {
+            one = [&rng, mean, sd]() { return std::normal_distribution<double>(mean, sd)(rng); };
+        }
+        break;
+    }
+    case Distrib::Uniform: {
+        const double lo = a[0], hi = a[1];
+        if (lo > hi) {
+            throw refuse("min must not be greater than max");
+        }
+        one = [&rng, lo, hi]() {
+            return lo == hi ? lo : std::uniform_real_distribution<double>(lo, hi)(rng);
+        };
+        break;
+    }
+    case Distrib::Bernoulli: {
+        const double p = a[0];
+        if (p < 0.0 || p > 1.0) {
+            throw refuse("the probability must be in [0, 1]");
+        }
+        one = [&rng, p]() { return std::bernoulli_distribution(p)(rng) ? 1.0 : 0.0; };
+        break;
+    }
+    case Distrib::Binomial: {
+        const double trials = a[0], p = a[1];
+        if (trials < 0.0 || trials != std::floor(trials) || trials > kDistribMaxShape) {
+            throw refuse("the number of trials must be a whole number from 0 to 2^48");
+        }
+        if (p < 0.0 || p > 1.0) {
+            throw refuse("the probability of success must be in [0, 1]");
+        }
+        one = [&rng, trials, p]() { return binomial_draw(trials, p, rng); };
+        break;
+    }
+    case Distrib::Cauchy:
+    case Distrib::Laplace: {
+        const double location = own == 1 ? 0.0 : a[0];
+        const double scale = own == 1 ? a[0] : a[1];
+        if (!(scale > 0.0)) {
+            throw refuse("the scale must be positive");
+        }
+        if (spec.kind == Distrib::Cauchy) {
+            one = [&rng, location, scale]() {
+                return std::cauchy_distribution<double>(location, scale)(rng);
+            };
+        } else {
+            // Inverse CDF: F(x) = exp((x - location)/scale)/2 below the
+            // location, 1 - exp(-(x - location)/scale)/2 from it up. u = 0
+            // would give -inf, so it is drawn again.
+            one = [uniform01, location, scale]() {
+                double u = uniform01();
+                while (u == 0.0) {
+                    u = uniform01();
+                }
+                return u < 0.5 ? location + scale * std::log(2.0 * u)
+                               : location - scale * std::log(2.0 * (1.0 - u));
+            };
+        }
+        break;
+    }
+    case Distrib::Chisquare: {
+        const double dof = a[0];
+        // Past 2^48 the sampler's spread is wrong; past ~1e307 it never returns.
+        if (!(dof > 0.0) || dof > kDistribMaxShape) {
+            throw refuse("the degrees of freedom must be positive, at most 2^48");
+        }
+        one = [&rng, dof]() { return std::chi_squared_distribution<double>(dof)(rng); };
+        break;
+    }
+    case Distrib::Exponential: {
+        const double rate = a[0];
+        if (!(rate > 0.0)) {
+            throw refuse("the rate must be positive");
+        }
+        one = [&rng, rate]() { return std::exponential_distribution<double>(rate)(rng); };
+        break;
+    }
+    case Distrib::Gamma: {
+        const double shape = a[0], scale = a[1];
+        // Past 2^48 the sampler's spread is wrong; past ~1e307 it never returns.
+        if (!(shape > 0.0) || !(scale > 0.0) || shape > kDistribMaxShape) {
+            throw refuse("the shape and the scale must be positive, the shape at most 2^48");
+        }
+        one = [&rng, shape, scale]() { return std::gamma_distribution<double>(shape, scale)(rng); };
+        break;
+    }
+    case Distrib::Poisson: {
+        const double rate = a[0];
+        // 2^53: past it a double no longer holds every whole number, and past
+        // 2^63 the draw no longer fits the sampler's integer type.
+        if (rate < 0.0 || rate > kDistribMaxWhole) {
+            throw refuse("the rate must be from 0 to 2^53");
+        }
+        one = [&rng, rate]() {
+            return rate == 0.0
+                       ? 0.0
+                       : static_cast<double>(std::poisson_distribution<long long>(rate)(rng));
+        };
+        break;
+    }
+    case Distrib::Rayleigh: {
+        const double scale = a[0];
+        if (!(scale > 0.0)) {
+            throw refuse("the scale must be positive");
+        }
+        // Inverse CDF: F(x) = 1 - exp(-x^2/(2 scale^2)); 1 - u is in (0, 1].
+        one = [uniform01, scale]() {
+            return scale * std::sqrt(-2.0 * std::log(1.0 - uniform01()));
+        };
+        break;
+    }
+    }
+    if (!truncated) {
+        const double x = one();
+        if (!std::isfinite(x)) {
+            // A bounded distribution whose arguments overflow a double, such
+            // as uniform(-1e308, 1e308) or lognormal(1000, 1).
+            throw refuse("the draw is not a finite number");
+        }
+        return x;
+    }
+    const double lo = a[n - 2], hi = a[n - 1];
+    if (std::isnan(lo) || std::isnan(hi)) {
+        throw refuse("min and max must not be NaN");
+    }
+    if (spec.discrete) {
+        if (!(std::ceil(lo) <= std::floor(hi))) {
+            throw refuse("[min, max] must hold a whole number");
+        }
+    } else if (!(lo < hi)) {
+        throw refuse("min must be less than max");
+    }
+    for (int tries = 0; tries < kDistribMaxTries; ++tries) {
+        const double x = one();
+        if (!std::isfinite(x)) {
+            throw refuse("the draw is not a finite number");
+        }
+        if (x >= lo && (spec.discrete ? x <= hi : x < hi)) {
+            return x;
+        }
+    }
+    throw refuse("no draw in " + std::to_string(kDistribMaxTries) +
+                 " fell between min and max, which hold too little of the distribution");
+}
+
+// The function ExprTk calls for one `distrib_*` name. `rng` points at the
+// evaluator's slot for the run's event stream (Impl::event_rng).
+template <typename T> struct DistribFunction : public exprtk::igeneric_function<T> {
+    using parameter_list_t = typename exprtk::igeneric_function<T>::parameter_list_t;
+    using generic_type = typename exprtk::igeneric_function<T>::generic_type;
+    using scalar_t = typename generic_type::scalar_view;
+
+    const DistribSpec &spec;
+    std::mt19937_64 *const *rng;
+
+    DistribFunction(const DistribSpec &s, std::mt19937_64 *const *slot)
+        : exprtk::igeneric_function<T>(s.sequences), spec(s), rng(slot) {
+        // Every call draws anew: ExprTk folds a call with constant arguments
+        // to its value only where the function has no side effects.
+        exprtk::igeneric_function<T>::has_side_effects() = true;
+    }
+
+    // A function of one parameter sequence is called with the arguments...
+    T operator()(parameter_list_t params) override { return draw(params); }
+    // ...and one of several ('|') with the index of the sequence matched too.
+    T operator()(const std::size_t &, parameter_list_t params) override { return draw(params); }
+
+    T draw(parameter_list_t params) {
+        std::vector<double> args(params.size());
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            args[i] = static_cast<double>(scalar_t(params[i])());
+        }
+        if (*rng == nullptr) {
+            throw std::runtime_error(distrib_call(spec, args) +
+                                     ": a draw takes its number from a running simulation's "
+                                     "event stream, and none is running");
+        }
+        return static_cast<T>(draw_distrib(spec, args, **rng));
+    }
+};
+
+} // namespace
+
 // Adapter for std::function-based custom functions (0-3 args). The
 // user-supplied function name is stored so the warning message can
 // identify the offender — define_function() copies it from the
@@ -1461,6 +1884,20 @@ struct ExprTkEvaluator::Impl {
     TgammaFunction<double> tgamma_func;
     TimeFunction<double> time_func;
 
+    // The distrib draws (issue #2351), in a table of their own that only an
+    // event assignment is compiled against, and the slot for the run's event
+    // stream they draw from (nullptr outside a run).
+    std::mt19937_64 *event_rng = nullptr;
+    std::vector<std::unique_ptr<DistribFunction<double>>> draw_funcs;
+    // Built on the first text that calls a draw: most models never do, and
+    // building it with the built-ins made every evaluator, and so every
+    // clone, measurably slower to construct.
+    std::unique_ptr<SymbolTable> draw_table;
+    // Set by compile_event_assignment() for the one compile it makes.
+    bool draws_allowed = false;
+    // The ids of the compiled expressions that call a draw.
+    std::unordered_set<int> drawing_expressions;
+
     // User-registered custom functions (owned, heap-allocated)
     std::vector<std::unique_ptr<exprtk::ifunction<double>>> user_functions;
 
@@ -1689,7 +2126,43 @@ struct ExprTkEvaluator::Impl {
         symbol_table.add_function("time", time_func);
     }
 
+    // The distrib draws (issue #2351), registered on first use.
+    SymbolTable &draws() {
+        if (!draw_table) {
+            auto table = std::make_unique<SymbolTable>();
+            for (const DistribSpec &spec : kDistribSpecs) {
+                draw_funcs.push_back(std::make_unique<DistribFunction<double>>(spec, &event_rng));
+                if (!table->add_function(spec.name, *draw_funcs.back())) {
+                    throw std::logic_error(std::string("ExprTk refused the draw ") + spec.name);
+                }
+            }
+            draw_table = std::move(table);
+        }
+        return *draw_table;
+    }
+
+    // Issue #2351: a model symbol (a parameter, species, observable or
+    // function) named like a draw is the model's own, read with a bracket.
+    std::function<bool(const std::string &)> own_symbol() const {
+        return [this](const std::string &name) { return symbol_table.symbol_exists(name, false); };
+    }
+
+    static bool is_draw(const std::string &name) {
+        for (const DistribSpec &spec : kDistribSpecs) {
+            if (name == spec.name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Impl() { init_builtins(); }
+
+    // Whether `name` is a function this evaluator can call: a built-in, a
+    // model's, or a draw.
+    bool has_function(const std::string &name) const {
+        return symbol_table.get_function(name) != nullptr || is_draw(name);
+    }
 
     // Build the parser on demand. An evaluator that never compiles anything —
     // every discarded default-constructed one on the clone path, and every
@@ -1731,9 +2204,7 @@ struct ExprTkEvaluator::Impl {
             return impl.scalar_variable_names.count(name) != 0;
         }
         std::string key(const std::string &name) const override { return impl.remap_token(name); }
-        bool is_function(const std::string &name) const override {
-            return impl.symbol_table.get_function(name) != nullptr;
-        }
+        bool is_function(const std::string &name) const override { return impl.has_function(name); }
     };
 };
 
@@ -2003,7 +2474,26 @@ void ExprTkEvaluator::print_ahead(const std::vector<const std::string *> &texts)
 
 void ExprTkEvaluator::forget_ahead() { impl_->ahead.clear(); }
 
+// A draw where only an event assignment may make one (issue #2351).
+static std::string draw_refusal(const char *name, const std::string &expr) {
+    return std::string("'") + name +
+           "' draws a random number, and only an event assignment may call it: an "
+           "expression anywhere else (a rate law, a function, an initial value, a rule, or "
+           "an event's trigger, delay or priority) is evaluated as often as the solver "
+           "needs, so it has no one value to draw. It is called in '" +
+           expr + "'.";
+}
+
 int ExprTkEvaluator::compile(const std::string &expr) {
+    // Issue #2351. Named here; without it the draw still would not compile,
+    // because compile_preprocessed() registers the draws' table only for an
+    // event assignment.
+    if (!impl_->draws_allowed) {
+        if (const char *drawn = drawn_function_in(expr, impl_->own_symbol())) {
+            throw std::runtime_error(draw_refusal(drawn, expr));
+        }
+    }
+
     // The printer's text, compiled as it is: the tree has read the names, the
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
@@ -2051,10 +2541,8 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     // Read from the text as written, so the refusal quotes it: no rewrite above
     // turns a call into anything else or anything else into a call, and none
     // puts a bracket after a call (exact_literals writes the `*` before one).
-    const std::string call =
-        expr_compat::call_before_bracket(expr, [this](const std::string &name) {
-            return impl_->symbol_table.get_function(name) != nullptr;
-        });
+    const std::string call = expr_compat::call_before_bracket(
+        expr, [this](const std::string &name) { return impl_->has_function(name); });
     if (!call.empty()) {
         throw std::runtime_error(expr_compat::bracket_after_call_error(expr, call));
     }
@@ -2063,9 +2551,35 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     return compile_preprocessed(preprocessed);
 }
 
-int ExprTkEvaluator::compile_preprocessed(const std::string &preprocessed_expr) {
+int ExprTkEvaluator::compile_event_assignment(const std::string &expr) {
+    struct Allow {
+        bool &flag;
+        explicit Allow(bool &f) : flag(f) { flag = true; }
+        ~Allow() { flag = false; }
+        Allow(const Allow &) = delete;
+        Allow &operator=(const Allow &) = delete;
+    } allow{impl_->draws_allowed};
+    return compile(expr);
+}
+
+bool ExprTkEvaluator::draws(int expr_id) const {
+    return impl_->drawing_expressions.count(expr_id) != 0;
+}
+
+void ExprTkEvaluator::set_event_rng(std::mt19937_64 *rng) { impl_->event_rng = rng; }
+
+int ExprTkEvaluator::compile_preprocessed(const std::string &preprocessed_expr, bool allow_draws) {
     Impl::Expression expression;
     expression.register_symbol_table(impl_->symbol_table);
+    // The draws' table only for an event assignment that calls one: anywhere
+    // else a draw is then an undefined symbol, so a call the refusal in
+    // compile() did not see still cannot compile.
+    const bool draws_allowed = allow_draws || impl_->draws_allowed;
+    const bool calls_draw =
+        draws_allowed && drawn_function_in(preprocessed_expr, impl_->own_symbol()) != nullptr;
+    if (calls_draw) {
+        expression.register_symbol_table(impl_->draws());
+    }
 
     // No lock: the parser belongs to this evaluator alone (issue #257), so the
     // error() read below can only be reporting this compile()'s own failure.
@@ -2080,6 +2594,9 @@ int ExprTkEvaluator::compile_preprocessed(const std::string &preprocessed_expr) 
     int id = static_cast<int>(impl_->expressions.size());
     impl_->expressions.push_back(std::move(expression));
     impl_->preprocessed_strings.push_back(preprocessed_expr);
+    if (calls_draw) {
+        impl_->drawing_expressions.insert(id);
+    }
     return id;
 }
 
@@ -2526,6 +3043,10 @@ std::vector<const double *> ExprTkEvaluator::referenced_variable_addresses(int e
         const Collecting collecting(collector);
         Impl::Expression scratch;
         scratch.register_symbol_table(impl_->symbol_table);
+        // A draw compiled only in an event assignment, which is read again here.
+        if (impl_->drawing_expressions.count(expr_id) != 0) {
+            scratch.register_symbol_table(impl_->draws());
+        }
         const std::string &text = impl_->preprocessed_strings[expr_id];
         if (!collector.compile(text, scratch)) {
             throw std::runtime_error(
@@ -2784,6 +3305,10 @@ ReservedNames reserved_names() {
                        "log2",  "log10", "sqrt",  "abs",    "floor", "ceil", "round", "rint",
                        "trunc", "min",   "max",   "clamp",  "avg",   "sum",  "erf",   "erfc",
                        "sign",  "sgn",   "if",    "mratio", "tgamma"};
+    // The distrib draws (issue #2351), callable in an event assignment.
+    for (const DistribSpec &spec : kDistribSpecs) {
+        names.functions.emplace_back(spec.name);
+    }
     return names;
 }
 

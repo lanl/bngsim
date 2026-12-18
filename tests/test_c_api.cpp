@@ -174,7 +174,7 @@ static void test_reserved_functions() {
     int count = 0;
     const char** names = bng_reserved_functions(&count);
     CHECK(names != nullptr);
-    CHECK(count == 38);
+    CHECK(count == 50); // 38 + the twelve distrib draws (#2351)
     CHECK(strcmp(names[0], "time") == 0);
     CHECK(names[count] == nullptr);
     PASS();

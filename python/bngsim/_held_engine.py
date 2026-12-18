@@ -1219,6 +1219,9 @@ class HeldEngine:
         self.model._last_run_end = self.source._last_run_end
         self.model._conc_set = _copied(self.source._conc_set)
         self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+        # Where the event stream of a model that draws goes on from (issue
+        # #2351): unset by the model given's reset(), so the copy starts it again.
+        self.model._event_seed_next = self.source._event_seed_next
 
     def _carry_params(self) -> None:
         """The model given's parameter values, and which of its derived
@@ -1320,6 +1323,7 @@ class HeldEngine:
         self.source._last_run_end = self.model._last_run_end
         self.source._conc_set = _copied(self.model._conc_set)
         self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
+        self.source._event_seed_next = self.model._event_seed_next
 
     # ── The run ───────────────────────────────────────────────────────────────
 

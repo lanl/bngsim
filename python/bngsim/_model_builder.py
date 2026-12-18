@@ -322,10 +322,16 @@ class ModelBuilder:
             message = str(exc)
             for name, source in self._hidden.items():
                 if f"'{name}'" in message:
-                    symbol = re.search(r"Undefined symbol: '([^']+)'", message)
-                    what = f"{symbol.group(1)!r}, which is" if symbol else "something"
                     from bngsim._exceptions import InvalidModelError
 
+                    if "draws a random number" in message:
+                        # A draw in a rate law (issue #2351): the engine's
+                        # refusal, about the rate it was written in.
+                        raise InvalidModelError(
+                            f"a reaction's {source}: {message.split(' — ', 1)[-1]}"
+                        ) from None
+                    symbol = re.search(r"Undefined symbol: '([^']+)'", message)
+                    what = f"{symbol.group(1)!r}, which is" if symbol else "something"
                     raise InvalidModelError(
                         f"a reaction's {source} names {what} not defined: add it as a "
                         "parameter, species, observable or function"

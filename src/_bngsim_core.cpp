@@ -3569,6 +3569,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "refuses (the #52 / #150 machinery), so overwriting the declared law would trade "
              "a NaN at one point for a declined analytic sensitivity RHS over the whole run.")
         .def_property_readonly("n_events", &bngsim::NetworkModel::n_events)
+        // Issue #2351: whether an event assignment draws a random number.
+        .def_property_readonly("events_draw", &bngsim::NetworkModel::events_draw)
         .def_property_readonly(
             "event_size_jump_compartments",
             [](const bngsim::NetworkModel &self) {
