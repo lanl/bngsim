@@ -146,7 +146,14 @@ ended there, the integrated clock can stand on the threshold or a rounding
 short of it, and the comparison read there gives the side before the
 crossing. The slot keeps the side it holds where its comparison is back on
 that side at once: its first crossing is within its clocks' rounding of the
-instant, or it takes that side on the first stretch after it. A run that goes
+instant, or it takes that side on the first stretch after it. Both are looked
+for over at least one time unit past the instant, so a leg that ends at the
+crossing still sees the side after it. Where the integrated clock is instead a
+rounding past a strict threshold at a replan (another event fired at the
+crossing, a double before the slot's own turn) the new plan's slot line
+starts on the far side and plans no turn, and the replan sets at its start
+only the slots the events that fired moved; so the slot keeps its side at the
+start and turns a double later, as its line would have. A run that goes
 on where the last left off starts its trigger slots where that run left them.
 Only inequalities get such slots: an equality holds at its crossing alone, so
 the side after it is not the other side of the side before, and it is left to
