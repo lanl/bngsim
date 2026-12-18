@@ -405,23 +405,24 @@ def test_a_right_hand_side_not_finite_at_the_start_is_refused_by_name(tmp_path):
 
 def _event_model() -> bngsim.Model:
     return bngsim.Model.from_antimony_string(
-        "model m\n X = 1\n J1: X -> ; X\n E1: at (time > 1): X = 1\nend"
+        "model m\n X = 1; k = 1\n J1: X -> ; k*X\n E1: at (time > 1): X = 1\nend"
     )
 
 
-_REFUSED = {
-    "event": (lambda p: _event_model(), "held.event", "a model with events"),
-}
-
-
-@pytest.mark.parametrize("kind", sorted(_REFUSED))
-def test_what_the_engine_does_not_take_is_refused_by_name(tmp_path, kind):
-    make, code, what = _REFUSED[kind]
-    with pytest.raises(NotSupportedError) as e:
-        _held(make(tmp_path))
-    assert e.value.code == code
-    assert what in str(e.value)
-    assert "Leave switches out" in str(e.value)
+def test_events_run_plain_and_with_sensitivities():
+    """Models with events run on the held engine plain and with forward sensitivities (#2056)."""
+    model = _event_model()
+    plain = _held(model).run(t_span=(0.0, 2.0), n_points=5, rtol=1e-9, atol=1e-11)
+    assert np.all(np.isfinite(plain.species))
+    held_res = _held(model, sensitivity_params=["k"]).run(
+        t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+    )
+    live_res = bngsim.Simulator(model, sensitivity_params=["k"]).run(
+        t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        held_res.sensitivities[-1], live_res.sensitivities[-1], rtol=1e-6, atol=1e-8
+    )
 
 
 _ROOTED_SENS = {

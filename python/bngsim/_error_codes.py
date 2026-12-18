@@ -269,13 +269,6 @@ _CODES = (
         "Read the message for what does.",
     ),
     ErrorCode(
-        "held.event",
-        "NotSupportedError",
-        "``switches='held'`` was asked of a model with events, which the held engine "
-        "does not run yet.",
-        "Leave ``switches`` out, to run the model on today's engine.",
-    ),
-    ErrorCode(
         "held.slide",
         "NotSupportedError",
         "``switches='held'`` reached a sliding mode (both flows point into a switch's "

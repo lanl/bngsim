@@ -44,6 +44,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -61,19 +62,25 @@ struct Stop {
     bool pulse;
 };
 
-std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
+std::vector<Stop> build_stops(const std::vector<HeldInstant> &instants,
+                              const std::vector<double> &pulse_stops, double t_start,
+                              bool strict_ascending) {
     std::vector<Stop> out;
-    out.reserve(plan.instants.size() + plan.stops.size());
+    out.reserve(instants.size() + pulse_stops.size());
     double last = t_start;
-    for (const HeldInstant &in : plan.instants) {
-        if (!(in.t > last))
-            throw std::invalid_argument(
-                "run_held: the plan's instants must be after the start and ascending, got " +
-                std::to_string(in.t) + " after " + std::to_string(last));
+    for (const HeldInstant &in : instants) {
+        if (!(in.t > last)) {
+            if (strict_ascending) {
+                throw std::invalid_argument(
+                    "run_held: the plan's instants must be after the start and ascending, got " +
+                    std::to_string(in.t) + " after " + std::to_string(last));
+            }
+            continue;
+        }
         out.push_back({in.t, &in, false});
         last = in.t;
     }
-    std::vector<double> pulses(plan.stops);
+    std::vector<double> pulses(pulse_stops);
     std::sort(pulses.begin(), pulses.end());
     for (double t : pulses) {
         if (!(t > t_start))
@@ -96,6 +103,34 @@ std::vector<Stop> stops_of(const HeldPlan &plan, double t_start) {
     }
     return merged;
 }
+
+// Dynamic schedule of stops (G2, #2056): starts as a zero-copy view over
+// plan.instants / plan.stops, and replaces all future stops after `t_now` when
+// an event moves a scheduled clock, switch, or smooth pulse.
+struct StopSchedule {
+    std::vector<HeldInstant> dyn_instants;
+    std::vector<Stop> stops;
+    std::size_t idx = 0;
+
+    StopSchedule(const HeldPlan &plan, double t_start)
+        : stops(build_stops(plan.instants, plan.stops, t_start, /*strict_ascending=*/true)) {}
+
+    bool has_next() const { return idx < stops.size(); }
+    const Stop *peek() const { return idx < stops.size() ? &stops[idx] : nullptr; }
+    double next_time() const {
+        return idx < stops.size() ? stops[idx].t : std::numeric_limits<double>::infinity();
+    }
+    void advance() {
+        if (idx < stops.size())
+            ++idx;
+    }
+    void replace_after(double t_now, std::vector<HeldInstant> &&new_instants,
+                       const std::vector<double> &new_stops) {
+        dyn_instants = std::move(new_instants);
+        stops = build_stops(dyn_instants, new_stops, t_now, /*strict_ascending=*/false);
+        idx = 0;
+    }
+};
 
 // Whether every value of `v` is finite.
 bool all_finite(const std::vector<double> &v) {
@@ -1883,10 +1918,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const double t0 = t_out.front();
     const double t_last = t_out.back();
     const double t_span = (t_last > t0) ? (t_last - t0) : 1.0;
-    const std::vector<Stop> stops = stops_of(plan, t0);
+    StopSchedule sched(plan, t0);
     const int n = integ.size();
     const int nc = integ.columns();
     const bool has_roots = host.n_roots() > 0;
+    const bool has_events = host.n_events() > 0;
     for (const HeldInstant &in : plan.instants)
         check_clocks(in, n);
     std::vector<double> f(static_cast<std::size_t>(n));
@@ -1960,6 +1996,155 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             integ.set_restart_limit(t0, integ.state(), start_lim.data());
     }
 
+    // Events at t0 (issue #2056): initialize baselines from EventCarry /
+    // initialValue, fire any t0 batch with G7 step 4 re-reads, step 6 column
+    // jump (τ = 0), and step 7 rescheduling, then finalize start_hold /
+    // flat_start and sync event roots.
+    if (has_events) {
+        std::vector<int> t0_firing;
+        bool t0_ev_fired = false;
+        std::vector<double> t0_s_after;
+        if (host.init_events_at_start(t0, integ.state(), t0_firing)) {
+            std::vector<double> t0_x_before(integ.state(), integ.state() + n);
+            std::vector<double> t0_s_before;
+            if (nc > 0) {
+                t0_s_before.assign(integ.sensitivities(),
+                                   integ.sensitivities() +
+                                       static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+            }
+            std::vector<int> moved_events;
+            std::vector<SettledSurface> t0_ev_settled;
+            auto on_after_fire_t0 = [&](int fired_ei) {
+                if (host.event_moves_schedule(fired_ei)) {
+                    moved_events.push_back(fired_ei);
+                    HeldRescheduleResult rr = host.reschedule(t0, t_last, integ.state(), nullptr,
+                                                              {fired_ei}, /*with_future=*/false);
+                    if (!rr.immediate_flips.empty()) {
+                        host.flip(rr.immediate_flips);
+                        bool dep_rhs = false;
+                        if (has_roots)
+                            host.update_dependents(t0, integ.state(), dep_rhs);
+                        integ.parameters_changed();
+                    }
+                }
+                if (has_roots) {
+                    host.note_event_on_surface(t0, integ.state(), fired_ei);
+                    bool rrhs = false;
+                    bool rch = false;
+                    std::vector<double> rlim;
+                    bool has_rlim = false;
+                    RootSettleInfo ev_si;
+                    settle_roots(integ, host, plan, t0, integ.state(), {}, rrhs, rch, rlim,
+                                 has_rlim, /*allow_second_order_cascade=*/true,
+                                 nc > 0 ? &ev_si : nullptr);
+                    if (nc > 0) {
+                        for (auto &ss : ev_si.surfaces)
+                            t0_ev_settled.push_back(std::move(ss));
+                    }
+                    if (has_rlim) {
+                        start_lim = std::move(rlim);
+                        has_start_lim = true;
+                    }
+                }
+            };
+            std::vector<int> fired;
+            std::vector<HeldEventFireInfo> t0_records;
+            t0_ev_fired = host.fire_events(t0, integ.state(), {}, {}, t0_firing, 0.0,
+                                           /*on_crossing=*/false, on_after_fire_t0, fired,
+                                           nc > 0 ? &t0_records : nullptr);
+            if (nc > 0 && t0_ev_fired && !t0_records.empty()) {
+                std::vector<char> assigned_before(static_cast<std::size_t>(n), 0);
+                std::vector<char> species_moves(static_cast<std::size_t>(n), 0);
+                for (int si = 0; si < n; ++si) {
+                    for (int j = 0; j < nc; ++j) {
+                        if (t0_s_before[static_cast<std::size_t>(j) * static_cast<std::size_t>(n) +
+                                        static_cast<std::size_t>(si)] != 0.0) {
+                            species_moves[static_cast<std::size_t>(si)] = 1;
+                            break;
+                        }
+                    }
+                }
+                crossing::Batch batch;
+                batch.n = static_cast<std::size_t>(n);
+                batch.np = static_cast<std::size_t>(nc);
+                batch.s_before = t0_s_before;
+                batch.f_before.assign(static_cast<std::size_t>(n), 0.0);
+                batch.f_after.assign(static_cast<std::size_t>(n), 0.0);
+                batch.tau.assign(static_cast<std::size_t>(nc), 0.0);
+                batch.fires.resize(t0_records.size());
+                for (std::size_t fi = 0; fi < t0_records.size(); ++fi) {
+                    host.build_event_fire_jacobian(t0, t0_records[fi], t0_x_before, assigned_before,
+                                                   species_moves, /*any_tau_moves=*/false,
+                                                   batch.fires[fi]);
+                    batch.fires[fi].place = fi;
+                    for (std::size_t row : batch.fires[fi].rows) {
+                        assigned_before[row] = 1;
+                        species_moves[row] = 1;
+                    }
+                }
+                t0_s_after = crossing::batch_jump(batch);
+                // G9 surface-landing check after t0 event.
+                std::vector<int> t0_no_tau;
+                auto add_t0_no = [&](int j) {
+                    if (std::find(t0_no_tau.begin(), t0_no_tau.end(), j) == t0_no_tau.end())
+                        t0_no_tau.push_back(j);
+                };
+                for (const SettledSurface &ss : t0_ev_settled) {
+                    if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
+                        continue;
+                    std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+                    host.eval_root_gp(ss.surface, t0, integ.state(), gp);
+                    if (static_cast<int>(gp.size()) < nc)
+                        gp.resize(static_cast<std::size_t>(nc), 0.0);
+                    for (int j = 0; j < nc; ++j) {
+                        const double *sj = t0_s_after.data() + static_cast<std::size_t>(j) * n;
+                        const crossing::Sum num =
+                            sparse_col_num(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
+                        if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
+                            add_t0_no(j);
+                    }
+                    if (ss.parked) {
+                        std::vector<int> border_cols;
+                        host.eval_gdot_column_moves(ss.surface, t0, integ.state(),
+                                                    t0_s_after.data(), ss.sp, ss.gx, ss.gt,
+                                                    border_cols);
+                        for (int j : border_cols)
+                            add_t0_no(j);
+                    }
+                }
+                if (!t0_no_tau.empty())
+                    host.refuse_columns(t0, {}, t0_no_tau);
+            }
+            if (!moved_events.empty()) {
+                const double *s_for_resched =
+                    nc > 0 ? (t0_s_after.empty() ? integ.sensitivities() : t0_s_after.data())
+                           : nullptr;
+                HeldRescheduleResult rr = host.reschedule(t0, t_last, integ.state(), s_for_resched,
+                                                          moved_events, /*with_future=*/true);
+                if (!rr.immediate_flips.empty()) {
+                    host.flip(rr.immediate_flips);
+                    bool dep_rhs = false;
+                    if (has_roots)
+                        host.update_dependents(t0, integ.state(), dep_rhs);
+                    integ.parameters_changed();
+                }
+                for (const HeldInstant &in : rr.instants)
+                    check_clocks(in, n);
+                sched.replace_after(t0, std::move(rr.instants), rr.stops);
+            }
+        }
+        host.finish_events_at_start(t0, integ.state(), t0_ev_fired);
+        if (t0_ev_fired) {
+            if (has_start_lim)
+                integ.set_restart_limit(t0, integ.state(), start_lim.data());
+            const double *s_reinit =
+                nc > 0 ? (t0_s_after.empty() ? integ.sensitivities() : t0_s_after.data()) : nullptr;
+            integ.restart(t0, integ.state(), s_reinit);
+            if (has_start_lim)
+                integ.set_restart_limit(t0, integ.state(), start_lim.data());
+        }
+    }
+
     // The branches the run starts on are the side after the start (D1 (a));
     // a model with none is today's, whose start the solver reads first.
     if (!plan.branches.empty())
@@ -1968,11 +2153,1213 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         host.check_rest(t0, t0, t_last, integ.state(), false);
     host.row(0, t0, integ.state(), integ.sensitivities());
 
-    std::size_t k = 0;
     const int n_out = static_cast<int>(t_out.size());
     double t_prev_row = t0;
     RecentBatch last_sched;
     RecentBatch last_root;
+    struct RecentEventBatch {
+        bool valid = false;
+        double t = 0.0;
+        double band = 0.0;
+        std::vector<double> x_before;
+        std::vector<double> x_after;
+        std::vector<double> tau; // length nc
+        std::vector<crossing::Fire> fires;
+    };
+    RecentEventBatch last_event;
+
+    // Unified G7 steps 1-7 sensitivity batch for models with events (issue #2056 Part 2).
+    auto apply_event_columns_batch = [&](double t_evt, const Stop *sched_stop,
+                                         const std::vector<RootHit> &all_hits, double root_tol,
+                                         const Stop *next_sched_stop) {
+        const bool steps_on = t_evt < t_last;
+        const bool has_sched_flips = sched_stop != nullptr && sched_stop->instant != nullptr &&
+                                     !sched_stop->instant->flips.empty();
+        bool restart = (sched_stop != nullptr && sched_stop->pulse);
+
+        std::vector<RootHit> switch_hits;
+        std::vector<RootHit> event_hits;
+        for (const RootHit &h : all_hits) {
+            if (h.surface >= 0)
+                switch_hits.push_back(h);
+            if (h.event_idx >= 0)
+                event_hits.push_back(h);
+        }
+
+        // 1. Capture pre-batch state: x⁻, s⁻, f⁻ (with scale/terms).
+        const std::vector<double> x_before(integ.state(), integ.state() + n);
+        const std::vector<double> s_before(
+            integ.sensitivities(),
+            integ.sensitivities() + static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+        std::vector<double> f_before(static_cast<std::size_t>(n), 0.0);
+        std::vector<double> f_before_scale(static_cast<std::size_t>(n), 0.0);
+        std::vector<std::size_t> f_before_terms(static_cast<std::size_t>(n), 0);
+        integ.flows_with_scale(t_evt, x_before.data(), f_before.data(), f_before_scale.data(),
+                               f_before_terms.data());
+
+        if (has_sched_flips)
+            host.check_departing_instant_refusals(t_evt, x_before.data(), *sched_stop->instant);
+        if (!switch_hits.empty())
+            host.check_departing_refusals(t_evt, x_before.data(), switch_hits);
+
+        std::vector<int> extra_no_tau;
+        std::vector<int> extra_at_a_tie;
+        auto add_unique = [](std::vector<int> &v, int j) {
+            if (std::find(v.begin(), v.end(), j) == v.end())
+                v.push_back(j);
+        };
+
+        // Compute τ for switch root hits (before any flip or event write).
+        std::map<int, RootTauInfo> hit_taus;
+        double max_sw_sigma_t = 0.0;
+        bool has_real_sw_hit = false;
+        for (const RootHit &h : switch_hits) {
+            if (h.surface < 0 || h.surface >= host.n_roots())
+                continue;
+            if (hit_taus.find(h.surface) != hit_taus.end())
+                continue;
+            RootTauInfo rti = compute_root_tau(integ, host, plan, h.surface, h.grazing_near_miss,
+                                               t_evt, t_span, x_before.data(), s_before, f_before,
+                                               f_before_scale, f_before_terms);
+            if (!h.grazing_near_miss) {
+                has_real_sw_hit = true;
+                if (rti.reads_state && rti.sigma_t > max_sw_sigma_t)
+                    max_sw_sigma_t = rti.sigma_t;
+            }
+            if (rti.has_rhs_jump && rti.grazing) {
+                for (int j = 0; j < nc; ++j) {
+                    if (!std::isfinite(rti.tau[static_cast<std::size_t>(j)]))
+                        add_unique(extra_no_tau, j);
+                }
+            }
+            hit_taus.emplace(h.surface, std::move(rti));
+        }
+
+        // Compute τ for located event root hits (before any flip or event write).
+        std::map<int, HeldEventRootTau> ev_root_taus;
+        double max_ev_sigma_t = 0.0;
+        for (const RootHit &h : event_hits) {
+            if (h.event_idx < 0 || ev_root_taus.find(h.event_idx) != ev_root_taus.end())
+                continue;
+            HeldEventRootTau ert =
+                host.eval_event_root_tau(h.event_idx, t_evt, t_span, x_before.data(),
+                                         s_before.data(), f_before, f_before_scale, f_before_terms);
+            if (ert.reads_state && ert.sigma_t > max_ev_sigma_t)
+                max_ev_sigma_t = ert.sigma_t;
+            ev_root_taus.emplace(h.event_idx, std::move(ert));
+        }
+
+        if (!has_sched_flips && has_real_sw_hit)
+            host.check_rest(t_evt, t_prev_row, t_last, x_before.data(), true);
+
+        // 2. G7 step 2: scheduled switch flips + switch root settling.
+        std::vector<HeldFlip> sched_orig;
+        std::vector<HeldFlip> sched_new;
+        bool sched_rhs = false;
+        if (has_sched_flips) {
+            for (const HeldFlip &fl : sched_stop->instant->flips) {
+                HeldFlip of = fl;
+                of.value = host.branch(fl.slot);
+                sched_orig.push_back(std::move(of));
+                sched_new.push_back(fl);
+                if (fl.in_rhs)
+                    sched_rhs = true;
+            }
+            host.flip(sched_stop->instant->flips);
+            bool dep_rhs = false;
+            if (has_roots && host.update_dependents(t_evt, integ.state(), dep_rhs))
+                sched_rhs = sched_rhs || dep_rhs;
+            integ.parameters_changed();
+        }
+
+        bool root_rhs = false;
+        bool root_ch = false;
+        std::vector<double> lim;
+        bool has_lim = false;
+        RootSettleInfo settle_info;
+        if (has_roots && (!switch_hits.empty() || has_sched_flips)) {
+            settle_roots(integ, host, plan, t_evt, integ.state(), switch_hits, root_rhs, root_ch,
+                         lim, has_lim, /*allow_second_order_cascade=*/true, &settle_info);
+        }
+        // Coupled-SCC ties on step-2 switch crossings.
+        for (const SettledSurface &ss : settle_info.surfaces) {
+            if (!ss.was_coupled || ss.scc_surfaces.empty())
+                continue;
+            auto it_a = hit_taus.find(ss.surface);
+            if (it_a == hit_taus.end())
+                continue;
+            for (int peer : ss.scc_surfaces) {
+                if (peer <= ss.surface)
+                    continue;
+                auto it_b = hit_taus.find(peer);
+                if (it_b == hit_taus.end())
+                    continue;
+                if (!it_a->second.has_rhs_jump && !it_b->second.has_rhs_jump)
+                    continue;
+                for (int j = 0; j < nc; ++j) {
+                    const double ta = it_a->second.tau[static_cast<std::size_t>(j)];
+                    const double tb = it_b->second.tau[static_cast<std::size_t>(j)];
+                    if (!std::isfinite(ta) || !std::isfinite(tb))
+                        add_unique(extra_no_tau, j);
+                    else if (!taus_agree(ta, tb))
+                        add_unique(extra_at_a_tie, j);
+                }
+            }
+        }
+
+        // Build step-2 switch flip list with τ vectors (scheduled + rooted).
+        auto driving_sw_tau = [&](int j, bool &ambiguous) -> double {
+            ambiguous = false;
+            bool have = false;
+            double val = 0.0;
+            if (has_sched_flips) {
+                for (const HeldFlip &fl : sched_new) {
+                    if (!fl.in_rhs)
+                        continue;
+                    const double t_fl = tau_of(fl, j);
+                    const double m_fl = moves_of(fl, j);
+                    const double rate = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
+                    if (!have) {
+                        val = rate;
+                        have = true;
+                    } else if (!taus_agree(val, rate)) {
+                        ambiguous = true;
+                    }
+                }
+            }
+            for (const auto &[surf, rti] : hit_taus) {
+                if (rti.grazing_near_miss)
+                    continue;
+                const double rate = rti.tau[static_cast<std::size_t>(j)];
+                if (!have) {
+                    val = rate;
+                    have = true;
+                } else if (!taus_agree(val, rate)) {
+                    ambiguous = true;
+                }
+            }
+            return have ? val : 0.0;
+        };
+        std::map<int, const SettledSurface *> settled_by_surf;
+        for (const SettledSurface &ss : settle_info.surfaces)
+            settled_by_surf[ss.surface] = &ss;
+
+        std::vector<HeldFlip> sw_orig_all;
+        std::vector<HeldFlip> sw_new_all;
+        std::vector<HeldFlip> root_orig_flips;
+        std::vector<HeldFlip> root_new_flips;
+        std::vector<int> root_hit_surfaces;
+        for (const auto &[surf, rti] : hit_taus) {
+            if (!rti.grazing_near_miss)
+                root_hit_surfaces.push_back(surf);
+        }
+        if (has_sched_flips) {
+            for (std::size_t idx = 0; idx < sched_new.size(); ++idx) {
+                sw_orig_all.push_back(sched_orig[idx]);
+                sw_new_all.push_back(sched_new[idx]);
+            }
+        }
+        for (std::size_t idx = 0; idx < settle_info.changed_flips.size(); ++idx) {
+            HeldFlip fl = settle_info.changed_flips[idx];
+            const double ov = settle_info.changed_old[idx];
+            const int surf = settle_info.changed_surface[idx];
+            bool is_jump_slot = true;
+            if (surf >= 0 && surf < host.n_roots()) {
+                for (const HeldRootSlot &rsl : plan.roots[static_cast<std::size_t>(surf)].slots) {
+                    if (rsl.slot == fl.slot) {
+                        is_jump_slot = rsl.is_jump;
+                        break;
+                    }
+                }
+            } else {
+                for (const HeldRoot &r : plan.roots) {
+                    for (const HeldRootSlot &rsl : r.slots) {
+                        if (rsl.slot == fl.slot) {
+                            is_jump_slot = rsl.is_jump;
+                            break;
+                        }
+                    }
+                }
+            }
+            const auto s_it = settled_by_surf.find(surf);
+            const bool is_cascade =
+                (surf < 0) ||
+                (s_it != settled_by_surf.end() && s_it->second->from_parked_cascade) ||
+                (hit_taus.find(surf) == hit_taus.end());
+            std::vector<double> flip_tau(static_cast<std::size_t>(nc), 0.0);
+            if (is_cascade) {
+                for (int j = 0; j < nc; ++j) {
+                    bool amb = false;
+                    const double dt = driving_sw_tau(j, amb);
+                    if (amb && fl.in_rhs && is_jump_slot)
+                        add_unique(extra_at_a_tie, j);
+                    flip_tau[static_cast<std::size_t>(j)] = dt;
+                }
+            } else {
+                auto ht = hit_taus.find(surf);
+                if (ht != hit_taus.end())
+                    flip_tau = ht->second.tau;
+            }
+            if (fl.in_rhs) {
+                fl.moves = flip_tau;
+                if (is_jump_slot)
+                    fl.tau = flip_tau;
+                else
+                    fl.tau.clear();
+            }
+            HeldFlip of = fl;
+            of.value = ov;
+            root_orig_flips.push_back(of);
+            root_new_flips.push_back(fl);
+            sw_orig_all.push_back(std::move(of));
+            sw_new_all.push_back(std::move(fl));
+        }
+
+        // Comoving-frame requirements on moving rooted jumps/bends (issues
+        // #1003, #958), as apply_rooted_columns_batch checks them.
+        for (const HeldFlip &fl : root_new_flips) {
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc))
+                host.check_root_comoving(t_evt, fl.moves);
+        }
+
+        // 3. G7 steps 3-5: fire events with step-4 branch re-reads.
+        const std::vector<HeldEventStop> empty_ev_stops;
+        const std::vector<HeldEventStop> &sched_ev_stops =
+            (sched_stop != nullptr && sched_stop->instant != nullptr)
+                ? sched_stop->instant->event_stops
+                : empty_ev_stops;
+        std::vector<int> moved_events;
+        std::vector<SettledSurface> ev_settled_surfaces;
+        std::vector<HeldFlip> ev_step4_orig;
+        std::vector<HeldFlip> ev_step4_new;
+        bool ev_step4_rhs = false;
+        auto on_after_fire = [&](int fired_ei) {
+            if (host.event_moves_schedule(fired_ei)) {
+                moved_events.push_back(fired_ei);
+                HeldRescheduleResult rr = host.reschedule(t_evt, t_last, integ.state(), nullptr,
+                                                          {fired_ei}, /*with_future=*/false);
+                if (!rr.immediate_flips.empty()) {
+                    for (const HeldFlip &fl : rr.immediate_flips) {
+                        HeldFlip of = fl;
+                        of.value = host.branch(fl.slot);
+                        ev_step4_orig.push_back(std::move(of));
+                        ev_step4_new.push_back(fl);
+                    }
+                    host.flip(rr.immediate_flips);
+                    bool dep_rhs = false;
+                    if (has_roots)
+                        host.update_dependents(t_evt, integ.state(), dep_rhs);
+                    integ.parameters_changed();
+                    ev_step4_rhs = true;
+                }
+            }
+            if (has_roots) {
+                host.note_event_on_surface(t_evt, integ.state(), fired_ei);
+                bool rrhs = false;
+                bool rch = false;
+                std::vector<double> rlim;
+                bool has_rlim = false;
+                RootSettleInfo ev_si;
+                settle_roots(integ, host, plan, t_evt, integ.state(), {}, rrhs, rch, rlim, has_rlim,
+                             /*allow_second_order_cascade=*/true, &ev_si);
+                for (auto &ss : ev_si.surfaces)
+                    ev_settled_surfaces.push_back(std::move(ss));
+                for (std::size_t idx = 0; idx < ev_si.changed_flips.size(); ++idx) {
+                    HeldFlip of = ev_si.changed_flips[idx];
+                    of.value = ev_si.changed_old[idx];
+                    ev_step4_orig.push_back(std::move(of));
+                    ev_step4_new.push_back(ev_si.changed_flips[idx]);
+                }
+                ev_step4_rhs = ev_step4_rhs || rrhs;
+                root_ch = root_ch || rch;
+                if (has_rlim) {
+                    lim = std::move(rlim);
+                    has_lim = true;
+                }
+            }
+        };
+        std::vector<int> fired_events;
+        std::vector<HeldEventFireInfo> fire_records;
+        const bool any_ev_fired =
+            host.fire_events(t_evt, integ.state(), sched_ev_stops, event_hits, {}, root_tol,
+                             /*on_crossing=*/true, on_after_fire, fired_events, &fire_records);
+
+        const bool any_rhs = sched_rhs || root_rhs || ev_step4_rhs;
+        if (!has_sched_flips && !has_real_sw_hit && settle_info.changed_flips.empty() &&
+            !any_ev_fired && extra_no_tau.empty() && extra_at_a_tie.empty()) {
+            host.sync_event_roots();
+            if (restart)
+                integ.restart(t_evt, integ.state(), s_before.data());
+            return;
+        }
+
+        // 4. Resolve each primary event's τ vector (length nc).
+        std::map<int, std::vector<double>> ev_tau_map;
+        auto tau_for_event = [&](int ei) -> const std::vector<double> & {
+            auto it = ev_tau_map.find(ei);
+            if (it != ev_tau_map.end())
+                return it->second;
+            std::vector<double> tv(static_cast<std::size_t>(nc), 0.0);
+            bool found_tau = false;
+            for (const HeldEventStop &st : sched_ev_stops) {
+                if (st.event_idx == ei && !st.tau.empty()) {
+                    if (st.tau.size() == static_cast<std::size_t>(nc))
+                        tv = st.tau;
+                    found_tau = true;
+                    break;
+                }
+            }
+            if (!found_tau) {
+                auto rit = ev_root_taus.find(ei);
+                if (rit != ev_root_taus.end() &&
+                    rit->second.tau.size() == static_cast<std::size_t>(nc)) {
+                    tv = rit->second.tau;
+                    found_tau = true;
+                }
+            }
+            if (!found_tau && next_sched_stop != nullptr && next_sched_stop->instant != nullptr &&
+                host.one_instant(t_evt, next_sched_stop->t)) {
+                for (const HeldEventStop &st : next_sched_stop->instant->event_stops) {
+                    if (st.event_idx == ei && st.tau.size() == static_cast<std::size_t>(nc)) {
+                        tv = st.tau;
+                        break;
+                    }
+                }
+            }
+            return ev_tau_map.emplace(ei, std::move(tv)).first->second;
+        };
+
+        bool any_ev_tau_moves = false;
+        for (const HeldEventFireInfo &fr : fire_records) {
+            if (fr.is_cascade)
+                continue;
+            const auto &tv = tau_for_event(fr.event_idx);
+            for (double v : tv) {
+                if (v != 0.0 || !std::isfinite(v)) {
+                    any_ev_tau_moves = true;
+                    break;
+                }
+            }
+        }
+
+        // Build crossing::Fire Jacobians for every executed immediate fire.
+        std::vector<crossing::Fire> fires(fire_records.size());
+        {
+            std::vector<char> assigned_before(static_cast<std::size_t>(n), 0);
+            std::vector<char> species_moves(static_cast<std::size_t>(n), 0);
+            for (int si = 0; si < n; ++si) {
+                const auto usi = static_cast<std::size_t>(si);
+                if (any_ev_tau_moves && f_before[usi] != 0.0) {
+                    species_moves[usi] = 1;
+                    continue;
+                }
+                for (int j = 0; j < nc; ++j) {
+                    if (s_before[static_cast<std::size_t>(j) * static_cast<std::size_t>(n) + usi] !=
+                        0.0) {
+                        species_moves[usi] = 1;
+                        break;
+                    }
+                }
+            }
+            for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                host.build_event_fire_jacobian(t_evt, fire_records[fi], x_before, assigned_before,
+                                               species_moves, any_ev_tau_moves, fires[fi]);
+                fires[fi].place = fi;
+                for (std::size_t row : fires[fi].rows) {
+                    assigned_before[row] = 1;
+                    species_moves[row] = 1;
+                }
+            }
+        }
+
+        // Compute f⁺ on post-batch state x⁺ and post-batch branches b⁺.
+        const std::vector<double> x_after(integ.state(), integ.state() + n);
+        std::vector<double> f_after(static_cast<std::size_t>(n), 0.0);
+        if (has_lim) {
+            f_after = lim;
+        } else {
+            integ.flows(t_evt, x_after.data(), f_after.data());
+            if (has_sched_flips && !all_finite(f_after)) {
+                land_clocks(integ, host, *sched_stop->instant, t_evt, f_after);
+            }
+        }
+        if (steps_on && (any_rhs || root_ch || any_ev_fired))
+            host.require_finite(t_evt, x_after.data(), f_after.data(), nullptr);
+
+        // Save current post-batch branch values for order-commutation probes.
+        std::vector<HeldFlip> sw_all_after;
+        std::vector<HeldFlip> sw_all_before;
+        {
+            std::map<int, double> orig_by_slot;
+            std::map<int, double> after_by_slot;
+            for (const HeldFlip &of : sw_orig_all)
+                orig_by_slot.emplace(of.slot, of.value);
+            for (const HeldFlip &of : ev_step4_orig)
+                orig_by_slot.emplace(of.slot, of.value);
+            for (const auto &[slot, ov] : orig_by_slot) {
+                sw_all_before.push_back(HeldFlip{slot, ov, true, {}, {}});
+                sw_all_after.push_back(HeldFlip{slot, host.branch(slot), true, {}, {}});
+            }
+        }
+        auto restore_post_branches = [&]() {
+            if (!sw_all_after.empty()) {
+                host.flip(sw_all_after);
+                bool dep_rhs = false;
+                if (has_roots)
+                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                integ.parameters_changed();
+            }
+        };
+
+        // 5. Same-instant switch+switch coupling checks (same as apply_rooted_columns_batch).
+        if (has_sched_flips && sched_rhs && has_real_sw_hit && root_rhs &&
+            !root_new_flips.empty()) {
+            check_d15_pair(integ, host, plan, t_evt, x_before.data(), root_orig_flips,
+                           root_new_flips, root_hit_surfaces, sched_orig, sched_new, {},
+                           extra_at_a_tie);
+            restore_post_branches();
+        }
+        if (has_real_sw_hit && root_rhs && root_hit_surfaces.size() >= 2) {
+            std::map<int, std::pair<std::vector<HeldFlip>, std::vector<HeldFlip>>> by_surf;
+            for (std::size_t idx = 0; idx < settle_info.changed_flips.size(); ++idx) {
+                const int surf = settle_info.changed_surface[idx];
+                if (surf < 0 || hit_taus.find(surf) == hit_taus.end())
+                    continue;
+                by_surf[surf].first.push_back(root_orig_flips[idx]);
+                by_surf[surf].second.push_back(root_new_flips[idx]);
+            }
+            std::vector<int> surfs;
+            for (const auto &kv : by_surf)
+                surfs.push_back(kv.first);
+            for (std::size_t a = 0; a < surfs.size(); ++a) {
+                for (std::size_t b = a + 1; b < surfs.size(); ++b) {
+                    check_d15_pair(integ, host, plan, t_evt, x_before.data(),
+                                   by_surf[surfs[a]].first, by_surf[surfs[a]].second, {surfs[a]},
+                                   by_surf[surfs[b]].first, by_surf[surfs[b]].second, {surfs[b]},
+                                   extra_at_a_tie);
+                }
+            }
+            restore_post_branches();
+        }
+
+        // Helper: check D15 switch vs event near-tie commutation.
+        auto check_d15_sw_ev =
+            [&](const std::vector<HeldFlip> &sw_o, const std::vector<HeldFlip> &sw_n,
+                const std::vector<int> &sw_surfs, const std::vector<double> &ev_x0,
+                const std::vector<double> &ev_x1, const std::vector<double> &ev_t_vec,
+                const std::vector<crossing::Fire> &ev_fires) {
+                if (sw_o.empty() || ev_t_vec.size() != static_cast<std::size_t>(nc))
+                    return;
+                std::vector<int> sep_cols;
+                for (int j = 0; j < nc; ++j) {
+                    bool differs = false;
+                    for (const HeldFlip &fl : sw_n) {
+                        if (!fl.in_rhs)
+                            continue;
+                        const double ts = tau_of(fl, j) != 0.0 || !std::isfinite(tau_of(fl, j))
+                                              ? tau_of(fl, j)
+                                              : moves_of(fl, j);
+                        if (!std::isfinite(ts) ||
+                            !std::isfinite(ev_t_vec[static_cast<std::size_t>(j)]) ||
+                            !taus_agree(ts, ev_t_vec[static_cast<std::size_t>(j)])) {
+                            differs = true;
+                            break;
+                        }
+                    }
+                    if (differs)
+                        sep_cols.push_back(j);
+                }
+                if (sep_cols.empty())
+                    return;
+                bool non_commuting = false;
+                // Does the event write a species read by any of sw_surfs?
+                for (int r : sw_surfs) {
+                    if (r < 0 || r >= host.n_roots())
+                        continue;
+                    for (const HeldPartial &gp : plan.roots[static_cast<std::size_t>(r)].gx) {
+                        const auto u = static_cast<std::size_t>(gp.species);
+                        if (ev_x0[u] != ev_x1[u]) {
+                            non_commuting = true;
+                            break;
+                        }
+                    }
+                    if (non_commuting)
+                        break;
+                }
+                if (!non_commuting) {
+                    // Check flow commutation across (sw_o, sw_n) x (ev_x0, ev_x1)
+                    // and whether any event fire has h_x != I on a species whose flow jumps.
+                    std::vector<double> f00(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f10(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f01(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f11(static_cast<std::size_t>(n), 0.0);
+                    auto eval_on = [&](const std::vector<HeldFlip> &fls,
+                                       const std::vector<double> &xv, std::vector<double> &out_f) {
+                        host.flip(fls);
+                        bool dep_rhs = false;
+                        if (has_roots)
+                            host.update_dependents(t_evt, xv.data(), dep_rhs);
+                        integ.parameters_changed();
+                        integ.flows(t_evt, xv.data(), out_f.data());
+                    };
+                    eval_on(sw_o, ev_x0, f00);
+                    eval_on(sw_n, ev_x0, f10);
+                    eval_on(sw_o, ev_x1, f01);
+                    eval_on(sw_n, ev_x1, f11);
+                    restore_post_branches();
+                    for (int i = 0; i < n && !non_commuting; ++i) {
+                        const auto ui = static_cast<std::size_t>(i);
+                        if (!std::isfinite(f00[ui]) || !std::isfinite(f10[ui]) ||
+                            !std::isfinite(f01[ui]) || !std::isfinite(f11[ui])) {
+                            non_commuting = true;
+                            break;
+                        }
+                        crossing::Sum c;
+                        c.value = (f00[ui] - f10[ui]) - (f01[ui] - f11[ui]);
+                        c.scale = std::fabs(f00[ui]) + std::fabs(f10[ui]) + std::fabs(f01[ui]) +
+                                  std::fabs(f11[ui]);
+                        c.terms = (f00[ui] != 0.0 ? 1 : 0) + (f10[ui] != 0.0 ? 1 : 0) +
+                                  (f01[ui] != 0.0 ? 1 : 0) + (f11[ui] != 0.0 ? 1 : 0);
+                        if (!crossing::zero_to_within_rounding(c))
+                            non_commuting = true;
+                    }
+                    if (!non_commuting) {
+                        for (const crossing::Fire &fire : ev_fires) {
+                            for (std::size_t r = 0; r < fire.rows.size() && !non_commuting; ++r) {
+                                const std::size_t krow = fire.rows[r];
+                                double h_df = 0.0;
+                                for (int j = 0; j < n; ++j) {
+                                    const auto uj = static_cast<std::size_t>(j);
+                                    h_df += fire.h_x[r * static_cast<std::size_t>(n) + uj] *
+                                            (f00[uj] - f10[uj]);
+                                }
+                                const double df_k = f01[krow] - f11[krow];
+                                crossing::Sum diff;
+                                diff.value = h_df - df_k;
+                                diff.scale = std::fabs(h_df) + std::fabs(df_k);
+                                diff.terms = (h_df != 0.0 ? 1 : 0) + (df_k != 0.0 ? 1 : 0);
+                                const double rel_tol = host.event_jump_rel_tol();
+                                const bool within_fd =
+                                    rel_tol > 0.0 &&
+                                    std::fabs(diff.value) <=
+                                        rel_tol * std::max(std::fabs(h_df), std::fabs(df_k));
+                                if (!crossing::zero_to_within_rounding(diff) && !within_fd)
+                                    non_commuting = true;
+                            }
+                        }
+                    }
+                }
+                if (non_commuting) {
+                    for (int j : sep_cols)
+                        add_unique(extra_at_a_tie, j);
+                }
+            };
+
+        // 6. D15 near-tie checks (state switches <-> events, and state switches <-> scheduled).
+        const double sw_band = std::max(root_tol, held::kHeldOrderBand * max_sw_sigma_t);
+        const double ev_band = std::max(root_tol, held::kHeldOrderBand * max_ev_sigma_t);
+        if (has_real_sw_hit && root_rhs && !root_new_flips.empty()) {
+            if (last_sched.valid && t_evt > last_sched.t && t_evt - last_sched.t <= sw_band) {
+                check_d15_pair(integ, host, plan, t_evt, x_after.data(), root_orig_flips,
+                               root_new_flips, root_hit_surfaces, last_sched.orig_flips,
+                               last_sched.new_flips, {}, extra_at_a_tie);
+                restore_post_branches();
+            }
+            if (last_root.valid && t_evt > last_root.t &&
+                t_evt - last_root.t <= std::max(sw_band, last_root.band)) {
+                bool same_surf = false;
+                for (int r : root_hit_surfaces)
+                    if (std::find(last_root.surfaces.begin(), last_root.surfaces.end(), r) !=
+                        last_root.surfaces.end())
+                        same_surf = true;
+                if (!same_surf) {
+                    check_d15_pair(integ, host, plan, t_evt, x_after.data(), root_orig_flips,
+                                   root_new_flips, root_hit_surfaces, last_root.orig_flips,
+                                   last_root.new_flips, last_root.surfaces, extra_at_a_tie);
+                    restore_post_branches();
+                }
+            }
+            if (last_event.valid && t_evt > last_event.t &&
+                t_evt - last_event.t <= std::max(sw_band, last_event.band)) {
+                check_d15_sw_ev(root_orig_flips, root_new_flips, root_hit_surfaces,
+                                last_event.x_before, last_event.x_after, last_event.tau,
+                                last_event.fires);
+            }
+            if (next_sched_stop != nullptr && next_sched_stop->instant != nullptr &&
+                next_sched_stop->t > t_evt && next_sched_stop->t - t_evt <= sw_band) {
+                if (!next_sched_stop->instant->flips.empty()) {
+                    std::vector<HeldFlip> ns_orig, ns_new;
+                    for (const HeldFlip &fl : next_sched_stop->instant->flips) {
+                        HeldFlip of = fl;
+                        of.value = host.branch(fl.slot);
+                        ns_orig.push_back(std::move(of));
+                        ns_new.push_back(fl);
+                    }
+                    check_d15_pair(integ, host, plan, t_evt, x_after.data(), root_orig_flips,
+                                   root_new_flips, root_hit_surfaces, ns_orig, ns_new, {},
+                                   extra_at_a_tie);
+                    restore_post_branches();
+                }
+                if (!next_sched_stop->instant->event_stops.empty()) {
+                    for (const HeldEventStop &es : next_sched_stop->instant->event_stops) {
+                        std::vector<double> tv(static_cast<std::size_t>(nc), 0.0);
+                        if (es.tau.size() == static_cast<std::size_t>(nc))
+                            tv = es.tau;
+                        std::vector<double> x_sim;
+                        host.eval_events_map(next_sched_stop->t, x_after, {es.event_idx}, x_sim);
+                        check_d15_sw_ev(root_orig_flips, root_new_flips, root_hit_surfaces, x_after,
+                                        x_sim, tv, {});
+                    }
+                }
+            }
+        }
+        if (any_ev_fired && !fire_records.empty() && last_root.valid && t_evt > last_root.t &&
+            t_evt - last_root.t <= std::max(ev_band, last_root.band)) {
+            std::vector<double> ev_tv(static_cast<std::size_t>(nc), 0.0);
+            for (const HeldEventFireInfo &fr : fire_records) {
+                if (!fr.is_cascade) {
+                    ev_tv = tau_for_event(fr.event_idx);
+                    break;
+                }
+            }
+            check_d15_sw_ev(last_root.orig_flips, last_root.new_flips, last_root.surfaces, x_before,
+                            x_after, ev_tv, fires);
+        }
+        // A scheduled stop arriving within a recent state crossing's D15 band,
+        // as apply_rooted_columns_batch's step 6d checks it: an intervening
+        // stop (an event's, a non-RHS switch's or a smooth pulse's) sat between
+        // them, so the crossing's own look at the next stop did not see this one.
+        if (has_sched_flips && sched_rhs && last_root.valid && t_evt > last_root.t &&
+            t_evt - last_root.t <= last_root.band) {
+            check_d15_pair(integ, host, plan, t_evt, x_before.data(), sched_orig, sched_new, {},
+                           last_root.orig_flips, last_root.new_flips, last_root.surfaces,
+                           extra_at_a_tie);
+            restore_post_branches();
+        }
+
+        // 7. G7 step 6: compute s⁺ column by column via crossing::batch_jump.
+        std::vector<double> s_after = s_before;
+        std::vector<int> at_a_tie = extra_at_a_tie;
+        std::vector<int> no_tau = extra_no_tau;
+        auto in_vec = [](const std::vector<int> &v, int j) {
+            return std::find(v.begin(), v.end(), j) != v.end();
+        };
+
+        // Map each fire to its primary root fire index (so cascades stay grouped with their
+        // primary).
+        std::vector<std::size_t> fire_primary(fire_records.size(), 0);
+        for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+            if (!fire_records[fi].is_cascade || !fire_records[fi].armed_by.has_value())
+                fire_primary[fi] = fi;
+            else
+                fire_primary[fi] = fire_primary[*fire_records[fi].armed_by];
+        }
+
+        std::vector<double> primary_ev_tau_col(static_cast<std::size_t>(nc), 0.0);
+
+        for (int j = 0; j < nc; ++j) {
+            if (in_vec(no_tau, j) || in_vec(at_a_tie, j))
+                continue;
+
+            // Collect all distinct τ values among step-2 in-RHS jump flips and primary fires.
+            bool finite = true;
+            bool have_tau = false;
+            bool multi_tau = false;
+            double common_tau = 0.0;
+            bool have_ev_tau = false;
+            double ev_tau_j = 0.0;
+
+            auto note_tau = [&](double v) {
+                if (!std::isfinite(v)) {
+                    finite = false;
+                    return;
+                }
+                if (!have_tau) {
+                    common_tau = v;
+                    have_tau = true;
+                } else if (!taus_agree(common_tau, v)) {
+                    multi_tau = true;
+                }
+            };
+
+            for (const HeldFlip &fl : sw_new_all) {
+                if (!fl.in_rhs && fire_records.empty())
+                    continue;
+                note_tau(fl.tau.empty() ? 0.0 : tau_of(fl, j));
+            }
+            for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                if (fire_records[fi].is_cascade)
+                    continue;
+                const double tv =
+                    tau_for_event(fire_records[fi].event_idx)[static_cast<std::size_t>(j)];
+                note_tau(tv);
+                if (!have_ev_tau) {
+                    ev_tau_j = tv;
+                    have_ev_tau = true;
+                }
+            }
+            if (have_ev_tau && std::isfinite(ev_tau_j))
+                primary_ev_tau_col[static_cast<std::size_t>(j)] = ev_tau_j;
+
+            if (!finite) {
+                add_unique(no_tau, j);
+                continue;
+            }
+
+            const double *sj = s_before.data() + static_cast<std::size_t>(j) * n;
+
+            if (!multi_tau) {
+                crossing::Batch b;
+                b.n = static_cast<std::size_t>(n);
+                b.np = 1;
+                b.s_before.assign(sj, sj + n);
+                b.f_before = f_before;
+                b.f_after = f_after;
+                b.tau = {have_tau ? common_tau : 0.0};
+                b.fires.reserve(fires.size());
+                for (const crossing::Fire &fr : fires) {
+                    crossing::Fire cf = fr;
+                    cf.h_p.resize(fr.rows.size());
+                    for (std::size_t r = 0; r < fr.rows.size(); ++r)
+                        cf.h_p[r] =
+                            fr.h_p[r * static_cast<std::size_t>(nc) + static_cast<std::size_t>(j)];
+                    b.fires.push_back(std::move(cf));
+                }
+                std::vector<double> got = crossing::batch_jump(b);
+                std::copy(got.begin(), got.end(),
+                          s_after.begin() + static_cast<std::ptrdiff_t>(j * n));
+                continue;
+            }
+
+            // Multiple distinct τ in column j (D12 tie: switch+event or multi-event).
+            // First check if a step-2 state switch surface is written by an event.
+            bool sw_written = false;
+            for (int r : root_hit_surfaces) {
+                if (r < 0 || r >= host.n_roots())
+                    continue;
+                for (const HeldPartial &gp : plan.roots[static_cast<std::size_t>(r)].gx) {
+                    const auto u = static_cast<std::size_t>(gp.species);
+                    if (x_before[u] != x_after[u]) {
+                        sw_written = true;
+                        break;
+                    }
+                }
+            }
+            if (sw_written) {
+                add_unique(at_a_tie, j);
+                continue;
+            }
+
+            // Group step-2 switch flips and primary fires by τ value.
+            struct TauGroup {
+                double tau = 0.0;
+                std::vector<std::size_t> sw_indices;
+                std::vector<std::size_t> fire_indices;
+                std::vector<int> primary_events;
+            };
+            std::vector<TauGroup> groups;
+            auto find_or_add_group = [&](double tv) -> TauGroup & {
+                for (TauGroup &g : groups) {
+                    if (taus_agree(g.tau, tv))
+                        return g;
+                }
+                groups.push_back(TauGroup{tv, {}, {}, {}});
+                return groups.back();
+            };
+            for (std::size_t k = 0; k < sw_new_all.size(); ++k) {
+                if (!sw_new_all[k].in_rhs && fire_records.empty())
+                    continue;
+                const double tv = sw_new_all[k].tau.empty() ? 0.0 : tau_of(sw_new_all[k], j);
+                find_or_add_group(tv).sw_indices.push_back(k);
+            }
+            for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                const std::size_t pfi = fire_primary[fi];
+                const double tv =
+                    tau_for_event(fire_records[pfi].event_idx)[static_cast<std::size_t>(j)];
+                TauGroup &g = find_or_add_group(tv);
+                g.fire_indices.push_back(fi);
+                if (!fire_records[fi].is_cascade)
+                    g.primary_events.push_back(fire_records[fi].event_idx);
+            }
+            std::sort(groups.begin(), groups.end(),
+                      [](const TauGroup &a, const TauGroup &b) { return a.tau < b.tau; });
+
+            // Multi-event value-commutation check (catches e.g. event_touch_tie[tau=2.5]).
+            std::vector<int> order_up, order_down;
+            for (const TauGroup &g : groups)
+                order_up.insert(order_up.end(), g.primary_events.begin(), g.primary_events.end());
+            for (auto it = groups.rbegin(); it != groups.rend(); ++it)
+                order_down.insert(order_down.end(), it->primary_events.begin(),
+                                  it->primary_events.end());
+            if (order_up.size() >= 2 && order_up != order_down &&
+                !host.eval_event_orders_commute(t_evt, x_before, order_up, order_down)) {
+                add_unique(at_a_tie, j);
+                continue;
+            }
+
+            // Sensitivity & value commutation check: compose ascending vs descending τ groups.
+            std::vector<double> scale(static_cast<std::size_t>(n), 0.0);
+            std::vector<double> jump_scale(static_cast<std::size_t>(n), 0.0);
+            std::vector<std::size_t> terms(static_cast<std::size_t>(n), 0);
+            auto count_flow = [&](const std::vector<double> &fv, double tau) {
+                for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
+                    const double term = std::fabs(fv[i] * tau);
+                    if (term != 0.0) {
+                        scale[i] += term;
+                        ++terms[i];
+                    }
+                }
+            };
+            auto compose_order = [&](bool ascending, std::vector<double> &out_s,
+                                     std::vector<double> &out_x) -> bool {
+                out_s.assign(sj, sj + n);
+                std::vector<double> x_cur = x_before;
+                std::vector<double> f_cur = f_before;
+                if (!sw_all_before.empty()) {
+                    host.flip(sw_all_before);
+                    bool dep_rhs = false;
+                    if (has_roots)
+                        host.update_dependents(t_evt, x_cur.data(), dep_rhs);
+                    integ.parameters_changed();
+                }
+                const std::size_t m = groups.size();
+                for (std::size_t gi = 0; gi < m; ++gi) {
+                    const TauGroup &g = groups[ascending ? gi : (m - 1 - gi)];
+                    if (!g.sw_indices.empty()) {
+                        std::vector<HeldFlip> gfl;
+                        gfl.reserve(g.sw_indices.size());
+                        for (std::size_t si : g.sw_indices)
+                            gfl.push_back(sw_new_all[si]);
+                        host.flip(gfl);
+                        bool dep_rhs = false;
+                        if (has_roots)
+                            host.update_dependents(t_evt, x_cur.data(), dep_rhs);
+                        integ.parameters_changed();
+                    }
+                    std::vector<double> x_next = x_cur;
+                    if (!g.primary_events.empty()) {
+                        host.eval_events_map(t_evt, x_cur, g.primary_events, x_next);
+                        if (!ev_step4_new.empty()) {
+                            host.flip(ev_step4_new);
+                            bool dep_rhs = false;
+                            if (has_roots)
+                                host.update_dependents(t_evt, x_next.data(), dep_rhs);
+                            integ.parameters_changed();
+                        }
+                    }
+                    std::vector<double> f_next(static_cast<std::size_t>(n), 0.0);
+                    if (gi + 1 == m) {
+                        f_next = f_after;
+                    } else {
+                        integ.flows(t_evt, x_next.data(), f_next.data());
+                        if (!all_finite(f_next)) {
+                            restore_post_branches();
+                            return false;
+                        }
+                    }
+                    count_flow(f_cur, g.tau);
+                    count_flow(f_next, g.tau);
+                    for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
+                        jump_scale[i] += std::fabs((f_next[i] - f_cur[i]) * g.tau);
+
+                    crossing::Batch b;
+                    b.n = static_cast<std::size_t>(n);
+                    b.np = 1;
+                    b.s_before = out_s;
+                    b.f_before = f_cur;
+                    b.f_after = f_next;
+                    b.tau = {g.tau};
+                    std::map<std::size_t, std::size_t> place_map;
+                    for (std::size_t idx = 0; idx < g.fire_indices.size(); ++idx)
+                        place_map[g.fire_indices[idx]] = idx;
+                    for (std::size_t idx = 0; idx < g.fire_indices.size(); ++idx) {
+                        const crossing::Fire &fr = fires[g.fire_indices[idx]];
+                        crossing::Fire cf = fr;
+                        cf.place = idx;
+                        cf.priority.reset();
+                        if (cf.armed_by.has_value()) {
+                            auto pm = place_map.find(*cf.armed_by);
+                            if (pm != place_map.end())
+                                cf.armed_by = pm->second;
+                            else
+                                cf.armed_by.reset();
+                        }
+                        cf.h_p.resize(fr.rows.size());
+                        for (std::size_t r = 0; r < fr.rows.size(); ++r)
+                            cf.h_p[r] = fr.h_p[r * static_cast<std::size_t>(nc) +
+                                               static_cast<std::size_t>(j)];
+                        b.fires.push_back(std::move(cf));
+                    }
+                    out_s = crossing::batch_jump(b);
+                    x_cur = std::move(x_next);
+                    f_cur = std::move(f_next);
+                }
+                out_x = std::move(x_cur);
+                restore_post_branches();
+                return true;
+            };
+
+            std::vector<double> s_up, s_down, x_up, x_down;
+            if (!compose_order(true, s_up, x_up) || !compose_order(false, s_down, x_down)) {
+                add_unique(at_a_tie, j);
+                continue;
+            }
+            bool agrees = true;
+            for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
+                crossing::Sum xdiff;
+                xdiff.value = x_up[i] - x_down[i];
+                xdiff.scale = std::fabs(x_up[i]) + std::fabs(x_down[i]) + std::fabs(x_before[i]);
+                xdiff.terms = 3;
+                if (!crossing::zero_to_within_rounding(xdiff)) {
+                    agrees = false;
+                    break;
+                }
+            }
+            const double rel_tol = fires.empty() ? 0.0 : host.event_jump_rel_tol();
+            for (std::size_t i = 0; agrees && i < static_cast<std::size_t>(n); ++i) {
+                crossing::Sum diff;
+                diff.value = s_up[i] - s_down[i];
+                diff.scale =
+                    scale[i] + 2.0 * std::fabs(sj[i]) + std::fabs(s_up[i]) + std::fabs(s_down[i]);
+                diff.terms = terms[i] + 4;
+                const bool within_fd =
+                    rel_tol > 0.0 && std::fabs(diff.value) <=
+                                         rel_tol * std::max({std::fabs(s_up[i]),
+                                                             std::fabs(s_down[i]), jump_scale[i]});
+                if (!crossing::zero_to_within_rounding(diff) && !within_fd) {
+                    agrees = false;
+                    break;
+                }
+            }
+            if (!agrees) {
+                add_unique(at_a_tie, j);
+                continue;
+            }
+            std::copy(s_up.begin(), s_up.end(),
+                      s_after.begin() + static_cast<std::ptrdiff_t>(j * n));
+        }
+
+        // 8. G9 surface-landing sensitivity check after step-4 event landings
+        //    (e.g. `surface_event`: refuses `xr`/`th` and borders `a=0`/`b=0`, keeps `te`).
+        for (const SettledSurface &ss : ev_settled_surfaces) {
+            if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
+                continue;
+            std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+            host.eval_root_gp(ss.surface, t_evt, x_after.data(), gp);
+            if (static_cast<int>(gp.size()) < nc)
+                gp.resize(static_cast<std::size_t>(nc), 0.0);
+            for (int j = 0; j < nc; ++j) {
+                if (in_vec(no_tau, j) || in_vec(at_a_tie, j))
+                    continue;
+                const double tau_ev = primary_ev_tau_col[static_cast<std::size_t>(j)];
+                const double *sj = s_after.data() + static_cast<std::size_t>(j) * n;
+                std::vector<double> Dj(static_cast<std::size_t>(n));
+                for (int i = 0; i < n; ++i)
+                    Dj[static_cast<std::size_t>(i)] =
+                        sj[i] + f_after[static_cast<std::size_t>(i)] * tau_ev;
+                const double c_term = gp[static_cast<std::size_t>(j)] + ss.gt * tau_ev;
+                const crossing::Sum num = sparse_col_num(ss.sp, ss.gx, Dj.data(), c_term);
+                if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
+                    add_unique(no_tau, j);
+            }
+            if (ss.parked) {
+                std::vector<int> border_cols;
+                host.eval_gdot_column_moves(ss.surface, t_evt, x_after.data(), s_after.data(),
+                                            ss.sp, ss.gx, ss.gt, border_cols);
+                for (int j : border_cols)
+                    add_unique(no_tau, j);
+            }
+        }
+
+        if (!at_a_tie.empty() || !no_tau.empty())
+            host.refuse_columns(t_evt, at_a_tie, no_tau);
+
+        // 9. G7 step 7: reschedule future with s⁺, sync roots, check flows, restart once.
+        if (!moved_events.empty()) {
+            HeldRescheduleResult rr = host.reschedule(t_evt, t_last, x_after.data(), s_after.data(),
+                                                      moved_events, /*with_future=*/true);
+            if (!rr.immediate_flips.empty()) {
+                host.flip(rr.immediate_flips);
+                bool dep_rhs = false;
+                if (has_roots)
+                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                integ.parameters_changed();
+            }
+            for (const HeldInstant &in : rr.instants)
+                check_clocks(in, n);
+            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+        }
+        host.sync_event_roots();
+
+        if (steps_on && (any_rhs || root_ch || any_ev_fired)) {
+            check_flows(t_evt, s_after.data(), has_lim ? &lim : nullptr);
+            restart = true;
+        }
+        // The columns reach the row only through a restart: one that jumped,
+        // or a batch that fired, at the last output too (as apply_stop and
+        // apply_rooted_columns_batch hand theirs over), or that row reports
+        // the state after the batch beside the columns before it.
+        if (!restart && (any_ev_fired || s_after != s_before))
+            restart = true;
+        if (restart) {
+            integ.restart(t_evt, integ.state(), s_after.data());
+            if (has_lim)
+                integ.set_restart_limit(t_evt, integ.state(), lim.data());
+        }
+
+        // 10. Record recent batches for subsequent D15 checks.
+        if (has_sched_flips && sched_rhs) {
+            last_sched.valid = true;
+            last_sched.t = t_evt;
+            last_sched.band = 0.0;
+            last_sched.orig_flips = std::move(sched_orig);
+            last_sched.new_flips = std::move(sched_new);
+            last_sched.surfaces.clear();
+        }
+        if (has_real_sw_hit && root_rhs && !root_new_flips.empty()) {
+            last_root.valid = true;
+            last_root.t = t_evt;
+            last_root.band = sw_band;
+            last_root.orig_flips = std::move(root_orig_flips);
+            last_root.new_flips = std::move(root_new_flips);
+            last_root.surfaces = std::move(root_hit_surfaces);
+        }
+        if (any_ev_fired && !fire_records.empty()) {
+            last_event.valid = true;
+            last_event.t = t_evt;
+            last_event.band = ev_band;
+            last_event.x_before = x_before;
+            last_event.x_after = x_after;
+            last_event.tau = primary_ev_tau_col;
+            last_event.fires = std::move(fires);
+        }
+    };
+
+    // Unified G7 steps 1-7 plain batch for models with events (issue #2056).
+    auto apply_plain_event_batch = [&](double t_evt, const Stop *sched_stop,
+                                       const std::vector<RootHit> &all_hits, double root_tol) {
+        const bool steps_on = t_evt < t_last;
+        bool restart = (sched_stop != nullptr && sched_stop->pulse);
+        bool any_rhs = false;
+        bool root_ch = false;
+        std::vector<double> lim;
+        bool has_lim = false;
+
+        std::vector<RootHit> switch_hits;
+        std::vector<RootHit> event_hits;
+        for (const RootHit &h : all_hits) {
+            if (h.surface >= 0)
+                switch_hits.push_back(h);
+            if (h.event_idx >= 0)
+                event_hits.push_back(h);
+        }
+
+        // G7 step 2: flip scheduled switch slots and settle located switch crossings.
+        if (sched_stop != nullptr && sched_stop->instant != nullptr &&
+            !sched_stop->instant->flips.empty()) {
+            const std::vector<HeldFlip> &flips = sched_stop->instant->flips;
+            host.check_departing_instant_refusals(t_evt, integ.state(), *sched_stop->instant);
+            host.flip(flips);
+            bool dep_rhs = false;
+            if (has_roots)
+                host.update_dependents(t_evt, integ.state(), dep_rhs);
+            integ.parameters_changed();
+            const bool rhs = dep_rhs || std::any_of(flips.begin(), flips.end(),
+                                                    [](const HeldFlip &fl) { return fl.in_rhs; });
+            if (rhs) {
+                any_rhs = true;
+                if (!sched_stop->instant->clocks.empty()) {
+                    integ.flows(t_evt, integ.state(), f.data());
+                    if (!all_finite(f))
+                        land_clocks(integ, host, *sched_stop->instant, t_evt, f);
+                }
+            }
+        }
+        if (has_roots && (!switch_hits.empty() || any_rhs)) {
+            if (!switch_hits.empty()) {
+                host.check_departing_refusals(t_evt, integ.state(), switch_hits);
+                if (sched_stop == nullptr)
+                    host.check_rest(t_evt, t_prev_row, t_last, integ.state(), true);
+            }
+            bool rrhs = false;
+            bool rch = false;
+            settle_roots(integ, host, plan, t_evt, integ.state(), switch_hits, rrhs, rch, lim,
+                         has_lim, /*allow_second_order_cascade=*/true);
+            any_rhs = any_rhs || rrhs;
+            root_ch = root_ch || rch;
+        }
+
+        // G7 steps 3-5: fire events with step-4 re-reads after each immediate fire.
+        const std::vector<HeldEventStop> empty_ev_stops;
+        const std::vector<HeldEventStop> &sched_ev_stops =
+            (sched_stop != nullptr && sched_stop->instant != nullptr)
+                ? sched_stop->instant->event_stops
+                : empty_ev_stops;
+        std::vector<int> moved_events;
+        auto on_after_fire = [&](int fired_ei) {
+            if (host.event_moves_schedule(fired_ei)) {
+                moved_events.push_back(fired_ei);
+                HeldRescheduleResult rr = host.reschedule(t_evt, t_last, integ.state(), nullptr,
+                                                          {fired_ei}, /*with_future=*/false);
+                if (!rr.immediate_flips.empty()) {
+                    host.flip(rr.immediate_flips);
+                    bool dep_rhs = false;
+                    if (has_roots)
+                        host.update_dependents(t_evt, integ.state(), dep_rhs);
+                    integ.parameters_changed();
+                    any_rhs = true;
+                }
+            }
+            if (has_roots) {
+                host.note_event_on_surface(t_evt, integ.state(), fired_ei);
+                bool rrhs = false;
+                bool rch = false;
+                std::vector<double> rlim;
+                bool has_rlim = false;
+                settle_roots(integ, host, plan, t_evt, integ.state(), {}, rrhs, rch, rlim, has_rlim,
+                             /*allow_second_order_cascade=*/true);
+                any_rhs = any_rhs || rrhs;
+                root_ch = root_ch || rch;
+                if (has_rlim) {
+                    lim = std::move(rlim);
+                    has_lim = true;
+                }
+            }
+        };
+        std::vector<int> fired_events;
+        bool any_ev_fired =
+            host.fire_events(t_evt, integ.state(), sched_ev_stops, event_hits, {}, root_tol,
+                             /*on_crossing=*/true, on_after_fire, fired_events);
+
+        // G7 step 7: reschedule moved future stops, sync event root directions,
+        // and restart CVODES once if state, branches, or pulse changed.
+        if (!moved_events.empty()) {
+            HeldRescheduleResult rr = host.reschedule(t_evt, t_last, integ.state(), nullptr,
+                                                      moved_events, /*with_future=*/true);
+            if (!rr.immediate_flips.empty()) {
+                host.flip(rr.immediate_flips);
+                bool dep_rhs = false;
+                if (has_roots)
+                    host.update_dependents(t_evt, integ.state(), dep_rhs);
+                integ.parameters_changed();
+                any_rhs = true;
+            }
+            for (const HeldInstant &in : rr.instants)
+                check_clocks(in, n);
+            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+        }
+        host.sync_event_roots();
+
+        if (steps_on && (any_rhs || root_ch || any_ev_fired)) {
+            check_flows(t_evt, nullptr, has_lim ? &lim : nullptr);
+            restart = true;
+        }
+        if (restart) {
+            integ.restart(t_evt, integ.state(), nullptr);
+            if (has_lim)
+                integ.set_restart_limit(t_evt, integ.state(), lim.data());
+        }
+    };
 
     // Applies a unified batch (optional scheduled stop `s` + located root hits
     // `hits`) at `t_evt` when `has_roots && nc > 0` (contract G5, G7, D12, D15).
@@ -2383,8 +3770,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     auto apply_stop = [&](const Stop &s, const std::vector<RootHit> &extra_hits,
                           double root_tol = 0.0) {
         if (has_roots && nc > 0) {
-            const Stop *next_s = (k + 1 < stops.size()) ? &stops[k + 1] : nullptr;
-            apply_rooted_columns_batch(s.t, &s, extra_hits, root_tol, next_s);
+            // The rooted path has consumed `s`, so peek() is the stop after it.
+            apply_rooted_columns_batch(s.t, &s, extra_hits, root_tol, sched.peek());
             return;
         }
         const bool steps_on = s.t < t_last;
@@ -2451,11 +3838,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         host.tick();
         const double tout = t_out[static_cast<std::size_t>(i)];
 
-        if (!has_roots) {
-            // Fast path with no state/root_on_t roots: identical to #2052/#2054.
-            for (; k < stops.size() && stops[k].t <= tout; ++k) {
+        if (!has_roots && !has_events) {
+            // Fast path with no state/root_on_t roots and no events: identical to #2052/#2054.
+            for (; sched.has_next() && sched.peek()->t <= tout; sched.advance()) {
                 host.tick();
-                const Stop &s = stops[k];
+                const Stop &s = *sched.peek();
                 if (integ.too_close(s.t)) {
                     host.in_band(integ.time(), s.t, integ.state());
                 } else {
@@ -2468,54 +3855,121 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             } else if (integ.too_close(tout)) {
                 host.in_band(integ.time(), tout, integ.state());
             } else {
-                const double stop =
-                    k < stops.size() ? stops[k].t : std::numeric_limits<double>::infinity();
+                const double stop = sched.next_time();
                 integ.advance(tout, stop);
             }
             host.row(i, tout, integ.state(), integ.sensitivities());
             continue;
         }
 
-        // Rooted path: interleave scheduled stops and located state/root_on_t crossings.
+        // Rooted / event path: interleave scheduled stops, delayed events, and
+        // located state/root_on_t/event crossings.
         while (true) {
             host.tick();
-            const double next_stop =
-                k < stops.size() ? stops[k].t : std::numeric_limits<double>::infinity();
+            const double pending_t = has_events ? host.next_pending_event_time()
+                                                : std::numeric_limits<double>::infinity();
+            const double sched_t = sched.next_time();
+            const double next_stop = std::min(sched_t, pending_t);
             const double target = std::min(tout, next_stop);
 
+            auto consume_stop_at = [&](double t_hit, std::optional<HeldInstant> &in_copy,
+                                       Stop &stop_copy) -> bool {
+                if (!sched.has_next() || sched.peek()->t != t_hit)
+                    return false;
+                stop_copy = *sched.peek();
+                if (has_events && stop_copy.instant != nullptr) {
+                    in_copy = *stop_copy.instant;
+                    stop_copy.instant = &(*in_copy);
+                }
+                sched.advance();
+                return true;
+            };
+            auto done_for_row = [&](double t_at) -> bool {
+                if (t_at != tout)
+                    return false;
+                const double p_after = has_events ? host.next_pending_event_time()
+                                                  : std::numeric_limits<double>::infinity();
+                return sched.next_time() > tout && p_after > tout;
+            };
+
             if (integ.time() == target) {
-                if (k < stops.size() && stops[k].t == target) {
-                    apply_stop(stops[k], {});
-                    ++k;
+                std::optional<HeldInstant> in_copy;
+                Stop stop_copy{};
+                const bool had_sched = consume_stop_at(target, in_copy, stop_copy);
+                const bool had_pend = has_events && pending_t <= target;
+                if (had_sched || had_pend) {
+                    if (has_events) {
+                        if (nc > 0)
+                            apply_event_columns_batch(target, had_sched ? &stop_copy : nullptr, {},
+                                                      0.0, sched.peek());
+                        else
+                            apply_plain_event_batch(target, had_sched ? &stop_copy : nullptr, {},
+                                                    0.0);
+                    } else {
+                        apply_stop(stop_copy, {});
+                    }
+                    if (done_for_row(target))
+                        break;
                     continue;
                 }
                 break;
             }
             if (integ.too_close(target)) {
                 host.in_band(integ.time(), target, integ.state());
-                if (k < stops.size() && stops[k].t == target) {
-                    apply_stop(stops[k], {});
-                    ++k;
+                std::optional<HeldInstant> in_copy;
+                Stop stop_copy{};
+                const bool had_sched = consume_stop_at(target, in_copy, stop_copy);
+                const bool had_pend = has_events && pending_t <= target;
+                if (had_sched || had_pend) {
+                    if (has_events) {
+                        if (nc > 0)
+                            apply_event_columns_batch(target, had_sched ? &stop_copy : nullptr, {},
+                                                      0.0, sched.peek());
+                        else
+                            apply_plain_event_batch(target, had_sched ? &stop_copy : nullptr, {},
+                                                    0.0);
+                    } else {
+                        apply_stop(stop_copy, {});
+                    }
+                    if (done_for_row(target))
+                        break;
                     continue;
                 }
                 break;
             }
 
+            const double t_before_adv = integ.time();
             const AdvanceResult adv = integ.advance(tout, next_stop);
+            if (has_events)
+                host.on_event_advance(t_before_adv, integ.time(), integ.state(),
+                                      /*at_output=*/false);
             if (adv.outcome == AdvanceOutcome::Root) {
                 const double t_root = integ.time();
+                std::optional<HeldInstant> in_copy;
+                Stop stop_copy{};
+                const bool had_sched = consume_stop_at(t_root, in_copy, stop_copy);
+                if (has_events) {
+                    if (nc > 0)
+                        apply_event_columns_batch(t_root, had_sched ? &stop_copy : nullptr,
+                                                  adv.hits, adv.root_tol, sched.peek());
+                    else
+                        apply_plain_event_batch(t_root, had_sched ? &stop_copy : nullptr, adv.hits,
+                                                adv.root_tol);
+                    if (done_for_row(t_root))
+                        break;
+                    continue;
+                }
                 // If a scheduled stop shares this exact instant, apply them as one batch (G7).
-                if (k < stops.size() && stops[k].t == t_root) {
-                    apply_stop(stops[k], adv.hits, adv.root_tol);
-                    ++k;
-                    if (t_root == tout && (k >= stops.size() || stops[k].t > tout))
+                if (had_sched) {
+                    apply_stop(stop_copy, adv.hits, adv.root_tol);
+                    if (done_for_row(t_root))
                         break;
                     continue;
                 }
                 if (nc > 0) {
-                    const Stop *next_s = (k < stops.size()) ? &stops[k] : nullptr;
-                    apply_rooted_columns_batch(t_root, nullptr, adv.hits, adv.root_tol, next_s);
-                    if (t_root == tout && (k >= stops.size() || stops[k].t > tout))
+                    apply_rooted_columns_batch(t_root, nullptr, adv.hits, adv.root_tol,
+                                               sched.peek());
+                    if (done_for_row(t_root))
                         break;
                     continue;
                 }
@@ -2540,22 +3994,35 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 // When no branch changed (grazing touch or 1-ulp interpolant
                 // bounce), the ODE did not change: do not restart CVODES, so it
                 // continues smoothly past `t_root` without re-triggering.
-                if (t_root == tout && (k >= stops.size() || stops[k].t > tout))
+                if (done_for_row(t_root))
                     break;
                 continue;
             }
 
             // Reached `target` with no root.
-            if (k < stops.size() && stops[k].t == target) {
-                apply_stop(stops[k], {});
-                ++k;
-                if (target == tout && (k >= stops.size() || stops[k].t > tout))
+            std::optional<HeldInstant> in_copy;
+            Stop stop_copy{};
+            const bool had_sched = consume_stop_at(target, in_copy, stop_copy);
+            const bool had_pend = has_events && pending_t <= target;
+            if (had_sched || had_pend) {
+                if (has_events) {
+                    if (nc > 0)
+                        apply_event_columns_batch(target, had_sched ? &stop_copy : nullptr, {}, 0.0,
+                                                  sched.peek());
+                    else
+                        apply_plain_event_batch(target, had_sched ? &stop_copy : nullptr, {}, 0.0);
+                } else {
+                    apply_stop(stop_copy, {});
+                }
+                if (done_for_row(target))
                     break;
                 continue;
             }
             break;
         }
 
+        if (has_events)
+            host.on_event_advance(t_prev_row, tout, integ.state(), /*at_output=*/true);
         host.check_rest(tout, t_prev_row, t_last, integ.state(), false);
         t_prev_row = tout;
         host.row(i, tout, integ.state(), integ.sensitivities());

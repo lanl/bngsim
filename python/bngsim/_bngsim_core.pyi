@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -20,7 +20,7 @@ class CvodeSimulator:
         """
         Run ODE simulation (releases GIL)
         """
-    def run_held(self, times: TimeSpec, opts: SolverOptions, plan: HeldPlan) -> ResultCore:
+    def run_held(self, times: TimeSpec, opts: SolverOptions, plan: HeldPlan, reschedule: typing.Any = None) -> ResultCore:
         """
         Run a held copy on the held engine by its plan (releases GIL)
         """
@@ -54,6 +54,69 @@ class HeldDependent:
         ...
     @slot.setter
     def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class HeldEventMeta:
+    is_scheduled: bool
+    moves_schedule: bool
+    def __init__(self) -> None:
+        ...
+    @property
+    def moved_slots(self) -> list[int]:
+        ...
+    @moved_slots.setter
+    def moved_slots(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+class HeldEventRoot:
+    gp_complete: bool
+    grad_complete: bool
+    gt_expr: str
+    has_residual: bool
+    is_equality: bool
+    reads_functions: bool
+    reads_state: bool
+    residual_expr: str
+    def __init__(self) -> None:
+        ...
+    @property
+    def event_idx(self) -> int:
+        ...
+    @event_idx.setter
+    def event_idx(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def gp(self) -> list[HeldParamPartial]:
+        ...
+    @gp.setter
+    def gp(self, arg0: collections.abc.Sequence[HeldParamPartial]) -> None:
+        ...
+    @property
+    def gx(self) -> list[HeldPartial]:
+        ...
+    @gx.setter
+    def gx(self, arg0: collections.abc.Sequence[HeldPartial]) -> None:
+        ...
+class HeldEventStop:
+    fires_after: bool
+    reads_state: bool
+    strict: bool
+    touch: bool
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, event_idx: typing.SupportsInt | typing.SupportsIndex, touch: bool = False, strict: bool = False, reads_state: bool = False, fires_after: bool = False, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+        ...
+    @property
+    def event_idx(self) -> int:
+        ...
+    @event_idx.setter
+    def event_idx(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def tau(self) -> list[float]:
+        ...
+    @tau.setter
+    def tau(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
 class HeldFlip:
     in_rhs: bool
@@ -146,7 +209,7 @@ class HeldInstant:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], event_stops: collections.abc.Sequence[HeldEventStop] = []) -> None:
         ...
     @property
     def clock_values(self) -> list[float]:
@@ -159,6 +222,12 @@ class HeldInstant:
         ...
     @clocks.setter
     def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def event_stops(self) -> list[HeldEventStop]:
+        ...
+    @event_stops.setter
+    def event_stops(self, arg0: collections.abc.Sequence[HeldEventStop]) -> None:
         ...
     @property
     def flips(self) -> list[HeldFlip]:
@@ -214,6 +283,18 @@ class HeldPlan:
         ...
     @dependents.setter
     def dependents(self, arg0: collections.abc.Sequence[HeldDependent]) -> None:
+        ...
+    @property
+    def event_meta(self) -> list[HeldEventMeta]:
+        ...
+    @event_meta.setter
+    def event_meta(self, arg0: collections.abc.Sequence[HeldEventMeta]) -> None:
+        ...
+    @property
+    def event_roots(self) -> list[HeldEventRoot]:
+        ...
+    @event_roots.setter
+    def event_roots(self, arg0: collections.abc.Sequence[HeldEventRoot]) -> None:
         ...
     @property
     def flow_scales(self) -> list[HeldPartial]:
@@ -282,6 +363,27 @@ class HeldRefusal:
         ...
     @switch_id.setter
     def switch_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class HeldRescheduleResult:
+    def __init__(self) -> None:
+        ...
+    @property
+    def immediate_flips(self) -> list[HeldFlip]:
+        ...
+    @immediate_flips.setter
+    def immediate_flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def instants(self) -> list[HeldInstant]:
+        ...
+    @instants.setter
+    def instants(self, arg0: collections.abc.Sequence[HeldInstant]) -> None:
+        ...
+    @property
+    def stops(self) -> list[float]:
+        ...
+    @stops.setter
+    def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
 class HeldRoot:
     gp_complete: bool
