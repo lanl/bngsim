@@ -204,7 +204,9 @@ the stream's place, and a `parameter_scan` leaves it where it was. In
 `run_batch` and `parameter_scan` of a model that draws, each point's stream is
 seeded from `seed` as for SSA; with none, every point uses the default. An ODE
 batch or scan of a model without a draw breaks its event ties with the default
-seed whatever its `seed`, as before.
+seed whatever its `seed`, as before. On the held engine
+(`Simulator(model, switches="held")`) a draw comes from the held loop's event
+stream, which is seeded, and goes on between runs, as an ODE run's does.
 
 A draw anywhere else (a rate law, a function, an initial value, a rule, or an
 event's trigger, delay or priority) is refused when the model is built, with

@@ -652,3 +652,76 @@ def test_a_rateof_model_whose_event_draws_runs_and_draws_exactly():
     )
     assert list(_species(r, "y")) == [0.0, 3.0, 3.0]
     assert list(_species(r, "z")) == [0.0, 7.0, 7.0]
+
+
+# ── On the held engine (switches="held") ─────────────────────────────────────
+#
+# #2366 gave the held engine an event loop of its own. A draw there takes its
+# number from that loop's stream, which the run's seed seeds as it seeds
+# run()'s, and the stream goes on between runs, and starts again after a
+# reset, as on run()'s loop.
+
+
+def _held_steps(**switches):
+    """y after each of four steps of the clock model, the first from its
+    initial state and each later one continuing the last: one firing each."""
+    sim = bngsim.Simulator(_clock_model(), method="ode", **switches)
+    got = [_y(sim.run(start="initial", t_span=(0.0, 1.5), n_points=2))]
+    for j in range(1, 4):
+        got.append(_y(sim.run(start="live", t_span=(j + 0.5, j + 1.5), n_points=2)))
+    return got
+
+
+def test_a_held_run_draws_what_a_live_run_draws():
+    """Oracle: both engines seed the run's event stream with its seed and
+    take the one firing's draw first, so a model with one firing draws the
+    same number on either; three seeds draw three numbers. Before the held
+    engine bound its stream the run stopped at the firing."""
+    held = []
+    for seed in (None, 1, 2):
+        r = bngsim.Simulator(
+            _one_draw_model("distrib_normal(50, 5)"), method="ode", switches="held"
+        ).run(start="initial", t_span=(0.0, 2.0), n_points=3, seed=seed)
+        held.append(float(_species(r, "y")[-1]))
+        assert held[-1] == _draw("distrib_normal(50, 5)", seed=seed)
+    assert len(set(held)) == 3
+
+
+def test_held_runs_in_steps_draw_what_live_runs_in_steps_draw():
+    """Each step continues the stream from the seed the last step left, on
+    either engine: four distinct draws, the same on both."""
+    held = _held_steps(switches="held")
+    assert len(set(held)) == len(held)
+    assert held == _held_steps()
+
+
+def test_reset_starts_a_held_runs_stream_again():
+    """Model.reset() on the model given starts the stream again for the held
+    copy too: the run after it draws the first run's number. A copy that kept
+    its own place in the stream drew the next number instead."""
+    m = _clock_model()
+    sim = bngsim.Simulator(m, method="ode", switches="held")
+    first = _y(sim.run(start="initial", t_span=(0.0, 1.5), n_points=2))
+    leg = _y(sim.run(start="live", t_span=(1.5, 2.5), n_points=2))
+    m.reset()
+    again = _y(sim.run(start="live", t_span=(0.0, 1.5), n_points=2))
+    assert leg != first
+    assert again == first
+
+
+def test_a_live_run_continues_the_stream_a_held_run_left():
+    """The model given learns where a held run left the stream: a live run
+    continuing it draws what a second live run draws."""
+    m = _clock_model()
+    bngsim.Simulator(m, method="ode", switches="held").run(
+        start="initial", t_span=(0.0, 1.5), n_points=2
+    )
+    after_held = _y(bngsim.Simulator(m, method="ode").run(start="live", t_span=(1.5, 2.5)))
+    assert after_held == _held_steps()[1]
+
+
+def test_held_sensitivities_of_a_model_that_draws_are_refused():
+    m = _one_draw_model("distrib_normal(50, 5)")
+    sim = bngsim.Simulator(m, method="ode", switches="held", sensitivity_params=["k"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="draws a random number"):
+        sim.run(t_span=(0.0, 2.0), n_points=3)
