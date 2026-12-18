@@ -11708,16 +11708,21 @@ class CvodeSimulator::Impl::HeldEventRuntime {
 
     // How far clock `sp` can stand from where the schedule has it: the
     // solver's error on it, rtol·|x| + atol (each step keeps its error within
-    // that), and no less than one instant's rounding. A clock integrated
-    // beside a fast species takes many steps and can stand hundreds of
-    // doubles off the schedule, not a few (issue #2383).
+    // that), or the rounding of the steps taken so far, a double each, where
+    // that is more (tight tolerances over many steps), and no less than one
+    // instant's rounding. A clock integrated beside a fast species takes many
+    // steps and can stand hundreds to tens of thousands of doubles off the
+    // schedule, not a few (issue #2383).
     double clock_reach(int sp, const double *x) const {
         const auto usp = static_cast<std::size_t>(sp);
         const double ax = std::fabs(x[sp]);
         const double atol_sp = atol_v_.empty() ? atol_ : atol_v_[usp];
-        return std::max(kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
-                            std::max(ax, 1.0),
-                        rtol_ * ax + atol_sp);
+        long int open_steps = 0;
+        if (cvode_mem_ != nullptr)
+            CVodeGetNumSteps(cvode_mem_, &open_steps);
+        const double steps = static_cast<double>(impl_.closed_segments.steps + open_steps);
+        const double ulp = std::numeric_limits<double>::epsilon() * std::max(ax, 1.0);
+        return std::max({kSwitchInstantUlps * ulp, steps * ulp, rtol_ * ax + atol_sp});
     }
 
     // Whether event `ei`'s trigger reads `held` with the clocks it reads

@@ -173,8 +173,9 @@ again, or again and again until the run was refused (issue #2383). The
 runtime (`HeldEventRuntime::read_scheduled_trigger`) reads such a trigger as
 integrated and, where that differs from the value it holds, carries the
 trigger's species forward along their rates, as far as the first of them
-reaches its error (`clock_reach`: `rtol·|x| + atol`, and no less than one
-instant, `kSwitchInstantUlps`). If the trigger reads the held value again
+reaches its error (`clock_reach`: `rtol·|x| + atol`, or a double for each
+step the run has taken where that is more, as at tight tolerances over many
+steps, and no less than one instant, `kSwitchInstantUlps`). If the trigger reads the held value again
 there, the difference is the clock's error and the held value stands;
 otherwise the value read is taken. So a clock past a crossing still to come,
 for which a replan has no stop, still fires there, as on today's engine, and

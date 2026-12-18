@@ -693,6 +693,10 @@ _OSCILLATOR_RUNS = [
     (1000.0, 21.0, 1e-10, 1e-12),
     (20.0, 6.0, 1e-6, 1e-9),
     (1000.0, 6.0, 1e-6, 1e-9),
+    # At tight tolerances the steps' rounding, not the tolerance, is what the
+    # clock stands off by: some 800 and 7000 doubles here.
+    (50.0, 6.0, 1e-13, 1e-15),
+    (200.0, 11.0, 1e-13, 1e-15),
 ]
 
 
@@ -724,6 +728,18 @@ def test_clock_trigger_holds_where_its_clock_stops_at_its_crossing_2383(events, 
     the trigger holds within the clock's error either side, and E1 fires
     once. Twice on main, where the restarted clock crossed again."""
     assert _beside_oscillator(events, w, th, rtol, atol) == 6.0
+
+
+@pytest.mark.parametrize(("w", "th", "rtol", "atol"), [_OSCILLATOR_RUNS[0], _OSCILLATOR_RUNS[4]])
+def test_clock_trigger_falls_where_its_clock_turns_back_after_its_crossing_2383(w, th, rtol, atol):
+    """E2 turns the clock back just after its crossing and E3 forward again:
+    the trigger falls where the clock turns back (it is carried along the
+    rate it has now, not the one it had at the crossing), and E1 fires again
+    where the clock crosses once more."""
+    events = (
+        "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = -1\nE3: at (time > {tr!r}): k = 1\n"
+    )
+    assert _beside_oscillator(events, w, th, rtol, atol) == 12.0
 
 
 @pytest.mark.parametrize(
