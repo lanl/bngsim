@@ -75,6 +75,15 @@ _TESTS_DIR = _ROOT / "python" / "tests"
 #: into the developer's own caches (GH #372 gave the suite its own for that).
 EXCLUDED = ("python", ".pytest_cache", ".mypy_cache", ".ruff_cache")
 
+
+def _coverage_data(name: str) -> bool:
+    """A coverage data file. Under ``--cov`` each xdist worker writes one in the
+    repo root and the combine removes it, so one can appear or go between the
+    stand-in's listing and the test's own (CI names them after COVERAGE_FILE)."""
+    base = os.path.basename(os.environ.get("COVERAGE_FILE") or ".coverage")
+    return name.startswith((base, ".coverage"))
+
+
 #: The modules issue #578 broke. The first six raised at collection; the last
 #: four silently lost parametrized cases or skipped themselves whole.
 AFFECTED = (
@@ -224,8 +233,10 @@ def test_the_standin_hides_the_source_package_and_nothing_else(tmp_path):
     assert {p.name for p in (standin / "python").iterdir()} == {"tests"}
     assert not (standin / "python" / "bngsim").exists()
 
-    linked = {p.name for p in standin.iterdir()}
-    expected = {p.name for p in _ROOT.iterdir() if p.name not in EXCLUDED} | {"python"}
+    linked = {p.name for p in standin.iterdir() if not _coverage_data(p.name)}
+    expected = {
+        p.name for p in _ROOT.iterdir() if p.name not in EXCLUDED and not _coverage_data(p.name)
+    } | {"python"}
     assert linked == expected
     for cache in (".pytest_cache", ".mypy_cache", ".ruff_cache"):
         assert not (standin / cache).exists(), f"{cache} must not be reachable from the stand-in"

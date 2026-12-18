@@ -165,6 +165,11 @@ NetworkModel NetworkModel::held_copy(const HeldSpec &spec) const {
             impl_->parameters[it->second].evaluator_id < 0)
             throw std::invalid_argument("held_copy: no derived parameter '" + name + "'");
     }
+    for (const auto &[ei, text] : spec.triggers) {
+        if (ei < 0 || static_cast<std::size_t>(ei) >= impl_->events.size() ||
+            impl_->events[static_cast<std::size_t>(ei)].trigger_expr_idx < 0)
+            throw std::invalid_argument("held_copy: no trigger of event " + std::to_string(ei));
+    }
     return clone_(&spec);
 }
 
@@ -462,9 +467,18 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
     // the same text and therefore the same answer. The issue #150 state-switch
     // cache is left empty for the identical reason — it is keyed by condition
     // text, so the clone re-resolves the same conditions into its own evaluator.
+    // Issue #2375 — a held copy compiles its own text in place of a trigger's.
+    std::unordered_map<int, const std::string *> held_triggers;
+    if (held != nullptr) {
+        for (const auto &[ei, text] : held->triggers)
+            held_triggers[ei] = &text;
+    }
     copy.impl_->events = impl_->events;
-    for (auto &ev : copy.impl_->events) {
-        if (ev.trigger_expr_idx >= 0) {
+    for (std::size_t ei = 0; ei < copy.impl_->events.size(); ++ei) {
+        auto &ev = copy.impl_->events[ei];
+        if (auto it = held_triggers.find(static_cast<int>(ei)); it != held_triggers.end()) {
+            ev.trigger_expr_idx = copy.impl_->evaluator->compile(*it->second);
+        } else if (ev.trigger_expr_idx >= 0) {
             const auto &cached = impl_->evaluator->preprocessed_expr(ev.trigger_expr_idx);
             ev.trigger_expr_idx = copy.impl_->evaluator->compile_preprocessed(cached);
         }

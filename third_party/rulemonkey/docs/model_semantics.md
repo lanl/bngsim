@@ -286,12 +286,23 @@ The runtime severity model is two-level:
     one factor for each place it reads, splitting at `*` and `/` and
     through the functions it calls, and taking a unary minus written on
     an operand off it, so `-fA(x)*(-fB(y))` runs as `fA(x)*fB(y)`. It
-    binds a called function's arguments as BNG2 does
-    (`Function::evaluate_local`): by position, except one whose name a
-    call on the way bound already, which keeps that binding. In a rate law
-    of the tags `x` and `y`, `fx(x)*fx(y)` reads `fx` at `x` twice. That
-    looks like a BNG2 bug, filed as RuleWorld/bionetgen#376; RM follows
-    BNG2 until it changes. A factor on each reactant runs as this
+    binds a called function's arguments as BNG2 2.9.6 does
+    (`Function::evaluate_local`): by position, each argument hiding a name
+    a call on the way bound already. In a rate law of the tags `x` and
+    `y`, `fx(x)*fx(y)` reads `fx` at `x`, then at `y`. BioNetGen 2.9.5 and
+    earlier kept the binding a call on the way had made and read `fx` at
+    `x` twice (RuleWorld/bionetgen#376, fixed in 2.9.6), and RM 3.14.1
+    and 3.14.2 did the same. An argument a call does not pass (`fa()` for
+    `fa(x)`, which BNG2 takes when `fa` is declared after the function
+    that calls it) is not bound at all, in either release, so it reads
+    what an enclosing scope binds. A name passed that no enclosing scope
+    binds, such as an argument the caller's own caller did not pass, is
+    bound to the name itself, which BNG2 looks up again where the
+    argument is read: `F1()` with `F1(p,x) = F2(x,p)` reads F2's `x` as
+    F2's own `p`. An observable applied to an argument that names no tag
+    there (one passed a number, a parameter or an expression, or one
+    nothing binds) is refused: see "Tier-0 refusals" below. A factor on
+    each reactant runs as this
     `FunctionProduct`; a `FunctionProduct` whose two factors both read one
     reactant, or one molecule of a unimolecular rule, or one of whose
     factors reads no tag, runs as a single local `Function` of their
@@ -532,13 +543,24 @@ The runtime severity model is two-level:
   overridable even though BNG2 emitted its `value` as a literal. That
   was not true before 3.7.0 — see the issue #23 entry in the changelog.
 
-- Cascade order is the parameter declaration order in the XML, iterated
-  to fixed point (capped at `parameter_count + 4` passes) both at load
-  time and at `set_param` time.  An arbitrarily-deep chain of forward
-  references resolves correctly even if the emitter does not deliver
-  them in dependency order — `C = 2*B; B = 2*A; A = 1` declared in that
-  order settles after a `set_param("A", x)`. Cycles are the only thing
-  that won't resolve; they warn on stderr and leave stale values.
+- **A `value` that cannot be resolved is refused at load**: an undefined
+  symbol, a `distrib_*` random draw or a syntax error (`parameter 'kt'
+  (1e-6*foo) cannot be evaluated: … Undefined symbol: 'foo'`), and a
+  dependency cycle among the values (`parameter 'a' (b) depends on itself:
+  a -> b -> a`). Before, the first loaded as 0 with a warning, and a cycle
+  loaded at stale values, with a warning only when it did not settle.
+  BNG2.pl 2.9.5 refuses both in BNGL, and NFsim 2.0.1 refuses any `value`
+  that is not a number. BNG2's `NaN` and `Inf` literals are numbers, not
+  unresolved names: `Inf` loads as infinity, and `NaN` is refused as a NaN
+  parameter.
+- At load, each parameter is resolved after the parameters its `value`
+  reads, so forward references and chains resolve whatever order the
+  XML declares them in. At `set_param` time the cascade runs in
+  declaration order, iterated to fixed point (capped at
+  `parameter_count + 4` passes), so `C = 2*B; B = 2*A; A = 1` declared in
+  that order settles after a `set_param("A", x)`. A cycle among the `expr`
+  attributes, which only hand-edited XML can have, does not settle there;
+  it warns on stderr and leaves stale values.
 - `get_parameter(name)` reflects the current overrides + cascade
   immediately, without requiring a `run()` or `initialize()` call.
 - `clear_param_overrides()` restores the parsed values, including in the
@@ -627,6 +649,7 @@ treat at least one of these as a signal to refuse the model.
 | A rate law reading `reactant_N()` on a rule with fewer than `N` reactant patterns | There is no such reactant to count, so the placeholder never receives a value: a propensity of zero and a rule that silently never fires (issue #59). |
 | A rate law reading `reactant_N()` that is also a local (per-instance) function | RM resolves reactant counts for whole-rule rate functions only. The placeholder would again read zero, giving the same silent no-op. |
 | A local rate law that reads tags in two places, where it is not a product of a factor for each place, or the two places are in one reactant pattern | BNG2 reads each tag at the molecule or complex it sits on. RM prices a local rate law as one factor per reactant pattern, each read at one molecule or over one complex, so it cannot read a sum across the reactants (`k*(SA(x)+SB(y))`), a built-in of both tags (`exp(SA(x)-SB(y))`), or two tags on one reactant pattern (`FunctionProduct("fA(x)","fC(y)")` on `A%x(c!1).C%y(a!1)`). RuleMonkey 3.14.0 read each of them at one molecule, at a rate BNG2 does not give the rule, or not at all (issue #183). The message names the rule and both tags. |
+| A local rate law that applies an observable to a function argument that names no tag where it is read: one passed a number, a parameter or an expression (`fx(1)`, `fx(k)`), or one that no call passes and nothing binds | BNG2 reads such an observable in the species of its network that the value indexes, a count with no counterpart in a network-free model, and stops generating the network at an argument nothing binds. RM reads an observable applied to an argument only at a tag; RuleMonkey 3.14.2 and earlier read it where the rest of the rate law reads (issue #186). The message names the rule, the observable and the function. |
 
 The CLI's `--ignore-unsupported` flag downgrades these to runs-anyway
 mode. Each error message includes the specific behavior change that

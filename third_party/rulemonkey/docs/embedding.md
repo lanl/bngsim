@@ -306,6 +306,10 @@ refuse most of these inputs, and hang or quietly fire nothing on the rest:
   at k < 0) or from an override. The constructor refuses one in the XML.
   `set_param` refuses a NaN value, and an override that makes a derived
   parameter NaN, and leaves the overrides as they were.
+- **A parameter whose value cannot be resolved**: an undefined symbol, a
+  `distrib_*` random draw or a syntax error in a `<Parameter value=>`, or a
+  dependency cycle among the values. The constructor refuses one, naming
+  the parameter, its value and the reason.
 - **A seed amount that is no molecule count**: NaN, negative, or more than
   2,147,483,647 copies. Each run checks its seed amounts before it starts, so
   an override that makes one negative is refused by the next run. A `Fixed`
@@ -330,8 +334,10 @@ error. `rm_driver` exits 1.
 A few conditions are reported as one-line warnings on stderr rather than
 thrown, because the run can go on. Examples:
 
-- **Unsettled parameters.** A parameter whose derivations do not settle, which
-  usually means a dependency cycle.
+- **Unsettled parameters.** An override cascade through `<Parameter expr=>`
+  derivations that does not settle, which means a dependency cycle among
+  them. Only hand-edited XML can have one; a cycle among the `value`
+  attributes is refused at load.
 
 ## Deprecated
 
