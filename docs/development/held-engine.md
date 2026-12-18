@@ -179,8 +179,12 @@ fires there, as on today's engine, and a threshold set between legs is read
 as set. The rule covers the trigger read before an instant's batch and in its
 cascade, at a run's start and where a leg goes on, and the check that a
 delayed, non-persistent event's trigger still holds when its assignment is
-applied. A trigger on a clock that an assignment fired at the instant sets,
-such as a reset to 0, is read as set, as before.
+applied. An assignment fired at the instant that sets a clock a rounding
+short of a threshold it has crossed sets it at the threshold, as the run loop
+already takes it where such a trigger rises again within one instant (SBML
+01798): the trigger holds, and a delayed, non-persistent execution it armed is
+kept, where the engine had dropped it. A clock set further off, such as a
+reset to 0, is read as set.
 
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
