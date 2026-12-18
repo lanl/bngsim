@@ -202,6 +202,13 @@ def test_state_gated_clock_trigger_non_persistent_and_at_start_2375():
         "E1: at (c > 5 && X > 1), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
     )
     assert _gated(events, [0.0, 1.0], c0=5.0)["A"] == [3.0, 6.0]
+    # c starts past it, and each trigger counts as false before the start:
+    # both fire at 0, so the slot must start on the comparison's true side.
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1, t0=false: A = A*2\n"
+        "E2: at (c > 5), priority=2, t0=false: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 1.0], c0=6.0)["A"] == [6.0, 6.0]
 
 
 def test_state_gated_clock_trigger_rearms_after_its_clock_is_reset_2375():
