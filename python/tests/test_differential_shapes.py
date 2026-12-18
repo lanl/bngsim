@@ -1349,10 +1349,10 @@ def _perturbed_compiled(monkeypatch, factor):
             model.set_param("k", factor * float(model.get_param("k")))
         return model
 
-    def runs(job, compiled, n=None):
+    def runs(job, compiled, n=None, **kw):
         on[:] = [True] if compiled else []
         try:
-            return real_runs(job, compiled, n)
+            return real_runs(job, compiled, n, **kw)
         finally:
             on[:] = []
 
@@ -1381,10 +1381,10 @@ def test_functional_laws_are_judged_in_distribution(monkeypatch):
     monkeypatch.setattr(D, "_all_elementary", lambda job: False)
     real = D._ssa_runs
 
-    def other_seeds(job, compiled, n=None):
+    def other_seeds(job, compiled, n=None, seeds=None, **kw):
         if compiled:
-            job = D.Job(**{**job.__dict__, "seed": job.seed + 1000})
-        return real(job, compiled, n)
+            seeds = [s + 1000 for s in seeds]
+        return real(job, compiled, n, seeds=seeds, **kw)
 
     monkeypatch.setattr(D, "_ssa_runs", other_seeds)
     same = D.check_all(_ssa_job(n_rep=30), None)["ssa_cc_vs_interp"]
@@ -1398,9 +1398,9 @@ def test_functional_laws_are_judged_in_distribution(monkeypatch):
 def test_codegen_false_that_runs_compiled_propensities_is_a_finding(monkeypatch):
     real = D._ssa_runs
 
-    def lies(job, compiled, n=None):
-        out, backends = real(job, compiled, n)
-        return out, ({"cc"} if not compiled else backends)
+    def lies(job, compiled, n=None, **kw):
+        out, backends, fired, over = real(job, compiled, n, **kw)
+        return out, ({"cc"} if not compiled else backends), fired, over
 
     monkeypatch.setattr(D, "_ssa_runs", lies)
     v = D.check_all(_ssa_job(), None)["ssa_backend_as_asked"]
@@ -1415,7 +1415,7 @@ def test_a_model_without_a_propensity_library_runs_no_replicate(monkeypatch):
 
     asked = []
     monkeypatch.setattr(bngsim._codegen, "prepare_ssa_propensity_lib", lambda model: None)
-    monkeypatch.setattr(D, "_ssa_runs", lambda *a, **kw: asked.append(a) or ([], set()))
+    monkeypatch.setattr(D, "_ssa_runs", lambda *a, **kw: asked.append(a) or ([], set(), [], []))
     v = D.check_all(_ssa_job(n_rep=10), None)
     assert asked == [], asked
     assert {c: x.status for c, x in v.items()} == dict.fromkeys(D.SSA_CHECKS, "skip"), v
@@ -1423,21 +1423,187 @@ def test_a_model_without_a_propensity_library_runs_no_replicate(monkeypatch):
 
 def test_a_library_the_engine_declines_takes_one_replicate_each_way(monkeypatch):
     """Where the Simulator built a library and the engine still runs the
-    interpreter (it declines events, functional laws and large networks),
-    one replicate of each decides both checks, not an ensemble of each."""
+    interpreter (it declines events and large networks), the probe's replicate
+    and one codegen=False run over its first segment decide both checks, not
+    an ensemble of each."""
     if not _compiled_here():
         pytest.skip("no C compiler: no propensity library is built")
     real, asked = D._ssa_runs, []
 
-    def interpreted(job, compiled, n=None):
-        asked.append((compiled, job.n_rep if n is None else n))
-        out, _ = real(job, False, n)
-        return out, {"interpreted"}
+    def runs(job, compiled, n=None, **kw):
+        asked.append((compiled, job.t_end, job.n_points, n, kw))
+        return real(job, compiled, n, **kw)
 
-    monkeypatch.setattr(D, "_ssa_runs", interpreted)
+    monkeypatch.setattr(D, "_ssa_probe", lambda job: (job, {"interpreted"}, ""))
+    monkeypatch.setattr(D, "_ssa_runs", runs)
     v = D.check_all(_ssa_job(n_rep=10), None)
-    assert asked == [(True, 1), (False, 1)], asked
+    first = 5.0 * 10.0**-D.SSA_PROBE_DECADES
+    assert asked == [(False, first, 2, 1, {})], asked
     assert {c: x.status for c, x in v.items()} == dict.fromkeys(D.SSA_CHECKS, "skip"), v
+
+
+def test_a_job_within_the_firing_budget_runs_its_whole_window():
+    """The dimer fires 150 to 180 times over its window: the probe runs it all
+    and leaves the job as it is."""
+    job = _ssa_job()
+    part, backends, why = D._ssa_probe(job)
+    assert part is job and why == "" and backends, (part, backends, why)
+
+
+def test_the_probe_ends_the_window_where_a_replicate_reaches_the_budget(monkeypatch):
+    """Past the budget, the window ends where one replicate's count reached
+    it, to two significant figures, so a count that moves in its last digits
+    across platforms leaves it where it was; the job keeps its grid, seed and
+    replicates."""
+    monkeypatch.setattr(D, "SSA_CHECK_MAX_FIRINGS", 20)
+    job = _ssa_job(n_rep=7)
+    part, _, why = D._ssa_probe(job)
+    assert 0.0 < part.t_end < 5.0 and part.t_end == float(f"{part.t_end:.2g}"), part
+    assert (part.t_start, part.n_points, part.n_rep, part.seed) == (0.0, 11, 7, 1), part
+    assert "past the check's 20 a replicate" in why, why
+    assert D._ssa_probe(job) == (part, _, why)
+    # About the budget, not the whole window's ~170: the dimer's rate falls
+    # from 49.5 as it binds, so the start of its window holds more than its share.
+    real = D._ssa_runs(part, True, 1)[2][0]
+    assert 5 <= real <= 60, real
+
+
+def test_the_probe_runs_one_replicate_on_over_doubling_segments(monkeypatch):
+    """BIOMD0000000783 fires 526 times to t = 10 and does not reach t = 100 in
+    a minute: a prefix grown tenfold at a time overshoots the budget without
+    bound. The probe's segments double, each run on from where the last
+    stopped, so the replicate stops within one doubling of the budget."""
+    import bngsim
+
+    runs, real_run = [], bngsim.Simulator.run
+
+    def run(self, *a, t_span, **kw):
+        r = real_run(self, *a, t_span=t_span, **kw)
+        runs.append((t_span, r.state[0].copy(), r.state[-1].copy(), r.solver_stats["n_steps"]))
+        return r
+
+    monkeypatch.setattr(bngsim.Simulator, "run", run)
+    monkeypatch.setattr(D, "SSA_CHECK_MAX_FIRINGS", 40)
+    D._ssa_probe(_ssa_job())
+    spans = [t for t, *_ in runs]
+    assert spans[0] == (0.0, 5e-4) and all(
+        b[0] == a[1] and b[1] - b[0] == pytest.approx(2 * (a[1] - a[0]))
+        for a, b in zip(spans, spans[1:-1], strict=False)
+    ), spans
+    # Each segment starts from the state the one before it left.
+    assert all(np.array_equal(b[1], a[2]) for a, b in zip(runs, runs[1:], strict=False)), runs
+    assert sum(f for *_, f in runs[:-1]) <= 40 < sum(f for *_, f in runs), runs
+
+
+def test_a_probe_segment_past_the_timeout_ends_the_window_where_the_last_one_did(monkeypatch):
+    """BIOMD0000000552 fires 129 times to t = 150 at seed 1 and never reaches
+    it at seed 10: a replicate can fire without bound. A probe segment past
+    the timeout ends the window at the segment's start; a first segment past
+    it leaves no window, and both rows say why."""
+    import bngsim
+
+    real_run = bngsim.Simulator.run
+
+    def run_until(limit):
+        def run(self, *a, t_span, **kw):
+            if t_span[0] >= limit:
+                raise bngsim.SimulationTimeout("over", timeout=kw.get("timeout") or 0.0)
+            return real_run(self, *a, t_span=t_span, **kw)
+
+        return run
+
+    compiled = _compiled_here()
+    monkeypatch.setattr(bngsim.Simulator, "run", run_until(0.01))
+    part, _, why = D._ssa_probe(_ssa_job())
+    starts = 5e-4 * (2 ** np.arange(12) - 1)  # each segment's start, doubling from 5e-4
+    assert part.t_end == pytest.approx(starts[starts >= 0.01][0]), part
+    assert "firing without bound" in why, why
+    monkeypatch.setattr(bngsim.Simulator, "run", run_until(0.0))
+    assert D._ssa_probe(_ssa_job())[0] is None
+    if compiled:  # without a library the check skips before the probe
+        v = D.check_all(_ssa_job(), None)
+        assert all(x.status == "skip" and "no window" in x.note for x in v.values()), v
+
+
+def _runaway(monkeypatch, interp_over=(), comp_over=()):
+    """``_ssa_runs`` with the seeds named run past the timeout on one side: they
+    are not run, as a replicate past it has no trajectory."""
+    real, asked = D._ssa_runs, []
+
+    def runs(job, compiled, n=None, seeds=None, give_up=None):
+        if seeds is None:
+            seeds = range(job.seed, job.seed + (job.n_rep if n is None else n))
+        gone = comp_over if compiled else interp_over
+        asked.append((compiled, list(seeds)))
+        out, backends, fired, over = real(
+            job, compiled, n, seeds=[s for s in seeds if s not in gone]
+        )
+        over = [s for s in seeds if s in gone][: give_up or None]
+        return out, backends, fired, over
+
+    monkeypatch.setattr(D, "_ssa_runs", runs)
+    return asked
+
+
+def test_a_seed_the_interpreter_does_not_finish_is_left_out_of_both_sides(monkeypatch):
+    if not _compiled_here():
+        pytest.skip("no C compiler: the default SSA runs interpreted too")
+    asked = _runaway(monkeypatch, interp_over=(3,))
+    v = D.check_all(_ssa_job(n_rep=5), None)
+    assert asked == [(False, [1, 2, 3, 4, 5]), (True, [1, 2, 4, 5])], asked
+    cc = v["ssa_cc_vs_interp"]
+    assert cc.status == "pass" and "all 4 seeds identical" in cc.note, cc
+    for c in D.SSA_CHECKS:
+        assert "seeds [3] left out" in v[c].note and v[c].extra["seeds_left_out"] == [3]
+
+
+def test_seeds_the_interpreter_does_not_finish_give_the_window_up(monkeypatch):
+    """Each costs the timeout, so the check stops at SSA_MAX_RUNAWAY_SEEDS of
+    them and compares nothing."""
+    if not _compiled_here():
+        pytest.skip("no C compiler: the default SSA runs interpreted too")
+    asked = _runaway(monkeypatch, interp_over=(2, 4, 5, 6))
+    v = D.check_all(_ssa_job(n_rep=8), None)
+    assert asked == [(False, list(range(1, 9)))], asked
+    for x in v.values():
+        assert x.status == "skip" and "seeds [2, 4, 5] each ran past" in x.note, x
+
+
+def test_a_seed_the_compiled_side_does_not_finish_is_a_finding(monkeypatch):
+    """The interpreter is the reference: compiled propensities that do not
+    finish a seed it finished are wrong (a hang, or a rate gone astray)."""
+    if not _compiled_here():
+        pytest.skip("no C compiler: the default SSA runs interpreted too")
+    _runaway(monkeypatch, comp_over=(4,))
+    v = D.check_all(_ssa_job(n_rep=5), None)["ssa_cc_vs_interp"]
+    assert v.status == "diff" and "seeds [4] finished interpreted" in v.note, v
+
+
+def test_a_job_that_fires_past_the_budget_runs_the_start_of_its_window(monkeypatch):
+    """The nightly's busiest SSA jobs fire 10^8 to 10^9 times a replicate, and
+    an ensemble each way over their whole window ran past the per-model cap
+    (eleven rows, and the job past its own, from 2026-12-17). The probe sets
+    the window both ensembles run over, and the rows say so; the comparison
+    itself is the same."""
+    if not _compiled_here():
+        pytest.skip("no C compiler: the default SSA runs interpreted too")
+    real, asked = D._ssa_runs, []
+
+    def runs(job, compiled, n=None, **kw):
+        out = real(job, compiled, n, **kw)
+        asked.append((compiled, job.t_end, len(out[0])))
+        return out
+
+    monkeypatch.setattr(D, "_ssa_runs", runs)
+    monkeypatch.setattr(D, "SSA_CHECK_MAX_FIRINGS", 20)
+    part, _, why = D._ssa_probe(_ssa_job(n_rep=4))
+    v = D.check_all(_ssa_job(n_rep=4), None)
+    assert asked == [(False, part.t_end, 4), (True, part.t_end, 4)], asked
+    cc = v["ssa_cc_vs_interp"]
+    assert cc.status == "pass" and "draw for draw" in cc.note, cc
+    for c in D.SSA_CHECKS:
+        assert f"over t=0->{part.t_end:g} of the job's 5: {why}" in v[c].note, v[c]
+        assert v[c].extra["window"] == [0.0, part.t_end], v[c]
 
 
 def test_an_ssa_job_with_no_replicates_is_skipped_not_judged(tmp_path):
