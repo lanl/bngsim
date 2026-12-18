@@ -354,17 +354,12 @@ class HeldEngine:
         kept = self._plans.get(key) if key is not None else None
         if kept is not None:
             return kept
-        out = self._work_out(
-            t_start,
-            t_end,
-            y,
-            check,
-            columns,
-            n_ic,
-            start,
-            at_run_start=not carried,
-            held_now=held_now,
-        )
+        how: dict[str, Any] = {}
+        if carried:
+            how["at_run_start"] = False
+        if held_now:
+            how["held_now"] = held_now
+        out = self._work_out(t_start, t_end, y, check, columns, n_ic, start, **how)
         if key is not None:
             if len(self._plans) >= _PLANS_KEPT:
                 del self._plans[next(iter(self._plans))]
