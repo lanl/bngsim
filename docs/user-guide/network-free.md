@@ -350,24 +350,36 @@ changes 393.5, and NFsim refuses it. Writing a changed molecule first,
 `%x:A(b!1,s~0).B(a!1)` or `B(a!2,s~0).D(a!1,b!2).A%x(c!1)`, runs on both
 engines at the network's rate.
 
-**Rate laws of two local-function arguments.** BNG2.pl writes a rate law such
-as `fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags, and its network
-reads each tag at the molecule it sits on, with one exception: a function the
-law calls whose own argument has the name of one of the law's tags reads that
-tag whatever is passed to it, so `k*f1(x)*f1(y)` with `f1(x)` declared runs as
-`k*f1(x)^2`. RuleMonkey reads it the same way, so its
-run matches the network; to read each tag, give the called function an argument
-name the law does not use as a tag. RuleMonkey takes such a law apart
-into a factor for each place a tag sits, splitting at `*` and `/` and through
-the functions it calls, and runs it at the network's rate:
-`A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)` binds 441.3 of 1,000 pairs
-at t = 2 where the network binds 444.4. So does a `FunctionProduct` with a
-factor of two tags, or two factors that read the same tag. RuleMonkey refuses,
-when it reads the XML, a law it cannot take apart this way: a sum or a built-in
-function of tags in two reactants (`k*(SA(x)+SB(y))`, `exp(SA(x)-SB(y))`), and
-two tags in one reactant (`FunctionProduct("fA(x)","fC(y)")` on
-`A%x(c!1).C%y(a!1)`). RuleMonkey 3.14.0 ran all of these at the wrong rate,
-about half the network's, or never fired them, and bngsim refused them then.
+**Rate laws of two local-function arguments.** BNG2.pl writes a rate law such as
+`fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags, and its network reads
+each tag at the molecule it sits on. BioNetGen 2.9.5 and earlier make one
+exception: a function the law calls whose own argument has the name of one of
+the law's tags reads that tag whatever is passed to it, so `k*f1(x)*f1(y)` with
+`f1(x)` declared runs as `k*f1(x)^2`. BioNetGen 2.9.6 reads `f1(y)` at `y`, and
+so does RuleMonkey since 3.14.3. Where `f1` is 2 at an A and 4 at a B, `A%x(b) +
+B%y(a) -> A%x(b!1).B%y(a!1) k*f1(x)*f1(y)` binds each pair at `8k` on a 2.9.6
+network: from 1,000 of each at `k = 1e-4`, 615.4 bound at t = 2, where
+RuleMonkey binds 616.1. A 2.9.5 network binds at `4k`, 444.4. To get one rate
+from every BioNetGen version, give the called function an argument name the law
+does not use as a tag. RuleMonkey takes such a law apart into a factor for each
+place a tag sits, splitting at `*` and `/` and through the functions it calls,
+and runs it at the network's rate: `A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1)
+fA(x)*fB(y)` binds 441.3 of 1,000 pairs at t = 2 where the network binds 444.4.
+So does a `FunctionProduct` with a factor of two tags, or two factors that read
+the same tag. RuleMonkey refuses, when it reads the XML, a law it cannot take
+apart this way: a sum or a built-in function of tags in two reactants
+(`k*(SA(x)+SB(y))`, `exp(SA(x)-SB(y))`), and two tags in one reactant
+(`FunctionProduct("fA(x)","fC(y)")` on `A%x(c!1).C%y(a!1)`). RuleMonkey 3.14.0
+ran all of these at the wrong rate, about half the network's, or never fired
+them, and bngsim refused them then. Since 3.14.3 the refusal also takes one
+function called at two tags of one reactant: with `g(x) = 1+SA(x)+3*SC(x)`,
+`A%x(c!1,s~0).C%z(a!1) -> A%x(c!1,s~1).C%z(a!1) k*g(x)*g(z)` runs at `8k` on a
+2.9.6 network, and RuleMonkey 3.14.2 ran it at `4k`, as a 2.9.5 network does.
+RuleMonkey 3.14.3 also refuses a law that reads an observable through an
+argument that names no tag, such as `nA(1)` or `nA(k)` with `nA(x) = 1+SA(x)`.
+BioNetGen reads `SA(1)` in species 1 of its network: on the pairs above,
+`k*nA(1)*fB(y)` with `fB(y) = 1+SB(y)` binds 444.4 of 1,000. RuleMonkey 3.14.2
+read `SA` at the law's other tag, `y`, and bound 282.5.
 
 NFsim fails when the run starts on a function declared with two arguments, on a
 product of tags in two reactants not written as a `FunctionProduct`, and on a
@@ -404,8 +416,8 @@ binds free on its reactant (`A(b)`) to bind only a free one.
 **An unchanged reactant joined only by a dot.** In `F().G()` the dot says the
 two molecules are in one complex and names no bond between them. BioNetGen's
 network and `nf` run `A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex
-that holds the pattern. RuleMonkey never fires it, with no error (3.14.1 and
-3.14.2): 4000 of 4000 substrates were left at t = 2000 where the network leaves
+that holds the pattern. RuleMonkey never fires it, with no error (3.14.1
+through 3.14.3): 4000 of 4000 substrates were left at t = 2000 where the network leaves
 2426. `rm`
 refuses a rule of two reactants where one is a pattern the rule does not modify
 and no bond of the pattern joins its molecules; `F(d!+).G()` and two bonded

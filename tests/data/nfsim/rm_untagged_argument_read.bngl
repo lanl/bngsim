@@ -1,0 +1,37 @@
+# An observable read through a local function's argument that names no tag,
+# on RuleMonkey.
+#
+# R1 calls nA(1): nA reads SA at its argument, and 1 names no molecule of the
+# rule. BioNetGen reads SA(1) in species 1 of its network, the free A.
+# RuleMonkey 3.14.2 read it where the rest of the law reads, at the tag y on
+# the B, where SA is 0, and bound each pair at k*1*2 = 2k where the network
+# binds at k*2*2 = 4k. RuleMonkey 3.14.3 refuses the rule when it reads the
+# XML.
+# Written with BioNetGen 2.9.6.
+begin model
+begin parameters
+  k  1e-4
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b)  1000
+  B(a)  1000
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules SA A()
+  Molecules SB B()
+end observables
+begin functions
+  nA(x) = 1+SA(x)
+  fB(y) = 1+SB(y)
+end functions
+begin reaction rules
+  R1: A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) k*nA(1)*fB(y)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

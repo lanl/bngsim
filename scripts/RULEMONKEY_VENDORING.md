@@ -13,11 +13,11 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `v3.14.2`, and commit
-  `6852113c26b343681cbf4d4e897a59f7e72885f3`: the RuleMonkey 3.14.2 release
-  tag, vendored with `--ref v3.14.2`. Its ExprTk sync pin, bngsim `a4f20e2`
-  (the merge of GH #2339), already matched this tree, because RuleMonkey
-  re-synced its copy before cutting the release (below).
+  branch `main`, resolved source ref `v3.14.3`, and commit
+  `95d81cef54803fb735ada41f619e1d689d3291e5`: the RuleMonkey 3.14.3 release
+  tag, vendored with `--ref v3.14.3`. Its ExprTk sync pin, bngsim `3ba0551`,
+  already matched this tree, because RuleMonkey re-synced its copy before
+  cutting the release (below).
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
   guard compares RuleMonkey's standalone `third_party/bngsim_expr` copy against
   this tree's `expression.cpp` and friends, and it fails closed. So when
@@ -43,7 +43,10 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   this tree vendored that merge (`6f50c5d`). 3.14.1 → 3.14.2 did, before the
   release: GH #2339 refreshed ExprTk and turned off its loops, `switch` and
   `return`, and richardposner/RuleMonkey#197 re-synced the copy to `a4f20e2`,
-  so the `v3.14.2` tag itself matched.
+  so the `v3.14.2` tag itself matched. 3.14.2 → 3.14.3 did too, twice, before
+  the release: GH #2356 and GH #2364 each moved `expression.cpp`, and
+  richardposner/RuleMonkey#200 and richardposner/RuleMonkey#201 re-synced the
+  copy to `9c7c0d0` and then `3ba0551`, so the `v3.14.3` tag itself matched.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.
@@ -180,8 +183,8 @@ has a test that fails once RuleMonkey runs the rule right, which is when to drop
 the refusal:
 
 - A rule of two reactants, one of them a pattern the rule does not change whose
-  molecules no bond of the pattern joins (`F().G()`): 3.14.1 and 3.14.2 never
-  fire it (GH #2290). `refuse_rulemonkey_unbonded_context`;
+  molecules no bond of the pattern joins (`F().G()`): 3.14.1 through 3.14.3
+  never fire it (GH #2290). `refuse_rulemonkey_unbonded_context`;
   `test_what_the_refusal_keeps_out` in
   `test_rulemonkey_unbonded_context_reactant.py` fails as soon as one of the
   fixture's seven rules fires. Drop the refusal only when all seven pools match

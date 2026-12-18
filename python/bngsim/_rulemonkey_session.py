@@ -96,13 +96,27 @@ _RULEMONKEY_REFUSAL = "RuleMonkey cannot honor this BNG XML"
 #: (``A(b!1!2)``), or XML that is malformed.
 _RULEMONKEY_XML_ERRORS = ("XML: ", "XML parse error: ")
 
+#: RuleMonkey's refusal, at load, of a ``<Parameter value=>`` it cannot
+#: evaluate (an undefined symbol, a syntax error), one that depends on itself
+#: (``a = b; b = a``), or one that evaluates to NaN
+#: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp). RuleMonkey 3.14.2
+#: and earlier loaded the first two as 0; BNG2.pl refuses them, so only
+#: hand-written XML reaches them. BNG2.pl writes the third, for ``k^0.5`` at
+#: ``k = -1``, as ``value="NaN"``.
+_RULEMONKEY_PARAMETER_ERROR = re.compile(
+    r"parameter '[^']+' \(.*\) "
+    r"(?:cannot be evaluated: |depends on itself: |evaluates to NaN\Z)",
+    re.DOTALL,
+)
+
 
 def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
     """``core_cls(xml_path)``, with RuleMonkey's refusal of a model it cannot
-    run, such as a ``MatchOnce`` reactant a complex may hold twice or a
-    component with two bonds, raised as the :class:`ModelError` bngsim's own
-    refusals are: a traceback-free error with code ``model.error`` from the
-    command line. Any other failure is raised as it was."""
+    run, such as a ``MatchOnce`` reactant a complex may hold twice, a
+    component with two bonds or a parameter it cannot evaluate, raised as the
+    :class:`ModelError` bngsim's own refusals are: a traceback-free error with
+    code ``model.error`` from the command line. Any other failure is raised as
+    it was."""
     try:
         return core_cls(xml_path)
     except RuntimeError as e:
@@ -115,6 +129,8 @@ def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
             raise ModelError(
                 f"RuleMonkey cannot read this BNG XML: {message.removeprefix('XML: ')}"
             ) from e
+        if _RULEMONKEY_PARAMETER_ERROR.match(message):
+            raise ModelError(f"RuleMonkey cannot read this BNG XML: {message}") from e
         raise
 
 

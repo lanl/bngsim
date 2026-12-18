@@ -2835,10 +2835,19 @@ def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, mon
     ]
     t = np.linspace(0, 10, 11)
     assert np.allclose(sx_am[:, 0, 0], -t * A0 * np.exp(-K0 * t), rtol=1e-5, atol=1e-6)
-    # The build is kept whole, and the next check reads it.
+    # The build is kept whole, and the next check reads it. Under pytest -n
+    # another worker can be building in the same cache, so only a staging
+    # entry of this process is a build this test left half-done.
     assert _verdict(r)["engine"]["cached"] is True
     entries = [p.name for p in Path(_check_amici.CACHE_DIR).iterdir()]
-    assert entries and all(e.startswith("bngsim_amici_") for e in entries), entries
+    own = [
+        e
+        for e in entries
+        if e.startswith(".building_") and e.removesuffix(".log").endswith(f"_{os.getpid()}")
+    ]
+    assert any(e.startswith("bngsim_amici_") for e in entries) and not own, entries
+    kinds = ("bngsim_amici_", ".building_bngsim_amici_")
+    assert all(e.startswith(kinds) for e in entries), entries
     # A column the run alone has wrong.
     assert _verdict(_scaled(r, 0, 1.01))["status"] == "diff"
     # AMICI's own failure is a skip, and its log stays off the terminal: what
