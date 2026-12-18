@@ -10473,23 +10473,33 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             }
         }
         impl_.sync_model_at(t0, x, ns_);
+        // Each trigger where the leg starts. One the schedule places keeps the
+        // value the last leg left it with where its clocks stand a rounding
+        // short of the crossing that leg took (issue #2383).
+        std::vector<char> now(static_cast<std::size_t>(n_events_), 0);
+        for (int i = 0; i < n_events_; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (carry != nullptr && event_is_scheduled_[ui])
+                now[ui] = read_scheduled_trigger(i, t0, x, carry->trigger[ui] != 0) ? 1 : 0;
+            else
+                now[ui] = eval.evaluate(events[ui].trigger_expr_idx) > 0.5 ? 1 : 0;
+        }
         if (carry != nullptr && !pending_events_.empty()) {
             pending_changed_ = true;
-            pending_events_.erase(
-                std::remove_if(pending_events_.begin(), pending_events_.end(),
-                               [&](const PendingEvent &pe) {
-                                   const auto &ev = events[static_cast<std::size_t>(pe.event_idx)];
-                                   return !ev.persistent &&
-                                          eval.evaluate(ev.trigger_expr_idx) <= 0.5;
-                               }),
-                pending_events_.end());
+            pending_events_.erase(std::remove_if(pending_events_.begin(), pending_events_.end(),
+                                                 [&](const PendingEvent &pe) {
+                                                     const auto ui =
+                                                         static_cast<std::size_t>(pe.event_idx);
+                                                     return !events[ui].persistent && now[ui] == 0;
+                                                 }),
+                                  pending_events_.end());
         }
 
         for (int i = 0; i < n_events_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
             trigger_was_true[ui] =
                 (carry != nullptr) ? (carry->trigger[ui] != 0) : events[ui].initial_value;
-            const bool now_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+            const bool now_true = now[ui] != 0;
             if (now_true && !trigger_was_true[ui])
                 t0_firing.push_back(i);
             // A leg that takes over a trigger true where the last one left it
@@ -10510,17 +10520,17 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             impl_.sync_model_at(t0, x, ns_);
             for (int ei = 0; ei < n_events_; ++ei) {
                 const auto ui = static_cast<std::size_t>(ei);
-                trigger_was_true[ui] = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+                trigger_was_true[ui] = event_is_scheduled_[ui]
+                                           ? read_scheduled_trigger(ei, t0, x, trigger_was_true[ui])
+                                           : eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
             }
             if (!pending_events_.empty()) {
                 pending_changed_ = true;
                 pending_events_.erase(
                     std::remove_if(pending_events_.begin(), pending_events_.end(),
                                    [&](const PendingEvent &pe) {
-                                       const auto &ev =
-                                           events[static_cast<std::size_t>(pe.event_idx)];
-                                       return !ev.persistent &&
-                                              eval.evaluate(ev.trigger_expr_idx) <= 0.5;
+                                       const auto ui = static_cast<std::size_t>(pe.event_idx);
+                                       return !events[ui].persistent && !trigger_was_true[ui];
                                    }),
                     pending_events_.end());
             }
@@ -10808,6 +10818,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     }
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
+                } else if (st == nullptr && event_is_scheduled_[ui]) {
+                    now_true = read_scheduled_trigger(ei, t_now, x, trigger_was_true[ui]);
                 } else if (crossing_override[ui] != 0) {
                     now_true = (crossing_override[ui] > 0);
                 } else {
@@ -11324,8 +11336,14 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const auto &ev = events[static_cast<std::size_t>(fired_ei)];
             const double delay_now = queue[k].delay;
 
-            if (queue[k].from_delay && !ev.persistent && !read_trigger_raw(fired_ei, t_now))
-                continue;
+            if (queue[k].from_delay && !ev.persistent) {
+                const auto uf = static_cast<std::size_t>(fired_ei);
+                const bool still = event_is_scheduled_[uf] && !event_reads_written(fired_ei)
+                                       ? read_scheduled_trigger(fired_ei, t_now, x, prev[uf])
+                                       : read_trigger_raw(fired_ei, t_now);
+                if (!still)
+                    continue;
+            }
 
             if (delay_now > 0.0) {
                 if (sens_active_) {
@@ -11449,6 +11467,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 bool now_true = false;
                 if (st != nullptr && !st->reads_state && !event_reads_written(ei)) {
                     now_true = prev[ui];
+                } else if (st == nullptr && event_is_scheduled_[ui] && !event_reads_written(ei)) {
+                    now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
                 } else if (crossing_override[ui] != 0) {
@@ -11642,6 +11662,65 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             impl_.model.evaluator().evaluate(impl_.model.events()[ui].trigger_expr_idx) > 0.5;
         impl_.sync_model_at(t, x, ns_);
         return val;
+    }
+
+    // A trigger the schedule places (contract D7) read off the integrated
+    // state at an instant with no stop of its own: there, at a continued
+    // leg's start, and after a batch that wrote nothing it reads (issue
+    // #2383). It takes the value read, as any trigger does, unless that value
+    // is the one before a crossing the schedule has taken: its clocks stand a
+    // rounding error short of the threshold, and carried on along their rates
+    // by one instant's rounding they read `held` again. Read as it stands, it
+    // would fall there, and rise again where a replan from the integrated
+    // clock has it cross a few doubles later, and fire twice. A clock a
+    // rounding past a crossing still to come reads the value after it, and
+    // the trigger takes it there, as it did before.
+    bool read_scheduled_trigger(int ei, double t, const double *x, bool held) {
+        const bool raw = read_trigger_raw(ei, t);
+        if (raw == held || !short_of_taken_crossing(ei, t, x, held))
+            return raw;
+        return held;
+    }
+
+    // Whether event `ei`'s trigger reads `held` once the species it reads
+    // move on along their rates by one instant's rounding of each
+    // (one_switch_instant's reach): no further than the furthest any of them
+    // can stand from where the schedule has it. False where none of them
+    // moves, or the trigger is held false at its start.
+    bool short_of_taken_crossing(int ei, double t, const double *x, bool held) {
+        const auto ui = static_cast<std::size_t>(ei);
+        if (start_hold[ui] != 0 && t < start_hold_end_)
+            return false;
+        auto &model = impl_.model;
+        const auto &support = trigger_species_support_[ui];
+        if (support.empty())
+            return false;
+        std::vector<double> f(static_cast<std::size_t>(ns_), 0.0);
+        model.compute_derivs(t, x, f.data());
+        double dt = std::numeric_limits<double>::infinity();
+        for (int sp : support) {
+            if (sp < 0 || sp >= ns_)
+                continue;
+            const double rate = f[static_cast<std::size_t>(sp)];
+            if (rate == 0.0 || !std::isfinite(rate))
+                continue;
+            const double reach = kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
+                                 std::max(std::fabs(x[sp]), 1.0);
+            dt = std::min(dt, reach / std::fabs(rate));
+        }
+        if (!std::isfinite(dt) || !(dt > 0.0)) {
+            impl_.sync_model_at(t, x, ns_);
+            return false;
+        }
+        std::vector<double> xs(x, x + ns_);
+        for (int sp : support) {
+            if (sp >= 0 && sp < ns_)
+                xs[static_cast<std::size_t>(sp)] += dt * f[static_cast<std::size_t>(sp)];
+        }
+        impl_.sync_model_at(t + dt, xs.data(), ns_);
+        const bool after = model.evaluator().evaluate(model.events()[ui].trigger_expr_idx) > 0.5;
+        impl_.sync_model_at(t, x, ns_);
+        return after == held;
     }
 
     double residual_now(int ei) {
