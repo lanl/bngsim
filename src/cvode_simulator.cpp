@@ -9147,6 +9147,24 @@ static double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, 
     return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
 }
 
+static void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t,
+                            const double *x, std::vector<double> &u) {
+    const std::size_t nr = roots == nullptr ? 0 : roots->roots.size();
+    u.resize(nr);
+    if (nr == 0)
+        return;
+    model.set_current_time(t);
+    model.update_observables(x);
+    if (roots->any_reads_functions)
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+    for (std::size_t r = 0; r < nr; ++r)
+        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id);
+}
+
 static void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                                 const double *x, std::vector<int> &species, std::vector<double> &gx,
                                 double &gt) {
@@ -11864,6 +11882,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
 
     double eval_root(int r, double t, const double *x) override {
         return held_eval_root(impl_.model, roots_, r, t, x);
+    }
+
+    void eval_roots(double t, const double *x, std::vector<double> &u) override {
+        held_eval_roots(impl_.model, roots_, t, x, u);
     }
 
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
@@ -25825,6 +25847,11 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     double eval_root(int r, double t, const double *x) override {
         restore_nominal();
         return held_eval_root(impl_.model, roots_, r, t, x);
+    }
+
+    void eval_roots(double t, const double *x, std::vector<double> &u) override {
+        restore_nominal();
+        held_eval_roots(impl_.model, roots_, t, x, u);
     }
 
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,

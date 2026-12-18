@@ -141,6 +141,14 @@ class Host {
         return 0.0;
     }
 
+    // Evaluates every rooted surface's residual at (t, x; b) into u, reading
+    // the model's functions once for all of them.
+    virtual void eval_roots(double t, const double *x, std::vector<double> &u) {
+        u.resize(static_cast<std::size_t>(n_roots()));
+        for (int r = 0; r < n_roots(); ++r)
+            u[static_cast<std::size_t>(r)] = eval_root(r, t, x);
+    }
+
     // Evaluates sparse ∂g/∂x and ∂g/∂t of rooted surface `r` at (t, x; b).
     virtual void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
                                 std::vector<double> &gx, double &gt) {

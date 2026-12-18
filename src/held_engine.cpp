@@ -1955,42 +1955,58 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // that read them as they read them there: each dependent slot, and each
     // rooted slot by its condition at the row's state (`max(dose, X)` beside
     // `dose`'s `time <= 2` at 2), as at an instant (G7 step 2) but as written,
-    // as today's engine reads a row. All are set back after the row.
+    // as today's engine reads a row. A row at the start or at an instant with
+    // no row_flips reads its rooted slots so too: one on its own surface there
+    // was set to the side past it (G9), where its condition gives the side
+    // before (`floor(15*X)` at X = 1 falling). All are set back after the row.
     std::vector<HeldFlip> row_back;
     std::vector<HeldFlip> row_rooted;
-    auto row = [&](int i, double t) {
-        if (row_flips_t != t || row_flips.empty()) {
-            host.row(i, t, integ.state(), integ.sensitivities());
-            return;
+    std::vector<double> row_u;
+    const int n_rooted = host.n_roots();
+    auto rooted_at = [&](double t, const double *x) {
+        row_rooted.clear();
+        host.eval_roots(t, x, row_u);
+        for (int r = 0; r < n_rooted; ++r) {
+            const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
+            const double u = row_u[static_cast<std::size_t>(r)];
+            for (std::size_t j = 0; j < root.slots.size(); ++j) {
+                const HeldRootSlot &sl = root.slots[j];
+                const double scale = host.eval_roundn_scale(r, static_cast<int>(j), t, x);
+                const double want = slot_value_at(sl, u, scale);
+                const double cur = host.branch(sl.slot);
+                if (!(want == cur || (std::isnan(want) && std::isnan(cur))))
+                    row_rooted.push_back(HeldFlip{sl.slot, want, sl.in_rhs, {}, {}});
+            }
         }
+    };
+    auto row = [&](int i, double t) {
         const double *x = integ.state();
-        const int nr = host.n_roots();
+        const bool flips = row_flips_t == t && !row_flips.empty();
+        if (!flips) {
+            if (row_flips_t == t && n_rooted > 0)
+                rooted_at(t, x);
+            if (row_flips_t != t || n_rooted == 0 || row_rooted.empty()) {
+                host.row(i, t, x, integ.sensitivities());
+                return;
+            }
+        }
         row_back.clear();
         for (const HeldFlip &fl : row_flips)
             row_back.push_back(HeldFlip{fl.slot, host.branch(fl.slot), fl.in_rhs, {}, {}});
         for (const HeldDependent &dep : plan.dependents)
             row_back.push_back(HeldFlip{dep.slot, host.branch(dep.slot), dep.in_rhs, {}, {}});
-        for (int r = 0; r < nr; ++r)
+        for (int r = 0; r < n_rooted; ++r)
             for (const HeldRootSlot &sl : plan.roots[static_cast<std::size_t>(r)].slots)
                 row_back.push_back(HeldFlip{sl.slot, host.branch(sl.slot), sl.in_rhs, {}, {}});
-        host.row_branches(row_flips);
-        const std::size_t passes = plan.dependents.size() + static_cast<std::size_t>(nr) + 1;
+        if (flips)
+            host.row_branches(row_flips);
+        else
+            host.row_branches(row_rooted);
+        const std::size_t passes = plan.dependents.size() + static_cast<std::size_t>(n_rooted) + 1;
         for (std::size_t pass = 0; pass < passes; ++pass) {
             bool dep_rhs = false;
             bool changed = host.update_dependents(t, x, dep_rhs);
-            row_rooted.clear();
-            for (int r = 0; r < nr; ++r) {
-                const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
-                const double u = host.eval_root(r, t, x);
-                for (std::size_t j = 0; j < root.slots.size(); ++j) {
-                    const HeldRootSlot &sl = root.slots[j];
-                    const double scale = host.eval_roundn_scale(r, static_cast<int>(j), t, x);
-                    const double want = slot_value_at(sl, u, scale);
-                    const double cur = host.branch(sl.slot);
-                    if (!(want == cur || (std::isnan(want) && std::isnan(cur))))
-                        row_rooted.push_back(HeldFlip{sl.slot, want, sl.in_rhs, {}, {}});
-                }
-            }
+            rooted_at(t, x);
             if (!row_rooted.empty()) {
                 host.row_branches(row_rooted);
                 changed = true;
@@ -3925,8 +3941,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         }
 
         // G7 step 2: flip scheduled switch slots and settle located switch crossings.
-        if (sched_stop != nullptr && sched_stop->instant != nullptr &&
-            !sched_stop->instant->flips.empty()) {
+        const bool flipped = sched_stop != nullptr && sched_stop->instant != nullptr &&
+                             !sched_stop->instant->flips.empty();
+        if (flipped) {
             const std::vector<HeldFlip> &flips = sched_stop->instant->flips;
             host.check_departing_instant_refusals(t_evt, integ.state(), *sched_stop->instant);
             host.flip(flips);
@@ -3945,7 +3962,10 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 }
             }
         }
-        if (has_roots && (!switch_hits.empty() || any_rhs)) {
+        // A flip only the outputs read still moves the rooted slots that read
+        // it (`X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`), as
+        // apply_stop settles them after every flip.
+        if (has_roots && (!switch_hits.empty() || flipped)) {
             if (!switch_hits.empty()) {
                 host.check_departing_refusals(t_evt, integ.state(), switch_hits);
                 if (sched_stop == nullptr)

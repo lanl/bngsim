@@ -109,11 +109,14 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 - **instants**: each time a slot's value changes, with the values the slots take
   just after it (G7 step 2); the flips of one instant are one batch. Each
   instant's **row_flips** list the slots whose condition at the instant itself
-  gives the value before it (`time <= c`, `time > c` at c), with that value: a
-  row on the instant reads them, and nothing else does (D1). They are worked
-  out only at the run's rows (`HeldEngine._row_times`), so a crossing no row is
-  on costs the plan nothing more; the plan kept is kept for those rows. In a run
-  with columns, each flip the right-hand side reads carries its τ, below;
+  gives another value than past it (`time <= c`, `time > c` at c), or a value
+  of its own (`time == c`, an instant of its own), with that value: a row on
+  the instant reads them, and nothing else does (D1). They are worked out only
+  at crossings the run has a row on (`HeldEngine._rows`, which finds a row
+  without making the run's grid), so a crossing no row is on costs the plan
+  nothing more. A plan kept records the crossings it asked about and is given
+  to a later run that adds no row at one it was told had none. In a run with
+  columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
   restarts at each, as today's engine does, so the fall after the peak is taken
@@ -225,7 +228,16 @@ contract's terms:
   (`HeldRescheduleResult.row_flips`). The dependent slots and the rooted slots
   are read again with them, each rooted slot by its condition at the row's
   state, as today's engine reads a row (`max(dose, X)` beside
-  `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2), and set back too.
+  `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2), and set back too. A
+  row at the start or at an instant with no `row_flips` reads the rooted slots
+  so as well: one on its own surface there holds the side G9 or the instant
+  gave it (`floor(15*X)` at X = 1 falling), where the row reads its
+  condition. The roots are evaluated together (`Host::eval_roots`), with the
+  model's functions once.
+- **G7 step 2 with events**: the rooted slots are settled after every flip of
+  an instant, as at an instant with no event, not only after one the
+  right-hand side reads: `X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`
+  read only by outputs turns at 2 in a model with events too.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never
