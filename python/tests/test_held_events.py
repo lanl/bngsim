@@ -752,9 +752,8 @@ def test_clock_trigger_holds_where_its_clock_stops_at_its_crossing_2383(events, 
 @pytest.mark.parametrize(("w", "th", "rtol", "atol"), [_OSCILLATOR_RUNS[0], _OSCILLATOR_RUNS[4]])
 def test_clock_trigger_falls_where_its_clock_turns_back_after_its_crossing_2383(w, th, rtol, atol):
     """E2 turns the clock back just after its crossing and E3 forward again:
-    the trigger falls where the clock turns back (it is carried along the
-    rate it has now, not the one it had at the crossing), and E1 fires again
-    where the clock crosses once more."""
+    the trigger falls on the way back, and E1 fires again where the clock
+    crosses once more."""
     events = (
         "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = -1\nE3: at (time > {tr!r}): k = 1\n"
     )
