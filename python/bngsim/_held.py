@@ -97,7 +97,7 @@ from ._switch_table import (
 SLOT_PREFIX = "bngsim_branch_"
 
 #: Where a held text may read a slot: a switch in any other expression (an
-#: event's) stays live.
+#: event's) stays live, but for the comparisons :func:`_held_triggers` holds.
 _HELD_WHERE = ("function", "parameter")
 
 #: The constructs whose slot holds 1 or 0 by side and whose node the slot
@@ -937,6 +937,82 @@ def _fresh(base: str, taken: set[str]) -> str:
     return name
 
 
+def _held_triggers(
+    text: ModelText, table: SwitchTable, symbols: AbstractSet[str], taken: set[str]
+) -> tuple[list[Slot], list[tuple[int, str]]]:
+    """The slots of the comparisons of a counter clock in the triggers the
+    held engine roots, and those triggers' texts with the slots in their
+    place, by event index (issue #2375).
+
+    A trigger that reads the state as well as a clock (``c > 5 && X > 1``) is
+    rooted, and read on the integrated state, where the clock sits a rounding
+    error off its schedule. Its ``c > 5`` would turn a few doubles away from
+    where the schedule has it turn, and from where a trigger on ``c > 5``
+    alone fires, so two events the model fires in one batch would fire in
+    two. Contract D7: a clock switch, once scheduled, is not read again. The
+    slot holds the comparison's side as the schedule has it, and the plan
+    sets it where a trigger on the comparison alone turns.
+
+    Held are the comparisons of a trigger that is no comparison itself, with
+    a comparison of the state in it, that read a counter clock and nothing
+    of a function or derived parameter, with no switch inside them. A
+    sensitivity run refuses such a trigger, so no column moves these slots."""
+    by_owner: dict[str, list[Switch]] = {}
+    for s in table:
+        if s.where == "event trigger":
+            by_owner.setdefault(s.owner, []).append(s)
+    labels = [e.id or f"event {k}" for k, e in enumerate(text.events)]
+    bodies = frozenset(n for n, _ in text.functions) | frozenset(
+        n for n, t in text.parameters if t
+    )
+    slots: list[Slot] = []
+    texts: list[tuple[int, str]] = []
+    for k, e in enumerate(text.events):
+        sws = by_owner.get(labels[k], [])
+        if not e.trigger or labels.count(labels[k]) != 1:
+            continue
+        if not any(s.reads == "state" for s in sws):
+            continue
+        tree = parse(e.trigger, symbols=symbols)
+        if isinstance(tree, Compare):
+            continue
+        nodes = _paths(tree)
+        held: dict[tuple[int, ...], Slot] = {}
+        for s in sws:
+            if s.construct != "compare" or s.reads != "clock":
+                continue
+            if any(o is not s and o.path[: len(s.path)] == s.path for o in sws):
+                continue
+            if any(
+                isinstance(n, (Call, TableFunction)) or (isinstance(n, Sym) and n.name in bodies)
+                for n, _ in _paths(s.node).values()
+            ):
+                continue
+            node, _ = nodes[s.path]
+            if to_exprtk(node) != to_exprtk(s.node):
+                raise HeldCopyError(
+                    f"switch {s.id} of the trigger of {s.owner!r} is not at its path in "
+                    "the text as parsed again"
+                )
+            held[s.path] = Slot(
+                switch=s.id,
+                name=_fresh(f"{SLOT_PREFIX}{s.id}", taken),
+                construct=s.construct,
+                owner=s.owner,
+                probe=to_exprtk(s.node),
+            )
+        if not held:
+            continue
+
+        def visit(node: Node, path: tuple[int, ...], kids: list[Node], _anc) -> Node:
+            got = held.get(path)
+            return _slot(got.name) if got is not None else _with_children(node, kids)
+
+        slots.extend(held.values())
+        texts.append((k, to_exprtk(_rebuild(tree, visit))))
+    return slots, texts
+
+
 # ─── The held model ───────────────────────────────────────────────────────────
 
 
@@ -1164,9 +1240,13 @@ def held_model(model) -> HeldModel:
         tree = build.final(name)
         (functions if owner.where == "function" else params).append((name, to_exprtk(tree)))
 
+    # The comparisons of a counter clock in a rooted trigger, after the
+    # others: their slots mark no branch (issue #2375).
+    trigger_slots, triggers = _held_triggers(text, table, symbols, taken)
+
     # The refusals: a branch not finite on its surface, held there; and a
     # branch read at its surface past it, where that is not finite either.
-    probes = [s.probe for s in slots]
+    probes = [s.probe for s in slots] + [s.probe for s in trigger_slots]
     refusals: list[Refusal] = []
     index = {s.switch: k for k, s in enumerate(slots)}
     residual_probe: dict[int, int] = {}
@@ -1207,7 +1287,8 @@ def held_model(model) -> HeldModel:
         else:
             probes.append("0")
 
-    held_core = core._held_copy([s.name for s in slots], functions, params)
+    slots.extend(trigger_slots)
+    held_core = core._held_copy([s.name for s in slots], functions, params, triggers)
     live = core.clone()
     live._set_probes(probes)
     return HeldModel(

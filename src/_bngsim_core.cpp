@@ -3138,17 +3138,21 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "_held_copy",
             [](const bngsim::NetworkModel &self, const std::vector<std::string> &branches,
                const std::vector<std::pair<std::string, std::string>> &functions,
-               const std::vector<std::pair<std::string, std::string>> &parameters) {
+               const std::vector<std::pair<std::string, std::string>> &parameters,
+               const std::vector<std::pair<int, std::string>> &triggers) {
                 bngsim::NetworkModel::HeldSpec spec;
                 spec.branches = branches;
                 spec.functions = functions;
                 spec.parameters = parameters;
+                spec.triggers = triggers;
                 return self.held_copy(spec);
             },
             py::arg("branches"), py::arg("functions"), py::arg("parameters"),
+            py::arg("triggers") = std::vector<std::pair<int, std::string>>{},
             "A copy whose named functions and derived parameters compute the given "
             "texts, with one internal parameter per name in branches, each 0 until "
-            "set (issue #2051).")
+            "set (issue #2051), and whose events by index have the given trigger "
+            "texts (issue #2375).")
         .def(
             "_copy_param_pins_from",
             [](bngsim::NetworkModel &self, const bngsim::NetworkModel &src) {

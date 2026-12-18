@@ -93,6 +93,9 @@ class NetworkModel {
         std::vector<std::pair<std::string, std::string>> functions;
         // (derived parameter name, held text).
         std::vector<std::pair<std::string, std::string>> parameters;
+        // (event index, held trigger text): a trigger that reads a slot in
+        // place of a comparison of a counter clock (issue #2375).
+        std::vector<std::pair<int, std::string>> triggers;
     };
     // clone(), with the branch slots added and the texts replaced. The copy
     // carries no analytic functional Jacobian and no pole guards, since both

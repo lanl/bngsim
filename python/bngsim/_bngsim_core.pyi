@@ -660,9 +660,9 @@ class NetworkModel:
         """
         The probes' values at (t, conc), leaving the model as it was.
         """
-    def _held_copy(self, branches: collections.abc.Sequence[str], functions: collections.abc.Sequence[tuple[str, str]], parameters: collections.abc.Sequence[tuple[str, str]]) -> NetworkModel:
+    def _held_copy(self, branches: collections.abc.Sequence[str], functions: collections.abc.Sequence[tuple[str, str]], parameters: collections.abc.Sequence[tuple[str, str]], triggers: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, str]] = []) -> NetworkModel:
         """
-        A copy whose named functions and derived parameters compute the given texts, with one internal parameter per name in branches, each 0 until set (issue #2051).
+        A copy whose named functions and derived parameters compute the given texts, with one internal parameter per name in branches, each 0 until set (issue #2051), and whose events by index have the given trigger texts (issue #2375).
         """
     def _set_branch_values(self, values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         """
