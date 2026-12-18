@@ -1004,7 +1004,7 @@ def _held_triggers(
         if not held:
             continue
 
-        def visit(node: Node, path: tuple[int, ...], kids: list[Node], _anc) -> Node:
+        def visit(node: Node, path: tuple[int, ...], kids: list[Node], _anc, held=held) -> Node:
             got = held.get(path)
             return _slot(got.name) if got is not None else _with_children(node, kids)
 

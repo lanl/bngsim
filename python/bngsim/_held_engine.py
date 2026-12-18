@@ -879,7 +879,7 @@ class HeldEngine:
         takes it, so a rooted ``c > 5 && X > 1`` turns where ``c > 5`` fires;
         its own crossings are its slot's, and no longer the event's."""
         rooted = self._rooted_slots
-        trig = [k for k in self._trigger_slots if k not in rooted]
+        trig = sorted(k for k in self._trigger_slots if k not in rooted)
         if not trig:
             return trig, self._switch_to_events
         line_of = dict(self._switch_to_events)
