@@ -256,11 +256,58 @@ def test_state_gated_clock_trigger_across_legs_2375():
     assert leg2.species["A"].tolist() == [3.0, 6.0]
 
 
+_AT_CROSSING = "species X, A, c; X = 20; A = 3; c = 1.3; k = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; k\n"
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+@pytest.mark.parametrize(
+    "events",
+    [
+        "E1: at (c {op} 5 && X > 1): A = A*2\nE2: at (c {op} 5): k = 2",
+        "E1: at (c {op} 5 && X > 1): A = A*2, k = 2*k",
+        "E1: at (c {op} 5 && X > 1): A = A*2\nE3: at (time > 3.7): k = 0.5",
+    ],
+    ids=["twin_sets_rate", "itself_sets_rate", "time_event_just_after"],
+)
+def test_state_gated_clock_trigger_fires_once_where_its_clock_is_moved_at_the_crossing_2375(
+    events, op
+):
+    """An event at the crossing, or a double after it, sets the clock's rate,
+    and the plan is worked out again from where the integrated clock stands
+    on the threshold or a rounding short of it: the slot keeps the side the
+    crossing gave it, and E1 does not fire a second time."""
+    text = _AT_CROSSING + events.format(op=op) + "\n"
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 6.0], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist() == [3.0, 6.0]
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+@pytest.mark.parametrize(
+    "split",
+    [2.0, math.nextafter(2.0, math.inf), 2.0 + 1e-13],
+    ids=["at", "a_double_after", "after"],
+)
+def test_state_gated_clock_trigger_fires_once_across_legs_split_at_its_crossing_2375(op, split):
+    """A leg ends on the crossing or just past it, where the integrated clock
+    can stand a rounding short of it: the next leg starts the slot where the
+    last left it, and E1 fires once."""
+    text = (
+        "species X, A, c; X = 20; A = 3; c = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; 1\n"
+        f"E1: at (c {op} 3 && X > 1): A = A*2\n"
+    )
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    sim.run(sample_times=[0.0, split], rtol=1e-10, atol=1e-12)
+    leg2 = sim.run(sample_times=[split, 4.0], start="live", rtol=1e-10, atol=1e-12)
+    assert leg2.species["A"].tolist()[-1] == 6.0
+
+
 @pytest.mark.parametrize("gate", ["A > 4", "A == 5"])
 def test_state_gated_trigger_on_an_event_written_value_fires_inside_the_batch_2375(gate):
-    """A, which only events write, is a clock at rate 0: its comparison is a
-    slot. E2 sets it and E3 clears it in one batch; E1, between them by
-    priority, must see it set."""
+    """A, which only events write, is a clock at rate 0: ``A > 4`` is a slot,
+    and ``A == 5`` is left to the root finder. E2 sets A and E3 clears it in
+    one batch; E1, between them by priority, must see it set."""
     events = (
         "E2: at (c > 5), priority=3: A = 5\n"
         f"E1: at ({gate} && X > 1), priority=2: B = B + 1\n"

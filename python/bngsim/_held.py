@@ -953,9 +953,11 @@ def _held_triggers(
     slot holds the comparison's side as the schedule has it, and the plan
     sets it where a trigger on the comparison alone turns.
 
-    Held are the comparisons of a trigger that is no comparison itself, with
-    a comparison of the state in it, that read a counter clock and nothing
-    of a function or derived parameter, with no switch inside them. A
+    Held are the inequalities of a trigger that is no comparison itself,
+    with a comparison of the state in it, that read a counter clock and
+    nothing of a function or derived parameter, with no switch inside them.
+    An equality is left to the root finder: it holds at its crossing alone,
+    so the side after it is not the other side of the side before. A
     sensitivity run refuses such a trigger, so no column moves these slots."""
     by_owner: dict[str, list[Switch]] = {}
     for s in table:
@@ -979,7 +981,7 @@ def _held_triggers(
         nodes = _paths(tree)
         held: dict[tuple[int, ...], Slot] = {}
         for s in sws:
-            if s.construct != "compare" or s.reads != "clock":
+            if s.construct != "compare" or s.holds not in (">", ">=") or s.reads != "clock":
                 continue
             if any(o is not s and o.path[: len(s.path)] == s.path for o in sws):
                 continue

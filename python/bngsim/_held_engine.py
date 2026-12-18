@@ -76,6 +76,8 @@ _HELD_WHERE = ("function", "parameter")
 #: over several protocols (each its own span or start) alternates between as
 #: many.
 _PLANS_KEPT = 8
+#: How many legs' ends the trigger slots' values are kept for (issue #2375).
+_LEG_ENDS_KEPT = 8
 
 #: The Python-side state of a Model that describes how its rows are reported
 #: and where it stands, carried from the model given to its held copy: the
@@ -155,6 +157,40 @@ def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
                 return False
             moved = True
     return moved
+
+
+def _keeps_its_side(value, held, crossing, touch, after, t_start, at) -> bool:
+    """Whether a trigger slot that holds ``held`` keeps it where its
+    comparison, read off the integrated clock at ``t_start``, gives
+    ``value`` (issue #2375). The plan turns the slot where the schedule has
+    its clock cross, and the integrated clock can stand on the threshold, or
+    a rounding short of it, after that crossing: read there, the slot would
+    drop back to the side before the crossing and rise again a double later,
+    and the trigger it is in would fire a second time. So it keeps ``held``
+    where the comparison is back on that side at once: its first crossing
+    after ``t_start`` (``crossing``) is within its clocks' rounding of it and
+    not a touch, or it takes ``held`` on the first piece after ``t_start``
+    (``after``), as a strict comparison of a clock that stands on its
+    threshold does."""
+    if held is None or value == held:
+        return False
+    if (
+        crossing is not None
+        and not touch
+        and (crossing == t_start or _within_clock_rounding(at(crossing), at(t_start)))
+    ):
+        return True
+    return after == held
+
+
+def _side_after(probe, k: int, t_start: float, b: float) -> float | None:
+    """Slot ``k``'s comparison on the piece from ``t_start`` to ``b``, read
+    inside it; ``None`` where the piece is too narrow to read inside."""
+    for f in _READ_AT:
+        pt = t_start + (b - t_start) * f
+        if t_start < pt < b:
+            return probe(pt, k)
+    return None
 
 
 class HeldEngine:
@@ -264,6 +300,7 @@ class HeldEngine:
         self._writes: tuple[list[bool], np.ndarray] | None = None
         self._plan_reads = _plan_reads(src, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
+        self._leg_ends: dict[bytes, dict[int, float]] = {}
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
@@ -297,6 +334,10 @@ class HeldEngine:
         through its start: a trigger crossing there is no run's start, and is
         not refused (:meth:`_refuse_start_crossings`).
 
+        A run that goes on where the last left off, its events carried on
+        (``event_carry``), starts its trigger slots where that run left them
+        (:meth:`_leg_end`).
+
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
         self._refresh_schedule()
@@ -304,18 +345,26 @@ class HeldEngine:
         columns = list(columns)
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
         carried = bool(carried) and bool(columns or n_ic)
+        held_now = self._leg_end(float(t_start), y) if self._trigger_slots else None
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         if key is not None:
             key = (key, carried)
+            if held_now:
+                key += (tuple(sorted(held_now.items())),)
         kept = self._plans.get(key) if key is not None else None
         if kept is not None:
             return kept
-        if carried:
-            out = self._work_out(
-                t_start, t_end, y, check, columns, n_ic, start, at_run_start=False
-            )
-        else:
-            out = self._work_out(t_start, t_end, y, check, columns, n_ic, start)
+        out = self._work_out(
+            t_start,
+            t_end,
+            y,
+            check,
+            columns,
+            n_ic,
+            start,
+            at_run_start=not carried,
+            held_now=held_now,
+        )
         if key is not None:
             if len(self._plans) >= _PLANS_KEPT:
                 del self._plans[next(iter(self._plans))]
@@ -370,8 +419,11 @@ class HeldEngine:
         start,
         at_run_start=True,
         from_replan=False,
+        held_now=None,
     ):
-        """The plan of a run, worked out (:meth:`plan`)."""
+        """The plan of a run, worked out (:meth:`plan`). ``held_now``: the
+        value each trigger slot holds where a replan or a continued leg starts
+        (:func:`_keeps_its_side`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -751,6 +803,17 @@ class HeldEngine:
                     event_changes[t] = kept
                 else:
                     del event_changes[t]
+        if held_now:
+            for i, k in enumerate(trig):
+                ts = ev_times[ne + i]
+                t0 = ts[0] if ts else None
+                touch0 = t0 is not None and ev_touch[ne + i].get(t0, False)
+                after0 = _side_after(probe, k, t_start, t_end if t0 is None else t0)
+                if _keeps_its_side(
+                    start_branches[k], held_now.get(k), t0, touch0, after0, t_start, at
+                ):
+                    start_branches[k] = held_now[k]
+            out.branches = start_branches
 
         # A fire moved a double past its crossing comes after another event that
         # fires at the crossing; a column that moves them apart swaps their order,
@@ -819,7 +882,8 @@ class HeldEngine:
         A trigger slot takes its comparison's side at ``t_start`` itself, as
         its line starts (:meth:`_trigger_lines`): the trigger it is in is
         read at the instant, where the line's first stop after it is planned
-        at step 7."""
+        at step 7. It keeps the side it holds where that read is the
+        crossing just taken, seen again (:meth:`_trigger_firsts`)."""
         rooted = self._rooted_slots
         want = frozenset(k for k in slots if k not in rooted)
         if not want:
@@ -852,20 +916,93 @@ class HeldEngine:
                 for k in self._slots_of.get(c.switch_id, ()):
                     if k in want and (k not in first or t < first[k]):
                         first[k] = t
-        probe = _probe_reader(
-            live, self._state_at(t_start, y, self._moving_clocks(live, t_start, y))
-        )
+        at = self._state_at(t_start, y, self._moving_clocks(live, t_start, y))
+        probe = _probe_reader(live, at)
         out: dict[int, float] = {}
+        trig = [k for k in slots if k in want and k in self._trigger_slots]
+        if trig:
+            out.update(self._trigger_firsts(live, t_start, t_end, y, check, trig, probe, at))
         for k in slots:
-            if k not in want:
-                continue
-            if k in self._trigger_slots:
-                out[k] = probe(t_start, k)
+            if k not in want or k in out:
                 continue
             b = first.get(k)
             out[k] = self._value_on(
                 k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
             )
+        return out
+
+    def _note_leg_end(self) -> None:
+        """Keep the value each trigger slot holds where a run ended, by where
+        it ended (its time and state), for a run that goes on from there
+        (:meth:`_leg_end`). Between runs the slots are set again from today's
+        comparisons (:meth:`_fill_slots`), which is not the side a slot holds
+        on a clock the run has just taken across its threshold."""
+        core = self.model._core
+        key = (
+            struct.pack("d", float(core.current_time))
+            + np.asarray(core.get_state(), dtype=float).tobytes()
+        )
+        self._leg_ends.pop(key, None)
+        if len(self._leg_ends) >= _LEG_ENDS_KEPT:
+            del self._leg_ends[next(iter(self._leg_ends))]
+        self._leg_ends[key] = self._trigger_values()
+
+    def _leg_end(self, t_start: float, y) -> dict[int, float] | None:
+        """The trigger slots' values where the run this one goes on from
+        ended (:meth:`_note_leg_end`): ``None`` where this run does not go
+        on from one, its events not carried on from ``t_start`` (issue
+        #2375)."""
+        carry = self.model._core.event_carry()
+        if carry is None or float(carry[0]) != t_start:
+            return None
+        key = struct.pack("d", t_start) + np.asarray(y, dtype=float).tobytes()
+        return self._leg_ends.get(key)
+
+    def _trigger_values(self) -> dict[int, float]:
+        """The value each trigger slot holds now, on the held copy."""
+        core = self.model._core
+        return {k: float(core.get_param(self.slots[k].name)) for k in self._trigger_slots}
+
+    def _trigger_firsts(
+        self, live, t_start, t_end, y, check, slots, probe, at
+    ) -> dict[int, float]:
+        """Each trigger slot of ``slots`` at ``t_start``, where an event that
+        fired there moved it (G7 step 4): its comparison's side there, unless
+        the comparison is back on the side the slot holds at once, the
+        crossing the run has just taken seen again from the integrated clock
+        (:func:`_keeps_its_side`), where it keeps that side."""
+        out = {k: probe(t_start, k) for k in slots}
+        held_now = self._trigger_values()
+        doubt = [k for k in slots if out[k] != held_now.get(k)]
+        if not doubt:
+            return out
+        switch_ids = frozenset(self.slots[k].switch for k in doubt)
+        ev = self.schedule.evaluate(
+            live,
+            t_start,
+            t_end,
+            t_ref=t_start,
+            state=y,
+            sens_params=(),
+            include_non_rhs=True,
+            include_triggers=True,
+            include_touches=True,
+            switch_ids=switch_ids,
+        )
+        check()
+        self._refuse_over_budget(ev, t_start, t_end)
+        first: dict[int, tuple[float, bool]] = {}
+        for c in ev.crossings:
+            if c.where != "event trigger" or c.switch_id not in switch_ids:
+                continue
+            t = float(c.time)
+            if t_start <= t and (c.switch_id not in first or t < first[c.switch_id][0]):
+                first[c.switch_id] = (t, bool(c.touch))
+        for k in doubt:
+            t0, touch0 = first.get(self.slots[k].switch, (None, False))
+            after0 = _side_after(probe, k, t_start, t_end if t0 is None else t0)
+            if _keeps_its_side(out[k], held_now.get(k), t0, touch0, after0, t_start, at):
+                out[k] = held_now[k]
         return out
 
     def _trigger_lines(self) -> tuple[list[int], dict[int, tuple[int, ...]]]:
@@ -1231,6 +1368,7 @@ class HeldEngine:
             start_clocks,
             at_run_start=False,
             from_replan=True,
+            held_now=self._trigger_values() if self._trigger_slots else None,
         )
         if plan_new.branches:
             res.immediate_flips = [
@@ -1557,7 +1695,7 @@ class HeldEngine:
                 )
 
         try:
-            return sim.run_held(times, opts, plan, reschedule_cb)
+            result = sim.run_held(times, opts, plan, reschedule_cb)
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
@@ -1578,6 +1716,9 @@ class HeldEngine:
             ) from e
         finally:
             opts.timeout_seconds = limit
+        if self._trigger_slots:
+            self._note_leg_end()
+        return result
 
     def _start_columns(
         self, columns: list[str], ic: list[str], carry: bool
