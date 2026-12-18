@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from bngsim._bngl_lines import bngl_lines, read_bngl_text
 from bngsim.convert._bngl_writer import bngl_capability_report, write_bngl
 from bngsim.convert._net_writer import (
     FLUX_HELPER_PREFIX,
@@ -813,7 +814,7 @@ def _declared(text: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]] 
     params: list[tuple[str, str]] = []
     seeds: list[tuple[str, str]] = []
     block: str | None = None
-    for physical in text.splitlines():
+    for physical in bngl_lines(text):
         line = physical.split("#", 1)[0].strip()
         if not line:
             continue
@@ -895,7 +896,7 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
     from bngsim._exceptions import ModelError
 
     try:
-        text = bngl.read_text(encoding="utf-8", errors="replace")
+        text = read_bngl_text(bngl, "replace")
     except (OSError, UnicodeDecodeError):
         return []
     declared = _declared(text)

@@ -56,6 +56,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from bngsim._bngl_lines import bngl_lines, read_bngl_text
 from bngsim._exceptions import MissingFileError, ModelError
 
 #: BNG2.pl is a network generator, not a solver, but a combinatorial rule set can
@@ -178,7 +179,7 @@ def _reads_other_files(kept: str) -> bool:
     """Whether the BNGL BNG2.pl is handed, *kept*, calls an action that reads
     another file. Lines are joined as BNG2.pl's ``get_line`` joins them: each
     loses its comment, and one that ends in a backslash takes the next."""
-    lines = iter(kept.splitlines())
+    lines = iter(bngl_lines(kept))
     for line in lines:
         line = line.split("#", 1)[0]
         while _CONTINUED_RE.search(line):
@@ -234,7 +235,9 @@ def generation_source(text: str) -> str:
             kept.extend(pending)
         pending, buf = [], ""
 
-    for physical in text.splitlines():
+    # Lines end where BNG2.pl ends them (issue #2318): text after a U+2028 in a
+    # comment is still the comment, not a line of the model.
+    for physical in bngl_lines(text):
         code = physical.split("#", 1)[0].strip()
         low = code.lower()
         if not pending:  # not mid-statement: block delimiters and model bodies
@@ -649,7 +652,7 @@ def bngl_to_net(
     bng2 = Path(resolve_bng2(bng2_pl)).absolute()
     # UTF-8, with any byte that is not passed through as it is (issue #1665):
     # BNG2.pl reads the file as bytes, so a Latin-1 comment is its to accept.
-    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    source = read_bngl_text(path, "surrogateescape")
     effective = generation_source(source) + "\n" + generate_network_call(source) + "\n"
     # The network depends on a file the model reads, which the key cannot see:
     # an edited parameter file was served the first network (issue #1494).
@@ -1181,14 +1184,14 @@ def _refuse_tables_in_parameters(path: Path, cwd: Path, seen: set[Path] | None =
         return
     seen.add(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="surrogateescape")
+        text = read_bngl_text(path, "surrogateescape")
     except OSError:
         return
     if not _ANY_TFUN_RE.search(text) and not _READ_FILE_ARG_RE.search(text):
         return
-    text = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    text = "\n".join(line.split("#", 1)[0] for line in bngl_lines(text))
     for block in _PARAMETERS_BLOCK_RE.findall(text):
-        for line in block.splitlines():
+        for line in bngl_lines(block):
             if _ANY_TFUN_RE.search(line):
                 raise ModelError(
                     f"{path.name} declares a table in its parameters block: "
