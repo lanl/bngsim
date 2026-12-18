@@ -6233,6 +6233,14 @@ struct CvodeSimulator::Impl {
         }
     };
     SegmentCounters closed_segments;
+    // The steps of a chain of held runs, each going on where the last ended
+    // (`start="live"`): the time the last one ended, and the steps taken
+    // since the chain began. A counter clock stands off the crossing
+    // schedule by the rounding of every one of them (issue #2383).
+    struct HeldStepsCarried {
+        double t = -std::numeric_limits<double>::infinity();
+        long int steps = 0;
+    } held_steps_carried;
     // bngsim's own Jacobian quotients' f calls this run (CvodeUserData::
     // jac_rhs_evals points here), reset with closed_segments (issue #1333).
     long jac_rhs_evals = 0;
@@ -10464,6 +10472,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         auto &eval = model.evaluator();
 
         const NetworkModel::EventCarry *carry = model.event_carry_for(t0, n_events_);
+        steps_before_ = carry != nullptr && carry->t == impl_.held_steps_carried.t
+                            ? impl_.held_steps_carried.steps
+                            : 0;
         if (carry != nullptr) {
             for (const auto &ce : carry->pending) {
                 if (ce.event_idx < 0 || ce.event_idx >= n_events_)
@@ -11656,6 +11667,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         }
         const bool continued = model.event_carry_for(t_start_, n_events_) != nullptr;
         model.publish_event_carry(std::move(carry), continued);
+        impl_.held_steps_carried = {final_t, steps_taken()};
     }
 
   private:
@@ -11689,10 +11701,10 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // start, after a batch, and where a delayed, non-persistent execution
     // is applied (issue #2383). It takes the value read, as any trigger does,
     // unless that value is the one before a crossing the schedule has taken:
-    // its clocks stand short of the threshold by no more than the solver's
-    // error on them (`clock_reach`). Read as it stands, it would fall there,
-    // and rise again where a replan from the integrated clock has it cross a
-    // few doubles later, and fire twice. A clock past a crossing still to
+    // its clocks stand short of the threshold by no more than the rounding of
+    // the steps taken (`clock_reach`). Read as it stands, it would fall
+    // there, and rise again where a replan from the integrated clock has it
+    // cross a little later, and fire twice. A clock past a crossing still to
     // come reads the value after it, and the trigger takes it there, as it
     // did before. A batch that sets a clock that close short of a threshold
     // it has crossed sets it at the threshold, as the run loop takes it where
@@ -11706,23 +11718,26 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return held;
     }
 
-    // How far clock `sp` can stand from where the schedule has it: the
-    // solver's error on it, rtol·|x| + atol (each step keeps its error within
-    // that), or the rounding of the steps taken so far, a double each, where
-    // that is more (tight tolerances over many steps), and no less than one
-    // instant's rounding. A clock integrated beside a fast species takes many
-    // steps and can stand hundreds to tens of thousands of doubles off the
-    // schedule, not a few (issue #2383).
-    double clock_reach(int sp, const double *x) const {
-        const auto usp = static_cast<std::size_t>(sp);
-        const double ax = std::fabs(x[sp]);
-        const double atol_sp = atol_v_.empty() ? atol_ : atol_v_[usp];
+    // The steps taken since the chain of runs this one goes on from began:
+    // the earlier runs' (steps_before_), and this one's so far.
+    long int steps_taken() const {
         long int open_steps = 0;
         if (cvode_mem_ != nullptr)
             CVodeGetNumSteps(cvode_mem_, &open_steps);
-        const double steps = static_cast<double>(impl_.closed_segments.steps + open_steps);
-        const double ulp = std::numeric_limits<double>::epsilon() * std::max(ax, 1.0);
-        return std::max({kSwitchInstantUlps * ulp, steps * ulp, rtol_ * ax + atol_sp});
+        return steps_before_ + impl_.closed_segments.steps + open_steps;
+    }
+
+    // How far clock `sp` can stand from where the schedule has it. A counter
+    // clock's rate is constant between the schedule's stops, so the solver
+    // integrates it exactly but for rounding, and each step rounds its value
+    // a double or so: the measured drift is a quarter of a double a step at
+    // most, so two a step bound it. No less than one instant's rounding. A
+    // clock integrated beside a fast species takes many steps and can stand
+    // hundreds to tens of thousands of doubles off the schedule, not a few
+    // (issue #2383).
+    double clock_reach(int sp, const double *x) const {
+        const double ulp = std::numeric_limits<double>::epsilon() * std::max(std::fabs(x[sp]), 1.0);
+        return std::max(kSwitchInstantUlps, 2.0 * static_cast<double>(steps_taken())) * ulp;
     }
 
     // Whether event `ei`'s trigger reads `held` with the clocks it reads
@@ -11856,6 +11871,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void *cvode_mem_ = nullptr;
     SUNContext ctx_ = nullptr;
     const HeldPlan &plan_;
+    long int steps_before_ = 0;
     double t_start_;
     double t_end_;
     double rtol_;

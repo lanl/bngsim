@@ -426,12 +426,12 @@ def test_state_gated_periodic_clock_trigger_2375():
 #    starts a rounding after its crossing (#2383) ─────────────────────────────
 #
 # The integrated clock stands short of where the schedule has it cross, by
-# a few doubles or, beside a stiff or fast part of the model, by up to the
-# solver's error on it. Read there, at another event's fire or the start of
-# the next leg, the trigger fell back, rose again where a replan from the
-# integrated clock has it cross a little later, and fired twice, or without
-# end. A clock a rounding past a crossing still to come still has its
-# trigger fire once, where it is read.
+# the rounding of the solver's steps: a few doubles, or, beside a fast part
+# of the model that keeps the steps short, thousands. Read there, at another
+# event's fire or the start of the next leg, the trigger fell back, rose
+# again where a replan from the integrated clock has it cross a little later,
+# and fired twice, or without end. A clock a rounding past a crossing still
+# to come still has its trigger fire once, where it is read.
 
 _PLAIN = (
     "species X, A, B, c; X = 20; A = 3; B = 0; c = {c0!r}; k = {rate!r}; p = {th!r}\n"
@@ -548,9 +548,10 @@ def test_clock_trigger_fires_once_across_legs_split_at_its_crossing_2383(
 
 @pytest.mark.parametrize(
     ("split", "p_next", "want"),
-    # 1e-8 is past the solver's error on the clock (rtol*3 + atol, about
-    # 3e-10) and short of 64 times it: a threshold raised by it is read as set.
-    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-8, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
+    # 1e-12 is past the clock's rounding over the first leg's steps (two
+    # doubles a step, some 40 steps: about 6e-14) and short of 64 times it: a
+    # threshold raised by it is read as set.
+    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-12, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
     ids=["raised", "raised_a_little", "lowered"],
 )
 def test_clock_trigger_reads_a_threshold_set_between_legs_2383(split, p_next, want):
@@ -656,13 +657,13 @@ def test_clock_set_a_rounding_short_where_a_delayed_execution_is_applied_2383(c0
 
 def test_clock_trigger_on_two_clocks_reads_a_threshold_set_between_legs_2383():
     """A trigger that reads a fast clock and a slow one: the probe carries
-    each by no more than its own error, so a threshold raised by 1e-8 is read
-    as set, not as the slow clock's error."""
+    each by no more than its own rounding, so a threshold raised by 1e-12 is
+    read as set, not as the slow clock's rounding."""
     events = "species d; d = 1; kd = 1e-6\nJ2: -> d; kd\nE1: at (c >= p && d >= 0): A = A*2\n"
     model, _ = _plain(events, 1.0, 1.0, 3.0)
     sim = _held(model)
     got = [sim.run(sample_times=[0.0, 2.0], rtol=1e-10, atol=1e-12).species["A"][-1]]
-    model.set_param("p", 3.0 + 1e-8)
+    model.set_param("p", 3.0 + 1e-12)
     got.append(
         sim.run(sample_times=[2.0, 6.0], start="live", rtol=1e-10, atol=1e-12).species["A"][-1]
     )
@@ -677,8 +678,8 @@ _OSCILLATOR = (
 
 def _beside_oscillator(events: str, w: float, th: float, rtol: float, atol: float):
     """Run E1 on clock c, crossing p at tc, beside a fast oscillator, which
-    holds the solver's steps short: the integrated clock stands hundreds to
-    thousands of doubles short of its crossing, inside the solver's error."""
+    holds the solver's steps short: over its many steps the integrated clock
+    stands hundreds to thousands of doubles short of its crossing."""
     tc = th - 1.0
     text = _OSCILLATOR.format(w=w, th=th) + events.format(tc=tc, tr=tc + 1)
     res = _held(bngsim.Model.from_antimony_string(text)).run(
@@ -693,8 +694,7 @@ _OSCILLATOR_RUNS = [
     (1000.0, 21.0, 1e-10, 1e-12),
     (20.0, 6.0, 1e-6, 1e-9),
     (1000.0, 6.0, 1e-6, 1e-9),
-    # At tight tolerances the steps' rounding, not the tolerance, is what the
-    # clock stands off by: some 800 and 7000 doubles here.
+    # Tight tolerances, more steps: some 800 and 7000 doubles short here.
     (50.0, 6.0, 1e-13, 1e-15),
     (200.0, 11.0, 1e-13, 1e-15),
 ]
@@ -705,6 +705,25 @@ def test_clock_trigger_fires_once_beside_a_fast_oscillator_2383(w, th, rtol, ato
     """E2 fires just after E1's crossing: E1 fires once. Twice on main."""
     events = "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = 3\n"
     assert _beside_oscillator(events, w, th, rtol, atol) == 6.0
+
+
+@pytest.mark.parametrize(
+    ("w", "th", "rtol", "atol"),
+    [(200.0, 11.0, 1e-10, 1e-12), (1000.0, 21.0, 1e-6, 1e-9), (200.0, 11.0, 1e-13, 1e-15)],
+)
+def test_clock_trigger_fires_once_beside_a_fast_oscillator_across_legs_2383(w, th, rtol, atol):
+    """The run is split at the crossing, the middle leg a double long: the
+    clock stands short of the crossing by the rounding of the first leg's
+    steps, which the next legs count on. Twice on main."""
+    tc = th - 1.0
+    text = _OSCILLATOR.format(w=w, th=th) + "E1: at (c >= p): A = A*2\n"
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    nx = math.nextafter(tc, math.inf)
+    got = []
+    for i, (a, b) in enumerate([(0.0, tc), (tc, nx), (nx, tc + 2)]):
+        kw = {"start": "live"} if i else {}
+        got.append(sim.run(sample_times=[a, b], rtol=rtol, atol=atol, **kw).species["A"][-1])
+    assert got == [6.0, 6.0, 6.0]
 
 
 _RESTART = "E3: at (time > {tr!r}): k = 1\n"
