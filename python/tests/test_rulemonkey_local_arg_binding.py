@@ -14,6 +14,9 @@ cannot evaluate, each checked against BNG2.pl.
   parameters, is refused when it reads the XML. RuleMonkey 3.14.2 ran such a
   parameter at 0, so the rule never fired, with at most a line on stderr.
   BNG2.pl refuses both, so the test writes them into a copy of the XML.
+- So is a parameter that evaluates to NaN, which BNG2.pl writes for
+  ``k^0.5`` at ``k = -1``. RuleMonkey refused it before 3.14.3 too, but
+  bngsim passed the refusal on as a bare RuntimeError, not a ModelError.
 
 The fixtures are in ``tests/data/nfsim/`` and were written by BioNetGen
 2.9.6; their headers give the rates.
@@ -67,8 +70,8 @@ def test_the_network_binds_each_pair_at_8k():
 
 def test_a_function_called_at_two_tags_reads_each_tag():
     """f1 is 2 at an A and 4 at a B, so the network binds at k*2*4 = 8k.
-    RuleMonkey 3.14.2 read f1(y) at x and bound at 4k: 441.3 at t = 2, more
-    than 15 bands below the network's 615.4."""
+    RuleMonkey 3.14.2 read f1(y) at x and bound at 4k: 441.3 at t = 2, 174
+    below the network's 615.4, where this test allows the mean 24.6."""
     bound = [
         float(_simulator(BY_POSITION).run(t_span=(0, 2), n_points=2, seed=s).observables["AB"][-1])
         for s in SEEDS
@@ -121,12 +124,20 @@ def _with_parameters(tmp_path: Path, name: str, replacement: str) -> Path:
             r"parameter 'k' \(k2\) depends on itself: k -> k2 -> k",
             id="cycle",
         ),
+        pytest.param(
+            "nan",
+            '<Parameter id="kneg" type="Constant" value="-1" expr="-1"/>\n'
+            '      <Parameter id="k" type="Constant" value="NaN" expr="kneg^0.5"/>',
+            r"parameter 'k' \(kneg\^0\.5\) evaluates to NaN$",
+            id="nan",
+        ),
     ],
 )
 def test_a_parameter_rulemonkey_cannot_evaluate_is_refused(tmp_path, name, replacement, expected):
-    """RuleMonkey 3.14.2 loaded k as 0, and the rule never fired: AB stayed 0.
-    3.14.3 refuses the XML, which bngsim raises as a ModelError, in the
-    simulator and the session."""
+    """RuleMonkey 3.14.2 loaded k as 0 in the first two, and the rule never
+    fired: AB stayed 0. It refused the third, which bngsim raised as a bare
+    RuntimeError. 3.14.3 refuses all three, which bngsim raises as a
+    ModelError, in the simulator and the session."""
     xml = _with_parameters(tmp_path, name, replacement)
     match = "RuleMonkey cannot read this BNG XML: " + expected
     with pytest.raises(ModelError, match=match):

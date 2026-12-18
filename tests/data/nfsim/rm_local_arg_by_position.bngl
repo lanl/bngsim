@@ -7,8 +7,8 @@
 # 1000 - 1000/(1 + 1000*8k*2) = 615.4 bound at t = 2. BioNetGen 2.9.5 and
 # earlier read the x inside f1 as the law's own tag x whatever was passed
 # (RuleWorld/bionetgen#376), so its network binds at k*2*2 = 4k: 444.4.
-# RuleMonkey 3.14.2 read the law as 2.9.5 did (444.4); 3.14.3 reads it as
-# 2.9.6 does.
+# RuleMonkey 3.14.2 read the law as 2.9.5 does, at 4k (441.3 bound, the mean
+# of 20 seeds); 3.14.3 reads it as 2.9.6 does.
 # Written with BioNetGen 2.9.6.
 begin model
 begin parameters

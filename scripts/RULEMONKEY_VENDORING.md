@@ -44,7 +44,7 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   release: GH #2339 refreshed ExprTk and turned off its loops, `switch` and
   `return`, and richardposner/RuleMonkey#197 re-synced the copy to `a4f20e2`,
   so the `v3.14.2` tag itself matched. 3.14.2 → 3.14.3 did too, twice, before
-  the release: GH #2349 and GH #2364 each moved `expression.cpp`, and
+  the release: GH #2356 and GH #2364 each moved `expression.cpp`, and
   richardposner/RuleMonkey#200 and richardposner/RuleMonkey#201 re-synced the
   copy to `9c7c0d0` and then `3ba0551`, so the `v3.14.3` tag itself matched.
 - Vendoring metadata records canonical upstream remote
