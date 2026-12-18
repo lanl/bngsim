@@ -10413,6 +10413,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         // Precompute species support of each event trigger (used to detect
         // whether a scheduled pure-clock event's inputs were mutated in-batch).
         trigger_species_support_.resize(static_cast<std::size_t>(n_events_));
+        rate_at_crossing_.resize(static_cast<std::size_t>(n_events_));
         for (int ei = 0; ei < n_events_; ++ei) {
             impl_.model.expression_support(events[static_cast<std::size_t>(ei)].trigger_expr_idx,
                                            &trigger_species_support_[static_cast<std::size_t>(ei)],
@@ -10804,6 +10805,19 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         }
                     } else {
                         now_true = st->fires_after;
+                        // The clocks' rates where the schedule takes this
+                        // crossing, for a clock an event stops before the
+                        // trigger is read again (short_of_taken_crossing).
+                        const auto &support = trigger_species_support_[ui];
+                        if (!support.empty()) {
+                            ensure_f_probe();
+                            auto &rates = rate_at_crossing_[ui];
+                            rates.resize(support.size());
+                            for (std::size_t k = 0; k < support.size(); ++k)
+                                rates[k] = support[k] >= 0 && support[k] < ns_
+                                               ? f_probe[static_cast<std::size_t>(support[k])]
+                                               : 0.0;
+                        }
                         // A trigger that fell on what a batch wrote and rises
                         // again within one instant of it fell by its clock's
                         // rounding alone: an event that set its clock to its
@@ -11675,17 +11689,16 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // start, after a batch, and where a delayed, non-persistent execution
     // is applied (issue #2383). It takes the value read, as any trigger does,
     // unless that value is the one before a crossing the schedule has taken:
-    // its clocks stand a rounding error short of the threshold, and carried
-    // on along their rates by one instant's rounding they read `held` again.
-    // Read as it stands, it would fall there, and rise again where a replan
-    // from the integrated clock has it cross a few doubles later, and fire
-    // twice. A clock a rounding past a crossing still to come reads the value
-    // after it, and the trigger takes it there, as it did before. A batch
-    // that sets a clock a rounding short of a threshold it has crossed sets
-    // it at the threshold, as the run loop takes it where such a trigger
-    // rises again within one instant (SBML 01798): the trigger holds there,
-    // and a delayed execution it armed is kept. A clock set further off is
-    // read as set.
+    // its clocks stand short of the threshold by no more than the solver's
+    // error on them (`clock_reach`). Read as it stands, it would fall there,
+    // and rise again where a replan from the integrated clock has it cross a
+    // few doubles later, and fire twice. A clock past a crossing still to
+    // come reads the value after it, and the trigger takes it there, as it
+    // did before. A batch that sets a clock that close short of a threshold
+    // it has crossed sets it at the threshold, as the run loop takes it where
+    // such a trigger rises again within one instant (SBML 01798): the trigger
+    // holds there, and a delayed execution it armed is kept. A clock set
+    // further off is read as set.
     bool read_scheduled_trigger(int ei, double t, const double *x, bool held) {
         const bool raw = read_trigger_raw(ei, t);
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
@@ -11693,29 +11706,50 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return held;
     }
 
-    // Whether event `ei`'s trigger reads `held` once the species it reads
-    // move on along their rates by one instant's rounding of each
-    // (one_switch_instant's reach): no further than the furthest any of them
-    // can stand from where the schedule has it. False where none of them
-    // moves.
+    // How far clock `sp` can stand from where the schedule has it: the
+    // solver's error on it, rtol·|x| + atol (each step keeps its error within
+    // that), and no less than one instant's rounding. A clock integrated
+    // beside a fast species takes many steps and can stand hundreds of
+    // doubles off the schedule, not a few (issue #2383).
+    double clock_reach(int sp, const double *x) const {
+        const auto usp = static_cast<std::size_t>(sp);
+        const double ax = std::fabs(x[sp]);
+        const double atol_sp = atol_v_.empty() ? atol_ : atol_v_[usp];
+        return std::max(kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
+                            std::max(ax, 1.0),
+                        rtol_ * ax + atol_sp);
+    }
+
+    // Whether event `ei`'s trigger reads `held` with the clocks it reads
+    // carried on along their rates, at the same time `t`, as far as the first
+    // of them reaches: a clock behind the schedule is short of a crossing
+    // taken, and reads `held` there; one ahead of it is past a crossing still
+    // to come, and does not. A clock that has stopped since the schedule took
+    // the trigger's last crossing (an event set its rate to 0 there) stands
+    // as short of it as where it stopped, and is carried on along the rate it
+    // had at that crossing. One with no rate now and none recorded (a counter
+    // events set, a species nothing moves) stands where it was set, and is
+    // read as it stands. False where no clock is carried.
     bool short_of_taken_crossing(int ei, double t, const double *x, bool held) {
         const auto ui = static_cast<std::size_t>(ei);
         auto &model = impl_.model;
         const auto &support = trigger_species_support_[ui];
+        const auto &at_crossing = rate_at_crossing_[ui];
         if (support.empty())
             return false;
         std::vector<double> f(static_cast<std::size_t>(ns_), 0.0);
         model.compute_derivs(t, x, f.data());
         double dt = std::numeric_limits<double>::infinity();
-        for (int sp : support) {
+        for (std::size_t k = 0; k < support.size(); ++k) {
+            const int sp = support[k];
             if (sp < 0 || sp >= ns_)
                 continue;
-            const double rate = f[static_cast<std::size_t>(sp)];
+            auto &rate = f[static_cast<std::size_t>(sp)];
+            if (rate == 0.0 && k < at_crossing.size())
+                rate = at_crossing[k];
             if (rate == 0.0 || !std::isfinite(rate))
                 continue;
-            const double reach = kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
-                                 std::max(std::fabs(x[sp]), 1.0);
-            dt = std::min(dt, reach / std::fabs(rate));
+            dt = std::min(dt, clock_reach(sp, x) / std::fabs(rate));
         }
         if (!std::isfinite(dt) || !(dt > 0.0)) {
             impl_.sync_model_at(t, x, ns_);
@@ -11723,13 +11757,14 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         }
         std::vector<double> xs(x, x + ns_);
         for (int sp : support) {
-            if (sp >= 0 && sp < ns_)
+            if (sp >= 0 && sp < ns_ && std::isfinite(f[static_cast<std::size_t>(sp)]))
                 xs[static_cast<std::size_t>(sp)] += dt * f[static_cast<std::size_t>(sp)];
         }
-        impl_.sync_model_at(t + dt, xs.data(), ns_);
-        const bool after = model.evaluator().evaluate(model.events()[ui].trigger_expr_idx) > 0.5;
+        impl_.sync_model_at(t, xs.data(), ns_);
+        const bool reads_held =
+            (model.evaluator().evaluate(model.events()[ui].trigger_expr_idx) > 0.5) == held;
         impl_.sync_model_at(t, x, ns_);
-        return after == held;
+        return reads_held;
     }
 
     double residual_now(int ei) {
@@ -11856,6 +11891,10 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     bool jumps_have_followers_ = false;
     std::vector<std::vector<int>> jump_follows_;
     std::vector<std::vector<int>> trigger_species_support_;
+    // Per event, the rates of the clocks it reads (trigger_species_support_'s
+    // order) where the schedule last took its trigger's crossing; empty
+    // until it has (issue #2383).
+    std::vector<std::vector<double>> rate_at_crossing_;
     std::vector<int> event_to_root_idx_;
     std::vector<bool> event_moves_sched_;
     std::vector<bool> event_is_scheduled_;

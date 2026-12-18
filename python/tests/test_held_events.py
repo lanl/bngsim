@@ -425,12 +425,13 @@ def test_state_gated_periodic_clock_trigger_2375():
 # ── A trigger on a counter clock alone, where another event fires or a leg
 #    starts a rounding after its crossing (#2383) ─────────────────────────────
 #
-# The integrated clock stands a few doubles short of where the schedule has
-# it cross. Read there, at another event's fire or the start of the next leg,
-# the trigger fell back, rose again where a replan from the integrated clock
-# has it cross a few doubles later, and fired twice, or without end. A clock
-# a rounding past a crossing still to come still has its trigger fire once,
-# where it is read.
+# The integrated clock stands short of where the schedule has it cross, by
+# a few doubles or, beside a stiff or fast part of the model, by up to the
+# solver's error on it. Read there, at another event's fire or the start of
+# the next leg, the trigger fell back, rose again where a replan from the
+# integrated clock has it cross a little later, and fired twice, or without
+# end. A clock a rounding past a crossing still to come still has its
+# trigger fire once, where it is read.
 
 _PLAIN = (
     "species X, A, B, c; X = 20; A = 3; B = 0; c = {c0!r}; k = {rate!r}; p = {th!r}\n"
@@ -547,9 +548,9 @@ def test_clock_trigger_fires_once_across_legs_split_at_its_crossing_2383(
 
 @pytest.mark.parametrize(
     ("split", "p_next", "want"),
-    # 1e-12 is past one instant's rounding of the clock (64 ulps of 3, about
-    # 4e-14) and short of 64 instants: a threshold raised by it is read as set.
-    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-12, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
+    # 1e-8 is past the solver's error on the clock (rtol*3 + atol, about
+    # 3e-10) and short of 64 times it: a threshold raised by it is read as set.
+    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-8, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
     ids=["raised", "raised_a_little", "lowered"],
 )
 def test_clock_trigger_reads_a_threshold_set_between_legs_2383(split, p_next, want):
@@ -655,17 +656,96 @@ def test_clock_set_a_rounding_short_where_a_delayed_execution_is_applied_2383(c0
 
 def test_clock_trigger_on_two_clocks_reads_a_threshold_set_between_legs_2383():
     """A trigger that reads a fast clock and a slow one: the probe carries
-    each by no more than its own rounding, so a threshold raised by 1e-12 is
-    read as set, not as the slow clock's rounding."""
+    each by no more than its own error, so a threshold raised by 1e-8 is read
+    as set, not as the slow clock's error."""
     events = "species d; d = 1; kd = 1e-6\nJ2: -> d; kd\nE1: at (c >= p && d >= 0): A = A*2\n"
     model, _ = _plain(events, 1.0, 1.0, 3.0)
     sim = _held(model)
     got = [sim.run(sample_times=[0.0, 2.0], rtol=1e-10, atol=1e-12).species["A"][-1]]
-    model.set_param("p", 3.0 + 1e-12)
+    model.set_param("p", 3.0 + 1e-8)
     got.append(
         sim.run(sample_times=[2.0, 6.0], start="live", rtol=1e-10, atol=1e-12).species["A"][-1]
     )
     assert got == [6.0, 12.0]
+
+
+_OSCILLATOR = (
+    "species X, Y, A, c; X = 1; Y = 0; A = 3; c = 1; k = 1; w = {w!r}; p = {th!r}\n"
+    "X' = w*Y; Y' = -w*X\nJ1: -> c; k\n"
+)
+
+
+def _beside_oscillator(events: str, w: float, th: float, rtol: float, atol: float):
+    """Run E1 on clock c, crossing p at tc, beside a fast oscillator, which
+    holds the solver's steps short: the integrated clock stands hundreds to
+    thousands of doubles short of its crossing, inside the solver's error."""
+    tc = th - 1.0
+    text = _OSCILLATOR.format(w=w, th=th) + events.format(tc=tc, tr=tc + 1)
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, tc + 3], rtol=rtol, atol=atol
+    )
+    return res.species["A"][-1]
+
+
+_OSCILLATOR_RUNS = [
+    (20.0, 3.0, 1e-10, 1e-12),
+    (200.0, 11.0, 1e-10, 1e-12),
+    (1000.0, 21.0, 1e-10, 1e-12),
+    (20.0, 6.0, 1e-6, 1e-9),
+    (1000.0, 6.0, 1e-6, 1e-9),
+]
+
+
+@pytest.mark.parametrize(("w", "th", "rtol", "atol"), _OSCILLATOR_RUNS)
+def test_clock_trigger_fires_once_beside_a_fast_oscillator_2383(w, th, rtol, atol):
+    """E2 fires just after E1's crossing: E1 fires once. Twice on main."""
+    events = "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = 3\n"
+    assert _beside_oscillator(events, w, th, rtol, atol) == 6.0
+
+
+_RESTART = "E3: at (time > {tr!r}): k = 1\n"
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = 0\n" + _RESTART,
+        "E1: at (c >= p): A = A*2\nE2: at (time >= {tc!r}): k = 0\n" + _RESTART,
+        "E1: at (c >= p): A = A*2\nE2: at (c >= p): k = 0\n" + _RESTART,
+        # Main dropped the execution where it was applied.
+        "E1: at 1 after (c >= p), persistent=false: A = A*2\nE2: at (time > {tc!r}): k = 0\n",
+    ],
+    ids=["after", "at", "on_the_clock", "delayed"],
+)
+@pytest.mark.parametrize(("w", "th", "rtol", "atol"), [_OSCILLATOR_RUNS[0], _OSCILLATOR_RUNS[4]])
+def test_clock_trigger_holds_where_its_clock_stops_at_its_crossing_2383(events, w, th, rtol, atol):
+    """E2 stops the clock at or just after its crossing, short of the
+    threshold, and E3 starts it again: with no rate to carry the clock along,
+    the trigger holds within the clock's error either side, and E1 fires
+    once. Twice on main, where the restarted clock crossed again."""
+    assert _beside_oscillator(events, w, th, rtol, atol) == 6.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "species n, A; n = 0; A = 0\nE1: at (time > 1): n = 3\nE2: at (n >= 3): A = A + 1\n",
+        "species n, A; n = 0; A = 0\nE1: at (time > 1): n = n + 1\n"
+        "E3: at (time > 2): n = n + 1\nE4: at (time > 3): n = n + 1\n"
+        "E2: at (n >= 3): A = A + 1\n",
+        "n = 0; species A; A = 0\nE1: at (time > 1): n = 3\nE2: at (n >= 3): A = A + 1\n",
+        "species n, A; n = 0; A = 0\nE1: at (time > 1): n = 3\nE2: at (n == 3): A = A + 1\n",
+        "species n, A; n = 5; A = 0\nE1: at (time > 1): n = 3\nE2: at (n <= 3): A = A + 1\n",
+    ],
+    ids=["set", "counted_up", "parameter", "equality", "falling"],
+)
+def test_counter_set_onto_its_threshold_fires_2383(text):
+    """A counter nothing moves, set by events exactly onto a threshold, stands
+    where it was set: it is not short of any crossing, and E2 fires."""
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 5.0], rtol=1e-8, atol=1e-10
+    )
+    assert res.species["A"][-1] == 1.0
 
 
 @pytest.mark.parametrize(("c0", "rate", "th"), [(1.0, 0.01, 3.0), (0.0, 7.3, 0.7)])
