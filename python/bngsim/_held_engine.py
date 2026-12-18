@@ -1278,11 +1278,12 @@ class HeldEngine:
         ``k1`` moved to 2.5, stays pinned there, but written 5 here once
         ``k1`` is, it would follow ``k1``, and its column for ``k1`` would
         read a chain rule the model given's does not. So each pin is copied,
-        not decided by a write: before the writes, so that what they move
-        follows the model given's pins, and after them, over any pin a write
-        of the value its expression also gives decided. A derived parameter
-        that follows its expression on the model given is never written: it
-        follows it on both models too.
+        not decided by a write: after the writes, over any pin a write of the
+        value its expression also gives decided, and so that a parameter made
+        to follow its expression again is derived from the values carried,
+        with what that moves (a compartment's size moves its storage). A
+        derived parameter that follows its expression on the model given is
+        never written: it follows it on both models too.
 
         On the held copy such a parameter's expression can read a branch
         slot, where it holds a switch on parameters alone (``kd = if(on >
@@ -1302,8 +1303,7 @@ class HeldEngine:
         nan = at_nan if at_nan.any() else None
         written = self._written(src.param_is_expression)
         cores = (self.model._core, self.held._live)
-        for core in cores:
-            core._copy_param_pins_from(src)
+        pinned = False
         before = None
         for _ in range(self._passes):
             self._fill_slots()
@@ -1315,18 +1315,23 @@ class HeldEngine:
                     differs &= ~(nan & np.isnan(v))
                 stale |= differs
             stale &= self._carried
-            if not stale.any():
-                return
-            if before is not None and all(
-                np.array_equal(v, bv, equal_nan=True) for v, bv in zip(now, before, strict=True)
+            if pinned and (
+                not stale.any()
+                or before is not None
+                and all(
+                    np.array_equal(v, bv, equal_nan=True)
+                    for v, bv in zip(now, before, strict=True)
+                )
             ):
                 return
             write = written[stale[written]]
             for i in write:
                 self.held.set_param(self._param_names[i], float(values[i]))
-            if len(write):
-                for core in cores:
-                    core._copy_param_pins_from(src)
+            if len(write) or not pinned:
+                moved = [core._copy_param_pins_from(src) for core in cores]
+                if not pinned and not stale.any() and not any(moved):
+                    return
+                pinned = True
             before = now
 
     def _written(self, flags: list[bool]) -> np.ndarray:

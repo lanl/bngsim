@@ -930,7 +930,7 @@ void NetworkModel::refresh_compartment_volume_state() {
     }
 }
 
-void NetworkModel::copy_param_pins_from(const NetworkModel &src) {
+bool NetworkModel::copy_param_pins_from(const NetworkModel &src) {
     const auto &from = src.impl_->parameters;
     auto &to = impl_->parameters;
     if (from.size() > to.size())
@@ -951,6 +951,8 @@ void NetworkModel::copy_param_pins_from(const NetworkModel &src) {
             d.is_expression = false;
             d.evaluator_id = -1;
         } else if (d.evaluator_id < 0) {
+            if (!s.is_expression)
+                continue; // pinned on both, and for good here
             throw std::invalid_argument("copy_param_pins_from: '" + d.name +
                                         "' follows its expression on the model copied from, "
                                         "and has dropped it here");
@@ -964,19 +966,20 @@ void NetworkModel::copy_param_pins_from(const NetworkModel &src) {
         changed = true;
     }
     if (!changed)
-        return;
+        return false;
     // What set_param does when it moves a pin: the supports and the read
     // walks follow the parameters an expression follows.
     impl_->expression_support_cache.clear();
     definitions_changed(*impl_);
     if (!follows_again)
-        return; // a pin keeps the value the parameter holds: nothing moves
+        return true; // a pin keeps the value the parameter holds: nothing moves
     // What a write moves: the parameters derived from it, a compartment's
     // storage, and the initial conditions that name a parameter.
     refresh_derived_params();
     if (volume)
         refresh_compartment_volume_state();
     refresh_param_ref_ics();
+    return true;
 }
 
 double NetworkModel::get_param(const std::string &name) const {

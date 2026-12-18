@@ -147,8 +147,9 @@ class NetworkModel {
     // A parameter made to follow its expression again is derived again here,
     // from this model's own expression, with what a write of it moves.
     // Refused where src has more parameters than this model, or follows an
-    // expression this model has dropped.
-    void copy_param_pins_from(const NetworkModel &src);
+    // expression this model has dropped; one src pins and this model has
+    // dropped stays dropped. Returns whether any pin moved.
+    bool copy_param_pins_from(const NetworkModel &src);
 
     double get_param(const std::string &name) const;
     std::vector<std::string> param_names() const;

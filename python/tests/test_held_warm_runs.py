@@ -463,8 +463,9 @@ def test_copying_pins_holds_each_as_the_model_copied_from(tmp_path):
     clone's own k1, and what a write of kd moves follows: ke, and X, which
     still stands on its start. kd pinned for good by force_override is
     pinned for good on the clone: a write there of 2·k1's own value leaves
-    it pinned. A model that follows an expression the other has dropped, or
-    that has more parameters, is refused."""
+    it pinned, and a model that only pins kd moves no pin there. A model
+    that follows an expression the other has dropped, or that has more
+    parameters, is refused."""
 
     def write(model, name, value, force=False):
         with warnings.catch_warnings():
@@ -493,6 +494,12 @@ def test_copying_pins_holds_each_as_the_model_copied_from(tmp_path):
     write(clone, "kd", 10.0)
     write(clone, "k1", 1.0)
     assert held(clone) == ([10.0, 11.0], [False, False, True])
+    pinned = _load(tmp_path, _PINS, "pinned")
+    write(pinned, "kd", 9.0)
+    assert clone._core._copy_param_pins_from(pinned._core) is False
+    write(clone, "kd", 2.0)
+    assert held(clone) == ([2.0, 3.0], [False, False, True])
+    assert clone._core._copy_param_pins_from(model._core) is False
     with pytest.raises(ValueError, match="'kd' follows its expression on the model copied from"):
         clone._core._copy_param_pins_from(_load(tmp_path, _PINS, "fresh")._core)
     more = _load(tmp_path, _PINS.replace("end parameters", "    4 u 1\nend parameters"), "u")
