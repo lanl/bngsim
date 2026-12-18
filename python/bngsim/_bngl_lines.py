@@ -18,7 +18,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__all__ = ["bngl_lines", "read_bngl_text"]
+__all__ = ["BLANKS", "bare_cr_hint", "bngl_lines", "read_bngl_text"]
+
+# What BNG2.pl reads as white space: perl's \s over the file's bytes. Python's
+# str.strip() and \s (without re.ASCII) also take \x1c-\x1f, \x85, U+2028 and
+# the like for blanks, which BNG2.pl reads as part of the line.
+BLANKS = " \t\n\r\f\v"
 
 
 def read_bngl_text(path: str | Path, errors: str) -> str:
@@ -40,3 +45,20 @@ def bngl_lines(text: str) -> list[str]:
     if lines[-1] == "":
         lines.pop()
     return lines
+
+
+def bare_cr_hint(text: str) -> str:
+    """A sentence for the refusal of BNGL *text* that holds a carriage return
+    not followed by a newline, or ``""`` where it holds none. BNG2.pl reads
+    one as a blank inside its line, so a file whose lines end in a bare CR
+    (classic Mac OS) is one line to it, and everything after the first ``#``
+    is a comment. Not every refusal of such a file comes of the CR, so the
+    sentence says what one does, not that this one did."""
+    if "\r" not in text.replace("\r\n", "\n"):
+        return ""
+    return (
+        "\nThe file holds a carriage return that is not followed by a newline. "
+        "BioNetGen reads one as a blank inside its line rather than as a line end, so "
+        "where one stands in place of a newline the lines on either side of it are one "
+        "line; save the file with LF or CRLF line endings."
+    )

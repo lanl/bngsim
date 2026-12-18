@@ -5457,12 +5457,15 @@ def _warn_dropped_state_changes(model: Model, path: str | Path) -> None:
     """Warn, once, that the source's first run starts from a state this model
     does not hold (issue #1366): the actions that set it come after the source's
     ``generate_network``, and only the network is loaded."""
+    from bngsim._bngl_lines import read_bngl_text
     from bngsim._bngl_loader import dropped_state_changes
     from bngsim._exceptions import ConversionWarning
     from bngsim._simulator import _stacklevel_outside_bngsim
 
     try:
-        text = Path(path).read_text(errors="replace", encoding="utf-8")
+        # Lines as the loader read them (issue #2318), or a setParameter in a
+        # comment is warned of.
+        text = read_bngl_text(path, "replace")
     except OSError:
         return
     changes = dropped_state_changes(model, text)

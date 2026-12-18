@@ -56,7 +56,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from bngsim._bngl_lines import bngl_lines, read_bngl_text
+from bngsim._bngl_lines import BLANKS, bare_cr_hint, bngl_lines, read_bngl_text
 from bngsim._exceptions import MissingFileError, ModelError
 
 #: BNG2.pl is a network generator, not a solver, but a combinatorial rule set can
@@ -193,12 +193,12 @@ def _reads_other_files(kept: str) -> bool:
     return False
 
 
-_VERB_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(")
+_VERB_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(", re.ASCII)
 
 
 def _verb_of(statement: str) -> str | None:
     """The lowercased action verb of ``statement``, or ``None`` if it is not a call."""
-    m = _VERB_RE.match(statement.strip())
+    m = _VERB_RE.match(statement.strip(BLANKS))
     return m.group(1).lower() if m else None
 
 
@@ -238,7 +238,7 @@ def generation_source(text: str) -> str:
     # Lines end where BNG2.pl ends them (issue #2318): text after a U+2028 in a
     # comment is still the comment, not a line of the model.
     for physical in bngl_lines(text):
-        code = physical.split("#", 1)[0].strip()
+        code = physical.split("#", 1)[0].strip(BLANKS)
         low = code.lower()
         if not pending:  # not mid-statement: block delimiters and model bodies
             if low.startswith("begin "):
@@ -675,7 +675,19 @@ def bngl_to_net(
     with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-bngl-")) as made:
         workdir = Path(made)
         return _generate_in(
-            workdir, path, stem, effective, bng2, env, timeout, net_out, cache, cached, reads, key
+            workdir,
+            path,
+            stem,
+            effective,
+            bng2,
+            env,
+            timeout,
+            net_out,
+            cache,
+            cached,
+            reads,
+            key,
+            bare_cr_hint(source),
         )
 
 
@@ -692,6 +704,7 @@ def _generate_in(
     cached: Path,
     reads: bool,
     key: str,
+    hint: str = "",
 ) -> Path:
     """:func:`bngl_to_net` past its cache: run BNG2.pl in ``workdir``, which it
     removes, and publish the network."""
@@ -704,18 +717,25 @@ def _generate_in(
         # own: beside the work folder, another load's could take its place.
         outdir = workdir.joinpath(*(["out"] * (_prefix_climb(effective) + 1)))
         outdir.mkdir(parents=True)
-        net = _run_bng2(
-            bng2,
-            scratch,
-            outdir,
-            timeout=timeout,
-            source_name=path.name,
-            # A relative readFile() path resolves as it does for BNG2.pl run
-            # from the model's own directory (issue #1494).
-            cwd=path.absolute().parent,
-            env=env,
-            confine=workdir,
-        )
+        try:
+            net = _run_bng2(
+                bng2,
+                scratch,
+                outdir,
+                timeout=timeout,
+                source_name=path.name,
+                # A relative readFile() path resolves as it does for BNG2.pl run
+                # from the model's own directory (issue #1494).
+                cwd=path.absolute().parent,
+                env=env,
+                confine=workdir,
+            )
+        except ModelError as refused:
+            # A file with a bare carriage return is one line to BNG2.pl where
+            # the CR stands for a newline; its refusal says so (issue #2318).
+            if hint and refused.args and isinstance(refused.args[0], str):
+                refused.args = (refused.args[0] + hint, *refused.args[1:])
+            raise
 
         if net_out is not None:
             # Populate the cache too, so a later plain load reuses this run.
@@ -1164,7 +1184,8 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
 
 
 _PARAMETERS_BLOCK_RE = re.compile(
-    r"^[ \t]*begin[ \t]+parameters\b(.*?)^[ \t]*end[ \t]+parameters\b", re.M | re.S
+    r"^[ \t\r\f\v]*begin[ \t\r\f\v]+parameters\b(.*?)^[ \t\r\f\v]*end[ \t\r\f\v]+parameters\b",
+    re.M | re.S,
 )
 _ANY_TFUN_RE = re.compile(r"(?<![\w.])tfun\s*\(")
 _READ_FILE_ARG_RE = re.compile(

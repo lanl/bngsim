@@ -20,7 +20,7 @@ import subprocess
 
 import bngsim
 import pytest
-from bngsim import _bngl_lines, _bngl_loader, convert
+from bngsim import _bngl_lines, _bngl_loader, _model, convert
 from bngsim._bngpath import resolve_bng
 from bngsim.convert import _protocol
 
@@ -36,8 +36,8 @@ CHARS = {
     "GS": "\x1d",
     "RS": "\x1e",
     "NEL": "\x85",
-    "LS": " ",
-    "PS": " ",
+    "LS": "\u2028",
+    "PS": "\u2029",
     "CR": "\r",
 }
 each_char = pytest.mark.parametrize("c", list(CHARS.values()), ids=list(CHARS))
@@ -208,6 +208,7 @@ def test_no_reader_of_bngl_text_splits_with_splitlines():
         _bngl_loader.bngl_to_net,
         convert._declared,
         convert._not_as_generated,
+        _model._warn_dropped_state_changes,
         _protocol._logical_lines,
         _protocol._read_text,
     )
@@ -262,3 +263,115 @@ def test_a_file_with_windows_line_endings_loads_as_it_did(tmp_path):
     want = _bng2_parameters(tmp_path, text)
     assert want == {"k1": 50.0, "k2": 5.0}
     assert _loaded_parameters(tmp_path, text.replace("\n", "\r\n")) == want
+
+
+# ── from the review ──────────────────────────────────────────────────────────
+
+# What BNG2.pl reads as a blank among the characters above, and what it reads
+# as part of the line.
+BLANK = {"VT": "\v", "FF": "\f", "CR": "\r"}
+NOT_BLANK = {k: v for k, v in CHARS.items() if k not in BLANK}
+
+
+@pytest.mark.parametrize("c", list(BLANK.values()), ids=list(BLANK))
+@pytest.mark.parametrize("where", ["begin", "end"])
+def test_a_table_in_a_parameters_block_is_refused_behind_a_blank(tmp_path, c, where):
+    """A blank BNG2.pl skips before ``begin parameters`` or ``end parameters``
+    stays in its line now, and the block is still found."""
+    text = _text(param='  kt tfun("f.tfun", time)').replace(
+        f"{where} parameters", f"{c}{where} parameters"
+    )
+    path = tmp_path / "m.bngl"
+    path.write_bytes(text.encode("utf-8"))
+    with pytest.raises(bngsim.ModelError, match="declares a table in its parameters block"):
+        _bngl_loader._refuse_tables_in_parameters(path, tmp_path)
+
+
+@each_char
+def test_a_commented_out_state_change_is_not_warned_of(c):
+    """The warning for a state change the load drops reads the lines the load
+    read: a setParameter in a comment after the network is generated is none."""
+    text = _text() + f'# was{c}setParameter("k1", 50)\nsimulate({{method=>"ode",t_end=>1}})\n'
+    assert _bngl_loader.state_changes_before_first_run(text) == []
+    live = text.replace(f"# was{c}", "")
+    changes = _bngl_loader.state_changes_before_first_run(live)
+    assert [verb.lower() for verb, _args in changes] == ["setparameter"]
+
+
+@needs_bng2
+def test_a_load_with_a_commented_out_state_change_warns_of_none(tmp_path, recwarn):
+    path = tmp_path / "m.bngl"
+    text = _text() + '# was\rsetParameter("k1", 50)\nsimulate({method=>"ode",t_end=>1})\n'
+    path.write_bytes(text.encode("utf-8"))
+    model = bngsim.Model.from_bngl(str(path), cache=False)
+    assert float(model.get_param("k1")) == 1.0
+    assert not [w for w in recwarn.list if "setParameter" in str(w.message)]
+
+
+@pytest.mark.parametrize("c", list(NOT_BLANK.values()), ids=list(NOT_BLANK))
+def test_an_action_line_that_ends_in_no_blank_of_bng2s_is_no_action(c):
+    """``setParameter("k1", 0)<U+2028>`` is "Unidentified input" to BNG2.pl,
+    which goes on without it; the protocol reader took the character for a
+    blank and applied the action."""
+    text = _text() + f'setParameter("k1", 0){c}\nsimulate({{method=>"ode",t_end=>1}})\n'
+    verbs = [verb for verb, _args in _protocol._iter_action_calls(text)]
+    assert verbs == ["generate_network", "simulate"]
+
+
+@pytest.mark.parametrize("c", list(BLANK.values()), ids=list(BLANK))
+def test_an_action_line_that_ends_in_a_blank_of_bng2s_is_one(c):
+    text = _text() + f'setParameter("k1", 0){c}\nsimulate({{method=>"ode",t_end=>1}})\n'
+    verbs = [verb for verb, _args in _protocol._iter_action_calls(text)]
+    assert verbs == ["generate_network", "setParameter", "simulate"]
+
+
+@needs_bng2
+@each_char
+def test_an_action_before_the_network_ending_in_the_character_is_bng2s(tmp_path, c):
+    """Before ``generate_network`` the line is handed to BNG2.pl as it is, and
+    the parameter is what BNG2.pl makes of it: 50 behind a blank, 1 otherwise."""
+    text = _text(action=f'setParameter("k1", 50){c}')
+    want = _bng2_parameters(tmp_path, text)
+    assert want is not None
+    assert want["k1"] == (50.0 if c in BLANK.values() else 1.0)
+    assert _loaded_parameters(tmp_path, text) == want
+
+
+def test_a_bare_carriage_return_is_named_only_where_there_is_one():
+    hint = _bngl_lines.bare_cr_hint
+    assert "carriage return" in hint("a\rb\n")
+    assert "carriage return" in hint("a\r")
+    assert hint("a\r\nb\r\n") == hint("a\nb") == hint("") == ""
+
+
+@needs_bng2
+def test_a_classic_mac_file_is_refused_with_its_line_endings_named(tmp_path):
+    """BNG2.pl reads the file as one line and stops; the refusal says what a
+    bare carriage return is to it. The same model with newlines loads, and a
+    refusal of a file with none says nothing of them."""
+    path = tmp_path / "m.bngl"
+    path.write_bytes(_text().replace("\n", "\r").encode("utf-8"))
+    with pytest.raises(bngsim.ModelError, match="carriage return that is not followed"):
+        bngsim.Model.from_bngl(str(path), cache=False)
+
+    path.write_bytes(_text(param="  k2 5\x1ck3 6").encode("utf-8"))
+    with pytest.raises(bngsim.ModelError) as refused:
+        bngsim.Model.from_bngl(str(path), cache=False)
+    assert "carriage return" not in str(refused.value)
+
+
+def test_a_classic_mac_protocol_is_warned_of_not_read_as_empty(tmp_path):
+    path = tmp_path / "m.bngl"
+    text = _text() + 'simulate({method=>"ode",t_end=>1,n_steps=>1})\n'
+    path.write_bytes(text.replace("\n", "\r").encode("utf-8"))
+    with pytest.warns(bngsim.ConversionWarning, match="carriage return that is not followed"):
+        convert.parse_bngl_protocol(path, strict=False)
+
+
+def test_the_test_names_its_characters_by_escape():
+    """A raw U+2028 in this file reads as a space in a diff, and an editor
+    that makes it one would leave its cases passing on nothing."""
+    with open(__file__, encoding="utf-8") as fh:
+        source = fh.read()
+    raw = {chr(n) for n in (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)}
+    assert not raw & set(source)
