@@ -71,7 +71,11 @@ def _bng2_parameters(tmp_path, text: str) -> dict[str, float] | None:
     work.mkdir()
     (work / "m.bngl").write_bytes(text.encode("utf-8"))
     done = subprocess.run(
-        ["perl", str(_BNG.bng2_pl), "m.bngl"], cwd=work, capture_output=True, check=False
+        ["perl", str(_BNG.bng2_pl), "m.bngl"],
+        cwd=work,
+        capture_output=True,
+        check=False,
+        timeout=300,
     )
     net = work / "m.net"
     if done.returncode or not net.exists():
