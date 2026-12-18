@@ -11798,6 +11798,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
 
     double branch(int slot) const override { return held_branch(branches_, slot); }
 
+    void row_branches(const std::vector<HeldFlip> &flips) override {
+        set_held_branches(impl_.model, branches_, flips);
+    }
+
     // A row is recorded from a copy: its assignment-rule copy-back must not
     // reach the state a restart is handed. The copy is the last row, which
     // the model is left at.
@@ -25698,6 +25702,10 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     }
 
     double branch(int slot) const override { return held_branch(branches_, slot); }
+
+    void row_branches(const std::vector<HeldFlip> &flips) override {
+        set_held_branches(impl_.model, branches_, flips);
+    }
 
     // As run() records a row of a sensitivity run: the interpreted refresh
     // at the row, the assignment rules' species copied back after the first

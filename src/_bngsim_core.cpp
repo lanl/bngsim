@@ -4051,18 +4051,25 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(py::init<>())
         .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, std::vector<int> clocks,
                          std::vector<double> clock_values,
-                         std::vector<bngsim::HeldEventStop> event_stops) {
-                 return bngsim::HeldInstant{t, std::move(flips), std::move(clocks),
-                                            std::move(clock_values), std::move(event_stops)};
+                         std::vector<bngsim::HeldEventStop> event_stops,
+                         std::vector<bngsim::HeldFlip> row_flips) {
+                 return bngsim::HeldInstant{t,
+                                            std::move(flips),
+                                            std::move(clocks),
+                                            std::move(clock_values),
+                                            std::move(event_stops),
+                                            std::move(row_flips)};
              }),
              py::arg("t"), py::arg("flips"), py::arg("clocks") = std::vector<int>{},
              py::arg("clock_values") = std::vector<double>{},
-             py::arg("event_stops") = std::vector<bngsim::HeldEventStop>{})
+             py::arg("event_stops") = std::vector<bngsim::HeldEventStop>{},
+             py::arg("row_flips") = std::vector<bngsim::HeldFlip>{})
         .def_readwrite("t", &bngsim::HeldInstant::t)
         .def_readwrite("flips", &bngsim::HeldInstant::flips)
         .def_readwrite("clocks", &bngsim::HeldInstant::clocks)
         .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values)
-        .def_readwrite("event_stops", &bngsim::HeldInstant::event_stops);
+        .def_readwrite("event_stops", &bngsim::HeldInstant::event_stops)
+        .def_readwrite("row_flips", &bngsim::HeldInstant::row_flips);
     py::enum_<bngsim::HeldSurfaceKind>(m, "HeldSurfaceKind")
         .value("Zero", bngsim::HeldSurfaceKind::Zero)
         .value("Floor", bngsim::HeldSurfaceKind::Floor)
@@ -4160,10 +4167,12 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(py::init<>())
         .def_readwrite("immediate_flips", &bngsim::HeldRescheduleResult::immediate_flips)
         .def_readwrite("instants", &bngsim::HeldRescheduleResult::instants)
+        .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
         .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
+        .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
         .def_readwrite("stops", &bngsim::HeldPlan::stops)
         .def_readwrite("start_species", &bngsim::HeldPlan::start_species)

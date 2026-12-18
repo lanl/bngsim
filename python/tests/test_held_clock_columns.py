@@ -643,12 +643,15 @@ LAST_ROW_ONSETS = [
 
 
 def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tmp_path):
-    """A run to day 100 or 497 ends on an instant: the pulse is open in its
-    last row (D1 (a)), and nothing is integrated after it, so the flows there
-    are not checked (D8). On ``SEASONS_NET`` D8 now clamps the switched-bound
-    window (#2055 comment 7), so ``k()`` is finite even a double short; on the
-    unmarked singular onset ``_seasons_unmarked``, ``land_clocks`` moves the
-    counter onto the onset so the last row is finite with ``counter >= end``."""
+    """A run to day 100 or 497 ends on an instant: its last row reads the
+    pulse as ``t > start()`` gives it there, shut, so k = k0 exactly (D1), and
+    nothing is integrated after it, so the flows there are not checked (D8).
+    The counter can end a rounding past the onset, where the pulse's
+    ``s^(a-1)`` made k 0.0100467 of it before #2056. On ``SEASONS_NET`` D8
+    now clamps the switched-bound window (#2055 comment 7), so ``k()`` is
+    finite even a double short; on the unmarked singular onset
+    ``_seasons_unmarked``, ``land_clocks`` moves the counter onto the onset so
+    the last row is finite with ``counter >= end``."""
     for end, rtol, n in LAST_ROW_ONSETS:
         model = _seasons(tmp_path)
         res = _sim(model).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)
@@ -656,9 +659,9 @@ def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tm
         functions = np.asarray(res.expressions)[-1]
         assert np.all(np.isfinite(species)) and np.all(np.isfinite(functions)), (end, rtol, n)
         counter = species[list(model.species_names).index("counter()")]
-        s = max(0.0, (counter - end) / onset.D)
+        assert counter == pytest.approx(end, rel=1e-12), (end, rtol, n)
         k = functions[list(res.expression_names).index("k")]
-        assert k == pytest.approx(0.01 + 0.05 * s**0.2 * (1.0 - s), rel=1e-9), (end, rtol, n)
+        assert k == 0.01, (end, rtol, n, counter)
 
         um = _seasons_unmarked(tmp_path)
         res_u = _sim(um).run(t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100)

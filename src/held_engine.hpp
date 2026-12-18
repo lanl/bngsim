@@ -87,6 +87,10 @@ class Host {
     // The value slot `slot` holds now.
     virtual double branch(int slot) const = 0;
 
+    // Sets the slots of `flips` for a row to read, and nothing else: no flip
+    // of the run's, so no refusal names them (HeldInstant::row_flips).
+    virtual void row_branches(const std::vector<HeldFlip> &flips) = 0;
+
     // Records row `i` at time `t` from the state `x` and the columns `s`
     // (null in a plain run), which it leaves as it found them.
     virtual void row(int i, double t, const double *x, const double *s) = 0;

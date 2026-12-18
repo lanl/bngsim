@@ -10,8 +10,9 @@ checked here, by the contract's numbers
 * G2, G4: a time switch is a stop hit exactly, and the run restarts there on
   the branch after it, so a law that is constant between its switches is
   integrated exactly;
-* G6, D1 (a): a row asked at t is reported at t, and a row exactly on a
-  crossing reports the side after it, the run's last row included;
+* G6, D1: a row asked at t is reported at t, and a row exactly on a crossing
+  reads the switch as its condition gives it there, the run's last row
+  included (D1 as revised for #2056);
 * D2 (a): two instants a double apart are two instants, with no error from
   the solver, and a row within the solver's roundoff of the start or of a
   restart is owed (#1646);
@@ -308,22 +309,26 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
 # ── Rows on and near instants ───────────────────────────────────────────────
 
 
-def test_a_row_on_a_crossing_reports_the_side_after_it(tmp_path):
-    """D1 (a): the row at t = c reads f on the branch after c, and so does
-    the run's last row when it ends on a crossing."""
+def test_a_row_on_a_crossing_reads_the_branch_its_condition_gives_there(tmp_path):
+    """D1: the row at t = c reads f on the branch ``time() > c`` gives at c,
+    the one before c, and so does the run's last row when it ends on a
+    crossing; the run takes the branch after c there (#2056, SBML 00936)."""
     model = _load(tmp_path, _net("if(time()>c,k1,0)"))
     sim = _held(model)
     res = sim.run(t_span=(0.0, 3.0), sample_times=[0.0, 1.0, 1.5, 2.0, 3.0], **TIGHT)
-    assert list(np.asarray(res.expressions["f"])) == [0.0, 0.0, 2.0, 2.0, 2.0]
+    assert list(np.asarray(res.expressions["f"])) == [0.0, 0.0, 0.0, 2.0, 2.0]
+    z = np.asarray(res.species)[:, 1]
+    np.testing.assert_allclose(z, [0, 0, 0, 1, 3], rtol=0, atol=1e-12)
     model.reset()
     res = sim.run(t_span=(0.0, 1.5), sample_times=[0.0, 1.5], **TIGHT)
-    assert list(np.asarray(res.expressions["f"])) == [0.0, 2.0]
+    assert list(np.asarray(res.expressions["f"])) == [0.0, 0.0]
 
 
 def test_two_instants_a_double_apart_are_two_instants(tmp_path):
     """D2 (a): switches at c and the next double after it, with a row on
-    each. The second is applied with no step, and the row on each reports the
-    side after it."""
+    each. The second is applied with no step, and the row on each reads each
+    switch as its condition gives it there (D1): neither on at c, the first
+    on the next double."""
     c2 = math.nextafter(1.5, 3.0)
     model = _load(
         tmp_path, _net("if(time()>c,k1,0)+if(time()>c2,k1,0)", params=f"    4 c2 {c2!r}\n")
@@ -331,7 +336,7 @@ def test_two_instants_a_double_apart_are_two_instants(tmp_path):
     times = [0.0, 1.0, 1.5, c2, 2.0, 3.0]
     res = _held(model).run(t_span=(0.0, 3.0), sample_times=times, **TIGHT)
     assert list(np.asarray(res.time)) == times
-    assert list(np.asarray(res.expressions["f"])) == [0.0, 0.0, 2.0, 4.0, 4.0, 4.0]
+    assert list(np.asarray(res.expressions["f"])) == [0.0, 0.0, 0.0, 2.0, 4.0, 4.0]
     z = np.asarray(res.species)[:, 1]
     np.testing.assert_allclose(z, [0, 0, 0, 0, 2, 6], rtol=0, atol=1e-12)
 

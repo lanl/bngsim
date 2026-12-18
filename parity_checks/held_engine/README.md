@@ -74,9 +74,10 @@ rtol 1e-11, atol 1e-14:
   farther on 18 (by at most 2.3 times, 1.8e-7 against 7.6e-8 in
   BIOMD0000000476), and the same on 14.
 - 2, BIOMD0000000268 and BIOMD0000000674, differ on their last row alone. Their
-  switch `daytime <= 10` crosses on the run's end, t = 10. That row reports the
+  switch `daytime <= 10` crosses on the run's end, t = 10. That row reported the
   side after the crossing on the held engine (contract D1 (a)), and the side
-  the condition gives at 10 on today's engine.
+  the condition gives at 10 on today's engine. Since D1's revision for #2056
+  both read the condition's side.
 
 **Models that did not run.** 210 fail to load, on both engines. One,
 `e7_e6d90967….net` (188,000 lines), took longer than the 600 s limit; today's
@@ -134,7 +135,7 @@ value, as a share of the species' largest value.
 - 8 hold NaN in the same entries on both engines, every row of one to three
   species' columns (BIOMD0000000678's `stimulus`, for one), and agree to 2.2e-8
   elsewhere. Two of them, BIOMD0000000268 and BIOMD0000000674, also differ on
-  their last row by D1 (a), as in the plain runs.
+  their last row by D1 (a), as in the plain runs (since #2056, no longer).
 - 2, BIOMD0000000162 and BIOMD0000001025, fail on today's engine at the tight
   tolerances (an error test failure, and a stall at t = 9.3); the held engine
   runs them, within 1.6e-5 and 1.2e-5 of the central differences.

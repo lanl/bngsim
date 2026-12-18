@@ -13,9 +13,11 @@
 // * G4: the run restarts exactly at (t*, x(t*)), on the new branches, and the
 //   restart takes its first step. It restarts at a smooth pulse's stop too,
 //   where no branch flips, as today's engine does (#1286).
-// * G6, D1 (a): a row asked at t reports the solution at t, and a row exactly
-//   on an instant the side after it: the instants at or before a row are
-//   applied before the row is recorded.
+// * G6, D1: a row asked at t reports the solution at t, and a row exactly on
+//   an instant the state and columns after it (D1 (a)): the instants at or
+//   before a row are applied before the row is recorded. It reads a switch
+//   that crosses there as its condition gives it at that instant, which can be
+//   the side before (HeldInstant::row_flips, D1 as revised for #2056).
 // * G7: the flips of one instant are one batch.
 // * G9, D13, D16: a state on its surface (at the start, at a located crossing,
 //   or parked when another switch flips) is classified by G9's rule using
@@ -1920,6 +1922,50 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const double t_span = (t_last > t0) ? (t_last - t0) : 1.0;
     StopSchedule sched(plan, t0);
     const int n = integ.size();
+    // What a row reads at the instant the run last took (HeldInstant::row_flips),
+    // and where: at the start, the plan's start_row_flips.
+    std::vector<HeldFlip> row_flips = plan.start_row_flips;
+    double row_flips_t = t0;
+    auto took = [&](const HeldInstant *in) {
+        if (in == nullptr)
+            return;
+        row_flips = in->row_flips;
+        row_flips_t = in->t;
+    };
+    // A replan at t sets the slots an event moved: a row at t reads them as
+    // their conditions give them there with what the event wrote
+    // (rr.row_flips), else where they are now.
+    auto replanned = [&](double t, const HeldRescheduleResult &rr) {
+        if (row_flips_t != t) {
+            row_flips.clear();
+            row_flips_t = t;
+        }
+        const std::vector<HeldFlip> &moved = rr.immediate_flips;
+        row_flips.erase(std::remove_if(row_flips.begin(), row_flips.end(),
+                                       [&](const HeldFlip &fl) {
+                                           return std::any_of(moved.begin(), moved.end(),
+                                                              [&](const HeldFlip &m) {
+                                                                  return m.slot == fl.slot;
+                                                              });
+                                       }),
+                        row_flips.end());
+        row_flips.insert(row_flips.end(), rr.row_flips.begin(), rr.row_flips.end());
+    };
+    auto row = [&](int i, double t) {
+        if (row_flips_t != t || row_flips.empty()) {
+            host.row(i, t, integ.state(), integ.sensitivities());
+            return;
+        }
+        std::vector<HeldFlip> back;
+        back.reserve(row_flips.size());
+        for (const HeldFlip &fl : row_flips)
+            back.push_back(HeldFlip{fl.slot, host.branch(fl.slot), fl.in_rhs, {}, {}});
+        host.row_branches(row_flips);
+        integ.parameters_changed();
+        host.row(i, t, integ.state(), integ.sensitivities());
+        host.row_branches(back);
+        integ.parameters_changed();
+    };
     const int nc = integ.columns();
     const bool has_roots = host.n_roots() > 0;
     const bool has_events = host.n_events() > 0;
@@ -2021,6 +2067,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                               {fired_ei}, /*with_future=*/false);
                     if (!rr.immediate_flips.empty()) {
                         host.flip(rr.immediate_flips);
+                        replanned(t0, rr);
                         bool dep_rhs = false;
                         if (has_roots)
                             host.update_dependents(t0, integ.state(), dep_rhs);
@@ -2123,6 +2170,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                           moved_events, /*with_future=*/true);
                 if (!rr.immediate_flips.empty()) {
                     host.flip(rr.immediate_flips);
+                    replanned(t0, rr);
                     bool dep_rhs = false;
                     if (has_roots)
                         host.update_dependents(t0, integ.state(), dep_rhs);
@@ -2151,7 +2199,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr);
     if (has_roots)
         host.check_rest(t0, t0, t_last, integ.state(), false);
-    host.row(0, t0, integ.state(), integ.sensitivities());
+    row(0, t0);
 
     const int n_out = static_cast<int>(t_out.size());
     double t_prev_row = t0;
@@ -2449,6 +2497,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         ev_step4_new.push_back(fl);
                     }
                     host.flip(rr.immediate_flips);
+                    replanned(t_evt, rr);
                     bool dep_rhs = false;
                     if (has_roots)
                         host.update_dependents(t_evt, integ.state(), dep_rhs);
@@ -3755,6 +3804,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                       moved_events, /*with_future=*/true);
             if (!rr.immediate_flips.empty()) {
                 host.flip(rr.immediate_flips);
+                replanned(t_evt, rr);
                 bool dep_rhs = false;
                 if (has_roots)
                     host.update_dependents(t_evt, x_after.data(), dep_rhs);
@@ -3886,6 +3936,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                           {fired_ei}, /*with_future=*/false);
                 if (!rr.immediate_flips.empty()) {
                     host.flip(rr.immediate_flips);
+                    replanned(t_evt, rr);
                     bool dep_rhs = false;
                     if (has_roots)
                         host.update_dependents(t_evt, integ.state(), dep_rhs);
@@ -3921,6 +3972,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                       moved_events, /*with_future=*/true);
             if (!rr.immediate_flips.empty()) {
                 host.flip(rr.immediate_flips);
+                replanned(t_evt, rr);
                 bool dep_rhs = false;
                 if (has_roots)
                     host.update_dependents(t_evt, integ.state(), dep_rhs);
@@ -4426,6 +4478,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             for (; sched.has_next() && sched.peek()->t <= tout; sched.advance()) {
                 host.tick();
                 const Stop &s = *sched.peek();
+                took(s.instant);
                 if (integ.too_close(s.t)) {
                     host.in_band(integ.time(), s.t, integ.state());
                 } else {
@@ -4441,7 +4494,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 const double stop = sched.next_time();
                 integ.advance(tout, stop);
             }
-            host.row(i, tout, integ.state(), integ.sensitivities());
+            row(i, tout);
             continue;
         }
 
@@ -4460,6 +4513,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 if (!sched.has_next() || sched.peek()->t != t_hit)
                     return false;
                 stop_copy = *sched.peek();
+                took(stop_copy.instant);
                 if (has_events && stop_copy.instant != nullptr) {
                     in_copy = *stop_copy.instant;
                     stop_copy.instant = &(*in_copy);
@@ -4608,7 +4662,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             host.on_event_advance(t_prev_row, tout, integ.state(), /*at_output=*/true);
         host.check_rest(tout, t_prev_row, t_last, integ.state(), false);
         t_prev_row = tout;
-        host.row(i, tout, integ.state(), integ.sensitivities());
+        row(i, tout);
     }
 }
 

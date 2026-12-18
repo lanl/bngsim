@@ -644,11 +644,13 @@ def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
 
 
 # --------------------------------------------------------------------------- #
-# A row exactly on a crossing (contract D1 (a))
+# A row exactly on a crossing (contract D1)
 # --------------------------------------------------------------------------- #
 # A species an assignment gives, Y = 2 while t <= on and 0 after, feeding X.
-# On the row at t = on, today's engine reports the side the condition gives
-# (Y = 2), the held engine the side after the crossing (Y = 0): both right.
+# On the row at t = on, both engines report the side the condition gives
+# (Y = 2); the held engine reported the side after the crossing (Y = 0)
+# before #2056. Such a row is still not judged, as on a state crossing either
+# side is right.
 SIDE_SBML = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
@@ -738,7 +740,7 @@ def _move_cell(monkeypatch, *, sens: bool, **cell):
 def test_a_row_on_a_crossing_reports_either_side_in_a_species_an_assignment_gives(side):
     held, _ = D.run(side.job, switches="held")
     y = side.species_names.index("Y")
-    assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 0.0)
+    assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 2.0)
     v = H.check_held(side)
     assert v.status == "pass", v.note
     assert v.extra["rows_on_crossings"] == 1

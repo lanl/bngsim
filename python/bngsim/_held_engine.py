@@ -490,6 +490,9 @@ class HeldEngine:
 
         start_branches: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
+        # What a row at a crossing reads, where it is the value before it.
+        row_reads: dict[float, list[tuple[int, float]]] = {}
+        start_reads: list[tuple[int, float]] = []
         for k in range(n):
             if k in rooted:
                 # Rooted and dependent slots start at today's comparison at
@@ -515,7 +518,23 @@ class HeldEngine:
                     self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
             start_branches.append(values[0])
+            at_start = probe(t_start, k)
+            if not _same(at_start, values[0]):
+                # The first row reads the value at the start, where the run
+                # starts on the side after it (`time > 0` at 0).
+                start_reads.append((k, at_start))
             for j, t in enumerate(ts):
+                if (
+                    not touch[k][t]
+                    and not _same(values[j + 1], values[j])
+                    and _same(probe(t, k), values[j])
+                    and not (clocks and _within_clock_rounding(at(t), at(t_start)))
+                ):
+                    # The switch holds its value before the crossing at the
+                    # crossing itself (`time <= 2`, `time > 2` at 2): a row
+                    # there reads that value, as in today's engine, and the
+                    # run takes the new one there.
+                    row_reads.setdefault(t, []).append((k, values[j]))
                 if not _same(values[j + 1], values[j]) or (
                     touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
                 ):
@@ -525,6 +544,7 @@ class HeldEngine:
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start_branches
+        out.start_row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in start_reads]
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
@@ -753,6 +773,7 @@ class HeldEngine:
         clock_ids = [i for i, _ in moving]
         all_times = sorted(set(changes) | set(event_changes))
         for t in all_times:
+            row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in row_reads.get(t, ())]
             flips = []
             for k, v in changes.get(t, ()):
                 in_rhs = bool(self._in_rhs[k])
@@ -763,9 +784,9 @@ class HeldEngine:
             ev_stops = event_changes.get(t, [])
             if clock_ids and any(fl.in_rhs for fl in flips):
                 values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
-                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops))
+                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops, row_flips))
             else:
-                instants.append(HeldInstant(t, flips, [], [], ev_stops))
+                instants.append(HeldInstant(t, flips, [], [], ev_stops, row_flips))
         out.instants = instants
         return out
 
@@ -776,10 +797,13 @@ class HeldEngine:
         y: list[float],
         check: Callable[[], None],
         slots: Sequence[int],
+        row_reads: dict[int, float] | None = None,
     ) -> dict[int, float]:
         """Each scheduled slot of ``slots``, with the value it takes just after
         ``t_start``: the first piece of its run over ``(t_start, t_end]``, read
-        as :meth:`_work_out` reads it.
+        as :meth:`_work_out` reads it. ``row_reads``, where given, gets each
+        such slot whose condition at ``t_start`` itself gives another value,
+        with that value: what a row there reads (HeldInstant.row_flips).
 
         Only the switches those slots hold are evaluated, each on its own
         (:meth:`CrossingSchedule.evaluate`), so their crossings are those the
@@ -828,6 +852,10 @@ class HeldEngine:
             out[k] = self._value_on(
                 k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
             )
+            if row_reads is not None:
+                at_start = probe(t_start, k)
+                if not _same(at_start, out[k]):
+                    row_reads[k] = at_start
         return out
 
     def _moving_clocks(self, live, t_start: float, y: list[float]) -> list[tuple[int, float]]:
@@ -1146,10 +1174,15 @@ class HeldEngine:
             }
         )
         if not with_future:
-            # G7 step 4: only the moved slots' sides just after t_now.
+            # G7 step 4: only the moved slots' sides just after t_now, and
+            # what a row at t_now reads of them.
+            row_reads: dict[int, float] = {}
+            first = self._first_values(t_now, t_end, y, check, moved_slots, row_reads)
             res.immediate_flips = [
-                HeldFlip(k, float(v), bool(self._in_rhs[k]))
-                for k, v in self._first_values(t_now, t_end, y, check, moved_slots).items()
+                HeldFlip(k, float(v), bool(self._in_rhs[k])) for k, v in first.items()
+            ]
+            res.row_flips = [
+                HeldFlip(k, float(v), bool(self._in_rhs[k])) for k, v in row_reads.items()
             ]
             return res
         n_sp = len(y)
@@ -1178,6 +1211,8 @@ class HeldEngine:
                 for k in moved_slots
                 if 0 <= k < len(plan_new.branches)
             ]
+            moved = set(moved_slots)
+            res.row_flips = [fl for fl in plan_new.start_row_flips if fl.slot in moved]
         res.instants = list(plan_new.instants)
         res.stops = list(plan_new.stops)
         return res
