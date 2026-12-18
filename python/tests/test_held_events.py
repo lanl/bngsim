@@ -521,6 +521,46 @@ def test_clock_trigger_fires_once_where_another_event_fires_after_its_crossing_2
 
 
 @pytest.mark.parametrize(
+    ("c0", "rate", "th"),
+    [(-130.0, 1.0, 1.0), (-1000.0, 1.0, 0.1), (-1000.0, 0.3, 1.0), (-1e4, 30.0, 1.0)],
+)
+def test_clock_counting_up_from_far_below_fires_once_2383(c0, rate, th):
+    """A clock counting up to its threshold from far below has passed
+    through values of 1000, and stands off the schedule by their doubles,
+    not those of 1; the time it took is as large. E1 fires once. Twice on
+    main."""
+    model, tc = _plain(_RATE_AT_CROSSING, c0, rate, th)
+    res = _held(model).run(sample_times=[0.0, 2 * tc + 1], rtol=1e-10, atol=1e-12)
+    assert (res.species["A"][-1], res.species["B"][-1]) == (6.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("c0", "th", "w", "t0"),
+    [
+        (1e4, 1e4 + 1, None, 0.0),
+        (1e6, 1e6 + 0.5, None, 0.0),
+        (100.0, 101.0, 200.0, 0.0),
+        (-1e4, -1e4 + 1, 1000.0, 0.0),
+        # The clock keeps the time, in a run that starts at -100 or -1e4.
+        (-100.0, 0.3, None, -100.0),
+        (-1e4, 1.0, None, -1e4),
+    ],
+)
+def test_clock_trigger_far_from_zero_fires_once_2383(c0, th, w, t0):
+    """A clock far from zero, or a run far from time zero, stands off the
+    schedule by doubles of that size. E1 fires once. Twice on main."""
+    tc = th if c0 == t0 else th - c0
+    head = (
+        _OSCILLATOR.replace("c = 1;", f"c = {c0!r};").format(w=w, th=th)
+        if w is not None
+        else _PLAIN.format(c0=c0, rate=1.0, th=th)
+    )
+    model = bngsim.Model.from_antimony_string(head + _RATE_AT_CROSSING.format(tc=tc))
+    res = _held(model).run(sample_times=[t0, tc + 3], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][-1] == 6.0
+
+
+@pytest.mark.parametrize(
     ("events", "c0", "rate", "th", "want"),
     [
         ("E1: at (c >= p): A = A*2\n", 1.0, 1.0, 3.0, [6.0, 6.0, 6.0]),
@@ -747,6 +787,27 @@ def test_clock_trigger_holds_where_its_clock_stops_at_its_crossing_2383(events, 
     the trigger holds within the clock's error either side, and E1 fires
     once. Twice on main, where the restarted clock crossed again."""
     assert _beside_oscillator(events, w, th, rtol, atol) == 6.0
+
+
+@pytest.mark.parametrize(
+    "after_stop", [0.5, 1.0, None], ids=["between", "at_restart", "a_double_after"]
+)
+@pytest.mark.parametrize(("w", "th", "rtol", "atol"), [_OSCILLATOR_RUNS[0], _OSCILLATOR_RUNS[4]])
+def test_clock_trigger_holds_where_its_clock_stops_across_legs_2383(after_stop, w, th, rtol, atol):
+    """E2 stops the clock just after its crossing, short of the threshold,
+    and E3 starts it again; the run is split into legs between the stop and
+    the restart. The next leg takes the clock's rate at the crossing from the
+    last one, and E1 fires once. Twice on main."""
+    tc = th - 1.0
+    events = "E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): k = 0\n" + _RESTART
+    text = _OSCILLATOR.format(w=w, th=th) + events.format(tc=tc, tr=tc + 1)
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    split = math.nextafter(tc, math.inf) if after_stop is None else tc + after_stop
+    got = []
+    for i, (a, b) in enumerate([(0.0, split), (split, tc + 3)]):
+        kw = {"start": "live"} if i else {}
+        got.append(sim.run(sample_times=[a, b], rtol=rtol, atol=atol, **kw).species["A"][-1])
+    assert got == [6.0, 6.0]
 
 
 @pytest.mark.parametrize(("w", "th", "rtol", "atol"), [_OSCILLATOR_RUNS[0], _OSCILLATOR_RUNS[4]])

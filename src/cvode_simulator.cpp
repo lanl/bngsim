@@ -6233,14 +6233,16 @@ struct CvodeSimulator::Impl {
         }
     };
     SegmentCounters closed_segments;
-    // The steps of a chain of held runs, each going on where the last ended
-    // (`start="live"`): the time the last one ended, and the steps taken
-    // since the chain began. A counter clock stands off the crossing
-    // schedule by the rounding of every one of them (issue #2383).
-    struct HeldStepsCarried {
+    // The clocks of a chain of held runs, each going on where the last ended
+    // (`start="live"`): the time the last one ended, the steps taken since
+    // the chain began, and the rates each trigger's clocks had at its last
+    // crossing. A counter clock stands off the crossing schedule by the
+    // rounding of every one of those steps (issue #2383).
+    struct HeldClocksCarried {
         double t = -std::numeric_limits<double>::infinity();
         long int steps = 0;
-    } held_steps_carried;
+        std::vector<std::vector<double>> rate_at_crossing;
+    } held_clocks_carried;
     // bngsim's own Jacobian quotients' f calls this run (CvodeUserData::
     // jac_rhs_evals points here), reset with closed_segments (issue #1333).
     long jac_rhs_evals = 0;
@@ -10472,9 +10474,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         auto &eval = model.evaluator();
 
         const NetworkModel::EventCarry *carry = model.event_carry_for(t0, n_events_);
-        steps_before_ = carry != nullptr && carry->t == impl_.held_steps_carried.t
-                            ? impl_.held_steps_carried.steps
-                            : 0;
+        const auto &carried = impl_.held_clocks_carried;
+        if (carry != nullptr && carry->t == carried.t) {
+            steps_before_ = carried.steps;
+            if (carried.rate_at_crossing.size() == rate_at_crossing_.size())
+                rate_at_crossing_ = carried.rate_at_crossing;
+        }
         if (carry != nullptr) {
             for (const auto &ce : carry->pending) {
                 if (ce.event_idx < 0 || ce.event_idx >= n_events_)
@@ -11667,7 +11672,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         }
         const bool continued = model.event_carry_for(t_start_, n_events_) != nullptr;
         model.publish_event_carry(std::move(carry), continued);
-        impl_.held_steps_carried = {final_t, steps_taken()};
+        impl_.held_clocks_carried = {final_t, steps_taken(), rate_at_crossing_};
     }
 
   private:
@@ -11727,17 +11732,22 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return steps_before_ + impl_.closed_segments.steps + open_steps;
     }
 
-    // How far clock `sp` can stand from where the schedule has it. A counter
-    // clock's rate is constant between the schedule's stops, so the solver
-    // integrates it exactly but for rounding, and each step rounds its value
-    // a double or so: the measured drift is a quarter of a double a step at
-    // most, so two a step bound it. No less than one instant's rounding. A
-    // clock integrated beside a fast species takes many steps and can stand
-    // hundreds to tens of thousands of doubles off the schedule, not a few
-    // (issue #2383).
-    double clock_reach(int sp, const double *x) const {
-        const double ulp = std::numeric_limits<double>::epsilon() * std::max(std::fabs(x[sp]), 1.0);
-        return std::max(kSwitchInstantUlps, 2.0 * static_cast<double>(steps_taken())) * ulp;
+    // How far, in time, a clock at `xc` moving at `rate` can stand from where
+    // the schedule has it. A counter clock's rate is constant between the
+    // schedule's stops, so the solver integrates it exactly but for
+    // rounding: each step rounds the clock by a double or so of its size,
+    // and the time by one of the time's. The measured drift is a quarter of
+    // a double a step at most, so two a step bound it. No less than one
+    // instant's rounding. A clock integrated beside a fast species takes
+    // many steps and can stand hundreds to tens of thousands of doubles off
+    // the schedule, not a few. One counting up to 0 from -1000 has passed
+    // through doubles of 1000, and the time it took is as large: the time's
+    // doubles cover them (issue #2383).
+    double clock_reach(double xc, double rate, double t) const {
+        const double steps = std::max(kSwitchInstantUlps, 2.0 * static_cast<double>(steps_taken()));
+        const double t_size = std::max(std::fabs(t), std::fabs(t_start_));
+        return steps * std::numeric_limits<double>::epsilon() *
+               (std::max(std::fabs(xc), 1.0) / std::fabs(rate) + t_size);
     }
 
     // Whether event `ei`'s trigger reads `held` with the clocks it reads
@@ -11769,7 +11779,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 rate = at_crossing[k];
             if (rate == 0.0 || !std::isfinite(rate))
                 continue;
-            dt = std::min(dt, clock_reach(sp, x) / std::fabs(rate));
+            dt = std::min(dt, clock_reach(x[sp], rate, t));
         }
         if (!std::isfinite(dt) || !(dt > 0.0)) {
             impl_.sync_model_at(t, x, ns_);
