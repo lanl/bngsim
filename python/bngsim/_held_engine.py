@@ -801,8 +801,16 @@ class HeldEngine:
         if held_now:
             sides = {k: start_branches[k] for k in trig}
             self._keep_sides(live, y, t_start, t_end, check, sides, held_now, probe, at)
+            t_plus = math.nextafter(t_start, math.inf)
             for k, v in sides.items():
                 start_branches[k] = v
+                if v != held_now.get(k, v) and t_plus <= t_end:
+                    # A replan sets at its start only the slots the events
+                    # that fired moved (G7 step 7): a slot whose side is read
+                    # otherwise here, a strict comparison's crossing a double
+                    # ahead of its turn, turns a double later, as its line
+                    # would have turned it.
+                    changes.setdefault(t_plus, []).append((k, v))
             out.branches = start_branches
 
         # A fire moved a double past its crossing comes after another event that

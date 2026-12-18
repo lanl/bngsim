@@ -344,6 +344,47 @@ def test_state_gated_clock_trigger_fires_once_where_a_run_ends_at_its_fire_2375(
     assert res.species["A"].tolist()[-1] == 6.0
 
 
+# (start, rate, threshold, what E1 also writes, E5's trigger, what E5 writes):
+# cases that missed E1's fire before the fix, over several roundings of the
+# crossing and several kinds of write (a rate, the threshold, the clock, a
+# species, a parameter nothing reads).
+_EVENT_AT_CROSSING = [
+    (1.3, 1.0, 5.0, "q = 2", "c >= p", "B = B + 1"),
+    (1.3, 1.0, 5.0, "k = 2*k", "c >= p && X > 1", "B = B + 1"),
+    (1.3, 1.0, 5.0, "p = p + 100", "time >= t*", "q = 5"),
+    (1.0, 1.0, 3.0, "c = c + 1", "c >= p", "B = B + 1"),
+    (1.0, 1.0, 3.0, "X = X + 1", "time >= t*", "B = B + 1"),
+    (0.5, 0.25, 2.0, "k = k/2", "c >= p && X > 1", "q = 5"),
+    (0.0, 0.7, 2.1, "c = c + 1", "time >= t*", "B = B + 1"),
+    (0.1, 0.3, 0.7, "X = X + 1", "c >= p", "B = B + 1"),
+    (1.3, 0.001, 1.31, "c = c + 1", "time >= t*", "B = B + 1"),
+]
+
+
+@pytest.mark.parametrize(
+    ("c0", "rate", "threshold", "e1_writes", "e5", "e5_writes"), _EVENT_AT_CROSSING
+)
+def test_state_gated_strict_trigger_fires_after_an_event_at_its_crossing_2375(
+    c0, rate, threshold, e1_writes, e5, e5_writes
+):
+    """E5 fires at the crossing t*, a double before E1's strict slot turns,
+    and the plan is worked out again there, with the integrated clock already
+    a rounding past the threshold: the slot must still turn, a double later,
+    and E1 fire once, as it does on today's engine."""
+    t_cross = (threshold - c0) / rate
+    text = (
+        f"species X, A, B, c; X = 20; A = 3; B = 0; c = {c0}; k = {rate}; p = {threshold}\n"
+        "q = 1\nJ0: X -> ; 0.01*X\nJ1: -> c; k\n"
+        f"E1: at (c > p && X > 1): A = A*2, {e1_writes}\n"
+        f"E5: at ({e5.replace('t*', repr(t_cross))}): {e5_writes}\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 2 * t_cross + 1], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist()[-1] == 6.0
+    assert res.species["B"].tolist()[-1] == (1.0 if e5_writes == "B = B + 1" else 0.0)
+
+
 @pytest.mark.parametrize("gate", ["A > 4", "A == 5"])
 def test_state_gated_trigger_on_an_event_written_value_fires_inside_the_batch_2375(gate):
     """A, which only events write, is a clock at rate 0: ``A > 4`` is a slot,
