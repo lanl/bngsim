@@ -597,3 +597,36 @@ def test_past_the_deadline_no_joined_form_is_looked_for():
     now = _jacobian._derivation_clock()
     assert _codegen._limit_form_c(d, refs, primary, now - 1.0) is None
     assert _codegen._limit_form_c(d, refs, primary, now + 600.0) is not None
+
+
+def test_a_joined_form_that_gives_no_number_is_not_kept():
+    """k/A + Km/A^2 joins to (A*k + Km)/A^2, different text and infinite at
+    A = 0 as it was: a form that gives no number where the derivative gives
+    none is a line of the build for nothing."""
+    import sympy as sp
+    from bngsim._expr_sympy import emit_sympy_c
+
+    a, k, km = sp.symbols("Aobs k Km")
+    refs = {"Aobs": "obs[0]", "k": "p[0]", "Km": "p[2]"}.get
+    d = k / a + km / a**2
+    primary = emit_sympy_c(d, refs)
+    assert emit_sympy_c(sp.together(d), refs, rewrites=False) != primary
+    assert _codegen._limit_form_c(d, refs, primary) is None
+
+
+def test_each_state_is_set_to_zero_alone():
+    """d/dA of k/(1 + B/A) is NaN at A = 0 with the limit k/B while B is not 0.
+    With both at 0 it has none, so the states are tried one at a time."""
+    ratio = "(1.0+obs[1]/obs[0])"
+    text = f"p[0]*(obs[1]/obs[0]/obs[0])/({ratio}*{ratio})"
+    assert _codegen._can_be_indeterminate_at_zero(text)
+
+
+def test_a_derivative_past_the_length_cap_is_not_looked_at():
+    """The cap bounds what the search costs a build: the same derivative, made
+    longer than the cap by terms that change nothing, is left alone."""
+    text = "p[1]*obs[0]/(obs[0]*(1.0+p[2]/obs[0]))"
+    assert _codegen._can_be_indeterminate_at_zero(text)
+    long = text + "+0.0*p[3]" * 60
+    assert len(long) > _codegen._LIMIT_FORM_MAX_CHARS
+    assert not _codegen._can_be_indeterminate_at_zero(long)
