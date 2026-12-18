@@ -184,9 +184,9 @@ def test_the_run_matches_the_law_spelled_to_run(tmp_path, law, spelled):
 @pytest.mark.parametrize("chunk", ["off", "on"])
 def test_the_split_build_gives_the_closed_form_too(tmp_path, monkeypatch, chunk):
     """A large model's ∂f/∂p and J*v are split into blocks that are compiled
-    as units of their own; a block whose term reads the joined form carries
-    the helper that reads it. Forced on here for a small model, with a cache
-    of its own so a library built unsplit cannot stand in for it."""
+    as units of their own; a block's term reads its joined form there, by a
+    statement of its own. Forced on here for a small model, with a cache of its
+    own so a library built unsplit cannot stand in for it."""
     monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", chunk)
     monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path / "cache")
     path = tmp_path / "m.net"
@@ -195,12 +195,10 @@ def test_the_split_build_gives_the_closed_form_too(tmp_path, monkeypatch, chunk)
     blocks = [
         b
         for b in src.split(_codegen._SHARD_BLOCK_OPEN)[1:]
-        if "bngsim_nan_to(" in b.split(_codegen._SHARD_BLOCK_CLOSE)[0]
+        if "bngsim_t != bngsim_t" in b.split(_codegen._SHARD_BLOCK_CLOSE)[0]
     ]
     assert bool(blocks) == (chunk == "on")
-    for block in blocks:
-        body = block.split(_codegen._SHARD_BLOCK_CLOSE)[0]
-        assert body.index("#define BNGSIM_NAN_TO_DEFINED") < body.index("bngsim_nan_to(")
+    assert "bngsim_nan_to" not in src
     params = ["k", "q", "Km"]
     r = _run(tmp_path, "k/(1 + Km/Aobs)", params)
     assert r.record["backend"]["sensitivity_rhs"] == "analytic"
@@ -283,7 +281,7 @@ sim = bngsim.Simulator(load(), method="ode", sensitivity_params=["k", "q", "Km",
 r = sim.run(t_span=(0, 2), n_points=5, rtol=1e-8, atol=1e-10)
 src, _ = _codegen.generate_combined_from_model(load())
 print(json.dumps({"sens": np.asarray(r.sensitivities).ravel().tolist(),
-                  "joined": src.count("bngsim_nan_to(") + src.count(" != d")}))
+                  "joined": src.count("bngsim_t != bngsim_t") + src.count(" != d")}))
 """
 
 ANTIMONY_A0 = """
@@ -391,7 +389,7 @@ def test_a_model_with_no_such_derivative_keeps_its_source(tmp_path, monkeypatch,
     src = generate()
     monkeypatch.setattr(_codegen, "_can_be_indeterminate_at_zero", lambda text: False)
     assert generate() == src
-    for name in ("bngsim_nan_to", "BNGSIM_NAN_TO_DEFINED", "at_infinite_slopes"):
+    for name in ("bngsim_nan_to", "bngsim_t", "at_infinite_slopes"):
         assert name not in src, name
 
 
@@ -444,3 +442,79 @@ def test_the_expression_sensitivities_are_numbers_at_the_start(tmp_path, law, sp
     want = np.asarray(_run(tmp_path / "b", spelled, params)._expression_sensitivities)
     assert np.isfinite(got).all()
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-12)
+
+
+@needs_cc
+@pytest.mark.parametrize("scale", ["2", "5", "3600"])
+def test_a_root_law_with_a_factor_runs_too(tmp_path, scale):
+    """A root's derivative closes on its limit as sqrt(A), whatever factor the
+    law carries: 2*sqrt(k*Aobs) is taken as having a limit as sqrt(k*Aobs) is,
+    and gives the closed form. At 3600, X is used up within the run and the
+    closed form is 0 to every digit, so that one is only asked to run."""
+    c = float(scale)
+    r = _run(tmp_path, f"{scale}*sqrt(k*Aobs)", ["k"])
+    assert np.isfinite(np.asarray(r.sensitivities)).all()
+    if c > 100:
+        return
+    import mpmath
+
+    with mpmath.workdps(30):
+        i = mpmath.quad(lambda t: c * mpmath.sqrt(K * Q * t), [0, T])
+        di = mpmath.quad(lambda t: c * mpmath.sqrt(Q * t) / (2 * mpmath.sqrt(K)), [0, T])
+        want = float(X0 * mpmath.exp(-i) * di)
+    np.testing.assert_allclose(np.asarray(r.sensitivities)[-1, 3, 0], want, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("text", "can"),
+    [
+        # A root before another pow in the same divisor; the second's exponent
+        # is not the one that counts.
+        ("obs[0]/(pow(obs[0]*p[0], 0.3)*pow(p[1], 2))", True),
+        # A constant macro the emitter writes, which the probe must know.
+        ("M_LN10*obs[0]/(2.0*sqrt(obs[0]*p[0]))", True),
+        # A state read past the sixteenth, by its index as text.
+        ("obs[9]*(" + "+".join(f"obs[{i}]" for i in range(10, 26)) + ")/sqrt(obs[9]*p[0])", True),
+        # log(A)/(A + p), which steps by the same amount at each scale: no
+        # limit, where A*log(A)/(A + p) has one.
+        ("obs[0]*log(obs[0])/(obs[0]*obs[0]*(1.0+p[1]/obs[0]))", False),
+        ("obs[0]*obs[0]*log(obs[0])/(obs[0]*obs[0]*(1.0+p[1]/obs[0]))", True),
+    ],
+)
+def test_which_derivatives_can_be_nan_at_zero_by_review(text, can):
+    assert _codegen._can_be_indeterminate_at_zero(text) is can
+
+
+def test_a_joined_term_is_read_only_where_its_term_is_nan():
+    """The statement for a marked term evaluates the joined form only after
+    the primary is NaN; the mark itself never reaches the compiler."""
+    lines = _codegen._lazy_joined(
+        "        fs[0] = bngsim_nan_to(a/b, c) * ss[1] + bngsim_nan_to(d, e);  /* f */"
+    )
+    assert lines == [
+        "        { double bngsim_t = (a/b) * ss[1] + (d);  /* f */",
+        "          if (bngsim_t != bngsim_t) bngsim_t = (c) * ss[1] + (e);",
+        "          fs[0] = bngsim_t; }",
+    ]
+    assert _codegen._lazy_joined("        v = x;") == ["        v = x;"]
+
+
+@needs_cc
+def test_the_search_past_the_budget_leaves_the_build_as_it_was(tmp_path, monkeypatch):
+    """The second derivation is optional: where it runs past the build's
+    budget, the J*v has no joined forms, and the build is the one it would be
+    without them, not refused."""
+    from bngsim import _jacobian
+
+    def over(*args, **kwargs):
+        raise _jacobian._DerivationBudgetExceeded
+
+    path = tmp_path / "m.net"
+    path.write_text(NET.format(law="k/(1 + Km/Aobs)", a0=0.0))
+    model = bngsim.Model.from_net(str(path))
+    monkeypatch.setattr(_jacobian, "differentiate_rate_law", over)
+    monkeypatch.setattr(_jacobian, "build_per_species_sympy", over)
+    src = _codegen.generate_sens_from_model(model._core, functional=True)
+    assert src is not None
+    assert " != d0" not in src
+    assert "bngsim_t != bngsim_t" in src

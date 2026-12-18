@@ -3510,22 +3510,23 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
         if (w.y[i] != 0.0)
             continue;
         if (++n_zero > kMaxNamed) {
-            os << ", ...";
+            os << " and others";
             break;
         }
         if (n_zero == 1) {
-            os << " A derivative can be 0/0 or 0*inf, and so NaN, where a species is 0 though its "
-                  "value there is finite: d/dA of k*exp(-1/A) is k*exp(-1/A)/A^2, 0*inf at "
-                  "A = 0, where it is 0. bngsim reads a derivative whose divisor holds a quotient "
-                  "by a species, or a root of one, with its quotients joined over one "
-                  "denominator, so k/(1 + Km/A) and sqrt(k*A) run from A = 0; a law it cannot "
-                  "rewrite that way is refused here. Species at 0 here: ";
+            os << " Where a rate law reads a species that is 0, a derivative can also be 0/0 or "
+                  "0*inf, and so NaN, though its value there is finite: d/dA of k*exp(-1/A) "
+                  "is k*exp(-1/A)/A^2, 0*inf at A = 0, where it is 0. bngsim reads a "
+                  "derivative whose divisor holds a quotient by a species, or a root of one, "
+                  "with its quotients joined over one denominator, so k/(1 + Km/A) and "
+                  "sqrt(k*A) run from A = 0; a law it cannot rewrite that way is refused. "
+                  "Species at 0 here: ";
         } else {
             os << ", ";
         }
         os << (i < species.size() ? species[i] : std::to_string(i + 1));
     }
-    if (n_zero > 0 && n_zero <= kMaxNamed)
+    if (n_zero > 0)
         os << ".";
     os << kOnsetPowerNote << kOverflowNote;
     return os.str();
