@@ -7,8 +7,8 @@
 
 
 #include "NFfunction.hh"
+#include <set>
 #include <stdexcept>
-#include <unordered_set>
 
 
 
@@ -484,33 +484,26 @@ double LocalFunction::evaluateOn(Complex *c) {
 //Called when a system observable this function reads has changed, so cached
 //type-II values (and the DOR rate factors derived from them) follow the
 //observable instead of going stale (ruleworld/nfsim#104).
-//
-//bngsim: the values live on the type I molecules, those whose rates read this
-//function, so walk them. A walk of the type II molecules, those its observables
-//count, missed a type I molecule of a type no observable of the function
-//counts, and one in a complex that holds no type II molecule. A complex is
-//evaluated once: one evaluation with species scope sets every type I molecule
-//in it.
 void LocalFunction::refreshTypeIIValues() {
-	if(isEverEvaluatedOnSpeciesScope && !system->getEvaluateComplexScopedLocalFunctions())
-		return; // as evaluateOn(), which sets nothing then
-	std::unordered_set<Molecule *> evaluated;
-	list<Molecule *> members;
+	// A system observable this function reads has changed, so every molecule
+	// that carries the function's value (a type I molecule) needs a new value.
+	// Visit the type I molecules themselves: a complex that holds no molecule
+	// the local observable counts (no type II molecule) still carries a value
+	// that depends on the system observable (ruleworld/nfsim#195).
+	set <int> refreshedComplexes;
 	for(int i=0; i<n_typeImolecules; i++) {
 		MoleculeType *mt = typeI_mol[i];
 		if(mt==0) continue;
 		for(int m=0; m<mt->getMoleculeCount(); m++) {
 			Molecule *mol = mt->getMolecule(m);
 			if(mol==0 || !mol->isAlive()) continue;
-			if(!isEverEvaluatedOnSpeciesScope) {
-				this->evaluateOn(mol, LocalFunction::MOLECULE);
-				continue;
+			if(isEverEvaluatedOnSpeciesScope && system->isUsingComplex()) {
+				// One evaluation updates every type I molecule of the complex.
+				int complexId = mol->getComplexID();
+				if(complexId>=0 && !refreshedComplexes.insert(complexId).second) continue;
 			}
-			if(evaluated.count(mol)) continue;
-			members.clear();
-			mol->traverseBondedNeighborhood(members, ReactionClass::NO_LIMIT);
-			evaluated.insert(members.begin(), members.end());
-			this->evaluateOn(mol, members);
+			this->evaluateOn(mol, isEverEvaluatedOnSpeciesScope ?
+					LocalFunction::SPECIES : LocalFunction::MOLECULE);
 		}
 	}
 }

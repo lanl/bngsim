@@ -1,0 +1,261 @@
+From 676fafbc27f3221cd4c61cabc97f08bc8880e896 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 18 Dec 2026 13:23:42 -0700
+Subject: [PATCH 26/28] bngsim: split an observable's pattern into its
+ components once
+
+v2.0.2's TemplateMolecule::countMatches() (#197) walks the whole pattern
+into a new vector on every call to learn whether any template in it has a
+connectedTo. When one does, it walks the pattern again to split it into
+its bonded components, each in a new vector, and counts the embeddings
+through a std::function. A pattern does not change once it is built, and
+an observable is counted only after its pattern is complete, so how to
+count it (with compare(), or by embedding each component in turn) is now
+worked out on the first call and kept on the template, with the
+components and a scratch list for each (clearConnectedTo() forgets them).
+A member function counts the embeddings in the same order.
+
+A local function that reads a Molecules observable with a bond counts it
+on every molecule of a complex, and on a model whose complexes grow large
+the first walk took most of the run: BLBR_immobilization_simple ran 6.9
+times as long as at v2.0.1. An observable such as Rec().Rec() is counted on
+every molecule a firing touches, and fceri_ji ran a quarter longer than
+on bngsim's previous NFsim.
+---
+ src/NFcore/templateMolecule.cpp | 152 ++++++++++++++++++--------------
+ src/NFcore/templateMolecule.hh  |  14 +++
+ 2 files changed, 100 insertions(+), 66 deletions(-)
+
+diff --git a/src/NFcore/templateMolecule.cpp b/src/NFcore/templateMolecule.cpp
+index 6ac4ad89..9ca6a93a 100644
+--- a/src/NFcore/templateMolecule.cpp
++++ b/src/NFcore/templateMolecule.cpp
+@@ -96,6 +96,7 @@ TemplateMolecule::TemplateMolecule(MoleculeType * moleculeType){
+ 
+ 	this->n_bonds=0;
+ 	this->n_connectedTo=0;
++	this->patternHasConnectedTo=-1;
+ 	this->connectedTo=new TemplateMolecule*[n_connectedTo];
+ 	this->hasTraversedDownConnectedTo=new bool[n_connectedTo];
+ 	this->otherTemplateConnectedToIndex=new int[n_connectedTo];
+@@ -433,6 +434,9 @@ void TemplateMolecule::clearConnectedTo()
+ 	delete [] otherTemplateConnectedToIndex;
+ 	delete [] connectedToHasRxnCenter;
+ 	this->n_connectedTo=0;
++	this->patternHasConnectedTo=-1;
++	this->patternComponents.clear();
++	this->patternClaimedScratch.clear();
+ 	this->connectedTo=new TemplateMolecule*[n_connectedTo];
+ 	this->hasTraversedDownConnectedTo=new bool[n_connectedTo];
+ 	this->otherTemplateConnectedToIndex=new int[n_connectedTo];
+@@ -964,35 +968,49 @@ int TemplateMolecule::countMatches(Molecule *m, const list<Molecule *> *knownCom
+ 		return compare(m) ? 1 : 0;
+ 	}
+ 
+-	vector<TemplateMolecule *> allTms;
+-	TemplateMolecule::traverse(this, allTms, TemplateMolecule::FIND_ALL);
+-	bool anyConnectedTo = false;
+-	for (TemplateMolecule *tm : allTms) {
+-		if (tm != nullptr && tm->getN_connectedTo() > 0) {
+-			anyConnectedTo = true;
+-			break;
+-		}
+-	}
+-	if (!anyConnectedTo) {
++	// bngsim: how to count the pattern does not change once it is built, so
++	// it is worked out on the first call: compare() for a pattern without "."
++	// or with one bonded component, otherwise an embedding of each bonded
++	// component in turn.  Walking the pattern and splitting it into components
++	// on every call allocated on every molecule an observable counts: a local
++	// function that reads such an observable on a large complex then took most
++	// of a run, and an observable such as Rec.Rec a quarter of one.
++	if (this->patternHasConnectedTo == 0) {
+ 		return compare(m) ? 1 : 0;
+ 	}
+-
+-	// Partition the pattern into its bonded components (ignoring connectedTo edges).
+-	vector<vector<TemplateMolecule *> > components;
+-	std::unordered_set<TemplateMolecule *> visitedTms;
+-	auto addComponentFrom = [&](TemplateMolecule *seed) {
+-		vector<TemplateMolecule *> comp;
+-		TemplateMolecule::traverse(seed, comp, TemplateMolecule::SKIP_CONNECTED_TO);
+-		for (TemplateMolecule *tm : comp) visitedTms.insert(tm);
+-		components.push_back(std::move(comp));
+-	};
+-	addComponentFrom(this);
+-	for (TemplateMolecule *tm : allTms) {
+-		if (tm == nullptr || visitedTms.count(tm) != 0) continue;
+-		addComponentFrom(tm);
+-	}
+-	if (components.size() <= 1) {
+-		return compare(m) ? 1 : 0;
++	if (this->patternHasConnectedTo < 0) {
++		vector<TemplateMolecule *> allTms;
++		TemplateMolecule::traverse(this, allTms, TemplateMolecule::FIND_ALL);
++		bool anyConnectedTo = false;
++		for (TemplateMolecule *tm : allTms) {
++			if (tm != nullptr && tm->getN_connectedTo() > 0) {
++				anyConnectedTo = true;
++				break;
++			}
++		}
++		patternComponents.clear();
++		if (anyConnectedTo) {
++			// Partition the pattern into its bonded components (ignoring connectedTo edges).
++			std::unordered_set<TemplateMolecule *> visitedTms;
++			auto addComponentFrom = [&](TemplateMolecule *seed) {
++				vector<TemplateMolecule *> comp;
++				TemplateMolecule::traverse(seed, comp, TemplateMolecule::SKIP_CONNECTED_TO);
++				for (TemplateMolecule *tm : comp) visitedTms.insert(tm);
++				patternComponents.push_back(std::move(comp));
++			};
++			addComponentFrom(this);
++			for (TemplateMolecule *tm : allTms) {
++				if (tm == nullptr || visitedTms.count(tm) != 0) continue;
++				addComponentFrom(tm);
++			}
++		}
++		if (patternComponents.size() <= 1) {
++			patternComponents.clear();
++			this->patternHasConnectedTo = 0;
++			return compare(m) ? 1 : 0;
++		}
++		patternClaimedScratch.assign(patternComponents.size(), vector<Molecule *>());
++		this->patternHasConnectedTo = 1;
+ 	}
+ 
+ 	struct SkipConnectedToGuard {
+@@ -1009,27 +1027,8 @@ int TemplateMolecule::countMatches(Molecule *m, const list<Molecule *> *knownCom
+ 		}
+ 	} guard;
+ 
+-	auto matchComponent = [](const vector<TemplateMolecule *> &comp,
+-	                         Molecule *startMol,
+-	                         vector<Molecule *> &claimed) -> bool {
+-		claimed.clear();
+-		if (startMol == nullptr || !startMol->isAlive() || startMol->isMatchedTo != 0) {
+-			return false;
+-		}
+-		TemplateMolecule::s_componentClaimedMols = &claimed;
+-		bool ok = comp[0]->compareImpl(startMol, 0, 0, true, 0);
+-		TemplateMolecule::s_componentClaimedMols = nullptr;
+-		if (!ok) {
+-			for (Molecule *cm : claimed) cm->isMatchedTo = 0;
+-			for (TemplateMolecule *tm : comp) tm->clearTemplateOnly();
+-			claimed.clear();
+-			return false;
+-		}
+-		return true;
+-	};
+-
+-	vector<Molecule *> claimed0;
+-	if (!matchComponent(components[0], m, claimed0)) {
++	vector<Molecule *> &claimed0 = patternClaimedScratch[0];
++	if (!matchPatternComponent(patternComponents[0], m, claimed0)) {
+ 		return 0;
+ 	}
+ 
+@@ -1045,29 +1044,50 @@ int TemplateMolecule::countMatches(Molecule *m, const list<Molecule *> *knownCom
+ 		}
+ 	}
+ 
+-	int totalEmbeddings = 0;
+-	std::function<void(size_t)> dfs = [&](size_t compIdx) {
+-		if (compIdx == components.size()) {
+-			++totalEmbeddings;
+-			return;
+-		}
+-		const auto &comp = components[compIdx];
+-		MoleculeType *targetType = comp[0]->getMoleculeType();
+-		vector<Molecule *> claimed;
+-		for (Molecule *cand : *complexMolsPtr) {
+-			if (cand == nullptr || !cand->isAlive() || cand->isMatchedTo != 0) continue;
+-			if (cand->getMoleculeType() != targetType) continue;
+-			if (!matchComponent(comp, cand, claimed)) continue;
+-			dfs(compIdx + 1);
+-			for (Molecule *cm : claimed) cm->isMatchedTo = 0;
+-		}
+-	};
+-	dfs(1);
++	int totalEmbeddings = countComponentEmbeddings(1, *complexMolsPtr);
+ 
+ 	for (Molecule *cm : claimed0) cm->isMatchedTo = 0;
+ 	return totalEmbeddings;
+ }
+ 
++bool TemplateMolecule::matchPatternComponent(const vector<TemplateMolecule *> &comp,
++		Molecule *startMol, vector<Molecule *> &claimed)
++{
++	claimed.clear();
++	if (startMol == nullptr || !startMol->isAlive() || startMol->isMatchedTo != 0) {
++		return false;
++	}
++	TemplateMolecule::s_componentClaimedMols = &claimed;
++	bool ok = comp[0]->compareImpl(startMol, 0, 0, true, 0);
++	TemplateMolecule::s_componentClaimedMols = nullptr;
++	if (!ok) {
++		for (Molecule *cm : claimed) cm->isMatchedTo = 0;
++		for (TemplateMolecule *tm : comp) tm->clearTemplateOnly();
++		claimed.clear();
++		return false;
++	}
++	return true;
++}
++
++int TemplateMolecule::countComponentEmbeddings(size_t compIdx, const list<Molecule *> &mols)
++{
++	if (compIdx == patternComponents.size()) {
++		return 1;
++	}
++	const vector<TemplateMolecule *> &comp = patternComponents[compIdx];
++	MoleculeType *targetType = comp[0]->getMoleculeType();
++	vector<Molecule *> &claimed = patternClaimedScratch[compIdx];
++	int total = 0;
++	for (Molecule *cand : mols) {
++		if (cand == nullptr || !cand->isAlive() || cand->isMatchedTo != 0) continue;
++		if (cand->getMoleculeType() != targetType) continue;
++		if (!matchPatternComponent(comp, cand, claimed)) continue;
++		total += countComponentEmbeddings(compIdx + 1, mols);
++		for (Molecule *cm : claimed) cm->isMatchedTo = 0;
++	}
++	return total;
++}
++
+ 
+ 
+ 
+diff --git a/src/NFcore/templateMolecule.hh b/src/NFcore/templateMolecule.hh
+index 83091548..1b6750c9 100644
+--- a/src/NFcore/templateMolecule.hh
++++ b/src/NFcore/templateMolecule.hh
+@@ -138,6 +138,11 @@ namespace NFcore
+ 		   parts (connectedTo edges) it counts every injective assignment of
+ 		   the remaining bonded components in m's complex (#197). */
+ 		int countMatches(Molecule *m, const list<Molecule *> *knownComplexMembers = nullptr);
++		/* bngsim: countMatches()'s embeddings of patternComponents from
++		   compIdx on among mols, the molecules of m's complex. */
++		int countComponentEmbeddings(size_t compIdx, const list<Molecule *> &mols);
++		static bool matchPatternComponent(const vector<TemplateMolecule *> &comp,
++				Molecule *startMol, vector<Molecule *> &claimed);
+ 
+ 		/* Records, for each symmetric component bonded in the pattern,
+ 		   whether the templates beyond it hold a map generator other than
+@@ -284,6 +289,15 @@ namespace NFcore
+ 		//connected to some other Template via .. the dot operator "."
+ 		int n_connectedTo;
+ 		TemplateMolecule ** connectedTo;
++		/* bngsim: how countMatches() counts the pattern this template heads,
++		   worked out on its first call: -1 until then, 0 with compare(), 1 by
++		   embedding each of patternComponents in turn.  A pattern is complete
++		   before an observable counts with it; clearConnectedTo() forgets the
++		   answer.  patternClaimedScratch holds, per component, the molecules
++		   its embedding claims. */
++		signed char patternHasConnectedTo;
++		vector<vector<TemplateMolecule *> > patternComponents;
++		vector<vector<Molecule *> > patternClaimedScratch;
+ 		bool *hasTraversedDownConnectedTo;
+ 		int *otherTemplateConnectedToIndex;
+ 		bool *connectedToHasRxnCenter;
+-- 
+2.54.0 (Apple Git-157)
+

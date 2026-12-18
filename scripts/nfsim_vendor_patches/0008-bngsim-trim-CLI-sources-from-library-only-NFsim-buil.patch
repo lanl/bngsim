@@ -1,14 +1,14 @@
-From 4eac6f50c26a7d38459070f3cc3628789cf9f194 Mon Sep 17 00:00:00 2001
+From 74ecb2498bb323d5b0be5178543d805c86f3715c Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:33:55 -0600
-Subject: [PATCH 08/18] bngsim: trim CLI sources from library-only NFsim build
+Subject: [PATCH 08/24] bngsim: trim CLI sources from library-only NFsim build
 
 ---
  CMakeLists.txt | 10 ++++++++++
  1 file changed, 10 insertions(+)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4e6c540..d6bb669 100644
+index 4e6c5400..d6bb669a 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -88,6 +88,16 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR} include ${SUB_DIRS})
@@ -29,5 +29,5 @@ index 4e6c540..d6bb669 100644
  if(NFSIM_USE_EXPRTK)
      list(FILTER src_files EXCLUDE REGEX ".*/muParser/.*")
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

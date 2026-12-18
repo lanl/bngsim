@@ -1,0 +1,111 @@
+From 80b8744b31651c97622e2766ba473a86a949fb61 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 18 Dec 2026 11:46:35 -0700
+Subject: [PATCH 24/24] bngsim: throw instead of exit(1) at the stops v2.0.2
+ added that a model can reach
+
+Upstream v2.0.2 adds nine exit(1) calls to the files bngsim vendors.
+Five can be reached in a program that embeds NFsim, and each ends that
+program's process:
+
+- EnergyFunction::updateEnergiesFromSystem(), where an energy pattern
+  evaluates to a value that is not finite after a parameter update;
+- EnergyRxnClass::resetBaseRateFromSystemParamter(), where an Arrhenius
+  rule's phi or Ea0 is not finite after a parameter update, or its
+  activation rate is not finite and non-negative (three stops);
+- CompositeFunction::evaluateOn(), where a composite rate law that
+  reads another composite is evaluated without molecules: the nested
+  twin of the stop below it, which bngsim/carry-exit-to-exception
+  already turns into a throw.
+
+Each prints its message as before and throws std::runtime_error with it.
+The other four, in FunctionalRxnClass::exactRuleMonkey_a() and
+MMRxnClass::exactRuleMonkey_a(), run only in NFsim's RuleMonkey mode,
+which only the command-line program's -rm flag turns on.
+---
+ src/NFcore/energyPattern.cpp              |  9 +++++----
+ src/NFfunction/compositeFunction.cpp      |  2 +-
+ src/NFreactions/reactions/DORreaction.cpp | 24 ++++++++++++++---------
+ 3 files changed, 21 insertions(+), 14 deletions(-)
+
+diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
+index 83d16905..28de9d10 100644
+--- a/src/NFcore/energyPattern.cpp
++++ b/src/NFcore/energyPattern.cpp
+@@ -484,10 +484,11 @@ void EnergyFunction::updateEnergiesFromSystem(const System *s) {
+         if (ep.energyEvaluator) {
+             const double val = ep.energyEvaluator(params);
+             if (!std::isfinite(val)) {
+-                cerr << "Error: energy pattern '" << ep.id
+-                     << "' evaluated to non-finite value after parameter update. Quitting."
+-                     << endl;
+-                exit(1);
++                std::ostringstream msg;
++                msg << "Error: energy pattern '" << ep.id
++                    << "' evaluated to non-finite value after parameter update.";
++                cerr << msg.str() << endl;
++                throw std::runtime_error(msg.str());
+             }
+             ep.energyValue = val;
+         }
+diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
+index 0303cef5..e51a4b57 100644
+--- a/src/NFfunction/compositeFunction.cpp
++++ b/src/NFfunction/compositeFunction.cpp
+@@ -677,7 +677,7 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
+ 			cout<<"Error evaluating composite function: "<<name<<endl;
+ 			cout<<"This function depends on local functions, but you gave no molecules"<<endl;
+ 			cout<<"or scope when calling this function.  Time to quit."<<endl;
+-			exit(1);
++			throw std::runtime_error("or scope when calling this function.  Time to quit");
+ 		}
+ 	}
+ 	
+diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
+index b8375d37..dcd7433b 100644
+--- a/src/NFreactions/reactions/DORreaction.cpp
++++ b/src/NFreactions/reactions/DORreaction.cpp
+@@ -1022,9 +1022,11 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
+ 	if (phiExpression) {
+ 		const double newPhi = phiExpression();
+ 		if (!std::isfinite(newPhi)) {
+-			cerr << "Error: Arrhenius reaction '" << name
+-			     << "' phi parameter is not finite. Quitting." << endl;
+-			exit(1);
++			std::ostringstream msg;
++			msg << "Error: Arrhenius reaction '" << name
++			    << "' phi parameter is not finite.";
++			cerr << msg.str() << endl;
++			throw std::runtime_error(msg.str());
+ 		}
+ 		phi = newPhi;
+ 		changed = true;
+@@ -1032,15 +1034,19 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
+ 	if (ea0Expression) {
+ 		const double newEa0 = ea0Expression();
+ 		if (!std::isfinite(newEa0)) {
+-			cerr << "Error: Arrhenius reaction '" << name
+-			     << "' Ea0 parameter is not finite. Quitting." << endl;
+-			exit(1);
++			std::ostringstream msg;
++			msg << "Error: Arrhenius reaction '" << name
++			    << "' Ea0 parameter is not finite.";
++			cerr << msg.str() << endl;
++			throw std::runtime_error(msg.str());
+ 		}
+ 		double updatedBaseRate = std::exp(-newEa0 / RT);
+ 		if (!std::isfinite(updatedBaseRate) || updatedBaseRate < 0.0) {
+-			cerr << "Error: Arrhenius reaction '" << name
+-			     << "' activation rate is not finite and non-negative. Quitting." << endl;
+-			exit(1);
++			std::ostringstream msg;
++			msg << "Error: Arrhenius reaction '" << name
++			    << "' activation rate is not finite and non-negative.";
++			cerr << msg.str() << endl;
++			throw std::runtime_error(msg.str());
+ 		}
+ 		if (!this->totalRateFlag) {
+ 			if (transformationSet->usingSymmetryFactor()) {
+-- 
+2.54.0 (Apple Git-157)
+

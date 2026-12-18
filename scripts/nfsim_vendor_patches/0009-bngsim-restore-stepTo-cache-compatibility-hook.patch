@@ -1,17 +1,17 @@
-From dce3d3f9b5991a186c1d1688e4eefdb840e64b31 Mon Sep 17 00:00:00 2001
+From 86e41a03ddd7c6100ab81452e86c887671172ac8 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:36:15 -0600
-Subject: [PATCH 09/18] bngsim: restore stepTo cache compatibility hook
+Subject: [PATCH 09/24] bngsim: restore stepTo cache compatibility hook
 
 ---
  src/NFcore/NFcore.hh | 10 +++++-----
  1 file changed, 5 insertions(+), 5 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 2cb86d9..a8ba42e 100644
+index d64f08ca..bb0fe0f2 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -729,6 +729,11 @@ namespace NFcore
+@@ -741,6 +741,11 @@ namespace NFcore
  			 * will not output anything to file (so must be done manually) and returns the current time
  			 * of the simulation, which will always be less than the stopping time */
  			double stepTo(double stoppingTime);
@@ -23,7 +23,7 @@ index 2cb86d9..a8ba42e 100644
  
  			void singleStep();
  
-@@ -1091,11 +1096,6 @@ namespace NFcore
+@@ -1106,11 +1111,6 @@ namespace NFcore
  			double recompute_A_tot();
  			double getNextRxn();
  			double getMaxCpuTime() const { return max_cpu_time; };
@@ -36,5 +36,5 @@ index 2cb86d9..a8ba42e 100644
  
  			///////////////////////////////////////////////////////////////////////////
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

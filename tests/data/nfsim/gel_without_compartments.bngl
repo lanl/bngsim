@@ -1,0 +1,27 @@
+# Speed fixture: 500 trivalent monomers with no compartments bind into a gel.
+# NFsim v2.0.2 walked the whole complex of each reactant on every attempt to
+# fire a rule with two reactant patterns, looking for a 2-D compartment the
+# model does not have, and a run to t = 50 ran past a minute instead of taking
+# a fifth of a second.
+begin model
+begin parameters
+  k_bind 1
+  k_break 0.1
+  M_tot 500
+end parameters
+begin molecule types
+  M(a,b,c)
+end molecule types
+begin seed species
+  M(a,b,c) M_tot
+end seed species
+begin observables
+  Molecules Monomers M(a,b,c)
+  Molecules Free_a M(a)
+end observables
+begin reaction rules
+  M(a) + M(b) <-> M(a!1).M(b!1) k_bind, k_break
+  M(c) + M(c) <-> M(c!1).M(c!1) k_bind, k_break
+end reaction rules
+end model
+writeXML()

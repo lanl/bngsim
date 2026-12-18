@@ -1,6 +1,6 @@
 #include <iostream>
-#include <stdexcept>
 #include <algorithm>
+#include <stdexcept>
 #include "NFcore.hh"
 
 #if defined(_MSC_VER)
@@ -407,15 +407,14 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
 
 
 
-// bngsim: a fixed species, held by System::replenishFixedSpeciesInFiring()
 void MoleculeType::addFixedSpecies(const vector <int> &states, int count, Compartment *comp)
 {
 	FixedSpecies f;
 	f.states = states;
 	f.count = count;
 	f.compartment = comp;
-	// an index that names no component (addEquivalentComponents keeps
-	// such a one out of indexToEqClass) is skipped here and when matching
+	// Canonicalize states within each equivalency class as a sorted multiset
+	// (skipping any out-of-range component indices).
 	vector <int> classStates;
 	for (int e = 0; e < n_eqComp; e++) {
 		classStates.clear();
@@ -428,6 +427,14 @@ void MoleculeType::addFixedSpecies(const vector <int> &states, int count, Compar
 		for (int k = 0; k < eqCompSizes[e]; k++) {
 			int c = eqCompIndex[e][k];
 			if (c >= 0 && c < numOfComponents) f.states.at(c) = classStates[next++];
+		}
+	}
+	// If the exact same fixed species (states + compartment) was already
+	// registered, accumulate its count instead of keeping conflicting targets.
+	for (FixedSpecies &existing : fixedSpecies_) {
+		if (existing.compartment == f.compartment && existing.states == f.states) {
+			existing.count += f.count;
+			return;
 		}
 	}
 	fixedSpecies_.push_back(f);
@@ -457,6 +464,8 @@ bool MoleculeType::isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const
 	return true;
 }
 
+
+// bngsim: see NFcore.hh
 void MoleculeType::holdFixedSpeciesAtTheirCounts()
 {
 	for (FixedSpecies &f : fixedSpecies_) {
@@ -466,7 +475,6 @@ void MoleculeType::holdFixedSpeciesAtTheirCounts()
 		f.count = current;
 	}
 }
-
 
 Molecule *MoleculeType::genDefaultMolecule(Compartment *c)
 {

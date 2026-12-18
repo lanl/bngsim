@@ -13,6 +13,7 @@ namespace NFcore
 	class MappingSet;
 	class ReactantContainer;
 	class System;
+	class MoleculeType;
 
 
 	//!  Maintains a tree of MappingSets needed by Distribution of Rates Reactions
@@ -121,7 +122,33 @@ namespace NFcore
 			void noteMappedComplexSize(int complexSize) {
 				if (complexSize > 1) anyMultiMoleculeComplex = true;
 			}
-			bool mayShareComplexes() const { return anyMultiMoleculeComplex; }
+			/*! bngsim: a scan that finds every match in a complex of its own
+			    clears the mark, and the finding holds until a merge moves a
+			    molecule of the matched type into another complex (a split cannot
+			    put two matches in one complex).  So the mark is made only by
+			    noteMappedComplexSize(); without this, v2.0.2 marked a list after
+			    every merge or split for the rest of the run, and every count
+			    after that sorted the whole list.  A list built without a System
+			    is marked and read as upstream does. */
+			void markMayShareComplexes();
+			bool mayShareComplexes() const;
+			void noteDistinctComplexes(uint64_t topoGen);
+			uint64_t getMutationGen() const { return mutationGen; }
+			void restoreMutationGen(uint64_t gen) { mutationGen = gen; }
+			bool getCachedDistinctComplexCount(uint64_t topoGen, int &out) const {
+				if (cachedDistinctComplexCount >= 0 &&
+					cachedDistinctComplexMutationGen == mutationGen &&
+					cachedDistinctComplexTopologyGen == topoGen) {
+					out = cachedDistinctComplexCount;
+					return true;
+				}
+				return false;
+			}
+			void setCachedDistinctComplexCount(uint64_t topoGen, int count) const {
+				cachedDistinctComplexCount = count;
+				cachedDistinctComplexMutationGen = mutationGen;
+				cachedDistinctComplexTopologyGen = topoGen;
+			}
 
 
 
@@ -176,6 +203,12 @@ namespace NFcore
 
 
 			bool anyMultiMoleculeComplex;
+			/*! bngsim: the topology generation at which a scan last found
+			    every match in a complex of its own; 0 if never. */
+			uint64_t distinctAtTopologyGen;
+			/*! bngsim: the type of the molecule each match is read off; 0 if
+			    unknown, when any merge counts. */
+			MoleculeType *rootType;
 			TransformationSet *ts;       //Keeps track of the set of transformations
 			System *system;              //System used for opt-in profiling
 			unsigned int reactantIndex;  //the index of the tree
@@ -231,6 +264,11 @@ namespace NFcore
 
 			void materializeSingleMappingTree();
 			void refreshSingleMappingFastPath();
+
+			uint64_t mutationGen;
+			mutable int cachedDistinctComplexCount;
+			mutable uint64_t cachedDistinctComplexMutationGen;
+			mutable uint64_t cachedDistinctComplexTopologyGen;
 	};
 }
 

@@ -1,7 +1,7 @@
-From e965945dfba579d7c01ac437c6c23cc19fa6bee6 Mon Sep 17 00:00:00 2001
+From 1f113d7ab2a8cfd411272d58b7f3763e3738187e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:31:23 -0600
-Subject: [PATCH 07/18] bngsim: prune NFtest headers from vendored facade
+Subject: [PATCH 07/24] bngsim: prune NFtest headers from vendored facade
 
 On the 9b00d42 base this also drops the NFtest headers upstream added
 since (rng, commandLineParser, energyPattern).
@@ -10,7 +10,7 @@ since (rng, commandLineParser, energyPattern).
  1 file changed, 6 insertions(+), 59 deletions(-)
 
 diff --git a/src/NFsim.hh b/src/NFsim.hh
-index 7d849de..08ef31a 100644
+index 7d849ded..08ef31aa 100644
 --- a/src/NFsim.hh
 +++ b/src/NFsim.hh
 @@ -4,80 +4,27 @@
@@ -101,5 +101,5 @@ index 7d849de..08ef31a 100644
  
  #endif /*NFSIM_HH_*/
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

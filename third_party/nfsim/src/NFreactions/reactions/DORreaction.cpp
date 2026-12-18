@@ -247,13 +247,14 @@ DORRxnClass::DORRxnClass(
 	//Set up the reactant tree
 	//reactantTree = new ReactantTree(this->DORreactantIndex,transformationSet,4);
 	reactantTree = new ReactantTree(this->DORreactantIndex,transformationSet,32,this->system);
-	msPairBuffer = new MappingSet*[2];
 
 	//Set up the reactantLists
 	reactantLists = new ReactantList *[n_reactants];
 	for(unsigned int r=0; r<n_reactants; r++) {
 		if((signed)r!=this->DORreactantIndex)
 			reactantLists[r]=(new ReactantList(r,transformationSet,25,this->system));
+		else
+			reactantLists[r]=0;
 	}
 
 	//Initialize a to zero
@@ -306,7 +307,6 @@ DORRxnClass::DORRxnClass(
 	this->reactionType = ReactionClass::DOR_RXN;
 	this->reactantTree = new ReactantTree(this->DORreactantIndex,
 			transformationSet,reactantTreeInitialCapacity);
-	this->msPairBuffer = new MappingSet *[n_reactants > 2 ? n_reactants : 2];
 	this->reactantLists = new ReactantList *[n_reactants];
 	for (unsigned int r=0; r<n_reactants; r++) {
 		if ((int)r != this->DORreactantIndex) {
@@ -335,7 +335,6 @@ DORRxnClass::~DORRxnClass() {
 	delete [] argIndexIntoMappingSet;
 	delete [] argMappedMolecule;
 	delete [] argScope;
-	delete [] msPairBuffer;
 
 }
 
@@ -372,9 +371,15 @@ bool DORRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 	if (system != 0 && system->isProfilingEnabled())
 		system->recordProfileMatchCandidate();
 
-	// see BasicRxnClass::tryToAdd()
-	if (contextCountsPerComplex[reactantPos] && reactantPos == (unsigned)DORreactantIndex) {
-		reactantTree->noteMappedComplexSize(m->getComplex()->getComplexSize());
+	// see BasicRxnClass::tryToAdd() (#156: note pure-context reactants in
+	// reactantLists as well as the DOR reactantTree)
+	if (contextCountsPerComplex[reactantPos]) {
+		int cSize = m->getComplex()->getComplexSize();
+		if (reactantPos == (unsigned)DORreactantIndex) {
+			reactantTree->noteMappedComplexSize(cSize);
+		} else {
+			reactantLists[reactantPos]->noteMappedComplexSize(cSize);
+		}
 	}
 	if (system != 0 && system->isProfilingEnabled())
 		system->recordProfileMatchCandidate();
@@ -390,8 +395,29 @@ bool DORRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 		//The matches m held go, and each match found now goes in with its rate
 		//factor evaluated afresh, a match m already held included: a tag on a
 		//molecule other than m may read a value that has changed since
+		uint64_t savedTreeMutationGen = reactantTree->getMutationGen();
 		MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
 		comparisonResult = reactantTemplates[reactantPos]->compareAll(m,reactantTree,symmetricMappingSet);
+		// If the single match is unchanged, drop the unconfirmed tail push and
+		// refresh the rate factor in place so reactantTree slot order stays
+		// identical between full update and -connect (#116 part 4).
+		if (symmetricMappingSet.size() == 1 && deleteMs.size() == 1) {
+			unsigned int oldId = *deleteMs.begin();
+			MappingSet *oldMs = reactantTree->getMappingSet(oldId);
+			MappingSet *newMs = symmetricMappingSet[0];
+			if (oldMs != 0 && MappingSet::checkForEquality(oldMs, newMs)) {
+				// Refresh TAG/CONTEXT molecule pointers from the new match before
+				// discarding it (MappingSet::checkForEquality excludes those).
+				for (unsigned int i = 0; i < oldMs->getNumOfMappings(); ++i) {
+					oldMs->set(i, newMs->get(i)->getMolecule());
+				}
+				reactantTree->removeMappingSet(newMs->getId());
+				reactantTree->restoreMutationGen(savedTreeMutationGen);
+				double localFunctionValue = this->evaluateLocalFunctions(oldMs);
+				reactantTree->updateValue(oldId, localFunctionValue);
+				return true;
+			}
+		}
 		for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin();it!=symmetricMappingSet.end();++it){
 			double localFunctionValue = this->evaluateLocalFunctions(*it);
 			reactantTree->confirmPush((*it)->getId(),localFunctionValue);
@@ -460,7 +486,7 @@ int DORRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 {
 	if(reactantIndex==(unsigned)this->DORreactantIndex) {
 		return contextCountsPerComplex[reactantIndex]
-		         ? countDistinctComplexes(reactantTree)
+		         ? countDistinctComplexes(reactantTree, system)
 		         : reactantTree->size();
 	}
 
@@ -470,7 +496,7 @@ int DORRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 	// per complex.  (This count never collapsed it: a list notes that its matches
 	// may share a complex only for a context reactant.)
 	if (contextCountsPerComplex[reactantIndex] && !isPopulationType[reactantIndex]) {
-		return countDistinctComplexes(reactantLists[reactantIndex]);
+		return countDistinctComplexes(reactantLists[reactantIndex], system);
 	}
 
 	return isPopulationType[reactantIndex] ?
@@ -579,168 +605,93 @@ double DORRxnClass::update_a() {
 
 double DORRxnClass::exactRuleMonkey_a()
 {
-	if(this->totalRateFlag) {
+	// Match RuleMonkey 3.x (FunctionProduct / DOR1 path):
+	// Propensity is the product of the DOR rate-factor sum and the other
+	// reactants' counts, scaled by baseRate (which carries symmetry_factor).
+	// Same-molecule and same-complex pairs are rejected at fire time as null
+	// events by TransformationSet::checkMolecularity(), avoiding O(N*M) scans
+	// and stale propensities after distant complex splits.
+	if (this->totalRateFlag) {
 		double exact_a = baseRate;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(getCorrectedReactantCount(i)==0) exact_a = 0.0;
+		for (unsigned int i = 0; i < n_reactants; i++) {
+			if (getCorrectedReactantCount(i) == 0) exact_a = 0.0;
 		}
 		return exact_a;
 	}
 
-	double validCombinations = 0.0;
-	if (n_reactants == 0) {
-		validCombinations = 1.0;
-	} else if (n_reactants == 1) {
-		if (0 == DORreactantIndex) {
-			// A DOR reactant's propensity comes from its tree's rate factor sum
-			// rather than from a count, so per-complex counting is applied there;
-			// see DORRxnClass::update_a().
-			validCombinations = contextCountsPerComplex[0]
-			                      ? perComplexRateFactorSum(reactantTree)
-			                      : reactantTree->getRateFactorSum();
+	double exact_a = baseRate;
+	for (unsigned int i = 0; i < n_reactants; i++) {
+		if ((int)i != DORreactantIndex) {
+			exact_a *= (double)getCorrectedReactantCount(i);
 		} else {
-			validCombinations = getCorrectedReactantCount(0);
-		}
-	} else if (n_reactants == 2) {
-		// One representative per complex for a pure context reactant, as in
-		// BasicRxnClass::exactRuleMonkey_a(), so the enumerated pairs match the
-		// counts and rate factor sums the total is built from.
-		static thread_local std::vector<MappingSet*> reps0, reps1;
-		static thread_local std::vector<int> idx0, idx1;
-		collectReactantRepresentatives(reactantLists[0], contextCountsPerComplex[0], reps0, &idx0);
-		collectReactantRepresentatives(reactantLists[1], contextCountsPerComplex[1], reps1, &idx1);
-
-		double totalCombinations = 1.0;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(i!=DORreactantIndex) {
-				totalCombinations*=(double)getCorrectedReactantCount(i);
-			} else {
-				totalCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree)
-				                       : reactantTree->getRateFactorSum();
-			}
-		}
-
-		double invalidCombinations = 0;
-
-		for (size_t i = 0; i < reps0.size(); ++i) {
-			msPairBuffer[0] = reps0[i];
-			for (size_t j = 0; j < reps1.size(); ++j) {
-				msPairBuffer[1] = reps1[j];
-
-				if (!transformationSet->checkMolecularity(msPairBuffer)) {
-					double weight = 1.0;
-					if (0 == DORreactantIndex) {
-						weight = reactantTree->getRateFactor(idx0[i]);
-					} else if (1 == DORreactantIndex) {
-						weight = reactantTree->getRateFactor(idx1[j]);
-					}
-					invalidCombinations += weight;
-				}
-			}
-		}
-		validCombinations = totalCombinations - invalidCombinations;
-		if (validCombinations < 0) validCombinations = 0;
-	} else {
-		validCombinations = 1.0;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(i!=DORreactantIndex) {
-				validCombinations*=(double)getCorrectedReactantCount(i);
-			} else {
-				validCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree)
-				                       : reactantTree->getRateFactorSum();
-			}
+			exact_a *= contextCountsPerComplex[i]
+			             ? perComplexRateFactorSum(reactantTree)
+			             : reactantTree->getRateFactorSum();
 		}
 	}
-
-	return validCombinations * baseRate;
+	return exact_a;
 }
 
 void DORRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
 {
-	if (n_reactants != 2 || totalRateFlag) {
-		double rateFactorMultiplier = baseRate;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(i!=(unsigned)DORreactantIndex) {
-				if ( isPopulationType[i] ) {
-					reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+	// Match RuleMonkey 3.x (select_reactants is_function_product path):
+	// draw each non-DOR reactant independently (uniformly per complex when
+	// pure-context) and draw the DOR reactant weighted by its tree factors.
+	for (unsigned int i = 0; i < n_reactants; i++) {
+		if ((int)i != DORreactantIndex) {
+			if (isPopulationType[i]) {
+				reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+			} else if (contextCountsPerComplex[i] && reactantLists[i]->mayShareComplexes()) {
+				static thread_local std::vector<MappingSet*> reps;
+				collectReactantRepresentatives(reactantLists[i], true, reps);
+				if (!reps.empty()) {
+					int idx = system->getRNG().random_int(0, (int)reps.size());
+					mappingSet[i] = reps[idx];
 				} else {
 					reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 				}
-				rateFactorMultiplier*=getReactantCount(i);
-			}
-		}
-
-		if(random_A_number<0) random_A_number = system->getRNG().random(this->a);
-		reactantTree->pickReactantFromValue(mappingSet[DORreactantIndex],random_A_number,rateFactorMultiplier);
-		return;
-	}
-
-	// For molecularity=2, we have to find a valid pair (no null events)
-	int size0 = getReactantCount(0);
-	int size1 = getReactantCount(1);
-	
-	validPairsBuffer.clear();
-	validWeightsBuffer.clear();
-	double totalWeight = 0.0;
-	
-	for (int i = 0; i < size0; ++i) {
-		msPairBuffer[0] = reactantLists[0]->getMappingSet(i);
-		for (int j = 0; j < size1; ++j) {
-			msPairBuffer[1] = reactantLists[1]->getMappingSet(j);
-			
-			if (transformationSet->checkMolecularity(msPairBuffer)) {
-				validPairsBuffer.push_back(make_pair(i, j));
-				double weight = 1.0;
-				if (0 == DORreactantIndex) {
-					weight = reactantTree->getRateFactor(i);
-				} else if (1 == DORreactantIndex) {
-					weight = reactantTree->getRateFactor(j);
-				}
-				validWeightsBuffer.push_back(weight);
-				totalWeight += weight;
+			} else {
+				reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 			}
 		}
 	}
-	
-	if (validPairsBuffer.empty() || totalWeight <= 0) {
-		// Safety fallback: this should be unreachable when exactRuleMonkey_a() > 0.
-		// If reached, preserve legacy behavior by falling back to the standard selector.
-		double rateFactorMultiplier = baseRate;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(i!=(unsigned)DORreactantIndex) {
-				if ( isPopulationType[i] ) {
-					reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
-				} else {
-					reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
-				}
-				rateFactorMultiplier*=getReactantCount(i);
+
+	if (contextCountsPerComplex[DORreactantIndex] && reactantTree->mayShareComplexes()) {
+		std::set<int> seen;
+		static thread_local std::vector<MappingSet*> reps;
+		static thread_local std::vector<double> weights;
+		reps.clear();
+		weights.clear();
+		double totalW = 0.0;
+		int sz = reactantTree->size();
+		for (int i = 0; i < sz; ++i) {
+			MappingSet *ms = reactantTree->getMappingSetByIndex(i);
+			if (!ms || ms->getNumOfMappings() == 0) continue;
+			Mapping *m = ms->get(0);
+			if (!m || !m->getMolecule()) continue;
+			if (seen.insert(m->getMolecule()->getComplexID()).second) {
+				double w = reactantTree->getRateFactor(i);
+				reps.push_back(ms);
+				weights.push_back(w);
+				totalW += w;
 			}
 		}
-
-		if(random_A_number<0) random_A_number = system->getRNG().random(this->a);
-		reactantTree->pickReactantFromValue(mappingSet[DORreactantIndex],random_A_number,rateFactorMultiplier);
-		return;
-	}
-	
-	// Select a valid pair weighted by the DOR tree factors
-	double randNum = system->getRNG().random(totalWeight);
-	double cumulative = 0;
-	int selectedIndex = validPairsBuffer.size() - 1;
-	for (size_t k = 0; k < validPairsBuffer.size(); ++k) {
-		cumulative += validWeightsBuffer[k];
-		if (randNum <= cumulative) {
-			selectedIndex = k;
-			break;
+		if (!reps.empty() && totalW > 0.0) {
+			double r = system->getRNG().random(totalW);
+			double cum = 0.0;
+			size_t chosen = reps.size() - 1;
+			for (size_t k = 0; k < reps.size(); ++k) {
+				cum += weights[k];
+				if (r <= cum) { chosen = k; break; }
+			}
+			mappingSet[DORreactantIndex] = reps[chosen];
+			return;
 		}
 	}
-	
-	int i = validPairsBuffer[selectedIndex].first;
-	int j = validPairsBuffer[selectedIndex].second;
-	
-	mappingSet[0] = reactantLists[0]->getMappingSet(i);
-	mappingSet[1] = reactantLists[1]->getMappingSet(j);
+
+	double treeSum = reactantTree->getRateFactorSum();
+	double drawVal = system->getRNG().random(treeSum);
+	reactantTree->pickReactantFromValue(mappingSet[DORreactantIndex], drawVal, 1.0);
 }
 
 
@@ -833,11 +784,14 @@ EnergyRxnClass::EnergyRxnClass(
 			compactReactantListInitialCapacity(transformationSet, dorReactantIndex), 1,
 			false),
 	conditionalTerms(context.conditionalTerms),
+	basePatternIndices(context.basePatternIndices),
+	requiresPartnerCheck(false),
 	componentMaskFastPath(true),
 	baseEnergy(context.baseEnergy),
 	phi(phi),
 	RT(RT),
 	isForward(isForward),
+	staticEa0(0.0),
 	simpleMembership(false),
 	compactFactorizedPropensity(false),
 	compactForwardPartnerPropensity(false),
@@ -883,6 +837,25 @@ EnergyRxnClass::EnergyRxnClass(
 		}
 		conditionComponentIndices.push_back(
 			weightedType->getCompIndexFromName(condition.compName));
+		MoleculeType *expectedPartnerMT = 0;
+		int expectedPartnerCompIdx = -1;
+		int expectedPartnerEqClass = -1;
+		if (!condition.partnerType.empty() && system != 0) {
+			expectedPartnerMT = system->getMoleculeTypeByName(condition.partnerType);
+			if (expectedPartnerMT != 0 && !condition.partnerComp.empty()) {
+				if (expectedPartnerMT->isEquivalentComponent(condition.partnerComp)) {
+					expectedPartnerEqClass =
+						expectedPartnerMT->getEquivalencyClassNumber(condition.partnerComp);
+				} else {
+					expectedPartnerCompIdx =
+						expectedPartnerMT->getCompIndexFromName(condition.partnerComp);
+				}
+			}
+			if (expectedPartnerMT != 0) requiresPartnerCheck = true;
+		}
+		conditionPartnerTypes.push_back(expectedPartnerMT);
+		conditionPartnerCompIndices.push_back(expectedPartnerCompIdx);
+		conditionPartnerEqClasses.push_back(expectedPartnerEqClass);
 	}
 	for (unsigned int ti=0; ti<conditionalTerms.size(); ti++) {
 		std::uint64_t componentMask = 0;
@@ -997,10 +970,14 @@ EnergyRxnClass::EnergyRxnClass(
 				compactReactantListInitialCapacity(transformationSet,
 						dorReactantIndex));
 	}
-	/* Most generated promoter rules have one conditional energy term.  Its
-	 * occupancy test still changes per refresh, but the two Arrhenius factors
-	 * do not.  Cache those factors so the hot membership path only performs the
-	 * mask test; multi-term contexts retain the general evaluator below. */
+	rebuildFactorCache();
+}
+
+void EnergyRxnClass::rebuildFactorCache()
+{
+	singleConditionalTermFastPath = false;
+	multiConditionalTermFastPath = false;
+	conditionalRateFactors.clear();
 	if (componentMaskFastPath && conditionalTerms.size() == 1) {
 		double energyCoefficient = isForward ? phi : (phi - 1.0);
 		baseEnergyRateFactor =
@@ -1011,10 +988,6 @@ EnergyRxnClass::EnergyRxnClass(
 		singleConditionalTermFastPath = true;
 	} else if (componentMaskFastPath && conditionalTerms.size() > 1 &&
 			conditionalTerms.size() <= 8) {
-		/* A small number of independent energy terms has only a small number of
-		 * possible summed energies.  Cache those exact sums once per reaction;
-		 * the hot path then performs the same mask tests but no exponential.  Cap
-		 * the table to keep memory bounded for unusually large contexts. */
 		double energyCoefficient = isForward ? phi : (phi - 1.0);
 		unsigned int combinationCount =
 				1u << static_cast<unsigned int>(conditionalTerms.size());
@@ -1031,6 +1004,124 @@ EnergyRxnClass::EnergyRxnClass(
 		}
 		multiConditionalTermFastPath = true;
 	}
+}
+
+void EnergyRxnClass::setLiveEnergyExpressions(
+		std::function<double()> phiExprFn,
+		std::function<double()> ea0ExprFn,
+		double ea0Val)
+{
+	phiExpression = std::move(phiExprFn);
+	ea0Expression = std::move(ea0ExprFn);
+	staticEa0 = ea0Val;
+}
+
+void EnergyRxnClass::resetBaseRateFromSystemParamter()
+{
+	bool changed = false;
+	if (phiExpression) {
+		const double newPhi = phiExpression();
+		if (!std::isfinite(newPhi)) {
+			std::ostringstream msg;
+			msg << "Error: Arrhenius reaction '" << name
+			    << "' phi parameter is not finite.";
+			cerr << msg.str() << endl;
+			throw std::runtime_error(msg.str());
+		}
+		phi = newPhi;
+		changed = true;
+	}
+	if (ea0Expression) {
+		const double newEa0 = ea0Expression();
+		if (!std::isfinite(newEa0)) {
+			std::ostringstream msg;
+			msg << "Error: Arrhenius reaction '" << name
+			    << "' Ea0 parameter is not finite.";
+			cerr << msg.str() << endl;
+			throw std::runtime_error(msg.str());
+		}
+		double updatedBaseRate = std::exp(-newEa0 / RT);
+		if (!std::isfinite(updatedBaseRate) || updatedBaseRate < 0.0) {
+			std::ostringstream msg;
+			msg << "Error: Arrhenius reaction '" << name
+			    << "' activation rate is not finite and non-negative.";
+			cerr << msg.str() << endl;
+			throw std::runtime_error(msg.str());
+		}
+		if (!this->totalRateFlag) {
+			if (transformationSet->usingSymmetryFactor()) {
+				updatedBaseRate *= transformationSet->getSymmetryFactor();
+			} else if (isDimerStyle) {
+				updatedBaseRate *= 0.5;
+			}
+		}
+		updatedBaseRate *= reactantVolumeConversionFactor;
+		if (reactantVolumeScaling) {
+			reactantUnscaledBaseRate = updatedBaseRate / reactantVolumeConversionFactor;
+		}
+		this->baseRate = updatedBaseRate;
+		changed = true;
+	}
+	EnergyFunction *ef = (system != 0) ? system->getEnergyFunction() : 0;
+	if (ef != 0) {
+		if (!basePatternIndices.empty()) {
+			double newBaseG = 0.0;
+			for (int pi : basePatternIndices) {
+				if (pi >= 0 && pi < ef->getNumPatterns()) {
+					newBaseG += ef->getPattern(pi).energyValue;
+				}
+			}
+			baseEnergy = newBaseG;
+			changed = true;
+		}
+		for (auto &term : conditionalTerms) {
+			if (term.sourcePatternIndex >= 0 &&
+					term.sourcePatternIndex < ef->getNumPatterns()) {
+				term.energyValue = ef->getPattern(term.sourcePatternIndex).energyValue;
+				changed = true;
+			}
+		}
+	}
+	if (changed) {
+		rebuildFactorCache();
+		for (int i = 0; i < reactantTree->size(); ++i) {
+			MappingSet *ms = reactantTree->getMappingSetByIndex(static_cast<unsigned int>(i));
+			if (ms == 0) continue;
+			reactantTree->updateValue(ms->getId(), evaluateLocalFunctions(ms));
+		}
+		if (compactFactorizedPropensity) {
+			refreshCompactRateFactor();
+		}
+		update_a();
+	} else {
+		ReactionClass::resetBaseRateFromSystemParamter();
+	}
+}
+
+bool EnergyRxnClass::conditionMatchesMolecule(
+		Molecule *weightedMolecule, unsigned int ci) const
+{
+	const int compIdx = conditionComponentIndices[ci];
+	if (!weightedMolecule->isBindingSiteBonded(compIdx)) return false;
+	if (ci < conditionPartnerTypes.size() && conditionPartnerTypes[ci] != 0) {
+		Molecule *partner = weightedMolecule->getBondedMolecule(compIdx);
+		if (partner == 0 || partner->getMoleculeType() != conditionPartnerTypes[ci])
+			return false;
+		const int bondedSiteIdx =
+			weightedMolecule->getBondedMoleculeBindingSiteIndex(compIdx);
+		if (ci < conditionPartnerCompIndices.size() &&
+				conditionPartnerCompIndices[ci] >= 0 &&
+				bondedSiteIdx != conditionPartnerCompIndices[ci])
+			return false;
+		if (ci < conditionPartnerEqClasses.size() &&
+				conditionPartnerEqClasses[ci] >= 0) {
+			if (!partner->getMoleculeType()->isEquivalentComponent(bondedSiteIdx) ||
+					partner->getMoleculeType()->getEquivalenceClassNumber(bondedSiteIdx) !=
+						conditionPartnerEqClasses[ci])
+				return false;
+		}
+	}
+	return true;
 }
 
 EnergyRxnClass::~EnergyRxnClass()
@@ -1052,7 +1143,7 @@ double EnergyRxnClass::update_a()
 	 * binding rule contributes the size of its shared partner pool.  Keep the
 	 * generic DOR implementation for non-compact rules and for the less common
 	 * counting modes that require complex deduplication. */
-	if (compactFactorizedPropensity && !useRuleMonkey) {
+	if (compactFactorizedPropensity) {
 		if (compactForwardPartnerPropensity) {
 			a = baseRate * compactRateFactor *
 					static_cast<double>(partnerPool->size());
@@ -1068,26 +1159,14 @@ double EnergyRxnClass::update_a()
 
 double EnergyRxnClass::getCompactPartnerPoolCoefficient() const
 {
-	if (compactForwardPartnerPropensity && !useRuleMonkey)
+	if (compactForwardPartnerPropensity)
 		return baseRate * compactRateFactor;
 	return 0.0;
 }
 
-double EnergyRxnClass::get_a() const
-{
-	if (compactForwardPartnerPropensity && !useRuleMonkey && partnerPool != 0)
-		return getCompactPartnerPoolCoefficient() *
-				static_cast<double>(partnerPool->size());
-	return a;
-}
-
 double EnergyRxnClass::update_a_for_compact_partner_pool(int poolSize)
 {
-	/* A partner-pool-only change leaves the weighted reactant tree untouched.
-	 * Reuse the same factored expression as update_a() without entering the
-	 * general DOR propensity path.  The fallback keeps RuleMonkey and any
-	 * future non-factorized compact reaction semantically conservative. */
-	if (compactForwardPartnerPropensity && !useRuleMonkey) {
+	if (compactForwardPartnerPropensity) {
 		a = baseRate * compactRateFactor * static_cast<double>(poolSize);
 		return a;
 	}
@@ -1460,6 +1539,7 @@ bool EnergyRxnClass::canUseDirectProductList() const
 		return directProductListSafe;
 
 	bool safe = simpleMembership && system != 0 &&
+			!system->hasSpeciesCompartmentPatterns() &&
 			/* On-the-fly observables need the complete affected complex; with
 			 * -notf they are rebuilt at output time instead. */
 			(!system->getOnTheFlyObservables() ||
@@ -1531,10 +1611,19 @@ double EnergyRxnClass::evaluateLocalFunctions(MappingSet *ms)
 	}
 
 	Molecule *weightedMolecule = ms->get(0)->getMolecule();
+	auto termPartnersMatch = [&](unsigned int ti) -> bool {
+		if (!requiresPartnerCheck) return true;
+		const std::uint64_t mask = conditionalTerms[ti].conditionMask;
+		for (unsigned int ci = 0; ci < conditionComponentIndices.size(); ++ci) {
+			if ((mask & (std::uint64_t(1) << ci)) == 0) continue;
+			if (!conditionMatchesMolecule(weightedMolecule, ci)) return false;
+		}
+		return true;
+	};
 	if (singleConditionalTermFastPath) {
 		std::uint64_t boundMask = weightedMolecule->getBoundComponentMask();
-		return (boundMask & conditionalComponentMasks[0]) ==
-				conditionalComponentMasks[0]
+		return ((boundMask & conditionalComponentMasks[0]) ==
+				conditionalComponentMasks[0] && termPartnersMatch(0))
 			? conditionedEnergyRateFactor : baseEnergyRateFactor;
 	}
 	if (multiConditionalTermFastPath) {
@@ -1542,14 +1631,14 @@ double EnergyRxnClass::evaluateLocalFunctions(MappingSet *ms)
 		unsigned int activeTerms = 0;
 		for (unsigned int ti = 0; ti < conditionalTerms.size(); ++ti) {
 			std::uint64_t requiredMask = conditionalComponentMasks[ti];
-			if ((boundMask & requiredMask) == requiredMask)
+			if ((boundMask & requiredMask) == requiredMask && termPartnersMatch(ti))
 				activeTerms |= (1u << ti);
 		}
 		return conditionalRateFactors[activeTerms];
 	}
 
 	double deltaG = baseEnergy;
-	if (componentMaskFastPath) {
+	if (componentMaskFastPath && !requiresPartnerCheck) {
 		std::uint64_t boundMask = weightedMolecule->getBoundComponentMask();
 		for (unsigned int ti=0; ti<conditionalTerms.size(); ti++) {
 			std::uint64_t requiredMask = conditionalComponentMasks[ti];
@@ -1559,7 +1648,7 @@ double EnergyRxnClass::evaluateLocalFunctions(MappingSet *ms)
 	} else {
 		std::uint64_t conditionMask = 0;
 		for (unsigned int ci=0; ci<conditionComponentIndices.size(); ci++) {
-			if (weightedMolecule->isBindingSiteBonded(conditionComponentIndices[ci]))
+			if (conditionMatchesMolecule(weightedMolecule, ci))
 				conditionMask |= (std::uint64_t(1) << ci);
 		}
 		for (const auto &term : conditionalTerms) {
@@ -1591,7 +1680,7 @@ void EnergyRxnClass::pickMappingSets(double random_A_number) const
 
 	double rateFactorMultiplier = baseRate * static_cast<double>(partnerCount);
 	if (random_A_number < 0)
-		random_A_number = system->getRNG().random(this->a);
+		random_A_number = system->getRNG().random(rateFactorMultiplier * compactRateFactor);
 	reactantTree->pickReactantFromValue(
 			mappingSet[DORreactantIndex], random_A_number,
 			rateFactorMultiplier);
@@ -1599,9 +1688,6 @@ void EnergyRxnClass::pickMappingSets(double random_A_number) const
 
 double EnergyRxnClass::exactRuleMonkey_a()
 {
-	/* Keep the same total-rate convention as DORRxnClass.  The compact path
-	 * is otherwise a two-reactant microscopic rule with the first reactant
-	 * weighted by its context-dependent energy factor. */
 	if (totalRateFlag) {
 		double exact_a = baseRate;
 		for (unsigned int i = 0; i < n_reactants; i++) {
@@ -1610,85 +1696,40 @@ double EnergyRxnClass::exactRuleMonkey_a()
 		return exact_a;
 	}
 
-	if (n_reactants != 2 || DORreactantIndex != 0) {
-		return DORRxnClass::exactRuleMonkey_a();
-	}
-
-	/* The inherited DOR implementation expects a ReactantList at index 0,
-	 * but the compact reaction stores the weighted first reactant in its
-	 * ReactantTree.  Enumerate the same valid pairs directly, retaining the
-	 * tree's rate factor for each first-reactant mapping.  The context list is
-	 * intentionally not collapsed here: this matches the counting semantics
-	 * of the base branch on which this reaction class is compiled. */
-	int partnerCount = partnerPool == 0 ? 0 : partnerPool->size();
-
-	double validPropensity = 0.0;
-	for (int i = 0; i < reactantTree->size(); ++i) {
-		msPairBuffer[0] = reactantTree->getMappingSetByIndex(i);
-		for (int j = 0; j < partnerCount; ++j) {
-			compactPartnerMappingSet->set(
-					0, partnerPool->getByIndex(static_cast<unsigned int>(j)));
-			msPairBuffer[1] = compactPartnerMappingSet;
-			if (transformationSet->checkMolecularity(msPairBuffer)) {
-				validPropensity += baseRate * reactantTree->getRateFactor(i);
-			}
+	if (compactFactorizedPropensity) {
+		if (compactForwardPartnerPropensity) {
+			return baseRate * compactRateFactor *
+					static_cast<double>(partnerPool == 0 ? 0 : partnerPool->size());
+		}
+		if (compactReversePropensity) {
+			return baseRate * compactRateFactor;
 		}
 	}
 
-	return validPropensity;
+	if (n_reactants == 2 && DORreactantIndex == 0 && partnerPool != 0) {
+		return baseRate * reactantTree->getRateFactorSum() *
+				static_cast<double>(partnerPool->size());
+	}
+
+	return DORRxnClass::exactRuleMonkey_a();
 }
 
 void EnergyRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
 {
-	if (n_reactants != 2 || DORreactantIndex != 0) {
+	if (n_reactants != 2 || DORreactantIndex != 0 || partnerPool == 0) {
 		DORRxnClass::pickRuleMonkeyMappingSets(random_A_number);
 		return;
 	}
 
-	int partnerCount = partnerPool == 0 ? 0 : partnerPool->size();
+	int partnerCount = partnerPool->size();
 	if (partnerCount == 0 || reactantTree->size() == 0)
 		return;
 
-	/* Enumerate valid pairs in RuleMonkey mode.  The normal compact selector
-	 * can use the product of the tree sum and context count, but RuleMonkey
-	 * promises to remove null molecularity events exactly.  Keeping this
-	 * path explicit also handles models that disallow binding within one
-	 * existing complex. */
-	validPairsBuffer.clear();
-	validWeightsBuffer.clear();
-	double totalWeight = 0.0;
-	for (int i = 0; i < reactantTree->size(); ++i) {
-		msPairBuffer[0] = reactantTree->getMappingSetByIndex(i);
-		for (int j = 0; j < partnerCount; ++j) {
-			compactPartnerMappingSet->set(
-					0, partnerPool->getByIndex(static_cast<unsigned int>(j)));
-			msPairBuffer[1] = compactPartnerMappingSet;
-			if (!transformationSet->checkMolecularity(msPairBuffer)) continue;
-
-			validPairsBuffer.push_back(make_pair(i, (int)j));
-			double weight = reactantTree->getRateFactor(i);
-			validWeightsBuffer.push_back(weight);
-			totalWeight += weight;
-		}
-	}
-
-	if (validPairsBuffer.empty() || totalWeight <= 0.0) return;
-
-	double randNum = system->getRNG().random(totalWeight);
-	double cumulative = 0.0;
-	size_t selectedIndex = validPairsBuffer.size() - 1;
-	for (size_t k = 0; k < validPairsBuffer.size(); ++k) {
-		cumulative += validWeightsBuffer[k];
-		if (randNum <= cumulative) {
-			selectedIndex = k;
-			break;
-		}
-	}
-
-	const pair<int, int> selected = validPairsBuffer[selectedIndex];
-	mappingSet[0] = reactantTree->getMappingSetByIndex(selected.first);
+	double drawVal = system->getRNG().random(reactantTree->getRateFactorSum());
+	reactantTree->pickReactantFromValue(mappingSet[0], drawVal, 1.0);
+	int partnerIndex = system->getRNG().random_int(0, partnerCount);
 	compactPartnerMappingSet->set(
-			0, partnerPool->getByIndex(static_cast<unsigned int>(selected.second)));
+			0, partnerPool->getByIndex(static_cast<unsigned int>(partnerIndex)));
 	mappingSet[1] = compactPartnerMappingSet;
 }
 
@@ -1911,13 +1952,14 @@ DOR2RxnClass::DOR2RxnClass(
 	//Set up the reactant trees
 	reactantTree1 = new ReactantTree(this->DORreactantIndex1,transformationSet,32,this->system);
 	reactantTree2 = new ReactantTree(this->DORreactantIndex2,transformationSet,32,this->system);
-	msPairBuffer = new MappingSet*[2];
 
 	//Set up the reactantLists
 	reactantLists = new ReactantList *[n_reactants];
 	for (unsigned int r=0; r<n_reactants; r++) {
 		if( (signed)r!=this->DORreactantIndex1  &&  (signed)r!=this->DORreactantIndex2 )
 			reactantLists[r]=(new ReactantList(r,transformationSet,25,this->system));
+		else
+			reactantLists[r]=0;
 	}
 
 	//Initialize a to zero
@@ -1954,7 +1996,6 @@ DOR2RxnClass::~DOR2RxnClass() {
 	delete [] argMappedMolecule2;
 	delete [] argScope1;
 	delete [] argScope2;
-	delete [] msPairBuffer;
 }
 
 
@@ -1995,6 +2036,18 @@ void DOR2RxnClass::remove(Molecule *m, unsigned int reactantPos)
 bool DOR2RxnClass::tryToAdd(Molecule *m, unsigned int reactantPos) {
 	if (system != 0 && system->isProfilingEnabled())
 		system->recordProfileMatchCandidate();
+
+	// see BasicRxnClass::tryToAdd() (#156)
+	if (contextCountsPerComplex[reactantPos]) {
+		int cSize = m->getComplex()->getComplexSize();
+		if (reactantPos == (unsigned)this->DORreactantIndex1) {
+			reactantTree1->noteMappedComplexSize(cSize);
+		} else if (reactantPos == (unsigned)this->DORreactantIndex2) {
+			reactantTree2->noteMappedComplexSize(cSize);
+		} else {
+			reactantLists[reactantPos]->noteMappedComplexSize(cSize);
+		}
+	}
 
 	// adding molecule to DOR2RxnClass
 	if (reactantPos==(unsigned)this->DORreactantIndex1) {
@@ -2145,11 +2198,11 @@ int DOR2RxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 {
 	if (reactantIndex==(unsigned)DORreactantIndex1) {
 		return contextCountsPerComplex[reactantIndex]
-		         ? countDistinctComplexes(reactantTree1) : reactantTree1->size();
+		         ? countDistinctComplexes(reactantTree1, system) : reactantTree1->size();
 	}
 	else if (reactantIndex==(unsigned)DORreactantIndex2) {
 		return contextCountsPerComplex[reactantIndex]
-		         ? countDistinctComplexes(reactantTree2) : reactantTree2->size();
+		         ? countDistinctComplexes(reactantTree2, system) : reactantTree2->size();
 	}
 
 	// contextCountsPerComplex counts a reactant the rule never transforms once
@@ -2158,7 +2211,7 @@ int DOR2RxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
 	// per complex.  (This count never collapsed it: a list notes that its matches
 	// may share a complex only for a context reactant.)
 	if (contextCountsPerComplex[reactantIndex] && !isPopulationType[reactantIndex]) {
-		return countDistinctComplexes(reactantLists[reactantIndex]);
+		return countDistinctComplexes(reactantLists[reactantIndex], system);
 	}
 
 	return isPopulationType[reactantIndex] ?
@@ -2264,177 +2317,96 @@ double DOR2RxnClass::update_a() {
 
 double DOR2RxnClass::exactRuleMonkey_a()
 {
-	if(this->totalRateFlag) {
+	// Match RuleMonkey 3.x (FunctionProduct / DOR2 path):
+	// Propensity is S1 * S2 * baseRate (where baseRate carries symmetry_factor);
+	// same-molecule and same-complex draws are rejected as null events in
+	// TransformationSet::checkMolecularity().
+	if (this->totalRateFlag) {
 		double exact_a = baseRate;
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if(getCorrectedReactantCount(i)==0) exact_a = 0.0;
+		for (unsigned int i = 0; i < n_reactants; i++) {
+			if (getCorrectedReactantCount(i) == 0) exact_a = 0.0;
 		}
 		return exact_a;
 	}
 
-	double validCombinations = 0.0;
-	if (n_reactants == 0) {
-		validCombinations = 1.0;
-	} else if (n_reactants == 1) {
-		// As in DORRxnClass, a DOR reactant's propensity comes from its tree's
-		// rate factor sum, so that is where per-complex counting is applied.
-		if (0 == DORreactantIndex1) {
-			validCombinations = contextCountsPerComplex[0]
-			                      ? perComplexRateFactorSum(reactantTree1)
-			                      : reactantTree1->getRateFactorSum();
-		} else if (0 == DORreactantIndex2) {
-			validCombinations = contextCountsPerComplex[0]
-			                      ? perComplexRateFactorSum(reactantTree2)
-			                      : reactantTree2->getRateFactorSum();
+	double exact_a = baseRate;
+	for (unsigned int i = 0; i < n_reactants; i++) {
+		if (i == (unsigned int)DORreactantIndex1) {
+			exact_a *= contextCountsPerComplex[i]
+			             ? perComplexRateFactorSum(reactantTree1)
+			             : reactantTree1->getRateFactorSum();
+		} else if (i == (unsigned int)DORreactantIndex2) {
+			exact_a *= contextCountsPerComplex[i]
+			             ? perComplexRateFactorSum(reactantTree2)
+			             : reactantTree2->getRateFactorSum();
 		} else {
-			validCombinations = getCorrectedReactantCount(0);
-		}
-	} else if (n_reactants == 2) {
-		// One representative per complex for a pure context reactant, as in
-		// BasicRxnClass::exactRuleMonkey_a().
-		static thread_local std::vector<MappingSet*> reps0, reps1;
-		static thread_local std::vector<int> idx0, idx1;
-		collectReactantRepresentatives(reactantLists[0], contextCountsPerComplex[0], reps0, &idx0);
-		collectReactantRepresentatives(reactantLists[1], contextCountsPerComplex[1], reps1, &idx1);
-
-		double totalCombinations = 1.0;
-		for (unsigned int i=0; i<n_reactants; i++) {
-			if (i==(unsigned int)DORreactantIndex1) {
-				totalCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree1)
-				                       : reactantTree1->getRateFactorSum();
-			} else if (i==(unsigned int)DORreactantIndex2) {
-				totalCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree2)
-				                       : reactantTree2->getRateFactorSum();
-			} else {
-				totalCombinations*=(double)getCorrectedReactantCount(i);
-			}
-		}
-
-		double invalidCombinations = 0;
-
-		for (size_t i = 0; i < reps0.size(); ++i) {
-			msPairBuffer[0] = reps0[i];
-			for (size_t j = 0; j < reps1.size(); ++j) {
-				msPairBuffer[1] = reps1[j];
-
-				if (!transformationSet->checkMolecularity(msPairBuffer)) {
-					double weight0 = (0 == DORreactantIndex1) ? reactantTree1->getRateFactor(idx0[i]) :
-					                 ((0 == DORreactantIndex2) ? reactantTree2->getRateFactor(idx0[i]) : 1.0);
-					double weight1 = (1 == DORreactantIndex1) ? reactantTree1->getRateFactor(idx1[j]) :
-					                 ((1 == DORreactantIndex2) ? reactantTree2->getRateFactor(idx1[j]) : 1.0);
-					invalidCombinations += (weight0 * weight1);
-				}
-			}
-		}
-		validCombinations = totalCombinations - invalidCombinations;
-		if (validCombinations < 0) validCombinations = 0;
-	} else {
-		validCombinations = 1.0;
-		for (unsigned int i=0; i<n_reactants; i++) {
-			if (i==(unsigned int)DORreactantIndex1) {
-				validCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree1)
-				                       : reactantTree1->getRateFactorSum();
-			} else if (i==(unsigned int)DORreactantIndex2) {
-				validCombinations *= contextCountsPerComplex[i]
-				                       ? perComplexRateFactorSum(reactantTree2)
-				                       : reactantTree2->getRateFactorSum();
-			} else {
-				validCombinations*=(double)getCorrectedReactantCount(i);
-			}
+			exact_a *= (double)getCorrectedReactantCount(i);
 		}
 	}
-
-	return validCombinations * baseRate;
+	return exact_a;
 }
 
 
 void DOR2RxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
 {
-	if (n_reactants != 2 || totalRateFlag) {
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
-				if ( isPopulationType[i] ) {
-					reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+	auto pickTree = [&](ReactantTree *tree, int dorIndex) {
+		if (contextCountsPerComplex[dorIndex] && tree->mayShareComplexes()) {
+			std::set<int> seen;
+			static thread_local std::vector<MappingSet*> reps;
+			static thread_local std::vector<double> weights;
+			reps.clear();
+			weights.clear();
+			double totalW = 0.0;
+			int sz = tree->size();
+			for (int i = 0; i < sz; ++i) {
+				MappingSet *ms = tree->getMappingSetByIndex(i);
+				if (!ms || ms->getNumOfMappings() == 0) continue;
+				Mapping *m = ms->get(0);
+				if (!m || !m->getMolecule()) continue;
+				if (seen.insert(m->getMolecule()->getComplexID()).second) {
+					double w = tree->getRateFactor(i);
+					reps.push_back(ms);
+					weights.push_back(w);
+					totalW += w;
+				}
+			}
+			if (!reps.empty() && totalW > 0.0) {
+				double r = system->getRNG().random(totalW);
+				double cum = 0.0;
+				size_t chosen = reps.size() - 1;
+				for (size_t k = 0; k < reps.size(); ++k) {
+					cum += weights[k];
+					if (r <= cum) { chosen = k; break; }
+				}
+				mappingSet[dorIndex] = reps[chosen];
+				return;
+			}
+		}
+		double randNumber = system->getRNG().random(tree->getRateFactorSum());
+		tree->pickReactantFromValue(mappingSet[dorIndex], randNumber, 1.0);
+	};
+
+	for (unsigned int i = 0; i < n_reactants; i++) {
+		if (i != (unsigned)DORreactantIndex1 && i != (unsigned)DORreactantIndex2) {
+			if (isPopulationType[i]) {
+				reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+			} else if (contextCountsPerComplex[i] && reactantLists[i]->mayShareComplexes()) {
+				static thread_local std::vector<MappingSet*> reps;
+				collectReactantRepresentatives(reactantLists[i], true, reps);
+				if (!reps.empty()) {
+					int idx = system->getRNG().random_int(0, (int)reps.size());
+					mappingSet[i] = reps[idx];
 				} else {
 					reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 				}
-			}
-		}
-
-		double randNumber1 = system->getRNG().random( reactantTree1->getRateFactorSum() );
-		reactantTree1->pickReactantFromValue( mappingSet[DORreactantIndex1], randNumber1, 1.0);
-
-		double randNumber2 = system->getRNG().random( reactantTree2->getRateFactorSum() );
-		reactantTree2->pickReactantFromValue( mappingSet[DORreactantIndex2], randNumber2, 1.0);
-		return;
-	}
-
-	int size0 = getReactantCount(0);
-	int size1 = getReactantCount(1);
-	
-	validPairsBuffer.clear();
-	validWeightsBuffer.clear();
-	double totalWeight = 0.0;
-	
-	for (int i = 0; i < size0; ++i) {
-		msPairBuffer[0] = reactantLists[0]->getMappingSet(i);
-		for (int j = 0; j < size1; ++j) {
-			msPairBuffer[1] = reactantLists[1]->getMappingSet(j);
-			
-			if (transformationSet->checkMolecularity(msPairBuffer)) {
-				validPairsBuffer.push_back(make_pair(i, j));
-				double weight0 = (0 == DORreactantIndex1) ? reactantTree1->getRateFactor(i) :
-				                 ((0 == DORreactantIndex2) ? reactantTree2->getRateFactor(i) : 1.0);
-				double weight1 = (1 == DORreactantIndex1) ? reactantTree1->getRateFactor(j) :
-				                 ((1 == DORreactantIndex2) ? reactantTree2->getRateFactor(j) : 1.0);
-				
-				double weight = weight0 * weight1;
-				validWeightsBuffer.push_back(weight);
-				totalWeight += weight;
+			} else {
+				reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 			}
 		}
 	}
-	
-	if (validPairsBuffer.empty() || totalWeight <= 0) {
-		// Safety fallback: this should be unreachable when exactRuleMonkey_a() > 0.
-		// If reached, preserve legacy behavior by falling back to the standard selector.
-		for(unsigned int i=0; i<n_reactants; i++) {
-			if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
-				if ( isPopulationType[i] ) {
-					reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
-				} else {
-					reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
-				}
-			}
-		}
 
-		double randNumber1 = system->getRNG().random( reactantTree1->getRateFactorSum() );
-		reactantTree1->pickReactantFromValue( mappingSet[DORreactantIndex1], randNumber1, 1.0);
-
-		double randNumber2 = system->getRNG().random( reactantTree2->getRateFactorSum() );
-		reactantTree2->pickReactantFromValue( mappingSet[DORreactantIndex2], randNumber2, 1.0);
-		return;
-	}
-	
-	double randNum = system->getRNG().random(totalWeight);
-	double cumulative = 0;
-	int selectedIndex = validPairsBuffer.size() - 1;
-	for (size_t k = 0; k < validPairsBuffer.size(); ++k) {
-		cumulative += validWeightsBuffer[k];
-		if (randNum <= cumulative) {
-			selectedIndex = k;
-			break;
-		}
-	}
-	
-	int i = validPairsBuffer[selectedIndex].first;
-	int j = validPairsBuffer[selectedIndex].second;
-	
-	mappingSet[0] = reactantLists[0]->getMappingSet(i);
-	mappingSet[1] = reactantLists[1]->getMappingSet(j);
+	pickTree(reactantTree1, DORreactantIndex1);
+	pickTree(reactantTree2, DORreactantIndex2);
 }
 
 void DOR2RxnClass::pickMappingSets(double randNumber) const

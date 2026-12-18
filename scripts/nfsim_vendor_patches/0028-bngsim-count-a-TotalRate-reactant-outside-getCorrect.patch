@@ -1,0 +1,140 @@
+From f1b27078b31aa34e3f6f6235ca2b9cd4b0052375 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 18 Dec 2026 15:01:22 -0700
+Subject: [PATCH 28/28] bngsim: count a TotalRate reactant outside
+ getCorrectedReactantCount()
+
+v2.0.2 (#199) counts a TotalRate reactant that a reactant filter or a
+molecularity check can rule out by walking its list inside
+BasicRxnClass::getCorrectedReactantCount(). Every propensity update calls
+that function, and with the loop inlined in it every call saved ten
+registers to a stack frame, TotalRate or not: m23_MWC, whose rules make and
+delete molecules and none of which is TotalRate, took 2.9e-6 CPU seconds an
+event where v2.0.1 took 2.3e-6. A TotalRate rule's count now goes to
+countTotalRateReactant(), which is never inlined, and any other rule's count
+to countReactantPerRule(), which is v2.0.1's code and needs no frame. The
+counts are the same.
+---
+ src/NFreactions/reactions/reaction.cpp | 84 ++++++++++++++++----------
+ src/NFreactions/reactions/reaction.hh  |  2 +
+ 2 files changed, 55 insertions(+), 31 deletions(-)
+
+diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
+index 19ee73a3..2b490b66 100644
+--- a/src/NFreactions/reactions/reaction.cpp
++++ b/src/NFreactions/reactions/reaction.cpp
+@@ -985,38 +985,11 @@ int BasicRxnClass::getReactantCount(unsigned int reactantIndex) const
+ }
+ 
+ 
+-int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
++// bngsim: a reactant counted as BioNetGen counts it, for a rule that is not
++// TotalRate or whose TotalRate count no filter or molecularity check can
++// change.
++inline int BasicRxnClass::countReactantPerRule(unsigned int reactantIndex) const
+ {
+-	if (this->totalRateFlag && transformationSet != nullptr) {
+-		const bool checkReactant = transformationSet->hasReactantFilters();
+-		const bool checkSingleMol = (n_reactants == 1 &&
+-			transformationSet->getComplexBookkeeping() &&
+-			(transformationSet->getProductsCannotForm() ||
+-			 transformationSet->hasProductSideChecks()));
+-		if (checkReactant || checkSingleMol) {
+-			ReactantList *rl = reactantLists[reactantIndex];
+-			const int sz = rl->size();
+-			int validCount = 0;
+-			for (int i = 0; i < sz; ++i) {
+-				MappingSet *ms = rl->getMappingSetByIndex(static_cast<unsigned int>(i));
+-				if (ms == nullptr || ms->getNumOfMappings() == 0) continue;
+-				Mapping *m0 = ms->get(0);
+-				if (m0 == nullptr || m0->getMolecule() == nullptr) continue;
+-				Molecule *mol = m0->getMolecule();
+-				if (checkReactant && !transformationSet->checkReactantFilters(static_cast<int>(reactantIndex), mol)) continue;
+-				if (checkSingleMol) {
+-					MappingSet *single[1] = { ms };
+-					if (!transformationSet->checkMolecularity(single)) continue;
+-				}
+-				validCount += isPopulationType[reactantIndex] ? mol->getPopulation() : 1;
+-			}
+-			if (isPopulationType[reactantIndex]) {
+-				return std::max(validCount - identicalPopCountCorrection[reactantIndex], 0);
+-			}
+-			return validCount;
+-		}
+-	}
+-
+ 	// contextCountsPerComplex counts a reactant the rule never transforms once
+ 	// per complex, which is how BNG counts one.  A MatchOnce reactant is counted
+ 	// once per match like any other, and fire() thins a pick of it back to once
+@@ -1032,6 +1005,55 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
+ 			 : reactantLists[reactantIndex]->size();
+ }
+ 
++// bngsim: the count of a TotalRate reactant, kept out of
++// getCorrectedReactantCount().  Every propensity update calls that function,
++// and with this loop inlined in it every call paid for the frame the loop
++// needs: a model whose molecules are made and deleted ran a quarter slower,
++// whether or not any rule has TotalRate.
++#if defined(_MSC_VER)
++#define BNGSIM_NOINLINE __declspec(noinline)
++#else
++#define BNGSIM_NOINLINE __attribute__((noinline))
++#endif
++BNGSIM_NOINLINE int BasicRxnClass::countTotalRateReactant(unsigned int reactantIndex) const
++{
++	const bool checkReactant = transformationSet->hasReactantFilters();
++	const bool checkSingleMol = (n_reactants == 1 &&
++		transformationSet->getComplexBookkeeping() &&
++		(transformationSet->getProductsCannotForm() ||
++		 transformationSet->hasProductSideChecks()));
++	if (!checkReactant && !checkSingleMol) return countReactantPerRule(reactantIndex);
++	ReactantList *rl = reactantLists[reactantIndex];
++	const int sz = rl->size();
++	int validCount = 0;
++	for (int i = 0; i < sz; ++i) {
++		MappingSet *ms = rl->getMappingSetByIndex(static_cast<unsigned int>(i));
++		if (ms == nullptr || ms->getNumOfMappings() == 0) continue;
++		Mapping *m0 = ms->get(0);
++		if (m0 == nullptr || m0->getMolecule() == nullptr) continue;
++		Molecule *mol = m0->getMolecule();
++		if (checkReactant && !transformationSet->checkReactantFilters(static_cast<int>(reactantIndex), mol)) continue;
++		if (checkSingleMol) {
++			MappingSet *single[1] = { ms };
++			if (!transformationSet->checkMolecularity(single)) continue;
++		}
++		validCount += isPopulationType[reactantIndex] ? mol->getPopulation() : 1;
++	}
++	if (isPopulationType[reactantIndex]) {
++		return std::max(validCount - identicalPopCountCorrection[reactantIndex], 0);
++	}
++	return validCount;
++}
++#undef BNGSIM_NOINLINE
++
++int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
++{
++	if (this->totalRateFlag && transformationSet != nullptr) {
++		return countTotalRateReactant(reactantIndex);
++	}
++	return countReactantPerRule(reactantIndex);
++}
++
+ void BasicRxnClass::printFullDetails() const
+ {
+ 	cout<<"BasicRxnClass: "<<name<<endl;
+diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
+index 5c51ffdb..8b5cc11b 100644
+--- a/src/NFreactions/reactions/reaction.hh
++++ b/src/NFreactions/reactions/reaction.hh
+@@ -80,6 +80,8 @@ namespace NFcore
+ 		protected:
+ 			virtual void pickMappingSets(double randNumber) const;
+ 			bool hasValidTotalRateMatch() const;
++			int countReactantPerRule(unsigned int reactantIndex) const;
++			int countTotalRateReactant(unsigned int reactantIndex) const;
+ 			void pickValidTotalRateMappingSets() const;
+ 			// AS-6/22
+ 			bool connectivityFlag;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -18,10 +18,10 @@ namespace NFcore
 	 * molecule.  See ReactionClass::contextCountsPerComplex. */
 
 	/*! Number of distinct complexes represented among a reactant list's matches. */
-	int countDistinctComplexes(ReactantList *rl);
+	int countDistinctComplexes(ReactantList *rl, const System *sys = 0);
 
 	/*! Same, for a DOR reactant's tree. */
-	int countDistinctComplexes(ReactantTree *tree);
+	int countDistinctComplexes(ReactantTree *tree, const System *sys = 0);
 
 	/*! Sum of one representative rate factor per distinct complex in a DOR tree.
 	    Exact: it sums the same terms BNG would count instances for. */
@@ -55,6 +55,12 @@ namespace NFcore
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
 			virtual ReactantContainer *getReactantContainer(unsigned int r) const { return reactantLists[r]; }
+			virtual void markContextReactantsMayShareComplexes() {
+				for (unsigned int i = 0; i < n_reactants; ++i) {
+					if (contextCountsPerComplex[i] && reactantLists[i] != 0)
+						reactantLists[i]->markMayShareComplexes();
+				}
+			}
 
 			virtual void printFullDetails() const;
 
@@ -68,18 +74,20 @@ namespace NFcore
 				protected:
 					virtual void pickRuleMonkeyMappingSets(double randNumber) const;
 					virtual double exactRuleMonkey_a();
+					bool isRuleMonkeySameComponents() const;
+					double ruleMonkeyCombinationCount() const;
 
 		protected:
 			virtual void pickMappingSets(double randNumber) const;
+			bool hasValidTotalRateMatch() const;
+			int countReactantPerRule(unsigned int reactantIndex) const;
+			int countTotalRateReactant(unsigned int reactantIndex) const;
+			void pickValidTotalRateMappingSets() const;
 			// AS-6/22
 			bool connectivityFlag;
+			bool ruleMonkeyFastHomodimer;
 
 			ReactantList **reactantLists;
-
-
-				// RuleMonkey buffers to avoid heap allocations
-				MappingSet **msPairBuffer;
-				mutable vector<pair<int, int> > validPairsBuffer;
 	};
 
 
@@ -118,6 +126,11 @@ namespace NFcore
 			// The substrate count enters the law through sFree, so a substrate
 			// counted once per match cannot be thinned to once per complex.
 			virtual bool canThinToOncePerComplex() const { return false; }
+
+			// MM builds its propensity from kcat/Km and applies reactant
+			// compartment conversion through volumeConversionFactor rather than
+			// folding 1/V into baseRate (which carries only symmetry_factor).
+			virtual bool appliesVolumeConversionFactor() const { return true; }
 
 		protected:
 			double Km;
@@ -172,6 +185,16 @@ namespace NFcore
 				return r == (unsigned)DORreactantIndex
 					? static_cast<ReactantContainer *>(reactantTree)
 					: static_cast<ReactantContainer *>(reactantLists[r]); }
+			virtual void markContextReactantsMayShareComplexes() {
+				for (unsigned int i = 0; i < n_reactants; ++i) {
+					if (!contextCountsPerComplex[i]) continue;
+					if (i == (unsigned)DORreactantIndex) {
+						if (reactantTree != 0) reactantTree->markMayShareComplexes();
+					} else if (reactantLists[i] != 0) {
+						reactantLists[i]->markMayShareComplexes();
+					}
+				}
+			}
 
 			virtual void printDetails() const;
 			virtual void printFullDetails() const {};
@@ -186,9 +209,6 @@ namespace NFcore
 					virtual double exactRuleMonkey_a();
 
 		protected:
-			MappingSet **msPairBuffer;
-			mutable vector<pair<int, int> > validPairsBuffer;
-
 			virtual double evaluateLocalFunctions(MappingSet *ms);
 			// bngsim: a reactant was given a negative rate factor since the
 			// counts were last settled (System::notePendingNegativeRateFactor)
@@ -198,8 +218,6 @@ namespace NFcore
 			virtual void pickMappingSets(double randNumber) const;
 
 			virtual double pickLocalFunctionParameter(MappingSet *ms, int, MoleculeType **, int, int*);
-
-			mutable vector<double> validWeightsBuffer;
 
 			ReactantList **reactantLists;
 			ReactantTree *reactantTree;
@@ -262,7 +280,7 @@ namespace NFcore
 				return compactForwardPartnerPropensity;
 			}
 			virtual bool supportsCompactPartnerPoolScale() const {
-				return compactForwardPartnerPropensity && !useRuleMonkey;
+				return compactForwardPartnerPropensity;
 			}
 			virtual CompactPartnerPool *getCompactPartnerPool() const {
 				return partnerPool;
@@ -275,7 +293,11 @@ namespace NFcore
 			virtual bool supportsDeferredMembershipUpdate() const {
 				return simpleMembership;
 			}
-			virtual double get_a() const;
+			void setLiveEnergyExpressions(
+					std::function<double()> phiExprFn,
+					std::function<double()> ea0ExprFn,
+					double ea0Val);
+			virtual void resetBaseRateFromSystemParamter();
 			virtual bool tryToAddAndReportChange(
 					Molecule *m, unsigned int reactantPos);
 			virtual bool tryToAddWithIndex(
@@ -305,13 +327,21 @@ namespace NFcore
 
 		private:
 			vector<EnergyPatternTerm> conditionalTerms;
+			vector<int> basePatternIndices;
 			vector<int> conditionComponentIndices;
+			vector<MoleculeType *> conditionPartnerTypes;
+			vector<int> conditionPartnerCompIndices;
+			vector<int> conditionPartnerEqClasses;
+			bool requiresPartnerCheck;
 			vector<std::uint64_t> conditionalComponentMasks;
 			bool componentMaskFastPath;
 			double baseEnergy;
 			double phi;
 			double RT;
 			bool isForward;
+			double staticEa0;
+			std::function<double()> phiExpression;
+			std::function<double()> ea0Expression;
 			bool simpleMembership;
 			bool compactFactorizedPropensity;
 			bool compactForwardPartnerPropensity;
@@ -337,6 +367,9 @@ namespace NFcore
 			bool tryToAddCompact(Molecule *m, unsigned int reactantPos,
 					int rxnIndex = -1);
 			void refreshCompactRateFactor();
+			void rebuildFactorCache();
+			bool conditionMatchesMolecule(Molecule *weightedMolecule,
+					unsigned int ci) const;
 
 			bool dependsOnEndpoint(MoleculeType *targetMoleculeType,
 					MoleculeType *changedMoleculeType,
@@ -378,6 +411,18 @@ namespace NFcore
 				if (r == (unsigned)DORreactantIndex1) return reactantTree1;
 				if (r == (unsigned)DORreactantIndex2) return reactantTree2;
 				return reactantLists[r]; }
+			virtual void markContextReactantsMayShareComplexes() {
+				for (unsigned int i = 0; i < n_reactants; ++i) {
+					if (!contextCountsPerComplex[i]) continue;
+					if (i == (unsigned)DORreactantIndex1) {
+						if (reactantTree1 != 0) reactantTree1->markMayShareComplexes();
+					} else if (i == (unsigned)DORreactantIndex2) {
+						if (reactantTree2 != 0) reactantTree2->markMayShareComplexes();
+					} else if (reactantLists[i] != 0) {
+						reactantLists[i]->markMayShareComplexes();
+					}
+				}
+			}
 
 			virtual void printDetails() const;
 			virtual void printFullDetails() const {};
@@ -392,9 +437,6 @@ namespace NFcore
 				virtual double exactRuleMonkey_a();
 
 		protected:
-			MappingSet **msPairBuffer;
-			mutable vector<pair<int, int> > validPairsBuffer;
-
 			virtual double evaluateLocalFunctions1(MappingSet *ms);
 			virtual double evaluateLocalFunctions2(MappingSet *ms);
 			// bngsim: as DORRxnClass's
@@ -405,8 +447,6 @@ namespace NFcore
 		protected:
 
 			virtual void pickMappingSets(double randNumber) const;
-
-			mutable vector<double> validWeightsBuffer;
 
 			ReactantList **reactantLists;
 			ReactantTree *reactantTree1;

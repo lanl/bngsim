@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <deque>
@@ -52,6 +54,8 @@ int TemplateMolecule::TotalTemplateMoleculeCount=0;
 int TemplateMolecule::s_disjointIterCount = 0;
 bool TemplateMolecule::s_inDisjointMatch = false;
 std::unordered_set<std::pair<TemplateMolecule*, Molecule*>, PairHasher> TemplateMolecule::s_failedMatchCache;
+bool TemplateMolecule::s_skipConnectedTo = false;
+vector<Molecule *> *TemplateMolecule::s_componentClaimedMols = nullptr;
 const int TemplateMolecule::MAX_DISJOINT_ITER;
 
 bool TemplateMolecule::s_enumerating = false;
@@ -92,6 +96,7 @@ TemplateMolecule::TemplateMolecule(MoleculeType * moleculeType){
 
 	this->n_bonds=0;
 	this->n_connectedTo=0;
+	this->patternHasConnectedTo=-1;
 	this->connectedTo=new TemplateMolecule*[n_connectedTo];
 	this->hasTraversedDownConnectedTo=new bool[n_connectedTo];
 	this->otherTemplateConnectedToIndex=new int[n_connectedTo];
@@ -131,6 +136,7 @@ TemplateMolecule::TemplateMolecule(MoleculeType * moleculeType){
 
 	this->mappedTm = NULL;
 	this->compartment = NULL;
+	this->speciesCompartment = NULL;
 }
 
 
@@ -359,6 +365,68 @@ void TemplateMolecule::addComponentExclusion(const string& cName, int stateValue
 	compIsAlwaysMapped[compIndex]=true;
 }
 
+void TemplateMolecule::addBondExclusion(
+		const string& cName, MoleculeType *partnerType,
+		const string& partnerCompName,
+		const vector<pair<string, string> >& partnerStates,
+		Compartment *partnerCompartment) {
+	if(moleculeType->isEquivalentComponent(cName)) {
+		printErrorAndExit("Cannot add bond exclusion of a symmetric component with addBondExclusion() function.");
+	}
+	BondExclusion excl;
+	excl.compIndex = moleculeType->getCompIndexFromName(cName);
+	excl.partnerType = partnerType;
+	excl.partnerCompIndex = -1;
+	excl.partnerEqClass = -1;
+	excl.partnerCompartment = partnerCompartment;
+	if (partnerType != 0 && !partnerCompName.empty()) {
+		if (partnerType->isEquivalentComponent(partnerCompName)) {
+			excl.partnerEqClass = partnerType->getEquivalencyClassNumber(partnerCompName);
+		} else {
+			excl.partnerCompIndex = partnerType->getCompIndexFromName(partnerCompName);
+		}
+	}
+	if (partnerType != 0) {
+		for (size_t i = 0; i < partnerStates.size(); ++i) {
+			if (partnerType->isEquivalentComponent(partnerStates[i].first)) {
+				printErrorAndExit("Cannot add bond exclusion with symmetric partner component state in addBondExclusion() function.");
+			}
+			int pCompIdx = partnerType->getCompIndexFromName(partnerStates[i].first);
+			int pStateVal = partnerType->getStateValueFromName(pCompIdx, partnerStates[i].second);
+			excl.partnerStates.push_back(make_pair(pCompIdx, pStateVal));
+		}
+	}
+	bondExclusions.push_back(excl);
+	compIsAlwaysMapped[excl.compIndex] = true;
+}
+
+bool TemplateMolecule::matchesBondExclusions(Molecule *m) const {
+	for (size_t i = 0; i < bondExclusions.size(); ++i) {
+		const BondExclusion &excl = bondExclusions[i];
+		if (!m->isBindingSiteBonded(excl.compIndex)) continue;
+		Molecule *partner = m->getBondedMolecule(excl.compIndex);
+		if (partner == 0) continue;
+		if (excl.partnerType != 0 && partner->getMoleculeType() != excl.partnerType) continue;
+		if (excl.partnerCompartment != 0 && partner->getCompartment() != excl.partnerCompartment) continue;
+		int bondedSiteIdx = m->getBondedMoleculeBindingSiteIndex(excl.compIndex);
+		if (excl.partnerCompIndex >= 0 && bondedSiteIdx != excl.partnerCompIndex) continue;
+		if (excl.partnerEqClass >= 0) {
+			if (!partner->getMoleculeType()->isEquivalentComponent(bondedSiteIdx) ||
+					partner->getMoleculeType()->getEquivalenceClassNumber(bondedSiteIdx) != excl.partnerEqClass)
+				continue;
+		}
+		bool allStatesMatch = true;
+		for (size_t j = 0; j < excl.partnerStates.size(); ++j) {
+			if (partner->getComponentState(excl.partnerStates[j].first) != excl.partnerStates[j].second) {
+				allStatesMatch = false;
+				break;
+			}
+		}
+		if (allStatesMatch) return false;
+	}
+	return true;
+}
+
 void TemplateMolecule::clearConnectedTo()
 {
 	delete [] connectedTo;
@@ -366,6 +434,9 @@ void TemplateMolecule::clearConnectedTo()
 	delete [] otherTemplateConnectedToIndex;
 	delete [] connectedToHasRxnCenter;
 	this->n_connectedTo=0;
+	this->patternHasConnectedTo=-1;
+	this->patternComponents.clear();
+	this->patternClaimedScratch.clear();
 	this->connectedTo=new TemplateMolecule*[n_connectedTo];
 	this->hasTraversedDownConnectedTo=new bool[n_connectedTo];
 	this->otherTemplateConnectedToIndex=new int[n_connectedTo];
@@ -886,6 +957,137 @@ bool TemplateMolecule::compare(Molecule *m)
 	//return compare(m,0,0,false);
 }
 
+int TemplateMolecule::countMatches(Molecule *m, const list<Molecule *> *knownComplexMembers)
+{
+	if (m == nullptr || !m->isAlive() || m->getMoleculeType() != this->moleculeType) {
+		return 0;
+	}
+
+	// Fast path: single-molecule template with no connectedTo or bonds.
+	if (this->n_connectedTo == 0 && this->n_bonds == 0 && this->n_symComps == 0) {
+		return compare(m) ? 1 : 0;
+	}
+
+	// bngsim: how to count the pattern does not change once it is built, so
+	// it is worked out on the first call: compare() for a pattern without "."
+	// or with one bonded component, otherwise an embedding of each bonded
+	// component in turn.  Walking the pattern and splitting it into components
+	// on every call allocated on every molecule an observable counts: a local
+	// function that reads such an observable on a large complex then took most
+	// of a run, and an observable such as Rec.Rec a quarter of one.
+	if (this->patternHasConnectedTo == 0) {
+		return compare(m) ? 1 : 0;
+	}
+	if (this->patternHasConnectedTo < 0) {
+		vector<TemplateMolecule *> allTms;
+		TemplateMolecule::traverse(this, allTms, TemplateMolecule::FIND_ALL);
+		bool anyConnectedTo = false;
+		for (TemplateMolecule *tm : allTms) {
+			if (tm != nullptr && tm->getN_connectedTo() > 0) {
+				anyConnectedTo = true;
+				break;
+			}
+		}
+		patternComponents.clear();
+		if (anyConnectedTo) {
+			// Partition the pattern into its bonded components (ignoring connectedTo edges).
+			std::unordered_set<TemplateMolecule *> visitedTms;
+			auto addComponentFrom = [&](TemplateMolecule *seed) {
+				vector<TemplateMolecule *> comp;
+				TemplateMolecule::traverse(seed, comp, TemplateMolecule::SKIP_CONNECTED_TO);
+				for (TemplateMolecule *tm : comp) visitedTms.insert(tm);
+				patternComponents.push_back(std::move(comp));
+			};
+			addComponentFrom(this);
+			for (TemplateMolecule *tm : allTms) {
+				if (tm == nullptr || visitedTms.count(tm) != 0) continue;
+				addComponentFrom(tm);
+			}
+		}
+		if (patternComponents.size() <= 1) {
+			patternComponents.clear();
+			this->patternHasConnectedTo = 0;
+			return compare(m) ? 1 : 0;
+		}
+		patternClaimedScratch.assign(patternComponents.size(), vector<Molecule *>());
+		this->patternHasConnectedTo = 1;
+	}
+
+	struct SkipConnectedToGuard {
+		bool prevSkip;
+		vector<Molecule *> *prevClaimed;
+		SkipConnectedToGuard()
+			: prevSkip(TemplateMolecule::s_skipConnectedTo),
+			  prevClaimed(TemplateMolecule::s_componentClaimedMols) {
+			TemplateMolecule::s_skipConnectedTo = true;
+		}
+		~SkipConnectedToGuard() {
+			TemplateMolecule::s_skipConnectedTo = prevSkip;
+			TemplateMolecule::s_componentClaimedMols = prevClaimed;
+		}
+	} guard;
+
+	vector<Molecule *> &claimed0 = patternClaimedScratch[0];
+	if (!matchPatternComponent(patternComponents[0], m, claimed0)) {
+		return 0;
+	}
+
+	list<Molecule *> localComplexMols;
+	const list<Molecule *> *complexMolsPtr = knownComplexMembers;
+	if (complexMolsPtr == nullptr) {
+		System *sys = m->getMoleculeType()->getSystem();
+		if (sys != nullptr && sys->isUsingComplex() && m->getComplex() != nullptr) {
+			complexMolsPtr = &(m->getComplex()->complexMembers);
+		} else {
+			m->traverseBondedNeighborhood(localComplexMols, ReactionClass::NO_LIMIT);
+			complexMolsPtr = &localComplexMols;
+		}
+	}
+
+	int totalEmbeddings = countComponentEmbeddings(1, *complexMolsPtr);
+
+	for (Molecule *cm : claimed0) cm->isMatchedTo = 0;
+	return totalEmbeddings;
+}
+
+bool TemplateMolecule::matchPatternComponent(const vector<TemplateMolecule *> &comp,
+		Molecule *startMol, vector<Molecule *> &claimed)
+{
+	claimed.clear();
+	if (startMol == nullptr || !startMol->isAlive() || startMol->isMatchedTo != 0) {
+		return false;
+	}
+	TemplateMolecule::s_componentClaimedMols = &claimed;
+	bool ok = comp[0]->compareImpl(startMol, 0, 0, true, 0);
+	TemplateMolecule::s_componentClaimedMols = nullptr;
+	if (!ok) {
+		for (Molecule *cm : claimed) cm->isMatchedTo = 0;
+		for (TemplateMolecule *tm : comp) tm->clearTemplateOnly();
+		claimed.clear();
+		return false;
+	}
+	return true;
+}
+
+int TemplateMolecule::countComponentEmbeddings(size_t compIdx, const list<Molecule *> &mols)
+{
+	if (compIdx == patternComponents.size()) {
+		return 1;
+	}
+	const vector<TemplateMolecule *> &comp = patternComponents[compIdx];
+	MoleculeType *targetType = comp[0]->getMoleculeType();
+	vector<Molecule *> &claimed = patternClaimedScratch[compIdx];
+	int total = 0;
+	for (Molecule *cand : mols) {
+		if (cand == nullptr || !cand->isAlive() || cand->isMatchedTo != 0) continue;
+		if (cand->getMoleculeType() != targetType) continue;
+		if (!matchPatternComponent(comp, cand, claimed)) continue;
+		total += countComponentEmbeddings(compIdx + 1, mols);
+		for (Molecule *cm : claimed) cm->isMatchedTo = 0;
+	}
+	return total;
+}
+
 
 
 
@@ -1153,6 +1355,9 @@ bool TemplateMolecule::checkBasicComponents(Molecule *m) {
 		if(!m->isBindingSiteBonded(occupiedComps[c])) {
 			return false;
 		}
+	}
+	if (!bondExclusions.empty() && !matchesBondExclusions(m)) {
+		return false;
 	}
 
 	return true;
@@ -1543,6 +1748,16 @@ void TemplateMolecule::mapMolecule(Molecule *m, MappingSet *ms, vector<MappingSe
 
 }
 
+// A failed nested connected-to match releases only the molecules that it (or
+// the matches below it) claimed: the ones in its candidate list, which held
+// no claim when the list was built.  Claims made by the outer matches stay,
+// so the outer match cannot hand the same molecule to two pattern molecules.
+static void releaseMatchesFrom(const vector <Molecule *> &molList) {
+	for(vector<Molecule*>::const_iterator it=molList.begin(); it!=molList.end(); ++it) {
+		(*it)->isMatchedTo=0;
+	}
+}
+
 bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, bool head) {
 	//Check connected-to molecules
 	if(n_connectedTo>0) {
@@ -1591,6 +1806,8 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 						for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
 							(*clrIt)->isMatchedTo=0;
 						}
+					} else {
+						releaseMatchesFrom(molList);
 					}
 					return false;
 				}
@@ -1643,6 +1860,8 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 					for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
 						(*clrIt)->isMatchedTo=0;
 					}
+				} else {
+					releaseMatchesFrom(molList);
 				}
 				return false;
 			}
@@ -1653,8 +1872,15 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 			rc->removeMappingSet(lastMappingSets.at(lastMappingSets.size()-1)->getId());
 		}
 
-		for(molIter=molList.begin(); molIter!=molList.end(); molIter++) {
-			(*molIter)->isMatchedTo=0;
+		// Only the outermost disjoint match releases the molecules its
+		// connected-to templates claimed.  A nested match keeps them claimed so
+		// that a later connected-to template of an outer match cannot map the
+		// same molecule again (two pattern molecules must map to two distinct
+		// molecules); the outermost match clears them when it finishes.
+		if(head) {
+			for(molIter=molList.begin(); molIter!=molList.end(); molIter++) {
+				(*molIter)->isMatchedTo=0;
+			}
 		}
 		
 	}
@@ -1663,17 +1889,48 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
 
 bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet)
 {
-	// bngsim: no profiler scope here (RuleWorld/nfsim#177). This is the
-	// innermost, recursive matching call, and the two scopes upstream opens
-	// cost about a tenth of a run with profiling off.
+	// Fast path when no reaction is being profiled (#177): avoid per-call
+	// System lookup and profiler RAII scopes in the hot recursive matcher.
+#if defined(__GNUC__) || defined(__clang__)
+	if (__builtin_expect(NFsimProfile::hasAnyActiveReaction(), 0)) {
+#else
+	if (NFsimProfile::hasAnyActiveReaction()) {
+#endif
+		return compareProfiled(m, rc, ms, holdMolClearToEnd, symmetricMappingSet);
+	}
+	return compareImpl(m, rc, ms, holdMolClearToEnd, symmetricMappingSet);
+}
+
+bool TemplateMolecule::compareProfiled(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet)
+{
+	System *profileSystem = 0;
+	if (m != 0 && m->getMoleculeType() != 0)
+		profileSystem = m->getMoleculeType()->getSystem();
+	ProfileConnectivityScope profileConnectivityScope(
+		profileSystem, PROFILE_CONNECTIVITY_MATCHING);
+	struct ProfileCompareScope {
+		System *system;
+		bool enabled;
+		ProfileCompareScope(System *s) : system(s), enabled(false) {
+			enabled = system != 0 && system->isProfileReactionActive();
+			if (enabled) system->beginProfileTemplateCompare();
+		}
+		~ProfileCompareScope() {
+			if (enabled) system->endProfileTemplateCompare();
+		}
+	} profileCompareScope(profileSystem);
+
+	return compareImpl(m, rc, ms, holdMolClearToEnd, symmetricMappingSet);
+}
+
+bool TemplateMolecule::compareImpl(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet)
+{
 
 	// Track if we're in a nested disjoint match to prevent counter reset
-	bool head = false;
 	bool isRealHead = false;  // True only for the outermost disjoint pattern
 
-	if(this->n_connectedTo>0) {
+	if(!s_skipConnectedTo && this->n_connectedTo>0) {
 		holdMolClearToEnd = true;
-		head = true;
 		// Only set isRealHead if we're not already in a disjoint match
 		if(!s_inDisjointMatch) {
 			isRealHead = true;
@@ -1681,6 +1938,8 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 			s_disjointIterCount = 0;
 			s_failedMatchCache.clear();
 		}
+	} else if(s_skipConnectedTo) {
+		holdMolClearToEnd = true;
 	}
 
 	// Local RAII-style guard to ensure s_inDisjointMatch is ALWAYS reset on exit
@@ -1718,6 +1977,13 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 		}
 	}
 
+	// Check species-level compartment constraint (@C: prefix)
+	if (this->speciesCompartment != NULL) {
+		if (m->getSpeciesCompartment() != this->speciesCompartment) {
+			clear(); return false;
+		}
+	}
+
 
 	if(!checkBasicComponents(m)) {
 		clear(); return false;
@@ -1726,6 +1992,9 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 	//Good, good - everything matches so let's set our match molecule
 	matchMolecule = m;
 	m->isMatchedTo=this;
+	if(s_componentClaimedMols != nullptr) {
+		s_componentClaimedMols->push_back(m);
+	}
 
 	if(!checkBonds(m, rc, ms, holdMolClearToEnd)) {
 		clear(); return false;
@@ -1748,7 +2017,7 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 
 	mapMolecule(m, ms, symmetricMappingSet);
 
-	if(!checkConnectedMolecules(m, rc, ms, holdMolClearToEnd, head)) {
+	if(!s_skipConnectedTo && !checkConnectedMolecules(m, rc, ms, holdMolClearToEnd, isRealHead)) {
 		clear(); return false;
 	}
 
@@ -1757,7 +2026,7 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
 
 
 	if(holdMolClearToEnd) {
-		if(head) {
+		if(isRealHead) {
 			// clear out anything that is dangling
 			KeptVector <Molecule *> keptMolList;
 			vector <Molecule *> &molList = keptMolList.get();
@@ -1863,6 +2132,11 @@ bool TemplateMolecule::isTemplateCompatible(TemplateMolecule * tm) {
 	// Check for compartment compatibility
 	if (this->compartment != NULL && tm->compartment != NULL) {
 		if (this->compartment != tm->compartment) {
+			return false;
+		}
+	}
+	if (this->speciesCompartment != NULL && tm->speciesCompartment != NULL) {
+		if (this->speciesCompartment != tm->speciesCompartment) {
 			return false;
 		}
 	}
@@ -1996,10 +2270,12 @@ bool TemplateMolecule::sharesSpecifiedComponentWith(TemplateMolecule *tm) {
 	// connected to every compatible template.
 	bool thisSpecified = n_emptyComps > 0 || n_occupiedComps > 0
 			|| n_bonds > 0 || n_compStateConstraint > 0
-			|| n_compStateExclusion > 0 || n_symComps > 0;
+			|| n_compStateExclusion > 0 || n_symComps > 0
+			|| !bondExclusions.empty();
 	bool otherSpecified = tm->n_emptyComps > 0 || tm->n_occupiedComps > 0
 			|| tm->n_bonds > 0 || tm->n_compStateConstraint > 0
-			|| tm->n_compStateExclusion > 0 || tm->n_symComps > 0;
+			|| tm->n_compStateExclusion > 0 || tm->n_symComps > 0
+			|| !tm->bondExclusions.empty();
 	if (!thisSpecified || !otherSpecified) return true;
 
 	// Symmetric sites expand to whole equivalency classes; resolving exact
@@ -2020,6 +2296,8 @@ bool TemplateMolecule::sharesSpecifiedComponentWith(TemplateMolecule *tm) {
 		if (tm->isMoleculeTypeAndComponentPresent(moleculeType, compStateConstraint_Comp[i])) return true;
 	for (int i=0; i<n_compStateExclusion; i++)
 		if (tm->isMoleculeTypeAndComponentPresent(moleculeType, compStateExclusion_Comp[i])) return true;
+	for (size_t i=0; i<bondExclusions.size(); i++)
+		if (tm->isMoleculeTypeAndComponentPresent(moleculeType, bondExclusions[i].compIndex)) return true;
 	return false;
 }
 
@@ -2314,6 +2592,7 @@ bool TemplateMolecule::checkSymmetry(TemplateMolecule *tm1, TemplateMolecule *tm
 	if(tm1->n_occupiedComps != tm2->n_occupiedComps) return false;
 	if(tm1->n_symComps != tm2->n_symComps) return false;
 	if(tm1->n_bonds != tm2->n_bonds) return false;
+	if(tm1->bondExclusions.size() != tm2->bondExclusions.size()) return false;
 
 
 	// now make sure that for each of those basic states, we can map every single one correctly
@@ -2326,6 +2605,17 @@ bool TemplateMolecule::checkSymmetry(TemplateMolecule *tm1, TemplateMolecule *tm
 	if (!checkMapping(tm2->n_compStateExclusion, [&](int i, int j) {
 		return tm1->compStateExclusion_Comp[i] == tm2->compStateExclusion_Comp[j] &&
 		       tm1->compStateExclusion_Exclusion[i] == tm2->compStateExclusion_Exclusion[j];
+	})) return false;
+
+	if (!checkMapping(static_cast<int>(tm2->bondExclusions.size()), [&](int i, int j) {
+		const BondExclusion &a = tm1->bondExclusions[static_cast<size_t>(i)];
+		const BondExclusion &b = tm2->bondExclusions[static_cast<size_t>(j)];
+		return a.compIndex == b.compIndex &&
+		       a.partnerType == b.partnerType &&
+		       a.partnerCompIndex == b.partnerCompIndex &&
+		       a.partnerEqClass == b.partnerEqClass &&
+		       a.partnerCompartment == b.partnerCompartment &&
+		       a.partnerStates == b.partnerStates;
 	})) return false;
 
 	////////////////////////////////////////////////////////////////////////
@@ -2474,6 +2764,9 @@ bool TemplateMolecule::isMoleculeTypeAndComponentPresent(MoleculeType * mt, int 
 	for(int i=0; i<n_compStateExclusion; i++) {
 		if (this->compStateExclusion_Comp[i] == cIndex) return true;
 	}
+	for(size_t i=0; i<bondExclusions.size(); i++) {
+		if (this->bondExclusions[i].compIndex == cIndex) return true;
+	}
 	for(int c=0; c<n_symComps; c++) {
 		int *molEqComp; int n_molEqComp=0;
 		moleculeType->getEquivalencyClass(molEqComp, n_molEqComp, this->symCompName[c]);
@@ -2483,4 +2776,48 @@ bool TemplateMolecule::isMoleculeTypeAndComponentPresent(MoleculeType * mt, int 
 	}
 	
 	return false;
+}
+
+bool TemplateMolecule::hasIdenticalSingleMoleculePattern(const TemplateMolecule *other) const {
+	if (other == 0) return false;
+	if (this->moleculeType != other->moleculeType) return false;
+	if (this->compartment != other->compartment) return false;
+	if (this->n_bonds != 0 || other->n_bonds != 0) return false;
+	if (this->n_symComps != 0 || other->n_symComps != 0) return false;
+	if (this->n_connectedTo != 0 || other->n_connectedTo != 0) return false;
+
+	auto sameIntSet = [](const int *a, int na, const int *b, int nb) {
+		std::vector<int> va(a, a + na);
+		std::vector<int> vb(b, b + nb);
+		std::sort(va.begin(), va.end());
+		va.erase(std::unique(va.begin(), va.end()), va.end());
+		std::sort(vb.begin(), vb.end());
+		vb.erase(std::unique(vb.begin(), vb.end()), vb.end());
+		return va == vb;
+	};
+	auto samePairSet = [](const int *a1, const int *a2, int na,
+	                      const int *b1, const int *b2, int nb) {
+		std::vector<std::pair<int, int> > va;
+		va.reserve(na);
+		for (int i = 0; i < na; ++i) va.push_back(std::make_pair(a1[i], a2[i]));
+		std::vector<std::pair<int, int> > vb;
+		vb.reserve(nb);
+		for (int i = 0; i < nb; ++i) vb.push_back(std::make_pair(b1[i], b2[i]));
+		std::sort(va.begin(), va.end());
+		va.erase(std::unique(va.begin(), va.end()), va.end());
+		std::sort(vb.begin(), vb.end());
+		vb.erase(std::unique(vb.begin(), vb.end()), vb.end());
+		return va == vb;
+	};
+
+	if (!sameIntSet(this->emptyComps, this->n_emptyComps,
+	                other->emptyComps, other->n_emptyComps)) return false;
+	if (!sameIntSet(this->occupiedComps, this->n_occupiedComps,
+	                other->occupiedComps, other->n_occupiedComps)) return false;
+	if (!samePairSet(this->compStateConstraint_Comp, this->compStateConstraint_Constraint, this->n_compStateConstraint,
+	                 other->compStateConstraint_Comp, other->compStateConstraint_Constraint, other->n_compStateConstraint)) return false;
+	if (!samePairSet(this->compStateExclusion_Comp, this->compStateExclusion_Exclusion, this->n_compStateExclusion,
+	                 other->compStateExclusion_Comp, other->compStateExclusion_Exclusion, other->n_compStateExclusion)) return false;
+
+	return true;
 }

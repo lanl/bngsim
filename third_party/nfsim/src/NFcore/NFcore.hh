@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <set>
 #include <cstdint>
+#include <functional>
 // Include various NFsim classes from other files
 #include "../NFscheduler/NFstream.h"
 #include "../NFutil/NFutil.hh"
@@ -496,10 +497,15 @@ namespace NFcore
 			
 			/* Compartment management for cBNGL */
 			Compartment * getCompartment(string id) const;
+			Compartment * getInsideCompartment(Compartment *surface) const;
 			void addCompartment(Compartment* comp);
 			bool hasStaticUnitSizedCompartments() const;
 			int getNumCompartments() const { return compartments.size(); }
 			Compartment * getDefaultCompartment() const;  // For backwards compatibility
+			void setHasSpeciesCompartmentPatterns(bool val) { hasSpeciesCompartmentPatternsFlag = val; }
+			bool hasSpeciesCompartmentPatterns() const { return hasSpeciesCompartmentPatternsFlag; }
+			/* bngsim: true once a 2-D compartment is added (compartments are added at load) */
+			bool hasSurfaceCompartment() const { return hasSurfaceCompartmentFlag; }
 
 			/* Energy-based BNG (eBNGL) support */
 			void setEnergyFunction(EnergyFunction *ef) { energyFunction = ef; }
@@ -695,6 +701,14 @@ namespace NFcore
 			 * new selector, comes before the next reaction is selected. */
 			void dropDeferredFiringPropensityUpdates();
 
+			/* Complex topology generation counter: incremented whenever complexes
+			 * merge or split, invalidating cached distinct-complex counts (#156)
+			 * and triggering propensity updates for pure-context per-complex rules
+			 * after distant splits/joins (#116 part 1). */
+			uint64_t getComplexTopologyGeneration() const { return complexTopologyGeneration; }
+			void notifyComplexTopologyChanged() { ++complexTopologyGeneration; }
+			void updateComplexCountDependentReactions();
+
 
 
 
@@ -796,15 +810,9 @@ namespace NFcore
 			void equilibrate(double duration);
 			void equilibrate(double duration, int statusReports);
 
-			/* Puts each fixed species back at its count. ReactionClass::fire
-			 * calls replenishFixedSpeciesInFiring() before it computes the
-			 * rates it held, so that none is computed with a fixed species off
-			 * its count; it returns true when it added or took out a molecule.
-			 * replenishFixedSpecies(), called after each firing, then only
-			 * sums the propensities afresh, as it always did after a change,
-			 * and does not scan the molecules a second time. */
-			bool replenishFixedSpeciesInFiring();
+			/* replenishes the system counts of fixed species molecules */
 			void replenishFixedSpecies();
+			bool replenishFixedSpeciesInFiring();
 
 
 			//For moleculeTypes to do a quick lookup and see where a particular reaction
@@ -819,6 +827,7 @@ namespace NFcore
 			void addParameter(const string& name,double value);
 			double getParameter(const string& name);
 			double* getParameterPtr(const string& name);
+			const map<string, double>& getParameterMap() const { return paramMap; }
 			void setParameter(const string& name, double value);
 			bool setCompartmentSizeParameter(const string& compartmentId, const string& parameterName);
 
@@ -1061,7 +1070,7 @@ namespace NFcore
 			// NETGEN -- is this needed?
 			bool useComplex;     /*!< sets whether or not to dynamically track complexes */
 			bool useBinaryOutput; /*!< set to true to turn on binary output of data */
-			bool evaluateComplexScopedLocalFunctions; /*!< set to true to turn on enable complex-scoped local functions */
+			bool evaluateComplexScopedLocalFunctions = true; /*!< set to true to turn on enable complex-scoped local functions */
 			int universalTraversalLimit; /*!< sets depth to traverse molecules when updating reactant lists */
 			bool onTheFlyObservables;    /*!< sets whether or not observables are calculated on the fly */
 		    bool outputGlobalFunctionValues; /*< set to true to output the value of all global functions at each output step */
@@ -1084,17 +1093,19 @@ namespace NFcore
 			double nextTimeTableFiring(double &hazardLeft, double tLim, double readEnd, double hmax);
 			bool advanceTimeTables(double tStop);
 		    bool anyRxnTagged; /*< sets whether any reaction is tagged for output when it fires */
-		    bool connectivityFlag; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
+		    bool connectivityFlag = false; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
 		    bool nfsimV1143Compatibility = false; /* Preserve NFsim v1.14.3 selector double-draw behavior */
 		    bool trackConnected = false; /* Whether to track connected reactions after each reaction firing. Useful for debugging */
 		    bool printConnected = false; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
 			bool outputMoleculeTypesFile; /* Output molecule types (default: false) */
 			bool outputRxnFiringCountsFile; /* Output reaction firing counts (default: false) */
 		    bool trackRxnNumber = false; /* Whether to track reaction numbers instead of names for minimizing file size */
-		    double lastRxnTime; /* Time when the last reaction was fired */
+		    double lastRxnTime = 0.0; /* Time when the last reaction was fired */
 			bool reactionTrackingEnabled = false; /* tells if reaction tracking is on, for rxnlog argument */
 
 			double numberPerQuantityUnit;  // 0.0 means unset (no conversion)
+			bool hasSpeciesCompartmentPatternsFlag;
+			bool hasSurfaceCompartmentFlag;
 
 		    int globalEventCounter;
 
@@ -1102,7 +1113,7 @@ namespace NFcore
 			
 			/* Compartments for cBNGL spatial models */
 			map<string, Compartment*> compartments;  // Map of compartment ID to Compartment object
-			mutable Compartment* defaultCompartment;  // Default compartment for backwards compatibility
+			mutable Compartment* defaultCompartment = nullptr;  // Default compartment for backwards compatibility
 
 			EnergyFunction *energyFunction;  /* Holds eBNGL energy patterns and expansion parameters */
 
@@ -1152,8 +1163,6 @@ namespace NFcore
 			///////////////////////////////////////////////////////////////////////////
 			// Properties of the system that update in time
 			double a_tot;        /*< the sum of all a's (propensities) of all reactions */
-			/* A firing put a fixed species back at its count (replenishFixedSpeciesInFiring()). */
-			bool fixedSpeciesReplenishedInFiring = false;
 			double current_time; /*< keeps track of the simulation time */
 			ReactionClass * nextReaction;  /*< keeps track of the next reaction to fire */
 			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
@@ -1217,6 +1226,8 @@ namespace NFcore
 			vector<DeferredCompactPartnerPoolUpdate>
 					deferredCompactPartnerPoolUpdates;
 			unsigned long long deferredMembershipUpdateGeneration = 0;
+			uint64_t complexTopologyGeneration = 1;
+			vector<ReactionClass *> complexCountDependentReactions;
 
 			// To look up connected reactions quickly
 			vector <vector <bool> > connectedReactions;
@@ -1321,6 +1332,13 @@ namespace NFcore
 			string getName() const { return name; };
 			int getTypeID() const { return type_id; };
 			System * getSystem() const { return system; };
+
+			/*! bngsim: the complex-topology generation of the last merge that
+			    moved a molecule of this type into another complex.  A list whose
+			    matches were each in a complex of their own stays so until such a
+			    merge (see ReactantList::mayShareComplexes()). */
+			void noteMergedAt(uint64_t topoGen) { lastMergeTopologyGen = topoGen; }
+			uint64_t getLastMergeTopologyGeneration() const { return lastMergeTopologyGen; }
 
 			//Function to access component information
 			int getNumOfComponents() const { return numOfComponents; };
@@ -1496,16 +1514,12 @@ namespace NFcore
 			void setUpLocalFunctionListForMolecules();
 
 			//Fixed Species methods
-			/* bngsim: a fixed ($) species is held as the species it is: the
-			 * free molecules of this type (in its compartment, if it names
-			 * one) whose components are in its states. A type may hold
-			 * several. Holding the type instead, as NFsim did, counted a
-			 * free molecule of the type in any state, so a rule that changed
-			 * the fixed species' state left it off its count, and a free
-			 * molecule in another state was taken out to make room. */
+			// A fixed ($) species is held as the species it is (free molecules
+			// of this type in its compartment and component states), matching
+			// BioNetGen/bng3 semantics. A type may hold several fixed species.
 			struct FixedSpecies {
-				// a state for each component; within an equivalency class
-				// the states are sorted, in the class's component order
+				// State for each component; within an equivalency class the
+				// states are sorted in the class's component order.
 				vector <int> states;
 				int count;
 				Compartment *compartment;
@@ -1513,15 +1527,14 @@ namespace NFcore
 			void addFixedSpecies(const vector <int> &states, int count, Compartment *comp = nullptr);
 			bool isFixed() const { return !fixedSpecies_.empty(); }
 			const vector <FixedSpecies> &getFixedSpecies() const { return fixedSpecies_; }
-			// true when mol is alive, bonded to nothing, in f's compartment
-			// (if f names one), and in f's states, the states of each
-			// equivalency class compared as a multiset
+			// True when mol is alive, unbonded, in f's compartment (if named),
+			// and in f's states (comparing each equivalency class as a multiset).
 			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
-			// hold each fixed species from now on at the count of its free
-			// molecules now: an edit of a running system, such as bngsim's
-			// add_species() or a restore of saved concentrations, sets the
-			// count held, as the network keeps a fixed species at a count an
-			// action sets
+			// bngsim: hold each fixed species from now on at the count of its
+			// free molecules now: an edit of a running system, such as
+			// bngsim's add_species() or a restore of saved concentrations,
+			// sets the count held, as the network keeps a fixed species at a
+			// count an action sets
 			void holdFixedSpeciesAtTheirCounts();
 
 		protected:
@@ -1539,6 +1552,7 @@ namespace NFcore
 			System *system;
 			string name;
 			int type_id;
+			uint64_t lastMergeTopologyGen = 0;  // bngsim, see noteMergedAt()
 
 			//keeps track of the key information about a MoleculeType - the component
 			int numOfComponents;
@@ -1663,6 +1677,7 @@ namespace NFcore
 			
 			/* Compartment accessors for cBNGL */
 			Compartment* getCompartment() const { return compartment; }
+			Compartment* getSpeciesCompartment() const;
 			void setCompartment(Compartment* comp);
 			string getCompartmentId() const;
 
@@ -2085,6 +2100,9 @@ namespace NFcore
 
 			MoleculeType *getMoleculeTypeOfReactantTemplate(int pos) const;
 			void setBaseRate(double newBaseRate,string newBaseRateName);
+			void setBaseRateExpression(std::function<double()> expression) {
+				baseRateExpression = std::move(expression);
+			}
 			virtual void resetBaseRateFromSystemParamter();
 			void applyZeroOrderVolumeScaling(Compartment* productCompartment);
 			void refreshZeroOrderVolumeFactor();
@@ -2287,6 +2305,7 @@ namespace NFcore
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const = 0;
 			virtual void printFullDetails() const = 0;
 
+			TransformationSet *getTransformationSet() const { return transformationSet; }
 			void setMatchOnce(unsigned int reactantIndex, bool val) {
 				if (reactantIndex < n_reactants) matchOncePerReactant[reactantIndex] = val;
 			}
@@ -2299,6 +2318,13 @@ namespace NFcore
 			bool getCountsPerComplex(unsigned int reactantIndex) const {
 				return (reactantIndex < n_reactants) ? contextCountsPerComplex[reactantIndex] : false;
 			}
+			bool hasContextPerComplexReactant() const {
+				for (unsigned int i = 0; i < n_reactants; ++i) {
+					if (contextCountsPerComplex[i]) return true;
+				}
+				return false;
+			}
+			virtual void markContextReactantsMayShareComplexes() {}
 
 			/* How many of this reaction's matches for reactant `reactantIndex`
 			 * lie in the complex that holds molecule m; see deletesWholeComplex. */
@@ -2323,6 +2349,12 @@ namespace NFcore
 			 * complex the rate of one match only when the rate law is linear in
 			 * the reactant's count; a Michaelis-Menten law is not. */
 			virtual bool canThinToOncePerComplex() const { return true; }
+
+			/* Whether update_a() multiplies volumeConversionFactor directly rather
+			 * than folding reactant compartment conversion into baseRate. */
+			virtual bool appliesVolumeConversionFactor() const {
+				return reactionType == OBS_DEPENDENT_RXN;
+			}
 
 
 			void setRxnId(int rxnId) { this->rxnId = rxnId; };
@@ -2399,6 +2431,7 @@ namespace NFcore
 
 			double baseRate;
 			string baseRateParameterName;
+			std::function<double()> baseRateExpression;
 			Compartment* zeroOrderCompartment = 0;
 			bool zeroOrderVolumeScaling = false;
 			double zeroOrderUnscaledBaseRate = 0.0;

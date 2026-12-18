@@ -1,14 +1,14 @@
-From 4a663609551b13b636ded5a2347e341fd9a2c765 Mon Sep 17 00:00:00 2001
+From 1042e3f009ecbfced0e220852fa5afb95e3c1634 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 15 May 2026 15:01:57 -0600
-Subject: [PATCH 02/18] bngsim: throw when molecule limit is exceeded
+Subject: [PATCH 02/24] bngsim: throw when molecule limit is exceeded
 
 ---
  src/NFcore/moleculeLists/moleculeList.cpp | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/src/NFcore/moleculeLists/moleculeList.cpp b/src/NFcore/moleculeLists/moleculeList.cpp
-index 3570f9d..8259f3d 100644
+index 3570f9d3..8259f3d9 100644
 --- a/src/NFcore/moleculeLists/moleculeList.cpp
 +++ b/src/NFcore/moleculeLists/moleculeList.cpp
 @@ -1,4 +1,5 @@
@@ -28,5 +28,5 @@ index 3570f9d..8259f3d 100644
  
  		//Copy everything over to new arrays that are double the size
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 
