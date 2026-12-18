@@ -614,6 +614,71 @@ def test_clock_set_by_another_event_after_its_crossing_2383(c0, rate, th, d, wan
     assert res.species["A"][-1] == want
 
 
+@pytest.mark.parametrize(
+    ("e1", "want"),
+    [
+        ("E1: at (c >= p): A = A*2\n", [6.0, 6.0]),
+        # Main dropped the execution where E2 fired at the leg's start.
+        ("E1: at 0.5 after (c >= p), persistent=false: A = A*2\n", [3.0, 6.0]),
+    ],
+    ids=["immediate", "delayed"],
+)
+@pytest.mark.parametrize(("c0", "rate", "th"), [(1.3, 1.0, 5.0), (1.0, 0.01, 3.0)])
+def test_clock_trigger_holds_where_another_event_fires_at_a_legs_start_2383(
+    e1, want, c0, rate, th
+):
+    """The run is split at the crossing, and E2 fires where the second leg
+    starts, on a switch set between legs: E1's trigger holds there."""
+    model, tc = _plain("q = 0\n" + e1 + "E2: at (q > 0.5): B = B + 1\n", c0, rate, th)
+    sim = _held(model)
+    got = [sim.run(sample_times=[0.0, tc], rtol=1e-10, atol=1e-12).species["A"][-1]]
+    model.set_param("q", 1.0)
+    res = sim.run(sample_times=[tc, tc + 2], start="live", rtol=1e-10, atol=1e-12)
+    got.append(res.species["A"][-1])
+    assert (got, res.species["B"][-1]) == (want, 1.0)
+
+
+@pytest.mark.parametrize(("c0", "rate"), [(1.0, 1.0), (1.0, 0.5)])
+def test_clock_set_a_rounding_short_where_a_delayed_execution_is_applied_2383(c0, rate):
+    """E2 fires first at the instant E1's delayed execution is applied, and
+    sets the clock a rounding short of the threshold: the trigger holds, and
+    the execution is applied."""
+    t_apply = (3.0 - c0) / rate + 0.5
+    events = (
+        "E1: at 0.5 after (c >= p), priority=0, persistent=false: A = A*2\n"
+        f"E2: at (time >= {t_apply!r}), priority=10: c = p - 1e-15\n"
+    )
+    model, tc = _plain(events, c0, rate, 3.0)
+    res = _held(model).run(sample_times=[0.0, 2 * tc + 1], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][-1] == 6.0
+
+
+def test_clock_trigger_on_two_clocks_reads_a_threshold_set_between_legs_2383():
+    """A trigger that reads a fast clock and a slow one: the probe carries
+    each by no more than its own rounding, so a threshold raised by 1e-12 is
+    read as set, not as the slow clock's rounding."""
+    events = "species d; d = 1; kd = 1e-6\nJ2: -> d; kd\nE1: at (c >= p && d >= 0): A = A*2\n"
+    model, _ = _plain(events, 1.0, 1.0, 3.0)
+    sim = _held(model)
+    got = [sim.run(sample_times=[0.0, 2.0], rtol=1e-10, atol=1e-12).species["A"][-1]]
+    model.set_param("p", 3.0 + 1e-12)
+    got.append(
+        sim.run(sample_times=[2.0, 6.0], start="live", rtol=1e-10, atol=1e-12).species["A"][-1]
+    )
+    assert got == [6.0, 12.0]
+
+
+@pytest.mark.parametrize(("c0", "rate", "th"), [(1.0, 0.01, 3.0), (0.0, 7.3, 0.7)])
+def test_assignment_reads_the_clock_where_its_trigger_was_probed_2383(c0, rate, th):
+    """E2's assignment reads the clock at the instant where E1's trigger was
+    probed a rounding on: it reads the clock as integrated, as the row does."""
+    model, tc = _plain("E1: at (c >= p): A = A*2\nE2: at (time > {tc!r}): B = c\n", c0, rate, th)
+    nx = math.nextafter(tc, math.inf)
+    res = _held(model).run(sample_times=[0.0, nx, 2 * tc + 1], rtol=1e-10, atol=1e-12)
+    assert res.species["B"][1] == res.species["c"][1]
+    assert res.species["A"][-1] == 6.0
+
+
 def test_clock_trigger_fires_once_where_another_event_fires_after_it_with_columns_2383():
     """The same in a run with sensitivity columns."""
     model, tc = _plain(_RATE_AT_CROSSING, 1.3, 1.0, 5.0)

@@ -11697,11 +11697,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // move on along their rates by one instant's rounding of each
     // (one_switch_instant's reach): no further than the furthest any of them
     // can stand from where the schedule has it. False where none of them
-    // moves, or the trigger is held false at its start.
+    // moves.
     bool short_of_taken_crossing(int ei, double t, const double *x, bool held) {
         const auto ui = static_cast<std::size_t>(ei);
-        if (start_hold[ui] != 0 && t < start_hold_end_)
-            return false;
         auto &model = impl_.model;
         const auto &support = trigger_species_support_[ui];
         if (support.empty())
