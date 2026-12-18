@@ -303,6 +303,47 @@ def test_state_gated_clock_trigger_fires_once_across_legs_split_at_its_crossing_
     assert leg2.species["A"].tolist()[-1] == 6.0
 
 
+_NX = math.nextafter(2.0, math.inf)
+
+
+@pytest.mark.parametrize(
+    ("events", "splits"),
+    [
+        ("E1: at (c >= 3 && X > 1): A = A*2\nE2: at (c >= 3): k = 2", [0.0, 2.0, 4.0]),
+        ("E1: at (c > 3 && X > 1): A = A*2\nE2: at (c > 3): k = 2", [0.0, _NX, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2, k = 2*k", [0.0, 2.0, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2\nE2: at (time >= 2): k = 3", [0.0, 2.0, 4.0]),
+        ("E1: at (c >= 3 && X > 1): A = A*2", [0.0, 2.0, _NX, 5.0]),
+        ("E1: at (c >= 3 && X > 1 && time > 0.5): A = A*2\nE2: at (c >= 3): k = 3", [0.0, _NX]),
+        (
+            "E1: at (c > 3 && X > 1 && time > 0.5): A = A*2\nE2: at (c > 3): k = 3",
+            [0.0, math.nextafter(_NX, math.inf)],
+        ),
+    ],
+    ids=[
+        "twin_sets_rate",
+        "strict",
+        "itself",
+        "time_event",
+        "three_legs",
+        "run_ends",
+        "run_ends_strict",
+    ],
+)
+def test_state_gated_clock_trigger_fires_once_where_a_run_ends_at_its_fire_2375(events, splits):
+    """A leg, or the run, ends where E1 fires, or a double after: the replan
+    there, or the next leg, has no span of its own in which to see the
+    crossing again, and looks past the end for it."""
+    text = (
+        f"species X, A, c; X = 20; A = 3; c = 1; k = 1\nJ0: X -> ; 0.1*X\nJ1: -> c; k\n{events}\n"
+    )
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    for i, (a, b) in enumerate(zip(splits[:-1], splits[1:], strict=True)):
+        how = {"start": "live"} if i else {}
+        res = sim.run(sample_times=[a, b], rtol=1e-10, atol=1e-12, **how)
+    assert res.species["A"].tolist()[-1] == 6.0
+
+
 @pytest.mark.parametrize("gate", ["A > 4", "A == 5"])
 def test_state_gated_trigger_on_an_event_written_value_fires_inside_the_batch_2375(gate):
     """A, which only events write, is a clock at rate 0: ``A > 4`` is a slot,

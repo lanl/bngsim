@@ -799,15 +799,10 @@ class HeldEngine:
                 else:
                     del event_changes[t]
         if held_now:
-            for i, k in enumerate(trig):
-                ts = ev_times[ne + i]
-                t0 = ts[0] if ts else None
-                touch0 = t0 is not None and ev_touch[ne + i].get(t0, False)
-                after0 = _side_after(probe, k, t_start, t_end if t0 is None else t0)
-                if _keeps_its_side(
-                    start_branches[k], held_now.get(k), t0, touch0, after0, t_start, at
-                ):
-                    start_branches[k] = held_now[k]
+            sides = {k: start_branches[k] for k in trig}
+            self._keep_sides(live, y, t_start, t_end, check, sides, held_now, probe, at)
+            for k, v in sides.items():
+                start_branches[k] = v
             out.branches = start_branches
 
         # A fire moved a double past its crossing comes after another event that
@@ -878,7 +873,7 @@ class HeldEngine:
         its line starts (:meth:`_trigger_lines`): the trigger it is in is
         read at the instant, where the line's first stop after it is planned
         at step 7. It keeps the side it holds where that read is the
-        crossing just taken, seen again (:meth:`_trigger_firsts`)."""
+        crossing just taken, seen again (:meth:`_keep_sides`)."""
         rooted = self._rooted_slots
         want = frozenset(k for k in slots if k not in rooted)
         if not want:
@@ -916,7 +911,10 @@ class HeldEngine:
         out: dict[int, float] = {}
         trig = [k for k in slots if k in want and k in self._trigger_slots]
         if trig:
-            out.update(self._trigger_firsts(live, t_start, t_end, y, check, trig, probe, at))
+            out.update({k: probe(t_start, k) for k in trig})
+            self._keep_sides(
+                live, y, t_start, t_end, check, out, self._trigger_values(), probe, at
+            )
         for k in slots:
             if k not in want or k in out:
                 continue
@@ -958,34 +956,44 @@ class HeldEngine:
         core = self.model._core
         return {k: float(core.get_param(self.slots[k].name)) for k in self._trigger_slots}
 
-    def _trigger_firsts(
-        self, live, t_start, t_end, y, check, slots, probe, at
-    ) -> dict[int, float]:
-        """Each trigger slot of ``slots`` at ``t_start``, where an event that
-        fired there moved it (G7 step 4): its comparison's side there, unless
-        the comparison is back on the side the slot holds at once, the
-        crossing the run has just taken seen again from the integrated clock
-        (:func:`_keeps_its_side`), where it keeps that side."""
-        out = {k: probe(t_start, k) for k in slots}
-        held_now = self._trigger_values()
-        doubt = [k for k in slots if out[k] != held_now.get(k)]
+    def _keep_sides(self, live, y, t_start, t_end, check, sides, held_now, probe, at) -> None:
+        """Keep in ``sides``, each trigger slot's side read at ``t_start``,
+        the side the slot holds (``held_now``) where its comparison is back on
+        that side at once: the crossing the run has just taken, seen again
+        from the integrated clock (:func:`_keeps_its_side`).
+
+        The comparison's first crossing and the side before it are looked for
+        past the run's end, over as long as the run and at least one unit of
+        time, halved while the slot's switch crosses past the schedule's
+        budget there: a replan at the run's end, or a run that goes on from
+        one, has no span of its own to read them in (issue #2375)."""
+        doubt = [k for k in sides if k in held_now and sides[k] != held_now[k]]
         if not doubt:
-            return out
+            return
         switch_ids = frozenset(self.slots[k].switch for k in doubt)
-        ev = self.schedule.evaluate(
-            live,
-            t_start,
-            t_end,
-            t_ref=t_start,
-            state=y,
-            sens_params=(),
-            include_non_rhs=True,
-            include_triggers=True,
-            include_touches=True,
-            switch_ids=switch_ids,
-        )
-        check()
-        self._refuse_over_budget(ev, t_start, t_end)
+        span = max(t_end - t_start, 1.0)
+        while True:
+            far = t_start + span
+            if not math.isfinite(far) or not far > t_start:
+                far = math.nextafter(t_start, math.inf)
+            ev = self.schedule.evaluate(
+                live,
+                t_start,
+                far,
+                t_ref=t_start,
+                state=y,
+                sens_params=(),
+                include_non_rhs=True,
+                include_triggers=True,
+                include_touches=True,
+                switch_ids=switch_ids,
+            )
+            check()
+            if not {ob.switch_id for ob in ev.over_budget} & switch_ids:
+                break
+            if far == math.nextafter(t_start, math.inf):
+                self._refuse_over_budget(ev, t_start, far)
+            span /= 2
         first: dict[int, tuple[float, bool]] = {}
         for c in ev.crossings:
             if c.where != "event trigger" or c.switch_id not in switch_ids:
@@ -995,10 +1003,9 @@ class HeldEngine:
                 first[c.switch_id] = (t, bool(c.touch))
         for k in doubt:
             t0, touch0 = first.get(self.slots[k].switch, (None, False))
-            after0 = _side_after(probe, k, t_start, t_end if t0 is None else t0)
-            if _keeps_its_side(out[k], held_now.get(k), t0, touch0, after0, t_start, at):
-                out[k] = held_now[k]
-        return out
+            after0 = _side_after(probe, k, t_start, far if t0 is None else t0)
+            if _keeps_its_side(sides[k], held_now[k], t0, touch0, after0, t_start, at):
+                sides[k] = held_now[k]
 
     def _trigger_lines(self) -> tuple[list[int], dict[int, tuple[int, ...]]]:
         """The trigger slots the plan sets (issue #2375), and the lines of
