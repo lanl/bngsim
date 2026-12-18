@@ -341,7 +341,18 @@ class HeldEngine:
             )
         return key
 
-    def _work_out(self, t_start, t_end, y, check, columns, n_ic, start, at_run_start=True):
+    def _work_out(
+        self,
+        t_start,
+        t_end,
+        y,
+        check,
+        columns,
+        n_ic,
+        start,
+        at_run_start=True,
+        from_replan=False,
+    ):
         """The plan of a run, worked out (:meth:`plan`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
@@ -549,7 +560,16 @@ class HeldEngine:
                             # column at the fire, where the two events' order is
                             # not read here.
                             start_tau = (
-                                self._replan_start_tau(live, y, t_start, ei, columns, n_ic, start)
+                                self._replan_start_tau(
+                                    live,
+                                    y,
+                                    t_start,
+                                    ei,
+                                    columns,
+                                    n_ic,
+                                    start,
+                                    from_replan=from_replan,
+                                )
                                 if (columns or n_ic) and not at_run_start
                                 else []
                             )
@@ -561,7 +581,7 @@ class HeldEngine:
                                     False,
                                     first_val,
                                     start_tau,
-                                    moved_from_crossing=bool(first_val and not at_run_start),
+                                    moved_from_crossing=bool(first_val and from_replan),
                                 )
                             )
                     prev_val = first_val
@@ -928,7 +948,9 @@ class HeldEngine:
                 details={"parameters": params, "t": t_start},
             )
 
-    def _replan_start_tau(self, live, y, t_start, ei, columns, n_ic, start) -> list[float]:
+    def _replan_start_tau(
+        self, live, y, t_start, ei, columns, n_ic, start, *, from_replan=False
+    ) -> list[float]:
         """The τ of a fire just after a replan's start, of scheduled event
         ``ei`` whose crossing is the start itself, where an event that fired
         there moved the schedule: its crossing's τ, NaN in each column that
@@ -956,10 +978,13 @@ class HeldEngine:
             rate = _crossing_tau(c, columns, n_ic, start)
             if c.switch_id in own_ids:
                 own.append(rate)
-            elif c.switch_id in self._switch_to_events:
-                # Only other event triggers force an event-vs-event tie here;
-                # switch flips at t_start are checked for commutation at run
-                # time via `moved_from_crossing` (issue #2376).
+            elif not from_replan or c.switch_id in self._switch_to_events:
+                # On an in-run replan (`from_replan=True`), `last_sched_any`
+                # holds the switch flips at `t_start`, so only other event
+                # triggers force a NaN tie here while switches are checked for
+                # commutation at run time (issue #2376). On a carried leg
+                # starting a fresh run, `last_sched_any` is empty so switches
+                # at `t_start` must stay in `others`.
                 others.append(rate)
         if not own:
             return []
@@ -1061,6 +1086,7 @@ class HeldEngine:
             n_ic if with_future else 0,
             start_clocks,
             at_run_start=False,
+            from_replan=True,
         )
         moved_slots = sorted(
             {

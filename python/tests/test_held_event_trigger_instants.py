@@ -865,3 +865,62 @@ def test_replan_at_crossing_with_commuting_and_non_commuting_switches():
     np.testing.assert_allclose(
         res_k["held"].sensitivities[-1], res_k["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
+
+
+def test_carried_leg_cut_at_non_commuting_crossing_still_refuses():
+    """Issue #2376 v2 review (1): a carried leg starting at a crossing starts
+    a fresh run with no prior ``last_sched_any``, so non-commuting RHS and
+    non-RHS switches at the leg cut remain refused."""
+    rhs_tie = (
+        "species A, B; A = 1; B = 0; T = 5; T2 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "J1: -> B; piecewise(A, time >= T2, 0)\n"
+        "E1: at (time > T): A = A + 3\n"
+    )
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _legs(rhs_tie, "held", 5.0, 10.0, ["T", "T2", "k"], carry=True)
+
+    nonrhs_tie = (
+        "species X; X = 1; T = 5; c = 5; k = 0.2\n"
+        "w := piecewise(1, time >= c, 0)\n"
+        "J0: X -> ; k*X\n"
+        "E1: at (time > T): X = X/2 + w\n"
+    )
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _legs(nonrhs_tie, "held", 5.0, 10.0, ["T", "c", "k"], carry=True)
+
+
+def test_cascade_with_from_trigger_true_reads_post_arming_state_for_commutation():
+    """Issue #2376 v2 review (2): a cascade event with ``fromTrigger=true``
+    (SBML default) reads the state immediately after its ``armed_by`` event
+    ran, not ``x_before``. Both RHS and non-RHS non-commutation through such a
+    cascade are refused, while a genuinely zero-effect cascade keeps its
+    columns."""
+    rhs_cascade = (
+        "species X, Y; X = 0; Y = 0; T = 5; T2 = 5\n"
+        "J1: -> X; piecewise(1, time >= T2, 0)\n"
+        "E1: at (time > T): X = 0, Y = 1\n"
+        "E2: at (Y > 0.5): X = X + 1\n"
+    )
+    for col in ("T", "T2"):
+        with pytest.raises(SensitivityRefusedForParametersError):
+            _run(rhs_cascade, "held", [0.0, 4.0, 10.0], [col])
+
+    nonrhs_cascade = (
+        "species A, B; A = 0; B = 0; T = 5; c = 5\n"
+        "w := piecewise(1, time >= c, 0)\n"
+        "E1: at (time > T): A = 5\n"
+        "E2: at (A > 1): B = B + (1 - (A - 5)^2 / 25) * w\n"
+    )
+    for col in ("T", "c"):
+        with pytest.raises(SensitivityRefusedForParametersError):
+            _run(nonrhs_cascade, "held", [0.0, 4.0, 10.0], [col])
+
+    commuting_cascade = (
+        "species A, B; A = 1; B = 0; T = 5; c = 5\n"
+        "w := piecewise(1, time >= c, 0)\n"
+        "E1: at (time > T): A = 0\n"
+        "E2: at (A < 0.5): B = B + A * w\n"
+    )
+    res = _run(commuting_cascade, "held", [0.0, 4.0, 10.0], ["T", "c"])
+    np.testing.assert_allclose(res.sensitivities[-1], 0.0, atol=1e-12)
