@@ -566,6 +566,54 @@ def test_clock_trigger_reads_a_threshold_set_between_legs_2383(split, p_next, wa
     assert got == want
 
 
+@pytest.mark.parametrize(
+    ("op", "c0", "rate", "th", "d", "want"),
+    [
+        # Main dropped the execution: it read the write as a fall, and the
+        # rise a few doubles on as the same instant (SBML 01798), not a rise.
+        (">", 2.0, 1.0, 2.1, 1e-15, 6.0),
+        (">", 1.0, 0.1, 3.0, 1e-14, 6.0),
+        (">", 0.5, 0.25, 7.0, 1e-15, 6.0),
+        (">=", 1.3, 1.0, 5.0, 1e-15, 6.0),
+        (">=", 1.0, 1.0, 3.0, 1e-14, 6.0),
+        # Set well short, the clock is read as set: the execution is dropped,
+        # and the clock does not reach the threshold again before the end.
+        (">=", 2.0, 0.1, 2.1, 0.5, 3.0),
+    ],
+)
+def test_clock_set_a_rounding_short_of_its_crossing_keeps_a_delayed_execution_2383(
+    op, c0, rate, th, d, want
+):
+    """Another event at or just after the crossing sets the clock a rounding
+    short of the threshold: the trigger holds, and its delayed execution is
+    applied."""
+    events = (
+        "E1: at 0.5 after (c >= p), persistent=false: A = A*2\n"
+        f"E2: at (time {op} {{tc!r}}): c = p - {d!r}\n"
+    )
+    model, tc = _plain(events, c0, rate, th)
+    res = _held(model).run(sample_times=[0.0, 2 * tc + 1], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][-1] == want
+
+
+@pytest.mark.parametrize(
+    ("c0", "rate", "th", "d", "want"),
+    [
+        # Twice on main. The trigger holds: set a rounding short of the
+        # threshold, the clock is at it (SBML 01798).
+        (1.0, 0.01, 3.0, 1e-15, 6.0),
+        # Set well short, the trigger falls, and fires again where the clock
+        # reaches the threshold.
+        (1.3, 1.0, 5.0, 0.5, 12.0),
+    ],
+)
+def test_clock_set_by_another_event_after_its_crossing_2383(c0, rate, th, d, want):
+    events = f"E1: at (c >= p): A = A*2\nE2: at (time > {{tc!r}}): c = p - {d!r}\n"
+    model, tc = _plain(events, c0, rate, th)
+    res = _held(model).run(sample_times=[0.0, 2 * tc + 1], rtol=1e-10, atol=1e-12)
+    assert res.species["A"][-1] == want
+
+
 def test_clock_trigger_fires_once_where_another_event_fires_after_it_with_columns_2383():
     """The same in a run with sensitivity columns."""
     model, tc = _plain(_RATE_AT_CROSSING, 1.3, 1.0, 5.0)

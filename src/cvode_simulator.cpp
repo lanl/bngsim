@@ -11336,9 +11336,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const auto &ev = events[static_cast<std::size_t>(fired_ei)];
             const double delay_now = queue[k].delay;
 
+            // A delayed, non-persistent execution is applied only where its
+            // trigger still holds; one the schedule places is read as off
+            // its stops (issue #2383).
             if (queue[k].from_delay && !ev.persistent) {
                 const auto uf = static_cast<std::size_t>(fired_ei);
-                const bool still = event_is_scheduled_[uf] && !event_reads_written(fired_ei)
+                const bool still = event_is_scheduled_[uf]
                                        ? read_scheduled_trigger(fired_ei, t_now, x, prev[uf])
                                        : read_trigger_raw(fired_ei, t_now);
                 if (!still)
@@ -11467,7 +11470,10 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 bool now_true = false;
                 if (st != nullptr && !st->reads_state && !event_reads_written(ei)) {
                     now_true = prev[ui];
-                } else if (st == nullptr && event_is_scheduled_[ui] && !event_reads_written(ei)) {
+                } else if (event_is_scheduled_[ui] && (st == nullptr || !st->reads_state)) {
+                    // Off its stops, or on one where the batch wrote its
+                    // clocks: a clock a rounding short of a crossing taken,
+                    // as integrated or as set, holds it (issue #2383).
                     now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
@@ -11665,16 +11671,21 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     }
 
     // A trigger the schedule places (contract D7) read off the integrated
-    // state at an instant with no stop of its own: there, at a continued
-    // leg's start, and after a batch that wrote nothing it reads (issue
-    // #2383). It takes the value read, as any trigger does, unless that value
-    // is the one before a crossing the schedule has taken: its clocks stand a
-    // rounding error short of the threshold, and carried on along their rates
-    // by one instant's rounding they read `held` again. Read as it stands, it
-    // would fall there, and rise again where a replan from the integrated
-    // clock has it cross a few doubles later, and fire twice. A clock a
-    // rounding past a crossing still to come reads the value after it, and
-    // the trigger takes it there, as it did before.
+    // state at an instant with no stop of its own, at a continued leg's
+    // start, after a batch, and where a delayed, non-persistent execution
+    // is applied (issue #2383). It takes the value read, as any trigger does,
+    // unless that value is the one before a crossing the schedule has taken:
+    // its clocks stand a rounding error short of the threshold, and carried
+    // on along their rates by one instant's rounding they read `held` again.
+    // Read as it stands, it would fall there, and rise again where a replan
+    // from the integrated clock has it cross a few doubles later, and fire
+    // twice. A clock a rounding past a crossing still to come reads the value
+    // after it, and the trigger takes it there, as it did before. A batch
+    // that sets a clock a rounding short of a threshold it has crossed sets
+    // it at the threshold, as the run loop takes it where such a trigger
+    // rises again within one instant (SBML 01798): the trigger holds there,
+    // and a delayed execution it armed is kept. A clock set further off is
+    // read as set.
     bool read_scheduled_trigger(int ei, double t, const double *x, bool held) {
         const bool raw = read_trigger_raw(ei, t);
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
