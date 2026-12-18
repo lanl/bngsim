@@ -371,21 +371,24 @@ std::vector<UnsupportedFeature> scan_unsupported(const XmlNode& model_node);
 // cache — re-evaluating a compiled id picks up the new values.
 //
 // Throws std::runtime_error if `ev.compile()` rejects `s` (genuine
-// syntax error / unknown identifier); callers that tolerate forward
-// references (the cascade) wrap the call in try/catch.
+// syntax error / unknown identifier).  load_model refuses a parameter
+// value that does; the set_param cascade, which reads `expr`, wraps the
+// call in try/catch.
+int compile_cached(const std::string& s, bngsim::ExprTkEvaluator& ev,
+                   std::unordered_map<std::string, int>& id_cache) {
+  auto it = id_cache.find(s);
+  if (it != id_cache.end())
+    return it->second;
+  int const id = ev.compile(s);
+  id_cache.emplace(s, id);
+  return id;
+}
+
 double resolve_cached(const std::string& s, bngsim::ExprTkEvaluator& ev,
                       std::unordered_map<std::string, int>& id_cache) {
   if (s.empty())
     return 0.0;
-  auto it = id_cache.find(s);
-  int id;
-  if (it != id_cache.end()) {
-    id = it->second;
-  } else {
-    id = ev.compile(s);
-    id_cache.emplace(s, id);
-  }
-  return ev.evaluate(id);
+  return ev.evaluate(compile_cached(s, ev, id_cache));
 }
 
 // Whether a parameter resolution pass left a value where it was.  NaN never
@@ -923,6 +926,27 @@ void take_rate_law_apart(Rule& rule, const std::vector<TaggedCall>& calls,
   // engine (nary_shape_supported).
   if (calls.empty() || n_rp > 2)
     return;
+  // A function the model wrote, not one BNG2 wrote for the rate law.
+  auto const model_wrote = [](const std::string& fn) {
+    return !fn.empty() && fn.rfind("_rateLaw", 0) != 0 && fn.rfind("_localFunc", 0) != 0;
+  };
+  for (const auto& c : calls) {
+    auto const untagged = untagged_read(model, c);
+    if (!untagged)
+      continue;
+    std::string msg =
+        "Rule '" + rule.id + "' (" + rule.name + ") has a rate law that reads " + untagged->read;
+    if (model_wrote(untagged->function))
+      msg += " in function '" + untagged->function + "'";
+    msg += ", whose argument names no tag. BNG2 reads an observable applied to an argument "
+           "passed a number, a parameter or an expression in the species of its network "
+           "that the value indexes, and stops at an argument that nothing binds. RM reads an "
+           "observable applied to an argument only at a tag. Pass --ignore-unsupported to run "
+           "anyway, with the observable read where the rest of the rate law reads, at a rate "
+           "BNG2 does not give the rule.";
+    rewrites.refused.push_back({Severity::Error, "RateLaw@type=" + rl_type, msg});
+    return;
+  }
   bool const product = calls.size() == 2;
   bool split = false;
   std::vector<std::set<TagTarget>> read;
@@ -951,10 +975,8 @@ void take_rate_law_apart(Rule& rule, const std::vector<TaggedCall>& calls,
                       describe_tag(rule, model, parts.second, parts.second_tag);
     if (!parts.unseparable_part.empty()) {
       msg += ", both in " + parts.unseparable_part;
-      // A function the model wrote, not one BNG2 wrote for the rate law.
-      const std::string& fn = parts.unseparable_function;
-      if (!fn.empty() && fn.rfind("_rateLaw", 0) != 0 && fn.rfind("_localFunc", 0) != 0)
-        msg += " in function '" + fn + "'";
+      if (model_wrote(parts.unseparable_function))
+        msg += " in function '" + parts.unseparable_function + "'";
     }
     msg += ". BNG2 reads each tag at the molecule or complex it sits on. RM prices a local "
            "rate law as one factor for each reactant pattern, read at one molecule or over one "
@@ -2440,72 +2462,88 @@ Model load_model(const std::string& xml_path,
       if (!expr_str.empty())
         model.parameter_expr_attrs[id] = expr_str;
     }
-    // Phase 2: iterate to fixed point for forward references and chained
-    // derivations.  BNG2 emits parameters in dependency order so a
-    // single retry pass usually settles, but arbitrary XML may declare
-    // `P3 = 2*P2; P2 = P1; P1 = 1` in that order — a single retry
-    // resolves P2 and P1 but leaves P3 stale.  Iterate until either
-    // every value is stable or the cap is hit (cap > parameter count
-    // means the dependency graph has a cycle, which we can't resolve).
-    const int kMaxResolvePasses = static_cast<int>(model.parameter_names_ordered.size()) + 4;
-    // A value BNG2 wrote as "NaN" or "Inf" is that number, unless a
-    // parameter carries the name.
-    auto const resolve_value = [&](const std::string& val_str) {
-      if (model.parameters.count(val_str) == 0)
-        if (auto const literal = nonfinite_literal(val_str))
-          return *literal;
-      return resolve_cached(val_str, load_eval, load_eval_ids);
-    };
-    bool hit_cap = false;
-    for (int pass = 0; pass < kMaxResolvePasses; ++pass) {
-      bool changed = false;
-      for (auto& name : model.parameter_names_ordered) {
-        const auto& val_str = model.parameter_value_attrs[name];
-        try {
-          double const resolved = resolve_value(val_str);
-          if (!same_parameter_value(resolved, model.parameters[name])) {
-            model.parameters[name] = resolved;
-            changed = true;
-          }
-        } catch (...) { // NOLINT(bugprone-empty-catch)
-          // leave as-is — still a forward reference
+    // Phase 2: compile each value and note the parameters it reads.  A
+    // value that does not compile (an undefined symbol, a distrib_* draw,
+    // a syntax error) is refused: it used to be warned about and loaded as
+    // 0.  BNG2.pl 2.9.5 refuses one in BNGL ("Parameter 'foo' is referenced
+    // but not defined"), and NFsim 2.0.1 refuses any value in the XML that
+    // is not a number ("I couldn't understand your parameter").  A value
+    // BNG2 wrote as "NaN" or "Inf" is that number, unless a parameter
+    // carries the name.
+    std::unordered_map<const double*, const std::string*> name_at;
+    for (const auto& name : model.parameter_names_ordered)
+      name_at.emplace(&model.parameters.at(name), &name);
+    std::unordered_map<std::string, std::optional<double>> literal_of;
+    std::unordered_map<std::string, int> value_id;
+    std::unordered_map<std::string, std::vector<const std::string*>> reads;
+    for (const auto& name : model.parameter_names_ordered) {
+      const auto& val_str = model.parameter_value_attrs.at(name);
+      if (model.parameters.count(val_str) == 0) {
+        if (auto const literal = nonfinite_literal(val_str)) {
+          literal_of.emplace(name, literal);
+          continue;
         }
       }
-      if (!changed) {
-        break;
-      }
-      if (pass == kMaxResolvePasses - 1) {
-        hit_cap = true;
-      }
-    }
-    if (hit_cap) {
-      std::fprintf(stderr,
-                   "Warning: parameter resolution did not converge after %d passes "
-                   "(parameter count = %zu); a dependency cycle is likely. "
-                   "Stale parameter values may be used.\n",
-                   kMaxResolvePasses, model.parameter_names_ordered.size());
-    }
-    // Final pass: warn on parameters whose expression still fails to
-    // resolve (originally swallowed by `val = 0.0`).  Distinguishes
-    // unresolved from genuinely-zero by re-evaluating against the
-    // settled parameter map and checking only for thrown exceptions —
-    // a parameter with expression "0" or that legitimately evaluates
-    // to 0 will not throw.
-    for (auto& name : model.parameter_names_ordered) {
-      const auto& val_str = model.parameter_value_attrs[name];
       try {
-        (void)resolve_value(val_str);
+        int const id = compile_cached(val_str, load_eval, load_eval_ids);
+        value_id.emplace(name, id);
+        auto& deps = reads[name];
+        for (const double* addr : load_eval.referenced_variable_addresses(id))
+          if (auto const nit = name_at.find(addr); nit != name_at.end())
+            deps.push_back(nit->second);
       } catch (const std::exception& e) {
-        std::fprintf(stderr,
-                     "Warning: parameter '%s' could not be resolved (expression "
-                     "'%s'): %s. Using fallback value %.17g.\n",
-                     name.c_str(), val_str.c_str(), e.what(), model.parameters[name]);
-      } catch (...) {
-        std::fprintf(stderr,
-                     "Warning: parameter '%s' could not be resolved (expression "
-                     "'%s'). Using fallback value %.17g.\n",
-                     name.c_str(), val_str.c_str(), model.parameters[name]);
+        std::string msg = "parameter '";
+        msg += name;
+        msg += "' (";
+        msg += val_str;
+        msg += ") cannot be evaluated: ";
+        msg += e.what();
+        throw std::runtime_error(msg);
       }
+    }
+    // Phase 3: order the parameters so each comes after those it reads,
+    // which settles forward references and chains declared in any order
+    // (`P3 = 2*P2; P2 = P1; P1 = 1`), and refuse a dependency cycle.  A
+    // cycle used to be warned about only when the fixed-point passes that
+    // stood here failed to settle (`a = b+1; b = a+1`); one that settled
+    // (`a = b; b = a`, or `a = 2*a`) loaded as 0 without a word.  BNG2.pl
+    // 2.9.5 refuses both ("Function dependency cycle: b -> a -> b",
+    // "Parameter a is defined recursively").
+    enum class Visit : unsigned char { kOpen, kDone };
+    std::unordered_map<std::string, Visit> visit;
+    std::vector<std::string> eval_order;
+    std::vector<std::string> path;
+    std::function<void(const std::string&)> const order_from = [&](const std::string& name) {
+      if (auto const vit = visit.find(name); vit != visit.end()) {
+        if (vit->second == Visit::kDone)
+          return;
+        std::string msg = "parameter '";
+        msg += name;
+        msg += "' (";
+        msg += model.parameter_value_attrs.at(name);
+        msg += ") depends on itself: ";
+        for (auto it = std::find(path.begin(), path.end(), name); it != path.end(); ++it) {
+          msg += *it;
+          msg += " -> ";
+        }
+        msg += name;
+        throw std::runtime_error(msg);
+      }
+      visit[name] = Visit::kOpen;
+      path.push_back(name);
+      if (auto const rit = reads.find(name); rit != reads.end())
+        for (const std::string* dep : rit->second)
+          order_from(*dep);
+      path.pop_back();
+      visit[name] = Visit::kDone;
+      eval_order.push_back(name);
+    };
+    for (const auto& name : model.parameter_names_ordered)
+      order_from(name);
+    for (const auto& name : eval_order) {
+      auto const lit = literal_of.find(name);
+      model.parameters.at(name) =
+          lit != literal_of.end() ? *lit->second : load_eval.evaluate(value_id.at(name));
     }
     refuse_nan_parameters(model, {});
   }
@@ -5092,8 +5130,8 @@ struct RuleMonkeySimulator::Impl {
     //
     // Iterate to fixed point so a chain `C = 2*B; B = 2*A; A = ...`
     // declared in NON-dependency order still settles after a
-    // set_param("A", x) — matches load_model's parse-time fixed-point
-    // resolution.  BNG2 emits parameters in dependency order so a
+    // set_param("A", x), as load_model's dependency-ordered resolution
+    // does at parse time.  BNG2 emits parameters in dependency order so a
     // single pass settles in practice, but hand-crafted XML or a
     // future emitter shouldn't silently produce a stale derived
     // value.  Cap at param_count + 4 to bound the work and bail on

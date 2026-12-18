@@ -174,7 +174,7 @@ The per-model table, with what each column pins, is in the suite's
 ```bash
 ctest --preset release -R bng_oracle                        # as CI runs it
 python3 tests/bng_oracle/check.py --driver build/release/rm_driver
-BNG2=~/Simulations/BioNetGen-2.9.5/BNG2.pl \
+BNG2=~/Simulations/BioNetGen-2.9.6/BNG2.pl \
 BNG2_SSA=~/Simulations/BioNetGen-2.9.3/BNG2.pl \
     python3 tests/bng_oracle/generate_references.py          # regenerate
 ```
@@ -195,6 +195,7 @@ model-configuration surface:
 | `set_param_test` | Parameter overrides reach the engine for Ele / MM / initial-conc / eBNGL-energy paths; derived-parameter cascades work in declaration and reverse-dependency order; BNG2 `expr=` derivations re-derive seed amounts; clearing an override un-bakes a prior run; unknown names throw; mid-session add_molecules conserves mass |
 | `param_expr_gate_test` | Corpus-wide: a no-op `set_param` switches the cascade onto `<Parameter expr=>`, and no model's parameters may drift off their loaded `<Parameter value=>` when it does (issue #23) |
 | `nan_refusal_test` | A table function at a NaN index reads NaN for both step and linear methods, and the run is refused on it as a NaN rate (issue #146); a NaN parameter is refused at load and from `set_param`, which leaves the overrides as they were; `set_params` takes overrides that feed one derived parameter as one change, and a refusal from it sets nothing (issue #159); BNG2's `value="NaN"` is refused and `"Inf"` loads as infinity; a NaN, negative or past-INT_MAX seed amount is refused |
+| `param_resolution_test` | A `<Parameter value=>` that cannot be resolved is refused at load, naming the parameter, its value and the reason: a `distrib_*` draw, an undefined symbol, a syntax error, and dependency cycles (one that settles, one that does not, a self-reference, and one reached from outside it); a chain declared in reverse dependency order and BNG2's `Inf` literal still load. `rm_driver` exits non-zero with the message |
 | `negative_rate_test` | A negative, NaN or infinite rate is refused, naming the rule (issue #147): a function rate law that goes negative mid-run, in `run()`, `run_ensemble()` and a session, which it ends; a rate constant; a local rate law; a FunctionProduct rule's second factor; and a local rate's running sum that rounds just below zero is not |
 | `initial_amount_test` | Seed-species introspection and pin/release; pins outrank parameter derivations, reach the engine, cover literal `concentration=` and `Fixed="1"` clamp targets, and un-bake on clear |
 | `save_load_test` | A save/load continuation matches the same session continued in process, sample for sample; XML mismatch is refused via the schema fingerprint; pre-V2 state files are refused |
@@ -224,9 +225,22 @@ Both presets are wired into CI (`.github/workflows/ci.yml`).
 
 ## Which BioNetGen
 
-The BNG2 references, and the XML BNG2 writes for `feature_coverage` and
-`bng_oracle`, come from BioNetGen 2.9.5, the current release. There are three
-exceptions, two of them for defects in 2.9.5:
+CI and the scripts run BioNetGen 2.9.6, the current release. The BNG2
+references, and the XML BNG2 writes for `feature_coverage` and `bng_oracle`,
+come from 2.9.5, except `local_two_tags`, which is 2.9.6's (issue #186: 2.9.6
+binds a called local function's arguments by position, where 2.9.5 kept a
+binding made further out, RuleWorld/bionetgen#376). 2.9.6 writes the
+`feature_coverage` XML differently for 58 of the 90 models: 57 gain
+`direction="-1"` on the reverse half of a reversible rule, which RuleMonkey
+does not read, and `edg_deep_param_chain` writes `a3` and `a4` as constant
+Parameters where 2.9.5 wrote Functions (RuleWorld/bionetgen#344). It adds
+`direction="-1"` to 4 of the `bng_oracle` models. RuleMonkey's trajectories
+are byte-identical on the two releases' XML for all of them. The rest differ
+only in the version line and in the order of a Function's Arguments, which
+BNG2 writes in Perl's hash order and which changes from one run to the next.
+On `local_two_tags`, 2.9.6's ODE output for the columns the binding does not
+change differs from 2.9.5's by less than 3 parts in a billion. There are three
+further exceptions, two of them for defects in 2.9.5:
 
 - **No SSA reference comes from 2.9.5.** `bng_oracle`'s `ssa` references, and
   those under `feature_coverage/reference/ssa/`, are BioNetGen 2.9.3's. In
@@ -245,7 +259,11 @@ exceptions, two of them for defects in 2.9.5:
   our generators use are exactly the case that goes wrong. Linux is untested.
   `tests/bng_oracle/generate_references.py` and
   `harness/benchmark_feature_coverage.py` therefore take the SSA install
-  separately, as `BNG2_SSA`, and refuse 2.9.4 and 2.9.5 for it.
+  separately, as `BNG2_SSA`, and refuse 2.9.4 and 2.9.5 for it. 2.9.6 draws
+  from a portable generator (RuleWorld/bionetgen#371): at rate 0.5, seeds
+  1-100 give 25 zeros at t = 2.5 and a mean of 1.23, against an exact 28.7%
+  and 1.25, where 2.9.5 gives 100 zeros. The scripts accept it, and the
+  existing SSA references stay 2.9.3's.
 - **`ft_mm_ratelaw_sym`'s ODE reference is 2.9.3's.** 2.9.5's `run_network`
   refuses a Michaelis-Menten reaction with other than two products ("Incorrect
   number of reactants or products for reaction type"), and this model's has

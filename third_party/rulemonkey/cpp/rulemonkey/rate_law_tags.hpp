@@ -9,12 +9,12 @@
 // may read several tags -- `fA(x)*fB(y)`, which BNG2 writes as one Function
 // of two arguments, a user function `fAB(x,y)`, a FunctionProduct factor
 // `hAB(x,y)` -- and BNG2 binds each where it sits.  It binds a called
-// function's arguments by position, except one whose name a call on the way
-// bound already, which keeps that binding (Function::evaluate_local sets
-// each with ParamList::set's no_overwrite, which looks the name up through
-// every enclosing list): inside a rate law of the tags x and y, `fx(y)` for
-// `fx(x)` reads x.  These routines bind the same way, and should follow
-// BNG2 if RuleWorld/bionetgen#376 changes that.
+// function's arguments by position, each in the called function's own
+// list, where it hides a name an enclosing list binds
+// (Function::evaluate_local, BioNetGen 2.9.6): inside a rate law of the
+// tags x and y, `fx(y)` for `fx(x)` reads y.  These routines bind the same
+// way.  BioNetGen 2.9.5 and earlier kept a binding a call on the way had
+// made, so `fx(y)` read x (RuleWorld/bionetgen#376).
 //
 // RM prices a local rate law as one factor per reactant pattern, read at one
 // molecule or complex of that pattern's match: a unimolecular rule's
@@ -30,6 +30,7 @@
 #include "model.hpp"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -68,6 +69,21 @@ struct TaggedCall {
 // applies an observable to that is not one of its own arguments, since RM
 // evaluates that observable system-wide (expr::classify_by_tag_application).
 std::set<TagTarget> tags_read(const Model& model, const TaggedCall& call);
+
+// An observable a function `call` reaches applies to one of that function's
+// own arguments where the argument names no place: it was passed a number,
+// a parameter or another expression, which BNG2 reads as an index into its
+// species list; or nothing binds it, for which BNG2 stops; or it is bound
+// to a name that names none where it is read.  RM has no place to read the
+// observable at.  `read` is the call as the function writes it, `SA(x)`,
+// and `function` that function's name (empty for the rate law's own call).
+struct UntaggedRead {
+  std::string read;
+  std::string function;
+};
+
+// The first such read in `call`, in the order tags_read walks it.
+std::optional<UntaggedRead> untagged_read(const Model& model, const TaggedCall& call);
 
 // A rate law -- the product of `calls` -- taken apart into one factor per
 // place it reads.
