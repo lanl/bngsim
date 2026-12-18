@@ -394,11 +394,14 @@ def test_many_rates_over_one_wide_sum_stay_interpreted(readers, backend):
     _assert_same(got, want)
 
 
-def test_a_model_built_again_generates_no_source(monkeypatch):
+def test_a_model_built_again_generates_no_source(tmp_path, monkeypatch):
     """The kernel's library is keyed on the model's structure, so a second
     Simulator on the same model, or on one loaded again from the same text,
     finds it with no source generated; a model the kernel declined is not
-    walked again; and a changed function body is a new key."""
+    walked again; and a changed function body is a new key. The cache starts
+    empty: one that a run before this one filled (BNGSIM_TEST_CACHE_DIR keeps it
+    across runs) already holds the changed model's kernel."""
+    monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path / "cache")
     text, t_end = MODELS["chain"]
     declined = _wide(60, 60)
     for t in (text, declined):
