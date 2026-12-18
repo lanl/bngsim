@@ -547,7 +547,9 @@ def test_clock_trigger_fires_once_across_legs_split_at_its_crossing_2383(
 
 @pytest.mark.parametrize(
     ("split", "p_next", "want"),
-    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-9, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
+    # 1e-12 is past one instant's rounding of the clock (64 ulps of 3, about
+    # 4e-14) and short of 64 instants: a threshold raised by it is read as set.
+    [(2.0, 4.0, [6.0, 12.0]), (2.0, 3.0 + 1e-12, [6.0, 12.0]), (1.0, 1.5, [3.0, 6.0])],
     ids=["raised", "raised_a_little", "lowered"],
 )
 def test_clock_trigger_reads_a_threshold_set_between_legs_2383(split, p_next, want):
