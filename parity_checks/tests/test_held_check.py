@@ -647,10 +647,11 @@ def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
 # A row exactly on a crossing (contract D1)
 # --------------------------------------------------------------------------- #
 # A species an assignment gives, Y = 2 while t <= on and 0 after, feeding X.
-# On the row at t = on, both engines report the side the condition gives
-# (Y = 2); the held engine reported the side after the crossing (Y = 0)
-# before #2056. Such a row is still not judged, as on a state crossing either
-# side is right.
+# On the row at t = on both engines read the condition there (Y = 2), and the
+# row is judged; the held engine read the side after it (Y = 0) before #2056.
+# CLOCK_SIDE_SBML switches on a clock C, C' = 1, instead: the held engine reads
+# C <= on at the crossing itself (D7), today's engine at its integrated C, a
+# rounding off, so the two can differ there and Y is not judged on that row.
 SIDE_SBML = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
@@ -695,6 +696,29 @@ SIDE_SBML = """\
 </sbml>
 """
 ON_ROW = 10  # t = 5 on the grid of 21 points over (0, 10)
+CLOCK_SIDE_SBML = (
+    SIDE_SBML.replace(
+        '<csymbol encoding="text"\n'
+        '              definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol>',
+        "<ci>C</ci>",
+    )
+    .replace(
+        "    </listOfSpecies>",
+        '      <species id="C" compartment="c" initialConcentration="0"\n'
+        '        hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>\n'
+        "    </listOfSpecies>",
+    )
+    .replace(
+        "    </listOfReactions>",
+        '      <reaction id="tick" reversible="false">\n'
+        '        <listOfProducts><speciesReference species="C" stoichiometry="1"'
+        ' constant="true"/></listOfProducts>\n'
+        '        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<ci>c</ci></math></kineticLaw>\n"
+        "      </reaction>\n"
+        "    </listOfReactions>",
+    )
+)
 
 
 @pytest.fixture
@@ -702,6 +726,14 @@ def side(tmp_path):
     path = tmp_path / "side.xml"
     path.write_text(SIDE_SBML)
     return D.Base(D.Job("side", path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10))
+
+
+@pytest.fixture
+def side_clock(tmp_path):
+    assert CLOCK_SIDE_SBML.count("<ci>C</ci>") == 1 and 'id="tick"' in CLOCK_SIDE_SBML
+    path = tmp_path / "side_clock.xml"
+    path.write_text(CLOCK_SIDE_SBML)
+    return D.Base(D.Job("side_clock", path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10))
 
 
 class _Cell:
@@ -737,28 +769,45 @@ def _move_cell(monkeypatch, *, sens: bool, **cell):
     monkeypatch.setattr(D, "run", run)
 
 
-def test_a_row_on_a_crossing_reports_either_side_in_a_species_an_assignment_gives(side):
+def test_a_row_on_a_time_crossing_is_judged_in_a_species_an_assignment_gives(side):
     held, _ = D.run(side.job, switches="held")
     y = side.species_names.index("Y")
     assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 2.0)
     v = H.check_held(side)
     assert v.status == "pass", v.note
-    assert v.extra["rows_on_crossings"] == 1
-    assert "1 row exactly on a crossing" in v.note
+    assert "rows_on_crossings" not in v.extra and "on a crossing" not in v.note
     sens = H.check_held_sens(side)
     assert sens.status == "pass", sens.note
-    assert sens.extra["rows_on_crossings"] == 1
+    assert "rows_on_crossings" not in sens.extra
     # Y's columns, through the switch, are finite on neither engine.
     for switches in ("live", "held"):
         r, _ = D.run(side.job, switches=switches, sensitivity_params=["on", "kdeg"])
         assert np.isnan(np.asarray(r._sensitivities)[:, y, :]).all()
 
 
+def test_a_row_on_a_clock_crossing_reports_either_side_in_a_species_an_assignment_gives(
+    side_clock,
+):
+    held, _ = D.run(side_clock.job, switches="held")
+    y = side_clock.species_names.index("Y")
+    # The held engine reads C <= on with C on the crossing; today's engine at
+    # its integrated C, 5 or a rounding past it.
+    assert np.asarray(held.species)[ON_ROW, y] == 2.0
+    assert side_clock.x[ON_ROW, y] in (0.0, 2.0)
+    v = H.check_held(side_clock)
+    assert v.status == "pass", v.note
+    assert v.extra["rows_on_crossings"] == 1
+    assert "1 row exactly on a crossing" in v.note
+    sens = H.check_held_sens(side_clock)
+    assert sens.status == "pass", sens.note
+    assert sens.extra["rows_on_crossings"] == 1
+
+
 def test_a_switch_only_an_assignment_reads_is_found_on_its_row(tmp_path):
     # X made at a constant rate: the switch is in Y's assignment alone, which
     # no rate law reads.
-    text = SIDE_SBML.replace("<ci>c</ci><ci>Y</ci>", "<ci>c</ci><ci>kdeg</ci>")
-    assert text != SIDE_SBML
+    text = CLOCK_SIDE_SBML.replace("<ci>c</ci><ci>Y</ci>", "<ci>c</ci><ci>kdeg</ci>")
+    assert text != CLOCK_SIDE_SBML
     path = tmp_path / "side_out.xml"
     path.write_text(text)
     base = D.Base(D.Job("side_out", path, 0.0, 10.0, 21, rtol=1e-8, atol=1e-10))
@@ -766,11 +815,16 @@ def test_a_switch_only_an_assignment_reads_is_found_on_its_row(tmp_path):
     assert (v.status, v.extra["rows_on_crossings"]) == ("pass", 1), v.note
 
 
-def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse, tmp_path):
+def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(
+    side, side_clock, pulse, tmp_path
+):
+    held, _ = D.run(side_clock.job, switches="held")
+    assert [tuple(c) for c in np.argwhere(H.on_crossings(side_clock.job, held))] == [(ON_ROW, 1)]
+    # On a time crossing, none: both engines read the condition there (D1).
     held, _ = D.run(side.job, switches="held")
-    assert [tuple(c) for c in np.argwhere(H.on_crossings(side.job, held))] == [(ON_ROW, 1)]
+    assert not H.on_crossings(side.job, held).any()
     # With no row on the crossing, none.
-    off = D.Job("side", side.job.path, 0.0, 10.0, 20, rtol=1e-8, atol=1e-10)
+    off = D.Job("side_clock", side_clock.job.path, 0.0, 10.0, 20, rtol=1e-8, atol=1e-10)
     held, _ = D.run(off, switches="held")
     assert not H.on_crossings(off, held).any()
     # The pulse's crossings, at rows 6 and 14, move only species the
@@ -785,11 +839,18 @@ def test_the_cells_a_row_on_a_crossing_may_report_either_side_in(side, pulse, tm
     [("Y", ON_ROW, "pass"), ("Y", ON_ROW - 1, "diff"), ("X", ON_ROW, "diff")],
 )
 def test_on_a_crossing_s_row_a_species_the_integrator_carries_is_judged(
-    side, monkeypatch, sens, species, row, status
+    side_clock, monkeypatch, sens, species, row, status
 ):
     _move_cell(monkeypatch, sens=sens, share=1e-2, row=row, species=species)
-    v = (H.check_held_sens if sens else H.check_held)(side)
+    v = (H.check_held_sens if sens else H.check_held)(side_clock)
     assert v.status == status, v.note
+
+
+@pytest.mark.parametrize("sens", [False, True])
+def test_on_a_time_crossing_s_row_a_species_an_assignment_gives_is_judged(side, monkeypatch, sens):
+    _move_cell(monkeypatch, sens=sens, share=1e-2, row=ON_ROW, species="Y")
+    v = (H.check_held_sens if sens else H.check_held)(side)
+    assert v.status == "diff", v.note
 
 
 @pytest.mark.parametrize(("col", "row"), [("on", 6), ("on", 14), ("D", 14), ("k0", 6), ("on", 5)])

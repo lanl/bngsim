@@ -65,11 +65,14 @@ On a row exactly on a crossing of the run's window, the held engine reports
 the side after it (contract D1 (a)) for what it integrates: the species the
 integrator carries, and their columns (G6). So does today's engine at a time
 crossing. A species an assignment gives (``species_is_fixed``), which can read
-the switch, both engines report on the side the condition gives there
-(D1, as revised for #2056): BIOMD0000000268's ``b_ser`` on its run's last row,
-t = 10, where its switch ``daytime <= 10`` crosses. On a state crossing,
-located only to the run's accuracy, either side is right, so such a species is
-still not judged on such a row, and the row's note counts the rows. Its columns are judged on every row: where its assignment
+the switch, both engines report on the side the condition gives there (D1, as
+revised for #2056), so on a time crossing it is judged too: BIOMD0000000268's
+``b_ser`` on its run's last row, t = 10, where its switch ``daytime <= 10``
+crosses. On a clock's crossing the held engine reads the condition with the
+clock on the crossing (D7), today's engine with its integrated clock, a
+rounding off it (``C <= 5`` at C = 5 + 1 ulp), so there the two can both be
+right and differ: such a species is not judged on such a row, and the row's
+note counts the rows. Its columns are judged on every row: where its assignment
 reads a switch, neither engine gives it finite columns (no output sensitivity
 is derived through the switch), so the two agree there. Everything else is
 judged on every row: MODEL1708310001's crossings fall on every row of its
@@ -156,8 +159,8 @@ def check_held(base: D.Base) -> D.Verdict:
 def on_crossings(job: D.Job, result) -> np.ndarray:
     """The species of ``result`` that a row exactly on a crossing may report
     on either side (the module docstring), ``(n_times, n_species)``: a
-    species an assignment gives, on a row on a crossing of the held engine's
-    schedule over the run's window."""
+    species an assignment gives, on a row on a clock's crossing in the held
+    engine's schedule over the run's window."""
     import bngsim
 
     times = np.asarray(result.time, dtype=float)
@@ -185,7 +188,10 @@ def on_crossings(job: D.Job, result) -> np.ndarray:
         include_touches=True,
     )
     for c in ev.crossings:
-        either[times == float(c.time)] |= jumps
+        # On a time crossing both engines read the condition at the row's own
+        # time (D1); only a clock's can differ (the module docstring).
+        if held.held.table[c.switch_id].reads != "time":
+            either[times == float(c.time)] |= jumps
     return either
 
 

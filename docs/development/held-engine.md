@@ -110,7 +110,9 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
   just after it (G7 step 2); the flips of one instant are one batch. Each
   instant's **row_flips** list the slots whose condition at the instant itself
   gives the value before it (`time <= c`, `time > c` at c), with that value: a
-  row on the instant reads them, and nothing else does (D1). In a run
+  row on the instant reads them, and nothing else does (D1). They are worked
+  out only at the run's rows (`HeldEngine._row_times`), so a crossing no row is
+  on costs the plan nothing more; the plan kept is kept for those rows. In a run
   with columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
@@ -220,7 +222,10 @@ contract's terms:
   crosses there as the condition gives it at that instant, from the instant's
   `row_flips`: the slots are set for the row and set back after it, with no
   flip of the run's, and an event's replan there replaces the slots it moves
-  (`HeldRescheduleResult.row_flips`).
+  (`HeldRescheduleResult.row_flips`). The dependent slots and the rooted slots
+  are read again with them, each rooted slot by its condition at the row's
+  state, as today's engine reads a row (`max(dose, X)` beside
+  `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2), and set back too.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never

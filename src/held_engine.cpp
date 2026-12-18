@@ -1951,19 +1951,56 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         row_flips.end());
         row_flips.insert(row_flips.end(), rr.row_flips.begin(), rr.row_flips.end());
     };
+    // A row on such an instant reads the slots of row_flips, and the switches
+    // that read them as they read them there: each dependent slot, and each
+    // rooted slot by its condition at the row's state (`max(dose, X)` beside
+    // `dose`'s `time <= 2` at 2), as at an instant (G7 step 2) but as written,
+    // as today's engine reads a row. All are set back after the row.
+    std::vector<HeldFlip> row_back;
+    std::vector<HeldFlip> row_rooted;
     auto row = [&](int i, double t) {
         if (row_flips_t != t || row_flips.empty()) {
             host.row(i, t, integ.state(), integ.sensitivities());
             return;
         }
-        std::vector<HeldFlip> back;
-        back.reserve(row_flips.size());
+        const double *x = integ.state();
+        const int nr = host.n_roots();
+        row_back.clear();
         for (const HeldFlip &fl : row_flips)
-            back.push_back(HeldFlip{fl.slot, host.branch(fl.slot), fl.in_rhs, {}, {}});
+            row_back.push_back(HeldFlip{fl.slot, host.branch(fl.slot), fl.in_rhs, {}, {}});
+        for (const HeldDependent &dep : plan.dependents)
+            row_back.push_back(HeldFlip{dep.slot, host.branch(dep.slot), dep.in_rhs, {}, {}});
+        for (int r = 0; r < nr; ++r)
+            for (const HeldRootSlot &sl : plan.roots[static_cast<std::size_t>(r)].slots)
+                row_back.push_back(HeldFlip{sl.slot, host.branch(sl.slot), sl.in_rhs, {}, {}});
         host.row_branches(row_flips);
+        const std::size_t passes = plan.dependents.size() + static_cast<std::size_t>(nr) + 1;
+        for (std::size_t pass = 0; pass < passes; ++pass) {
+            bool dep_rhs = false;
+            bool changed = host.update_dependents(t, x, dep_rhs);
+            row_rooted.clear();
+            for (int r = 0; r < nr; ++r) {
+                const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
+                const double u = host.eval_root(r, t, x);
+                for (std::size_t j = 0; j < root.slots.size(); ++j) {
+                    const HeldRootSlot &sl = root.slots[j];
+                    const double scale = host.eval_roundn_scale(r, static_cast<int>(j), t, x);
+                    const double want = slot_value_at(sl, u, scale);
+                    const double cur = host.branch(sl.slot);
+                    if (!(want == cur || (std::isnan(want) && std::isnan(cur))))
+                        row_rooted.push_back(HeldFlip{sl.slot, want, sl.in_rhs, {}, {}});
+                }
+            }
+            if (!row_rooted.empty()) {
+                host.row_branches(row_rooted);
+                changed = true;
+            }
+            if (!changed)
+                break;
+        }
         integ.parameters_changed();
-        host.row(i, t, integ.state(), integ.sensitivities());
-        host.row_branches(back);
+        host.row(i, t, x, integ.sensitivities());
+        host.row_branches(row_back);
         integ.parameters_changed();
     };
     const int nc = integ.columns();

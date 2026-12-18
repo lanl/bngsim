@@ -261,6 +261,11 @@ class HeldEngine:
         self._writes: tuple[list[bool], np.ndarray] | None = None
         self._plan_reads = _plan_reads(src, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
+        #: The times of the rows of the run being planned, or ``None`` for
+        #: every time: a row on a crossing reads the slot as its condition gives
+        #: it there, which the plan works out only for a crossing a row is on
+        #: (HeldInstant.row_flips).
+        self._row_times: frozenset[float] | None = None
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
@@ -303,7 +308,7 @@ class HeldEngine:
         carried = bool(carried) and bool(columns or n_ic)
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         if key is not None:
-            key = (key, carried)
+            key = (key, carried, self._row_times)
         kept = self._plans.get(key) if key is not None else None
         if kept is not None:
             return kept
@@ -490,6 +495,8 @@ class HeldEngine:
 
         start_branches: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
+        row_times = self._row_times
+        rows_at = (lambda t: True) if row_times is None else row_times.__contains__
         # What a row at a crossing reads, where it is the value before it.
         row_reads: dict[float, list[tuple[int, float]]] = {}
         start_reads: list[tuple[int, float]] = []
@@ -518,14 +525,15 @@ class HeldEngine:
                     self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
             start_branches.append(values[0])
-            at_start = probe(t_start, k)
+            at_start = probe(t_start, k) if rows_at(t_start) else values[0]
             if not _same(at_start, values[0]):
                 # The first row reads the value at the start, where the run
                 # starts on the side after it (`time > 0` at 0).
                 start_reads.append((k, at_start))
             for j, t in enumerate(ts):
                 if (
-                    not touch[k][t]
+                    rows_at(t)
+                    and not touch[k][t]
                     and not _same(values[j + 1], values[j])
                     and _same(probe(t, k), values[j])
                     and not (clocks and _within_clock_rounding(at(t), at(t_start)))
@@ -852,7 +860,7 @@ class HeldEngine:
             out[k] = self._value_on(
                 k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
             )
-            if row_reads is not None:
+            if row_reads is not None and (self._row_times is None or t_start in self._row_times):
                 at_start = probe(t_start, k)
                 if not _same(at_start, out[k]):
                     row_reads[k] = at_start
@@ -1499,18 +1507,27 @@ class HeldEngine:
             if limit > 0.0 and spent > limit:
                 raise _timed_out(limit, spent)
 
+        from ._simulator import _grid
+
         state = self.model._core.get_state()
-        plan = self.plan(
-            float(times.t_start),
-            float(times.t_end),
-            state,
-            check,
-            columns=columns,
-            n_ic=len(ic),
-            start=start,
-            carried=bool(opts.carry_sensitivities),
-        )
-        check()
+        # The plan, and a replan in the run, work out what a row on a crossing
+        # reads only at the run's rows.
+        self._row_times = frozenset(_grid(times).tolist())
+        try:
+            plan = self.plan(
+                float(times.t_start),
+                float(times.t_end),
+                state,
+                check,
+                columns=columns,
+                n_ic=len(ic),
+                start=start,
+                carried=bool(opts.carry_sensitivities),
+            )
+            check()
+        except BaseException:
+            self._row_times = None
+            raise
         planned = time.monotonic() - began
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
@@ -1553,6 +1570,7 @@ class HeldEngine:
             ) from e
         finally:
             opts.timeout_seconds = limit
+            self._row_times = None
 
     def _start_columns(
         self, columns: list[str], ic: list[str], carry: bool

@@ -39,9 +39,9 @@ def _both(text, sample_times, params=None):
     return {sw: _run(text, sw, sample_times, params) for sw in ("held", "live")}
 
 
-def _assert_same(out, sens=False):
+def _assert_same(out, sens=False, atol=1e-12):
     held, live = out["held"], out["live"]
-    np.testing.assert_allclose(held.species, live.species, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-9, atol=atol)
     if live.n_expressions:
         np.testing.assert_allclose(held.expressions, live.expressions, rtol=1e-9, atol=1e-12)
     if sens:
@@ -181,3 +181,68 @@ def test_a_row_on_the_end_of_a_model_written_up_to_it_reads_its_last_piece():
     w = np.asarray(out["held"].expressions)[:, names.index("w")]
     assert list(w) == [2.0, 2.0, 2.0, 2.0]
     _assert_same(out)
+
+
+# ── A switch that reads one read at a row on its crossing ───────────────────
+
+
+_READERS = [
+    ("max", "dose := piecewise(5, time <= 2, 0.5)\nS := max(dose, X)", "S", 2, 5.0),
+    (
+        "threshold",
+        "thr := piecewise(5, time <= 2, 0.5)\non := piecewise(1, X > thr, 0)",
+        "on",
+        2,
+        0.0,
+    ),
+    (
+        "chain",
+        "f1 := piecewise(1, X > 50, piecewise(2, time > 2, 0))\nf2 := piecewise(3, f1 > 1.5, 4)",
+        "f2",
+        2,
+        4.0,
+    ),
+    ("first row", "dose := piecewise(0.5, time > 0, 5)\nS := max(dose, X)", "S", 0, 5.0),
+]
+
+
+@pytest.mark.parametrize(
+    "rules, read, row, want, sens",
+    [
+        pytest.param(r, rd, row, w, sens, id=f"{'sens' if sens else 'plain'}-{name}")
+        for name, r, rd, row, w in _READERS
+        for sens in (False, True)
+        # The live engine refuses the columns of these two for the tie at 2,
+        # where the state switch turns with the time switch, on any grid.
+        if not (sens and name in ("max", "threshold"))
+    ],
+)
+def test_a_switch_that_reads_one_on_its_crossing_reads_it_as_the_row_does(
+    rules, read, row, want, sens
+):
+    """``S := max(dose, X)`` beside ``dose := piecewise(5, time <= 2, 0.5)``:
+    the row at 2 reads dose = 5, so S = 5. The state switch was read on the
+    branch past the crossing, S = max(0.5, X) = 0.82, beside dose = 5. The
+    integrated species agree with the live engine's to its own error there."""
+    text = f"species X, Y; X = 1; Y = 0; k = 0.1\n{rules}\nJ0: X -> ; k*X\nJ1: -> Y; {read}\n"
+    out = {
+        sw: _run(text, sw, [0.0, 1.0, 2.0, 3.0], ["k"] if sens else None)
+        for sw in ("held", "live")
+    }
+    names = list(out["held"].expression_names)
+    assert out["held"].expressions[row, names.index(read)] == want
+    _assert_same(out, sens, atol=1e-9)
+
+
+def test_a_plan_kept_for_one_grid_is_not_read_on_another():
+    """The plan works out what a row on a crossing reads only at the run's
+    rows: a run on a grid with no row on the crossing, then one with a row
+    there, reads it there."""
+    text = "species S1, X; X = 0\nS1 := piecewise(3, time > 2, 1)\nJ0: -> X; S1\n"
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    first = sim.run(sample_times=[0.0, 1.5, 3.0], rtol=RTOL, atol=ATOL)
+    assert list(first.species[:, 0]) == [1.0, 1.0, 3.0]
+    model.reset()
+    second = sim.run(sample_times=[0.0, 2.0, 3.0], rtol=RTOL, atol=ATOL)
+    assert list(second.species[:, 0]) == [1.0, 1.0, 3.0]
