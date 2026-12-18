@@ -372,3 +372,139 @@ def test_a_delayed_event_that_sets_its_clock_below_the_threshold_fires_again():
     for res in out.values():
         assert res.species[-1, 1] == 3.0
     np.testing.assert_allclose(out["held"].species, out["live"].species, rtol=1e-9, atol=1e-12)
+
+
+# ── Second look at the fixes ────────────────────────────────────────────────
+
+
+def _legs(text, switches, cut, t_end, params=None, carry=False):
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=params)
+    sim.run(sample_times=[0.0, cut], start="initial", rtol=RTOL, atol=ATOL)
+    return sim.run(
+        sample_times=[cut, t_end],
+        start="live",
+        carry_sensitivities=carry,
+        rtol=RTOL,
+        atol=ATOL,
+    )
+
+
+@pytest.mark.parametrize("trigger", ["time > 5 && X > 1", "time > 5 || X < 1"])
+def test_a_strict_time_trigger_that_reads_state_fires_just_after_its_instant(trigger):
+    """``at (time > 5 && X > 1)`` is false at 5, as ``at (time > 5)`` is: the
+    row at 5 is before the event, a run that ends at 5 does not fire it, and
+    legs cut at 5 fire it once. The held engine took the time comparison at 5
+    itself for a trigger that also reads state: it fired at 5, and again at the
+    start of the next leg, where the trigger read false at 5."""
+    text = (
+        "species X, A; X = 20; A = 0\n"
+        "J0: X -> ; 0.1*X\n"
+        "J1: A -> ; 0.1*A\n"
+        f"E1: at ({trigger}): A = A + 1\n"
+    )
+    after = math.exp(-0.5)
+    for switches in ("held", "live"):
+        rows = _run(text, switches, [0.0, 4.0, 5.0, 6.0, 10.0])
+        assert rows.species[2, 1] == 0.0, switches
+        np.testing.assert_allclose(rows.species[-1, 1], after, rtol=1e-8, err_msg=switches)
+        assert _run(text, switches, [0.0, 5.0]).species[-1, 1] == 0.0, switches
+        legs = _legs(text, switches, 5.0, 10.0)
+        np.testing.assert_allclose(legs.species[-1, 1], after, rtol=1e-8, err_msg=switches)
+
+
+@pytest.mark.parametrize("p_gated, p_pure, expected", [(1, 2, 6.0), (2, 1, 4.0)])
+def test_a_strict_time_trigger_that_reads_state_fires_with_one_on_the_time_alone(
+    p_gated, p_pure, expected
+):
+    """``at (time > 5 && X > 1): A = A*2`` and ``at (time > 5): A = A + 1``
+    turn true together, so they fire in one batch by priority, each from the
+    values at the trigger, and the one that runs last sets A: 6 or 4. The held
+    engine fired the gated one at 5 and the other a double later, so the
+    second read what the first wrote: 7 either way."""
+    text = (
+        "species X, A; X = 20; A = 3\n"
+        "J0: X -> ; 0.1*X\n"
+        f"E1: at (time > 5 && X > 1), priority={p_gated}: A = A*2\n"
+        f"E2: at (time > 5), priority={p_pure}: A = A + 1\n"
+    )
+    for switches, res in _both(text, [0.0, 5.0, 6.0]).items():
+        np.testing.assert_array_equal(res.species[:, 1], [3.0, 3.0, expected], err_msg=switches)
+
+
+@pytest.mark.parametrize(
+    "clock, threshold, cut",
+    [
+        ("species c; c = 0; J1: -> c; 1", "c >= 5", 5.0),
+        ("species c; c = 0; J1: -> c; 1", "c >= 7", 7.0),
+        ("species c; c = 0; J1: -> c; 0.3", "c >= 3", 10.0),
+        ("species c; c = 0; J1: -> c; 0.8", "c >= 2.4", 3.0),
+        ("c = 0; c' = 1", "c >= 1.5", 1.5),
+    ],
+    ids=["rate 1 to 5", "rate 1 to 7", "rate 0.3 to 3", "rate 0.8 to 2.4", "rate rule to 1.5"],
+)
+def test_a_clock_trigger_fires_once_across_a_leg_cut_on_its_crossing(clock, threshold, cut):
+    """``at (c >= 5)`` on a clock c' = 1, run as legs cut at 5: the event fires
+    at the end of the first leg, once. The integrated c there is a rounding
+    error short of 5, so the second leg read the trigger false where the first
+    had left it true, and the held engine fired it again a double later, as SBML
+    01798 did within a run."""
+    text = f"species N; N = 0\n{clock}\nE1: at ({threshold}): N = N + 1\n"
+    for switches in ("held", "live"):
+        legs = _legs(text, switches, cut, 2 * cut + 1)
+        assert legs.species[0, 0] == 1.0, switches
+        assert legs.species[-1, 0] == 1.0, switches
+
+
+@pytest.mark.parametrize("op", [">=", ">"])
+@pytest.mark.parametrize("params", [["tau"], ["tau", "k"]])
+def test_a_carried_leg_that_starts_on_an_event_time_keeps_the_column_that_moves_it(op, params):
+    """Legs [0, 10] and [10, 15] that carry their columns across a cut at the
+    event time ``tau`` = 10 are one run: dA/dtau(15) = -k*g*e^(k*5) by the
+    closed form. The held engine refused the column that moves the event, as if
+    the second leg started a run on the crossing, and before that gave 0."""
+    text = (
+        "species A; A = 1; tau = 10; k = 0.2; g = 3\n"
+        "J0: -> A; k*A\n"
+        f"E1: at (time {op} tau): A = A/2 + g\n"
+    )
+    expected = -0.2 * 3.0 * math.exp(1.0)
+    one = _run(text, "held", [0.0, 10.0, 15.0], params)
+    legs = _legs(text, "held", 10.0, 15.0, params, carry=True)
+    np.testing.assert_allclose(legs.sensitivities[-1, 0, 0], expected, rtol=1e-6)
+    np.testing.assert_allclose(legs.sensitivities[-1], one.sensitivities[-1], rtol=1e-6)
+    np.testing.assert_allclose(legs.species[-1], one.species[-1], rtol=1e-8)
+
+
+def test_a_carried_window_cut_at_its_end_keeps_the_column_that_moves_it():
+    """An infusion window ``time >= a && time < b`` cut at b, its columns
+    carried: the legs give what one run gives, on both engines."""
+    text = (
+        "species A; A = 0; d = 0; k = 0.2; D = 2; a = 4; b = 9\n"
+        "J0: -> A; d\n"
+        "J1: A -> ; k*A\n"
+        "E1: at (time >= a && time < b): d = D\n"
+        "E2: at (time >= b): d = 0\n"
+    )
+    params = ["a", "b", "k"]
+    for switches in ("held", "live"):
+        one = _run(text, switches, [0.0, 9.0, 15.0], params)
+        legs = _legs(text, switches, 9.0, 15.0, params, carry=True)
+        np.testing.assert_allclose(
+            legs.sensitivities[-1], one.sensitivities[-1], rtol=1e-6, err_msg=switches
+        )
+
+
+def test_a_moved_strict_fire_beside_a_switch_that_reads_what_it_writes_is_refused():
+    """The control: the switch's branch reads A, which the event writes, so
+    which of the two comes first changes B, and T and T2 have no derivative
+    there: refused on both engines."""
+    text = (
+        "species A, B; A = 1; B = 0; T = 5; T2 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "J1: -> B; piecewise(A, time >= T2, 0)\n"
+        "E1: at (time > T): A = A + 3\n"
+    )
+    for switches in ("held", "live"):
+        with pytest.raises(SensitivityRefusedForParametersError):
+            _run(text, switches, [0.0, 4.0, 10.0], ["T", "T2", "k"])

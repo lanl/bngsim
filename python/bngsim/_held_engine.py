@@ -259,6 +259,7 @@ class HeldEngine:
         columns: Sequence[str] = (),
         n_ic: int = 0,
         start: Mapping[int, Sequence[float]] | None = None,
+        carried: bool = False,
     ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
         :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
@@ -274,17 +275,29 @@ class HeldEngine:
         clock's row of the columns at the start, ``start`` (by species, rows
         of zeros left out: :meth:`_start_columns`).
 
+        A run that carries its columns on from the last (``carried``) goes on
+        through its start: a trigger crossing there is no run's start, and is
+        not refused (:meth:`_refuse_start_crossings`).
+
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
         self._refresh_schedule()
         y = [float(v) for v in state]
         columns = list(columns)
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
+        carried = bool(carried) and bool(columns or n_ic)
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
+        if key is not None:
+            key = (key, carried)
         kept = self._plans.get(key) if key is not None else None
         if kept is not None:
             return kept
-        out = self._work_out(t_start, t_end, y, check, columns, n_ic, start)
+        if carried:
+            out = self._work_out(
+                t_start, t_end, y, check, columns, n_ic, start, at_run_start=False
+            )
+        else:
+            out = self._work_out(t_start, t_end, y, check, columns, n_ic, start)
         if key is not None:
             if len(self._plans) >= _PLANS_KEPT:
                 del self._plans[next(iter(self._plans))]
@@ -389,6 +402,9 @@ class HeldEngine:
         ev_touch: list[dict[float, bool]] = [{} for _ in range(ne)]
         ev_strict: list[dict[float, bool]] = [{} for _ in range(ne)]
         ev_taus: list[dict[float, list[tuple[float, ...]]]] = [{} for _ in range(ne)]
+        # Whether every crossing of the trigger at a time is of a comparison
+        # of the time alone.
+        ev_time_only: list[dict[float, bool]] = [{} for _ in range(ne)]
 
         for c in ev.crossings:
             t = float(c.time)
@@ -399,13 +415,16 @@ class HeldEngine:
                     if columns or n_ic:
                         rate = _crossing_tau(c, columns, n_ic, start)
                         ev_taus[ei].setdefault(t, []).append(rate)
+                    on_time = table[c.switch_id].reads == "time"
                     if not ev_times[ei] or ev_times[ei][-1] != t:
                         ev_times[ei].append(t)
                         ev_touch[ei][t] = bool(c.touch)
                         ev_strict[ei][t] = is_strict
+                        ev_time_only[ei][t] = on_time
                     else:
                         ev_touch[ei][t] = ev_touch[ei][t] and bool(c.touch)
                         ev_strict[ei][t] = ev_strict[ei][t] or is_strict
+                        ev_time_only[ei][t] = ev_time_only[ei][t] and on_time
                 continue
             for k in self._slots_of.get(c.switch_id, ()):
                 if k in rooted:
@@ -621,6 +640,19 @@ class HeldEngine:
                                     if fires_after and (columns or n_ic):
                                         moved_fires.append((t, after_stop))
                                 continue
+                    if not is_sched and is_strict and not is_touch and ev_time_only[ei].get(t):
+                        # A trigger that reads state as well, on a strict
+                        # comparison of the time (`time > 5 && X > 1`): as on a
+                        # trigger on the time alone, the comparison turns just
+                        # after the crossing, a double later, with any event
+                        # on the time alone that turns there.
+                        t_after = math.nextafter(t, math.inf)
+                        if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
+                            after_stop = HeldEventStop(ei, False, True, True, False, tau)
+                            event_changes.setdefault(t_after, []).append(after_stop)
+                            if columns or n_ic:
+                                moved_fires.append((t, after_stop))
+                        continue
                     event_changes.setdefault(t, []).append(
                         HeldEventStop(
                             ei,
@@ -1328,6 +1360,7 @@ class HeldEngine:
             columns=columns,
             n_ic=len(ic),
             start=start,
+            carried=bool(opts.carry_sensitivities),
         )
         check()
         planned = time.monotonic() - began

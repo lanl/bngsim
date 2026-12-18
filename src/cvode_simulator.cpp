@@ -10491,6 +10491,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const bool now_true = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
             if (now_true && !trigger_was_true[ui])
                 t0_firing.push_back(i);
+            // A leg that takes over a trigger true where the last one left it
+            // and reads it false: a clock the last leg fired on, a rounding
+            // error short of its threshold (at (c >= 5) on a leg ending at 5).
+            if (carry != nullptr && trigger_was_true[ui] && !now_true)
+                fell_in_batch_at[ui] = t0;
             trigger_was_true[ui] = now_true;
         }
         return !t0_firing.empty() || t0 >= earliest_pending();
@@ -11770,8 +11775,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::mt19937_64 event_rng_;
     std::vector<bool> trigger_was_true;
     std::vector<double> trigger_changed_at;
-    // Where each trigger last fell on what a batch of events wrote, not on
-    // a crossing of its own (-inf where it has not).
+    // Where each trigger last fell on what a batch of events wrote, or at a
+    // leg's start from where the last leg left it, not on a crossing of its
+    // own (-inf where it has not).
     std::vector<double> fell_in_batch_at;
     std::vector<char> start_hold;
     std::vector<char> flat_start;
