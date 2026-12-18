@@ -1,4 +1,4 @@
-![BNGsim](https://raw.githubusercontent.com/lanl/bngsim/HEAD/docs/bngsim-coyote-logo/bngsim-readme-card-sienna.svg)
+![BNGsim — Agent-ready simulation of Antimony, BNGL, and SBML models.](https://raw.githubusercontent.com/lanl/bngsim/HEAD/docs/bngsim-coyote-logo/bngsim-readme-card-sienna.svg)
 
 # BNGsim
 
