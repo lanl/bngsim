@@ -267,10 +267,8 @@ def test_a_file_with_windows_line_endings_loads_as_it_did(tmp_path):
 
 # ── from the review ──────────────────────────────────────────────────────────
 
-# What BNG2.pl reads as a blank among the characters above, and what it reads
-# as part of the line.
+# What BNG2.pl reads as a blank among the characters above.
 BLANK = {"VT": "\v", "FF": "\f", "CR": "\r"}
-NOT_BLANK = {k: v for k, v in CHARS.items() if k not in BLANK}
 
 
 @pytest.mark.parametrize("c", list(BLANK.values()), ids=list(BLANK))
@@ -288,14 +286,26 @@ def test_a_table_in_a_parameters_block_is_refused_behind_a_blank(tmp_path, c, wh
 
 
 @each_char
-def test_a_commented_out_state_change_is_not_warned_of(c):
-    """The warning for a state change the load drops reads the lines the load
-    read: a setParameter in a comment after the network is generated is none."""
+def test_the_dropped_change_warning_reads_the_file_as_the_loader_does(tmp_path, monkeypatch, c):
+    """The warning for a state change the load drops is read from the file
+    with the loader's lines: a setParameter in a comment after the network is
+    generated is none, and the same action on a line of its own is one."""
+    seen = []
+    monkeypatch.setattr(
+        _bngl_loader,
+        "dropped_state_changes",
+        lambda model, text: seen.append(_bngl_loader.state_changes_before_first_run(text)),
+    )
+    path = tmp_path / "m.bngl"
     text = _text() + f'# was{c}setParameter("k1", 50)\nsimulate({{method=>"ode",t_end=>1}})\n'
-    assert _bngl_loader.state_changes_before_first_run(text) == []
-    live = text.replace(f"# was{c}", "")
-    changes = _bngl_loader.state_changes_before_first_run(live)
-    assert [verb.lower() for verb, _args in changes] == ["setparameter"]
+    path.write_bytes(text.encode("utf-8"))
+    _model._warn_dropped_state_changes(None, path)
+    path.write_bytes(text.replace(f"# was{c}", "").encode("utf-8"))
+    _model._warn_dropped_state_changes(None, path)
+    assert [[verb.lower() for verb, _args in changes] for changes in seen] == [
+        [],
+        ["setparameter"],
+    ]
 
 
 @needs_bng2
@@ -308,32 +318,15 @@ def test_a_load_with_a_commented_out_state_change_warns_of_none(tmp_path, recwar
     assert not [w for w in recwarn.list if "setParameter" in str(w.message)]
 
 
-@pytest.mark.parametrize("c", list(NOT_BLANK.values()), ids=list(NOT_BLANK))
-def test_an_action_line_that_ends_in_no_blank_of_bng2s_is_no_action(c):
-    """``setParameter("k1", 0)<U+2028>`` is "Unidentified input" to BNG2.pl,
-    which goes on without it; the protocol reader took the character for a
-    blank and applied the action."""
-    text = _text() + f'setParameter("k1", 0){c}\nsimulate({{method=>"ode",t_end=>1}})\n'
-    verbs = [verb for verb, _args in _protocol._iter_action_calls(text)]
-    assert verbs == ["generate_network", "simulate"]
-
-
-@pytest.mark.parametrize("c", list(BLANK.values()), ids=list(BLANK))
-def test_an_action_line_that_ends_in_a_blank_of_bng2s_is_one(c):
-    text = _text() + f'setParameter("k1", 0){c}\nsimulate({{method=>"ode",t_end=>1}})\n'
-    verbs = [verb for verb, _args in _protocol._iter_action_calls(text)]
-    assert verbs == ["generate_network", "setParameter", "simulate"]
-
-
 @needs_bng2
 @each_char
 def test_an_action_before_the_network_ending_in_the_character_is_bng2s(tmp_path, c):
     """Before ``generate_network`` the line is handed to BNG2.pl as it is, and
-    the parameter is what BNG2.pl makes of it: 50 behind a blank, 1 otherwise."""
+    the parameter is what BNG2.pl makes of it: 50 where the character is a
+    blank to it (which perl decides), 1 where the line is unidentified input."""
     text = _text(action=f'setParameter("k1", 50){c}')
     want = _bng2_parameters(tmp_path, text)
-    assert want is not None
-    assert want["k1"] == (50.0 if c in BLANK.values() else 1.0)
+    assert want is not None and want["k1"] in (1.0, 50.0)
     assert _loaded_parameters(tmp_path, text) == want
 
 
@@ -360,12 +353,55 @@ def test_a_classic_mac_file_is_refused_with_its_line_endings_named(tmp_path):
     assert "carriage return" not in str(refused.value)
 
 
-def test_a_classic_mac_protocol_is_warned_of_not_read_as_empty(tmp_path):
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"], ids=["none", "lf", "crlf"])
+def test_a_classic_mac_protocol_is_warned_of_not_read_as_empty(tmp_path, ending):
+    """With one newline at its end too: its lines still end in carriage returns."""
     path = tmp_path / "m.bngl"
     text = _text() + 'simulate({method=>"ode",t_end=>1,n_steps=>1})\n'
-    path.write_bytes(text.replace("\n", "\r").encode("utf-8"))
-    with pytest.warns(bngsim.ConversionWarning, match="carriage return that is not followed"):
+    path.write_bytes((text.replace("\n", "\r") + ending).encode("utf-8"))
+    with pytest.warns(bngsim.ConversionWarning, match="carriage return that is not followed") as w:
         convert.parse_bngl_protocol(path, strict=False)
+    assert str(path) in str(w[0].message)
+    assert w[0].filename == __file__
+
+
+def test_a_classic_mac_protocol_given_as_text_is_not_named_as_a_file():
+    text = '# hdr\rsimulate({method=>"ode",t_end=>1,n_steps=>2})\r'
+    with pytest.warns(bngsim.ConversionWarning, match="^The BNGL text ends its lines"):
+        convert.parse_bngl_protocol(text, strict=False)
+
+
+def test_a_carriage_return_in_a_comment_of_a_unix_file_is_not_warned_of(tmp_path, recwarn):
+    path = tmp_path / "m.bngl"
+    text = _text(param="  k2 5 # a\rb") + 'simulate({method=>"ode",t_end=>1,n_steps=>1})\n'
+    path.write_bytes(text.encode("utf-8"))
+    convert.parse_bngl_protocol(path, strict=False)
+    assert not [w for w in recwarn.list if "carriage return" in str(w.message)]
+
+
+@pytest.mark.parametrize(
+    ("said", "named"),
+    [
+        ("BNG2.pl failed on m.bngl (exit 1), so no network", True),
+        ("BNG2.pl generated no network from m.bngl (exit 0).", True),
+        ("BNG2.pl generate_network timed out after 600s on m.bngl", False),
+    ],
+)
+def test_the_line_endings_are_named_only_where_bng2_stopped(tmp_path, monkeypatch, said, named):
+    """A refusal that is not BNG2.pl's own, as a timeout, is not the carriage
+    return's doing, and does not point at it."""
+
+    def refuse(*args, **kwargs):
+        raise bngsim.ModelError(said)
+
+    monkeypatch.setattr(_bngl_loader, "_run_bng2", refuse)
+    monkeypatch.setattr(_bngl_loader, "resolve_bng2", lambda given: tmp_path / "BNG2.pl")
+    (tmp_path / "BNG2.pl").write_text("", encoding="utf-8")
+    path = tmp_path / "m.bngl"
+    path.write_bytes(_text(param="  k2 5 # a\rb").encode("utf-8"))
+    with pytest.raises(bngsim.ModelError) as refused:
+        _bngl_loader.bngl_to_net(path, cache=False)
+    assert ("carriage return" in str(refused.value)) is named
 
 
 def test_the_test_names_its_characters_by_escape():

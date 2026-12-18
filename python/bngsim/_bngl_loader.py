@@ -56,7 +56,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from bngsim._bngl_lines import BLANKS, bare_cr_hint, bngl_lines, read_bngl_text
+from bngsim._bngl_lines import bare_cr_hint, bngl_lines, read_bngl_text
 from bngsim._exceptions import MissingFileError, ModelError
 
 #: BNG2.pl is a network generator, not a solver, but a combinatorial rule set can
@@ -193,12 +193,12 @@ def _reads_other_files(kept: str) -> bool:
     return False
 
 
-_VERB_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(", re.ASCII)
+_VERB_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(")
 
 
 def _verb_of(statement: str) -> str | None:
     """The lowercased action verb of ``statement``, or ``None`` if it is not a call."""
-    m = _VERB_RE.match(statement.strip(BLANKS))
+    m = _VERB_RE.match(statement.strip())
     return m.group(1).lower() if m else None
 
 
@@ -238,7 +238,7 @@ def generation_source(text: str) -> str:
     # Lines end where BNG2.pl ends them (issue #2318): text after a U+2028 in a
     # comment is still the comment, not a line of the model.
     for physical in bngl_lines(text):
-        code = physical.split("#", 1)[0].strip(BLANKS)
+        code = physical.split("#", 1)[0].strip()
         low = code.lower()
         if not pending:  # not mid-statement: block delimiters and model bodies
             if low.startswith("begin "):
@@ -733,8 +733,9 @@ def _generate_in(
         except ModelError as refused:
             # A file with a bare carriage return is one line to BNG2.pl where
             # the CR stands for a newline; its refusal says so (issue #2318).
-            if hint and refused.args and isinstance(refused.args[0], str):
-                refused.args = (refused.args[0] + hint, *refused.args[1:])
+            said = refused.args[0] if refused.args else None
+            if hint and isinstance(said, str) and said.startswith(_BNG2_REFUSALS):
+                refused.args = (said + hint, *refused.args[1:])
             raise
 
         if net_out is not None:
@@ -761,6 +762,11 @@ def _generate_in(
         return _publish(net, _session_dir() / f"{stem}_{key}{where}.net")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+# How _run_bng2's messages begin where BNG2.pl itself stopped or wrote nothing:
+# the refusals a bare carriage return can be behind, as a timeout is not.
+_BNG2_REFUSALS = ("BNG2.pl failed on ", "BNG2.pl generated no network from ")
 
 
 def _run_bng2(

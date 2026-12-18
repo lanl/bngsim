@@ -55,7 +55,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
-from bngsim._bngl_lines import BLANKS, bare_cr_hint, bngl_lines, read_bngl_text
+from bngsim._bngl_lines import bare_cr_hint, bngl_lines, read_bngl_text
 from bngsim._exceptions import ConversionError, ConversionWarning, UsageError
 
 __all__ = [
@@ -1235,13 +1235,19 @@ def parse_bngl_protocol(source: str | Path, *, strict: bool = True) -> ProtocolS
     """
     text = _read_text(source)
     src_label = str(source) if _looks_like_path(source) else None
-    if "\n" not in text and bare_cr_hint(text):
-        # One line to BNG2.pl, and so here: said, not left as an empty protocol.
+    # One line of text, taken as text, is not a path that was read.
+    read_from = None if text == str(source) else src_label
+    bare_cr = text.replace("\r\n", "\n").count("\r")
+    if bare_cr > text.count("\n"):
+        # Its lines end in bare carriage returns (classic Mac OS), so it is
+        # one line to BNG2.pl, and here: said, not left as an empty protocol.
+        from bngsim._simulator import _stacklevel_outside_bngsim
+
         warnings.warn(
-            f"{src_label or 'the BNGL text'} has no newline."
+            f"{read_from or 'The BNGL text'} ends its lines with bare carriage returns."
             + bare_cr_hint(text).replace("\n", " "),
             ConversionWarning,
-            stacklevel=2,
+            stacklevel=_stacklevel_outside_bngsim(),
         )
 
     steps: list[object] = []
@@ -2251,7 +2257,7 @@ def _iter_action_calls(text: str, *, protocol: list[tuple[str, str]] | None = No
     block_stack: list[str] = []
     index = 0  # where the next protocol line goes
     for raw_line in _logical_lines(text):
-        line = raw_line.strip(BLANKS)
+        line = raw_line.strip()
         if not line:
             continue
         low = line.lower()
@@ -2289,24 +2295,22 @@ def _logical_lines(text: str):
         hash_idx = physical.find("#")
         if hash_idx != -1:
             physical = physical[:hash_idx]
-        # Blanks are BNG2.pl's (issue #2318 review): a line that ends in U+2028
-        # is not an action to it, and is not one here.
-        stripped = physical.rstrip(BLANKS)
+        stripped = physical.rstrip()
         if stripped.endswith("\\"):
             buf += stripped[:-1]
             continue
         buf += stripped
         # An optional trailing `;` is a statement terminator, not part of args.
-        out = buf.strip(BLANKS)
+        out = buf.strip()
         if out.endswith(";"):
-            out = out[:-1].rstrip(BLANKS)
+            out = out[:-1].rstrip()
         yield out
         buf = ""
-    if buf.strip(BLANKS):
-        yield buf.strip(BLANKS).rstrip(";").rstrip(BLANKS)
+    if buf.strip():
+        yield buf.strip().rstrip(";").rstrip()
 
 
-_ACTION_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)\s*$", re.DOTALL | re.ASCII)
+_ACTION_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)\s*$", re.DOTALL)
 
 
 def _split_top_level(s: str) -> list[str]:

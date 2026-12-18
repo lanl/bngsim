@@ -18,12 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__all__ = ["BLANKS", "bare_cr_hint", "bngl_lines", "read_bngl_text"]
-
-# What BNG2.pl reads as white space: perl's \s over the file's bytes. Python's
-# str.strip() and \s (without re.ASCII) also take \x1c-\x1f, \x85, U+2028 and
-# the like for blanks, which BNG2.pl reads as part of the line.
-BLANKS = " \t\n\r\f\v"
+__all__ = ["bare_cr_hint", "bngl_lines", "read_bngl_text"]
 
 
 def read_bngl_text(path: str | Path, errors: str) -> str:
@@ -57,8 +52,8 @@ def bare_cr_hint(text: str) -> str:
     if "\r" not in text.replace("\r\n", "\n"):
         return ""
     return (
-        "\nThe file holds a carriage return that is not followed by a newline. "
+        "\nThe text holds a carriage return that is not followed by a newline. "
         "BioNetGen reads one as a blank inside its line rather than as a line end, so "
         "where one stands in place of a newline the lines on either side of it are one "
-        "line; save the file with LF or CRLF line endings."
+        "line; save it with LF or CRLF line endings."
     )
