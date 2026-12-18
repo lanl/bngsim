@@ -930,6 +930,58 @@ void NetworkModel::refresh_compartment_volume_state() {
     }
 }
 
+bool NetworkModel::copy_param_pins_from(const NetworkModel &src) {
+    const auto &from = src.impl_->parameters;
+    auto &to = impl_->parameters;
+    if (from.size() > to.size())
+        throw std::invalid_argument("copy_param_pins_from: " + std::to_string(from.size()) +
+                                    " parameters for " + std::to_string(to.size()));
+    bool changed = false;
+    bool follows_again = false;
+    bool volume = false;
+    for (std::size_t i = 0; i < from.size(); ++i) {
+        const Parameter &s = from[i];
+        Parameter &d = to[i];
+        const bool kept = s.evaluator_id >= 0;
+        if (d.is_expression == s.is_expression && (d.evaluator_id >= 0) == kept)
+            continue;
+        if (!kept) {
+            // Dropped for good on src, as set_param drops it: the expression
+            // text stays, for introspection.
+            d.is_expression = false;
+            d.evaluator_id = -1;
+        } else if (d.evaluator_id < 0) {
+            if (!s.is_expression)
+                continue; // pinned on both, and for good here
+            throw std::invalid_argument("copy_param_pins_from: '" + d.name +
+                                        "' follows its expression on the model copied from, "
+                                        "and has dropped it here");
+        } else {
+            d.is_expression = s.is_expression;
+            if (d.is_expression) {
+                follows_again = true;
+                volume = volume || d.is_compartment_size;
+            }
+        }
+        changed = true;
+    }
+    if (!changed)
+        return false;
+    // What set_param does when it moves a pin: the supports and the read
+    // walks follow the parameters an expression follows.
+    impl_->expression_support_cache.clear();
+    definitions_changed(*impl_);
+    if (!follows_again)
+        return true; // a pin keeps the value the parameter holds: nothing moves
+    // What a write moves: the parameters derived from it, a compartment's
+    // storage, and the initial conditions that name a parameter.
+    refresh_derived_params();
+    if (volume)
+        refresh_compartment_volume_state();
+    refresh_param_ref_ics();
+    return true;
+}
+
 double NetworkModel::get_param(const std::string &name) const {
     auto it = impl_->shared->param_name_to_idx.find(name);
     if (it == impl_->shared->param_name_to_idx.end()) {
