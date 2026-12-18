@@ -518,3 +518,67 @@ def test_the_search_past_the_budget_leaves_the_build_as_it_was(tmp_path, monkeyp
     assert src is not None
     assert " != d0" not in src
     assert "bngsim_t != bngsim_t" in src
+
+
+@needs_cc
+def test_a_rational_root_runs_too(tmp_path):
+    """sympy prints a rational exponent as a quotient: d/dk of (k*Aobs)^(3/4)
+    is 3*A/(4*pow(A*k, 1.0/4.0)), 0/0 at A = 0, where it is 0. The pow is read
+    as a root, and the run gives the closed form."""
+    assert _codegen._can_be_indeterminate_at_zero("3.0*obs[0]/(4.0*pow(obs[0]*p[0], 1.0/4.0))")
+    r = _run(tmp_path, "(k*Aobs)^(3/4)", ["k", "q"])
+    import mpmath
+
+    with mpmath.workdps(30):
+        i = mpmath.quad(lambda t: (K * Q * t) ** 0.75, [0, T])
+        dk = mpmath.quad(lambda t: 0.75 * (Q * t) ** 0.75 * K**-0.25, [0, T])
+        dq = mpmath.quad(lambda t: 0.75 * K**0.75 * (Q * t) ** -0.25 * t, [0, T])
+        want = [float(X0 * mpmath.exp(-i) * d) for d in (dk, dq)]
+    np.testing.assert_allclose(np.asarray(r.sensitivities)[-1, 3, :], want, rtol=1e-6)
+
+
+def test_a_derivative_at_its_limit_to_rounding_has_one():
+    """A derivative already at its limit at 1e-6, whose next values differ by
+    an ulp, is taken as having that limit: its steps do not close, rounding
+    does not."""
+    text = "p[1]*obs[0]/(obs[0]*(1.0+p[2]/obs[0]))*(1.0+p[2]/obs[0])"
+    assert _codegen._can_be_indeterminate_at_zero(text)
+
+
+def test_a_marked_line_that_is_no_statement_keeps_its_primaries():
+    assert _codegen._lazy_joined("    x *= bngsim_nan_to(a, b);") == ["    x *= (a);"]
+
+
+@needs_cc
+def test_the_searches_run_after_every_derivation_the_build_needs(tmp_path, monkeypatch):
+    """The second derivation is optional, so it runs last: every derivation of
+    J*v the build needs, and the comoving plan, come before the first search,
+    and spend the budget first."""
+    from bngsim import _jacobian
+
+    calls: list[str] = []
+    needed = _jacobian.differentiate_rate_law_c
+    optional = _jacobian.differentiate_rate_law
+
+    def needed_spy(*args, **kwargs):
+        calls.append("needed")
+        return needed(*args, **kwargs)
+
+    def optional_spy(*args, **kwargs):
+        calls.append("search")
+        return optional(*args, **kwargs)
+
+    monkeypatch.setattr(_jacobian, "differentiate_rate_law_c", needed_spy)
+    monkeypatch.setattr(_jacobian, "differentiate_rate_law", optional_spy)
+    net = NET.replace(
+        "begin functions\n    1 f() {law}\nend functions",
+        "begin functions\n    1 f() {law}\n    2 g() k/(1 + Km/Aobs)^2\nend functions",
+    ).replace("    2 3 4 f\n", "    2 3 4 f\n    3 3 4 g\n")
+    path = tmp_path / "m.net"
+    path.write_text(net.format(law="k/(1 + Km/Aobs)", a0=0.0))
+    src = _codegen.generate_sens_from_model(
+        bngsim.Model.from_net(str(path))._core, functional=True
+    )
+    assert src is not None and " != d0" in src
+    assert calls.count("needed") == 2 and calls.count("search") == 2
+    assert calls.index("search") > max(i for i, c in enumerate(calls) if c == "needed")

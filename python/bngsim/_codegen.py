@@ -8285,7 +8285,7 @@ def _functional_jacobian_groups(
     add,
     deadline: float | None = None,
     table_c: dict[str, str] | None = None,
-    limit_forms: dict[str, str] | None = None,
+    limit_searches: list[Callable[[dict[str, str]], None]] | None = None,
 ) -> tuple[list[list[str]], ...] | None:
     """Reconstruct every Functional reaction's Jacobian contribution as balanced
     ``{ … }`` C line-groups, scattered through the caller's ``add``.
@@ -8323,17 +8323,18 @@ def _functional_jacobian_groups(
     inherit. The sensitivity RHS passes its build's deadline; the Jacobian emitter
     passes ``None`` and is unchanged.
 
-    ``limit_forms`` (issue #2337), where given, is filled with the joined form
-    (:func:`_limit_form_c`) of each derivative that can be NaN at a zero state
-    (:func:`_can_be_indeterminate_at_zero`), keyed by the derivative's C text.
-    Only such a law is differentiated by sympy a second time. The groups are
-    the same text either way.
+    ``limit_searches`` (issue #2337), where given, gets a search for each law
+    with a derivative that can be NaN at a zero state
+    (:func:`_can_be_indeterminate_at_zero`): called with a dict, it fills it
+    with the joined form (:func:`_limit_form_c`) of each such derivative, keyed
+    by the derivative's C text, by differentiating the law by sympy a second
+    time. The caller runs them after every derivation the build needs, so they
+    spend only the budget those leave. The groups are the same text either way.
     """
     from collections import Counter
 
     from bngsim._jacobian import (
         _TIME_SYM,
-        _DerivationBudgetExceeded,
         build_per_species_c,
         build_per_species_sympy,
         differentiate_rate_law,
@@ -8505,16 +8506,15 @@ def _functional_jacobian_groups(
                 return None
             species_terms_by_law[rxn["rate_expr"]] = terms
             if (
-                limit_forms is not None
+                limit_searches is not None
                 and any(_can_be_indeterminate_at_zero(c) for _sp, c in terms)
                 and _short_enough_to_join(rxn["rate_expr"], func_map)
             ):
-                # Optional: past the build's budget there are no joined forms,
-                # and the build goes on as it would have without them.
-                try:
+
+                def search(out, law=rxn["rate_expr"], terms=terms):
                     exprs = dict(
                         build_per_species_sympy(
-                            rxn["rate_expr"],
+                            law,
                             func_map,
                             obs_groups,
                             species_meta,
@@ -8524,13 +8524,13 @@ def _functional_jacobian_groups(
                         )
                         or ()
                     )
-                except _DerivationBudgetExceeded:
-                    exprs = {}
-                for sp_j, c in terms:
-                    if sp_j in exprs and _can_be_indeterminate_at_zero(c):
-                        joined = _limit_form_c(exprs[sp_j], resolve_symbol, c)
-                        if joined is not None:
-                            limit_forms[c] = joined
+                    for sp_j, c in terms:
+                        if sp_j in exprs and _can_be_indeterminate_at_zero(c):
+                            joined = _limit_form_c(exprs[sp_j], resolve_symbol, c, deadline)
+                            if joined is not None:
+                                out[c] = joined
+
+                limit_searches.append(search)
         if not affected:
             continue  # set_functional_jacobian drops empty-affected terms
         species_carriers.setdefault(rxn["rate_expr"], []).append((int(rxn["rxn_idx"]), affected))
@@ -8611,24 +8611,23 @@ def _functional_jacobian_groups(
                 return None
             observable_terms_by_law[rxn["rate_expr"]] = od
             if (
-                limit_forms is not None
+                limit_searches is not None
                 and any(_can_be_indeterminate_at_zero(c) for _o, c in od)
                 and _short_enough_to_join(rxn["rate_expr"], func_map)
             ):
-                try:
+
+                def search(out, law=rxn["rate_expr"], od=od):
                     dexprs = (
-                        differentiate_rate_law(
-                            rxn["rate_expr"], func_map, ctx_obs_names, constants, deadline
-                        )
+                        differentiate_rate_law(law, func_map, ctx_obs_names, constants, deadline)
                         or {}
                     )
-                except _DerivationBudgetExceeded:
-                    dexprs = {}
-                for obs_name, c in od:
-                    if obs_name in dexprs and _can_be_indeterminate_at_zero(c):
-                        joined = _limit_form_c(dexprs[obs_name], resolve_symbol, c)
-                        if joined is not None:
-                            limit_forms[c] = joined
+                    for obs_name, c in od:
+                        if obs_name in dexprs and _can_be_indeterminate_at_zero(c):
+                            joined = _limit_form_c(dexprs[obs_name], resolve_symbol, c, deadline)
+                            if joined is not None:
+                                out[c] = joined
+
+                limit_searches.append(search)
         fname = reactions_cd[rxn_idx]["function_name"]
         fidx = func_idx_by_name.get(fname, -1)
         if fidx < 0:
@@ -12159,9 +12158,14 @@ def _has_pow_below_1(text: str) -> bool:
             elif text[i] == "," and depth == 0:
                 comma = i
             i += 1
-        exponent = text[comma + 1 : i].strip() if comma >= 0 else ""
-        if _NUMBER.match(exponent) and float(exponent) < 1.0:
-            return True
+        exponent = text[comma + 1 : i].strip().strip("()") if comma >= 0 else ""
+        # sympy prints a rational exponent as a quotient: (A*k)^(3/4)'s
+        # derivative holds pow(A*k, 1.0/4.0).
+        parts = exponent.split("/")
+        if len(parts) <= 2 and all(_NUMBER.match(x.strip()) for x in parts):
+            value = float(parts[0]) / (float(parts[1]) if len(parts) == 2 else 1.0)
+            if value < 1.0:
+                return True
     return False
 
 
@@ -12276,7 +12280,8 @@ def _nan_with_a_limit_at_zero(derivative_c: str) -> bool:
         a, b, c = (n[0][i] for n in near)  # type: ignore[index]
         if v == v or any(x - x != 0.0 for x in (a, b, c)):
             continue
-        if abs(b - c) <= 0.5 * abs(a - b):
+        # Or it is there already, to rounding: 0.7, 0.6999999999999998, 0.7.
+        if abs(b - c) <= max(0.5 * abs(a - b), 8 * 2.220446049250313e-16 * max(abs(b), abs(c))):
             return True
     return False
 
@@ -12293,7 +12298,9 @@ def _short_enough_to_join(rate_expr: str, func_map) -> bool:
     return inlined is not None and len(inlined) <= _LIMIT_FORM_MAX_CHARS
 
 
-def _limit_form_c(deriv, resolve_symbol, primary_c: str) -> str | None:
+def _limit_form_c(
+    deriv, resolve_symbol, primary_c: str, deadline: float | None = None
+) -> str | None:
     """Issue #2337: *deriv*, a sympy derivative whose C (*primary_c*) can be NaN
     at a zero state, with its quotients joined over one denominator, as C; or
     ``None`` where that is no different C text.
@@ -12305,11 +12312,13 @@ def _limit_form_c(deriv, resolve_symbol, primary_c: str) -> str | None:
     ``A/(2*sqrt(A*k))``; the other rewrites stay. ``cancel`` would join them too,
     but expands ``(A + Km)**20``. The C is read only where *primary_c* is NaN,
     so a form that is NaN where *primary_c* is not changes nothing; it is kept
-    only where it is finite at a zero state where *primary_c* is NaN."""
+    only where it is finite at a zero state where *primary_c* is NaN. Past
+    *deadline* there is none: it is optional, and no budget is spent on it."""
     import sympy as sp
 
     from bngsim._expr_sympy import emit_sympy_c
     from bngsim._jacobian import (
+        _check_deadline,
         _folds_nonfinite,
         _guard_exponent_log_at_zero,
         _is_emittable,
@@ -12317,6 +12326,8 @@ def _limit_form_c(deriv, resolve_symbol, primary_c: str) -> str | None:
         _rewrite_saturating_ratio,
     )
 
+    if _check_deadline(deadline):
+        return None
     try:
         if sp.count_ops(deriv) > _LIMIT_FORM_MAX_OPS:
             return None
@@ -12385,13 +12396,16 @@ def _lazy_joined(line: str) -> list[str]:
     """Issue #2337: a statement ``lhs op= expr;`` whose *expr* holds a
     ``bngsim_nan_to`` mark, as statements that evaluate *expr* with each
     primary and, only where that is NaN, again with the joined forms. Any
-    other line is itself. A NaN from elsewhere in *expr* (a factor that is NaN
-    too) reads the joined form and is NaN again."""
+    other line is itself. The second reading takes every mark's joined form,
+    those whose primary was finite too, and is taken wherever the statement is
+    NaN, from a mark or from any other factor (which leaves it NaN again): a
+    joined form equals its primary wherever both are finite, to rounding. A
+    marked line that is not such a statement keeps its primaries."""
     if _NAN_TO_MARK not in line:
         return [line]
     m = _JOINED_STATEMENT.match(line)
     if m is None:
-        raise ValueError(f"a joined form in a line that is not a statement: {line!r}")
+        return [_pick_nan_to(line, 0)]
     indent, lhs, op, expr, comment = m.groups()
     return [
         f"{indent}{{ double bngsim_t = {_pick_nan_to(expr, 0)};{comment or ''}",
@@ -12656,8 +12670,10 @@ def generate_sens_from_model(
     # Elementary models never enter here (and the gate above already returned).
     functional_terms: dict[int, list[tuple[int, str]]] = {}
     functional_jacv_groups: list[list[str]] = []
-    # Issue #2337: the joined forms of the J·v derivatives that can be NaN at a
-    # zero state, keyed by their C text.
+    # Issue #2337: the searches for the joined forms of the J·v derivatives that
+    # can be NaN at a zero state, run below, after every derivation the build
+    # needs; and the forms they find, keyed by the derivatives' C text.
+    jacv_limit_searches: list[Callable[[dict[str, str]], None]] = []
     jacv_limit_forms: dict[str, str] = {}
     comoving_thunks: list[Callable] = []
     if functional:
@@ -12679,7 +12695,7 @@ def generate_sens_from_model(
             # left on the path.
             try:
                 groups = _functional_jacobian_groups(
-                    core, data, _jacv_add, deadline, limit_forms=jacv_limit_forms
+                    core, data, _jacv_add, deadline, limit_searches=jacv_limit_searches
                 )
             except _DerivationBudgetExceeded:
                 _refuse(
@@ -12817,6 +12833,14 @@ def generate_sens_from_model(
     # call: a guard tested inside the plain J·v cost MODEL1112050000's
     # sensitivity runs 12-25% though no call met an infinite slope.
     # Issue #2337: and where a derivative is NaN, its joined form, in that copy.
+    # The searches are optional and come last, so they spend only the budget
+    # every derivation the build needs has left: past it, the forms found so
+    # far are kept and the rest are not looked for.
+    for search in jacv_limit_searches:
+        try:
+            search(jacv_limit_forms)
+        except _DerivationBudgetExceeded:
+            break
     guarded = [
         _guard_unbounded_slopes(group, jacv_limit_forms) for group in functional_jacv_groups
     ]
