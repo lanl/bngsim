@@ -159,6 +159,29 @@ Only inequalities get such slots: an equality holds at its crossing alone, so
 the side after it is not the other side of the side before, and it is left to
 the root finder, as before.
 
+An event whose trigger reads only clocks, time and parameters
+(`HeldEventMeta.is_scheduled`) has every crossing on the schedule. At an
+instant that is not one of its trigger's stops (another event's fire, the
+start of a leg that goes on where the last ended, or the time a delayed
+assignment is applied) the integrated clock can stand a rounding short of a
+crossing the schedule has already taken: 2.9999999999999982 for 3. Read
+there as integrated, the trigger fell back, and the plan worked out again
+from that clock put a second crossing a few doubles later, where the event
+fired again, or again and again until the run was refused (issue #2383). The
+runtime (`HeldEventRuntime::read_scheduled_trigger`) reads such a trigger as
+integrated and, where that differs from the value it holds, carries the
+trigger's species forward along their rates by one instant
+(`kSwitchInstantUlps`, the shortest over the moving species). If the trigger
+reads the held value again there, the difference is the clock's rounding and
+the held value stands; otherwise the value read is taken. So a clock a
+rounding past a crossing still to come, for which a replan has no stop, still
+fires there, as on today's engine, and a threshold set between legs is read
+as set. The rule covers the trigger read before an instant's batch and in its
+cascade, at a run's start and where a leg goes on, and the check that a
+delayed, non-persistent event's trigger still holds when its assignment is
+applied. A trigger on a clock that an assignment fired at the instant sets,
+such as a reset to 0, is read as set, as before.
+
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
 its two reads on either side of the threshold, or both on the side before it.
