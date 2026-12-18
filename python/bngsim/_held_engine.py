@@ -121,6 +121,21 @@ def _clock_at(start: float, rate: float, t: float, t_start: float) -> float:
     return start + rate * (t - t_start)
 
 
+def _probe_reader(live, at: Callable[[float], list[float]]) -> Callable[[float, int], float]:
+    """Slot ``k``'s probe at ``t``, read on ``live`` at the state ``at(t)``;
+    all the probes at one time are read once."""
+    probes: dict[float, list[float]] = {}
+
+    def probe(t: float, k: int) -> float:
+        got = probes.get(t)
+        if got is None:
+            got = list(live._evaluate_probes(t, at(t)))
+            probes[t] = got
+        return float(got[k])
+
+    return probe
+
+
 def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
     """Whether the state the probes read moves between ``x`` and ``z``, and
     no further than rounding: some counter clock moves, and each stays within
@@ -456,14 +471,7 @@ class HeldEngine:
 
         moving = self._moving_clocks(live, t_start, y)
         at = self._state_at(t_start, y, moving)
-        probes: dict[float, list[float]] = {}
-
-        def probe(t: float, k: int) -> float:
-            got = probes.get(t)
-            if got is None:
-                got = list(live._evaluate_probes(t, at(t)))
-                probes[t] = got
-            return float(got[k])
+        probe = _probe_reader(live, at)
 
         after: dict[int, float] = {}
         clocks = bool(self.schedule.clocks)
@@ -759,6 +767,66 @@ class HeldEngine:
             else:
                 instants.append(HeldInstant(t, flips, [], [], ev_stops))
         out.instants = instants
+        return out
+
+    def _first_values(
+        self,
+        t_start: float,
+        t_end: float,
+        y: list[float],
+        check: Callable[[], None],
+        slots: Sequence[int],
+    ) -> dict[int, float]:
+        """Each scheduled slot of ``slots``, with the value it takes just after
+        ``t_start``: the first piece of its run over ``(t_start, t_end]``, read
+        as :meth:`_work_out` reads it.
+
+        Only the switches those slots hold are evaluated, each on its own
+        (:meth:`CrossingSchedule.evaluate`), so their crossings are those the
+        whole plan places. An event that moves the schedule needs no more at
+        the instant it fires (contract G7 step 4); the rest of the run is
+        planned once, after the batch (step 7), and not twice (#2378)."""
+        rooted = self._rooted_slots
+        want = frozenset(k for k in slots if k not in rooted)
+        if not want:
+            return {}
+        live = self.held._live
+        switch_ids = frozenset(
+            sid for sid, ks in self._slots_of.items() if not want.isdisjoint(ks)
+        )
+        first: dict[int, float] = {}
+        if switch_ids:
+            ev = self.schedule.evaluate(
+                live,
+                t_start,
+                t_end,
+                t_ref=t_start,
+                state=y,
+                include_non_rhs=True,
+                include_triggers=bool(self._n_events),
+                include_touches=True,
+                switch_ids=switch_ids,
+            )
+            check()
+            self._refuse_over_budget(ev, t_start, t_end)
+            for c in ev.crossings:
+                if c.where == "event trigger":
+                    continue
+                t = float(c.time)
+                for k in self._slots_of.get(c.switch_id, ()):
+                    if k in want and (k not in first or t < first[k]):
+                        first[k] = t
+        probe = _probe_reader(
+            live, self._state_at(t_start, y, self._moving_clocks(live, t_start, y))
+        )
+        out: dict[int, float] = {}
+        for k in slots:
+            if k not in want:
+                continue
+            b = first.get(k)
+            out[k] = self._value_on(
+                k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
+            )
         return out
 
     def _moving_clocks(self, live, t_start: float, y: list[float]) -> list[tuple[int, float]]:
@@ -1068,10 +1136,25 @@ class HeldEngine:
 
         res = HeldRescheduleResult()
         y = [float(v) for v in state]
+        moved_slots = sorted(
+            {
+                k
+                for ei in fired_events
+                if 0 <= ei < len(self._event_meta)
+                for k in self._event_meta[ei].moved_slots
+            }
+        )
+        if not with_future:
+            # G7 step 4: only the moved slots' sides just after t_now.
+            res.immediate_flips = [
+                HeldFlip(k, float(v), bool(self._in_rhs[k]))
+                for k, v in self._first_values(t_now, t_end, y, check, moved_slots).items()
+            ]
+            return res
         n_sp = len(y)
         n_cols = len(columns) + n_ic
         start_clocks: dict[int, tuple[float, ...]] = {}
-        if with_future and sens_flat and n_cols > 0 and n_sp > 0:
+        if sens_flat and n_cols > 0 and n_sp > 0:
             for ci in self.schedule.clocks:
                 if 0 <= ci < n_sp:
                     start_clocks[ci] = tuple(
@@ -1082,19 +1165,11 @@ class HeldEngine:
             t_end,
             y,
             check,
-            columns if with_future else (),
-            n_ic if with_future else 0,
+            columns,
+            n_ic,
             start_clocks,
             at_run_start=False,
             from_replan=True,
-        )
-        moved_slots = sorted(
-            {
-                k
-                for ei in fired_events
-                if 0 <= ei < len(self._event_meta)
-                for k in self._event_meta[ei].moved_slots
-            }
         )
         if plan_new.branches:
             res.immediate_flips = [
@@ -1102,9 +1177,8 @@ class HeldEngine:
                 for k in moved_slots
                 if 0 <= k < len(plan_new.branches)
             ]
-        if with_future:
-            res.instants = list(plan_new.instants)
-            res.stops = list(plan_new.stops)
+        res.instants = list(plan_new.instants)
+        res.stops = list(plan_new.stops)
         return res
 
     def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
@@ -1612,7 +1686,6 @@ def _build_roots(core, held, schedule, slots_of):
         Compare,
         Func,
         If,
-        Logic,
         Neg,
         Node,
         Num,
@@ -2363,28 +2436,17 @@ def _build_roots(core, held, schedule, slots_of):
                         has_scheduled_events = True
 
         def _extract_event_residual(tree: Node) -> tuple[Node | None, bool]:
-            negated = False
-            cur = tree
-            while isinstance(cur, Logic) and cur.op == "not":
-                negated = not negated
-                cur = cur.left
-            if isinstance(cur, Compare):
-                op = cur.op
-                if negated:
-                    op = {
-                        ">": "<=",
-                        ">=": "<",
-                        "<": ">=",
-                        "<=": ">",
-                        "==": "!=",
-                        "!=": "==",
-                    }[op]
-                if op in (">", ">="):
-                    return _sub(cur.left, cur.right), False
-                if op in ("<", "<="):
-                    return _sub(cur.right, cur.left), False
-                if op == "==":
-                    return _sub(cur.left, cur.right), True
+            # A bare comparison only. A negated one (`not(x < 5)`, a Func in
+            # the tree) or any logical form falls back to the trigger's own
+            # +-0.5 root, as today's engine does (model.cpp declines a residual
+            # for a logical word too).
+            if isinstance(tree, Compare):
+                if tree.op in (">", ">="):
+                    return _sub(tree.left, tree.right), False
+                if tree.op in ("<", "<="):
+                    return _sub(tree.right, tree.left), False
+                if tree.op == "==":
+                    return _sub(tree.left, tree.right), True
             return None, False
 
         def _trig_reads_non_clock_state(tree: Node) -> bool:

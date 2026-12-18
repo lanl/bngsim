@@ -11604,42 +11604,6 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return any_immediate;
     }
 
-    bool check_cascade_risers(double t_now, const double *x, std::vector<int> &risers) {
-        risers.clear();
-        auto &model = impl_.model;
-        const auto &events = model.events();
-        impl_.sync_model_at(t_now, x, ns_);
-        bool lapsed = false;
-        for (int ei = 0; ei < n_events_; ++ei) {
-            const auto ui = static_cast<std::size_t>(ei);
-            if (t_now < trigger_changed_at[ui])
-                continue;
-            const bool now_true = read_trigger_raw(ei, t_now);
-            if (!now_true && !events[ui].persistent)
-                lapsed = true;
-            if (now_true && !trigger_was_true[ui] && event_dormant[ui] == 0)
-                risers.push_back(ei);
-            if (trigger_was_true[ui] != now_true)
-                trigger_changed_at[ui] = t_now;
-            if (trigger_was_true[ui] && !now_true)
-                fell_in_batch_at[ui] = t_now;
-            trigger_was_true[ui] = now_true;
-        }
-        if (lapsed && !pending_events_.empty()) {
-            pending_changed_ = true;
-            pending_events_.erase(
-                std::remove_if(pending_events_.begin(), pending_events_.end(),
-                               [&](const PendingEvent &pe) {
-                                   const auto ui = static_cast<std::size_t>(pe.event_idx);
-                                   return !trigger_was_true[ui] && !events[ui].persistent;
-                               }),
-                pending_events_.end());
-        }
-        const bool already_due = queued_already_due_ || t_now >= earliest_pending();
-        queued_already_due_ = false;
-        return !risers.empty() || already_due;
-    }
-
     void publish_carry(double final_t) {
         auto &model = impl_.model;
         NetworkModel::EventCarry carry;
@@ -11800,7 +11764,6 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::vector<PendingEvent> pending_events_;
     mutable bool pending_changed_ = true;
     mutable double cached_earliest_pending_ = std::numeric_limits<double>::infinity();
-    bool queued_already_due_ = false;
     bool model_has_size_jumps_ = false;
     bool jumps_have_followers_ = false;
     std::vector<std::vector<int>> jump_follows_;
@@ -11972,10 +11935,6 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         return events_ != nullptr &&
                events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
                                     on_crossing, on_after_fire, fired_events, fire_records);
-    }
-
-    bool check_event_cascade_risers(double t, const double *x, std::vector<int> &risers) override {
-        return events_ != nullptr && events_->check_cascade_risers(t, x, risers);
     }
 
     bool event_moves_schedule(int ei) const override {
