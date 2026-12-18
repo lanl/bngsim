@@ -249,6 +249,19 @@ def test_state_gated_clock_trigger_across_legs_2375():
     assert leg2.species["A"].tolist() == [3.0, 6.0]
 
 
+@pytest.mark.parametrize("gate", ["A > 4", "A == 5"])
+def test_state_gated_trigger_on_an_event_written_value_fires_inside_the_batch_2375(gate):
+    """A, which only events write, is a clock at rate 0: its comparison is a
+    slot. E2 sets it and E3 clears it in one batch; E1, between them by
+    priority, must see it set."""
+    events = (
+        "E2: at (c > 5), priority=3: A = 5\n"
+        f"E1: at ({gate} && X > 1), priority=2: B = B + 1\n"
+        "E3: at (c > 5), priority=1: A = 0\n"
+    )
+    assert _gated(events, [0.0, 6.0]) == {"A": [3.0, 0.0], "B": [0.0, 1.0]}
+
+
 def test_state_gated_clock_trigger_still_waits_for_its_state_2375():
     """The clock side is held; the state side still roots where X crosses."""
     # X(5) = 20 exp(-0.5) is above 10: E1 waits for X < 10 at t = 10 ln 2.
