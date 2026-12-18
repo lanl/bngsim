@@ -2156,6 +2156,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const int n_out = static_cast<int>(t_out.size());
     double t_prev_row = t0;
     RecentBatch last_sched;
+    // All scheduled flips at the last scheduled stop (including non-RHS flips),
+    // checked against a strict event fire moved 1 ulp past that crossing (#2376).
+    RecentBatch last_sched_any;
     RecentBatch last_root;
     struct RecentEventBatch {
         bool valid = false;
@@ -2544,6 +2547,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
         // Build crossing::Fire Jacobians for every executed immediate fire.
         std::vector<crossing::Fire> fires(fire_records.size());
+        std::vector<std::vector<char>> step4_assigned_before(fire_records.size());
+        std::vector<std::vector<char>> step4_species_moves(fire_records.size());
         {
             std::vector<char> assigned_before(static_cast<std::size_t>(n), 0);
             std::vector<char> species_moves(static_cast<std::size_t>(n), 0);
@@ -2562,6 +2567,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 }
             }
             for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                step4_assigned_before[fi] = assigned_before;
+                step4_species_moves[fi] = species_moves;
                 host.build_event_fire_jacobian(t_evt, fire_records[fi], x_before, assigned_before,
                                                species_moves, any_ev_tau_moves, fires[fi]);
                 fires[fi].place = fi;
@@ -2836,6 +2843,584 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                            extra_at_a_tie);
             restore_post_branches();
         }
+        // Map each fire to its primary root fire index (so cascades stay grouped with their
+        // primary). Shared by the #2376 moved-fire commutation check and Step 7.
+        std::vector<std::size_t> fire_primary(fire_records.size(), 0);
+        for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+            if (!fire_records[fi].is_cascade || !fire_records[fi].armed_by.has_value())
+                fire_primary[fi] = fi;
+            else
+                fire_primary[fi] = fire_primary[*fire_records[fi].armed_by];
+        }
+
+        // Issue #2376: a strict event fire moved 1 ulp past its crossing checks
+        // commutation against any scheduled switch flips 1 ulp earlier, grouped
+        // per column by crossing speed (flows/step-4 switches, assigned values,
+        // assignment Jacobians, cascade/primary triggers, and event priorities).
+        if (any_ev_fired && !fire_records.empty() && last_sched_any.valid &&
+            std::nextafter(last_sched_any.t, std::numeric_limits<double>::infinity()) == t_evt) {
+            std::set<int> moved_ev_ids;
+            for (const HeldEventStop &es : sched_ev_stops) {
+                if (es.moved_from_crossing)
+                    moved_ev_ids.insert(es.event_idx);
+            }
+            if (!moved_ev_ids.empty()) {
+                std::set<int> ev_step4_slots;
+                for (const HeldFlip &fl : ev_step4_new)
+                    ev_step4_slots.insert(fl.slot);
+
+                auto restore_all_post = [&](const std::vector<HeldFlip> &g_new) {
+                    if (!g_new.empty())
+                        host.flip(g_new);
+                    if (!sw_all_after.empty())
+                        host.flip(sw_all_after);
+                    if (has_roots) {
+                        bool dep_rhs = false;
+                        host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                    }
+                    integ.parameters_changed();
+                };
+
+                auto sw_ev_flows_commute =
+                    [&](const std::vector<HeldFlip> &g_rhs_orig,
+                        const std::vector<HeldFlip> &g_rhs_new,
+                        const std::vector<double> &x_ev_before,
+                        const std::vector<double> &x_ev_after,
+                        const std::vector<std::size_t> &m_fire_indices) -> bool {
+                    std::vector<double> f00(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f10(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f01(static_cast<std::size_t>(n), 0.0);
+                    std::vector<double> f11(static_cast<std::size_t>(n), 0.0);
+                    auto eval_on = [&](const std::vector<HeldFlip> &base_sw,
+                                       const std::vector<HeldFlip> &g_sw,
+                                       const std::vector<double> &xv, std::vector<double> &out_f) {
+                        if (!base_sw.empty())
+                            host.flip(base_sw);
+                        host.flip(g_sw);
+                        if (has_roots) {
+                            bool dep_rhs = false;
+                            host.update_dependents(t_evt, xv.data(), dep_rhs);
+                        }
+                        integ.parameters_changed();
+                        integ.flows(t_evt, xv.data(), out_f.data());
+                    };
+                    eval_on(sw_all_before, g_rhs_orig, x_ev_before, f00);
+                    eval_on(sw_all_before, g_rhs_new, x_ev_before, f10);
+                    eval_on(sw_all_after, g_rhs_orig, x_ev_after, f01);
+                    eval_on(sw_all_after, g_rhs_new, x_ev_after, f11);
+                    restore_all_post(g_rhs_new);
+
+                    std::vector<double> v0(static_cast<std::size_t>(n), 0.0);
+                    for (int i = 0; i < n; ++i) {
+                        const auto ui = static_cast<std::size_t>(i);
+                        if (!std::isfinite(f00[ui]) || !std::isfinite(f10[ui]) ||
+                            !std::isfinite(f01[ui]) || !std::isfinite(f11[ui]))
+                            return false;
+                        v0[ui] = f00[ui] - f10[ui];
+                    }
+                    std::vector<double> v = v0;
+                    std::map<std::size_t, std::vector<double>> v_after_fi;
+                    std::vector<char> assigned(static_cast<std::size_t>(n), 0);
+                    for (std::size_t fi : m_fire_indices) {
+                        const crossing::Fire &fire = fires[fi];
+                        const std::vector<double> *src_ptr = &v;
+                        if (fire.reads_trigger_time) {
+                            if (fire.armed_by.has_value()) {
+                                auto it = v_after_fi.find(*fire.armed_by);
+                                src_ptr = (it != v_after_fi.end()) ? &it->second : &v0;
+                            } else {
+                                src_ptr = &v0;
+                            }
+                        }
+                        const std::vector<double> &src = *src_ptr;
+                        std::vector<double> v_next = v;
+                        for (std::size_t r = 0; r < fire.rows.size(); ++r) {
+                            const std::size_t krow = fire.rows[r];
+                            double h_df = 0.0;
+                            for (int c = 0; c < n; ++c) {
+                                const auto uc = static_cast<std::size_t>(c);
+                                h_df += fire.h_x[r * static_cast<std::size_t>(n) + uc] * src[uc];
+                            }
+                            v_next[krow] = h_df;
+                            assigned[krow] = 1;
+                        }
+                        v = std::move(v_next);
+                        v_after_fi[fi] = v;
+                    }
+                    const double rel_tol = host.event_jump_rel_tol();
+                    for (int i = 0; i < n; ++i) {
+                        const auto ui = static_cast<std::size_t>(i);
+                        const double df_after = f01[ui] - f11[ui];
+                        if (!std::isfinite(v[ui]))
+                            return false;
+                        crossing::Sum diff;
+                        diff.value = v[ui] - df_after;
+                        if (!assigned[ui]) {
+                            diff.scale = std::fabs(f00[ui]) + std::fabs(f10[ui]) +
+                                         std::fabs(f01[ui]) + std::fabs(f11[ui]);
+                            diff.terms = (f00[ui] != 0.0 ? 1 : 0) + (f10[ui] != 0.0 ? 1 : 0) +
+                                         (f01[ui] != 0.0 ? 1 : 0) + (f11[ui] != 0.0 ? 1 : 0);
+                            if (!crossing::zero_to_within_rounding(diff))
+                                return false;
+                        } else {
+                            diff.scale = std::fabs(v[ui]) + std::fabs(df_after);
+                            diff.terms = (v[ui] != 0.0 ? 1 : 0) + (df_after != 0.0 ? 1 : 0);
+                            const bool within_fd =
+                                rel_tol > 0.0 &&
+                                std::fabs(diff.value) <=
+                                    rel_tol * std::max(std::fabs(v[ui]), std::fabs(df_after));
+                            if (!crossing::zero_to_within_rounding(diff) && !within_fd)
+                                return false;
+                        }
+                    }
+                    return true;
+                };
+
+                auto vals_match = [](double a, double b, double rel_tol) -> bool {
+                    if (!std::isfinite(a) || !std::isfinite(b))
+                        return false;
+                    crossing::Sum diff;
+                    diff.value = a - b;
+                    diff.scale = std::fabs(a) + std::fabs(b);
+                    diff.terms = (a != 0.0 ? 1 : 0) + (b != 0.0 ? 1 : 0);
+                    if (crossing::zero_to_within_rounding(diff))
+                        return true;
+                    return rel_tol > 0.0 &&
+                           std::fabs(diff.value) <= rel_tol * std::max(std::fabs(a), std::fabs(b));
+                };
+
+                // Collect primary moved fires that actually executed.
+                std::vector<std::size_t> moved_primaries;
+                for (std::size_t pfi = 0; pfi < fire_records.size(); ++pfi) {
+                    if (fire_records[pfi].is_cascade)
+                        continue;
+                    const int pei = fire_records[pfi].event_idx;
+                    if (moved_ev_ids.count(pei) == 0)
+                        continue;
+                    if (tau_for_event(pei).size() == static_cast<std::size_t>(nc))
+                        moved_primaries.push_back(pfi);
+                }
+
+                for (int j = 0; j < nc; ++j) {
+                    if (std::find(extra_at_a_tie.begin(), extra_at_a_tie.end(), j) !=
+                        extra_at_a_tie.end())
+                        continue;
+
+                    // Partition moved primary fires by their crossing speed tv_j in column j.
+                    struct MovedGroup {
+                        double tv = 0.0;
+                        std::set<std::size_t> primaries;
+                    };
+                    std::vector<MovedGroup> m_groups;
+                    for (std::size_t pfi : moved_primaries) {
+                        const double tv_j =
+                            tau_for_event(fire_records[pfi].event_idx)[static_cast<std::size_t>(j)];
+                        bool placed = false;
+                        if (std::isfinite(tv_j)) {
+                            for (MovedGroup &mg : m_groups) {
+                                if (std::isfinite(mg.tv) && taus_agree(mg.tv, tv_j)) {
+                                    mg.primaries.insert(pfi);
+                                    placed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!placed) {
+                            MovedGroup mg;
+                            mg.tv = tv_j;
+                            mg.primaries.insert(pfi);
+                            m_groups.push_back(std::move(mg));
+                        }
+                    }
+
+                    bool refused_j = false;
+                    for (const MovedGroup &mg : m_groups) {
+                        if (refused_j)
+                            break;
+                        const double tv_j = mg.tv;
+                        std::vector<std::size_t> m_fire_indices;
+                        std::set<int> m_moved_slots;
+                        for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                            if (mg.primaries.count(fire_primary[fi]) > 0) {
+                                m_fire_indices.push_back(fi);
+                                const int ei = fire_records[fi].event_idx;
+                                if (ei >= 0 &&
+                                    static_cast<std::size_t>(ei) < plan.event_meta.size()) {
+                                    for (int sl :
+                                         plan.event_meta[static_cast<std::size_t>(ei)].moved_slots)
+                                        m_moved_slots.insert(sl);
+                                }
+                            }
+                        }
+                        if (m_fire_indices.empty())
+                            continue;
+
+                        // Reconstruct M's pre- and post-state when non-M fires also ran at t_evt.
+                        std::vector<double> x_ev_before = x_before;
+                        std::vector<double> x_ev_after = x_after;
+                        if (m_fire_indices.size() != fire_records.size()) {
+                            std::vector<double> x_cur = x_before;
+                            std::map<std::size_t, std::vector<double>> x_after_fi;
+                            auto read_state_for =
+                                [&](std::size_t fi) -> const std::vector<double> & {
+                                if (!fire_records[fi].from_trigger_time)
+                                    return x_cur;
+                                if (fire_records[fi].armed_by.has_value()) {
+                                    auto it = x_after_fi.find(*fire_records[fi].armed_by);
+                                    if (it != x_after_fi.end())
+                                        return it->second;
+                                }
+                                return x_before;
+                            };
+                            const std::size_t first_m = m_fire_indices.front();
+                            for (std::size_t fi = 0; fi < first_m; ++fi) {
+                                host.eval_event_apply(t_evt, read_state_for(fi),
+                                                      fire_records[fi].event_idx, x_cur);
+                                x_after_fi[fi] = x_cur;
+                            }
+                            x_ev_before = x_cur;
+                            for (std::size_t fi : m_fire_indices) {
+                                host.eval_event_apply(t_evt, read_state_for(fi),
+                                                      fire_records[fi].event_idx, x_cur);
+                                x_after_fi[fi] = x_cur;
+                            }
+                            x_ev_after = x_cur;
+                        }
+
+                        // Partition separating flips from last_sched_any by crossing speed ts.
+                        struct SwGroup {
+                            double ts = 0.0;
+                            std::vector<std::size_t> indices;
+                        };
+                        std::vector<SwGroup> sw_groups;
+                        for (std::size_t k = 0; k < last_sched_any.new_flips.size(); ++k) {
+                            const HeldFlip &fl = last_sched_any.new_flips[k];
+                            const double t_fl = tau_of(fl, j);
+                            const double m_fl = moves_of(fl, j);
+                            const double ts = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
+                            if (!std::isfinite(ts) || !std::isfinite(tv_j) ||
+                                !taus_agree(ts, tv_j)) {
+                                bool placed = false;
+                                if (std::isfinite(ts)) {
+                                    for (SwGroup &sg : sw_groups) {
+                                        if (std::isfinite(sg.ts) && taus_agree(sg.ts, ts)) {
+                                            sg.indices.push_back(k);
+                                            placed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!placed) {
+                                    SwGroup sg;
+                                    sg.ts = ts;
+                                    sg.indices.push_back(k);
+                                    sw_groups.push_back(std::move(sg));
+                                }
+                            }
+                        }
+
+                        const bool need_ht = (tv_j != 0.0 || !std::isfinite(tv_j));
+                        const double rel_tol = host.event_jump_rel_tol();
+
+                        for (const SwGroup &sg : sw_groups) {
+                            std::vector<HeldFlip> g_orig, g_new;
+                            std::vector<HeldFlip> g_rhs_orig, g_rhs_new;
+                            for (std::size_t k : sg.indices) {
+                                const HeldFlip &of = last_sched_any.orig_flips[k];
+                                const HeldFlip &nf = last_sched_any.new_flips[k];
+                                g_orig.push_back(of);
+                                g_new.push_back(nf);
+                                if (nf.in_rhs) {
+                                    g_rhs_orig.push_back(of);
+                                    g_rhs_new.push_back(nf);
+                                }
+                            }
+
+                            bool commutes = true;
+                            // 1. RHS slot-move & flow/Jacobian commutation.
+                            if (!g_rhs_orig.empty()) {
+                                for (const HeldFlip &fl : g_rhs_new) {
+                                    if (m_moved_slots.count(fl.slot) > 0 ||
+                                        ev_step4_slots.count(fl.slot) > 0) {
+                                        commutes = false;
+                                        break;
+                                    }
+                                }
+                                if (commutes &&
+                                    !sw_ev_flows_commute(g_rhs_orig, g_rhs_new, x_ev_before,
+                                                         x_ev_after, m_fire_indices)) {
+                                    commutes = false;
+                                }
+                            }
+
+                            // 2. Assigned-value, trigger/cascade, priority, and Jacobian
+                            // commutation (catches non-RHS switches, cascades, priorities, bends).
+                            if (commutes) {
+                                auto replay_on = [&](const std::vector<HeldFlip> &g_sw,
+                                                     std::vector<double> &x_out,
+                                                     std::vector<char> &trig_before,
+                                                     std::vector<char> &rose_any) {
+                                    if (!sw_all_before.empty())
+                                        host.flip(sw_all_before);
+                                    host.flip(g_sw);
+                                    if (has_roots) {
+                                        bool dep_rhs = false;
+                                        host.update_dependents(t_evt, x_ev_before.data(), dep_rhs);
+                                    }
+                                    integ.parameters_changed();
+                                    host.eval_event_triggers(t_evt, x_before, trig_before);
+                                    std::vector<char> trig_prev;
+                                    host.eval_event_triggers(t_evt, x_ev_before, trig_prev);
+                                    rose_any.assign(trig_prev.size(), 0);
+                                    x_out = x_ev_before;
+                                    std::map<std::size_t, std::vector<double>> x_after_fi;
+                                    std::vector<char> trig_cur;
+                                    for (std::size_t fi : m_fire_indices) {
+                                        const std::vector<double> *xr_ptr = &x_out;
+                                        if (fire_records[fi].from_trigger_time) {
+                                            if (fire_records[fi].armed_by.has_value()) {
+                                                auto it =
+                                                    x_after_fi.find(*fire_records[fi].armed_by);
+                                                xr_ptr = (it != x_after_fi.end()) ? &it->second
+                                                                                  : &x_before;
+                                            } else {
+                                                xr_ptr = &x_before;
+                                            }
+                                        }
+                                        host.eval_event_apply(t_evt, *xr_ptr,
+                                                              fire_records[fi].event_idx, x_out);
+                                        x_after_fi[fi] = x_out;
+                                        if (has_roots) {
+                                            bool dep_rhs = false;
+                                            host.update_dependents(t_evt, x_out.data(), dep_rhs);
+                                        }
+                                        host.eval_event_triggers(t_evt, x_out, trig_cur);
+                                        for (std::size_t ei = 0; ei < trig_cur.size(); ++ei) {
+                                            if (!trig_prev[ei] && trig_cur[ei])
+                                                rose_any[ei] = 1;
+                                        }
+                                        trig_prev = trig_cur;
+                                    }
+                                };
+
+                                std::vector<double> x_old, x_new;
+                                std::vector<char> trig_before_old, trig_before_new;
+                                std::vector<char> rose_old, rose_new;
+                                replay_on(g_orig, x_old, trig_before_old, rose_old);
+                                replay_on(g_new, x_new, trig_before_new, rose_new);
+
+                                // 2a-i: assigned values.
+                                for (int i = 0; i < n && commutes; ++i) {
+                                    const auto ui = static_cast<std::size_t>(i);
+                                    if (!std::isfinite(x_old[ui]) || !std::isfinite(x_new[ui])) {
+                                        commutes = false;
+                                        break;
+                                    }
+                                    crossing::Sum xdiff;
+                                    xdiff.value = x_old[ui] - x_new[ui];
+                                    xdiff.scale = std::fabs(x_old[ui]) + std::fabs(x_new[ui]) +
+                                                  std::fabs(x_ev_before[ui]);
+                                    xdiff.terms = 3;
+                                    if (!crossing::zero_to_within_rounding(xdiff))
+                                        commutes = false;
+                                }
+
+                                // 2a-ii: cascade rising edges and primary trigger truth.
+                                if (commutes) {
+                                    if (rose_old != rose_new) {
+                                        commutes = false;
+                                    } else {
+                                        for (std::size_t fi : m_fire_indices) {
+                                            if (fire_records[fi].is_cascade)
+                                                continue;
+                                            const int pei = fire_records[fi].event_idx;
+                                            if (pei >= 0 &&
+                                                static_cast<std::size_t>(pei) <
+                                                    trig_before_old.size() &&
+                                                static_cast<std::size_t>(pei) <
+                                                    trig_before_new.size() &&
+                                                trig_before_old[static_cast<std::size_t>(pei)] !=
+                                                    trig_before_new[static_cast<std::size_t>(
+                                                        pei)]) {
+                                                commutes = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 2b: event priority invariance when multiple events fire.
+                                if (commutes && fire_records.size() >= 2) {
+                                    for (std::size_t fi = 0; fi < fire_records.size() && commutes;
+                                         ++fi) {
+                                        if (!sw_all_before.empty())
+                                            host.flip(sw_all_before);
+                                        host.flip(g_orig);
+                                        if (has_roots) {
+                                            bool dep_rhs = false;
+                                            host.update_dependents(
+                                                t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
+                                        }
+                                        const double p_old = host.eval_event_priority(
+                                            t_evt, fire_records[fi].x_at_read,
+                                            fire_records[fi].event_idx);
+                                        host.flip(g_new);
+                                        if (has_roots) {
+                                            bool dep_rhs = false;
+                                            host.update_dependents(
+                                                t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
+                                        }
+                                        const double p_new = host.eval_event_priority(
+                                            t_evt, fire_records[fi].x_at_read,
+                                            fire_records[fi].event_idx);
+                                        if (!vals_match(p_old, p_new, 0.0))
+                                            commutes = false;
+                                    }
+                                }
+
+                                // Restore post-event branches & dependents at x_after before 2c.
+                                restore_all_post(g_new);
+
+                                // 2c: event assignment Jacobian continuity (catches continuous
+                                // bend/kink switches such as piecewise(time - c, time >= c, 0)).
+                                if (commutes) {
+                                    std::vector<double> s_j0(static_cast<std::size_t>(n), 0.0);
+                                    for (int sp = 0; sp < n; ++sp) {
+                                        const auto usp = static_cast<std::size_t>(sp);
+                                        s_j0[usp] =
+                                            s_before[static_cast<std::size_t>(j) *
+                                                         static_cast<std::size_t>(n) +
+                                                     usp] +
+                                            (need_ht && std::isfinite(tv_j) ? f_before[usp] * tv_j
+                                                                            : 0.0);
+                                    }
+                                    std::vector<double> s_j = s_j0;
+                                    std::map<std::size_t, std::vector<double>> s_j_after_fi;
+                                    for (std::size_t fi : m_fire_indices) {
+                                        if (!commutes)
+                                            break;
+                                        const std::vector<double> *s_read_ptr = &s_j;
+                                        if (fire_records[fi].from_trigger_time) {
+                                            if (fire_records[fi].armed_by.has_value()) {
+                                                auto it =
+                                                    s_j_after_fi.find(*fire_records[fi].armed_by);
+                                                s_read_ptr = (it != s_j_after_fi.end())
+                                                                 ? &it->second
+                                                                 : &s_j0;
+                                            } else {
+                                                s_read_ptr = &s_j0;
+                                            }
+                                        }
+                                        const std::vector<double> &s_read = *s_read_ptr;
+                                        HeldEventFireInfo info_old = fire_records[fi];
+                                        if (!info_old.b_at_read.empty()) {
+                                            for (const HeldFlip &fl : g_orig) {
+                                                if (fl.slot >= 0 &&
+                                                    static_cast<std::size_t>(fl.slot) <
+                                                        info_old.b_at_read.size())
+                                                    info_old.b_at_read[static_cast<std::size_t>(
+                                                        fl.slot)] = fl.value;
+                                            }
+                                            if (has_roots && !plan.dependents.empty()) {
+                                                std::vector<HeldFlip> b_flips;
+                                                b_flips.reserve(info_old.b_at_read.size());
+                                                for (std::size_t sl = 0;
+                                                     sl < info_old.b_at_read.size(); ++sl) {
+                                                    b_flips.push_back(
+                                                        HeldFlip{static_cast<int>(sl),
+                                                                 info_old.b_at_read[sl],
+                                                                 true,
+                                                                 {},
+                                                                 {}});
+                                                }
+                                                host.flip(b_flips);
+                                                bool dep_rhs = false;
+                                                host.update_dependents(
+                                                    t_evt, info_old.x_at_read.data(), dep_rhs);
+                                                for (const HeldDependent &dep : plan.dependents) {
+                                                    if (dep.slot >= 0 &&
+                                                        static_cast<std::size_t>(dep.slot) <
+                                                            info_old.b_at_read.size()) {
+                                                        info_old.b_at_read[static_cast<std::size_t>(
+                                                            dep.slot)] = host.branch(dep.slot);
+                                                    }
+                                                }
+                                                restore_all_post(g_new);
+                                            }
+                                        }
+                                        crossing::Fire fire_old;
+                                        try {
+                                            host.build_event_fire_jacobian(
+                                                t_evt, info_old, x_before,
+                                                step4_assigned_before[fi], step4_species_moves[fi],
+                                                need_ht, fire_old);
+                                        } catch (const std::exception &) {
+                                            commutes = false;
+                                            break;
+                                        }
+                                        const crossing::Fire &fire_new = fires[fi];
+                                        if (fire_old.rows.size() != fire_new.rows.size()) {
+                                            commutes = false;
+                                            break;
+                                        }
+                                        std::vector<double> s_j_next = s_j;
+                                        for (std::size_t r = 0;
+                                             r < fire_new.rows.size() && commutes; ++r) {
+                                            // Compare h_p[:, j].
+                                            const std::size_t hp_idx =
+                                                r * static_cast<std::size_t>(nc) +
+                                                static_cast<std::size_t>(j);
+                                            if (!vals_match(fire_old.h_p[hp_idx],
+                                                            fire_new.h_p[hp_idx], rel_tol)) {
+                                                commutes = false;
+                                                break;
+                                            }
+                                            // Compare h_t when tv_j moves.
+                                            if (need_ht && !vals_match(fire_old.h_t[r],
+                                                                       fire_new.h_t[r], rel_tol)) {
+                                                commutes = false;
+                                                break;
+                                            }
+                                            // Compare h_x on species moving in column j at read.
+                                            double sj_row = fire_new.h_p[hp_idx] +
+                                                            (need_ht && std::isfinite(tv_j)
+                                                                 ? fire_new.h_t[r] * tv_j
+                                                                 : 0.0);
+                                            for (int sp = 0; sp < n; ++sp) {
+                                                const auto usp = static_cast<std::size_t>(sp);
+                                                const std::size_t hx_idx =
+                                                    r * static_cast<std::size_t>(n) + usp;
+                                                sj_row += fire_new.h_x[hx_idx] * s_read[usp];
+                                                const bool sp_moves_j =
+                                                    s_read[usp] != 0.0 ||
+                                                    (!std::isfinite(tv_j) && f_before[usp] != 0.0);
+                                                if (!sp_moves_j)
+                                                    continue;
+                                                if (!vals_match(fire_old.h_x[hx_idx],
+                                                                fire_new.h_x[hx_idx], rel_tol)) {
+                                                    commutes = false;
+                                                    break;
+                                                }
+                                            }
+                                            s_j_next[fire_new.rows[r]] = sj_row;
+                                        }
+                                        s_j = std::move(s_j_next);
+                                        s_j_after_fi[fi] = s_j;
+                                    }
+                                    restore_all_post(g_new);
+                                }
+                            }
+
+                            if (!commutes) {
+                                add_unique(extra_at_a_tie, j);
+                                refused_j = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // 7. G7 step 6: compute s⁺ column by column via crossing::batch_jump.
         std::vector<double> s_after = s_before;
@@ -2844,16 +3429,6 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         auto in_vec = [](const std::vector<int> &v, int j) {
             return std::find(v.begin(), v.end(), j) != v.end();
         };
-
-        // Map each fire to its primary root fire index (so cascades stay grouped with their
-        // primary).
-        std::vector<std::size_t> fire_primary(fire_records.size(), 0);
-        for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
-            if (!fire_records[fi].is_cascade || !fire_records[fi].armed_by.has_value())
-                fire_primary[fi] = fi;
-            else
-                fire_primary[fi] = fire_primary[*fire_records[fi].armed_by];
-        }
 
         std::vector<double> primary_ev_tau_col(static_cast<std::size_t>(nc), 0.0);
 
@@ -3207,7 +3782,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 integ.set_restart_limit(t_evt, integ.state(), lim.data());
         }
 
-        // 10. Record recent batches for subsequent D15 checks.
+        // 10. Record recent batches for subsequent D15 / moved-fire checks.
+        if (has_sched_flips) {
+            last_sched_any.valid = true;
+            last_sched_any.t = t_evt;
+            last_sched_any.band = 0.0;
+            last_sched_any.orig_flips = sched_orig;
+            last_sched_any.new_flips = sched_new;
+            last_sched_any.surfaces.clear();
+        }
         if (has_sched_flips && sched_rhs) {
             last_sched.valid = true;
             last_sched.t = t_evt;
