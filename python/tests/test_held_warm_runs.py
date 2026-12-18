@@ -13,8 +13,8 @@ and nothing a run gives moves:
 * the search past a run's end for the next crossing of each switch crossing
   on the end evaluates only those switches;
 * the model given's parameters are copied into the held copy by position,
-  only those that differ, and a derived parameter is not written where
-  writing what it reads has derived it again to the model given's value.
+  only those that differ; each derived parameter's pin is copied, and one
+  that follows its expression on the model given is never written.
 
 Each run is checked to the bit against the same run on a Simulator built for
 it alone, which works its plan out, and against its closed form.
@@ -323,13 +323,13 @@ def test_columns_from_a_plan_kept_are_the_plan_worked_out(tmp_path, worked):
 
 def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch):
     """kd = 2·k1 times the switch. k1 moved is written, and kd, derived again
-    from it on both models, is not; kd pinned on the model given (issue #188)
-    is written, and k1 moved under it leaves it pinned; kd written back to
-    its expression's value is written, and follows k1 again. u, read by
-    nothing, set to NaN is written once: the NaN both hold is not a value
-    that differs. After each run both models the held run reads hold what
-    the model given holds, and Z is kd·(t - c)⁺. (On main kd was written
-    whenever k1 moved.)"""
+    from it on both models, is not; kd pinned on the model given is written,
+    and k1 moved under it leaves it pinned; kd written back to its
+    expression's value is not written: it follows its expression on the
+    model given, a pin the held copy copies, and so it follows k1 again
+    there too. u, read by nothing, set to NaN is written once: the NaN both
+    hold is not a value that differs. After each run both models the held
+    run reads hold what the model given holds, and Z is kd·(t - c)⁺."""
     from bngsim._held import HeldModel
 
     written: list[str] = []
@@ -347,7 +347,7 @@ def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch)
         ({}, [], 6.0),
         ({"kd": 7.0}, ["kd"], 7.0),
         ({"k1": 4.0}, ["k1"], 7.0),
-        ({"kd": 8.0}, ["kd"], 8.0),
+        ({"kd": 8.0}, [], 8.0),
         ({"k1": 1.0}, ["k1"], 2.0),
         ({"u": float("nan")}, ["u"], 2.0),
         ({}, [], 2.0),
@@ -358,18 +358,146 @@ def test_the_copy_writes_each_parameter_that_differs_once(tmp_path, monkeypatch)
         assert written == writes
         t = np.asarray(res.time)
         np.testing.assert_allclose(_z(res), kd * np.maximum(t - 1.5, 0.0), rtol=1e-10, atol=1e-12)
-        # The parameters the model given's own: a function's slot holds what
-        # its expression last gave, and the held copy's slots follow them.
-        src = runs.model._core
-        own = ~np.asarray(src.param_is_internal, dtype=bool)
-        n = len(own)
-        engine = runs.sim._held
-        for core in (engine.model._core, engine.held._live):
-            flags = np.asarray(core.param_is_expression[:n], dtype=bool)
-            assert list(flags[own]) == list(np.asarray(src.param_is_expression, dtype=bool)[own])
-            assert (
-                core.get_param_values()[:n][own].tobytes() == src.get_param_values()[own].tobytes()
-            )
+        _assert_held_as_given(runs.model, runs.sim)
+
+
+def _assert_held_as_given(model: bngsim.Model, sim: bngsim.Simulator) -> None:
+    """Both models the held run reads hold the model given's parameters and
+    its pins. Its own parameters: a function's slot holds what its
+    expression last gave, and the held copy's slots follow them."""
+    src = model._core
+    own = ~np.asarray(src.param_is_internal, dtype=bool)
+    n = len(own)
+    engine = sim._held
+    for core in (engine.model._core, engine.held._live):
+        flags = np.asarray(core.param_is_expression[:n], dtype=bool)
+        assert list(flags[own]) == list(np.asarray(src.param_is_expression, dtype=bool)[own])
+        assert core.get_param_values()[:n][own].tobytes() == src.get_param_values()[own].tobytes()
+
+
+_PINNED = _net("if(time()>c,kd,0)", params="    4 kd 2*k1\n")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [({}, 4.0, True), ({"kd": 5.0, "k1": 2.5}, 5.0, False)],
+        [({"kd": 5.0}, 5.0, False), ({"kd": 6.0, "k1": 3.0}, 6.0, False)],
+    ],
+    ids=["pinned_then_k1_moved_to_the_tie", "pinned_again_with_k1_moved_to_the_tie"],
+)
+def test_a_pin_its_expression_ties_with_is_held_as_given(tmp_path, steps):
+    """kd = 2·k1 times the switch: Z = kd·(t - c)⁺, and dZ/dk1 = 2·(t - c)⁺
+    while kd follows k1, and 0 while a set_param pins it. A write pins kd
+    where the value differs from what 2·k1 gives at the time. So kd pinned
+    at 5 and then k1 moved to 2.5, where 2·k1 gives 5 too, is pinned on the
+    model given; so is kd pinned at 5 before a run, then set to 6 with k1
+    moved to 3. The held copy holds each pin as the model given does, not as
+    its own writes of the same values would decide it: dZ/dk1 is 0, not
+    2·(t - c)⁺, and each run is the same to the bit as on a Simulator built
+    for it."""
+    runs = _Runs(tmp_path, _PINNED, columns=("k1",))
+    for settings, kd, follows in steps:
+        res = runs.run(settings)
+        t = np.asarray(res.time)
+        np.testing.assert_allclose(_z(res), kd * np.maximum(t - 1.5, 0.0), rtol=1e-10, atol=1e-12)
+        dz_dk1 = np.asarray(res.sensitivities)[:, 1, 0]
+        if follows:
+            np.testing.assert_allclose(dz_dk1, 2.0 * np.maximum(t - 1.5, 0.0), rtol=1e-10, atol=0)
+        else:
+            assert list(dz_dk1) == [0.0] * len(t)
+        _assert_held_as_given(runs.model, runs.sim)
+
+
+def test_a_pin_forced_where_its_expression_ties_stays_pinned(tmp_path):
+    """kd pinned by force_override at 4, the value 2·k1 gives, is pinned for
+    good on the model given: through k1 moved to 3, and kd set to 6, which
+    2·k1 then gives and which would lift a pin of an ordinary write. The
+    held copy pins it for good too: dZ/dk1 is 0 in each run, and each run is
+    the same to the bit as on a Simulator built for it."""
+    model = _load(tmp_path, _PINNED, "warm")
+    sim = _held(model, ("k1",))
+    args = {**ROWS, **EXACT, "start": "initial"}
+    sim.run(**args)
+    steps = [("kd", 4.0, True), ("k1", 3.0, False), ("kd", 6.0, False)]
+    for k, (name, value, force) in enumerate(steps):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.set_param(name, value, force_override=force)
+        res = sim.run(**args)
+        cold = _load(tmp_path, _PINNED, f"cold{k}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for given, at, forced in steps[: k + 1]:
+                cold.set_param(given, at, force_override=forced)
+        assert _bytes(res) == _bytes(_held(cold, ("k1",)).run(**args))
+        t = np.asarray(res.time)
+        kd = float(model.get_param("kd"))
+        np.testing.assert_allclose(_z(res), kd * np.maximum(t - 1.5, 0.0), rtol=1e-10, atol=1e-12)
+        assert list(np.asarray(res.sensitivities)[:, 1, 0]) == [0.0] * len(t)
+        _assert_held_as_given(model, sim)
+
+
+_PINS = """begin parameters
+    1 k1 2
+    2 kd 2*k1
+    3 ke kd+1
+end parameters
+begin species
+    1 X() ke
+end species
+begin reactions
+    1 1 0 k1
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+
+
+def test_copying_pins_holds_each_as_the_model_copied_from(tmp_path):
+    """The call the held copy takes its pins by, from a model onto its clone:
+    kd = 2·k1, ke = kd + 1, and X starts at ke. kd pinned on the model is
+    pinned on the clone at the value the clone holds. kd written back to its
+    expression's value follows it again, on the clone derived from the
+    clone's own k1, and what a write of kd moves follows: ke, and X, which
+    still stands on its start. kd pinned for good by force_override is
+    pinned for good on the clone: a write there of 2·k1's own value leaves
+    it pinned. A model that follows an expression the other has dropped, or
+    that has more parameters, is refused."""
+
+    def write(model, name, value, force=False):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.set_param(name, value, force_override=force)
+
+    def held(model):
+        return [model.get_param(n) for n in ("kd", "ke")], list(model.param_is_expression)
+
+    model = _load(tmp_path, _PINS, "pins")
+    clone = model.clone()
+    write(clone, "k1", 3.0)
+    assert held(clone) == ([6.0, 7.0], [False, True, True])
+    write(model, "kd", 9.0)
+    clone._core._copy_param_pins_from(model._core)
+    assert held(clone) == ([6.0, 7.0], [False, False, True])
+    write(clone, "k1", 5.0)
+    assert held(clone) == ([6.0, 7.0], [False, False, True])
+    write(model, "kd", 4.0)
+    clone._core._copy_param_pins_from(model._core)
+    assert held(clone) == ([10.0, 11.0], [False, True, True])
+    assert list(clone.get_state()) == [11.0]
+    write(model, "kd", 4.0, force=True)
+    clone._core._copy_param_pins_from(model._core)
+    assert held(clone) == ([10.0, 11.0], [False, False, True])
+    write(clone, "kd", 10.0)
+    write(clone, "k1", 1.0)
+    assert held(clone) == ([10.0, 11.0], [False, False, True])
+    with pytest.raises(ValueError, match="'kd' follows its expression on the model copied from"):
+        clone._core._copy_param_pins_from(_load(tmp_path, _PINS, "fresh")._core)
+    more = _load(tmp_path, _PINS.replace("end parameters", "    4 u 1\nend parameters"), "u")
+    with pytest.raises(ValueError, match="4 parameters for 3"):
+        model._core._copy_param_pins_from(more._core)
 
 
 def test_evaluating_some_switches_gives_theirs_of_the_whole_schedule(tmp_path):

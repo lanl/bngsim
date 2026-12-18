@@ -640,6 +640,10 @@ class NetworkModel:
         """
         Every text the model's evaluator has compiled, in the order it compiled them: what ExprTk read (issue #1921). For the oracle and tests.
         """
+    def _copy_param_pins_from(self, src: NetworkModel) -> None:
+        """
+        Hold each derived parameter's pin as src holds it, for a model and its held copy: which follow their expressions, which keep the value they hold, and which have dropped their expressions for good. A parameter made to follow its expression again is derived again, from this model's own.
+        """
     def _dense_analytical_jacobian(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> list[float]:
         """
         Assemble the dense analytical Jacobian at (t, conc), flat column-major. Test/diagnostic hook for the FD cross-check. GH #76.

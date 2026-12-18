@@ -134,6 +134,22 @@ class NetworkModel {
     // That mode used to get it for free from an unconditional detach; asking for
     // it by name is what lets an ordinary write round-trip.
     void set_param(const std::string &name, double value, bool force_override = false);
+
+    // Hold each derived parameter's pin as `src` holds it: follow its
+    // expression where src's follows it, keep the value it holds where src's
+    // is pinned, and drop its expression for good where src's has dropped
+    // it (force_override, or an expression that would not evaluate). For a
+    // model and its held copy, which hold src's parameters in src's order
+    // (the copy's branch slots after them). A pin is decided when set_param
+    // writes the parameter, by the value written against what the expression
+    // gives then, so a copy that writes src's values in an order of its own
+    // can decide it otherwise where the two tie: this copies the pin itself.
+    // A parameter made to follow its expression again is derived again here,
+    // from this model's own expression, with what a write of it moves.
+    // Refused where src has more parameters than this model, or follows an
+    // expression this model has dropped.
+    void copy_param_pins_from(const NetworkModel &src);
+
     double get_param(const std::string &name) const;
     std::vector<std::string> param_names() const;
 

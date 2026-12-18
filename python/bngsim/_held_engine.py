@@ -241,9 +241,9 @@ class HeldEngine:
                 raise RuntimeError("the held copy's parameters are not the model's, in its order")
         self._carried = ~np.asarray(src.param_is_internal, dtype=bool)
         self._passes = int(self._carried.sum()) + 2
-        #: The order the carried parameters are written in, for the flags it
-        #: was made for (:meth:`_carry_params`).
-        self._order: tuple[list[bool], np.ndarray, int] | None = None
+        #: The carried parameters a carry writes, for the flags they were
+        #: found for (:meth:`_written`).
+        self._writes: tuple[list[bool], np.ndarray] | None = None
         self._plan_reads = _plan_reads(src, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
 
@@ -1270,86 +1270,73 @@ class HeldEngine:
         parameters follow their expressions, on the held copy and on the
         model its probes read.
 
-        A derived parameter given a value is no longer derived while the
-        value differs from its expression's (an override, issue #188), and
-        derived again once written back to it: a write decides by the
-        expression's value at the time. On the held copy that value can read
-        a branch slot, where the expression holds a switch on parameters
-        alone (``kd = if(on > 0.5, 3*k, k)``), and the slot's side reads the
-        parameters being written. So the slots are set to the sides the model
-        given takes and what still differs is written again, until both
-        models hold what the model given holds, or a pass changes nothing: a
-        slot left on the other side would pin ``kd`` at the value carried
-        over it, and drop its column's chain rule.
+        A derived parameter written a value other than its expression's is
+        pinned: it no longer follows its expression, until written back to
+        it. A write decides by the expression's value at the time, and the
+        model given decided each of its pins at a time of its own, so a write
+        here can decide one otherwise: ``kd = 2*k1`` pinned at 5 there, then
+        ``k1`` moved to 2.5, stays pinned there, but written 5 here once
+        ``k1`` is, it would follow ``k1``, and its column for ``k1`` would
+        read a chain rule the model given's does not. So each pin is copied,
+        not decided by a write: before the writes, so that what they move
+        follows the model given's pins, and after them, over any pin a write
+        of the value its expression also gives decided. A derived parameter
+        that follows its expression on the model given is never written: it
+        follows it on both models too.
+
+        On the held copy such a parameter's expression can read a branch
+        slot, where it holds a switch on parameters alone (``kd = if(on >
+        0.5, 3*k, k)``), and the slot's side reads the parameters being
+        written. So the slots are set to the sides the model given takes,
+        which derives it again, and what still differs is written again,
+        until both models hold what the model given holds or a pass changes
+        nothing.
 
         The three models hold one list of parameters in one order (the held
         copy's slots after it), so each is read whole and compared by
-        position, and only the parameters that differ are written. A derived
-        parameter that differs only until what it reads is written is passed
-        over: written, it would be left as it is."""
+        position, and only the parameters that differ are written."""
         src = self.source._core
         values = src.get_param_values()
-        flags = src.param_is_expression
         n = len(values)
         at_nan = np.isnan(values)
         nan = at_nan if at_nan.any() else None
-        order, n_set = self._write_order(flags)
+        written = self._written(src.param_is_expression)
         cores = (self.model._core, self.held._live)
+        for core in cores:
+            core._copy_param_pins_from(src)
         before = None
         for _ in range(self._passes):
             self._fill_slots()
-            now = [(c.param_is_expression, c.get_param_values()) for c in cores]
+            now = [c.get_param_values()[:n] for c in cores]
             stale = np.zeros(n, dtype=bool)
-            for f, v in now:
-                differs = v[:n] != values
+            for v in now:
+                differs = v != values
                 if nan is not None:
-                    differs &= ~(nan & np.isnan(v[:n]))
-                if f[:n] != flags:
-                    differs |= np.asarray(f[:n], dtype=bool) != np.asarray(flags, dtype=bool)
+                    differs &= ~(nan & np.isnan(v))
                 stale |= differs
             stale &= self._carried
             if not stale.any():
                 return
             if before is not None and all(
-                f == bf and np.array_equal(v, bv, equal_nan=True)
-                for (f, v), (bf, bv) in zip(now, before, strict=True)
+                np.array_equal(v, bv, equal_nan=True) for v, bv in zip(now, before, strict=True)
             ):
                 return
-            first = order[:n_set][stale[order[:n_set]]]
-            then = order[n_set:][stale[order[n_set:]]]
-            for i in first:
+            write = written[stale[written]]
+            for i in write:
                 self.held.set_param(self._param_names[i], float(values[i]))
-            if len(first) and len(then):
-                # A derived parameter that reads what was just written is
-                # derived again on both models, and may now hold the model
-                # given's value, following its expression: written that value
-                # it would be left as it is, and it is passed over. Up to the
-                # first that still differs: written, it may move the ones
-                # after it. (Read one by one: few are, and an array of the
-                # flags would cost more than the writes it saves.)
-                (f0, v0), (f1, v1) = ((c.param_is_expression, c.get_param_values()) for c in cores)
-                passed = 0
-                for i in then:
-                    want = values[i]
-                    if not (f0[i] and f1[i] and v0[i] == want and v1[i] == want):
-                        break
-                    passed += 1
-                then = then[passed:]
-            for i in then:
-                self.held.set_param(self._param_names[i], float(values[i]))
+            if len(write):
+                for core in cores:
+                    core._copy_param_pins_from(src)
             before = now
 
-    def _write_order(self, flags: list[bool]) -> tuple[np.ndarray, int]:
-        """The positions of the parameters carried in the order they are
-        written, and how many lead it: the parameters set, then the derived
-        ones, so that a derived parameter is written once what it reads is.
+    def _written(self, flags: list[bool]) -> np.ndarray:
+        """The positions of the parameters carried that a carry writes,
+        those the model given's ``flags`` do not derive, in their order.
         Kept for the model given's ``flags``."""
-        if self._order is None or self._order[0] != flags:
+        if self._writes is None or self._writes[0] != flags:
             derived = np.asarray(flags, dtype=bool)
-            set_first = np.flatnonzero(self._carried & ~derived)
-            order = np.concatenate((set_first, np.flatnonzero(self._carried & derived)))
-            self._order = (list(flags), order, len(set_first))
-        return self._order[1], self._order[2]
+            self._writes = (list(flags), np.flatnonzero(self._carried & ~derived))
+        return self._writes[1]
 
     def _fill_slots(self) -> None:
         """Set every slot to the side today's comparison gives where the

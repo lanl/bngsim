@@ -3150,6 +3150,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "texts, with one internal parameter per name in branches, each 0 until "
             "set (issue #2051).")
         .def(
+            "_copy_param_pins_from",
+            [](bngsim::NetworkModel &self, const bngsim::NetworkModel &src) {
+                try {
+                    self.copy_param_pins_from(src);
+                } catch (const std::invalid_argument &e) {
+                    throw py::value_error(e.what());
+                }
+            },
+            py::arg("src"),
+            "Hold each derived parameter's pin as src holds it, for a model and its held "
+            "copy: which follow their expressions, which keep the value they hold, and which "
+            "have dropped their expressions for good. A parameter made to follow its "
+            "expression again is derived again, from this model's own.")
+        .def(
             "_set_branch_values",
             [](bngsim::NetworkModel &self, const std::vector<double> &values) {
                 self.set_branch_values(values);
