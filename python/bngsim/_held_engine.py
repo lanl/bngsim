@@ -634,7 +634,13 @@ class HeldEngine:
                                 t_after = math.nextafter(t, math.inf)
                                 if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
                                     after_stop = HeldEventStop(
-                                        ei, False, False, False, fires_after, tau
+                                        ei,
+                                        False,
+                                        False,
+                                        False,
+                                        fires_after,
+                                        tau,
+                                        moved_from_crossing=bool(fires_after),
                                     )
                                     event_changes.setdefault(t_after, []).append(after_stop)
                                     if fires_after and (columns or n_ic):
@@ -648,7 +654,9 @@ class HeldEngine:
                         # on the time alone that turns there.
                         t_after = math.nextafter(t, math.inf)
                         if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
-                            after_stop = HeldEventStop(ei, False, True, True, False, tau)
+                            after_stop = HeldEventStop(
+                                ei, False, True, True, False, tau, moved_from_crossing=True
+                            )
                             event_changes.setdefault(t_after, []).append(after_stop)
                             if columns or n_ic:
                                 moved_fires.append((t, after_stop))
@@ -684,17 +692,16 @@ class HeldEngine:
                                 )
                             )
 
-        # A fire moved a double past its crossing comes after a switch that
-        # flips at the crossing, or an event that fires there. A column that
-        # moves the two apart moves one past the other, where the order is
-        # no longer this one: its τ is NaN there, which the run refuses.
+        # A fire moved a double past its crossing comes after another event that
+        # fires at the crossing; a column that moves them apart swaps their order,
+        # so its τ is NaN there, which the run refuses. Switch flips at the
+        # crossing are checked for commutation at run time via
+        # `moved_from_crossing` (issue #2376), so commuting pairs and unread
+        # output switches are not falsely refused.
         n_cols = len(columns) + n_ic
         for t, stop in moved_fires:
             own = list(stop.tau) or [0.0] * n_cols
             others: list[list[float]] = [
-                _tau(moves[k].get(t)) or [0.0] * n_cols for k, _ in changes.get(t, ())
-            ]
-            others += [
                 list(o.tau) or [0.0] * n_cols
                 for o in event_changes.get(t, ())
                 if o.event_idx != stop.event_idx and (o.reads_state or o.fires_after)

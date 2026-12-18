@@ -55,6 +55,8 @@ struct HeldEventStop {
     bool reads_state = false; // true if the event trigger also reads non-clock state
     bool fires_after = false; // for time/clock-only triggers: probed truth at t*+ (or t* if touch)
     std::vector<double> tau; // ∂t*/∂θ per sensitivity column (empty if none / all 0; NaN at kink)
+    bool moved_from_crossing =
+        false; // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
 };
 
 // Everything that happens at one instant (contract G7): its time, its switch

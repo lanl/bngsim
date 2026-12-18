@@ -4015,19 +4015,21 @@ PYBIND11_MODULE(_bngsim_core, m) {
     py::class_<bngsim::HeldEventStop>(m, "HeldEventStop")
         .def(py::init<>())
         .def(py::init([](int event_idx, bool touch, bool strict, bool reads_state, bool fires_after,
-                         std::vector<double> tau) {
-                 return bngsim::HeldEventStop{event_idx,   touch,       strict,
-                                              reads_state, fires_after, std::move(tau)};
+                         std::vector<double> tau, bool moved_from_crossing) {
+                 return bngsim::HeldEventStop{event_idx,          touch,       strict,
+                                              reads_state,        fires_after, std::move(tau),
+                                              moved_from_crossing};
              }),
              py::arg("event_idx"), py::arg("touch") = false, py::arg("strict") = false,
              py::arg("reads_state") = false, py::arg("fires_after") = false,
-             py::arg("tau") = std::vector<double>{})
+             py::arg("tau") = std::vector<double>{}, py::arg("moved_from_crossing") = false)
         .def_readwrite("event_idx", &bngsim::HeldEventStop::event_idx)
         .def_readwrite("touch", &bngsim::HeldEventStop::touch)
         .def_readwrite("strict", &bngsim::HeldEventStop::strict)
         .def_readwrite("reads_state", &bngsim::HeldEventStop::reads_state)
         .def_readwrite("fires_after", &bngsim::HeldEventStop::fires_after)
-        .def_readwrite("tau", &bngsim::HeldEventStop::tau);
+        .def_readwrite("tau", &bngsim::HeldEventStop::tau)
+        .def_readwrite("moved_from_crossing", &bngsim::HeldEventStop::moved_from_crossing);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
         .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, std::vector<int> clocks,

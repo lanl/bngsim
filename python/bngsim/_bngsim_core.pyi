@@ -97,6 +97,7 @@ class HeldEventRoot:
         ...
 class HeldEventStop:
     fires_after: bool
+    moved_from_crossing: bool
     reads_state: bool
     strict: bool
     touch: bool
@@ -104,7 +105,7 @@ class HeldEventStop:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, event_idx: typing.SupportsInt | typing.SupportsIndex, touch: bool = False, strict: bool = False, reads_state: bool = False, fires_after: bool = False, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, event_idx: typing.SupportsInt | typing.SupportsIndex, touch: bool = False, strict: bool = False, reads_state: bool = False, fires_after: bool = False, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moved_from_crossing: bool = False) -> None:
         ...
     @property
     def event_idx(self) -> int:

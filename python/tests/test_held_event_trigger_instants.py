@@ -508,3 +508,153 @@ def test_a_moved_strict_fire_beside_a_switch_that_reads_what_it_writes_is_refuse
     for switches in ("held", "live"):
         with pytest.raises(SensitivityRefusedForParametersError):
             _run(text, switches, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+        # Non-separating column still succeeds.
+        res_k = _run(text, switches, [0.0, 4.0, 10.0], ["k"])
+        assert np.all(np.isfinite(res_k.sensitivities))
+
+
+def test_a_moved_strict_fire_commuting_with_a_switch_gives_its_columns():
+    """Issue #2376: ``at (time > T): A = A + 3`` moved a double past T=5 beside
+    ``J1: -> B; piecewise(1, time >= T2, 0)`` at T2=5. The two commute, so
+    both engines give dA(10)/dT = 0.6/e and dB(10)/dT2 = -1."""
+    text = (
+        "species A, B; A = 1; B = 0; T = 5; T2 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "J1: -> B; piecewise(1, time >= T2, 0)\n"
+        "E1: at (time > T): A = A + 3\n"
+    )
+    out = _both(text, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+    np.testing.assert_allclose(
+        out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
+    )
+    np.testing.assert_allclose(
+        out["held"].sensitivities[-1, 0, 0], 0.6 * math.exp(-1.0), rtol=1e-6
+    )
+    np.testing.assert_allclose(out["held"].sensitivities[-1, 1, 1], -1.0, rtol=1e-6)
+
+
+def test_a_moved_strict_fire_beside_an_output_only_switch_gives_its_columns():
+    """Issue #2376: an output-only switch ``y := piecewise(1, time >= T2, 0)``
+    that nothing in the RHS or event reads does not block a moved strict fire
+    at T = T2."""
+    text = (
+        "species A; A = 1; T = 5; T2 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "y := piecewise(1, time >= T2, 0)\n"
+        "E1: at (time > T): A = A + 3\n"
+    )
+    out = _both(text, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+    np.testing.assert_allclose(
+        out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
+    )
+    np.testing.assert_allclose(
+        out["held"].sensitivities[-1, 0, 0], 0.6 * math.exp(-1.0), rtol=1e-6
+    )
+
+
+def test_a_moved_strict_fire_on_the_same_species_distinguishes_commuting_bolus_from_scaling():
+    """Issue #2376: on the same species X, a constant bolus ``X = X + D``
+    commutes with a constant infusion switch ``piecewise(R, time >= T2, 0)``
+    and keeps its columns, while a scaling ``X = 2*X`` does not commute and
+    refuses the separating columns."""
+    bolus = (
+        "species X; X = 1; kd = 0.2; R = 2; D = 3; tau = 5; T2 = 5\n"
+        "J0: X -> ; kd*X\n"
+        "J1: -> X; piecewise(R, time >= T2, 0)\n"
+        "E1: at (time > tau): X = X + D\n"
+    )
+    out = _both(bolus, [0.0, 4.0, 10.0], ["tau", "T2", "kd"])
+    np.testing.assert_allclose(
+        out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
+    )
+
+    scaling = (
+        "species X; X = 1; kd = 0.2; R = 2; tau = 5; T2 = 5\n"
+        "J0: X -> ; kd*X\n"
+        "J1: -> X; piecewise(R, time >= T2, 0)\n"
+        "E1: at (time > tau): X = 2*X\n"
+    )
+    for col in ("tau", "T2"):
+        for switches in ("held", "live"):
+            with pytest.raises(SensitivityRefusedForParametersError):
+                _run(scaling, switches, [0.0, 4.0, 10.0], [col])
+    res_kd = _both(scaling, [0.0, 4.0, 10.0], ["kd"])
+    np.testing.assert_allclose(
+        res_kd["held"].sensitivities[-1], res_kd["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
+    )
+
+
+def test_a_moved_strict_fire_reading_a_non_rhs_switch_refuses_separating_columns():
+    """Issue #2376: a non-RHS switch ``w := piecewise(1, time >= c, 0)`` read
+    by ``E1: at (time > T): X = X/2 + w`` at c = T = 5 leaves no derivative in
+    T or c, so both are refused, while k succeeds; when both share one
+    parameter T, their order is invariant and held computes the closed form."""
+    split = (
+        "species X; X = 1; T = 5; c = 5; k = 0.2\n"
+        "w := piecewise(1, time >= c, 0)\n"
+        "J0: X -> ; k*X\n"
+        "E1: at (time > T): X = X/2 + w\n"
+    )
+    for col in ("T", "c"):
+        for switches in ("held", "live"):
+            with pytest.raises(SensitivityRefusedForParametersError):
+                _run(split, switches, [0.0, 4.0, 10.0], [col])
+    res_k = _both(split, [0.0, 4.0, 10.0], ["k"])
+    np.testing.assert_allclose(
+        res_k["held"].sensitivities[-1], res_k["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
+    )
+
+    shared = (
+        "species X; X = 1; T = 5; k = 0.2\n"
+        "w := piecewise(1, time >= T, 0)\n"
+        "J0: X -> ; k*X\n"
+        "E1: at (time > T): X = X/2 + w\n"
+    )
+    res_shared = _run(shared, "held", [0.0, 4.0, 10.0], ["T", "k"])
+    np.testing.assert_allclose(res_shared.sensitivities[-1, 0, 0], 0.2 * math.exp(-1.0), rtol=1e-6)
+
+
+def test_a_moved_strict_fire_refuses_only_the_non_commuting_switch_columns():
+    """Issue #2376: with two switches at T = 5, one commuting (T2) and one
+    non-commuting (T3), the held engine refuses T and T3 while computing T2
+    and k."""
+    text = (
+        "species A, B, C; A = 1; B = 0; C = 0; T = 5; T2 = 5; T3 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "J1: -> B; piecewise(1, time >= T2, 0)\n"
+        "J2: -> C; piecewise(A, time >= T3, 0)\n"
+        "E1: at (time > T): A = A + 3\n"
+    )
+    for col in ("T", "T3"):
+        with pytest.raises(SensitivityRefusedForParametersError):
+            _run(text, "held", [0.0, 4.0, 10.0], [col])
+    res_t2 = _run(text, "held", [0.0, 4.0, 10.0], ["T2"])
+    np.testing.assert_allclose(
+        res_t2.sensitivities[-1, :, 0], [0.0, -1.0, 0.0], rtol=1e-6, atol=1e-9
+    )
+    res_k = _run(text, "held", [0.0, 4.0, 10.0], ["k"])
+    assert np.all(np.isfinite(res_k.sensitivities))
+
+
+def test_separate_instants_one_double_apart_are_not_taken_for_a_moved_tie():
+    """Issue #2376: D2(a) — a non-strict event genuinely placed one double
+    past a non-commuting switch (not moved from the crossing) is a separate
+    instant and computes exact sensitivities rather than being treated as a
+    tie."""
+    text = (
+        "species A, B; A = 1; B = 0; T = 5; T2 = 5; k = 0.2\n"
+        "J0: A -> ; k*A\n"
+        "J1: -> B; piecewise(A, time >= T2, 0)\n"
+        "E1: at (time >= T): A = A + 3\n"
+    )
+    res = _run(
+        text,
+        "held",
+        [0.0, 4.0, 10.0],
+        ["T", "T2", "k"],
+        set_params={"T": math.nextafter(5.0, math.inf)},
+    )
+    e_inv = math.exp(-1.0)
+    np.testing.assert_allclose(res.sensitivities[-1, 0, 0], 0.6 * e_inv, rtol=1e-6)
+    np.testing.assert_allclose(res.sensitivities[-1, 1, 0], -3.0 * e_inv, rtol=1e-6)
+    np.testing.assert_allclose(res.sensitivities[-1, 1, 1], -e_inv, rtol=1e-6)

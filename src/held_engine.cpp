@@ -2156,6 +2156,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     const int n_out = static_cast<int>(t_out.size());
     double t_prev_row = t0;
     RecentBatch last_sched;
+    // All scheduled flips at the last scheduled stop (including non-RHS flips),
+    // checked against a strict event fire moved 1 ulp past that crossing (#2376).
+    RecentBatch last_sched_any;
     RecentBatch last_root;
     struct RecentEventBatch {
         bool valid = false;
@@ -2836,6 +2839,156 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                            extra_at_a_tie);
             restore_post_branches();
         }
+        // Issue #2376: a strict event fire moved 1 ulp past its crossing checks
+        // commutation (flows via check_d15_sw_ev and assigned values via
+        // eval_events_map) against any scheduled switch flips 1 ulp earlier.
+        if (any_ev_fired && !fire_records.empty() && last_sched_any.valid &&
+            std::nextafter(last_sched_any.t, std::numeric_limits<double>::infinity()) == t_evt) {
+            std::set<int> moved_ev_ids;
+            for (const HeldEventStop &es : sched_ev_stops) {
+                if (es.moved_from_crossing)
+                    moved_ev_ids.insert(es.event_idx);
+            }
+            if (!moved_ev_ids.empty()) {
+                // Map each fire record to its primary fire index.
+                std::vector<std::size_t> f_root(fire_records.size(), 0);
+                for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                    if (!fire_records[fi].is_cascade || !fire_records[fi].armed_by.has_value())
+                        f_root[fi] = fi;
+                    else
+                        f_root[fi] = f_root[*fire_records[fi].armed_by];
+                }
+                // Check each moved primary event that actually fired.
+                for (std::size_t pfi = 0; pfi < fire_records.size(); ++pfi) {
+                    if (fire_records[pfi].is_cascade)
+                        continue;
+                    const int pei = fire_records[pfi].event_idx;
+                    if (moved_ev_ids.count(pei) == 0)
+                        continue;
+                    const std::vector<double> ev_tv = tau_for_event(pei);
+                    if (ev_tv.size() != static_cast<std::size_t>(nc))
+                        continue;
+                    std::vector<int> chain_evs;
+                    std::vector<crossing::Fire> chain_fires;
+                    for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
+                        if (f_root[fi] == pfi) {
+                            chain_evs.push_back(fire_records[fi].event_idx);
+                            chain_fires.push_back(fires[fi]);
+                        }
+                    }
+                    std::vector<double> x_chain_after = x_after;
+                    if (chain_evs.size() != fires.size()) {
+                        host.eval_events_map(t_evt, x_before, chain_evs, x_chain_after);
+                    }
+                    for (int j = 0; j < nc; ++j) {
+                        if (std::find(extra_at_a_tie.begin(), extra_at_a_tie.end(), j) !=
+                            extra_at_a_tie.end())
+                            continue;
+                        const double tv_j = ev_tv[static_cast<std::size_t>(j)];
+                        std::vector<HeldFlip> sub_orig, sub_new;
+                        std::vector<HeldFlip> sub_rhs_orig, sub_rhs_new;
+                        for (std::size_t k = 0; k < last_sched_any.new_flips.size(); ++k) {
+                            const HeldFlip &fl = last_sched_any.new_flips[k];
+                            const double t_fl = tau_of(fl, j);
+                            const double m_fl = moves_of(fl, j);
+                            const double ts = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
+                            if (!std::isfinite(ts) || !std::isfinite(tv_j) ||
+                                !taus_agree(ts, tv_j)) {
+                                sub_orig.push_back(last_sched_any.orig_flips[k]);
+                                sub_new.push_back(fl);
+                                if (fl.in_rhs) {
+                                    sub_rhs_orig.push_back(last_sched_any.orig_flips[k]);
+                                    sub_rhs_new.push_back(fl);
+                                }
+                            }
+                        }
+                        if (sub_orig.empty())
+                            continue;
+                        // 1. RHS flow & Jacobian commutation (check_d15_sw_ev).
+                        if (!sub_rhs_orig.empty()) {
+                            std::vector<double> col_tv(static_cast<std::size_t>(nc), 0.0);
+                            for (int c = 0; c < nc; ++c) {
+                                // Only mark column `j` as separating for this per-column probe.
+                                if (c == j) {
+                                    col_tv[static_cast<std::size_t>(c)] = tv_j;
+                                } else {
+                                    const HeldFlip &fl0 = sub_rhs_new[0];
+                                    const double t0 = tau_of(fl0, c);
+                                    const double m0 = moves_of(fl0, c);
+                                    col_tv[static_cast<std::size_t>(c)] =
+                                        (t0 != 0.0 || !std::isfinite(t0)) ? t0 : m0;
+                                }
+                            }
+                            const std::size_t before_ties = extra_at_a_tie.size();
+                            check_d15_sw_ev(sub_rhs_orig, sub_rhs_new, {}, x_before, x_chain_after,
+                                            col_tv, chain_fires);
+                            // Ensure sub_rhs_new is restored even if check_d15_sw_ev returned
+                            // early, and keep only column `j` from this probe.
+                            host.flip(sub_rhs_new);
+                            if (has_roots) {
+                                bool dep_rhs = false;
+                                host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                            }
+                            integ.parameters_changed();
+                            restore_post_branches();
+                            if (extra_at_a_tie.size() > before_ties) {
+                                bool refused_j = false;
+                                for (std::size_t idx = before_ties; idx < extra_at_a_tie.size();
+                                     ++idx) {
+                                    if (extra_at_a_tie[idx] == j)
+                                        refused_j = true;
+                                }
+                                extra_at_a_tie.resize(before_ties);
+                                if (refused_j) {
+                                    add_unique(extra_at_a_tie, j);
+                                    continue;
+                                }
+                            }
+                        }
+                        // 2. Assigned-value commutation (catches non-RHS switches read by E).
+                        if (!sw_all_before.empty()) {
+                            host.flip(sw_all_before);
+                            if (has_roots) {
+                                bool dep_rhs = false;
+                                host.update_dependents(t_evt, x_before.data(), dep_rhs);
+                            }
+                        }
+                        std::vector<double> x_old, x_new;
+                        host.flip(sub_orig);
+                        if (has_roots) {
+                            bool dep_rhs = false;
+                            host.update_dependents(t_evt, x_before.data(), dep_rhs);
+                        }
+                        integ.parameters_changed();
+                        host.eval_events_map(t_evt, x_before, chain_evs, x_old);
+                        host.flip(sub_new);
+                        if (has_roots) {
+                            bool dep_rhs = false;
+                            host.update_dependents(t_evt, x_before.data(), dep_rhs);
+                        }
+                        integ.parameters_changed();
+                        host.eval_events_map(t_evt, x_before, chain_evs, x_new);
+                        restore_post_branches();
+                        for (int i = 0; i < n; ++i) {
+                            const auto ui = static_cast<std::size_t>(i);
+                            if (!std::isfinite(x_old[ui]) || !std::isfinite(x_new[ui])) {
+                                add_unique(extra_at_a_tie, j);
+                                break;
+                            }
+                            crossing::Sum xdiff;
+                            xdiff.value = x_old[ui] - x_new[ui];
+                            xdiff.scale = std::fabs(x_old[ui]) + std::fabs(x_new[ui]) +
+                                          std::fabs(x_before[ui]);
+                            xdiff.terms = 3;
+                            if (!crossing::zero_to_within_rounding(xdiff)) {
+                                add_unique(extra_at_a_tie, j);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // 7. G7 step 6: compute s⁺ column by column via crossing::batch_jump.
         std::vector<double> s_after = s_before;
@@ -3207,7 +3360,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 integ.set_restart_limit(t_evt, integ.state(), lim.data());
         }
 
-        // 10. Record recent batches for subsequent D15 checks.
+        // 10. Record recent batches for subsequent D15 / moved-fire checks.
+        if (has_sched_flips) {
+            last_sched_any.valid = true;
+            last_sched_any.t = t_evt;
+            last_sched_any.band = 0.0;
+            last_sched_any.orig_flips = sched_orig;
+            last_sched_any.new_flips = sched_new;
+            last_sched_any.surfaces.clear();
+        }
         if (has_sched_flips && sched_rhs) {
             last_sched.valid = true;
             last_sched.t = t_evt;
