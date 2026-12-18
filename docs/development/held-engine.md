@@ -133,6 +133,13 @@ clock holds there, so the clock is not nudged onto its threshold, but for one
 case: where the side just set cannot be evaluated at the clock as integrated
 (below, under the run loop).
 
+An event trigger that compares the state as well as a counter clock, such as
+`c > 5 && X > 1`, is rooted, and its clock comparison reads a slot
+([held branches](held-branches.md)). The plan sets that slot where a
+scheduled trigger on `c > 5` alone turns, at the same instants, so the
+trigger never reads the integrated clock a rounding short of its threshold
+where `c > 5` alone has already fired (issue #2375).
+
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
 its two reads on either side of the threshold, or both on the side before it.
