@@ -291,6 +291,64 @@ def test_dynamic_reschedule_after_parameter_assignment():
     assert res.species["Y"][4] == pytest.approx(6.0, rel=1e-9)
 
 
+def test_reschedule_plans_the_rest_of_the_run_once_per_fire(monkeypatch):
+    """G7 steps 4 & 7 (#2378): an event that moves the schedule gets its moved
+    slots' sides at the fire (step 4) without planning the rest of the run;
+    the rest is planned once, at step 7. Each reset of C flips ``C >= 0.5``
+    off at the fire, and the time switches on Z are not moved by it."""
+    from bngsim._held_engine import HeldEngine
+
+    text = (
+        "species C, Y, Z; C = 0; Y = 0; Z = 0\n"
+        "J0: -> C; 1\n"
+        "J1: -> Y; piecewise(1, C >= 0.5, 0)\n"
+        "J2: -> Z; piecewise(1, time >= 0.25, 0) + piecewise(1, time >= 2.75, 0)\n"
+        "E1: at (C >= 1): C = 0\n"
+    )
+    calls = {"step4": 0, "step7": 0, "replan": 0}
+    reschedule, work_out = HeldEngine._reschedule, HeldEngine._work_out
+
+    def counted_reschedule(self, *args, **kwargs):
+        calls["step7" if args[5] else "step4"] += 1
+        return reschedule(self, *args, **kwargs)
+
+    def counted_work_out(self, *args, **kwargs):
+        if kwargs.get("from_replan"):
+            calls["replan"] += 1
+        return work_out(self, *args, **kwargs)
+
+    monkeypatch.setattr(HeldEngine, "_reschedule", counted_reschedule)
+    monkeypatch.setattr(HeldEngine, "_work_out", counted_work_out)
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.75, 1.75, 3.5], rtol=1e-10, atol=1e-12)
+    # C resets at t = 1, 2, 3; Y grows over the second half of each unit.
+    np.testing.assert_allclose(res.species["Y"], [0.0, 0.25, 0.75, 1.5], rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(res.species["Z"], [0.0, 0.5, 1.5, 4.0], rtol=1e-9, atol=1e-12)
+    assert calls["step4"] == 3
+    assert calls["replan"] == calls["step7"] == 3
+
+
+def test_moved_slots_are_read_at_the_fire_not_planned_between_fires():
+    """#2378: E1 sets the clock's rate to 1e9 and E2, in the same batch, sets it
+    back. Step 4 after E1 reads only the slots E1 moves; it no longer plans the
+    whole run at the rate between the fires, which E3's periodic trigger on the
+    clock had refused for about 2e9 crossings. E3 fires as C passes 0.05 (with
+    time), 0.4, 0.8 and 1.2; Y also grows at 1 once C >= 0.5."""
+    text = (
+        "species C, Y; C = 0; Y = 0\n"
+        "species R; R = 1\n"
+        "J0: -> C; R\n"
+        "J1: -> Y; piecewise(1, C >= 0.5, 0)\n"
+        "E3: at (C - floor(C/0.4)*0.4 < 0.2) && (time > 0.05): Y = Y + 1\n"
+        "E1: at (time >= 0.7), priority = 2: R = 1e9\n"
+        "E2: at (time >= 0.7), priority = 1: R = 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.5, 1.0, 1.5], rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(res.species["Y"], [0.0, 2.0, 3.5, 5.0], rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(res.species["C"], [0.0, 0.5, 1.0, 1.5], rtol=1e-8, atol=1e-10)
+
+
 # ── G9 surface landing & sliding-mode refusal ───────────────────────────────
 
 

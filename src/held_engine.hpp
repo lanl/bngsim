@@ -336,15 +336,6 @@ class Host {
         return false;
     }
 
-    // G7 step 5: checks whether any event trigger rose after step 4 settled
-    // branch slots (or whether an already-due delayed execution was queued).
-    virtual bool check_event_cascade_risers(double t, const double *x, std::vector<int> &risers) {
-        (void)t;
-        (void)x;
-        risers.clear();
-        return false;
-    }
-
     // Whether event `ei` moves any scheduled clock, switch, or smooth pulse.
     virtual bool event_moves_schedule(int ei) const {
         (void)ei;
