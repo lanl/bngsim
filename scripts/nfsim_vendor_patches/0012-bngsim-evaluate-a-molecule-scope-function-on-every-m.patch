@@ -1,7 +1,7 @@
 From 26e72919b7883c660965e641e059ae5fa5bfc8f8 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:46:29 -0700
-Subject: [PATCH 12/24] bngsim: evaluate a molecule-scope function on every
+Subject: [PATCH 12/29] bngsim: evaluate a molecule-scope function on every
  molecule of a complex
 
 NFsim refreshes local functions in two places by evaluating each one on

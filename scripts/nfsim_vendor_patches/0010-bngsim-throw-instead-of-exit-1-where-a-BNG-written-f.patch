@@ -1,7 +1,7 @@
 From 00bde8f7e882f3e3ae0d583bdf72ef7c0484a72c Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Thu, 15 Oct 2026 13:18:27 -0600
-Subject: [PATCH 10/24] bngsim: throw instead of exit(1) where a BNG-written
+Subject: [PATCH 10/29] bngsim: throw instead of exit(1) where a BNG-written
  function cannot be built
 
 NFsim called exit(1) when it could not build a function or a rule that

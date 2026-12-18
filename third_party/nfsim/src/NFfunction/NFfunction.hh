@@ -446,6 +446,17 @@ namespace NFcore {
 				/* argScope[a] is the scope (LocalFunction::SPECIES or MOLECULE) the
 				 * rule reads argument a with. */
 				void addTypeIMoleculeDependency(MoleculeType *mt, const int *argScope);
+				/* bngsim: whether the value can change with no reaction on the
+				 * molecule, as it reads a count through a global function or a
+				 * table counter, here or in a function it calls. */
+				bool readsChangingGlobal() const;
+				/* bngsim: mark the local functions it reads, here and in the
+				 * functions it calls with arguments, for the refresh; false if
+				 * there are none. */
+				bool markLocalFunctionsForRefresh();
+				/* bngsim: mark the counts it reads outside its arguments, here and
+				 * in the functions it calls, as read by a local function. */
+				void markCountsReadForRefresh(System *s);
 
 				// AS-2021
 				void fileUpdate();

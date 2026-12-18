@@ -1,7 +1,7 @@
 From f1b27078b31aa34e3f6f6235ca2b9cd4b0052375 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 15:01:22 -0700
-Subject: [PATCH 28/28] bngsim: count a TotalRate reactant outside
+Subject: [PATCH 28/29] bngsim: count a TotalRate reactant outside
  getCorrectedReactantCount()
 
 v2.0.2 (#199) counts a TotalRate reactant that a reactant filter or a

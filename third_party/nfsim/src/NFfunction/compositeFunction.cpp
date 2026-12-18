@@ -599,20 +599,16 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
 	// table had when the molecule last reacted. One that reads only parameters
 	// changes only with them, and a parameter update evaluates every local
 	// function again (System::updateSystemWithNewParameters).
-	bool readsChangingGlobal = ctrType=="Observable" || ctrType=="Function";
-	for(int f=0; f<n_gfs && !readsChangingGlobal; f++)
-		readsChangingGlobal = gfs[f]->getNumOfVarRefs()>0 || gfs[f]->getCtrType()=="Observable";
-	if(readsChangingGlobal && n_lfs>0) {
-		for(int i=0; i<n_lfs; i++)
-			lfs[i]->markDependsOnGlobalObservable();
+	// bngsim: since v2.0.2 a function can call another (ruleworld/nfsim#200),
+	// so the count can be read in a function this one calls, as in fB(x)*c()
+	// with c() = 2*g(), and the local functions can sit in one it calls, as in
+	// h(x)*g() with h(x) = 2*fB(x). Both kept stale values too.
+	if(readsChangingGlobal() && markLocalFunctionsForRefresh()) {
 		mt->getSystem()->noteGlobalDependentLocalFunction();
 		notesEvaluationTo = mt->getSystem();
 		// bngsim: and the counts that change them, so a change to one walks
 		// those local functions (System::refreshDirtyGlobalLocalFunctions).
-		for(int f=0; f<n_gfs; f++)
-			gfs[f]->markObservablesReadByLocalFunction(mt->getSystem());
-		if(ctrObservable) ctrObservable->markReadByLocalFunction();
-		if(ctrType=="Function" && funcPtr) funcPtr->markObservablesReadByLocalFunction(mt->getSystem());
+		markCountsReadForRefresh(mt->getSystem());
 	}
 	// enable complex-scoped evaluation for each local function that is read
 	// with species scope.  refLfScopes[r] is the index of the argument that
@@ -632,6 +628,40 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
 			ref.cf->addTypeIMoleculeDependency(mt, subScope.data());
 		}
 	}
+}
+
+
+bool CompositeFunction::readsChangingGlobal() const {
+	if(ctrType=="Observable" || ctrType=="Function") return true;
+	for(int f=0; f<n_gfs; f++)
+		if(gfs[f]->getNumOfVarRefs()>0 || gfs[f]->getCtrType()=="Observable") return true;
+	for(int f=0; f<n_cfs; f++)
+		if(cfs[f]->readsChangingGlobal()) return true;
+	for(const auto &ref : refCfs)
+		if(ref.cf != nullptr && ref.cf->readsChangingGlobal()) return true;
+	return false;
+}
+
+
+bool CompositeFunction::markLocalFunctionsForRefresh() {
+	bool marked = n_lfs>0;
+	for(int i=0; i<n_lfs; i++)
+		lfs[i]->markDependsOnGlobalObservable();
+	for(const auto &ref : refCfs)
+		if(ref.cf != nullptr && ref.cf->markLocalFunctionsForRefresh()) marked = true;
+	return marked;
+}
+
+
+void CompositeFunction::markCountsReadForRefresh(System *s) {
+	for(int f=0; f<n_gfs; f++)
+		gfs[f]->markObservablesReadByLocalFunction(s);
+	if(ctrObservable) ctrObservable->markReadByLocalFunction();
+	if(ctrType=="Function" && funcPtr) funcPtr->markObservablesReadByLocalFunction(s);
+	for(int f=0; f<n_cfs; f++)
+		cfs[f]->markCountsReadForRefresh(s);
+	for(const auto &ref : refCfs)
+		if(ref.cf != nullptr) ref.cf->markCountsReadForRefresh(s);
 }
 
 

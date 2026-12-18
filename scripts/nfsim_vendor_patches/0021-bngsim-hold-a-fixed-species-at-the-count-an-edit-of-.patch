@@ -1,7 +1,7 @@
 From 6b345622b9d5592ade746f93be3f18d63892e022 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 13 Dec 2026 00:09:59 -0700
-Subject: [PATCH 21/24] bngsim: hold a fixed species at the count an edit of a
+Subject: [PATCH 21/29] bngsim: hold a fixed species at the count an edit of a
  running system sets
 
 Since v2.0.2 upstream holds a fixed ($) species as a species, by its

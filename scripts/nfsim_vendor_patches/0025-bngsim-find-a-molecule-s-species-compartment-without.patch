@@ -1,8 +1,8 @@
 From e0ad89d9b534443449e7ced74d49ee260c15b6dc Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 12:59:55 -0700
-Subject: [PATCH] bngsim: find a molecule's species compartment without a walk
- when no walk can change it
+Subject: [PATCH 25/29] bngsim: find a molecule's species compartment without a
+ walk when no walk can change it
 
 v2.0.2's Molecule::getSpeciesCompartment() walks the molecule's whole
 complex, with a hash set, to look for a 2-D compartment, whenever the

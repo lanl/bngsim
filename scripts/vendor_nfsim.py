@@ -603,6 +603,29 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-nested-function-refresh",
+        "kind": "local",
+        "status": (
+            "Since v2.0.2 a function can call another (RuleWorld/nfsim#200), which 1c45c85 refused "
+            "at load. bngsim/carry-local-function-refresh marked a composite rate law's local "
+            "functions for the refresh only from the rate law's own global functions and local "
+            "functions, so a rate law that read a count through a function it calls "
+            "(fB(x)*c(), c() = 2*g()), or reached its local functions through one "
+            "(h(x)*g(), h(x) = 2*fB(x)), kept a stale rate: z = -8.9 against the network. The "
+            "marking now follows the functions a rate law calls. Keep it with "
+            "bngsim/carry-local-function-refresh."
+        ),
+        "commits": [
+            {
+                "commit": "89d5c1860da1f0a4470c70fd43700162fc40dd0b",
+                "summary": (
+                    "bngsim: mark the local functions a rate law reaches through a function it "
+                    "calls"
+                ),
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

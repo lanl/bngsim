@@ -15,6 +15,10 @@ bngsim/carry-local-function-refresh covers them:
 * a composite rate law whose global function or table counter reads an
   observable (``fB(x)*g()``, ``fB(x)*tfun(..., MAB)``, ``fB(x)*tf()``).
 
+Since v2.0.2 NFsim reads a function that calls another, and
+bngsim/carry-nested-function-refresh follows the calls: ``fB(x)*c()`` with
+``c() = 2*g()``, and ``h(x)*g()`` with ``h(x) = 2*fB(x)``, kept stale values too.
+
 bngsim/carry-local-function-refresh-trigger walks the values again only when a
 count they read has moved, as upstream's walk at every firing cost minutes. It
 walks too where a value was taken at a count that then went back: a firing puts
@@ -84,6 +88,14 @@ AGREE = [
     # 2*k*tfun(..., MAB) is the same rate.
     ("rate_law_table_function_counter", "rate_law_table_function_counter_global", 10, "AB"),
     ("rate_law_named_table_counter", "rate_law_table_function_counter_global", 10, "AB"),
+    # Since v2.0.2 NFsim reads a function that calls another. fB(x)*c() reads
+    # MAB through c() = 2*g(), and h(x)*g() reaches its local function through
+    # h(x) = 2*fB(x): both were 49.8 against 55.5 at t = 10 before
+    # bngsim/carry-nested-function-refresh. h(x) = fB(x)*g() as the whole rate
+    # law marks its own local function.
+    ("rate_law_local_times_nested_global", "rate_law_local_times_nested_global", 10, "AB"),
+    ("rate_law_nested_local_times_global", "rate_law_nested_local_times_global", 10, "AB"),
+    ("rate_law_nested_local_reads_global", "rate_law_nested_local_reads_global", 10, "AB"),
     # Tagged on C, which no observable of fC counts and which never meets an A
     # or a B: C1 was 38.9 against 49.5 at t = 50 before the carry.
     ("local_function_tag_type_not_observed", "local_function_tag_type_not_observed", 50, "C1"),
