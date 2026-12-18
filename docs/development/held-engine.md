@@ -140,6 +140,18 @@ scheduled trigger on `c > 5` alone turns, at the same instants, so the
 trigger never reads the integrated clock a rounding short of its threshold
 where `c > 5` alone has already fired (issue #2375).
 
+Where the plan is worked out again at or just after such a crossing (an event
+there moves the clock, G7 steps 4 and 7), or a run goes on from a leg that
+ended there, the integrated clock can stand on the threshold or a rounding
+short of it, and the comparison read there gives the side before the
+crossing. The slot keeps the side it holds where its comparison is back on
+that side at once: its first crossing is within its clocks' rounding of the
+instant, or it takes that side on the first stretch after it. A run that goes
+on where the last left off starts its trigger slots where that run left them.
+Only inequalities get such slots: an equality holds at its crossing alone, so
+the side after it is not the other side of the side before, and it is left to
+the root finder, as before.
+
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
 its two reads on either side of the threshold, or both on the side before it.
