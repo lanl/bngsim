@@ -84,9 +84,10 @@ integrated after it, so its flows are not checked (a counter clock short of
 it is still moved, see D7 below): a model written only up to
 the run's end (an SBML piecewise with no otherwise, as in BIOMD0000000527)
 runs to that end. Its species there are today's. An output that reads the
-switch reports the side after the end on that row (D1 (a)), which is NaN where
-no piece holds, as the loader's warning about a piecewise with no otherwise
-says; today's engine reports the side the condition gives at the end.
+switch reads on that row the side its condition gives at the end (D1, as
+revised for #2056), the last piece, as today's engine does; past the end no
+piece holds, and the value is NaN, as the loader's warning about a piecewise
+with no otherwise says.
 
 A sensitivity run is refused where today's engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as
@@ -101,10 +102,21 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 (t_start, t_end] and from its starting state:
 
 - **branches**: the value of every slot on the run's first stretch, the side
-  that holds just after the start (contract D1 (a));
+  that holds just after the start (contract D1 (a)); a slot whose condition
+  at the start itself gives another value is listed in **start_row_flips**
+  with that value, which the run's first row alone reads (D1, as revised for
+  #2056: `time > 0` at 0);
 - **instants**: each time a slot's value changes, with the values the slots take
-  just after it (G7 step 2); the flips of one instant are one batch. In a run
-  with columns, each flip the right-hand side reads carries its τ, below;
+  just after it (G7 step 2); the flips of one instant are one batch. Each
+  instant's **row_flips** list the slots whose condition at the instant itself
+  gives another value than past it (`time <= c`, `time > c` at c), or a value
+  of its own (`time == c`, an instant of its own), with that value: a row on
+  the instant reads them, and nothing else does (D1). They are worked out only
+  at crossings the run has a row on (`HeldEngine._rows`, which finds a row
+  without making the run's grid), so a crossing no row is on costs the plan
+  nothing more. A plan kept records the crossings it asked about and is given
+  to a later run that adds no row at one it was told had none. In a run with
+  columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
   restarts at each, as today's engine does, so the fall after the peak is taken
@@ -184,7 +196,8 @@ double apart and one of them is not the slot's own, the plan cannot tell the
 value between them and the run is refused.
 
 A crossing on the run's last row is followed past the end, over a span as long
-as the run's, so the row reads the side after it (D1 (a)). The span is halved
+as the run's, to read the side after it, which the row reads where the
+condition at the end gives it (D1). The span is halved
 while a switch crosses past the schedule's budget there. Only the switches
 crossing on the end are evaluated there.
 
@@ -232,9 +245,25 @@ contract's terms:
 - **G4**: at an instant whose flips the right-hand side reads, the run restarts
   exactly at (t\*, x(t\*)) on the new branches, and the restart takes a first
   step. A flip only the outputs read sets the slot with no restart.
-- **G6, D1 (a)**: a row asked at t is reported at t. The instants at or before
+- **G6, D1**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
-  reports the side after it.
+  reports the state and columns after it (D1 (a)). It reads each switch that
+  crosses there as the condition gives it at that instant, from the instant's
+  `row_flips`: the slots are set for the row and set back after it, with no
+  flip of the run's, and an event's replan there replaces the slots it moves
+  (`HeldRescheduleResult.row_flips`). The dependent slots and the rooted slots
+  are read again with them, each rooted slot by its condition at the row's
+  state, as today's engine reads a row (`max(dose, X)` beside
+  `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2), and set back too. A
+  row at the start or at an instant with no `row_flips` reads the rooted slots
+  so as well: one on its own surface there holds the side G9 or the instant
+  gave it (`floor(15*X)` at X = 1 falling), where the row reads its
+  condition. The roots are evaluated together (`Host::eval_roots`), with the
+  model's functions once.
+- **G7 step 2 with events**: the rooted slots are settled after every flip of
+  an instant, as at an instant with no event, not only after one the
+  right-hand side reads: `X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`
+  read only by outputs turns at 2 in a model with events too.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never

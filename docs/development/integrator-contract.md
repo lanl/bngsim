@@ -1054,6 +1054,26 @@ crossing under D7, a fixed-time event). Options:
 would be refused, and a gradient-based fit can use a one-sided derivative. With
 (a), the suite's judge accepts only the right-hand side at such crossings.
 
+*Revised on 2026-12-18 (#2056):* what a row reads of a switch follows (c), the
+side its condition as written gives at that instant, as SBML defines a
+piecewise there and today's engine reads it: `time() <= c` and `time() > c` at c
+give the side before the crossing, `time() >= c` and `time() < c` the side after
+it, and the same on a clock under D7, on the run's first row and on its last;
+`time() == c` gives its own value at c. A state switch whose state is on its
+own surface at the row, at the run's start or at an instant (`floor(15*X)` at
+X = 1, X falling; `X > 1` where an event sets X = 1), reads its condition
+there too, not the side G9 starts the run on. An output that reads the switch (a function, an assignment's species) is read
+on that side, its columns with it, and so is a switch that reads it:
+`max(dose, X)` beside `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2. What the run integrates is unchanged: it
+takes the side after the instant, and the species the integrator carries and
+their columns are the right-hand limit (a), after everything the instant
+applies. A row after an event reads its switches with what the event wrote:
+`at (time >= 2): T = time` puts `time() > T`'s crossing on the row at 2, which
+reads the side before it. Under (a) alone, the SBML test suite's 00936,
+`S1 := piecewise(sin(10 t), time <= 2, 1)`, gave S1 = 1 at t = 2, where sin(20)
+is owed, and a model written only up to the run's end (no otherwise) gave NaN
+on its last row.
+
 *On a state crossing or a state-triggered event*, located only to the run's own
 accuracy (G3), the run's located `t*` may fall on either side of the time asked.
 Options:

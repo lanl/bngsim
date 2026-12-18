@@ -11,7 +11,8 @@ integrated clock holds. What is checked here:
 * G2, G4 on a clock: a step, a pulse, a narrow pulse, a sawtooth and a
   weakly coupled residual ``a·t - b·T`` are each integrated to their closed
   form, and the witness clock keeps ``T0 + k·t`` across each crossing;
-* G6, D1 (a): a row exactly on a clock crossing reports the side after it;
+* G6, D1: a row exactly on a clock crossing reads the switch as its condition
+  gives it there, the side before it for ``Tobs > c``;
 * SBML's nested piecewise, whose truth holds its value until the comparison
   inside it crosses (SBML test suite 01199, 01201 and 01204, here as models of
   the same form), on the run's end too; a switch beside another in one
@@ -124,8 +125,9 @@ def _step(t, *, t_s=0.0, T_s=0.5, Z_s=0.0, c=10.0, k=2.0, k1=3.0) -> np.ndarray:
 
 def test_a_step_on_a_clock_is_a_stop_hit_exactly(tmp_path):
     """T = 0.5 + 2t crosses c = 10 at t = 4.75, a row: Z is 3·(t - 4.75)
-    after it to rounding, the row on it reports the rate after the crossing,
-    and the clock keeps 0.5 + 2t across it."""
+    after it to rounding, the row on it reads the rate ``Tobs > c`` gives
+    there, the one before the crossing (D1), and the clock keeps 0.5 + 2t
+    across it."""
     res = _sim(_load(tmp_path, _net("if(Tobs>c,k1,0)"))).run(
         t_span=(0.0, 8.0), n_points=33, **TIGHT
     )
@@ -134,7 +136,7 @@ def test_a_step_on_a_clock_is_a_stop_hit_exactly(tmp_path):
     np.testing.assert_allclose(_col(res, 0), 0.5 + 2.0 * t, rtol=1e-14, atol=0)
     f = np.asarray(res.expressions["f"])
     on = int(np.flatnonzero(t == 4.75)[0])
-    assert f[on - 1] == 0.0 and f[on] == 3.0
+    assert (f[on - 1], f[on], f[on + 1]) == (0.0, 0.0, 3.0)
 
 
 @pytest.mark.parametrize("width", [3.0, 2e-6], ids=["wide", "narrow"])

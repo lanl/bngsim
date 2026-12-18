@@ -87,6 +87,10 @@ class Host {
     // The value slot `slot` holds now.
     virtual double branch(int slot) const = 0;
 
+    // Sets the slots of `flips` for a row to read, and nothing else: no flip
+    // of the run's, so no refusal names them (HeldInstant::row_flips).
+    virtual void row_branches(const std::vector<HeldFlip> &flips) = 0;
+
     // Records row `i` at time `t` from the state `x` and the columns `s`
     // (null in a plain run), which it leaves as it found them.
     virtual void row(int i, double t, const double *x, const double *s) = 0;
@@ -135,6 +139,14 @@ class Host {
         (void)t;
         (void)x;
         return 0.0;
+    }
+
+    // Evaluates every rooted surface's residual at (t, x; b) into u, reading
+    // the model's functions once for all of them.
+    virtual void eval_roots(double t, const double *x, std::vector<double> &u) {
+        u.resize(static_cast<std::size_t>(n_roots()));
+        for (int r = 0; r < n_roots(); ++r)
+            u[static_cast<std::size_t>(r)] = eval_root(r, t, x);
     }
 
     // Evaluates sparse ∂g/∂x and ∂g/∂t of rooted surface `r` at (t, x; b).

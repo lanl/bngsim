@@ -210,7 +210,7 @@ class HeldInstant:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], event_stops: collections.abc.Sequence[HeldEventStop] = []) -> None:
+    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], event_stops: collections.abc.Sequence[HeldEventStop] = [], row_flips: collections.abc.Sequence[HeldFlip] = []) -> None:
         ...
     @property
     def clock_values(self) -> list[float]:
@@ -235,6 +235,12 @@ class HeldInstant:
         ...
     @flips.setter
     def flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def row_flips(self) -> list[HeldFlip]:
+        ...
+    @row_flips.setter
+    def row_flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
         ...
     @property
     def t(self) -> float:
@@ -322,6 +328,12 @@ class HeldPlan:
     def roots(self, arg0: collections.abc.Sequence[HeldRoot]) -> None:
         ...
     @property
+    def start_row_flips(self) -> list[HeldFlip]:
+        ...
+    @start_row_flips.setter
+    def start_row_flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
     def start_rows(self) -> list[float]:
         ...
     @start_rows.setter
@@ -379,6 +391,12 @@ class HeldRescheduleResult:
         ...
     @instants.setter
     def instants(self, arg0: collections.abc.Sequence[HeldInstant]) -> None:
+        ...
+    @property
+    def row_flips(self) -> list[HeldFlip]:
+        ...
+    @row_flips.setter
+    def row_flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
         ...
     @property
     def stops(self) -> list[float]:
