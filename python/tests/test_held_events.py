@@ -125,6 +125,112 @@ def test_priority_uvftt_and_seeded_tie_breaking():
     assert r_a.species["X"][-1] in (pytest.approx(5.0), pytest.approx(6.0))
 
 
+# ── #2375: a trigger that gates a counter clock with state ──────────────────
+#
+# E1's trigger compares the clock c and reads the state X; E2's compares c
+# alone. Both turn true at the same instant, so both fire in one batch, and
+# with values from the trigger time the later of the two sets A: E2 first
+# (priority 2) leaves 2*3 = 6, E1 first leaves 3 + 1 = 4. Firing apart, as
+# the held engine did, compounds the two assignments instead.
+
+_GATED = (
+    "species X, A, B, c, d; X = 20; A = 3; B = 0; c = {c0}; d = 0\n"
+    "J0: X -> ; 0.1*X\nJ1: -> c; {rate}\nJ2: -> d; 0.5\n"
+)
+
+
+def _gated(events: str, sample_times, *, c0=0.0, rate=1.0) -> dict:
+    text = _GATED.format(c0=c0, rate=rate) + events
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=sample_times, rtol=1e-10, atol=1e-12
+    )
+    return {name: res.species[name].tolist() for name in ("A", "B")}
+
+
+@pytest.mark.parametrize(
+    ("e1_priority", "e2_priority", "want"), [(1, 2, 6.0), (2, 1, 4.0)], ids=["E2_first", "E1_first"]
+)
+def test_state_gated_clock_trigger_fires_with_its_clock_twin_2375(e1_priority, e2_priority, want):
+    events = (
+        f"E1: at (c > 5 && X > 1), priority={e1_priority}: A = A*2\n"
+        f"E2: at (c > 5), priority={e2_priority}: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0])["A"] == [3.0, want]
+
+
+@pytest.mark.parametrize(
+    ("threshold", "rate", "c0"),
+    [(5.0, 1.0, 0.0), (2.2, 1.3, 0.3), (0.7, 0.5, 0.0), (9.1, 4.1, 0.3), (5.0, 3.0, 0.0)],
+)
+def test_state_gated_clock_trigger_sweep_2375(threshold, rate, c0):
+    """The crossing lands at assorted roundings of (threshold - c0)/rate."""
+    events = (
+        f"E1: at (c > {threshold} && X > 1), priority=1: A = A*2\n"
+        f"E2: at (c > {threshold}), priority=2: A = A + 1\n"
+    )
+    t_after = (threshold - c0) / rate + 1.0
+    assert _gated(events, [0.0, t_after], c0=c0, rate=rate)["A"] == [3.0, 6.0]
+
+
+@pytest.mark.parametrize(
+    ("e1", "e2", "rate"),
+    [
+        ("c >= 5 && X > 1", "c >= 5", 1.0),
+        ("c < -5 && X > 1", "c < -5", -1.0),
+        ("c > 5 || X < 1", "c > 5", 1.0),
+        ("c > 5 && time > 2 && X > 1", "c > 5", 1.0),
+        ("c > 5 && d > 2 && X > 1", "c > 5", 1.0),
+        ("c > 5 && X < 15", "c > 5", 1.0),
+    ],
+    ids=["non_strict", "falling", "or", "time_too", "two_clocks", "gate_opened_earlier"],
+)
+def test_state_gated_clock_trigger_shapes_2375(e1, e2, rate):
+    events = f"E1: at ({e1}), priority=1: A = A*2\nE2: at ({e2}), priority=2: A = A + 1\n"
+    assert _gated(events, [0.0, 6.0], rate=rate)["A"] == [3.0, 6.0]
+
+
+def test_state_gated_clock_trigger_non_persistent_and_at_start_2375():
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1, persistent=false: A = A*2\n"
+        "E2: at (c > 5), priority=2: A = A + 1\n"
+    )
+    assert _gated(events, [0.0, 6.0])["A"] == [3.0, 6.0]
+    # c starts on the threshold: both turn true at 0+.
+    events = "E1: at (c > 5 && X > 1), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    assert _gated(events, [0.0, 1.0], c0=5.0)["A"] == [3.0, 6.0]
+
+
+def test_state_gated_clock_trigger_rearms_after_its_clock_is_reset_2375():
+    """E3 writes the clock back to 0 at c = 7; each pass fires E1 and E2 together."""
+    events = (
+        "E1: at (c > 5 && X > 1), priority=1: A = A*2\n"
+        "E2: at (c > 5), priority=2: A = A + 1\n"
+        "E3: at (c > 7): c = 0\n"
+    )
+    got = _gated(events, [0.0, 6.0, 13.0, 20.0, 27.0])
+    assert got["A"] == [3.0, 6.0, 12.0, 24.0, 48.0]
+
+
+def test_state_gated_clock_trigger_still_waits_for_its_state_2375():
+    """The clock side is held; the state side still roots where X crosses."""
+    # X(5) = 20 exp(-0.5) is above 10: E1 waits for X < 10 at t = 10 ln 2.
+    events = "E1: at (c > 5 && X < 10), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    assert _gated(events, [0.0, 6.0, 6.9, 7.0])["A"] == [3.0, 4.0, 4.0, 8.0]
+    # X never climbs back over 15: E1 never fires.
+    events = "E1: at (c > 5 && X > 15), priority=1: A = A*2\nE2: at (c > 5), priority=2: A = A + 1\n"
+    assert _gated(events, [0.0, 6.0, 20.0])["A"] == [3.0, 4.0, 4.0]
+
+
+def test_state_gated_periodic_clock_trigger_2375():
+    """A sawtooth of the clock, at rate 2, gated by state: counts as on the clock alone."""
+    events = (
+        "E1: at (c - floor(c/0.4)*0.4 < 0.2 && X > 1): A = A + 1\n"
+        "E2: at (c - floor(c/0.4)*0.4 < 0.2): B = B + 1\n"
+    )
+    got = _gated(events, [0.0, 3.9], rate=2.0)
+    assert got == {"A": [3.0, 22.0], "B": [0.0, 19.0]}
+
+
 def test_same_instant_cascade_and_step4_switch_reread():
     """G7 steps 3 & 4: E1 triggers E2 at the same instant and flips a state switch."""
     text = (
