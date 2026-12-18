@@ -802,6 +802,7 @@ class HeldEngine:
                 t_end,
                 t_ref=t_start,
                 state=y,
+                sens_params=(),
                 include_non_rhs=True,
                 include_triggers=bool(self._n_events),
                 include_touches=True,

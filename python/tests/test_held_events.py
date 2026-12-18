@@ -328,6 +328,27 @@ def test_reschedule_plans_the_rest_of_the_run_once_per_fire(monkeypatch):
     assert calls["replan"] == calls["step7"] == 3
 
 
+def test_moved_slots_are_read_at_the_fire_not_planned_between_fires():
+    """#2378: E1 sets the clock's rate to 1e9 and E2, in the same batch, sets it
+    back. Step 4 after E1 reads only the slots E1 moves; it no longer plans the
+    whole run at the rate between the fires, which E3's periodic trigger on the
+    clock had refused for about 3e9 crossings. E3 fires as C passes 0.05 (with
+    time), 0.4, 0.8 and 1.2; Y also grows at 1 once C >= 0.5."""
+    text = (
+        "species C, Y; C = 0; Y = 0\n"
+        "species R; R = 1\n"
+        "J0: -> C; R\n"
+        "J1: -> Y; piecewise(1, C >= 0.5, 0)\n"
+        "E3: at (C - floor(C/0.4)*0.4 < 0.2) && (time > 0.05): Y = Y + 1\n"
+        "E1: at (time >= 0.7), priority = 2: R = 1e9\n"
+        "E2: at (time >= 0.7), priority = 1: R = 1\n"
+    )
+    m = bngsim.Model.from_antimony_string(text)
+    res = _held(m).run(sample_times=[0.0, 0.5, 1.0, 1.5], rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(res.species["Y"], [0.0, 2.0, 3.5, 5.0], rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(res.species["C"], [0.0, 0.5, 1.0, 1.5], rtol=1e-8, atol=1e-10)
+
+
 # ── G9 surface landing & sliding-mode refusal ───────────────────────────────
 
 
