@@ -547,7 +547,7 @@ CARRY_QUEUE = (
         "kind": "local",
         "status": (
             "v2.0.2's TemplateMolecule::countMatches() walks an observable's whole pattern into a "
-            "fresh vector on every call to learn whether it has a \".\" that no bond in it joins, "
+            'fresh vector on every call to learn whether it has a "." that no bond in it joins, '
             "and when it has one, walks it again to split it into its bonded components. A local "
             "function that counts an observable on a complex did that on every molecule at every "
             "firing (BLBR_immobilization_simple ran 7 times as long as at v2.0.1), and an "
