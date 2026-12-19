@@ -422,6 +422,118 @@ def test_state_gated_periodic_clock_trigger_2375():
     assert got == {"A": [3.0, 22.0], "B": [0.0, 19.0]}
 
 
+# A replan after the slot's crossing, or a leg that starts after it, works
+# the plan out again from the integrated clock, which beside a fast species
+# can stand hundreds of roundings short of the threshold. While no event has
+# written what the comparison reads, the slot keeps the side its crossing
+# gave it, and E1 fires once (A = 6). An event that moves the clock back, or
+# writes the threshold, still turns the slot over, and E1 fires again.
+
+_BESIDE = (
+    "species X, Y, G, A, c; G = 2; A = 3; c = 1; k = 1; p = {th}\n{osc}"
+    "J1: -> c; k\nJ2: G -> ; 0.01*G\nE1: at (c >= p && G > 1): A = A*2\n"
+)
+
+
+def _beside(events: str, cuts, *, th: float, w: float | None = None, between=None) -> float:
+    osc = f"X = 1; Y = 0; w = {w}\nX' = w*Y; Y' = -w*X\n" if w else "X = 1; Y = 0\n"
+    m = bngsim.Model.from_antimony_string(_BESIDE.format(th=th, osc=osc) + events)
+    sim = _held(m)
+    for i, (a, b) in enumerate(zip(cuts[:-1], cuts[1:], strict=True)):
+        if i and between is not None:
+            between(m)
+        how = {"start": "live"} if i else {}
+        res = sim.run(sample_times=[a, b], rtol=1e-10, atol=1e-12, **how)
+    return res.species["A"].tolist()[-1]
+
+
+@pytest.mark.parametrize(
+    ("shape", "w", "th"),
+    [
+        ("rate_set_after", 20, 3.0),
+        ("rate_set_after", 200, 21.0),
+        ("rate_set_after", 1000, 6.0),
+        ("gate_written_at", 20, 11.0),
+        ("gate_written_at", 200, 6.0),
+        ("gate_written_at", 1000, 21.0),
+        ("legs", 20, 11.0),
+        ("legs", 200, 6.0),
+        ("legs", 1000, 21.0),
+    ],
+)
+def test_state_gated_clock_trigger_fires_once_beside_a_fast_species_2375(shape, w, th):
+    """X and Y oscillate at frequency w. E2 sets the clock's rate just past
+    the crossing, or writes G (which only E1's state side reads) at it, or a
+    leg ends at it: the plan is worked out again there, and the slot keeps
+    its side."""
+    tc = th - 1.0
+    events, cuts = {
+        "rate_set_after": (f"E2: at (time > {tc!r}): k = 3\n", [0.0, tc + 1.0]),
+        "gate_written_at": (f"E2: at (time >= {tc!r}): G = G*1.0000001\n", [0.0, tc + 1.0]),
+        "legs": ("", [0.0, tc, tc + 1.0]),
+    }[shape]
+    assert _beside(events, cuts, th=th, w=w) == 6.0
+
+
+@pytest.mark.parametrize("th", [3.0, 11.0])
+@pytest.mark.parametrize("legs", [False, True], ids=["one_leg", "legs"])
+def test_state_gated_clock_trigger_fires_once_where_its_clock_stops_past_the_crossing_2375(
+    th, legs
+):
+    """E2 stops the clock just past its crossing and E3 starts it again; a
+    leg may end while it stands still. The slot keeps its side throughout."""
+    tc = th - 1.0
+    events = f"E2: at (time > {tc!r}): k = 0\nE3: at (time > {tc + 0.5!r}): k = 1\n"
+    cuts = [0.0, tc + 0.25, tc + 1.0] if legs else [0.0, tc + 1.0]
+    assert _beside(events, cuts, th=th) == 6.0
+
+
+@pytest.mark.parametrize("th", [3.0, 11.0])
+@pytest.mark.parametrize(
+    ("events", "past"),
+    [
+        ("E2: at (time > {a}): k = -1\nE3: at (time > {b}): k = 1\n", 3.0),
+        ("E2: at (time > {a}): p = {th5}\n", 7.0),
+        ("E2: at (time > {tc}): k = 0\nE3: at (time > {a}): c = 0, k = 1\n", None),
+    ],
+    ids=["clock_reversed", "threshold_written", "clock_reset_while_stopped"],
+)
+def test_state_gated_clock_trigger_fires_again_where_its_clock_comes_back_2375(th, events, past):
+    """The clock turns back below the threshold, or an event raises the
+    threshold, or resets the stopped clock: the slot turns over, and E1 fires
+    again when the clock climbs back across (A = 12)."""
+    tc = th - 1.0
+    text = events.format(tc=repr(tc), a=repr(tc + 0.5), b=repr(tc + 1.5), th5=repr(th + 5.0))
+    end = tc + (past if past is not None else th + 2.0)
+    assert _beside(text, [0.0, end], th=th) == 12.0
+
+
+@pytest.mark.parametrize("e2", ["time > 2", "time >= 2"])
+def test_state_gated_clock_trigger_on_time_fires_again_after_its_clock_stops_2375(e2):
+    """E1 compares the clock with a threshold that grows with time. E2 stops
+    the clock at the crossing: the comparison still moves, and turns false at
+    once. E3 starts the clock again, faster than the threshold, and E1 fires
+    again at t = 14/3."""
+    text = (
+        "species X, Y, G, A, c; X = 1; Y = 0; G = 2; A = 3; c = 1; k = 1\n"
+        "J1: -> c; k\nJ2: G -> ; 0.01*G\nE1: at (c >= 0.5*time + 2 && G > 1): A = A*2\n"
+        f"E2: at ({e2}): k = 0\nE3: at (time > 4): k = 2\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 3.0, 4.5, 6.0], rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist() == [3.0, 6.0, 6.0, 12.0]
+
+
+@pytest.mark.parametrize("th", [3.0, 11.0])
+def test_state_gated_clock_trigger_rereads_a_threshold_set_between_legs_2375(th):
+    """set_param raises the threshold between legs: the next leg reads the
+    slot as the new threshold sets it, and E1 fires again at th + 5."""
+    tc = th - 1.0
+    between = lambda m: m.set_param("p", th + 5.0)  # noqa: E731
+    assert _beside("", [0.0, tc + 0.5, tc + 7.0], th=th, between=between) == 12.0
+
+
 # ── A trigger on a counter clock alone, where another event fires or a leg
 #    starts a rounding after its crossing (#2383) ─────────────────────────────
 #
