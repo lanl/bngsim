@@ -3275,6 +3275,15 @@ def differentiate_expression_output_partials(
                 f"derivative w.r.t. {alias_orig[alias]} is not representable in C "
                 "(non-differentiable or unsupported function)"
             )
+        # Issue #2337: a partial that is NaN at a zero state where it has a
+        # finite limit is read there in its joined form, as the sensitivity
+        # RHS reads it: d/dAobs of k/(1 + Km/Aobs) at A = 0 is k/Km.
+        from bngsim import _codegen
+
+        if _codegen._can_be_indeterminate_at_zero(c_expr):
+            joined = _codegen._limit_form_c(deriv, resolve, c_expr)
+            if joined is not None:
+                c_expr = f"bngsim_nan_to({c_expr}, {joined})"
         partials[alias_kind[alias]][alias_orig[alias]] = c_expr
     return partials, None
 

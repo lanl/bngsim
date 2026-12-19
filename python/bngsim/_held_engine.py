@@ -111,6 +111,48 @@ def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
     return NotSupportedError(message, code=code, details=details or None)
 
 
+class _Rows:
+    """Which of some times a run reports a row at, as ``TimeSpec::output_times``
+    makes its rows, without making them: a run of ``n_points`` rows has its
+    row at the index nearest each time, worked out as the C++ works it out,
+    and a run's sample times are read once times are asked about and searched
+    (:func:`numpy.searchsorted`). A run with no crossing to ask about pays
+    nothing."""
+
+    __slots__ = ("_times", "_sample", "_t0", "_t1", "_n", "_dt")
+
+    def __init__(self, times: Any):
+        self._times = times
+        self._sample: np.ndarray | None = None
+
+    def at(self, ts: np.ndarray) -> np.ndarray:
+        """Whether the run has a row at each of ``ts``, as booleans."""
+        if self._sample is None:
+            times = self._times
+            self._sample = np.asarray(times.sample_times, dtype=np.float64)
+            self._t0, self._t1 = float(times.t_start), float(times.t_end)
+            self._n = int(times.n_points)
+            self._dt = (self._t1 - self._t0) / (self._n - 1) if self._n > 1 else 0.0
+        ts = np.asarray(ts, dtype=np.float64)
+        sample = self._sample
+        if len(sample):
+            i = np.minimum(np.searchsorted(sample, ts), len(sample) - 1)
+            return sample[i] == ts
+        n, t0, dt = self._n, self._t0, self._dt
+        if not (dt > 0.0 and math.isfinite(dt)):
+            return ts == t0
+        with np.errstate(invalid="ignore", over="ignore"):
+            near = np.rint((ts - t0) / dt)
+            on = ts == self._t1
+            for d in (-1.0, 0.0, 1.0):
+                k = near + d
+                on |= (k >= 0) & (k <= n - 2) & (t0 + k * dt == ts)
+        return on
+
+    def __call__(self, t: float) -> bool:
+        return bool(self.at(np.array([t]))[0])
+
+
 def _same(a: float, b: float) -> bool:
     """Whether two slot values are one value, NaN included."""
     return a == b or (math.isnan(a) and math.isnan(b))
@@ -300,6 +342,15 @@ class HeldEngine:
         self._writes: tuple[list[bool], np.ndarray] | None = None
         self._plan_reads = _plan_reads(src, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
+        #: Whether the run being planned has a row at a time (:class:`_Rows`),
+        #: or ``None`` for every time: a row on a crossing reads the slot as
+        #: its condition gives it there, which the plan works out only for a
+        #: crossing a row is on (HeldInstant.row_flips).
+        self._rows: _Rows | None = None
+        #: The crossings the last plan worked out was told no row is on: a
+        #: plan kept is given to a run that has no row at any of them
+        #: (:meth:`plan`).
+        self._no_rows: list[np.ndarray] = []
         self._leg_ends: dict[bytes, dict[int, float]] = {}
 
     # ── The plan ──────────────────────────────────────────────────────────────
@@ -352,8 +403,15 @@ class HeldEngine:
             if held_now:
                 key += (tuple(sorted(held_now.items())),)
         kept = self._plans.get(key) if key is not None else None
+        # A plan kept reads what a row reads at each crossing it was told a
+        # row is on (HeldInstant.row_flips); it is given to a run that has no
+        # row at a crossing it was told none is on. A read where the run has
+        # no row is never taken.
+        rows = self._rows
         if kept is not None:
-            return kept
+            no_rows = kept[1]
+            if not len(no_rows) or (rows is not None and not rows.at(no_rows).any()):
+                return kept[0]
         how: dict[str, Any] = {}
         if carried:
             how["at_run_start"] = False
@@ -361,9 +419,11 @@ class HeldEngine:
             how["held_now"] = held_now
         out = self._work_out(t_start, t_end, y, check, columns, n_ic, start, **how)
         if key is not None:
+            self._plans.pop(key, None)
             if len(self._plans) >= _PLANS_KEPT:
                 del self._plans[next(iter(self._plans))]
-            self._plans[key] = out
+            no_rows = np.concatenate(self._no_rows) if self._no_rows else np.empty(0)
+            self._plans[key] = (out, no_rows)
         return out
 
     def _plan_key(self, t_start, t_end, y, columns, n_ic, start) -> tuple | None:
@@ -543,6 +603,11 @@ class HeldEngine:
 
         start_branches: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
+        rows = self._rows
+        no_rows = self._no_rows = []
+        # What a row at a crossing reads, where it is the value before it.
+        row_reads: dict[float, list[tuple[int, float]]] = {}
+        start_reads: list[tuple[int, float]] = []
         for k in range(n):
             if k in rooted:
                 # Rooted and dependent slots start at today's comparison at
@@ -573,6 +638,32 @@ class HeldEngine:
                     self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
             start_branches.append(values[0])
+            at_start = probe(t_start, k) if rows is None or rows(t_start) else values[0]
+            if not _same(at_start, values[0]):
+                # The first row reads the value at the start, where the run
+                # starts on the side after it (`time > 0` at 0).
+                start_reads.append((k, at_start))
+            # The crossings a row is on, found for all at once.
+            if rows is None:
+                on_rows = range(len(ts))
+            else:
+                ts_k = np.asarray(ts, dtype=np.float64)
+                on = rows.at(ts_k)
+                no_rows.append(ts_k[~on])
+                on_rows = np.flatnonzero(on).tolist()
+            for j in on_rows:
+                t = ts[j]
+                if (touch[k][t] or not _same(values[j + 1], values[j])) and not (
+                    clocks and _within_clock_rounding(at(t), at(t_start))
+                ):
+                    at_t = probe(t, k)
+                    if not _same(at_t, values[j + 1]):
+                        # The switch holds another value at the crossing
+                        # itself than past it: the value before it (`time <=
+                        # 2`, `time > 2` at 2), or one of its own (`time ==
+                        # 2`). A row there reads it, as in today's engine, and
+                        # the run takes the value past it there.
+                        row_reads.setdefault(t, []).append((k, at_t))
             for j, t in enumerate(ts):
                 if not _same(values[j + 1], values[j]) or (
                     touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
@@ -583,6 +674,7 @@ class HeldEngine:
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start_branches
+        out.start_row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in start_reads]
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
@@ -841,8 +933,11 @@ class HeldEngine:
         # there, where the run lands a clock it integrated a rounding error
         # off, if the new branches are undefined at it (HeldInstant.clocks).
         clock_ids = [i for i, _ in moving]
-        all_times = sorted(set(changes) | set(event_changes))
+        # A touch a row is on (`time == 2`) changes no value, but is an
+        # instant for the row to read it at.
+        all_times = sorted(set(changes) | set(event_changes) | set(row_reads))
         for t in all_times:
+            row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in row_reads.get(t, ())]
             flips = []
             for k, v in changes.get(t, ()):
                 in_rhs = bool(self._in_rhs[k])
@@ -853,9 +948,9 @@ class HeldEngine:
             ev_stops = event_changes.get(t, [])
             if clock_ids and any(fl.in_rhs for fl in flips):
                 values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
-                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops))
+                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops, row_flips))
             else:
-                instants.append(HeldInstant(t, flips, [], [], ev_stops))
+                instants.append(HeldInstant(t, flips, [], [], ev_stops, row_flips))
         out.instants = instants
         return out
 
@@ -866,10 +961,13 @@ class HeldEngine:
         y: list[float],
         check: Callable[[], None],
         slots: Sequence[int],
+        row_reads: dict[int, float] | None = None,
     ) -> dict[int, float]:
         """Each scheduled slot of ``slots``, with the value it takes just after
         ``t_start``: the first piece of its run over ``(t_start, t_end]``, read
-        as :meth:`_work_out` reads it.
+        as :meth:`_work_out` reads it. ``row_reads``, where given, gets each
+        such slot whose condition at ``t_start`` itself gives another value,
+        with that value: what a row there reads (HeldInstant.row_flips).
 
         Only the switches those slots hold are evaluated, each on its own
         (:meth:`CrossingSchedule.evaluate`), so their crossings are those the
@@ -930,6 +1028,10 @@ class HeldEngine:
             out[k] = self._value_on(
                 k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
             )
+            if row_reads is not None and (self._rows is None or self._rows(t_start)):
+                at_start = probe(t_start, k)
+                if not _same(at_start, out[k]):
+                    row_reads[k] = at_start
         return out
 
     def _note_leg_end(self) -> None:
@@ -1353,10 +1455,15 @@ class HeldEngine:
             }
         )
         if not with_future:
-            # G7 step 4: only the moved slots' sides just after t_now.
+            # G7 step 4: only the moved slots' sides just after t_now, and
+            # what a row at t_now reads of them.
+            row_reads: dict[int, float] = {}
+            first = self._first_values(t_now, t_end, y, check, moved_slots, row_reads)
             res.immediate_flips = [
-                HeldFlip(k, float(v), bool(self._in_rhs[k]))
-                for k, v in self._first_values(t_now, t_end, y, check, moved_slots).items()
+                HeldFlip(k, float(v), bool(self._in_rhs[k])) for k, v in first.items()
+            ]
+            res.row_flips = [
+                HeldFlip(k, float(v), bool(self._in_rhs[k])) for k, v in row_reads.items()
             ]
             return res
         n_sp = len(y)
@@ -1386,6 +1493,8 @@ class HeldEngine:
                 for k in moved_slots
                 if 0 <= k < len(plan_new.branches)
             ]
+            moved = set(moved_slots)
+            res.row_flips = [fl for fl in plan_new.start_row_flips if fl.slot in moved]
         res.instants = list(plan_new.instants)
         res.stops = list(plan_new.stops)
         return res
@@ -1673,17 +1782,24 @@ class HeldEngine:
                 raise _timed_out(limit, spent)
 
         state = self.model._core.get_state()
-        plan = self.plan(
-            float(times.t_start),
-            float(times.t_end),
-            state,
-            check,
-            columns=columns,
-            n_ic=len(ic),
-            start=start,
-            carried=bool(opts.carry_sensitivities),
-        )
-        check()
+        # The plan, and a replan in the run, work out what a row on a crossing
+        # reads only at the run's rows.
+        self._rows = _Rows(times)
+        try:
+            plan = self.plan(
+                float(times.t_start),
+                float(times.t_end),
+                state,
+                check,
+                columns=columns,
+                n_ic=len(ic),
+                start=start,
+                carried=bool(opts.carry_sensitivities),
+            )
+            check()
+        except BaseException:
+            self._rows = None
+            raise
         planned = time.monotonic() - began
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
@@ -1726,6 +1842,7 @@ class HeldEngine:
             ) from e
         finally:
             opts.timeout_seconds = limit
+            self._rows = None
         if self._trigger_slots:
             self._note_leg_end()
         return result

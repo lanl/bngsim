@@ -3502,6 +3502,32 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
         os << " Its ∂f/∂p half is finite there, so the non-finite half is the Jacobian times the "
               "sensitivity.";
     }
+    // A derivative that is 0/0 or 0*inf at a species that is exactly 0, though its
+    // value there is finite. Said first where a species is 0: at the start of a
+    // run, before any threshold is reached, it is the likelier case.
+    int n_zero = 0;
+    for (std::size_t i = 0; i < w.y.size(); ++i) {
+        if (w.y[i] != 0.0)
+            continue;
+        if (++n_zero > kMaxNamed) {
+            os << " and others";
+            break;
+        }
+        if (n_zero == 1) {
+            os << " Where a rate law reads a species that is 0, a derivative can also be 0/0 or "
+                  "0*inf, and so NaN, though its value there is finite: d/dA of k*exp(-1/A) "
+                  "is k*exp(-1/A)/A^2, 0*inf at A = 0, where it is 0. bngsim reads a "
+                  "derivative whose divisor holds a quotient by a species, or a root of one, "
+                  "with its quotients joined over one denominator, so k/(1 + Km/A) and "
+                  "sqrt(k*A) run from A = 0; a law it cannot rewrite that way is refused. "
+                  "Species at 0 here: ";
+        } else {
+            os << ", ";
+        }
+        os << (i < species.size() ? species[i] : std::to_string(i + 1));
+    }
+    if (n_zero > 0)
+        os << ".";
     os << kOnsetPowerNote << kOverflowNote;
     return os.str();
 }
@@ -9147,6 +9173,24 @@ static double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, 
     return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
 }
 
+static void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t,
+                            const double *x, std::vector<double> &u) {
+    const std::size_t nr = roots == nullptr ? 0 : roots->roots.size();
+    u.resize(nr);
+    if (nr == 0)
+        return;
+    model.set_current_time(t);
+    model.update_observables(x);
+    if (roots->any_reads_functions)
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+    for (std::size_t r = 0; r < nr; ++r)
+        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id);
+}
+
 static void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                                 const double *x, std::vector<int> &species, std::vector<double> &gx,
                                 double &gt) {
@@ -11798,6 +11842,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
 
     double branch(int slot) const override { return held_branch(branches_, slot); }
 
+    void row_branches(const std::vector<HeldFlip> &flips) override {
+        set_held_branches(impl_.model, branches_, flips);
+    }
+
     // A row is recorded from a copy: its assignment-rule copy-back must not
     // reach the state a restart is handed. The copy is the last row, which
     // the model is left at.
@@ -11860,6 +11908,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
 
     double eval_root(int r, double t, const double *x) override {
         return held_eval_root(impl_.model, roots_, r, t, x);
+    }
+
+    void eval_roots(double t, const double *x, std::vector<double> &u) override {
+        held_eval_roots(impl_.model, roots_, t, x, u);
     }
 
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
@@ -25699,6 +25751,10 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
 
     double branch(int slot) const override { return held_branch(branches_, slot); }
 
+    void row_branches(const std::vector<HeldFlip> &flips) override {
+        set_held_branches(impl_.model, branches_, flips);
+    }
+
     // As run() records a row of a sensitivity run: the interpreted refresh
     // at the row, the assignment rules' species copied back after the first
     // row, and the columns with the outputs' sensitivities, from which the
@@ -25817,6 +25873,11 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
     double eval_root(int r, double t, const double *x) override {
         restore_nominal();
         return held_eval_root(impl_.model, roots_, r, t, x);
+    }
+
+    void eval_roots(double t, const double *x, std::vector<double> &u) override {
+        restore_nominal();
+        held_eval_roots(impl_.model, roots_, t, x, u);
     }
 
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,

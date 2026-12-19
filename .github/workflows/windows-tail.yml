@@ -155,6 +155,7 @@ on:
       # Issue #1939 — the infinite-slope guard's J*v body and split blocks, which
       # MSVC compiles here and nowhere else. On the pytest list below too.
       - "python/tests/test_sensitivity_infinite_slope_at_zero.py"
+      - "python/tests/test_sensitivity_indeterminate_at_zero.py"
       - ".github/workflows/windows-tail.yml"
       - ".github/actions/sundials-archive/**"
       - ".github/actions/cached-download/**"
@@ -319,6 +320,7 @@ jobs:
             python/tests/test_codegen_sens_term_scale.py \
             python/tests/test_chunked_dfdp.py \
             python/tests/test_sensitivity_infinite_slope_at_zero.py \
+            python/tests/test_sensitivity_indeterminate_at_zero.py \
             python/tests/test_chunked_dfdp_run.py \
             python/tests/test_codegen_gen_scaling.py \
             python/tests/test_codegen_determinism.py \

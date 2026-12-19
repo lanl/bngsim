@@ -76,6 +76,11 @@ struct HeldInstant {
     std::vector<int> clocks;
     std::vector<double> clock_values;
     std::vector<HeldEventStop> event_stops;
+    // The value a row on this instant reads of each slot that holds its value
+    // before the crossing at the crossing itself (`time <= 2`, `time > 2` at
+    // 2), where `flips` gives the value past it: the run reads it for the row
+    // alone (issue #2056).
+    std::vector<HeldFlip> row_flips;
 };
 
 // How a rooted switch's surfaces are placed over its residual u (issue #2055,
@@ -200,6 +205,10 @@ struct HeldRescheduleResult {
     std::vector<HeldFlip> immediate_flips; // new branch values at t_now+ for moved scheduled slots
     std::vector<HeldInstant> instants;     // replacement scheduled instants in (t_now, t_end]
     std::vector<double> stops;             // replacement smooth-pulse stops in (t_now, t_end]
+    // What a row at t_now reads of a moved slot whose condition there gives the
+    // side before t_now (`time > T` after an event sets T = time), where
+    // immediate_flips gives the side after it (HeldInstant::row_flips).
+    std::vector<HeldFlip> row_flips;
 };
 
 using HeldRescheduleFn = std::function<HeldRescheduleResult(
@@ -219,6 +228,10 @@ using HeldRescheduleFn = std::function<HeldRescheduleResult(
 // against the columns it seeds before it takes a step. Empty otherwise.
 struct HeldPlan {
     std::vector<double> branches;
+    // As HeldInstant::row_flips, for the run's first row: a slot whose value
+    // at the start differs from `branches`, the side after it (`time > 0` at
+    // 0).
+    std::vector<HeldFlip> start_row_flips;
     std::vector<HeldInstant> instants;
     std::vector<double> stops;
     std::vector<int> start_species;
