@@ -1640,3 +1640,20 @@ def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
             timeout=60,
         )
     assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_column_start_on_a_time_switch_is_refused_as_before_2377():
+    """A time switch that turns the power on with X exactly at its zero starts
+    the column from inside the branch, on the path with no switch roots. The
+    flows' derivative in X is infinite there too, and CVODES fails from it, as it
+    does in today's engine; the run is refused by name, as it was before the
+    start."""
+    model = bngsim.Model.from_antimony_string(
+        "species X; X = 2; c = 2; k = 1; p = 0.9\n"
+        "J0: -> X; piecewise(k + (X - c)^p, time >= 1, 0)\n"
+    )
+    with pytest.raises(SimulationError, match="sensitivity column for c is not finite") as err:
+        _sim(model, sensitivity_params=["c"]).run(
+            sample_times=[0.0, 1.5, 3.0], rtol=1e-8, atol=1e-10, timeout=60
+        )
+    assert err.value.code == "solver.branch_not_finite"
