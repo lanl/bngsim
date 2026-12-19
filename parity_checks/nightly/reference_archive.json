@@ -1,11 +1,11 @@
 {
  "schema_version": "1.0",
  "corpus": "nightly/reference_archive",
- "generated": "2026-12-06",
+ "generated": "2026-12-19",
  "upstream_pin": {
-  "release": "reference-data-v9",
-  "recorded_by": "https://github.com/lanl/bngsim/actions/runs/47614728043",
-  "commit": "ddea2f8d54c18b0c75e3e98b7d58b1f170d66cb1"
+  "release": "reference-data-v10",
+  "recorded_by": "https://github.com/lanl/bngsim/actions/runs/50518285690",
+  "commit": "5013e690b0bc7f4ce718dfbeba0ce7d9086e900d"
  },
  "records": [
   {
@@ -13,10 +13,10 @@
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-rr_ode.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-rr_ode.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "ee1155a5f6a0a33453dfce4afc5dbe62b5b40a4737f97f1a01b3309567acc87d",
+   "sha256": "ebe5061f2bda38dbdef219de927ad5e96f1167c967edbe231fc63af9dfafae55",
    "vendored": null,
    "license": {
     "spdx": "CC0-1.0",
@@ -28,17 +28,17 @@
    ],
    "n_entries": 1321,
    "n_excluded": 0,
-   "bytes": 108305880
+   "bytes": 108304686
   },
   {
    "id": "bng_ode",
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-bng_ode.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-bng_ode.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "030aec3c859a998d258875fc62c089ef197eb3f1a2b193f2ebb21bb05d70762e",
+   "sha256": "1a3b407cf693ad4cd493f8958d985527e1dbb86856747b7afa018d71f97fd366",
    "vendored": null,
    "license": {
     "spdx": "CC-BY-4.0 AND MIT",
@@ -50,17 +50,17 @@
    ],
    "n_entries": 592,
    "n_excluded": 0,
-   "bytes": 34160650
+   "bytes": 34161464
   },
   {
    "id": "bng_ssa",
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-bng_ssa.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-bng_ssa.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "e1d0bd34cbc19afa3bda5951345f2a6d229f7ba40736f087eb18f3ae723004e0",
+   "sha256": "53bdd830562d9b6a28741b1223f75dfe518cb667c18b68b4d8387b4eb6e674e4",
    "vendored": null,
    "license": {
     "spdx": "CC-BY-4.0 AND MIT",
@@ -72,17 +72,17 @@
    ],
    "n_entries": 110,
    "n_excluded": 0,
-   "bytes": 2213593
+   "bytes": 2334275
   },
   {
    "id": "bng_nf",
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-bng_nf.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-bng_nf.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "aab79791c6d289575de01dbab82671463e6d1e8156244b6733264511c3c93a6d",
+   "sha256": "7124b987afa3d4e8f47e1b5370312c4e5422a0d7508c67e2024167104d9a6c35",
    "vendored": null,
    "license": {
     "spdx": "CC-BY-4.0 AND MIT",
@@ -94,17 +94,17 @@
    ],
    "n_entries": 234,
    "n_excluded": 0,
-   "bytes": 4109912
+   "bytes": 4107425
   },
   {
    "id": "amici_sens",
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-amici_sens.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-amici_sens.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "bf2f2b084d6568d968c77fbb132d8106ead62fa765bbe40b55af30dd02721338",
+   "sha256": "dcc6b8fbb77348ac4249abfb5c974f230b7974d631059c37f39bdd9955fc4979",
    "vendored": null,
    "license": {
     "spdx": "CC0-1.0",
@@ -116,17 +116,17 @@
    ],
    "n_entries": 96,
    "n_excluded": 0,
-   "bytes": 1077693765
+   "bytes": 1077693633
   },
   {
    "id": "rr_ssa",
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v9/reference-rr_ssa.tar.gz",
-    "retrieved": "2026-12-06"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-rr_ssa.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "1719802b67ced24faa5ff6c14d30b57017956b60159021cd3dab123307415789",
+   "sha256": "dad5cd851f18b8990d83df202d07aaf41700c7a60d8e89d9770190cd26fc0daa",
    "vendored": null,
    "license": {
     "spdx": "CC0-1.0",
@@ -136,9 +136,9 @@
    "reference_versions": [
     "2.11.0"
    ],
-   "n_entries": 221,
+   "n_entries": 220,
    "n_excluded": 0,
-   "bytes": 2525433
+   "bytes": 3640554
   }
  ]
 }
