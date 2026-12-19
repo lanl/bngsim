@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture (the compartment refusal): binding rules that write no
+# compartment, in a model whose PM has size 0.3. BioNetGen's network divides each
+# binding's rate by the volume of the compartment it happens in. NFsim v2.0.2
+# cannot apply that factor to a rule whose reactant compartments it has to work
+# out at each firing, so it refuses the rule at load ("wildcard reactant
+# compartments") unless every compartment has size 1. bngsim passes the refusal
+# on as an error.
+begin model
+begin parameters
+  kd 0.05
+  kr 0.3
+  kf2 0.02
+  kr2 0.1
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 0.3 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  R(d,s)
+  S(r)
+end molecule types
+begin seed species
+  R(d,s)@PM 200
+  S(r)@PM 100
+end seed species
+begin observables
+  Molecules RR R(d!1).R(d!1)
+  Molecules RS R(s!1).S(r!1)
+end observables
+begin reaction rules
+  R(d) + R(d) <-> R(d!1).R(d!1) kd, kr
+  R(s) + S(r) <-> R(s!1).S(r!1) kf2, kr2
+end reaction rules
+end model
+writeXML()

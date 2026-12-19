@@ -7073,6 +7073,18 @@ class Simulator:
                 n_points,
             )
 
+        # NFsim on a compartment model takes no parameter write: a changed
+        # parameter is refused here, before the start is reset, as its own error
+        # (Model.reset() leaves parameters as they are).
+        if self._method == "nfsim" and self._xml_compartments != []:
+            from bngsim._network_free_checks import refuse_nfsim_compartment_param_writes
+            from bngsim._network_free_params import parameter_overrides
+
+            refuse_nfsim_compartment_param_writes(
+                self._xml_compartments,
+                parameter_overrides(self._model, self._xml_param_names),
+            )
+
         # Issue #1701 — the start. start="initial" resets the model here, after
         # every refusal made of the arguments and before anything that reads the
         # state (the atol's scales, the IC seeds); a refusal or failure from here
@@ -7296,11 +7308,6 @@ class Simulator:
                     )
                     self._sim.set_params(later)
                 else:
-                    from bngsim._network_free_checks import (
-                        refuse_nfsim_compartment_param_writes,
-                    )
-
-                    refuse_nfsim_compartment_param_writes(self._xml_compartments, overrides)
                     for name, value in overrides.items():
                         self._sim.set_param(name, value)
                 # And its seed amounts, the same way (issue #1373). These outrank

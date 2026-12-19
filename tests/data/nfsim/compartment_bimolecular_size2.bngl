@@ -2,7 +2,8 @@
 # BNG's network runs it at kf/2 (unit_conversion=1/2); NFsim applies no volume
 # factor to a bimolecular rule: AB 133.6 against 100 at t = 1
 # (RuleWorld/nfsim#108).
-# Fixed upstream and vendored with GH #519; refused like every compartment model.
+# Fixed upstream and vendored with GH #519; runs on NFsim since the compartment
+# refusal was lifted (test_nfsim_compartments.py).
 begin model
 begin parameters
   kf 0.01

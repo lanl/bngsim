@@ -301,14 +301,16 @@ class TestNfsimMethod:
 
         assert result.n_species == 0
 
-    def test_compartment_xml_is_refused(self, dummy_model, nfsim_compartment_xml):
-        """GH #1067: NFsim runs compartment models wrong, so method='nfsim' refuses one."""
-        with pytest.raises(bngsim.ModelError, match="cannot run a compartment model"):
-            bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_compartment_xml))
+    def test_compartment_xml_runs(self, dummy_model, nfsim_compartment_xml):
+        """GH #519: method='nfsim' runs a compartment model (it refused one
+        until the vendored NFsim ran them as BioNetGen's network does)."""
+        sim = bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_compartment_xml))
+        result = sim.run(t_span=(0, 1), n_points=3, seed=42)
+        assert np.all(np.isfinite(np.asarray(result.observables, dtype=float)))
 
     def test_compartment_xml_smoke(self, nfsim_compartment_xml):
-        """cBNGL smoke test, through the core the refusal does not guard: the
-        compartmental XML still parses and simulates."""
+        """cBNGL smoke test, through the core: the compartmental XML parses and
+        simulates."""
         from bngsim._bngsim_core import NfsimSimulator
 
         sim = NfsimSimulator(str(nfsim_compartment_xml))

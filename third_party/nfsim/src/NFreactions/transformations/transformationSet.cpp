@@ -325,7 +325,7 @@ bool TransformationSet::addBindingTransformImpl(TemplateMolecule *t1, string bSi
 	}
 
 	Transformation *transformation2 = TransformationFactory::genBindingTransform2(cIndex2, t2);
-	if (!isNewMolecule) hasBindingTransform = true;
+	hasBindingTransform = true;
 
 	transformations[reactantIndex1].push_back(transformation1);
 	MapGenerator *mg1 = new MapGenerator(transformations[reactantIndex1].size()-1);
@@ -1204,7 +1204,6 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
 	std::unordered_set<Molecule *> deletedMols;
 	std::set<std::pair<Molecule *, int> > brokenSites;
 	std::unordered_map<Molecule *, std::vector<Molecule *> > addedAdj;
-	std::vector<std::pair<Molecule *, Molecule *> > addedBonds;
 
 	for (unsigned int r = 0; r < n_reactants; ++r) {
 		if (!mappingSets[r]) continue;
@@ -1275,7 +1274,6 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
 				if (m1 && m2 && m1->getMolecule() && m2->getMolecule()) {
 					addedAdj[m1->getMolecule()].push_back(m2->getMolecule());
 					addedAdj[m2->getMolecule()].push_back(m1->getMolecule());
-					addedBonds.push_back(std::make_pair(m1->getMolecule(), m2->getMolecule()));
 				}
 			}
 		}
@@ -1283,13 +1281,7 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
 
 	// bngsim: a bond joins only molecules whose compartments touch, with each
 	// molecule where this rule moves it (see bondsJoinTouchingCompartments()).
-	for (const std::pair<Molecule *, Molecule *> &bond : addedBonds) {
-		auto c1 = postComp.find(bond.first);
-		auto c2 = postComp.find(bond.second);
-		Compartment *a = c1 != postComp.end() ? c1->second : bond.first->getCompartment();
-		Compartment *b = c2 != postComp.end() ? c2->second : bond.second->getCompartment();
-		if (a && b && !a->adjacent(b)) return false;
-	}
+	if (hasBindingTransform && !bondsJoinTouchingCompartments(mappingSets, &postComp)) return false;
 
 	std::unordered_set<Molecule *> checked;
 	for (Molecule *seed : seedMolecules) {
@@ -1357,27 +1349,55 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
 // complex has the species compartment PM, which touches EC, so a rule that
 // writes no compartment would bind it to a molecule in EC, where BioNetGen's
 // network has no such reaction. So test the two molecules of each bond the rule
-// makes. A rule that also moves molecules is tested in
-// checkTransportCompartmentTopology(), with the compartments after the move.
-bool TransformationSet::bondsJoinTouchingCompartments( MappingSet ** mappingSets ) const
+// makes, a molecule the rule creates included, where the rule leaves them:
+// movedTo holds the molecules a transport moves, with where it moves them
+// (checkTransportCompartmentTopology()).
+bool TransformationSet::bondsJoinTouchingCompartments( MappingSet ** mappingSets,
+		const std::unordered_map<Molecule *, Compartment *> *movedTo ) const
 {
-	for (unsigned int r = 0; r < n_reactants; ++r) {
-		if (!mappingSets[r]) continue;
+	if (!mappingSets) return true;
+	int nSets = (int)getNmappingSets();
+	for (int r = 0; r < nSets; ++r) {
 		for (unsigned int t = 0; t < transformations[r].size(); ++t) {
 			Transformation *transform = transformations[r].at(t);
 			if (transform->getType() != (int)TransformationFactory::BINDING) continue;
 			BindingTransform *bt = static_cast<BindingTransform *>(transform);
 			int otherR = bt->getOtherReactantIndex();
-			if (otherR < 0 || otherR >= (int)n_reactants || !mappingSets[otherR]) continue;
-			Mapping *m1 = mappingSets[r]->get(t);
-			Mapping *m2 = mappingSets[otherR]->get(bt->getOtherMappingIndex());
-			if (!m1 || !m2 || !m1->getMolecule() || !m2->getMolecule()) continue;
-			Compartment *a = m1->getMolecule()->getCompartment();
-			Compartment *b = m2->getMolecule()->getCompartment();
+			if (otherR < 0 || otherR >= nSets) continue;
+			Compartment *a = bondEndCompartment(r, (int)t, mappingSets, movedTo);
+			Compartment *b = bondEndCompartment(otherR, bt->getOtherMappingIndex(), mappingSets, movedTo);
 			if (a && b && !a->adjacent(b)) return false;
 		}
 	}
 	return true;
+}
+
+// bngsim: the compartment the molecule at one end of a new bond sits in once the
+// rule fires. A matched molecule (r below n_reactants) sits where it is, or where
+// movedTo says a transport moves it. A created molecule sits in the compartment
+// its rule writes for it, or else inherits the reaction's, as
+// MoleculeCreator::create_molecule() places it. NULL when that is not known.
+Compartment *TransformationSet::bondEndCompartment( int r, int mappingIndex,
+		MappingSet ** mappingSets,
+		const std::unordered_map<Molecule *, Compartment *> *movedTo ) const
+{
+	if (r < (int)n_reactants) {
+		if (!mappingSets[r]) return NULL;
+		Mapping *mapping = mappingSets[r]->get(mappingIndex);
+		Molecule *molecule = mapping ? mapping->getMolecule() : NULL;
+		if (!molecule) return NULL;
+		if (movedTo) {
+			auto moved = movedTo->find(molecule);
+			if (moved != movedTo->end()) return moved->second;
+		}
+		return molecule->getCompartment();
+	}
+	unsigned int created = (unsigned int)r - n_reactants;
+	if (created >= addMoleculeTransformations.size()) return NULL;
+	Compartment *own = addMoleculeTransformations.at(created)->getMoleculeCreator()->getCompartment();
+	if (own) return own;
+	bool compatible = true;
+	return selectReactionCompartment(mappingSets, n_reactants, compatible);
 }
 
 bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
@@ -1389,7 +1409,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
 	if ( productsCannotForm )
 		return false;
 
-	if (hasBindingTransform && !hasMoveTransform && !bondsJoinTouchingCompartments(mappingSets))
+	if (hasBindingTransform && !hasMoveTransform && !bondsJoinTouchingCompartments(mappingSets, NULL))
 		return false;
 
 	// Separate reactant species can interact only when they all have a

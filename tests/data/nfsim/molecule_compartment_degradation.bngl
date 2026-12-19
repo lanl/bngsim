@@ -1,6 +1,6 @@
 # bngsim GH #1067 fixture: compartments only on molecules and seed species, all
-# of size 1, and one unimolecular rule. NFsim happens to run this one right,
-# but it is refused like every compartment model (see test_nfsim_compartments).
+# of size 1, and one unimolecular rule. NFsim ran this one right even before
+# upstream's fixes (see test_nfsim_compartments).
 begin model
 begin parameters
   kd 0.5

@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture (the compartment refusal): B makes a new A in CP bound to
+# it; the rule writes no compartment for B. Half the B sit on PM; half sit in EC
+# bound to S on PM, a PM species. BioNetGen makes the reaction only for B on PM,
+# which CP touches (ABec stays 0; ABpm 13.04 at t = 10, network SSA, 200 runs).
+# NFsim v2.0.2 made it for B in EC too: ABec 13.0 at t = 10 (z = 59).
+begin model
+begin parameters
+  ks 0.05
+  kr 0.1
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  A(b)
+  B(a,s)
+  S(b)
+end molecule types
+begin seed species
+  B(a,s)@PM 50
+  B(a,s!1)@EC.S(b!1)@PM 50
+end seed species
+begin observables
+  Molecules ABpm A(b!1).B(a!1)@PM
+  Molecules ABec A(b!1).B(a!1)@EC
+  Molecules Aec A()@EC
+  Molecules Apm A()@PM
+  Molecules Acp A()@CP
+end observables
+begin reaction rules
+  B(a) -> B(a!1).A(b!1)@CP ks
+  A(b!1).B(a!1) -> B(a) kr DeleteMolecules
+end reaction rules
+end model
+writeXML()

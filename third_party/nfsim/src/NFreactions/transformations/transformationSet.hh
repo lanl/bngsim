@@ -5,6 +5,7 @@
 #include "../NFreactions.hh"
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <utility>
@@ -539,9 +540,13 @@ namespace NFcore
 			bool hasProductSideCheck;
 			bool checkTransportCompartmentTopology( MappingSet ** mappingSets ) const;
 			bool hasMoveTransform;
-			/*! bngsim: whether the rule binds two molecules it matched; see
-			    bondsJoinTouchingCompartments(). */
-			bool bondsJoinTouchingCompartments( MappingSet ** mappingSets ) const;
+			/*! bngsim: whether each bond the rule makes joins two molecules whose
+			    compartments touch, with a moved molecule where movedTo puts it. */
+			bool bondsJoinTouchingCompartments( MappingSet ** mappingSets,
+					const std::unordered_map<Molecule *, Compartment *> *movedTo ) const;
+			Compartment *bondEndCompartment( int r, int mappingIndex, MappingSet ** mappingSets,
+					const std::unordered_map<Molecule *, Compartment *> *movedTo ) const;
+			/*! bngsim: whether the rule makes a bond (see bondsJoinTouchingCompartments()). */
 			bool hasBindingTransform;
 
 			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */

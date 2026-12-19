@@ -69,8 +69,11 @@ SEED = 1
 # run. 143 of 199 with the three fixtures for a reactant a rule does not change
 # under block_same_complex_binding=False, which run. 144 of 200 with
 # whole_complex_deletion_untracked, which runs. 145 of 200 with Arrhenius rules
-# run on NFsim: energy_arrhenius runs.
-FIXTURES_THAT_RUN = 145
+# run on NFsim: energy_arrhenius runs. 161 of 205 with compartment models run
+# (#519): the twelve fixtures the compartment refusal stopped run, and four of
+# the five fixtures added with the lift; NFsim refuses
+# compartment_wildcard_binding_sizes at load for its compartment sizes.
+FIXTURES_THAT_RUN = 161
 
 
 def _observables(result) -> np.ndarray:

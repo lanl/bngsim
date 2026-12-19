@@ -80,8 +80,8 @@ def _run(
 ) -> np.ndarray:
     """Observables at n_points times. With *core*, through the core
     NfsimSimulator, which the NfsimSession refusals do not guard: NfsimSession
-    refuses a compartment model (GH #1067), and this still pins the vendored
-    zero-order volume refresh."""
+    refuses a parameter write on a compartment model, and this still pins the
+    vendored zero-order volume refresh."""
     if core:
         from bngsim._bngsim_core import NfsimSimulator
 
@@ -236,7 +236,7 @@ def test_a_zero_order_rate_carries_its_symmetry_factor_once(symmetric_zero_order
     "fixture, kp_v, core",
     [
         ("nfsim_zero_order_switchable_rate_xml", 1000.0, False),
-        # A compartment model: NfsimSession refuses it (GH #1067), the core runs it.
+        # A compartment model: NfsimSession refuses the write, the core takes it.
         ("nfsim_zero_order_switchable_rate_compartment_xml", 2000.0, True),
     ],
 )

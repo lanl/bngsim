@@ -1,7 +1,8 @@
 # bngsim GH #1067 fixture: the rule @EC:A() -> 0 should degrade only the A in
 # EC, but NFsim ignores the pattern's compartment and degrades the A in CP too
 # (Atot 2 against 101 at t = 10, RuleWorld/nfsim#106).
-# Fixed upstream and vendored with GH #519; refused like every compartment model.
+# Fixed upstream and vendored with GH #519; runs on NFsim since the compartment
+# refusal was lifted (test_nfsim_compartments.py).
 begin model
 begin parameters
   kd 0.5

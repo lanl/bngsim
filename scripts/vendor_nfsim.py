@@ -868,12 +868,13 @@ CARRY_QUEUE = (
             "molecule in CP inside a PM complex has the species compartment PM, which "
             "touches EC, so a binding rule that writes no compartment bound it to a "
             "molecule in EC, a reaction BioNetGen's network does not have (z = -35 on A-C "
-            "bonds within EC). The carry tests the two molecules of each bond, where the "
-            "rule moves them. Keep it until upstream tests bonds the same way."
+            "bonds within EC), and the same held where the rule moves or creates the "
+            "molecule it binds. The carry tests the two molecules of each bond, where the "
+            "rule places them. Keep it until upstream tests bonds the same way."
         ),
         "commits": [
             {
-                "commit": "b16c1a4e72d00d08801f815621d760e964f84fc9",
+                "commit": "c862613d2ac960580760500dcbebb2102a7217d8",
                 "summary": "bngsim: bind two molecules only where their compartments touch",
             },
         ],
