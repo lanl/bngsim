@@ -1,0 +1,52 @@
+From 688a09efabf221d32a030f93723b7f2ba4ca513a Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 01:13:37 -0700
+Subject: [PATCH 35/35] bngsim: save and restore a population's count with the
+ snapshot
+
+SystemSnapshot recorded each molecule's states and bonds but not the count a population-type molecule stands for. A restore takes the molecule back from its type's pool, which keeps the count it had at the restore, so restoring a saved state left every population where the run had taken it. The snapshot now records the count and the restore sets it.
+---
+ src/NFcore/systemSnapshot.cpp | 4 ++++
+ src/NFcore/systemSnapshot.hh  | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/src/NFcore/systemSnapshot.cpp b/src/NFcore/systemSnapshot.cpp
+index a826987a..65592cd2 100644
+--- a/src/NFcore/systemSnapshot.cpp
++++ b/src/NFcore/systemSnapshot.cpp
+@@ -31,6 +31,7 @@ void SystemSnapshot::capture(System *s) {
+             MoleculeSnapshot ms;
+             ms.moleculeTypeName = mol->getMoleculeTypeName();
+             ms.compartmentId = mol->getCompartmentId();
++            ms.population = mol->getPopulation();
+ 
+             MoleculeType *mt = mol->getMoleculeType();
+             int nComp = mt->getNumOfComponents();
+@@ -103,6 +104,9 @@ void SystemSnapshot::restore(System *s) {
+                 Compartment *comp = ms.compartmentId.empty() ?
+                     nullptr : s->getCompartment(ms.compartmentId);
+                 Molecule *mol = mt->genDefaultMolecule(comp);
++                if (mt->isPopulationType()) {
++                    mol->setPopulation(ms.population);
++                }
+ 
+                 // Set component states
+                 for (int ci = 0; ci < (int)ms.componentStates.size(); ci++) {
+diff --git a/src/NFcore/systemSnapshot.hh b/src/NFcore/systemSnapshot.hh
+index 290d0881..b81cee0b 100644
+--- a/src/NFcore/systemSnapshot.hh
++++ b/src/NFcore/systemSnapshot.hh
+@@ -20,6 +20,10 @@ namespace NFcore {
+         vector<int> bondPartners;        // -1 for unbound, index into complex's molecule list
+         vector<int> bondPartnerSites;    // Which site the bond partner is on
+         string compartmentId;            // "" if no compartment
++        // bngsim: the copies a population-type molecule stands for. A restore
++        // recreated the molecule from the pool, which kept the count it had at
++        // the restore, not the one saved.
++        int population = 1;
+     };
+ 
+     // Stores the state of a single complex (connected species)
+-- 
+2.54.0 (Apple Git-157)
+

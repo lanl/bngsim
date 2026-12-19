@@ -1,7 +1,7 @@
 From 396c8daf9ba03dc256978622582cc2f83ca0d637 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 13:28:52 -0700
-Subject: [PATCH 27/34] bngsim: let a scan clear a list's "matches may share a
+Subject: [PATCH 27/35] bngsim: let a scan clear a list's "matches may share a
  complex" mark
 
 v2.0.2 refreshes every rule with a per-complex context reactant after any

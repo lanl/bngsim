@@ -711,6 +711,24 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-population-snapshot",
+        "kind": "local",
+        "status": (
+            "SystemSnapshot recorded each molecule's states and bonds but not the count a "
+            "population-type molecule stands for, and a restore takes the molecule back from "
+            "its type's pool with the count it had at the restore. So restoring a saved state "
+            "(bngsim's restore_concentrations(), NFsim's resetConcentrations) left every "
+            "population where the run had taken it. The snapshot now records the count and the "
+            "restore sets it. Keep the carry until upstream does the same."
+        ),
+        "commits": [
+            {
+                "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
+                "summary": "bngsim: save and restore a population's count with the snapshot",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
