@@ -10424,10 +10424,22 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         // whether a scheduled pure-clock event's inputs were mutated in-batch).
         trigger_species_support_.resize(static_cast<std::size_t>(n_events_));
         rate_at_crossing_.resize(static_cast<std::size_t>(n_events_));
+        reads_a_moving_species_.assign(static_cast<std::size_t>(n_events_), 0);
+        // A species no reaction changes has no rate (a counter that only
+        // events set): a trigger that reads no other has no clock to carry
+        // (short_of_taken_crossing), and no rate to record at its crossing.
+        std::vector<char> moves(static_cast<std::size_t>(ns_), 0);
+        for (const StoichEntry &e : impl_.model.stoichiometry()) {
+            if (e.species_index >= 1 && e.species_index <= ns_)
+                moves[static_cast<std::size_t>(e.species_index - 1)] = 1;
+        }
         for (int ei = 0; ei < n_events_; ++ei) {
-            impl_.model.expression_support(events[static_cast<std::size_t>(ei)].trigger_expr_idx,
-                                           &trigger_species_support_[static_cast<std::size_t>(ei)],
-                                           nullptr);
+            const auto ui = static_cast<std::size_t>(ei);
+            impl_.model.expression_support(events[ui].trigger_expr_idx,
+                                           &trigger_species_support_[ui], nullptr);
+            for (int sp : trigger_species_support_[ui])
+                if (sp >= 0 && sp < ns_ && moves[static_cast<std::size_t>(sp)] != 0)
+                    reads_a_moving_species_[ui] = 1;
         }
     }
 
@@ -10825,7 +10837,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         // crossing, for a clock an event stops before the
                         // trigger is read again (short_of_taken_crossing).
                         const auto &support = trigger_species_support_[ui];
-                        if (!support.empty()) {
+                        if (reads_a_moving_species_[ui] != 0) {
                             ensure_f_probe();
                             auto &rates = rate_at_crossing_[ui];
                             rates.resize(support.size());
@@ -11765,7 +11777,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         auto &model = impl_.model;
         const auto &support = trigger_species_support_[ui];
         const auto &at_crossing = rate_at_crossing_[ui];
-        if (support.empty())
+        if (reads_a_moving_species_[ui] == 0)
             return false;
         std::vector<double> f(static_cast<std::size_t>(ns_), 0.0);
         model.compute_derivs(t, x, f.data());
@@ -11926,6 +11938,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // order) where the schedule last took its trigger's crossing; empty
     // until it has (issue #2383).
     std::vector<std::vector<double>> rate_at_crossing_;
+    // Per event, whether its trigger reads a species some reaction changes.
+    std::vector<char> reads_a_moving_species_;
     std::vector<int> event_to_root_idx_;
     std::vector<bool> event_moves_sched_;
     std::vector<bool> event_is_scheduled_;
