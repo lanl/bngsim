@@ -244,16 +244,42 @@ class TestTheCount:
         assert jac._budget_cuts() == before
 
 
-def _fresh(script: str) -> str:
-    """Run *script* in a new process, one that has not imported sympy, and
-    return what it printed.
+# Run first in a child whose budget must not be charged for importing sympy: the
+# import is made to take _SYMPY_IMPORT_S, and the budget is _BUDGET_S. Each model
+# derives in milliseconds once sympy is in, so a build that leaves the import
+# out of its budget finishes well inside it even on a loaded machine, and one
+# that charges the import runs out whatever the machine. A budget set below the
+# real import time instead was a wall-clock margin that a loaded run crossed.
+_SYMPY_IMPORT_S = 3.0
+_BUDGET_S = 1.5
+_SLOW_SYMPY_IMPORT = f"""
+import importlib.abc, sys, time
 
-    With the Jacobian term records off (issue #2354): the process reads the
-    suite's codegen cache, which a local run keeps, and a record an earlier run
-    left there would attach the terms without the derivation these tests time.
+class _SlowSympy(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "sympy":
+            sys.meta_path.remove(self)
+            time.sleep({_SYMPY_IMPORT_S})
+        return None
+
+sys.meta_path.insert(0, _SlowSympy())
+"""
+
+
+def _fresh(script: str, *, slow_sympy: bool = False) -> str:
+    """Run *script* in a new process, one that has not imported sympy, and
+    return what it printed. With *slow_sympy*, importing sympy there takes
+    :data:`_SYMPY_IMPORT_S` more.
+
+    With the Jacobian term records off: the process reads the suite's codegen
+    cache, which a local run keeps, and a record an earlier run left there would
+    attach the terms without the derivation these tests time.
     """
+    source = textwrap.dedent(script)
+    if slow_sympy:
+        source = _SLOW_SYMPY_IMPORT + source
     out = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)],
+        [sys.executable, "-c", source],
         capture_output=True,
         text=True,
         timeout=300,
@@ -281,11 +307,11 @@ def _fresh(script: str) -> str:
     ],
 )
 def test_a_budget_is_not_charged_for_loading_sympy(tmp_path, phase, text):
-    """The issue's item 8. Each model derives in milliseconds once sympy is
-    in, and loading sympy takes longer than the budget given here: a build
-    that counted the load against its budget ran out on it. Two models for
-    ∂f/∂p, one whose sympy is a Functional rate law and one whose sympy is a
-    derived rate constant, since either alone sends the build to sympy."""
+    """Each model derives in milliseconds once sympy is in, and loading sympy
+    takes longer than the budget given here: a build that counted the load
+    against its budget ran out on it. Two models for ∂f/∂p, one whose sympy is
+    a Functional rate law and one whose sympy is a derived rate constant, since
+    either alone sends the build to sympy."""
     net = tmp_path / "m.net"
     net.write_text(globals()[text], encoding="utf-8")
     function = "vosc" if text == "TRANSCENDENTAL" else "betaI"
@@ -297,7 +323,7 @@ def test_a_budget_is_not_charged_for_loading_sympy(tmp_path, phase, text):
     printed = _fresh(
         f"""
         import os, sys
-        os.environ["{_SENS_ENV}"] = "0.15"
+        os.environ["{_SENS_ENV}"] = "{_BUDGET_S}"
         import bngsim
         import bngsim._codegen as cg
         model = bngsim.Model.from_net({str(net)!r})
@@ -305,7 +331,8 @@ def test_a_budget_is_not_charged_for_loading_sympy(tmp_path, phase, text):
         derived = {call}
         assert "sympy" in sys.modules, "premise: the derivation ran sympy"
         print(derived)
-        """
+        """,
+        slow_sympy=True,
     )
     assert printed == "True"
 
@@ -395,14 +422,15 @@ def test_the_jacobian_clock_starts_after_sympy_is_imported(tmp_path):
     printed = _fresh(
         f"""
         import os, sys
-        os.environ["{_JAC_ENV}"] = "0.15"
+        os.environ["{_JAC_ENV}"] = "{_BUDGET_S}"
         import bngsim
         model = bngsim.Model.from_net({str(net)!r})
         assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"
         model.prepare_analytical_jacobian()
         assert "sympy" in sys.modules, "premise: the attach ran sympy"
         print(model._core.analytical_jacobian_complete)
-        """
+        """,
+        slow_sympy=True,
     )
     assert printed == "True"
 
@@ -461,14 +489,15 @@ def test_the_jacobian_clock_leaves_out_sympy_on_the_sbml_path(tmp_path):
     printed = _fresh(
         f"""
         import os, sys
-        os.environ["{_JAC_ENV}"] = "0.15"
+        os.environ["{_JAC_ENV}"] = "{_BUDGET_S}"
         import bngsim
         model = bngsim.Model.from_sbml({str(xml)!r})
         assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"
         model.prepare_analytical_jacobian()
         assert "sympy" in sys.modules, "premise: the attach ran sympy"
         print(model._core.analytical_jacobian_complete)
-        """
+        """,
+        slow_sympy=True,
     )
     assert printed == "True"
 
