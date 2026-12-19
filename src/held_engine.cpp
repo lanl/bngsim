@@ -31,7 +31,9 @@
 //   of the start or of a restart is owed the same way (#1646).
 // * D8: a right-hand side that is not finite on the branches just set is
 //   refused by name, never handed to the solver, the columns' as well as the
-//   state's.
+//   state's. A column whose right-hand side alone is not finite at a restart,
+//   while the column and the flows are, starts from it read a small step
+//   along the flows, inside the branches (#2377, columns_inside).
 // * G5, with the columns: at an instant they jump by crossing::batch_jump,
 //   s⁺ = s⁻ + (f⁻ − f⁺)·τ, reading the flows on either side and the plan's τ
 //   alone.
@@ -43,6 +45,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <map>
@@ -691,6 +694,56 @@ void flows_on_side(Integrator &integ, double t, const double *x, int n, const st
             used_limit = true;
         }
     }
+}
+
+// Issue #2377 (D8's owed case): at a restart (t, x) whose flows `f` are
+// finite, a column whose right-hand side is not finite there while the column
+// itself is, as d/dXth of (X - Xth)^0.9 on X = Xth, starts from its right-hand
+// side read a small step along `f`, inside the branches just set. Writes those
+// columns of `fs` and hands `fs` to the integrator for the restart, with the
+// refusal D8 makes here, which the integrator raises where it cannot resolve
+// the columns from that start. Leaves `fs` as it was where that read is not
+// finite either, or the integrator cannot take it, and D8 refuses it as before.
+void columns_inside(Integrator &integ, Host &host, double t, const double *x,
+                    const std::vector<double> &f, const double *s, std::vector<double> &fs) {
+    const int n = integ.size();
+    const auto un = static_cast<std::size_t>(n);
+    const std::size_t m = un * static_cast<std::size_t>(integ.columns());
+    if (!all_finite(f) || !std::all_of(s, s + m, [](double v) { return std::isfinite(v); }))
+        return;
+    double x_scale = 1.0;
+    double f_max = 0.0;
+    for (int i = 0; i < n; ++i) {
+        x_scale = std::max(x_scale, std::fabs(x[i]));
+        f_max = std::max(f_max, std::fabs(f[i]));
+    }
+    if (!(f_max > 0.0))
+        return;
+    const double h = std::ldexp(1.0, -40) * x_scale / f_max;
+    std::vector<double> xp(x, x + n);
+    for (std::size_t i = 0; i < un; ++i)
+        xp[i] += h * f[i];
+    std::vector<double> fp(un);
+    std::vector<double> inside(m);
+    if (!integ.flows(t, xp.data(), fp.data(), s, inside.data()))
+        return;
+    std::vector<double> start = fs;
+    for (std::size_t off = 0; off < m; off += un) {
+        const auto col = start.begin() + static_cast<std::ptrdiff_t>(off);
+        if (!std::all_of(col, col + n, [](double v) { return std::isfinite(v); }))
+            std::copy(inside.begin() + static_cast<std::ptrdiff_t>(off),
+                      inside.begin() + static_cast<std::ptrdiff_t>(off + un), col);
+    }
+    if (!all_finite(start))
+        return;
+    std::exception_ptr refusal;
+    try {
+        host.require_finite(t, x, f.data(), fs.data());
+    } catch (...) {
+        refusal = std::current_exception();
+    }
+    if (refusal && integ.set_columns_start(t, x, s, start.data(), refusal))
+        fs = std::move(start);
 }
 
 struct SurfaceTask {
@@ -2038,6 +2091,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         const bool cols = integ.flows(t, integ.state(), f.data(), nc > 0 ? s : nullptr,
                                       nc > 0 ? fs.data() : nullptr) &&
                           nc > 0;
+        if (cols && !all_finite(fs))
+            columns_inside(integ, host, t, integ.state(), f, s, fs);
         host.require_finite(t, integ.state(), f.data(), cols ? fs.data() : nullptr);
     };
 

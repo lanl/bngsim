@@ -5,6 +5,7 @@ unbracketable time switches (``root_on_t``, contract D11 (a)) in the held engine
 
 from __future__ import annotations
 
+import itertools
 import math
 import subprocess
 import sys
@@ -1518,3 +1519,159 @@ def test_rateof_state_switch_columns_match_fd(tmp_path):
     np.testing.assert_allclose(res.sensitivities[1, 1, 0], -2.0 * dt_dk, rtol=1e-4)
     np.testing.assert_allclose(res.sensitivities[1, 1, 1], -2.0 * dt_dth, rtol=1e-4)
     np.testing.assert_allclose(res.sensitivities_ic[1, 1, 0], -2.0 * dt_dx0, rtol=1e-4)
+
+
+# ── #2377: a column whose right-hand side is infinite on the surface ──────────
+#
+# X' = k + piecewise((X - Xth)^p, X >= Xth, 0) with 0 < p < 1, X(0) = X0 < Xth.
+# X reaches Xth at t* = (Xth - X0)/k, and past it X = Xth + U(t - t*), where U
+# solves U' = k + U^p from U(0) = 0. So dX/dXth = 1 - U'/k = -(X - Xth)^p/k and
+# dX/dX0 = U'/k = 1 + (X - Xth)^p/k. Both columns are finite everywhere, but
+# their right-hand side reads p*(X - Xth)^(p - 1), which is infinite on the
+# surface. The held engine restarts there, so it starts the columns from their
+# right-hand side read a small step inside the branch (contract D8).
+
+
+def _power_on_surface(x0, xth, k, p, event):
+    return bngsim.Model.from_antimony_string(
+        f"species X; X = {x0!r}; Xth = {xth!r}; k = {k!r}; p = {p!r}; q = 0\n"
+        "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
+        + ("E1: at (time > 1): q = 1\n" if event else "")
+    )
+
+
+def _power_on_surface_errors(x0, xth, k, p, event, rtol=1e-8):
+    t_star = (xth - x0) / k
+    times = [0.0, t_star + 0.5, t_star + 2.0, 10.0]
+    res = _sim(
+        _power_on_surface(x0, xth, k, p, event),
+        sensitivity_params=["Xth"],
+        sensitivity_ic=["X"],
+    ).run(sample_times=times, rtol=rtol, atol=rtol / 100)
+    x = np.asarray(res.species)[1:, 0]
+    lift = (x - xth) ** p / k
+    d_xth = np.asarray(res.sensitivities)[1:, 0, 0]
+    d_x0 = np.asarray(res.sensitivities_ic)[1:, 0, 0]
+    return (
+        float(np.max(np.abs(d_xth + lift) / np.maximum(lift, 1.0))),
+        float(np.max(np.abs(d_x0 - (1.0 + lift)) / (1.0 + lift))),
+    )
+
+
+def test_the_issues_model_runs_with_its_event_2377():
+    """The issue's model: the event writes q, which nothing reads, at t = 1, and
+    X reaches Xth = 5 at t = 5. The held run stopped there, refusing the column
+    for Xth; it now gives today's engine's dX(8)/dXth = -11.0885."""
+    times = [0.0, 3.0, 8.0]
+    got = {}
+    for switches in ("live", "held"):
+        sim = bngsim.Simulator(
+            _power_on_surface(0.0, 5.0, 1.0, 0.9, True),
+            method="ode",
+            switches=switches,
+            sensitivity_params=["Xth"],
+        )
+        res = sim.run(sample_times=times, rtol=1e-8, atol=1e-10)
+        x8 = float(np.asarray(res.species)[-1, 0])
+        got[switches] = float(np.asarray(res.sensitivities)[-1, 0, 0])
+        np.testing.assert_allclose(got[switches], -((x8 - 5.0) ** 0.9), rtol=1e-6)
+    np.testing.assert_allclose(got["held"], -11.0885, rtol=1e-5)
+    np.testing.assert_allclose(got["held"], got["live"], rtol=1e-6)
+
+
+@pytest.mark.parametrize("event", [False, True], ids=["no_event", "event"])
+def test_columns_infinite_on_the_surface_match_the_closed_form_2377(event):
+    """Over 27 starts, thresholds and rates, with and without an event that
+    nothing reads, both columns match the closed form. Most of these runs were
+    refused, naming the column for Xth."""
+    worst = {}
+    for x0, xth, k in itertools.product((0.0, 0.5, 1.3), (2.7, 4.0, 5.0), (0.7, 1.0, 2.3)):
+        worst[(x0, xth, k)] = _power_on_surface_errors(x0, xth, k, 0.9, event)
+    bad = {case: errs for case, errs in worst.items() if max(errs) > 2e-6}
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("p", [0.7, 0.95, 0.99])
+def test_columns_infinite_on_the_surface_at_other_exponents_2377(p):
+    """The same at other exponents, with the event."""
+    errs = _power_on_surface_errors(0.0, 5.0, 1.0, p, True)
+    assert max(errs) < 2e-6, errs
+
+
+def test_a_column_not_finite_inside_the_branch_is_still_refused_2377():
+    """d/dp of sqrt(p - q) with p = q is infinite on the whole branch, not only
+    on its surface, so a read inside the branch is no start for the column: the
+    run is still refused by name, as today's engine refuses it."""
+    model = bngsim.Model.from_antimony_string(
+        "species X; X = 0; Xth = 5; k = 1; p = 2; q = 2; e = 0\n"
+        "J0: -> X; k + piecewise(sqrt(p - q), X >= Xth, 0)\n"
+        "E1: at (time > 1): e = 1\n"
+    )
+    with pytest.raises(SimulationError, match="sensitivity column for p is not finite") as err:
+        _sim(model, sensitivity_params=["p"]).run(
+            sample_times=[0.0, 6.0, 10.0], rtol=1e-8, atol=1e-10
+        )
+    assert err.value.code == "solver.branch_not_finite"
+
+
+@pytest.mark.parametrize(
+    ("p", "x0", "xth", "k", "rtol"),
+    [
+        (0.8, 1.3, 4.0, 0.7, 1e-10),
+        (0.7, 1.3, 4.0, 0.7, 1e-10),
+        (0.6, 0.0, 5.0, 1.0, 1e-8),
+        (0.6, 4.0 - 2.0**-20, 4.0, 1.0, 1e-8),
+    ],
+)
+def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
+    p, x0, xth, k, rtol
+):
+    """At a small exponent and a tight tolerance, the column grows like
+    (X - Xth)^p faster than the error test allows over any step the clock can
+    take, so CVODES fails on its way from the start, takes steps too small to
+    move the clock, or takes steps that move the clock but leave X where it is
+    (the last case, millions of them: it ran past 400 s). The run is refused by
+    name, as it was before the columns started from inside the branch."""
+    t_star = (xth - x0) / k
+    sim = _sim(_power_on_surface(x0, xth, k, p, False), sensitivity_params=["Xth"])
+    with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
+        sim.run(
+            sample_times=[0.0, t_star + 0.5, t_star + 2.0, 10.0],
+            rtol=rtol,
+            atol=rtol / 100,
+            timeout=60,
+        )
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_column_start_on_a_time_switch_is_refused_as_before_2377():
+    """A time switch that turns the power on with X exactly at its zero, on
+    the path with no switch roots, where the right-hand side never reads a
+    column start: the run is refused by name, as it was before the start."""
+    model = bngsim.Model.from_antimony_string(
+        "species X; X = 2; c = 2; k = 1; p = 0.9\n"
+        "J0: -> X; piecewise(k + (X - c)^p, time >= 1, 0)\n"
+    )
+    with pytest.raises(SimulationError, match="sensitivity column for c is not finite") as err:
+        _sim(model, sensitivity_params=["c"]).run(
+            sample_times=[0.0, 1.5, 3.0], rtol=1e-8, atol=1e-10, timeout=60
+        )
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_later_failure_is_not_blamed_on_the_column_start_2377():
+    """X crosses Xth = 4 at t = 4 and its column starts from inside the branch;
+    Z = 0.1 / (1 - 0.1 t) blows up at t = 10. The run fails there, as the live
+    engine does, not at t = 4 naming the column for Xth: the start's refusal
+    is dropped once the run has left the start."""
+    model = bngsim.Model.from_antimony_string(
+        "species X, Z; X = 0; Z = 0.1; Xth = 4; k = 1; p = 0.9\n"
+        "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
+        "J1: -> Z; Z^2\n"
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model, sensitivity_params=["Xth"]).run(
+            sample_times=[0.0, 4.5, 6.0, 9.0, 12.0], rtol=1e-8, atol=1e-10, timeout=60
+        )
+    assert err.value.code != "solver.branch_not_finite"
+    assert "t = 9.99" in str(err.value)
