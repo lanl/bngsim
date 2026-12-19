@@ -150,19 +150,23 @@ def test_inputs_that_never_settle_are_given_up_on(method):
 
 
 def test_many_kept_species_are_not_factored_at_every_step(tmp_path):
-    # 300 kept species read M: the wait test factors a 301 by 301 Jacobian,
+    # In units of 1e-9 every rate is under tol, so the kept species pass at
+    # every step of the march. The wait test factors a 301 by 301 Jacobian,
     # and is asked where the criterion's step is (the 1st, 2nd, 4th, ... step),
-    # not at each of the march's steps. The masked solve is two solves and
-    # the refused run test between them, 6 times the solve with no mask as
-    # run. The bound is 25 times, in processor time.
+    # not at each step that passes. The masked solve is two solves and the
+    # refused run test between them, 1.8 times the solve with no mask as run.
+    # The bound is 6 times, in processor time.
     import time
 
+    scale = 1e-9
     species = "".join(f"    {3 + i} K{i}() 0\n" for i in range(300))
     reactions = "".join(
         f"    {5 + 2 * i} 0 {3 + i} law\n    {6 + 2 * i} {3 + i} 0 kd\n" for i in range(300)
     )
     text = (
-        FLAT_READ.format(n=4, k0=1e-3, k1=1e-3)
+        FLAT_READ.format(n=4, k0=1e-3 * scale, k1=1e-3)
+        .replace("    3 kd 0.5\n", f"    3 kd 0.5\n    4 s {scale}\n")
+        .replace("Mtot^4/(1+Mtot^4)", "0.5*s*(Mtot/s)^4/(1+(Mtot/s)^4)")
         .replace("end species", species + "end species")
         .replace("end reactions", reactions + "end reactions")
     )
@@ -171,19 +175,21 @@ def test_many_kept_species_are_not_factored_at_every_step(tmp_path):
 
     def cpu(**kwargs):
         sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode")
-        sim.steady_state(**kwargs)  # warm: the first call loads the model's code
+        sim.steady_state(atol=1e-17, **kwargs)  # warm: the first call loads the model's code
         best = math.inf
         for _ in range(3):
             start = time.process_time()
-            ss = sim.steady_state(**kwargs)
+            ss = sim.steady_state(atol=1e-17, **kwargs)
             best = min(best, time.process_time() - start)
         assert ss.converged
-        assert ss.concentrations[2] == pytest.approx(1.0, rel=REL)
+        # M* = 1e-9, and each kept species rests at 0.5 s/kd/2 = 5e-10.
+        assert ss.concentrations[0] == pytest.approx(scale, rel=REL)
+        assert ss.concentrations[2] == pytest.approx(0.5 * scale, rel=REL)
         return best
 
     masked = cpu(mask=[False] + [True] * 301)
     plain = cpu()
-    assert masked < 25.0 * plain
+    assert masked < 6.0 * plain
 
 
 def test_the_sensitivity_is_refused_as_at_any_converged_state_with_a_masked_input(tmp_path):
