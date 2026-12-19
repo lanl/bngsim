@@ -1,0 +1,1167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Created by BioNetGen 2.9.5  -->
+<sbml xmlns="http://www.sbml.org/sbml/level3" level="3" version="1">
+  <model id="local_function_context_reactant_varying">
+    <ListOfParameters>
+      <Parameter id="k" type="Constant" value="2.5e-5" expr="2.5e-5"/>
+      <Parameter id="E0" type="Constant" value="10" expr="10"/>
+    </ListOfParameters>
+    <ListOfMoleculeTypes>
+      <MoleculeType id="A1">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+          <ComponentType id="t">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="A2">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+          <ComponentType id="t">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="A3">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+          <ComponentType id="t">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="A4">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+          <ComponentType id="t">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="A5">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="0"/>
+              <AllowedState id="1"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+          <ComponentType id="t">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="E1">
+        <ListOfComponentTypes>
+          <ComponentType id="d"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="E3">
+        <ListOfComponentTypes>
+          <ComponentType id="d"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="E4">
+        <ListOfComponentTypes>
+          <ComponentType id="d"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="F3">
+        <ListOfComponentTypes>
+          <ComponentType id="a"/>
+          <ComponentType id="a"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="M5">
+        <ListOfComponentTypes>
+          <ComponentType id="d"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="R2">
+        <ListOfComponentTypes>
+          <ComponentType id="a"/>
+          <ComponentType id="b"/>
+        </ListOfComponentTypes>
+      </MoleculeType>
+    </ListOfMoleculeTypes>
+    <ListOfCompartments>
+    </ListOfCompartments>
+    <ListOfSpecies>
+      <Species id="S1"  concentration="2000" name="A1(s~0,t~a)">
+        <ListOfMolecules>
+          <Molecule id="S1_M1" name="A1">
+            <ListOfComponents>
+              <Component id="S1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S2"  concentration="1200" name="A1(s~0,t~b)">
+        <ListOfMolecules>
+          <Molecule id="S2_M1" name="A1">
+            <ListOfComponents>
+              <Component id="S2_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S2_M1_C2" name="t" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S3"  concentration="800" name="A1(s~0,t~c)">
+        <ListOfMolecules>
+          <Molecule id="S3_M1" name="A1">
+            <ListOfComponents>
+              <Component id="S3_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S3_M1_C2" name="t" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S4"  concentration="2000" name="A2(s~0,t~a)">
+        <ListOfMolecules>
+          <Molecule id="S4_M1" name="A2">
+            <ListOfComponents>
+              <Component id="S4_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S4_M1_C2" name="t" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S5"  concentration="1200" name="A2(s~0,t~b)">
+        <ListOfMolecules>
+          <Molecule id="S5_M1" name="A2">
+            <ListOfComponents>
+              <Component id="S5_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S5_M1_C2" name="t" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S6"  concentration="800" name="A2(s~0,t~c)">
+        <ListOfMolecules>
+          <Molecule id="S6_M1" name="A2">
+            <ListOfComponents>
+              <Component id="S6_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S6_M1_C2" name="t" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S7"  concentration="2000" name="A3(s~0,t~a)">
+        <ListOfMolecules>
+          <Molecule id="S7_M1" name="A3">
+            <ListOfComponents>
+              <Component id="S7_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S7_M1_C2" name="t" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S8"  concentration="1200" name="A3(s~0,t~b)">
+        <ListOfMolecules>
+          <Molecule id="S8_M1" name="A3">
+            <ListOfComponents>
+              <Component id="S8_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S8_M1_C2" name="t" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S9"  concentration="800" name="A3(s~0,t~c)">
+        <ListOfMolecules>
+          <Molecule id="S9_M1" name="A3">
+            <ListOfComponents>
+              <Component id="S9_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S9_M1_C2" name="t" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S10"  concentration="2000" name="A4(s~0,t~a)">
+        <ListOfMolecules>
+          <Molecule id="S10_M1" name="A4">
+            <ListOfComponents>
+              <Component id="S10_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S10_M1_C2" name="t" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S11"  concentration="1200" name="A4(s~0,t~b)">
+        <ListOfMolecules>
+          <Molecule id="S11_M1" name="A4">
+            <ListOfComponents>
+              <Component id="S11_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S11_M1_C2" name="t" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S12"  concentration="800" name="A4(s~0,t~c)">
+        <ListOfMolecules>
+          <Molecule id="S12_M1" name="A4">
+            <ListOfComponents>
+              <Component id="S12_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S12_M1_C2" name="t" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S13"  concentration="2000" name="A5(s~0,t~a)">
+        <ListOfMolecules>
+          <Molecule id="S13_M1" name="A5">
+            <ListOfComponents>
+              <Component id="S13_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S13_M1_C2" name="t" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S14"  concentration="1200" name="A5(s~0,t~b)">
+        <ListOfMolecules>
+          <Molecule id="S14_M1" name="A5">
+            <ListOfComponents>
+              <Component id="S14_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S14_M1_C2" name="t" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S15"  concentration="800" name="A5(s~0,t~c)">
+        <ListOfMolecules>
+          <Molecule id="S15_M1" name="A5">
+            <ListOfComponents>
+              <Component id="S15_M1_C1" name="s" state="0" numberOfBonds="0"/>
+              <Component id="S15_M1_C2" name="t" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S16"  concentration="E0" name="E1(d!1).E1(d!1)">
+        <ListOfMolecules>
+          <Molecule id="S16_M1" name="E1">
+            <ListOfComponents>
+              <Component id="S16_M1_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S16_M2" name="E1">
+            <ListOfComponents>
+              <Component id="S16_M2_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+        <ListOfBonds>
+          <Bond id="S16_B1" site1="S16_M1_C1" site2="S16_M2_C1"/>
+        </ListOfBonds>
+      </Species>
+      <Species id="S17"  concentration="E0" name="R2(a!1,b!2).R2(a!3,b!1).R2(a!2,b!3)">
+        <ListOfMolecules>
+          <Molecule id="S17_M1" name="R2">
+            <ListOfComponents>
+              <Component id="S17_M1_C1" name="a" numberOfBonds="1"/>
+              <Component id="S17_M1_C2" name="b" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S17_M2" name="R2">
+            <ListOfComponents>
+              <Component id="S17_M2_C1" name="a" numberOfBonds="1"/>
+              <Component id="S17_M2_C2" name="b" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S17_M3" name="R2">
+            <ListOfComponents>
+              <Component id="S17_M3_C1" name="a" numberOfBonds="1"/>
+              <Component id="S17_M3_C2" name="b" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+        <ListOfBonds>
+          <Bond id="S17_B1" site1="S17_M1_C1" site2="S17_M2_C2"/>
+          <Bond id="S17_B2" site1="S17_M1_C2" site2="S17_M3_C1"/>
+          <Bond id="S17_B3" site1="S17_M2_C1" site2="S17_M3_C2"/>
+        </ListOfBonds>
+      </Species>
+      <Species id="S18"  concentration="E0" name="E3(d!1).E3(d!2).F3(a!1,a!2)">
+        <ListOfMolecules>
+          <Molecule id="S18_M1" name="E3">
+            <ListOfComponents>
+              <Component id="S18_M1_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S18_M2" name="E3">
+            <ListOfComponents>
+              <Component id="S18_M2_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S18_M3" name="F3">
+            <ListOfComponents>
+              <Component id="S18_M3_C1" name="a" numberOfBonds="1"/>
+              <Component id="S18_M3_C2" name="a" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+        <ListOfBonds>
+          <Bond id="S18_B1" site1="S18_M1_C1" site2="S18_M3_C1"/>
+          <Bond id="S18_B2" site1="S18_M2_C1" site2="S18_M3_C2"/>
+        </ListOfBonds>
+      </Species>
+      <Species id="S19"  concentration="E0" name="E4(d!1).E4(d!1)">
+        <ListOfMolecules>
+          <Molecule id="S19_M1" name="E4">
+            <ListOfComponents>
+              <Component id="S19_M1_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+          <Molecule id="S19_M2" name="E4">
+            <ListOfComponents>
+              <Component id="S19_M2_C1" name="d" numberOfBonds="1"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+        <ListOfBonds>
+          <Bond id="S19_B1" site1="S19_M1_C1" site2="S19_M2_C1"/>
+        </ListOfBonds>
+      </Species>
+      <Species id="S20"  concentration="E0" name="M5(d)">
+        <ListOfMolecules>
+          <Molecule id="S20_M1" name="M5">
+            <ListOfComponents>
+              <Component id="S20_M1_C1" name="d" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+    </ListOfSpecies>
+    <ListOfReactionRules>
+      <ReactionRule id="RR1" name="R_dimer" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR1_RP1">
+            <ListOfMolecules>
+              <Molecule id="RR1_RP1_M1" name="A1" label="x">
+                <ListOfComponents>
+                  <Component id="RR1_RP1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+          <ReactantPattern id="RR1_RP2">
+            <ListOfMolecules>
+              <Molecule id="RR1_RP2_M1" name="E1">
+                <ListOfComponents>
+                  <Component id="RR1_RP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR1_RP2_M2" name="E1">
+                <ListOfComponents>
+                  <Component id="RR1_RP2_M2_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR1_RP2_B1" site1="RR1_RP2_M1_C1" site2="RR1_RP2_M2_C1"/>
+            </ListOfBonds>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR1_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR1_PP1_M1" name="A1" label="x">
+                <ListOfComponents>
+                  <Component id="RR1_PP1_M1_C1" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR1_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR1_PP2_M1" name="E1">
+                <ListOfComponents>
+                  <Component id="RR1_PP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR1_PP2_M2" name="E1">
+                <ListOfComponents>
+                  <Component id="RR1_PP2_M2_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR1_PP2_B1" site1="RR1_PP2_M1_C1" site2="RR1_PP2_M2_C1"/>
+            </ListOfBonds>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR1_RateLaw" type="Function" name="_rateLaw1" totalrate="0">
+          <ListOfArguments>
+            <Argument id="x" type="ObjectReference" value="RR1_RP1_M1"/>
+          </ListOfArguments>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR1_RP1_M1" targetID="RR1_PP1_M1"/>
+          <MapItem sourceID="RR1_RP1_M1_C1" targetID="RR1_PP1_M1_C1"/>
+          <MapItem sourceID="RR1_RP2_M1" targetID="RR1_PP2_M1"/>
+          <MapItem sourceID="RR1_RP2_M1_C1" targetID="RR1_PP2_M1_C1"/>
+          <MapItem sourceID="RR1_RP2_M2" targetID="RR1_PP2_M2"/>
+          <MapItem sourceID="RR1_RP2_M2_C1" targetID="RR1_PP2_M2_C1"/>
+        </Map>
+        <ListOfOperations>
+          <StateChange site="RR1_RP1_M1_C1" finalState="1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR2" name="R_ring" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR2_RP1">
+            <ListOfMolecules>
+              <Molecule id="RR2_RP1_M1" name="A2" label="x">
+                <ListOfComponents>
+                  <Component id="RR2_RP1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+          <ReactantPattern id="RR2_RP2">
+            <ListOfMolecules>
+              <Molecule id="RR2_RP2_M1" name="R2">
+                <ListOfComponents>
+                  <Component id="RR2_RP2_M1_C1" name="a" numberOfBonds="+"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR2_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR2_PP1_M1" name="A2" label="x">
+                <ListOfComponents>
+                  <Component id="RR2_PP1_M1_C1" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR2_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR2_PP2_M1" name="R2">
+                <ListOfComponents>
+                  <Component id="RR2_PP2_M1_C1" name="a" numberOfBonds="+"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR2_RateLaw" type="Function" name="_rateLaw2" totalrate="0">
+          <ListOfArguments>
+            <Argument id="x" type="ObjectReference" value="RR2_RP1_M1"/>
+          </ListOfArguments>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR2_RP1_M1" targetID="RR2_PP1_M1"/>
+          <MapItem sourceID="RR2_RP1_M1_C1" targetID="RR2_PP1_M1_C1"/>
+          <MapItem sourceID="RR2_RP2_M1" targetID="RR2_PP2_M1"/>
+          <MapItem sourceID="RR2_RP2_M1_C1" targetID="RR2_PP2_M1_C1"/>
+        </Map>
+        <ListOfOperations>
+          <StateChange site="RR2_RP1_M1_C1" finalState="1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR3" name="R_efe" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR3_RP1">
+            <ListOfMolecules>
+              <Molecule id="RR3_RP1_M1" name="A3" label="x">
+                <ListOfComponents>
+                  <Component id="RR3_RP1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+          <ReactantPattern id="RR3_RP2">
+            <ListOfMolecules>
+              <Molecule id="RR3_RP2_M1" name="E3">
+                <ListOfComponents>
+                  <Component id="RR3_RP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR3_RP2_M2" name="F3">
+                <ListOfComponents>
+                  <Component id="RR3_RP2_M2_C1" name="a" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR3_RP2_B1" site1="RR3_RP2_M1_C1" site2="RR3_RP2_M2_C1"/>
+            </ListOfBonds>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR3_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR3_PP1_M1" name="A3" label="x">
+                <ListOfComponents>
+                  <Component id="RR3_PP1_M1_C1" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR3_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR3_PP2_M1" name="E3">
+                <ListOfComponents>
+                  <Component id="RR3_PP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR3_PP2_M2" name="F3">
+                <ListOfComponents>
+                  <Component id="RR3_PP2_M2_C1" name="a" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR3_PP2_B1" site1="RR3_PP2_M1_C1" site2="RR3_PP2_M2_C1"/>
+            </ListOfBonds>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR3_RateLaw" type="Function" name="_rateLaw3" totalrate="0">
+          <ListOfArguments>
+            <Argument id="x" type="ObjectReference" value="RR3_RP1_M1"/>
+          </ListOfArguments>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR3_RP1_M1" targetID="RR3_PP1_M1"/>
+          <MapItem sourceID="RR3_RP1_M1_C1" targetID="RR3_PP1_M1_C1"/>
+          <MapItem sourceID="RR3_RP2_M1" targetID="RR3_PP2_M1"/>
+          <MapItem sourceID="RR3_RP2_M1_C1" targetID="RR3_PP2_M1_C1"/>
+          <MapItem sourceID="RR3_RP2_M2" targetID="RR3_PP2_M2"/>
+          <MapItem sourceID="RR3_RP2_M2_C1" targetID="RR3_PP2_M2_C1"/>
+        </Map>
+        <ListOfOperations>
+          <StateChange site="RR3_RP1_M1_C1" finalState="1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR4" name="R_whole" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR4_RP1" label="x">
+            <ListOfMolecules>
+              <Molecule id="RR4_RP1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="RR4_RP1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+          <ReactantPattern id="RR4_RP2">
+            <ListOfMolecules>
+              <Molecule id="RR4_RP2_M1" name="E4">
+                <ListOfComponents>
+                  <Component id="RR4_RP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR4_RP2_M2" name="E4">
+                <ListOfComponents>
+                  <Component id="RR4_RP2_M2_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR4_RP2_B1" site1="RR4_RP2_M1_C1" site2="RR4_RP2_M2_C1"/>
+            </ListOfBonds>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR4_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR4_PP1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="RR4_PP1_M1_C1" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR4_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR4_PP2_M1" name="E4">
+                <ListOfComponents>
+                  <Component id="RR4_PP2_M1_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+              <Molecule id="RR4_PP2_M2" name="E4">
+                <ListOfComponents>
+                  <Component id="RR4_PP2_M2_C1" name="d" numberOfBonds="1"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+            <ListOfBonds>
+              <Bond id="RR4_PP2_B1" site1="RR4_PP2_M1_C1" site2="RR4_PP2_M2_C1"/>
+            </ListOfBonds>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR4_RateLaw" type="Function" name="_rateLaw4" totalrate="0">
+          <ListOfArguments>
+            <Argument id="x" type="ObjectReference" value="RR4_RP1"/>
+          </ListOfArguments>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR4_RP1_M1" targetID="RR4_PP1_M1"/>
+          <MapItem sourceID="RR4_RP1_M1_C1" targetID="RR4_PP1_M1_C1"/>
+          <MapItem sourceID="RR4_RP2_M1" targetID="RR4_PP2_M1"/>
+          <MapItem sourceID="RR4_RP2_M1_C1" targetID="RR4_PP2_M1_C1"/>
+          <MapItem sourceID="RR4_RP2_M2" targetID="RR4_PP2_M2"/>
+          <MapItem sourceID="RR4_RP2_M2_C1" targetID="RR4_PP2_M2_C1"/>
+        </Map>
+        <ListOfOperations>
+          <StateChange site="RR4_RP1_M1_C1" finalState="1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR5" name="R_mono" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR5_RP1">
+            <ListOfMolecules>
+              <Molecule id="RR5_RP1_M1" name="A5" label="x">
+                <ListOfComponents>
+                  <Component id="RR5_RP1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+          <ReactantPattern id="RR5_RP2">
+            <ListOfMolecules>
+              <Molecule id="RR5_RP2_M1" name="M5">
+                <ListOfComponents>
+                  <Component id="RR5_RP2_M1_C1" name="d" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR5_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR5_PP1_M1" name="A5" label="x">
+                <ListOfComponents>
+                  <Component id="RR5_PP1_M1_C1" name="s" state="1" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR5_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR5_PP2_M1" name="M5">
+                <ListOfComponents>
+                  <Component id="RR5_PP2_M1_C1" name="d" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR5_RateLaw" type="Function" name="_rateLaw5" totalrate="0">
+          <ListOfArguments>
+            <Argument id="x" type="ObjectReference" value="RR5_RP1_M1"/>
+          </ListOfArguments>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR5_RP1_M1" targetID="RR5_PP1_M1"/>
+          <MapItem sourceID="RR5_RP1_M1_C1" targetID="RR5_PP1_M1_C1"/>
+          <MapItem sourceID="RR5_RP2_M1" targetID="RR5_PP2_M1"/>
+          <MapItem sourceID="RR5_RP2_M1_C1" targetID="RR5_PP2_M1_C1"/>
+        </Map>
+        <ListOfOperations>
+          <StateChange site="RR5_RP1_M1_C1" finalState="1"/>
+        </ListOfOperations>
+      </ReactionRule>
+    </ListOfReactionRules>
+    <ListOfObservables>
+      <Observable id="O1" name="Dimer_a" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O1_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O1_P1_M1" name="A1">
+                <ListOfComponents>
+                  <Component id="O1_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O1_P1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O2" name="Dimer_b" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O2_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O2_P1_M1" name="A1">
+                <ListOfComponents>
+                  <Component id="O2_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O2_P1_M1_C2" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O3" name="Dimer_c" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O3_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O3_P1_M1" name="A1">
+                <ListOfComponents>
+                  <Component id="O3_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O3_P1_M1_C2" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O4" name="Ring_a" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O4_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O4_P1_M1" name="A2">
+                <ListOfComponents>
+                  <Component id="O4_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O4_P1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O5" name="Ring_b" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O5_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O5_P1_M1" name="A2">
+                <ListOfComponents>
+                  <Component id="O5_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O5_P1_M1_C2" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O6" name="Ring_c" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O6_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O6_P1_M1" name="A2">
+                <ListOfComponents>
+                  <Component id="O6_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O6_P1_M1_C2" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O7" name="EFE_a" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O7_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O7_P1_M1" name="A3">
+                <ListOfComponents>
+                  <Component id="O7_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O7_P1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O8" name="EFE_b" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O8_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O8_P1_M1" name="A3">
+                <ListOfComponents>
+                  <Component id="O8_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O8_P1_M1_C2" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O9" name="EFE_c" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O9_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O9_P1_M1" name="A3">
+                <ListOfComponents>
+                  <Component id="O9_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O9_P1_M1_C2" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O10" name="Whole_a" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O10_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O10_P1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="O10_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O10_P1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O11" name="Whole_b" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O11_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O11_P1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="O11_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O11_P1_M1_C2" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O12" name="Whole_c" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O12_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O12_P1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="O12_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O12_P1_M1_C2" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O13" name="Mono_a" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O13_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O13_P1_M1" name="A5">
+                <ListOfComponents>
+                  <Component id="O13_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O13_P1_M1_C2" name="t" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O14" name="Mono_b" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O14_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O14_P1_M1" name="A5">
+                <ListOfComponents>
+                  <Component id="O14_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O14_P1_M1_C2" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O15" name="Mono_c" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O15_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O15_P1_M1" name="A5">
+                <ListOfComponents>
+                  <Component id="O15_P1_M1_C1" name="s" state="0" numberOfBonds="0"/>
+                  <Component id="O15_P1_M1_C2" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O16" name="B1" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O16_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O16_P1_M1" name="A1">
+                <ListOfComponents>
+                  <Component id="O16_P1_M1_C1" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O17" name="C1" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O17_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O17_P1_M1" name="A1">
+                <ListOfComponents>
+                  <Component id="O17_P1_M1_C1" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O18" name="B2" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O18_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O18_P1_M1" name="A2">
+                <ListOfComponents>
+                  <Component id="O18_P1_M1_C1" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O19" name="C2" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O19_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O19_P1_M1" name="A2">
+                <ListOfComponents>
+                  <Component id="O19_P1_M1_C1" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O20" name="B3" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O20_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O20_P1_M1" name="A3">
+                <ListOfComponents>
+                  <Component id="O20_P1_M1_C1" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O21" name="C3" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O21_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O21_P1_M1" name="A3">
+                <ListOfComponents>
+                  <Component id="O21_P1_M1_C1" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O22" name="B4" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O22_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O22_P1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="O22_P1_M1_C1" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O23" name="C4" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O23_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O23_P1_M1" name="A4">
+                <ListOfComponents>
+                  <Component id="O23_P1_M1_C1" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O24" name="B5" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O24_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O24_P1_M1" name="A5">
+                <ListOfComponents>
+                  <Component id="O24_P1_M1_C1" name="t" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O25" name="C5" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O25_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O25_P1_M1" name="A5">
+                <ListOfComponents>
+                  <Component id="O25_P1_M1_C1" name="t" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+    </ListOfObservables>
+    <ListOfFunctions>
+      <Function id="f1">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="k" type="Constant"/>
+          <Reference name="x" type="Local"/>
+          <Reference name="B1" type="Observable"/>
+          <Reference name="C1" type="Observable"/>
+        </ListOfReferences>
+        <Expression> k*((0.4+B1(x))+(2.5*C1(x))) </Expression>
+      </Function>
+      <Function id="f2">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="k" type="Constant"/>
+          <Reference name="x" type="Local"/>
+          <Reference name="B2" type="Observable"/>
+          <Reference name="C2" type="Observable"/>
+        </ListOfReferences>
+        <Expression> k*((0.4+B2(x))+(2.5*C2(x))) </Expression>
+      </Function>
+      <Function id="f3">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="k" type="Constant"/>
+          <Reference name="x" type="Local"/>
+          <Reference name="B3" type="Observable"/>
+          <Reference name="C3" type="Observable"/>
+        </ListOfReferences>
+        <Expression> k*((0.4+B3(x))+(2.5*C3(x))) </Expression>
+      </Function>
+      <Function id="f4">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="k" type="Constant"/>
+          <Reference name="x" type="Local"/>
+          <Reference name="B4" type="Observable"/>
+          <Reference name="C4" type="Observable"/>
+        </ListOfReferences>
+        <Expression> k*((0.4+B4(x))+(2.5*C4(x))) </Expression>
+      </Function>
+      <Function id="f5">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="k" type="Constant"/>
+          <Reference name="x" type="Local"/>
+          <Reference name="B5" type="Observable"/>
+          <Reference name="C5" type="Observable"/>
+        </ListOfReferences>
+        <Expression> k*((0.4+B5(x))+(2.5*C5(x))) </Expression>
+      </Function>
+      <Function id="_rateLaw1">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="f1" type="Function"/>
+          <Reference name="x" type="Local"/>
+        </ListOfReferences>
+        <Expression> f1(x) </Expression>
+      </Function>
+      <Function id="_rateLaw2">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="f2" type="Function"/>
+          <Reference name="x" type="Local"/>
+        </ListOfReferences>
+        <Expression> f2(x) </Expression>
+      </Function>
+      <Function id="_rateLaw3">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="f3" type="Function"/>
+          <Reference name="x" type="Local"/>
+        </ListOfReferences>
+        <Expression> f3(x) </Expression>
+      </Function>
+      <Function id="_rateLaw4">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="f4" type="Function"/>
+          <Reference name="x" type="Local"/>
+        </ListOfReferences>
+        <Expression> f4(x) </Expression>
+      </Function>
+      <Function id="_rateLaw5">
+        <ListOfArguments>
+          <Argument id="x"/>
+        </ListOfArguments>
+        <ListOfReferences>
+          <Reference name="f5" type="Function"/>
+          <Reference name="x" type="Local"/>
+        </ListOfReferences>
+        <Expression> f5(x) </Expression>
+      </Function>
+    </ListOfFunctions>
+  </model>
+</sbml>

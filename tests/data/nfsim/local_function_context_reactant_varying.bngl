@@ -1,0 +1,107 @@
+# A local function that differs between molecules, read on one reactant,
+# beside a reactant the rule does not change (bngsim issue #1955,
+# RuleWorld/nfsim#156).
+#
+# Each pool has 2000, 1200 and 800 substrates of kinds a, b and c, and E0
+# catalyst complexes. A local function read on the substrate gives it the rate
+# k*w*E0, with w = 0.4, 1.4 and 2.9 for the three kinds, so the network keeps
+# N*exp(-k*E0*w*t) of a kind that starts at N.
+#
+# NFsim v2.0.2 ran each rule but Mono at the right total rate on the wrong
+# substrates. It counted the catalyst once per complex in the rate, as the
+# network does, but once per match when it drew the substrate, so only the
+# first 1/m of the substrates' weight could be drawn where each catalyst
+# complex holds m matches. bngsim carries a fix.
+#
+#   Dimer   E1.E1 homodimer, molecule tag A1%x               2 matches per complex
+#   Ring    ring of three R2, pattern R2(a!+)                3
+#   EFE     E3.F3.E3 with F3's two sites alike,
+#           pattern E3(d!1).F3(a!1)                          2
+#   Whole   E4.E4 homodimer, species tag %x:A4               2
+#   Mono    M5 monomer (control)                             1
+begin model
+begin parameters
+  k   2.5e-5
+  E0  10
+end parameters
+begin molecule types
+  A1(s~0~1,t~a~b~c)
+  A2(s~0~1,t~a~b~c)
+  A3(s~0~1,t~a~b~c)
+  A4(s~0~1,t~a~b~c)
+  A5(s~0~1,t~a~b~c)
+  E1(d)
+  R2(a,b)
+  E3(d)
+  F3(a,a)
+  E4(d)
+  M5(d)
+end molecule types
+begin seed species
+  A1(s~0,t~a) 2000
+  A1(s~0,t~b) 1200
+  A1(s~0,t~c) 800
+  A2(s~0,t~a) 2000
+  A2(s~0,t~b) 1200
+  A2(s~0,t~c) 800
+  A3(s~0,t~a) 2000
+  A3(s~0,t~b) 1200
+  A3(s~0,t~c) 800
+  A4(s~0,t~a) 2000
+  A4(s~0,t~b) 1200
+  A4(s~0,t~c) 800
+  A5(s~0,t~a) 2000
+  A5(s~0,t~b) 1200
+  A5(s~0,t~c) 800
+  E1(d!1).E1(d!1) E0
+  R2(a!1,b!3).R2(a!2,b!1).R2(a!3,b!2) E0
+  E3(d!1).F3(a!1,a!2).E3(d!2) E0
+  E4(d!1).E4(d!1) E0
+  M5(d) E0
+end seed species
+begin observables
+  Molecules Dimer_a A1(s~0,t~a)
+  Molecules Dimer_b A1(s~0,t~b)
+  Molecules Dimer_c A1(s~0,t~c)
+  Molecules Ring_a  A2(s~0,t~a)
+  Molecules Ring_b  A2(s~0,t~b)
+  Molecules Ring_c  A2(s~0,t~c)
+  Molecules EFE_a   A3(s~0,t~a)
+  Molecules EFE_b   A3(s~0,t~b)
+  Molecules EFE_c   A3(s~0,t~c)
+  Molecules Whole_a A4(s~0,t~a)
+  Molecules Whole_b A4(s~0,t~b)
+  Molecules Whole_c A4(s~0,t~c)
+  Molecules Mono_a  A5(s~0,t~a)
+  Molecules Mono_b  A5(s~0,t~b)
+  Molecules Mono_c  A5(s~0,t~c)
+  Molecules B1 A1(t~b)
+  Molecules C1 A1(t~c)
+  Molecules B2 A2(t~b)
+  Molecules C2 A2(t~c)
+  Molecules B3 A3(t~b)
+  Molecules C3 A3(t~c)
+  Molecules B4 A4(t~b)
+  Molecules C4 A4(t~c)
+  Molecules B5 A5(t~b)
+  Molecules C5 A5(t~c)
+end observables
+begin functions
+  f1(x) = k*(0.4 + B1(x) + 2.5*C1(x))
+  f2(x) = k*(0.4 + B2(x) + 2.5*C2(x))
+  f3(x) = k*(0.4 + B3(x) + 2.5*C3(x))
+  f4(x) = k*(0.4 + B4(x) + 2.5*C4(x))
+  f5(x) = k*(0.4 + B5(x) + 2.5*C5(x))
+end functions
+begin reaction rules
+  R_dimer: A1%x(s~0) + E1(d!1).E1(d!1) -> A1%x(s~1) + E1(d!1).E1(d!1) f1(x)
+  R_ring:  A2%x(s~0) + R2(a!+) -> A2%x(s~1) + R2(a!+) f2(x)
+  R_efe:   A3%x(s~0) + E3(d!1).F3(a!1) -> A3%x(s~1) + E3(d!1).F3(a!1) f3(x)
+  R_whole: %x:A4(s~0) + E4(d!1).E4(d!1) -> A4(s~1) + E4(d!1).E4(d!1) f4(x)
+  R_mono:  A5%x(s~0) + M5(d) -> A5%x(s~1) + M5(d) f5(x)
+end reaction rules
+end model
+
+writeXML()
+generate_network({overwrite=>1})
+writeNetwork({overwrite=>1})

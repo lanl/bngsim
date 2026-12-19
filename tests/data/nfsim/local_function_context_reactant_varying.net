@@ -1,0 +1,101 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k                2.5e-5  # Constant
+    2 E0               10  # Constant
+    3 _R_dimer_local1  k*((0.4+0)+(2.5*0))  # ConstantExpression
+    4 _R_dimer_local2  k*((0.4+1)+(2.5*0))  # ConstantExpression
+    5 _R_dimer_local3  k*((0.4+0)+(2.5*1))  # ConstantExpression
+    6 _R_ring_local1   k*((0.4+0)+(2.5*0))  # ConstantExpression
+    7 _R_ring_local2   k*((0.4+1)+(2.5*0))  # ConstantExpression
+    8 _R_ring_local3   k*((0.4+0)+(2.5*1))  # ConstantExpression
+    9 _R_efe_local1    k*((0.4+0)+(2.5*0))  # ConstantExpression
+   10 _R_efe_local2    k*((0.4+1)+(2.5*0))  # ConstantExpression
+   11 _R_efe_local3    k*((0.4+0)+(2.5*1))  # ConstantExpression
+   12 _R_whole_local1  k*((0.4+0)+(2.5*0))  # ConstantExpression
+   13 _R_whole_local2  k*((0.4+1)+(2.5*0))  # ConstantExpression
+   14 _R_whole_local3  k*((0.4+0)+(2.5*1))  # ConstantExpression
+   15 _R_mono_local1   k*((0.4+0)+(2.5*0))  # ConstantExpression
+   16 _R_mono_local2   k*((0.4+1)+(2.5*0))  # ConstantExpression
+   17 _R_mono_local3   k*((0.4+0)+(2.5*1))  # ConstantExpression
+end parameters
+begin species
+    1 A1(s~0,t~a) 2000
+    2 A1(s~0,t~b) 1200
+    3 A1(s~0,t~c) 800
+    4 A2(s~0,t~a) 2000
+    5 A2(s~0,t~b) 1200
+    6 A2(s~0,t~c) 800
+    7 A3(s~0,t~a) 2000
+    8 A3(s~0,t~b) 1200
+    9 A3(s~0,t~c) 800
+   10 A4(s~0,t~a) 2000
+   11 A4(s~0,t~b) 1200
+   12 A4(s~0,t~c) 800
+   13 A5(s~0,t~a) 2000
+   14 A5(s~0,t~b) 1200
+   15 A5(s~0,t~c) 800
+   16 E1(d!1).E1(d!1) E0
+   17 R2(a!1,b!2).R2(a!3,b!1).R2(a!2,b!3) E0
+   18 E3(d!1).E3(d!2).F3(a!1,a!2) E0
+   19 E4(d!1).E4(d!1) E0
+   20 M5(d) E0
+   21 A1(s~1,t~a) 0
+   22 A1(s~1,t~b) 0
+   23 A1(s~1,t~c) 0
+   24 A2(s~1,t~a) 0
+   25 A2(s~1,t~b) 0
+   26 A2(s~1,t~c) 0
+   27 A3(s~1,t~a) 0
+   28 A3(s~1,t~b) 0
+   29 A3(s~1,t~c) 0
+   30 A4(s~1,t~a) 0
+   31 A4(s~1,t~b) 0
+   32 A4(s~1,t~c) 0
+   33 A5(s~1,t~a) 0
+   34 A5(s~1,t~b) 0
+   35 A5(s~1,t~c) 0
+end species
+begin reactions
+    1 1,16 16,21 _R_dimer_local1 #R_dimer
+    2 2,16 16,22 _R_dimer_local2 #R_dimer
+    3 3,16 16,23 _R_dimer_local3 #R_dimer
+    4 4,17 17,24 _R_ring_local1 #R_ring
+    5 5,17 17,25 _R_ring_local2 #R_ring
+    6 6,17 17,26 _R_ring_local3 #R_ring
+    7 7,18 18,27 _R_efe_local1 #R_efe
+    8 8,18 18,28 _R_efe_local2 #R_efe
+    9 9,18 18,29 _R_efe_local3 #R_efe
+   10 10,19 19,30 _R_whole_local1 #R_whole
+   11 11,19 19,31 _R_whole_local2 #R_whole
+   12 12,19 19,32 _R_whole_local3 #R_whole
+   13 13,20 20,33 _R_mono_local1 #R_mono
+   14 14,20 20,34 _R_mono_local2 #R_mono
+   15 15,20 20,35 _R_mono_local3 #R_mono
+end reactions
+begin groups
+    1 Dimer_a              1
+    2 Dimer_b              2
+    3 Dimer_c              3
+    4 Ring_a               4
+    5 Ring_b               5
+    6 Ring_c               6
+    7 EFE_a                7
+    8 EFE_b                8
+    9 EFE_c                9
+   10 Whole_a              10
+   11 Whole_b              11
+   12 Whole_c              12
+   13 Mono_a               13
+   14 Mono_b               14
+   15 Mono_c               15
+   16 B1                   2,22
+   17 C1                   3,23
+   18 B2                   5,25
+   19 C2                   6,26
+   20 B3                   8,28
+   21 C3                   9,29
+   22 B4                   11,31
+   23 C4                   12,32
+   24 B5                   14,34
+   25 C5                   15,35
+end groups

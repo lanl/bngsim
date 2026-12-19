@@ -50,3 +50,29 @@ def test_rulemonkey_runs_the_rules_nfsim_once_refused_as_the_network_does():
             runs.setdefault(pool, []).append(float(r.observables[pool][-1]))
     for pool in POOLS:
         assert statistics.fmean(runs[pool]) == pytest.approx(X0 * SURVIVE, abs=BAND), pool
+
+
+def test_rulemonkey_draws_each_kind_at_its_own_rate():
+    """``local_function_context_reactant_varying.bngl``: a local function that
+    differs between substrates, beside a catalyst whose complex holds two or
+    three matches. The network keeps N exp(-k E0 w t) of each kind of
+    substrate; the bands are 5 standard errors over three seeds."""
+    base = BASE.with_name("local_function_context_reactant_varying")
+    r = bngsim.Simulator(bngsim.Model.from_net(f"{base}.net"), method="ode").run(
+        t_span=(0, T_END), n_points=2, rtol=1e-10, atol=1e-10
+    )
+    expected = {name: float(r.observables[name][-1]) for name in r.observable_names}
+    runs: dict[str, list[float]] = {}
+    for seed in SEEDS:
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(f"{base}.net"), method="rm", xml_path=f"{base}.xml"
+        )
+        r = sim.run(t_span=(0, T_END), n_points=2, seed=seed)
+        for name in r.observable_names:
+            runs.setdefault(name, []).append(float(r.observables[name][-1]))
+    for pool in ["Dimer", "Ring", "EFE", "Whole", "Mono"]:
+        for kind, n0 in {"a": 2000.0, "b": 1200.0, "c": 800.0}.items():
+            name = f"{pool}_{kind}"
+            survive = expected[name] / n0
+            band = 5 * math.sqrt(n0 * survive * (1 - survive) / len(SEEDS))
+            assert statistics.fmean(runs[name]) == pytest.approx(expected[name], abs=band), name

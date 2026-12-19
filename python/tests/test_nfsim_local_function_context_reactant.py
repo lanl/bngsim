@@ -18,6 +18,12 @@ E0 = 10 catalyst complexes and k E0 = 2.5e-4 per substrate, so the network
 leaves X0 exp(-0.5) = 2426.1 at t = 2000. Each test averages three seeds; the
 bands are 5 standard errors (89 substrates), and a rule at 2k leaves 1471.5, 53
 standard errors below.
+
+NFsim v2.0.2 counted the reactant beside the function once per complex in the
+rule's rate, but once per match when it drew the reactant the function is read
+on, so the rule ran at the right total rate on the wrong molecules where the
+function differs between them. bngsim carries a fix, and
+``..._varying.bngl`` holds that case to the network.
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ pytestmark = pytest.mark.skipif(
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
 FORMERLY_REFUSED = DATA / "local_function_context_reactant"
 RUNS = DATA / "local_function_context_reactant_runs"
+VARYING = DATA / "local_function_context_reactant_varying"
 # No network: BNG2.pl generates none for a FunctionProduct law.
 PRODUCT_XML = DATA / "local_function_product_context_reactant.xml"
 
@@ -55,6 +62,16 @@ FORMERLY_REFUSED_RULES = {
     "R_het_part": ("HetPart", 1),
 }
 RUNNING_POOLS = ["Basic", "PlusEle", "DorCat", "DorAsym", "Mono", "Trans"]
+
+# ..._varying.bngl: each pool's substrates of kinds a, b and c, at the rate
+# k*w*E0 the local function gives them, with k*E0 = 2.5e-4 as above.
+KINDS = {"a": (2000.0, 0.4), "b": (1200.0, 1.4), "c": (800.0, 2.9)}
+VARYING_POOLS = ["Dimer", "Ring", "EFE", "Whole", "Mono"]
+
+
+def _kind_band(n0: float, survive: float) -> float:
+    """5 standard errors of the mean of len(SEEDS) runs."""
+    return 5 * math.sqrt(n0 * survive * (1 - survive) / len(SEEDS))
 
 
 def _network(base: Path) -> dict[str, float]:
@@ -126,3 +143,31 @@ def test_a_product_of_two_local_functions_runs_at_k():
         left.append(float(counts["Prod"]))
         session.destroy()
     assert statistics.fmean(left) == pytest.approx(X0 * SURVIVE, abs=BAND)
+
+
+def test_the_network_runs_each_kind_at_its_own_rate():
+    """Control: the reference for the next test. BNG2.pl's network keeps
+    N exp(-k E0 w t) of each kind: 1637.5, 595.9 and 187.7 at t = 2000."""
+    expected = _network(VARYING)
+    for pool in VARYING_POOLS:
+        for kind, (n0, w) in KINDS.items():
+            assert expected[f"{pool}_{kind}"] == pytest.approx(
+                n0 * math.exp(-RATE * w * T_END), rel=1e-6
+            ), (pool, kind)
+
+
+def test_nfsim_draws_each_kind_at_its_own_rate():
+    """A local function that differs between substrates, read on the
+    substrate, beside a catalyst whose complex holds two or three matches.
+    v2.0.2 drew the substrate from the first half or third of the substrates'
+    weight, where kind a, seeded first, sits: it kept 257 to 304 of kind c where the
+    network keeps 187.7 (z = +10 to +17), and 1494 to 1564 of kind a where the
+    network keeps 1637.5. Mono's catalyst holds one match, and ran as the
+    network does all along."""
+    expected = _network(VARYING)
+    means = _means(VARYING, "nf")
+    for pool in VARYING_POOLS:
+        for kind, (n0, w) in KINDS.items():
+            name = f"{pool}_{kind}"
+            band = _kind_band(n0, math.exp(-RATE * w * T_END))
+            assert means[name] == pytest.approx(expected[name], abs=band), name
