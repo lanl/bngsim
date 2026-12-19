@@ -1,0 +1,96 @@
+From e9d282203b85752a3b52619ac457259dce3db333 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 22:57:31 -0700
+Subject: [PATCH 17/30] bngsim: mark a composite rate law's local functions for
+ the refresh
+
+ruleworld/nfsim#104's fix refreshes a local function that reads a global
+observable whenever an observable changes, and since v2.0.2 the refresh
+walks the type I molecules, those whose rates read the function
+(277b9de, ruleworld/nfsim#195), which this carry did on the 1c45c85
+base.
+
+A DOR reaction keeps its composite rate law's value on each molecule
+and computes it again only when a local function the composite reads is
+evaluated there. A global function the composite reads that reads an
+observable or is a table over one, or a table counter that is an
+observable or a function, changes with no reaction on the molecule, and
+none of those marked the local function for the refresh. fB(x)*g() with
+g() = 1+0.01*MAB left AB at t = 10 at 49.8 against 55.5 (z = 11), and
+fB(x)*tfun([0,100],[1,10],MAB) at 58.3 against 77.8 (z = 58). Such a
+composite now marks its local functions to be refreshed, which
+evaluates the composite again on each molecule. One whose global
+functions read only parameters is not marked: a parameter update
+evaluates every local function again.
+
+RuleMonkey runs these as the network does.
+---
+ src/NFcore/NFcore.hh                 |  3 +++
+ src/NFfunction/NFfunction.hh         |  5 +++++
+ src/NFfunction/compositeFunction.cpp | 20 ++++++++++++++++++++
+ 3 files changed, 28 insertions(+)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index b04db699..92f603e6 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -718,6 +718,9 @@ namespace NFcore
+ 				if (hasGlobalDependentLocalFunctions) globalLocalFunctionsDirty = true;
+ 			}
+ 			void refreshDirtyGlobalLocalFunctions();
++			/* bngsim: a local function marked after it was added
++			 * (LocalFunction::markDependsOnGlobalObservable). */
++			void noteGlobalDependentLocalFunction() { hasGlobalDependentLocalFunctions = true; }
+ 
+ 
+ 			void addObservableForOutput(Observable *o);
+diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
+index fbb106f8..3e5e62f5 100644
+--- a/src/NFfunction/NFfunction.hh
++++ b/src/NFfunction/NFfunction.hh
+@@ -329,6 +329,11 @@ namespace NFcore {
+ 			// True when this function reads a system observable outside its
+ 			// argument. Such values must be refreshed when that observable moves.
+ 			bool dependsOnGlobalObservable() const { return readsGlobalObservable; }
++			/* bngsim: a composite rate law that reads this function beside a
++			 * global function, or a table whose counter can change, caches a
++			 * value that changes with them; refreshing this function refreshes
++			 * that value (CompositeFunction::addTypeIMoleculeDependency). */
++			void markDependsOnGlobalObservable() { readsGlobalObservable = true; }
+ 			// Re-evaluate this function on every type-II molecule so cached
+ 			// values follow any system observable they read.
+ 			void refreshTypeIIValues();
+diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
+index 569d1ae4..6bde56b8 100644
+--- a/src/NFfunction/compositeFunction.cpp
++++ b/src/NFfunction/compositeFunction.cpp
+@@ -587,6 +587,26 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
+ 		//  the propensity of some DOR reaction for which mt is the head template molecule.
+ 		lfs[i]->addTypeIMoleculeDependency(mt);
+ 	}
++	// bngsim: a DOR reaction keeps this function's value on each molecule, and
++	// computes it again only when a local function it reads is evaluated on
++	// that molecule. A global function it reads that reads an observable or is
++	// a table over one, or a table counter of its own that is an observable or
++	// a function, changes with no reaction on the molecule, so mark its local
++	// functions to be refreshed whenever an observable changes
++	// (LocalFunction::refreshTypeIIValues), as one that reads a global
++	// observable itself is (ruleworld/nfsim#104). fB(x)*g() with
++	// g() = 1+0.01*MAB, and fB(x)*tfun(..., MAB), had kept the value g and the
++	// table had when the molecule last reacted. One that reads only parameters
++	// changes only with them, and a parameter update evaluates every local
++	// function again (System::updateSystemWithNewParameters).
++	bool readsChangingGlobal = ctrType=="Observable" || ctrType=="Function";
++	for(int f=0; f<n_gfs && !readsChangingGlobal; f++)
++		readsChangingGlobal = gfs[f]->getNumOfVarRefs()>0 || gfs[f]->getCtrType()=="Observable";
++	if(readsChangingGlobal && n_lfs>0) {
++		for(int i=0; i<n_lfs; i++)
++			lfs[i]->markDependsOnGlobalObservable();
++		mt->getSystem()->noteGlobalDependentLocalFunction();
++	}
+ 	// enable complex-scoped evaluation for each local function that is read
+ 	// with species scope.  refLfScopes[r] is the index of the argument that
+ 	// reference r reads, not a scope, and r is not an index into lfs.
+-- 
+2.54.0 (Apple Git-157)
+

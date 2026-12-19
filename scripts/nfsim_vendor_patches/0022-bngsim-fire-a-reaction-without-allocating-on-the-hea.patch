@@ -1,7 +1,7 @@
-From 541e5a4593424db648b701b81b15e938d4ef9f7e Mon Sep 17 00:00:00 2001
+From 34a1e0ec022a010c4a52206a54886d0c419e2fd6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 13:49:06 -0700
-Subject: [PATCH 25/25] bngsim: fire a reaction without allocating on the heap
+Subject: [PATCH 22/30] bngsim: fire a reaction without allocating on the heap
 
 Each firing listed its product molecules in a std::list, and asked
 whether a molecule, a complex or a molecule type was listed already
@@ -29,22 +29,26 @@ walk's queue. Each use empties its list as it starts, as a firing that
 threw part way leaves the products listed. useComplex and the mark sit where Molecule had padding,
 so a molecule is no larger than before. Every list keeps the order it
 had, so a run gives the same trajectory at the same seed.
+
+Upstream's releaseMatchesFrom() (v2.0.2, RuleWorld/nfsim#194), which
+lets go of the molecules a failed nested connected-to match claimed,
+takes the vector the matcher keeps here in place of its list.
 ---
  src/NFcore/NFcore.hh                          | 74 ++++++++++++---
  src/NFcore/complex.cpp                        |  3 +-
  src/NFcore/molecule.cpp                       | 53 +++++++----
- src/NFcore/reactionClass.cpp                  | 90 +++++++++++-------
- src/NFcore/templateMolecule.cpp               | 66 +++++++++++---
+ src/NFcore/reactionClass.cpp                  | 92 ++++++++++++-------
+ src/NFcore/templateMolecule.cpp               | 70 ++++++++++----
  src/NFcore/templateMolecule.hh                |  1 +
- .../transformations/transformationSet.cpp     | 91 +++++++++++--------
+ .../transformations/transformationSet.cpp     | 91 ++++++++++--------
  .../transformations/transformationSet.hh      | 22 ++++-
- 8 files changed, 279 insertions(+), 121 deletions(-)
+ 8 files changed, 282 insertions(+), 124 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 422081d..1c92eaf 100644
+index a1f00185..ffc588f9 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1678,6 +1678,16 @@ namespace NFcore
+@@ -1682,6 +1682,16 @@ namespace NFcore
  			// Arvind Rasi Subramaniam
  			bool getVisitedMolecule() const { return hasVisitedMolecule; }
  			void setVisitedMolecule(bool visit) { hasVisitedMolecule = visit; }
@@ -61,7 +65,7 @@ index 422081d..1c92eaf 100644
  			bool * hasVisitedBond;
  			TemplateMolecule *isMatchedTo;
  
-@@ -1771,9 +1781,13 @@ namespace NFcore
+@@ -1775,9 +1785,13 @@ namespace NFcore
  			 * which is important when we want to update reactions and complexes */
  			/* returns true when a finite traversal limit excluded a bonded neighbor */
  			bool traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit);
@@ -75,7 +79,7 @@ index 422081d..1c92eaf 100644
  			// AS2023 - additional call sig to use with reaction firing logging
  			static void breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr);
  			void depthFirstSearch(list <Molecule *> &members);
-@@ -1838,6 +1852,10 @@ namespace NFcore
+@@ -1842,6 +1856,10 @@ namespace NFcore
  
  			bool isPrepared;
  			bool isAliveInSim;
@@ -86,7 +90,7 @@ index 422081d..1c92eaf 100644
  
  			/* Set of IDs which identifies uniquely this molecule */
  			int ID_complex;
-@@ -1845,11 +1863,14 @@ namespace NFcore
+@@ -1849,11 +1867,14 @@ namespace NFcore
  			int ID_unique;
  			int listId;
  
@@ -102,7 +106,7 @@ index 422081d..1c92eaf 100644
  			
  			/* Compartment for cBNGL spatial models */
  			Compartment *compartment;
-@@ -1883,9 +1904,9 @@ namespace NFcore
+@@ -1887,9 +1908,9 @@ namespace NFcore
  			int nReactions;
  
  		private:
@@ -114,7 +118,7 @@ index 422081d..1c92eaf 100644
  					string *logstr, System *profileSystem);
  
  			static queue <Molecule *> q;
-@@ -2392,14 +2413,21 @@ namespace NFcore
+@@ -2414,14 +2435,21 @@ namespace NFcore
  			bool onTheFlyObservables;
  			bool isDimerStyle;
  
@@ -140,7 +144,7 @@ index 422081d..1c92eaf 100644
  
  			//Used by the reaction class to make sure that it only updates
  			//each complex once (for observables, and matchOnce reactants)
-@@ -2477,15 +2505,28 @@ namespace NFcore
+@@ -2499,15 +2527,28 @@ namespace NFcore
  			/* Takes every match m holds at rxnIndex out of rc. */
  			void removeAllMatches(Molecule *m, int rxnIndex, ReactantContainer *rc);
  			/* Compact EnergyPattern reactions have a tiny endpoint set; keep that
@@ -175,7 +179,7 @@ index 422081d..1c92eaf 100644
  			/* whether to use reaction connectivity for updating molecule
  			 * membership
  			 * Arvind Rasi Subramaniam
-@@ -2563,6 +2604,11 @@ namespace NFcore
+@@ -2585,6 +2626,11 @@ namespace NFcore
  			void ensureSpeciesObsCache(int requiredSize);
  			void clearSpeciesObsDirty() { _speciesObsDirty = false; }
  
@@ -187,7 +191,7 @@ index 422081d..1c92eaf 100644
  			//This is public so that anybody can access the molecules quickly
  			list <Molecule *> complexMembers;
  			list <Molecule *>::iterator molIter;
-@@ -2581,6 +2627,8 @@ namespace NFcore
+@@ -2603,6 +2649,8 @@ namespace NFcore
  			int    _speciesObsCacheSize;
  			bool   _speciesObsDirty;
  
@@ -197,7 +201,7 @@ index 422081d..1c92eaf 100644
  
  	};
 diff --git a/src/NFcore/complex.cpp b/src/NFcore/complex.cpp
-index 2199f91..7adc6eb 100644
+index 1f631456..2ce2c27b 100644
 --- a/src/NFcore/complex.cpp
 +++ b/src/NFcore/complex.cpp
 @@ -132,7 +132,8 @@ const int Node::IS_MOLECULE = -1;
@@ -211,7 +215,7 @@ index 2199f91..7adc6eb 100644
  	this->system = s;
  	this->ID_complex = ID_complex;
 diff --git a/src/NFcore/molecule.cpp b/src/NFcore/molecule.cpp
-index ea7b97c..4183bfe 100644
+index 579ca831..17df8af4 100644
 --- a/src/NFcore/molecule.cpp
 +++ b/src/NFcore/molecule.cpp
 @@ -22,6 +22,7 @@ unsigned long long profileMoleculeSignature(int id)
@@ -230,7 +234,7 @@ index ea7b97c..4183bfe 100644
  	hasEvaluatedMolecule = false;
  	isMatchedTo=0;
  	rxnListMappingId2 = 0;
-@@ -615,14 +617,17 @@ vector<int> Molecule::unbind(Molecule *m1, char * compName)
+@@ -654,14 +656,17 @@ vector<int> Molecule::unbind(Molecule *m1, char * compName)
  // queue <Molecule *> Molecule::q;
  // queue <int> Molecule::d;
  // list <Molecule *>::iterator Molecule::molIter;
@@ -253,7 +257,7 @@ index ea7b97c..4183bfe 100644
  	ProfileTime profileStart = ProfileTime();
  	unsigned long long moleculesVisited = 0;
  	unsigned long long edgeVisits = 0;
-@@ -634,8 +639,8 @@ bool Molecule::breadthFirstSearchImpl(
+@@ -673,8 +678,8 @@ bool Molecule::breadthFirstSearchImpl(
  	if (PROFILE) profileStart = profileNow();
  
  	// Reset queues to be safe (though they should be empty)
@@ -264,7 +268,7 @@ index ea7b97c..4183bfe 100644
  
  	if(m==0) {
  		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
-@@ -653,19 +658,17 @@ bool Molecule::breadthFirstSearchImpl(
+@@ -692,19 +697,17 @@ bool Molecule::breadthFirstSearchImpl(
  	//m->printDetails();
  
  	//First add this molecule
@@ -289,7 +293,7 @@ index ea7b97c..4183bfe 100644
  		if (PROFILE) {
  			++moleculesVisited;
  			unsigned long long moleculeId =
-@@ -710,8 +713,8 @@ bool Molecule::breadthFirstSearchImpl(
+@@ -749,8 +752,8 @@ bool Molecule::breadthFirstSearchImpl(
  				{
  					neighbor->hasVisitedMolecule=true;
  					members.push_back(neighbor);
@@ -300,7 +304,7 @@ index ea7b97c..4183bfe 100644
  					//cout<<"adding... to traversal list."<<endl;
  				}
  			}
-@@ -719,7 +722,7 @@ bool Molecule::breadthFirstSearchImpl(
+@@ -758,7 +761,7 @@ bool Molecule::breadthFirstSearchImpl(
  	}
  
  	//clear the has visitedMolecule values
@@ -309,7 +313,7 @@ index ea7b97c..4183bfe 100644
    		(*molIter)->hasVisitedMolecule=false;
  	if (PROFILE)
  		profileSystem->recordProfileConnectivity(profileElapsedSeconds(profileStart),
-@@ -739,6 +742,17 @@ bool Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
+@@ -778,6 +781,17 @@ bool Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
  				members, m, depth, 0, 0);
  }
  
@@ -327,7 +331,7 @@ index ea7b97c..4183bfe 100644
  // AS2023 - alternative call sig for logging that includes a log string
  void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr)
  {
-@@ -766,6 +780,11 @@ bool Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traver
+@@ -805,6 +819,11 @@ bool Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traver
  	//	this->depthFirstSearch(members);
  }
  
@@ -340,7 +344,7 @@ index ea7b97c..4183bfe 100644
  void Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr)
  {
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index ea48326..cf457d5 100755
+index 64825e69..33e91d12 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -13,6 +13,10 @@
@@ -362,7 +366,7 @@ index ea48326..cf457d5 100755
  
  	totalRateFlag=false;
  	isDimerStyle=false;
-@@ -446,7 +449,6 @@ ReactionClass::~ReactionClass()
+@@ -451,7 +454,6 @@ ReactionClass::~ReactionClass()
  	delete [] contextCountsPerComplex;
  	delete [] deletesWholeComplex;
  	delete [] identicalPopCountCorrection;
@@ -370,7 +374,7 @@ index ea48326..cf457d5 100755
  	connectedReactions.clear();
  }
  
-@@ -590,8 +592,9 @@ bool ReactionClass::isDirectProductMolecule(Molecule *molecule,
+@@ -599,8 +601,9 @@ bool ReactionClass::isDirectProductMolecule(Molecule *molecule,
  		return std::find(directProductMoleculeList.begin(),
  				directProductMoleculeList.end(), molecule) !=
  			directProductMoleculeList.end();
@@ -382,7 +386,7 @@ index ea48326..cf457d5 100755
  }
  
  
-@@ -654,12 +657,14 @@ int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m
+@@ -663,12 +666,14 @@ int ReactionClass::countMatchesInComplex(unsigned int reactantIndex, Molecule *m
  		}
  		return matches;
  	}
@@ -399,7 +403,7 @@ index ea48326..cf457d5 100755
  	return matches;
  }
  
-@@ -694,6 +699,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -703,6 +708,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		}
  	} profileScope(system, rxnId, name);
  
@@ -411,7 +415,7 @@ index ea48326..cf457d5 100755
  	productComponentSizes.clear();
  	productComponentsTruncated = false;
  
-@@ -842,7 +852,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -861,7 +871,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			? profileNow() : ProfileTime();
  		unsigned long long profileObservableMolecules = profileObservables
  			? static_cast<unsigned long long>(products.size()) : 0;
@@ -424,7 +428,7 @@ index ea48326..cf457d5 100755
  
  		// molecule observables..
  		for ( molIter = products.begin(); molIter != products.end(); molIter++ )
-@@ -856,7 +870,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -875,7 +889,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			for ( unsigned int k=0; k<transformationSet->getNreactants(); k++) {
  				// get complexID and check if we've already updated that complex
  				int complexId = mappingSet[k]->get(0)->getMolecule()->getComplexID();
@@ -435,7 +439,7 @@ index ea48326..cf457d5 100755
  					// complex has not been updated, so do it now.
  					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
  					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
-@@ -876,7 +892,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -895,7 +911,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  
  				// get complexID and check if we've already updated that complex
  				int complexId = addmol->getComplexID();
@@ -446,7 +450,7 @@ index ea48326..cf457d5 100755
  					// complex has not been updated, so do it now.
  					c = addmol->getComplex();
  					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
-@@ -918,9 +936,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -938,9 +956,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	if (trackDirectProducts) {
  		indirectMembershipDecisions.clear();
  		if (!directProductsPrepared) {
@@ -457,7 +461,7 @@ index ea48326..cf457d5 100755
  			for (unsigned int msIndex=0; msIndex<n_mappingsets; msIndex++) {
  				MappingSet *ms = mappingSet[msIndex];
  				if (ms==0) continue;
-@@ -928,7 +944,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -948,7 +964,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  					Mapping *mapping = ms->get(mapIndex);
  					if (mapping==0) continue;
  					Molecule *directMol = mapping->getMolecule();
@@ -470,21 +474,24 @@ index ea48326..cf457d5 100755
  				}
  			}
  		}
-@@ -939,10 +959,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -959,12 +979,11 @@ string ReactionClass::fire(double random_A_number, bool track) {
  						isDirectProductMolecule(mol, directProductsPrepared))
  					continue;
  				MoleculeType *mt = mol->getMoleculeType();
 -				if (indirectMembershipDecisions.find(mt) ==
 -						indirectMembershipDecisions.end()) {
 -					indirectMembershipDecisions.emplace(
--							mt, mt->canSkipIndirectMembership(this));
+-							mt,
 +				if (findIndirectMembershipDecision(mt) == 0) {
 +					indirectMembershipDecisions.push_back(
-+							make_pair(mt, mt->canSkipIndirectMembership(this)));
++							make_pair(mt,
+ 							!system->hasSpeciesCompartmentPatterns() &&
+-							mt->canSkipIndirectMembership(this));
++							mt->canSkipIndirectMembership(this)));
  				}
  			}
  		}
-@@ -957,25 +976,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -979,25 +998,29 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// NOTE: this is a brute force approach: check complex of each molecule. there may be a more
  	//  elegant way to do this, but it's tricky to get it right.
  	if (system->isUsingComplex()) {
@@ -519,7 +526,7 @@ index ea48326..cf457d5 100755
  					productComplexMolecules);
  		}
  	}
-@@ -1025,7 +1048,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1047,7 +1070,6 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// Now update reaction membership, functions, and update any DOR Groups
  	//  also, gather a list of typeII dependencies that will require updating
  	typeII_products.clear();
@@ -527,7 +534,7 @@ index ea48326..cf457d5 100755
  	bool profileMembership = profileReaction;
  	ProfileTime profileMembershipStart = profileMembership
  		? profileNow() : ProfileTime();
-@@ -1042,7 +1064,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1064,7 +1086,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		// (do this for alive and dead molecules, since molecule deletion may influence
  		//    the value of a local function)
  		if ( mt->getNumOfTypeIIFunctions() > 0 ) {
@@ -537,7 +544,7 @@ index ea48326..cf457d5 100755
  				typeII_products.push_back( mt );
  		}
  
-@@ -1059,9 +1082,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1081,9 +1104,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			bool directProduct = !trackDirectProducts ||
  					isDirectProductMolecule(mol, directProductsPrepared);
  			if (!directProduct) {
@@ -550,7 +557,7 @@ index ea48326..cf457d5 100755
  					continue;
  			}
  			mol->updateRxnMembership(this, useConnectedUpdate, directProduct);
-@@ -1118,7 +1141,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1143,7 +1166,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			if (canReuseProductComponents) {
  				// State-only rules leave the product components unchanged. Reuse the
  				// component boundaries collected during product preparation.
@@ -559,7 +566,7 @@ index ea48326..cf457d5 100755
  				for (vector<unsigned int>::iterator componentSize = productComponentSizes.begin();
  						componentSize != productComponentSizes.end(); ++componentSize) {
  					list<Molecule*> connectedMols;
-@@ -1151,11 +1174,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1176,11 +1199,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
  			else {
  				// this is the hard way: find a representative molecule from each connected set
  				//  and evaluate TypeII functions on that representative.
@@ -576,7 +583,7 @@ index ea48326..cf457d5 100755
  					if (profileReaction)
  						system->recordProfileLocalFunctionComponentCandidate(!isNewComponent);
  					if ( isNewComponent ) {
-@@ -1166,7 +1192,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1191,7 +1217,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
  							system, PROFILE_CONNECTIVITY_LOCAL_FUNCTION);
  						mol->traverseBondedNeighborhood( connectedMols, ReactionClass::NO_LIMIT );
  						for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
@@ -585,9 +592,9 @@ index ea48326..cf457d5 100755
  
  						// evaluate typeII local functions on this connected set
  						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
-@@ -1196,7 +1222,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 	// created that only holds a value had none (0 -> C(s~0) with
- 	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
+@@ -1223,7 +1249,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 	// Upstream's block here (#175) gives a new molecule its species-scope
+ 	// values only; this gives it the molecule-scope ones too.
  	if (products.size() > productsBeforeAdded) {
 -		list <Molecule *>::iterator added = products.begin();
 +		vector <Molecule *>::iterator added = products.begin();
@@ -595,10 +602,11 @@ index ea48326..cf457d5 100755
  		for ( ; added != products.end(); ++added)
  			if ((*added)->isAlive())
 diff --git a/src/NFcore/templateMolecule.cpp b/src/NFcore/templateMolecule.cpp
-index 2903820..8d9fe89 100644
+index a393fcd8..6ac4ad89 100644
 --- a/src/NFcore/templateMolecule.cpp
 +++ b/src/NFcore/templateMolecule.cpp
-@@ -1,5 +1,7 @@
+@@ -2,6 +2,8 @@
+ #include <functional>
  #include <iostream>
  #include <sstream>
 +#include <deque>
@@ -606,7 +614,7 @@ index 2903820..8d9fe89 100644
  
  #include "templateMolecule.hh"
  #include "compartment.hh"
-@@ -8,6 +10,36 @@ using namespace std;
+@@ -10,6 +12,36 @@ using namespace std;
  using namespace NFcore;
  
  
@@ -643,7 +651,7 @@ index 2903820..8d9fe89 100644
  
  queue <TemplateMolecule *> TemplateMolecule::q;
  queue <int> TemplateMolecule::d;
-@@ -1045,8 +1077,8 @@ bool TemplateMolecule::isSymMapValid()
+@@ -1227,8 +1259,8 @@ bool TemplateMolecule::isSymMapValid()
  //  assumption given in the beginning....
  	//Loop until we've found a valid permutation, or have exhausted all possibilities
  	//Start at the current position equal to zero
@@ -654,7 +662,7 @@ index 2903820..8d9fe89 100644
  
  
  	int counter = 0;
-@@ -1072,7 +1104,7 @@ bool TemplateMolecule::isSymMapValid()
+@@ -1254,7 +1286,7 @@ bool TemplateMolecule::isSymMapValid()
  		}
  
  		//If it is valid, then we can just return true, because we are ok
@@ -663,7 +671,7 @@ index 2903820..8d9fe89 100644
  
  		counter++;
  
-@@ -1091,7 +1123,6 @@ bool TemplateMolecule::isSymMapValid()
+@@ -1273,7 +1305,6 @@ bool TemplateMolecule::isSymMapValid()
  			}
  		} while(true);
  	}
@@ -671,7 +679,18 @@ index 2903820..8d9fe89 100644
  	return foundValid;
  }
  
-@@ -1516,11 +1547,13 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+@@ -1701,8 +1732,8 @@ void TemplateMolecule::mapMolecule(Molecule *m, MappingSet *ms, vector<MappingSe
+ // the matches below it) claimed: the ones in its candidate list, which held
+ // no claim when the list was built.  Claims made by the outer matches stay,
+ // so the outer match cannot hand the same molecule to two pattern molecules.
+-static void releaseMatchesFrom(list <Molecule *> &molList) {
+-	for(list<Molecule*>::iterator it=molList.begin(); it!=molList.end(); ++it) {
++static void releaseMatchesFrom(const vector <Molecule *> &molList) {
++	for(vector<Molecule*>::const_iterator it=molList.begin(); it!=molList.end(); ++it) {
+ 		(*it)->isMatchedTo=0;
+ 	}
+ }
+@@ -1711,11 +1742,13 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
  	//Check connected-to molecules
  	if(n_connectedTo>0) {
  
@@ -688,7 +707,7 @@ index 2903820..8d9fe89 100644
  		bool hasTraversed = false;
  
  		for(int cTo=0; cTo<this->n_connectedTo; cTo++) {
-@@ -1531,7 +1564,9 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+@@ -1726,7 +1759,9 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
  				m->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
  
  				// remove all that are already matched...
@@ -699,7 +718,7 @@ index 2903820..8d9fe89 100644
  
  				hasTraversed = true;
  			}
-@@ -1550,9 +1585,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+@@ -1745,9 +1780,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
  					}
  					
  					if(head) {
@@ -711,8 +730,8 @@ index 2903820..8d9fe89 100644
 +						for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end(); ++clrIt) {
  							(*clrIt)->isMatchedTo=0;
  						}
- 					}
-@@ -1601,9 +1637,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
+ 					} else {
+@@ -1798,9 +1834,10 @@ bool TemplateMolecule::checkConnectedMolecules(Molecule *m, ReactantContainer *r
  					return false;
  				}
  				if(head) {
@@ -724,10 +743,10 @@ index 2903820..8d9fe89 100644
 +					for(vector<Molecule*>::iterator clrIt=clearList.begin(); clrIt!=clearList.end();++clrIt) {
  						(*clrIt)->isMatchedTo=0;
  					}
- 				}
-@@ -1722,8 +1759,9 @@ bool TemplateMolecule::compare(Molecule *m, ReactantContainer *rc, MappingSet *m
+ 				} else {
+@@ -1971,8 +2008,9 @@ bool TemplateMolecule::compareImpl(Molecule *m, ReactantContainer *rc, MappingSe
  	if(holdMolClearToEnd) {
- 		if(head) {
+ 		if(isRealHead) {
  			// clear out anything that is dangling
 -			list <Molecule *> molList;
 -			list <Molecule *>::iterator molIter;
@@ -738,10 +757,10 @@ index 2903820..8d9fe89 100644
  			for(molIter=molList.begin(); molIter!=molList.end();molIter++) {
  				(*molIter)->isMatchedTo=0;
 diff --git a/src/NFcore/templateMolecule.hh b/src/NFcore/templateMolecule.hh
-index be3a856..cd84cfe 100644
+index 4506e375..83091548 100644
 --- a/src/NFcore/templateMolecule.hh
 +++ b/src/NFcore/templateMolecule.hh
-@@ -265,6 +265,7 @@ namespace NFcore
+@@ -299,6 +299,7 @@ namespace NFcore
  		string *symBondPartnerCompName;
  		int *symBondPartnerCompIndex;
  		vector < vector <int> > canBeMappedTo; //might want to change this to a 2d array for memory/speed?
@@ -750,10 +769,10 @@ index be3a856..cd84cfe 100644
  		vector <bool> symCompMayFork; //see findSymCompForks()
  
 diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
-index e95875b..8778ca0 100644
+index f59ebd1c..07ffce70 100644
 --- a/src/NFreactions/transformations/transformationSet.cpp
 +++ b/src/NFreactions/transformations/transformationSet.cpp
-@@ -6,6 +6,9 @@
+@@ -8,6 +8,9 @@
  
  using namespace NFcore;
  
@@ -763,7 +782,7 @@ index e95875b..8778ca0 100644
  namespace {
  Compartment *selectReactionCompartment(MappingSet **mappingSets,
  		unsigned int nReactants, bool &compatible)
-@@ -661,23 +664,20 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+@@ -668,23 +671,20 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
  	// recognized as genuinely separating its products: each individual bond may
  	// leave the partners connected, while removing all of them does not.
  
@@ -794,7 +813,7 @@ index e95875b..8778ca0 100644
  
  		// Check if we reached mol1
  		if (current == mol1) {
-@@ -709,7 +709,6 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+@@ -716,7 +716,6 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
  					// Haven't visited this neighbor yet
  					neighbor->setVisitedMolecule(true);
  					visited.push_back(neighbor);
@@ -802,7 +821,7 @@ index e95875b..8778ca0 100644
  				}
  			}
  		}
-@@ -723,16 +722,16 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
+@@ -730,16 +729,16 @@ bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
  				if (neighbor != 0 && !neighbor->getVisitedMolecule()) {
  					neighbor->setVisitedMolecule(true);
  					visited.push_back(neighbor);
@@ -822,7 +841,7 @@ index e95875b..8778ca0 100644
  
  	// Return whether mol1 is reachable from mol2 when excluding the bond
  	return found;
-@@ -909,10 +908,15 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
+@@ -916,10 +915,15 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
  	// Bonds the rule adds are walked as if already in place, so that a rule
  	// which moves a bond from one pair of sites to another is judged on the
  	// graph it leaves behind.
@@ -842,7 +861,7 @@ index e95875b..8778ca0 100644
  	// With the molecules placed in their product patterns (a rule with several,
  	// read with its Map), every "+" and "." is tested on the placed molecules
  	// below, and the pairs here are not needed.
-@@ -1011,7 +1015,8 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
+@@ -1018,7 +1022,8 @@ bool TransformationSet::deletedBondsMatchProducts( MappingSet ** mappingSets )
  	// must stay connected.
  	if ( !deletedMoleculeLinks.empty() )
  	{
@@ -852,7 +871,7 @@ index e95875b..8778ca0 100644
  		for ( unsigned int i = 0; i < deletedMoleculeLinks.size(); ++i )
  		{
  			const DeletedMoleculeLink & link = deletedMoleculeLinks[i];
-@@ -1265,7 +1270,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+@@ -1418,7 +1423,7 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
  
  
  bool TransformationSet::getListOfProducts(
@@ -861,7 +880,7 @@ index e95875b..8778ca0 100644
  		vector <unsigned int> *componentSizes, bool *componentsTruncated)
  {
  	System *profileSystem = 0;
-@@ -1278,8 +1283,12 @@ bool TransformationSet::getListOfProducts(
+@@ -1431,8 +1436,12 @@ bool TransformationSet::getListOfProducts(
  	unsigned long long productsBefore = profile
  		? static_cast<unsigned long long>(products.size()) : 0;
  	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
@@ -876,7 +895,7 @@ index e95875b..8778ca0 100644
  	for(unsigned int r=0; r<n_reactants; r++)
  	{
  		// if we are deleting the entire complex, we don't have to track molecules in this complex
-@@ -1306,11 +1315,9 @@ bool TransformationSet::getListOfProducts(
+@@ -1459,11 +1468,9 @@ bool TransformationSet::getListOfProducts(
  			Molecule * molecule = mappingSets[r]->get(0)->getMolecule();
  
  			// is this molecule already on the product list?
@@ -890,7 +909,7 @@ index e95875b..8778ca0 100644
  				bool traversalTruncated = molecule->traverseBondedNeighborhood(
  						products, traversalLimit);
  				if (traversalTruncated && componentsTruncated != 0)
-@@ -1320,12 +1327,16 @@ bool TransformationSet::getListOfProducts(
+@@ -1473,12 +1480,16 @@ bool TransformationSet::getListOfProducts(
  				// checks are off (-no-bscb), and when each match lies beyond the
  				// other's traversal limit, the two neighborhoods overlap. A molecule
  				// listed twice is added to the Molecules observables twice:
@@ -912,7 +931,7 @@ index e95875b..8778ca0 100644
  				if (componentSizes != 0)
  					componentSizes->push_back(
  						static_cast<unsigned int>(products.size() - productsBeforeTraversal));
-@@ -1349,10 +1360,10 @@ bool TransformationSet::getListOfProducts(
+@@ -1502,10 +1513,10 @@ bool TransformationSet::getListOfProducts(
  		Molecule * molecule = addmol->get_population_pointer();
  
  		// is this molecule already on the product list?
@@ -925,7 +944,7 @@ index e95875b..8778ca0 100644
  			if (componentSizes != 0)
  				componentSizes->push_back(1);
  		}
-@@ -1374,7 +1385,7 @@ Molecule * TransformationSet::getPopulationPointer( unsigned int r ) const
+@@ -1527,7 +1538,7 @@ Molecule * TransformationSet::getPopulationPointer( unsigned int r ) const
  		    : NULL;
  }
  
@@ -934,7 +953,7 @@ index e95875b..8778ca0 100644
  {
  	System *profileSystem = 0;
  	if (n_reactants > 0 && reactants[0] != 0 &&
-@@ -1389,10 +1400,12 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
+@@ -1542,10 +1553,12 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
  			profileSystem->recordProfileProductCollection(0.0, 0);
  		return true;
  	}
@@ -949,7 +968,7 @@ index e95875b..8778ca0 100644
  	for (unsigned int r=n_reactants; r<getNmappingSets(); r++)
  	{
  		//For each of the molecules that we possibly affect, traverse the neighborhood
-@@ -1403,10 +1416,10 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
+@@ -1556,10 +1569,10 @@ bool TransformationSet::getListOfAddedMolecules(MappingSet **mappingSets, list <
  		if ( molecule->isPopulationType() ) continue;
  
  		// Is the molecule already in the products list?  If not, add to list.
@@ -962,7 +981,7 @@ index e95875b..8778ca0 100644
  			// NOTE: we don't need to traverse neighbors. All new molecules will be put in this
  			//  list separately and old molecules that bind to new molecules will be traversed elsewhere
  		}
-@@ -1727,7 +1740,7 @@ void TransformationSet::addIncludeProduct(int productIndex, TemplateMolecule *pa
+@@ -1893,7 +1906,7 @@ void TransformationSet::addIncludeProduct(int productIndex, TemplateMolecule *pa
  	productFilters.push_back(pf);
  }
  
@@ -972,10 +991,10 @@ index e95875b..8778ca0 100644
  
  	// Collect unique complexes from the product molecule list
 diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
-index c225778..25755ec 100644
+index a95d1a50..df9a536f 100644
 --- a/src/NFreactions/transformations/transformationSet.hh
 +++ b/src/NFreactions/transformations/transformationSet.hh
-@@ -319,7 +319,7 @@ namespace NFcore
+@@ -321,7 +321,7 @@ namespace NFcore
  				will explore down one level of bonds, and so on.
  				@author Michael Sneddon
  			*/
@@ -984,7 +1003,7 @@ index c225778..25755ec 100644
  					int traversalLimit, vector <unsigned int> *componentSizes = 0,
  					bool *componentsTruncated = 0);
  
-@@ -328,7 +328,7 @@ namespace NFcore
+@@ -330,7 +330,7 @@ namespace NFcore
  				gathers all the newly added molecules.
  				@author JustinHogg
  			*/
@@ -993,7 +1012,7 @@ index c225778..25755ec 100644
  
  			/*!
  				Called by reaction class to determine if the rate of a rule must be adjusted to
-@@ -413,7 +413,7 @@ namespace NFcore
+@@ -421,7 +421,7 @@ namespace NFcore
  			void addExcludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
  			void addIncludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
  			bool hasProductFilters() const { return !productFilters.empty(); }
@@ -1002,7 +1021,7 @@ index c225778..25755ec 100644
  
  		protected:
  			bool addBindingTransformImpl(TemplateMolecule *t1, string bSiteName1, TemplateMolecule *t2, string bSiteName2, bool isNewMolecule);
-@@ -556,10 +556,22 @@ namespace NFcore
+@@ -566,10 +566,22 @@ namespace NFcore
  			std::vector< ProductPlacement > untouchedPlacements;
  
  			/*! Kept between calls of placedMoleculesMatchProducts(), so that it

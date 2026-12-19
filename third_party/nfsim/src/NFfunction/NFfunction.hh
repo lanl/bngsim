@@ -446,6 +446,27 @@ namespace NFcore {
 				/* argScope[a] is the scope (LocalFunction::SPECIES or MOLECULE) the
 				 * rule reads argument a with. */
 				void addTypeIMoleculeDependency(MoleculeType *mt, const int *argScope);
+				/* bngsim: whether the value can change with no reaction on the
+				 * molecule, as it reads a count through a global function or a
+				 * table counter, here or in a function it calls. */
+				bool readsChangingGlobal() const;
+				/* bngsim: mark the local functions it reads, here and in the
+				 * functions it calls with arguments, for the refresh; false if
+				 * there are none. */
+				bool markLocalFunctionsForRefresh();
+				/* bngsim: mark the counts it reads outside its arguments, here and
+				 * in the functions it calls, as read by a local function. */
+				void markCountsReadForRefresh(System *s);
+				/* bngsim: whether it reads a local function, here or in a
+				 * function it calls with arguments, the calls that
+				 * markLocalFunctionsForRefresh follows.  A function called with
+				 * no arguments has no molecule to evaluate one on. */
+				bool readsLocalFunction() const;
+				/* bngsim: throw if a call chain from this function comes back to
+				 * a function on it; path holds the functions above this one, and
+				 * checked the functions whose calls are known to end. */
+				void refuseCallCycle(vector <const CompositeFunction *> &path,
+						set <const CompositeFunction *> &checked) const;
 
 				// AS-2021
 				void fileUpdate();
@@ -491,6 +512,21 @@ namespace NFcore {
 				string * gfNames;
 				GlobalFunction ** gfs;
 				double * gfValues;
+
+				//referenced zero-argument composite functions
+				int n_cfs;
+				string * cfNames;
+				CompositeFunction ** cfs;
+				double * cfValues;
+
+				//referenced argument-taking composite functions (e.g. f(x) calling g(x))
+				struct RefComposite {
+					CompositeFunction *cf;
+					string refName;
+					vector<int> scopes;
+					double value;
+				};
+				vector<RefComposite> refCfs;
 
 				//stores list of all local functions
 				int n_lfs;

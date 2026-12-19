@@ -1,30 +1,32 @@
 """GH #1067, #519: NFsim refuses a compartment model.
 
 NFsim's compartment support ran compartment models wrong with no error, in ways
-a narrower check kept missing. The vendored NFsim now carries upstream's fixes
-for every case GH #1067 listed (RuleWorld/nfsim#106, #108, #109, #110), and
+a narrower check kept missing. The vendored NFsim carries upstream's fixes for
+every case GH #1067 listed (RuleWorld/nfsim#106, #108, #109, #110), and
 BioNetGen 2.9.4 writes NumberPerQuantityUnit into the XML
-(RuleWorld/bionetgen#348). Each of those cases agrees with BNG's network on
-1c45c85, but NFsim still runs other compartment models wrong
-(test_what_the_compartment_refusal_keeps_out):
+(RuleWorld/bionetgen#348). On 1c45c85 NFsim still ran other compartment models
+wrong:
 
-* a species-level compartment on a pattern (``@PM:L().R()``) is read as the
+* a species-level compartment on a pattern (``@PM:L().R()``) was read as the
   compartment of every molecule, so on a complex that spans a membrane NFsim
-  counts the wrong species, and a rule written with such a prefix never fires;
-* species transport (``@PM:R() -> @EM:R()``) leaves a bound partner in the old
-  compartment, and molecule transport moves a molecule bound to one in a
+  counted the wrong species, and a rule written with such a prefix never fired;
+* species transport (``@PM:R() -> @EM:R()``) left a bound partner in the old
+  compartment, and molecule transport moved a molecule bound to one in a
   compartment its new one does not touch, which BNG does not;
-* NumberPerQuantityUnit multiplies zero-order synthesis, which BNG's network
+* NumberPerQuantityUnit multiplied zero-order synthesis, which BNG's network
   does not do;
-* zero-order synthesis into two compartments runs at one compartment's volume,
+* zero-order synthesis into two compartments ran at one compartment's volume,
   where BNG applies none.
 
 Reported upstream as RuleWorld/nfsim#184 (the first two) and
-RuleWorld/nfsim#185 (the last two).
+RuleWorld/nfsim#185 (the last two), both fixed in v2.0.2: with the refusal
+lifted, the vendored NFsim runs each of those cases as BNG's network does
+(test_with_the_refusal_lifted_nfsim_runs_these_as_bng_does).
 
-So NfsimSession and Simulator(method='nf') still refuse every model that
-declares compartments, naming them. #854's zero-order volume refresh is still
-tested through the core NfsimSimulator (test_nfsim_session.py,
+NfsimSession and Simulator(method='nf') still refuse every model that declares
+compartments, naming them, until a change of its own lifts the refusal after
+the checks scripts/NFSIM_VENDORING.md lists. #854's zero-order volume refresh is
+still tested through the core NfsimSimulator (test_nfsim_session.py,
 test_nfsim_rate_refresh.py).
 """
 
@@ -87,22 +89,24 @@ def test_a_model_without_compartments_runs():
     bngsim.NfsimSession(str(xml)).destroy()
 
 
-def test_what_the_compartment_refusal_keeps_out(monkeypatch):
-    """With the refusal lifted, the vendored NFsim still runs these models wrong,
-    each against BNG's network (the fixtures' headers give both sides):
+def test_with_the_refusal_lifted_nfsim_runs_these_as_bng_does(monkeypatch):
+    """With the refusal lifted, the vendored NFsim runs each of these models as
+    BNG's network does (the fixtures' headers give both sides). On 1c45c85 it
+    ran each one wrong:
 
-    * L in EC bound to R on PM is a PM species. NFsim counts it 0 under
-      ``@PM:L().R()`` and ``@PM:L()``, and 200 under ``@EC:L()``; BNG counts 200,
-      200 and 0. ``@PM:L(r!1).R(l!1) -> ...`` never fires (LR 3.7 at t = 20 on
-      BNG's network).
-    * ``@PM:R() -> @EM:R()`` leaves the bound L in EC, where BNG takes it into EN
-      (L in EN equals R in EM); ``Q()@PM -> Q()@EM`` moves a Q bound to K in EC,
-      a reaction BNG rejects (Q in EM stays 0).
-    * NumberPerQuantityUnit 3 triples zero-order synthesis (BNG: A 100 at t = 10).
-    * Zero-order synthesis into EC and CP runs at EC's volume, 4 (BNG: C 25).
+    * L in EC bound to R on PM is a PM species. BNG counts 200 under
+      ``@PM:L().R()`` and ``@PM:L()``, and 0 under ``@EC:L()``; NFsim counted
+      0, 0 and 200, and ``@PM:L(r!1).R(l!1) -> ...`` never fired (LR 3.7 at
+      t = 20 on BNG's network, 200 on NFsim).
+    * ``@PM:R() -> @EM:R()`` takes the bound L into EN (L in EN equals R in
+      EM), where NFsim left it in EC; BNG rejects ``Q()@PM -> Q()@EM`` for a Q
+      bound to K in EC (Q in EM stays 0), where NFsim moved it.
+    * NumberPerQuantityUnit 3 leaves zero-order synthesis at its rate (A 100 at
+      t = 10), where NFsim tripled it.
+    * Zero-order synthesis into EC and CP runs with no volume (C 25), where
+      NFsim applied EC's, 4.
 
-    When this fails, run NFsim against BNG's network on these fixtures and on
-    #1067's cases (scripts/NFSIM_VENDORING.md): the refusal may go."""
+    When this fails, a refresh has brought one of those faults back."""
     monkeypatch.setattr(checks, "refuse_nfsim_compartments", lambda _: None)
 
     def counts(name: str, seed: int, t_end: float) -> dict[str, float]:
@@ -113,19 +117,24 @@ def test_what_the_compartment_refusal_keeps_out(monkeypatch):
             return dict(zip(s.get_observable_names(), s.get_observable_values(), strict=True))
 
     prefix = counts("compartment_species_prefix", 1, 0.0)
-    assert (prefix["SLRpm"], prefix["MLpm"], prefix["SLec"]) == (0, 0, 200)  # BNG: 200, 200, 0
-    assert counts("compartment_species_prefix", 1, 20.0)["LR"] == 200  # BNG: 3.7
+    assert (prefix["SLRpm"], prefix["MLpm"], prefix["SLec"]) == (200, 200, 0)
 
-    moved = counts("compartment_transport_bound", 1, 20.0)
-    assert moved["Len"] == 0 < moved["Rem"]  # BNG: Len == Rem
-    assert moved["Qem"] > 0  # BNG: 0
+    # Counts at t = 10 or 20: the mean of three seeds, within 5 SE of BNG's
+    # value, each count taken as Poisson.
+    def mean(name: str, obs: str, t_end: float) -> float:
+        return float(np.mean([counts(name, seed, t_end)[obs] for seed in (1, 2, 3)]))
 
-    # Poisson counts at t = 10: the mean of three seeds, within 5 SE of NFsim's rate.
-    def mean(name: str, obs: str) -> float:
-        return float(np.mean([counts(name, seed, 10.0)[obs] for seed in (1, 2, 3)]))
+    assert mean("compartment_species_prefix", "LR", 20.0) == pytest.approx(
+        3.7, abs=5 * math.sqrt(3.7 / 3)
+    )
 
-    for name, obs, nfsim in (
-        ("compartment_npqu_zero_order", "Aec", 300.0),  # BNG: 100
-        ("compartment_synthesis_two_compartments", "Cec", 100.0),  # BNG: 25
+    for seed in (1, 2, 3):
+        moved = counts("compartment_transport_bound", seed, 20.0)
+        assert moved["Len"] == moved["Rem"] > 0
+        assert moved["Qem"] == 0
+
+    for name, obs, bng in (
+        ("compartment_npqu_zero_order", "Aec", 100.0),
+        ("compartment_synthesis_two_compartments", "Cec", 25.0),
     ):
-        assert mean(name, obs) == pytest.approx(nfsim, abs=5 * math.sqrt(nfsim / 3))
+        assert mean(name, obs, 10.0) == pytest.approx(bng, abs=5 * math.sqrt(bng / 3))

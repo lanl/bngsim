@@ -1,0 +1,28 @@
+# A chain of ten P with an R at each end, so the rule act counts one complex
+# until brk splits the chain in the middle, five bonds from either R, and two
+# after.  NFsim's traversal limit is 3 here: the matches a firing may change are
+# looked for within two bonds of the molecules it changed, so the split does not
+# reach act's matches.  Before NFsim v2.0.2 act's count went on reading one
+# complex until act next fired.
+begin model
+begin parameters
+  k_break 100
+  k_act   0.1
+end parameters
+begin molecule types
+  R(p)
+  P(l,r,x,t~a~b)
+  Y()
+end molecule types
+begin seed species
+  R(p!20).P(l,r!1,x!20,t~a).P(l!1,r!2,x,t~a).P(l!2,r!3,x,t~a).P(l!3,r!4,x,t~a).P(l!4,r!5,x,t~b).P(l!5,r!6,x,t~a).P(l!6,r!7,x,t~a).P(l!7,r!8,x,t~a).P(l!8,r!9,x,t~a).P(l!9,r,x!21,t~a).R(p!21) 1
+end seed species
+begin observables
+  Molecules Yn Y()
+end observables
+begin reaction rules
+  brk: P(r!1,t~b).P(l!1) -> P(r,t~b) + P(l) k_break
+  act: R(p!+) -> R(p!+) + Y() k_act
+end reaction rules
+end model
+writeXML()

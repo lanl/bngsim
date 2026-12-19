@@ -2,6 +2,8 @@
 #include "transformation.hh"
 #include "../../NFcore/compartment.hh"
 #include <queue>
+#include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 using namespace NFcore;
@@ -22,7 +24,7 @@ Compartment *selectReactionCompartment(MappingSet **mappingSets,
 		Mapping *mapping = set && set->getNumOfMappings() > 0 ? set->get(0) : NULL;
 		Molecule *molecule = mapping ? mapping->getMolecule() : NULL;
 		if (!molecule) { compatible = false; return NULL; }
-		Compartment *compartment = molecule->getCompartment();
+		Compartment *compartment = molecule->getSpeciesCompartment();
 		if (!compartment) missingCompartment = true;
 		else if (compartment->getSpatialDimensions() == 3) volumes.push_back(compartment);
 		else if (compartment->getSpatialDimensions() == 2) surfaces.push_back(compartment);
@@ -53,6 +55,7 @@ void TransformationSet::initCommon()
 	this->topologyChanging = false;
 	this->changesComplexMembership = false;
 	this->hasProductSideCheck = false;
+	this->hasMoveTransform = false;
 	this->productsCannotForm = false;
 
 	// complex bookkeeping is off by default
@@ -547,7 +550,9 @@ bool TransformationSet::addUntouchedReactantPlacement(TemplateMolecule *t, int p
 	return true;
 }
 
-bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected)
+bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected,
+		bool isSpeciesTransport, Compartment *sourceCompartment,
+		bool flipOrientation, System *system)
 {
 	if(finalized) { cerr<<"TransformationSet cannot add another transformation once it has been finalized!"<<endl; exit(1); }
 	int reactantIndex = find(t);
@@ -557,7 +562,7 @@ bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bo
 	}
 
 	std::vector<int> excludedMappingIndices;
-	if (moveConnected) {
+	if (moveConnected && !isSpeciesTransport) {
 		std::vector<TemplateMolecule *> patternMolecules;
 		TemplateMolecule::traverse(reactants[reactantIndex], patternMolecules,
 				TemplateMolecule::FIND_ALL);
@@ -574,8 +579,10 @@ bool TransformationSet::addMoveTransform(TemplateMolecule *t, Compartment *c, bo
 		}
 	}
 	Transformation *transformation = new MoveTransformation(
-			c, t, moveConnected, reactantIndex, excludedMappingIndices);
+			c, t, moveConnected, reactantIndex, excludedMappingIndices,
+			isSpeciesTransport, sourceCompartment, flipOrientation, system);
 	transformations[reactantIndex].push_back(transformation);
+	hasMoveTransform = true;
 
 	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
 	t->addMapGenerator(mg);
@@ -1186,6 +1193,150 @@ bool TransformationSet::placedMoleculesMatchProducts( MappingSet ** mappingSets,
 }
 
 
+bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mappingSets ) const
+{
+	if (!hasMoveTransform || !mappingSets) return true;
+
+	std::unordered_map<Molecule *, Compartment *> postComp;
+	std::vector<Molecule *> seedMolecules;
+	std::unordered_set<Molecule *> deletedMols;
+	std::set<std::pair<Molecule *, int> > brokenSites;
+	std::unordered_map<Molecule *, std::vector<Molecule *> > addedAdj;
+
+	for (unsigned int r = 0; r < n_reactants; ++r) {
+		if (!mappingSets[r]) continue;
+		for (unsigned int t = 0; t < transformations[r].size(); ++t) {
+			Transformation *transform = transformations[r].at(t);
+			int type = transform->getType();
+			if (type == (int)TransformationFactory::MOVE) {
+				Mapping *mapping = mappingSets[r]->get(t);
+				if (!mapping || !mapping->getMolecule()) continue;
+				Molecule *primaryMol = mapping->getMolecule();
+				MoveTransformation *mt = static_cast<MoveTransformation *>(transform);
+				if (mt->isSpeciesTransportMove()) {
+					Compartment *actualSource = primaryMol->getSpeciesCompartment();
+					list<Molecule *> members;
+					Molecule::breadthFirstSearch(members, primaryMol, 1000000);
+					for (Molecule *mol : members) {
+						Compartment *mapped = NULL;
+						if (!mt->mapSpeciesMoleculeCompartment(mol, actualSource, mapped)) {
+							return false;
+						}
+						postComp[mol] = mapped;
+						seedMolecules.push_back(mol);
+					}
+				} else {
+					postComp[primaryMol] = mt->getNewCompartment();
+					seedMolecules.push_back(primaryMol);
+					if (mt->isMoveConnected()) {
+						Compartment *srcComp = primaryMol->getCompartment();
+						list<Molecule *> members;
+						Molecule::breadthFirstSearch(members, primaryMol, 1000000);
+						for (Molecule *mol : members) {
+							if (mol != primaryMol && !mt->isExcludedMolecule(mol, mappingSets) &&
+									mol->getCompartment() == srcComp) {
+								postComp[mol] = mt->getNewCompartment();
+								seedMolecules.push_back(mol);
+							}
+						}
+					}
+				}
+			} else if (type == (int)TransformationFactory::REMOVE) {
+				Mapping *mapping = mappingSets[r]->get(t);
+				if (!mapping || !mapping->getMolecule()) continue;
+				Molecule *mol = mapping->getMolecule();
+				if (transform->getRemovalType() == (int)TransformationFactory::COMPLETE_SPECIES_REMOVAL) {
+					list<Molecule *> members;
+					Molecule::breadthFirstSearch(members, mol, 1000000);
+					for (Molecule *m : members) deletedMols.insert(m);
+				} else {
+					deletedMols.insert(mol);
+				}
+			} else if (type == (int)TransformationFactory::UNBINDING) {
+				Mapping *mapping = mappingSets[r]->get(t);
+				if (!mapping || !mapping->getMolecule()) continue;
+				Molecule *mol = mapping->getMolecule();
+				int compIdx = static_cast<UnbindingTransform *>(transform)->getComponentIndex();
+				if (mol->isBindingSiteBonded(compIdx)) {
+					Molecule *partner = mol->getBondedMolecule(compIdx);
+					int partnerIdx = mol->getBondedMoleculeBindingSiteIndex(compIdx);
+					brokenSites.insert(std::make_pair(mol, compIdx));
+					if (partner) brokenSites.insert(std::make_pair(partner, partnerIdx));
+				}
+			} else if (type == (int)TransformationFactory::BINDING) {
+				BindingTransform *bt = static_cast<BindingTransform *>(transform);
+				int otherR = bt->getOtherReactantIndex();
+				if (otherR < 0 || otherR >= (int)n_reactants || !mappingSets[otherR]) continue;
+				Mapping *m1 = mappingSets[r]->get(t);
+				Mapping *m2 = mappingSets[otherR]->get(bt->getOtherMappingIndex());
+				if (m1 && m2 && m1->getMolecule() && m2->getMolecule()) {
+					addedAdj[m1->getMolecule()].push_back(m2->getMolecule());
+					addedAdj[m2->getMolecule()].push_back(m1->getMolecule());
+				}
+			}
+		}
+	}
+
+	std::unordered_set<Molecule *> checked;
+	for (Molecule *seed : seedMolecules) {
+		if (!seed || deletedMols.count(seed) || checked.count(seed)) continue;
+		std::vector<Molecule *> queue;
+		queue.push_back(seed);
+		checked.insert(seed);
+
+		bool hasNull = false;
+		Compartment *surface = NULL;
+		std::vector<Compartment *> volumes;
+
+		for (size_t head = 0; head < queue.size(); ++head) {
+			Molecule *cur = queue[head];
+			auto it = postComp.find(cur);
+			Compartment *c = (it != postComp.end()) ? it->second : cur->getCompartment();
+			if (c == NULL) {
+				hasNull = true;
+			} else if (c->getSpatialDimensions() == 2) {
+				if (surface != NULL && surface != c) return false;
+				surface = c;
+			} else if (c->getSpatialDimensions() == 3) {
+				volumes.push_back(c);
+			} else {
+				return false;
+			}
+
+			int numComps = cur->getMoleculeType()->getNumOfComponents();
+			for (int ci = 0; ci < numComps; ++ci) {
+				if (brokenSites.count(std::make_pair(cur, ci))) continue;
+				if (!cur->isBindingSiteBonded(ci)) continue;
+				Molecule *partner = cur->getBondedMolecule(ci);
+				if (partner && !deletedMols.count(partner) && checked.insert(partner).second) {
+					queue.push_back(partner);
+				}
+			}
+			auto adjIt = addedAdj.find(cur);
+			if (adjIt != addedAdj.end()) {
+				for (Molecule *partner : adjIt->second) {
+					if (partner && !deletedMols.count(partner) && checked.insert(partner).second) {
+						queue.push_back(partner);
+					}
+				}
+			}
+		}
+
+		if (hasNull && (surface != NULL || !volumes.empty())) return false;
+		if (surface != NULL) {
+			for (Compartment *v : volumes) {
+				if (!surface->adjacent(v)) return false;
+			}
+		} else if (!volumes.empty()) {
+			for (Compartment *v : volumes) {
+				if (v != volumes[0]) return false;
+			}
+		}
+	}
+
+	return true;
+}
+
 bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
 {
 	// A rule that writes molecules into one product pattern without ever
@@ -1203,6 +1354,8 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
 		selectReactionCompartment(mappingSets, n_reactants, compatibleCompartment);
 		if (!compatibleCompartment) return false;
 	}
+	if (hasMoveTransform && !checkTransportCompartmentTopology(mappingSets))
+		return false;
 	if ( n_reactants < 2 )
 	{	// unimolecular, so there's nothing to check on the reactant side.
 		// HOWEVER: if the rule deletes a bond and writes "+" between the two
@@ -1593,9 +1746,11 @@ bool TransformationSet::hasMoveConnectedTransform() const {
 	for (unsigned int r=0; r<n_reactants; r++) {
 		for (unsigned int i=0; i<transformations[r].size(); i++) {
 			Transformation *transfn = transformations[r].at(i);
-			if (transfn->getType() == (int)TransformationFactory::MOVE &&
-					static_cast<MoveTransformation *>(transfn)->isMoveConnected())
-				return true;
+			if (transfn->getType() == (int)TransformationFactory::MOVE) {
+				MoveTransformation *mt = static_cast<MoveTransformation *>(transfn);
+				if (mt->isMoveConnected() || mt->isSpeciesTransportMove())
+					return true;
+			}
 		}
 	}
 	return false;
@@ -1692,6 +1847,17 @@ void TransformationSet::addIncludeReactant(int reactantIndex, TemplateMolecule *
 	rf.isExclude = false;
 	rf.parsedTemplates = parsedTemplates;
 	reactantFilters.push_back(rf);
+}
+
+bool TransformationSet::copyReactantFiltersFrom(const TransformationSet *other, const vector<int> &newIndexOf) {
+	for (const auto &rf : other->reactantFilters) {
+		if (rf.reactantIndex < 0 || rf.reactantIndex >= (int)newIndexOf.size() || newIndexOf[rf.reactantIndex] < 0)
+			return false;
+		ReactantFilter copy = rf;
+		copy.reactantIndex = newIndexOf[rf.reactantIndex];
+		reactantFilters.push_back(copy);
+	}
+	return true;
 }
 
 bool TransformationSet::checkReactantFilters(int reactantIndex, Molecule *mol) const {

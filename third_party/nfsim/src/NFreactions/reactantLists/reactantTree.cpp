@@ -19,6 +19,10 @@ ReactantTree::ReactantTree(
 		System *system)
 {
 	this->anyMultiMoleculeComplex = false;
+	this->distinctAtTopologyGen = 0;
+	this->rootType = 0;
+	if (ts != 0 && ts->getTemplateMolecule(reactantIndex) != 0)
+		this->rootType = ts->getTemplateMolecule(reactantIndex)->getMoleculeType();
 
 	//First set basic properties of the tree
 	this->reactantIndex=reactantIndex;
@@ -86,6 +90,10 @@ ReactantTree::ReactantTree(
 	this->singleMappingFastPath = false;
 	this->singleMappingId = 0;
 	this->singleMappingRateFactor = 0.0;
+	this->mutationGen = 1;
+	this->cachedDistinctComplexCount = -1;
+	this->cachedDistinctComplexMutationGen = 0;
+	this->cachedDistinctComplexTopologyGen = 0;
 
 }
 
@@ -243,6 +251,7 @@ MappingSet * ReactantTree::pushNextAvailableMappingSet()
 	}
 
 	n_mappingSets++;
+	++mutationGen;
 	return mappingSets[n_mappingSets-1];
 }
 
@@ -316,6 +325,7 @@ void ReactantTree::popLastMappingSet() {
 	unsigned int clone = mappingSets[n_mappingSets-1]->getClonedMapping();
 	mappingSets[n_mappingSets-1]->clear();
 	n_mappingSets--;
+	++mutationGen;
 
 	if(clone!=MappingSet::NO_CLONE) {
 		this->removeMappingSet(clone);
@@ -428,6 +438,7 @@ void ReactantTree::removeMappingSet(unsigned int mappingSetId)
 
 	//Remember to mark the removal on our counter...
 	n_mappingSets--;
+	++mutationGen;
 
 	//Remove all the clones as well
 	if(clone!=MappingSet::NO_CLONE) {
@@ -701,4 +712,27 @@ unsigned int ReactantTree::navigateAndInsertTree(unsigned int firstTreeIndex, in
 	}
 
 	return cn;
+}
+
+void ReactantTree::markMayShareComplexes()
+{
+	// with a System, mayShareComplexes() sees each merge that matters itself
+	if (system == 0) anyMultiMoleculeComplex = true;
+}
+
+bool ReactantTree::mayShareComplexes() const
+{
+	if (anyMultiMoleculeComplex) return true;
+	if (system == 0) return false;
+	uint64_t mergedAt = rootType != 0
+		? rootType->getLastMergeTopologyGeneration()
+		: system->getComplexTopologyGeneration();
+	return mergedAt > distinctAtTopologyGen;
+}
+
+void ReactantTree::noteDistinctComplexes(uint64_t topoGen)
+{
+	if (system == 0) return;
+	anyMultiMoleculeComplex = false;
+	distinctAtTopologyGen = topoGen;
 }

@@ -47,6 +47,8 @@ System::System(string name)
 	allComplexes.setUseComplex( false );
 
 	this->numberPerQuantityUnit = 0.0;
+	this->hasSpeciesCompartmentPatternsFlag = false;
+	this->hasSurfaceCompartmentFlag = false;
 
 	this->outputGlobalFunctionValues=false;
 	this->globalMoleculeLimit = 100000;
@@ -84,6 +86,8 @@ System::System(string name, bool useComplex)
 	allComplexes.setUseComplex( useComplex );
 
 	this->numberPerQuantityUnit = 0.0;
+	this->hasSpeciesCompartmentPatternsFlag = false;
+	this->hasSurfaceCompartmentFlag = false;
 
 	this->outputGlobalFunctionValues=false;
 	this->globalMoleculeLimit = 100000;
@@ -120,6 +124,8 @@ System::System(string name, bool useComplex, int globalMoleculeLimit)
 	allComplexes.setUseComplex( useComplex );
 
 	this->numberPerQuantityUnit = 0.0;
+	this->hasSpeciesCompartmentPatternsFlag = false;
+	this->hasSurfaceCompartmentFlag = false;
 
 	this->globalMoleculeLimit=globalMoleculeLimit;
 	this->outputGlobalFunctionValues=false;
@@ -651,6 +657,21 @@ Compartment * System::getCompartment(string id) const
 	return NULL;
 }
 
+Compartment * System::getInsideCompartment(Compartment *surface) const
+{
+	if (surface == NULL) return NULL;
+	Compartment *inside = NULL;
+	for (map<string, Compartment*>::const_iterator it = compartments.begin();
+			it != compartments.end(); ++it) {
+		Compartment *c = it->second;
+		if (c != NULL && c->getParent() == surface && c->getSpatialDimensions() == 3) {
+			if (inside != NULL) return NULL;
+			inside = c;
+		}
+	}
+	return inside;
+}
+
 bool System::hasStaticUnitSizedCompartments() const {
 	if (numberPerQuantityUnit > 0.0 && numberPerQuantityUnit != 1.0) return false;
 	for (map<string, Compartment*>::const_iterator it = compartments.begin(); it != compartments.end(); ++it) {
@@ -665,6 +686,7 @@ void System::addCompartment(Compartment* comp)
 {
 	if (comp == NULL) return;
 	compartments[comp->getId()] = comp;
+	if (comp->getSpatialDimensions() == 2) hasSurfaceCompartmentFlag = true;
 }
 
 Compartment * System::getDefaultCompartment() const
@@ -873,6 +895,15 @@ void System::prepareForSimulation()
 	this->resetGlobalLocalFunctionRefresh();  // bngsim
 	this->refusePendingNegativeRateFactors();  // bngsim
 
+	// Collect reactions whose propensity depends on per-complex reactant counts
+	// so distant complex splits/joins can refresh them (#116 part 1).
+	complexCountDependentReactions.clear();
+	for (rxnIter = allReactions.begin(); rxnIter != allReactions.end(); ++rxnIter) {
+		if ((*rxnIter)->hasContextPerComplexReactant()) {
+			complexCountDependentReactions.push_back(*rxnIter);
+		}
+	}
+
   	recompute_A_tot();
 
 
@@ -994,6 +1025,16 @@ void System::dropDeferredFiringPropensityUpdates()
 {
 	deferringFiringPropensityUpdates = false;
 	heldFiringReactions.clear();
+}
+
+void System::updateComplexCountDependentReactions()
+{
+	if (complexCountDependentReactions.empty() || selector == 0)
+		return;
+	for (unsigned int i = 0; i < complexCountDependentReactions.size(); ++i) {
+		complexCountDependentReactions[i]->markContextReactantsMayShareComplexes();
+	}
+	a_tot = selector->updateBatch(complexCountDependentReactions);
 }
 
 void System::beginDeferredMembershipPropensityUpdates()
@@ -1306,9 +1347,6 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 				cout << "Fire returned" << endl;
 			}
 		}
-
-		// Replenish fixed species after reaction fires
-		replenishFixedSpecies();
 
 		tryToDump();
 
@@ -1664,7 +1702,6 @@ double System::stepTo(double stoppingTime)
 			if(nextReaction == NULL) continue;
 			globalEventCounter++;
 			nextReaction->fire(randElement);
-			replenishFixedSpecies();
 			recompute_A_tot();
 		}
 		current_time = stoppingTime; return current_time;
@@ -1703,9 +1740,6 @@ double System::stepTo(double stoppingTime)
 
 		nextReaction->fire(randElement);
 		invalidateStepToCache();
-
-		// Replenish fixed species after reaction fires
-		replenishFixedSpecies();
 
 		// Recompute all propensities at each step to ensure time-dependent functions are updated correctly
 		if (hasTimeDependentFunctions) {
@@ -1771,9 +1805,6 @@ void System::singleStep()
 	nextReaction->fire(randElement);
 	cout<<"  -System time is now at time: "<<current_time<<endl;
 
-	// Replenish fixed species after reaction fires
-	replenishFixedSpecies();
-
 	globalEventCounter++;
 }
 
@@ -1824,48 +1855,42 @@ void System::removeComplexFromSpeciesObservables(Complex *c) {
 	}
 }
 
-void System::replenishFixedSpecies() {
-	if (!fixedSpeciesReplenishedInFiring) return;
-	fixedSpeciesReplenishedInFiring = false;
-	invalidateStepToCache();
-	// Replenishment updated observables, so a local function that reads a
-	// system observable is refreshed before the propensities are rebuilt.
-	refreshDirtyGlobalLocalFunctions();
-	recompute_A_tot();
-}
-
 bool System::replenishFixedSpeciesInFiring() {
 	bool updated = false;
 	for (unsigned int i = 0; i < allMoleculeTypes.size(); i++) {
 		MoleculeType *mt = allMoleculeTypes[i];
 		if (!mt->isFixed()) continue;
 
-		// bngsim: each fixed species is held as a species: its free molecules
-		// in its states, not the free molecules of its type in any state.
+		// Hold each fixed species by its exact component states (and compartment),
+		// not by its molecule type.
 		for (const MoleculeType::FixedSpecies &f : mt->getFixedSpecies()) {
 			int current = 0;
 			for (int j = 0; j < mt->getMoleculeCount(); j++) {
-				if (mt->isOfFixedSpecies(mt->getMolecule(j), f)) current++;
+				if (mt->isOfFixedSpecies(mt->getMolecule(j), f)) {
+					current++;
+				}
 			}
 
 			// Replenish: create molecules of the fixed species.
-			// genDefaultMolecule() may hand back a molecule a rule took out,
-			// in the states it had then, so every state is set.
+			// genDefaultMolecule() may recycle a previously removed molecule with
+			// leftover states, so explicitly set every component state.
 			while (current < f.count) {
 				Molecule *fresh = mt->genDefaultMolecule(f.compartment);
-				for (int c = 0; c < mt->getNumOfComponents(); c++)
+				for (int c = 0; c < mt->getNumOfComponents(); c++) {
 					fresh->setComponentState(c, f.states[c]);
+				}
 
 				mt->addMoleculeToRunningSystem(fresh);
-				// a free molecule is a complex of its own. Without complex bookkeeping
-				// the System keeps no complexes, and getComplex() would look one up.
+				// a free molecule is a complex of its own (#178: guard with useComplex)
 				if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
-				evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
+				// bngsim: the new molecule's local-function values, species- and
+				// molecule-scope; upstream (#175) gives it the species-scope ones.
+				evaluateLocalFunctionsOnNewComplex(fresh);
 				updated = true;
 				current++;
 			}
 
-			// Suppress: remove molecules of the fixed species a reaction created
+			// Suppress: remove excess molecules of this fixed species if a reaction created more
 			while (current > f.count) {
 				bool removed = false;
 				for (int j = mt->getMoleculeCount() - 1; j >= 0; j--) {
@@ -1879,13 +1904,30 @@ bool System::replenishFixedSpeciesInFiring() {
 						break;
 					}
 				}
+				// If we couldn't find a matching free molecule to remove, break the loop
 				if (!removed) break;
 			}
 		}
 	}
 
-	if (updated) fixedSpeciesReplenishedInFiring = true;
+	if (updated) {
+		invalidateStepToCache();
+	}
 	return updated;
+}
+
+void System::replenishFixedSpecies() {
+	bool startedHold = !deferringFiringPropensityUpdates;
+	if (startedHold) beginDeferredFiringPropensityUpdates();
+	bool updated = replenishFixedSpeciesInFiring();
+	if (startedHold) endDeferredFiringPropensityUpdates();
+
+	if (updated) {
+		// Replenishment updates observables, so system-observable-dependent
+		// local functions must be refreshed before propensities are rebuilt.
+		refreshDirtyGlobalLocalFunctions();
+		recompute_A_tot();
+	}
 }
 
 
@@ -1922,12 +1964,24 @@ void System::addConcentration(const string& speciesPattern, int count) {
 		return;
 	}
 
+	bool startedHold = !deferringFiringPropensityUpdates;
+	if (startedHold) beginDeferredFiringPropensityUpdates();
 	for (int i = 0; i < count; i++) {
 		Molecule *mol = mt->genDefaultMolecule(getDefaultCompartment());
 		mt->addMoleculeToRunningSystem(mol);
-		// a new molecule is a complex of its own
-		addComplexToSpeciesObservables(mol->getComplex());
+		// a new molecule is a complex of its own (#178: guard with useComplex)
+		if (useComplex) addComplexToSpeciesObservables(mol->getComplex());
+		// Initialize species-scope Type-I local functions on the new molecule (#175).
+		for (int f = 0; f < mt->getNumOfTypeIFunctions(); f++) {
+			LocalFunction *lf = mt->getTypeILocalFunction(f);
+			if (lf != 0 && lf->getEvaluateComplexScope()) {
+				if (useComplex) lf->evaluateOn(mol->getComplex());
+				else lf->evaluateOn(mol, LocalFunction::SPECIES);
+			}
+		}
 	}
+	if (startedHold) endDeferredFiringPropensityUpdates();
+	refreshDirtyGlobalLocalFunctions();
 	cout << "Added " << count << " copies of " << speciesPattern << endl;
 }
 
@@ -2390,6 +2444,10 @@ bool System::saveSpecies(const string& filename)
 			}
 
 			speciesString.append(")");
+			if(m->getCompartment() != nullptr) {
+				speciesString.append("@");
+				speciesString.append(m->getCompartment()->getId());
+			}
 		}
 
 		reportedSpecies[speciesString] += mt->getMolecule(j)->getPopulation();
@@ -2665,19 +2723,16 @@ void System::evaluateAllLocalFunctions() {
 				//cout<<"in evaluate all local functions"<<endl;
 				mol->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
 
-				//Evaluate all local functions on this complex
-				for(unsigned int l=0; l<localFunctions.size(); l++) {
-					if(localFunctions.at(l)->getEvaluateComplexScope()) {
+				//Evaluate all local functions on this complex (#176)
+				unsigned int n_lfuncs = localFunctions.size();
+				for(unsigned int l=0; l<n_lfuncs; l++) {
+					if (localFunctions.at(l)->getEvaluateComplexScope()) {
 						// Read with species scope: one evaluation sets the value
 						// on every molecule of the complex that keeps it.
 						localFunctions.at(l)->evaluateOn(mol,LocalFunction::SPECIES);
 					} else {
-						// Read with molecule scope only: an evaluation sets the
-						// value, and updates the rates it feeds, on the one
-						// molecule it is made on. Evaluated on mol alone, every
-						// other molecule of the complex kept the rates it had,
-						// computed before setup counted the observables or before
-						// a parameter changed.
+						// Read with molecule scope only: evaluate on every
+						// molecule of the complex so none keep stale rates.
 						for(molListIter=molList.begin(); molListIter!=molList.end(); molListIter++) {
 							localFunctions.at(l)->evaluateOn(*molListIter,LocalFunction::MOLECULE);
 						}
@@ -2737,6 +2792,15 @@ void System::finalizeCompositeFunctions()
 	int n_cfuncs = (int)compositeFunctions.size();
 	for( int i=0; i<n_cfuncs; i++) {
 		compositeFunctions.at(i)->finalizeInitialization(this);
+	}
+	// bngsim: since v2.0.2 a function can call another, and every walk over
+	// the calls (evaluation, the observables a rule depends on, the refresh
+	// marks) recurses without a bound, so a cycle, which BioNetGen refuses
+	// but a hand-written file can hold, overflowed the stack.
+	vector <const CompositeFunction *> path;
+	set <const CompositeFunction *> checked;
+	for( int i=0; i<n_cfuncs; i++) {
+		compositeFunctions.at(i)->refuseCallCycle(path, checked);
 	}
 }
 
@@ -2907,6 +2971,11 @@ void System::updateCompartmentSizesFromParameters() {
 
 void System::updateSystemWithNewParameters() {
 	invalidateStepToCache();
+
+	// Refresh energy-pattern values from updated parameters before reactions rebuild rates.
+	if (energyFunction != nullptr) {
+		energyFunction->updateEnergiesFromSystem(this);
+	}
 
 	//Update all global functions
 	unsigned int n_gfuncs = this->globalFunctions.size();

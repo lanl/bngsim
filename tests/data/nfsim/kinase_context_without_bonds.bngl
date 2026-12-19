@@ -1,0 +1,44 @@
+# Speed fixture: a kinase K() with no sites is a context reactant of six rules,
+# and S and B bind and unbind about 800 times per unit time.  NFsim v2.0.2
+# refreshes each of the six rules after every bind or unbind, and from the
+# first one on counted K's 50,000 matches by sorting them all at every refresh
+# and every propensity update, although no K can ever share a complex: a run to
+# t = 50 took 90 s instead of half a second.
+begin model
+begin parameters
+  k_p 1e-5
+  k_d 1
+  kon 1e-3
+  koff 1
+end parameters
+begin molecule types
+  K()
+  S(a,y1~0~1,y2~0~1,y3~0~1,y4~0~1,y5~0~1,y6~0~1)
+  B(s)
+end molecule types
+begin seed species
+  K() 50000
+  S(a,y1~0,y2~0,y3~0,y4~0,y5~0,y6~0) 1000
+  B(s) 1000
+end seed species
+begin observables
+  Molecules Sp S(y1~1)
+  Molecules SB S(a!1).B(s!1)
+end observables
+begin reaction rules
+  phos1: K() + S(y1~0) -> K() + S(y1~1) k_p
+  dephos1: S(y1~1) -> S(y1~0) k_d
+  phos2: K() + S(y2~0) -> K() + S(y2~1) k_p
+  dephos2: S(y2~1) -> S(y2~0) k_d
+  phos3: K() + S(y3~0) -> K() + S(y3~1) k_p
+  dephos3: S(y3~1) -> S(y3~0) k_d
+  phos4: K() + S(y4~0) -> K() + S(y4~1) k_p
+  dephos4: S(y4~1) -> S(y4~0) k_d
+  phos5: K() + S(y5~0) -> K() + S(y5~1) k_p
+  dephos5: S(y5~1) -> S(y5~0) k_d
+  phos6: K() + S(y6~0) -> K() + S(y6~1) k_p
+  dephos6: S(y6~1) -> S(y6~0) k_d
+  bind: S(a) + B(s) <-> S(a!1).B(s!1) kon, koff
+end reaction rules
+end model
+writeXML()

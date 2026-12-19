@@ -579,17 +579,27 @@ MoveTransformation::MoveTransformation(Compartment * newCompartment, bool moveCo
 	Transformation(TransformationFactory::MOVE)
 {
 	this->newCompartment = newCompartment;
+	this->sourceCompartment = NULL;
 	this->moveConnected = moveConnected;
+	this->isSpeciesTransport = false;
+	this->flipOrientation = false;
+	this->system = NULL;
 	this->tm = NULL;
 	this->reactantIndex = -1;
 }
 
 MoveTransformation::MoveTransformation(Compartment * newCompartment, TemplateMolecule * tm, bool moveConnected,
-		int reactantIndex, const vector<int> &excludedMappingIndices) :
+		int reactantIndex, const vector<int> &excludedMappingIndices,
+		bool isSpeciesTransport, Compartment * sourceCompartment,
+		bool flipOrientation, System * system) :
 	Transformation(TransformationFactory::MOVE)
 {
 	this->newCompartment = newCompartment;
+	this->sourceCompartment = sourceCompartment;
 	this->moveConnected = moveConnected;
+	this->isSpeciesTransport = isSpeciesTransport;
+	this->flipOrientation = flipOrientation;
+	this->system = system;
 	this->tm = tm;
 	this->reactantIndex = reactantIndex;
 	this->excludedMappingIndices = excludedMappingIndices;
@@ -608,10 +618,134 @@ static bool isExplicitReactantMolecule(Molecule *molecule, MappingSet **mappingS
 	return false;
 }
 
+bool MoveTransformation::isExcludedMolecule(Molecule *mol, MappingSet **ms) const
+{
+	return isExplicitReactantMolecule(mol, ms, reactantIndex, excludedMappingIndices);
+}
+
+bool MoveTransformation::mapSpeciesMoleculeCompartment(
+		Molecule *mol, Compartment *actualSource, Compartment *&mapped) const
+{
+	mapped = NULL;
+	if (!mol || !newCompartment) return false;
+	Compartment *src = sourceCompartment ? sourceCompartment : actualSource;
+	Compartment *dst = newCompartment;
+	Compartment *c = mol->getCompartment();
+	if (!src || !c) return false;
+
+	if (c == src) {
+		mapped = dst;
+		return true;
+	}
+
+	if (src->getSpatialDimensions() == 2 && dst->getSpatialDimensions() == 2) {
+		Compartment *srcOut = src->getParent();
+		Compartment *dstOut = dst->getParent();
+		Compartment *dstIn = system ? system->getInsideCompartment(dst) : NULL;
+		bool isSrcOut = (srcOut != NULL && c == srcOut);
+		bool isSrcIn = (c->getParent() == src);
+		if (flipOrientation) {
+			if (isSrcOut) {
+				if (!dstIn) return false;
+				mapped = dstIn;
+				return true;
+			}
+			if (isSrcIn) {
+				if (!dstOut) return false;
+				mapped = dstOut;
+				return true;
+			}
+		} else {
+			if (isSrcOut) {
+				if (!dstOut) return false;
+				mapped = dstOut;
+				return true;
+			}
+			if (isSrcIn) {
+				if (!dstIn) return false;
+				mapped = dstIn;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	return false;
+}
+
+// A population molecule stands for all the copies of its species, so moving it
+// would move every copy at once.  Move one copy instead: take one from the
+// source population and add one to the population of the same states in the
+// destination compartment, creating that population if needed (#201).  The
+// source is a reactant, so the firing updates its observables and reaction
+// membership; the destination is not, so update it here.
+static void moveOnePopulationCopy(Molecule *source, Compartment *destination)
+{
+	if (destination == NULL || source->getCompartment() == destination) return;
+	MoleculeType *mt = source->getMoleculeType();
+	const int nComps = mt->getNumOfComponents();
+	Molecule *dest = NULL;
+	for (int i = 0; i < mt->getMoleculeCount() && dest == NULL; i++) {
+		Molecule *candidate = mt->getMolecule(i);
+		if (candidate == source || !candidate->isAlive() ||
+				candidate->getCompartment() != destination) continue;
+		bool sameStates = true;
+		for (int c = 0; c < nComps && sameStates; c++) {
+			if (candidate->getComponentState(c) != source->getComponentState(c)) sameStates = false;
+		}
+		if (sameStates) dest = candidate;
+	}
+	if (dest == NULL) {
+		dest = mt->genDefaultMolecule(destination);
+		for (int c = 0; c < nComps; c++) dest->setComponentState(c, source->getComponentState(c));
+		dest->setPopulation(0);
+		mt->addMoleculeToRunningSystem(dest);
+		System *system = mt->getSystem();
+		if (system->isUsingComplex() && dest->getComplexID() >= 0)
+			system->addComplexToSpeciesObservables(dest->getComplex());
+	}
+	source->decrementPopulation();
+	dest->removeFromObservables();
+	dest->incrementPopulation();
+	dest->addToObservables();
+	mt->updateRxnMembership(dest);
+}
+
 void MoveTransformation::apply(Mapping *m, MappingSet **ms)
 {
     Molecule *primaryMol = m->getMolecule();
-    Compartment *sourceCompartment = primaryMol->getCompartment();
+
+    if (primaryMol->isPopulationType()) {
+        Compartment *destination = newCompartment;
+        if (isSpeciesTransport &&
+            !mapSpeciesMoleculeCompartment(primaryMol, primaryMol->getSpeciesCompartment(), destination)) {
+            return;
+        }
+        moveOnePopulationCopy(primaryMol, destination);
+        return;
+    }
+
+    if (isSpeciesTransport) {
+        Compartment *actualSource = primaryMol->getSpeciesCompartment();
+        list<Molecule *> members;
+        Molecule::breadthFirstSearch(members, primaryMol, 1000000);
+        vector<pair<Molecule *, Compartment *> > targets;
+        targets.reserve(members.size());
+        for (Molecule *mol : members) {
+            Compartment *mapped = NULL;
+            if (!mapSpeciesMoleculeCompartment(mol, actualSource, mapped)) {
+                return;
+            }
+            targets.push_back(make_pair(mol, mapped));
+        }
+        for (size_t i = 0; i < targets.size(); ++i) {
+            targets[i].first->setCompartment(targets[i].second);
+        }
+        invalidateMovedComplex(primaryMol);
+        return;
+    }
+
+    Compartment *srcComp = primaryMol->getCompartment();
     primaryMol->setCompartment(newCompartment);
 
     if (!moveConnected) {
@@ -624,7 +758,7 @@ void MoveTransformation::apply(Mapping *m, MappingSet **ms)
 
     for (Molecule *mol : members) {
 		if (mol != primaryMol && !isExplicitReactantMolecule(mol, ms, reactantIndex, excludedMappingIndices) &&
-				mol->getCompartment() == sourceCompartment &&
+				mol->getCompartment() == srcComp &&
                 mol->getCompartment() != newCompartment) {
             mol->setCompartment(newCompartment);
         }
@@ -637,24 +771,50 @@ void MoveTransformation::apply(Mapping *m, MappingSet **ms)
 void MoveTransformation::apply(Mapping *m, MappingSet **ms, string &logstr)
 {
     Molecule *primaryMol = m->getMolecule();
-    Compartment *sourceCompartment = primaryMol->getCompartment();
-    primaryMol->setCompartment(newCompartment);
 
-    if (!moveConnected) {
-        invalidateMovedComplex(primaryMol);
-    } else {
+    if (primaryMol->isPopulationType()) {
+        Compartment *destination = newCompartment;
+        if (!isSpeciesTransport ||
+            mapSpeciesMoleculeCompartment(primaryMol, primaryMol->getSpeciesCompartment(), destination)) {
+            moveOnePopulationCopy(primaryMol, destination);
+        }
+    } else if (isSpeciesTransport) {
+        Compartment *actualSource = primaryMol->getSpeciesCompartment();
         list<Molecule *> members;
         Molecule::breadthFirstSearch(members, primaryMol, 1000000);
-
+        vector<pair<Molecule *, Compartment *> > targets;
+        targets.reserve(members.size());
         for (Molecule *mol : members) {
-			if (mol != primaryMol && !isExplicitReactantMolecule(mol, ms, reactantIndex, excludedMappingIndices) &&
-				mol->getCompartment() == sourceCompartment &&
-                mol->getCompartment() != newCompartment) {
-                mol->setCompartment(newCompartment);
+            Compartment *mapped = NULL;
+            if (!mapSpeciesMoleculeCompartment(mol, actualSource, mapped)) {
+                return;
             }
+            targets.push_back(make_pair(mol, mapped));
         }
-
+        for (size_t i = 0; i < targets.size(); ++i) {
+            targets[i].first->setCompartment(targets[i].second);
+        }
         invalidateMovedComplex(primaryMol);
+    } else {
+        Compartment *srcComp = primaryMol->getCompartment();
+        primaryMol->setCompartment(newCompartment);
+
+        if (!moveConnected) {
+            invalidateMovedComplex(primaryMol);
+        } else {
+            list<Molecule *> members;
+            Molecule::breadthFirstSearch(members, primaryMol, 1000000);
+
+            for (Molecule *mol : members) {
+				if (mol != primaryMol && !isExplicitReactantMolecule(mol, ms, reactantIndex, excludedMappingIndices) &&
+					mol->getCompartment() == srcComp &&
+                    mol->getCompartment() != newCompartment) {
+                    mol->setCompartment(newCompartment);
+                }
+            }
+
+            invalidateMovedComplex(primaryMol);
+        }
     }
 
     if (!logstr.empty()) {

@@ -1,7 +1,7 @@
-From cf7a4fd732fbbb4be94ce88c42e70579ade76056 Mon Sep 17 00:00:00 2001
+From 541825039f33b9618ac90fc981ddbc0ccba8c330 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 12 Dec 2026 01:20:59 -0700
-Subject: [PATCH 22/22] bngsim: refuse a local function that gives a reactant a
+Subject: [PATCH 20/30] bngsim: refuse a local function that gives a reactant a
  negative rate
 
 A rule whose rate law has a local function keeps a rate factor for each
@@ -40,10 +40,10 @@ cannot be negative.
  4 files changed, 118 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index f4303dd..5925ee5 100644
+index 084d497e..e005aeb0 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -739,6 +739,17 @@ namespace NFcore
+@@ -751,6 +751,17 @@ namespace NFcore
  			 * just evaluated every local function, and a snapshot restore,
  			 * which calls it, recounts observables without noting a change, so
  			 * the next refresh walks and takes the counts again. */
@@ -61,7 +61,7 @@ index f4303dd..5925ee5 100644
  			void resetGlobalLocalFunctionRefresh() {
  				refreshReadObservables.clear();
  				refreshReadCounts.clear();
-@@ -1132,6 +1143,7 @@ namespace NFcore
+@@ -1140,6 +1151,7 @@ namespace NFcore
  			bool refreshCountsTaken = false;
  			bool globalLocalFunctionEvaluatedSinceRefresh = false;
  			bool globalLocalFunctionsMustWalk = false;
@@ -69,7 +69,7 @@ index f4303dd..5925ee5 100644
  			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
  
  			vector <CompositeFunction *> compositeFunctions;
-@@ -2052,6 +2064,11 @@ namespace NFcore
+@@ -2071,6 +2083,11 @@ namespace NFcore
  
  			//For DOR reactions
  			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex) = 0;
@@ -82,18 +82,18 @@ index f4303dd..5925ee5 100644
  															cerr<<"this is an internal error, and so I will quit."<<endl; exit(1); return -1; };
  			virtual int getDORreactantPosition2() const { cerr<<"Trying to get DOR reactant Position2 from a reaction that is not of type DOR2!"<<endl;
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index da48adb..6a7b9db 100644
+index b637f855..0dd18b10 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -871,6 +871,7 @@ void System::prepareForSimulation()
+@@ -889,6 +889,7 @@ void System::prepareForSimulation()
  
  	this->evaluateAllLocalFunctions();
  	this->resetGlobalLocalFunctionRefresh();  // bngsim
 +	this->refusePendingNegativeRateFactors();  // bngsim
  
-   	recompute_A_tot();
- 
-@@ -2562,6 +2563,7 @@ void System::refreshDirtyGlobalLocalFunctions() {
+ 	// Collect reactions whose propensity depends on per-complex reactant counts
+ 	// so distant complex splits/joins can refresh them (#116 part 1).
+@@ -2612,6 +2613,7 @@ void System::refreshDirtyGlobalLocalFunctions() {
  		// bngsim: no count a function reads changed since the last refresh,
  		// so every value taken since then was taken at the counts there are.
  		globalLocalFunctionEvaluatedSinceRefresh = false;
@@ -101,7 +101,7 @@ index da48adb..6a7b9db 100644
  		return;
  	}
  	// Clear first: evaluateOn() may update DOR propensities, which must not
-@@ -2602,6 +2604,22 @@ void System::refreshDirtyGlobalLocalFunctions() {
+@@ -2652,6 +2654,22 @@ void System::refreshDirtyGlobalLocalFunctions() {
  		}
  	}
  	globalLocalFunctionEvaluatedSinceRefresh = false;
@@ -124,7 +124,7 @@ index da48adb..6a7b9db 100644
  }
  
  
-@@ -2931,6 +2949,9 @@ void System::updateSystemWithNewParameters() {
+@@ -2983,6 +3001,9 @@ void System::updateSystemWithNewParameters() {
  
  	//Update Atot (the total propensity of the system)
  	this->recompute_A_tot();
@@ -135,7 +135,7 @@ index da48adb..6a7b9db 100644
  }
  void System::printAllParameters() {
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index 9d6ad70..1d18d6a 100644
+index 3a7eebd2..b8375d37 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
 @@ -3,6 +3,8 @@
@@ -218,7 +218,7 @@ index 9d6ad70..1d18d6a 100644
  // The mapping a local function of species scope is read at: the head's.  The
  // function's value is kept on the molecules of the head template's type (see
  // the calls to addTypeIMoleculeDependency() below).  When it changes, each of
-@@ -484,6 +550,7 @@ double DORRxnClass::evaluateLocalFunctions(MappingSet *ms)
+@@ -510,6 +576,7 @@ double DORRxnClass::evaluateLocalFunctions(MappingSet *ms)
  	endloop:
  	delete [] reactantCounts;
  
@@ -226,7 +226,7 @@ index 9d6ad70..1d18d6a 100644
  	return value;
  
  
-@@ -2130,6 +2197,7 @@ double DOR2RxnClass::evaluateLocalFunctions1(MappingSet *ms)
+@@ -2177,6 +2244,7 @@ double DOR2RxnClass::evaluateLocalFunctions1(MappingSet *ms)
  	double value = cf1->evaluateOn(argMappedMolecule1, argScope1, reactantCounts, n_reactants);
  
  	delete [] reactantCounts;
@@ -234,7 +234,7 @@ index 9d6ad70..1d18d6a 100644
  	return value;
  }
  
-@@ -2162,6 +2230,7 @@ double DOR2RxnClass::evaluateLocalFunctions2(MappingSet *ms)
+@@ -2209,6 +2277,7 @@ double DOR2RxnClass::evaluateLocalFunctions2(MappingSet *ms)
  	double value = cf2->evaluateOn(argMappedMolecule2, argScope2, reactantCounts, n_reactants);
  
  	delete [] reactantCounts;
@@ -243,10 +243,10 @@ index 9d6ad70..1d18d6a 100644
  }
  
 diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
-index ed276d1..28b32b5 100644
+index 0b7ecf7b..c58c915a 100644
 --- a/src/NFreactions/reactions/reaction.hh
 +++ b/src/NFreactions/reactions/reaction.hh
-@@ -158,6 +158,7 @@ namespace NFcore
+@@ -169,6 +169,7 @@ namespace NFcore
  			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
  
  			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
@@ -254,9 +254,9 @@ index ed276d1..28b32b5 100644
  			virtual int getReactantCount(unsigned int reactantIndex) const;
  			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
  			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
-@@ -182,6 +183,10 @@ namespace NFcore
- 			mutable vector<pair<int, int> > validPairsBuffer;
+@@ -200,6 +201,10 @@ namespace NFcore
  
+ 		protected:
  			virtual double evaluateLocalFunctions(MappingSet *ms);
 +			// bngsim: a reactant was given a negative rate factor since the
 +			// counts were last settled (System::notePendingNegativeRateFactor)
@@ -265,8 +265,8 @@ index ed276d1..28b32b5 100644
  
  			virtual void pickMappingSets(double randNumber) const;
  
-@@ -385,6 +390,12 @@ namespace NFcore
- 
+@@ -425,6 +430,12 @@ namespace NFcore
+ 		protected:
  			virtual double evaluateLocalFunctions1(MappingSet *ms);
  			virtual double evaluateLocalFunctions2(MappingSet *ms);
 +			// bngsim: as DORRxnClass's
@@ -279,5 +279,5 @@ index ed276d1..28b32b5 100644
  			virtual void pickMappingSets(double randNumber) const;
  
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

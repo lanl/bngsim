@@ -1,0 +1,38 @@
+# FunctionProduct("hx2(x)","hg(y)"): the second factor passes the tag on B to
+# hg(y) = 1*c(), which reads no local function, so the rate kept the value of
+# c() at B's last reaction (AB at t = 10 was 49.6 where the network gives
+# 55.5). bngsim/carry-nested-function-refresh refuses it, as the NFsim before
+# v2.0.2 did.
+begin model
+begin parameters
+  k 0.001
+  kr 0.1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a,c)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a,c) 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c)
+  Molecules BC B(c)
+  Molecules MAB A(b!1).B(a!1)
+end observables
+begin functions
+  fB(x) = k*(1+AC(x))
+  fY(y) = 0.5*(1+BC(y))
+  g() = 1+0.01*MAB
+  c() = 1*g()
+  hx2(x) = 1*fB(x)
+  hg(y) = 1*c()
+end functions
+begin reaction rules
+  %x:A(b) + %y:B(a) -> A(b!1).B(a!1) FunctionProduct("hx2(x)","hg(y)")
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+end reaction rules
+end model
+writeXML()

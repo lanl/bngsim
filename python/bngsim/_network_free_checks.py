@@ -22,19 +22,20 @@ are not the clock the model reads.
 
 An Arrhenius (energy-based) rate law is refused on NFsim (issue #854's review).
 Upstream fixed the defects it was first refused for (RuleWorld/nfsim#102: an
-``RT`` BioNetGen does not apply, one-way and state-change rules), and the vendored
-NFsim carries that fix, but its energy rules still run at rates BioNetGen does
-not give, with no error (RuleWorld/nfsim#183, issue #519). It drops a rule's
-own reactant context and fires a ring-opening rule where it splits a complex
-instead; in an energy pattern it ignores a free site or the partner's type,
-drops a pattern that names a state, and counts no energy on a molecule with two
-sites of one name. Even the plain cooperativity model settles at the wrong
-equilibrium, and a ``set_param`` of ``phi``, ``Ea0`` or an energy after
-``initialize()`` changes no rate. Drop this refusal when the vendored NFsim
-carries a fix for #183, agrees with the networks of
-``tests/data/nfsim/arrhenius``, and takes such a write;
-``test_what_the_arrhenius_refusal_keeps_out`` fails first. Energy patterns
-alone change no rate, so only the rate law is refused. So is a rate-law type
+``RT`` BioNetGen does not apply, one-way and state-change rules), but on
+1c45c85 its energy rules still ran at rates BioNetGen does not give, with no
+error (RuleWorld/nfsim#183, issue #519). It dropped a rule's own reactant
+context and fired a ring-opening rule where it split a complex instead; in an
+energy pattern it ignored a free site or the partner's type, dropped a pattern
+that names a state, and counted no energy on a molecule with two sites of one
+name. Even the plain cooperativity model settled at the wrong equilibrium, and
+a ``set_param`` of ``phi``, ``Ea0`` or an energy after ``initialize()`` changed
+no rate. The vendored v2.0.2 carries upstream's fix for #183, and
+``test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does`` checks
+the cases above it covers; drop this refusal once NFsim agrees with every
+network of ``tests/data/nfsim/arrhenius`` and takes such a write
+(``scripts/NFSIM_VENDORING.md``). Energy patterns alone change no rate, so only
+the rate law is refused. So is a rate-law type
 NFsim does not implement: BNG2.pl writes ``Hill`` into the XML, and NFsim drops
 such a rule with a message only its captured log holds, so the rule never fires.
 
@@ -44,20 +45,20 @@ NFsim carries upstream's fixes for the faults it was first refused for
 created molecules, seed complexes, compartment adjacency and MoveConnected), and
 BioNetGen 2.9.4 writes NumberPerQuantityUnit into the XML
 (RuleWorld/bionetgen#348), so every case in #1067's table now agrees with
-BioNetGen's network. NFsim still runs other compartment models wrong with no
-error. It reads a species-level compartment on a pattern (``@PM:``) as the
-compartment of every molecule, so on a complex that spans a membrane it counts
-the wrong species, and a rule written with such a prefix on that complex never
-fires. Species transport (``@PM:R() -> @EM:R()``) leaves a bound partner in the
-old compartment, and molecule transport moves a molecule bound to one in a
-compartment its new one does not touch, where BioNetGen makes no reaction. It
-multiplies zero-order synthesis by NumberPerQuantityUnit, which BioNetGen does
-not, and gives zero-order synthesis into two compartments one compartment's
-volume, where BioNetGen applies none (RuleWorld/nfsim#184,
-RuleWorld/nfsim#185). A narrower envelope kept missing cases before, so every
-compartment model stays refused. Drop this refusal when the vendored NFsim
-carries fixes for those; ``test_what_the_compartment_refusal_keeps_out`` fails
-first, and ``scripts/NFSIM_VENDORING.md`` lists the rest of the lift.
+BioNetGen's network. On 1c45c85 NFsim still ran other compartment models wrong
+with no error. It read a species-level compartment on a pattern (``@PM:``) as
+the compartment of every molecule, so on a complex that spans a membrane it
+counted the wrong species, and a rule written with such a prefix on that
+complex never fired. Species transport (``@PM:R() -> @EM:R()``) left a bound
+partner in the old compartment, and molecule transport moved a molecule bound
+to one in a compartment its new one does not touch, where BioNetGen makes no
+reaction. It multiplied zero-order synthesis by NumberPerQuantityUnit, which
+BioNetGen does not, and gave zero-order synthesis into two compartments one
+compartment's volume, where BioNetGen applies none (RuleWorld/nfsim#184,
+RuleWorld/nfsim#185). The vendored v2.0.2 carries upstream's fixes for those,
+and ``test_with_the_refusal_lifted_nfsim_runs_these_as_bng_does`` checks them.
+A narrower envelope kept missing cases before, so every compartment model stays
+refused until the lift ``scripts/NFSIM_VENDORING.md`` lists is done.
 
 A local function tagged on a molecule the rule does not change is refused on
 both engines where the molecules the rule changes do not fix which molecule the
@@ -74,12 +75,13 @@ A local function, or a product of two, read on one reactant beside another the
 rule does not change is refused on NFsim where that reactant's pattern may match
 one complex twice (:func:`local_functions_beside_a_context_reactant`, issue
 #1955). BioNetGen counts a reactant a rule does not change once per complex, and
-NFsim counts this one once per match (RuleWorld/nfsim#156), so a homodimer
-catalyst ran the rule at 2k. Drop this refusal when the vendored NFsim counts it
-per complex.
+NFsim on 1c45c85 counted this one once per match (RuleWorld/nfsim#156), so a
+homodimer catalyst ran the rule at 2k. The vendored v2.0.2 counts it per
+complex (``test_with_the_check_lifted_nfsim_runs_them_as_the_network_does``);
+drop this refusal in a change of its own.
 
 A component with two bonds (``A(b!1!2)``), which BioNetGen allows, is refused
-on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and its master cannot
+on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and 2.0.2 cannot
 read one in a species, an observable or a rule pattern: depending on where it
 sits they end the host process (with exit code 1), drop the rule with a message
 only the log holds, or fail to load the model. They also make no bond where a
@@ -528,11 +530,11 @@ def local_functions_beside_a_context_reactant(xml_path: str | Path) -> list[str]
 
     BioNetGen counts a reactant a rule does not change once per complex. NFsim
     does too on an elementary rule, and on a local-function rule for the reactant
-    the function is read on. The reactant beside it is counted once per match
-    (RuleWorld/nfsim#156), so ``%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) +
-    E(d!1).E(d!1) f(x)`` runs at 2k on homodimers and at 3k on a ring of three.
-    So does a product of two local functions beside a third reactant. Empty when
-    the file cannot be parsed."""
+    the function is read on. On 1c45c85 the reactant beside it was counted once
+    per match (RuleWorld/nfsim#156, fixed in v2.0.2), so ``%x:A(s~0) +
+    E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)`` ran at 2k on homodimers and
+    at 3k on a ring of three. So did a product of two local functions beside a
+    third reactant. Empty when the file cannot be parsed."""
     root = _parse(xml_path)
     if root is None:
         return []
