@@ -270,23 +270,24 @@ class _Model:
     def watches(self, node: Node) -> bool:
         """Whether ``node`` reads, anywhere in it (an ``if``'s branches
         included, functions written out), a quotient whose denominator is a
-        program over the state, the observables and the parameters that reads
-        the state. Not one whose denominator reads the time, ``sin`` or
-        ``cos``: in a term that is no program (a branch of an ``if``), such a
-        quotient is left with the term, as a stimulus is, where counting it
-        kept the rest of the rate from being read."""
-        stack = [node]
-        seen: set[str] = set()
+        program that reads the state. One whose denominator also reads the
+        time, ``sin`` or ``cos`` counts where it is read unconditionally, as
+        the listing takes it (_quotients). In a branch of an ``if`` it does
+        not: no guard is listed for it, and counted, it kept the rest of the
+        rate from being read, where the branch is otherwise dropped as a
+        stimulus is."""
+        stack: list[tuple[Node, bool]] = [(node, False)]
+        seen: set[tuple[str, bool]] = set()
         while stack:
-            n = stack.pop()
+            n, conditional = stack.pop()
             fn = self.function_named(n)
             if fn is not None:
-                if fn not in seen:
-                    seen.add(fn)
+                if (fn, conditional) not in seen:
+                    seen.add((fn, conditional))
                     tree = self.tree(fn)
                     if tree is None:
                         return True  # unread: count it as one
-                    stack.append(tree)
+                    stack.append((tree, conditional))
                 continue
             denominator = None
             if isinstance(n, Arith) and n.op == "/":
@@ -299,9 +300,14 @@ class _Model:
                     denominator = base
             if denominator is not None:
                 d = self.program(denominator)
-                if d is not None and _reads_state(d) and not _reads_clock(d):
+                if d is not None and _reads_state(d) and not (conditional and _reads_clock(d)):
                     return True
-            stack.extend(n.children)
+            inside = (
+                conditional
+                or isinstance(n, (If, Compare, Logic, TableFunction, Delay))
+                or (isinstance(n, Func) and n.name in _TRUTH_FUNCTIONS)
+            )
+            stack.extend((child, inside) for child in n.children)
         return False
 
     def rate_program(self, node: Node) -> tuple | None:

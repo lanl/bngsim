@@ -955,9 +955,6 @@ struct PoleGuardWatch {
     // an atol is 0; or the tracking rule (issue #213) where `tracking` is set.
     double rtol = 0.0;
     double atol = 0.0;
-    // The atol the time is weighed by (pole_watch_tolerances): the run's, or
-    // the least of its per-species ones.
-    double time_atol = 0.0;
     N_Vector vabstol = nullptr;
     bool atolmin0 = false;
     const AtolTracking *tracking = nullptr;
@@ -1642,17 +1639,24 @@ static bool pole_inside(const std::vector<PoleGuardWatch::Bound> &box, const dou
 // Each slot's tolerance at the point, 1/ewt: rtol·|x| + atol as the run weighs
 // its error there.
 static const double *pole_watch_tolerances(PoleGuardWatch &w, N_Vector ewt) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
     const double *e = N_VGetArrayPointer(ewt);
     const int ns = w.model->n_species();
     for (const int s : w.plan->touched) {
         if (s >= ns) {
-            // The time's, as CVODE's rule would weigh a clock species T with
-            // T' = 1 at its value: the run resolves a sign over the time as it
-            // does over such a species. With none, a zero of D where only the
-            // time moved across the step had no rung to read a rate on, and a
+            // The time's. It is known to the last place, so the width is no
+            // tolerance of the run's on it: rtol of the step that ends here,
+            // which gives the ladder a first rung where the time alone moved
+            // across a zero of D, and the spacing of the doubles at t, which
+            // a zero that is found between two of them is placed within. (At
+            // no width, such a zero had no rung to read a rate on, and a
             // numerator that is 0 with D read one unit in the last place off.
+            // At rtol of t itself, as a clock species has, sin(t) had no sign
+            // late in a long run at a loose rtol.)
+            const double t = w.point[static_cast<std::size_t>(s)];
+            const double step = std::isfinite(w.last_t) ? std::fabs(t - w.last_t) : 0.0;
             w.tol[static_cast<std::size_t>(s)] =
-                w.rtol * std::fabs(w.point[static_cast<std::size_t>(s)]) + w.time_atol;
+                w.rtol * step + (std::nextafter(std::fabs(t), inf) - std::fabs(t));
             continue;
         }
         const double weight = e[s];
@@ -2649,8 +2653,8 @@ static void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUse
     }
     if (w.scratch == nullptr || (!atol_v.empty() && w.vabstol == nullptr))
         throw std::runtime_error("N_VClone failed for the pole watch");
-    w.time_atol = atol_v.empty() ? atol : *std::min_element(atol_v.begin(), atol_v.end());
-    w.atolmin0 = w.time_atol == 0.0;
+    w.atolmin0 =
+        atol_v.empty() ? atol == 0.0 : *std::min_element(atol_v.begin(), atol_v.end()) == 0.0;
     data.pole_watch = &w;
     const int flag = CVodeWFtolerances(cvode_mem, cvode_watched_ewt);
     if (flag != CV_SUCCESS) {

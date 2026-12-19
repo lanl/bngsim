@@ -237,6 +237,47 @@ def test_a_quotient_over_the_time_in_a_branch_leaves_the_rest_of_the_law_read():
     assert np.all(np.isfinite(np.asarray(r.species)))
 
 
+@pytest.mark.parametrize(
+    "factor",
+    [
+        pytest.param("piecewise(2, time < 0.2, 1)", id="a-stimulus"),
+        pytest.param("(1 + 0.5*tanh(time))", id="a-tanh-time-course"),
+    ],
+)
+def test_a_factor_that_is_no_program_leaves_a_quotient_over_the_time_in_the_rate(factor):
+    # The factor makes the rate law no program; the quotient over the time is
+    # read unconditionally and stays in what the engine reads of the law.
+    # Left out of it, the zero that is no pole was judged on the numerator
+    # and refused...
+    hill = (
+        f"species X = 1; species E = 1\nK = 1\nR1: -> X; {factor}*1/(1 + (K/(E*(1.5 - time)))^2)\n"
+    )
+    r = bngsim.Simulator(_model(hill), "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    assert np.all(np.isfinite(np.asarray(r.species)))
+    # ...and a pole was judged on the other term's rate, which is finite
+    # there, and stepped across.
+    pole = f"species X = 1\nR1: -> X; {factor}*(1/(2 - time*X)) + X/(3 + X)\n"
+    with pytest.raises(bngsim.SimulationError) as info:
+        bngsim.Simulator(_model(pole), "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    assert info.value.code == "solver.pole_crossed"
+    assert "grows without bound" in str(info.value)
+    assert 0.5 < _refusal_time(info.value) < 0.96
+
+
+def test_a_sign_change_in_the_time_late_in_a_long_run_at_a_loose_rtol():
+    # 1.3 + sin(t) - t/5000 is first 0 near t = 1500. With the time weighed at
+    # rtol of itself (1.5 there, at 1e-3) sin(t) had no sign the run resolved,
+    # and the run went through pole after pole to t = 3000.
+    text = "species X = 1; species E = 1\nR1: -> X; 1/(E*(1.3 + sin(time) - time/5000))\n"
+    with pytest.raises(bngsim.SimulationError) as info:
+        bngsim.Simulator(_model(text), "ode").run(
+            t_span=(0.0, 3000.0), n_points=301, rtol=1e-3, atol=1e-9
+        )
+    # Refused at the pole, or stalled on it: not carried across.
+    assert info.value.code in ("solver.pole_crossed", "solver.stalled")
+    assert 1400.0 < float(re.search(r"t=([-+0-9.eE]+)", str(info.value)).group(1)) < 1600.0
+
+
 def test_a_rate_rule_with_an_odd_power_over_the_time():
     # The shape of BioModels MODEL1112110002's rule for GL:
     # 1/(1 + (GL·(t - D)/tau)^n) with n = 5. At t = 0 the power is -13.9 and
