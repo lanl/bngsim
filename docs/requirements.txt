@@ -1,6 +1,8 @@
 # Documentation build dependencies, for local builds. lint.yml's docs job and
 # Read the Docs install docs/requirements-ci.txt instead: these, pinned.
 # After editing this file, regenerate it with the command at its top.
+# The `docs` extra in pyproject.toml lists the same packages but numpy, which
+# bngsim itself requires; test_docs_extra_matches_requirements.py checks that.
 sphinx>=7.2
 myst-parser>=2.0
 furo>=2024.1
