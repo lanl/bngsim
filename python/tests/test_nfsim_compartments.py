@@ -37,8 +37,8 @@ headers give both sides):
 * MoveConnected, under which NFsim moves every molecule of the complex in the
   compartment;
 * an Arrhenius rule, whose volume factor NFsim leaves out on some paths;
-* a created molecule with no compartment written, bound to one the rule did not
-  create, which BioNetGen rejects;
+* a created molecule with no compartment written, bound to one with a
+  compartment written or one the rule did not create, which BioNetGen rejects;
 * a reactant of a rule with two or more that writes no compartment, or only a
   volume where its species can be on a surface, unless every volume factor is
   1: NFsim takes the factor from the compartments the pattern writes, BioNetGen
@@ -93,6 +93,8 @@ COMPARTMENT_MODELS = [
     "compartment_move_keeps_bond.xml",
     "compartment_create_bound.xml",
     "compartment_crosslink_species_prefix.xml",
+    "compartment_volume_partner_either.xml",
+    "compartment_created_pair.xml",
     "local_function_compartment_total.xml",
 ]
 
@@ -231,6 +233,24 @@ def test_a_reactant_written_with_its_species_compartment_runs_as_bng_does():
     assert float(np.mean(runs)) == pytest.approx(51.74, abs=5 * 4.0 / math.sqrt(len(runs)))
 
 
+# Controls for the refusals below: each fixture runs, with one count on
+# BioNetGen's network (network SSA, 1,000 runs) and its standard deviation.
+CONTROL_VALUES = [
+    # A volume reactant beside one whose species may be on a surface: BioNetGen
+    # divides by the volume either way, as NFsim does.
+    ("compartment_volume_partner_either", "Full", 2.0, 26.00, 3.95),
+    # A created complex with no compartment written sits in the reaction's.
+    ("compartment_created_pair", "Xpm", 5.0, 39.44, 6.28),
+]
+
+
+@pytest.mark.parametrize("name, obs, t_end, bng, sd", CONTROL_VALUES)
+def test_a_shape_beside_a_refused_one_runs_as_bng_does(name, obs, t_end, bng, sd):
+    """Control."""
+    runs = [_counts(name, seed, t_end)[obs] for seed in range(1, 21)]
+    assert float(np.mean(runs)) == pytest.approx(bng, abs=5 * sd / math.sqrt(len(runs)))
+
+
 def test_number_per_quantity_unit_divides_a_binding():
     """NumberPerQuantityUnit 10 in EC of size 2 divides kf by 20, as BioNetGen's
     network does: AB 60.0 at t = 0.3 (network SSA, 1,000 runs, sd 3.5). The
@@ -251,12 +271,24 @@ REFUSED = [
     ("compartment_arrhenius_unwritten", r"rule '_R1' has an Arrhenius rate law"),
     (
         "compartment_created_unwritten_bound",
-        r"rule '_R1' creates molecule L bound to one it did not create",
+        r"rule '_R1' creates molecule L with no compartment written, bound to one",
+    ),
+    (
+        "compartment_created_bound_to_created",
+        r"rule '_R1' creates molecule M with no compartment written, bound to one",
     ),
     (
         "compartment_crosslink_volume_pattern",
         r"rule '_R1' writes only a volume for reactant 1, whose L can sit in a "
         r"complex on a surface",
+    ),
+    (
+        "compartment_unwritten_member_on_surface",
+        r"rule '_R1' writes only a volume for reactant 1, whose R can sit",
+    ),
+    (
+        "compartment_created_then_moved",
+        r"rule '_R3' writes only a volume for reactant 1, whose X can sit",
     ),
     ("compartment_wildcard_binding_sizes", r"writes no compartment for reactant 1"),
 ]
@@ -269,9 +301,9 @@ def test_a_shape_nfsim_runs_otherwise_is_refused(name, why, simple_decay_net):
     receptor dimers at twice BNG's rate (Rem 255 against 156 at t = 10),
     MoveConnected moved both L of a complex BNG moves one of (BothCP 13.4
     against 2.9), the Arrhenius rules ran without the volume (SAB 91 against 24),
-    the created L was placed where BNG makes no reaction (Ltot 31 against 0),
-    and the crosslink took EC's volume for a PM species (Xlinked 14.5 against
-    52.4)."""
+    created molecules were placed where BNG makes no reaction (Ltot 31 against
+    0, Xec 19 against 0), and three bindings took EC's volume for a PM species
+    (Xlinked 14.5 against 52.4, LB 28.6 against 80.1, XB 9.1 against 26.1)."""
     xml = str(DATA / f"{name}.xml")
     with pytest.raises(ModelError, match=why):
         bngsim.NfsimSession(xml)
@@ -286,6 +318,54 @@ def test_the_version_is_read_from_bionetgens_stamp(tmp_path):
     # XML written by hand or another tool carries no stamp: not refused for it.
     assert bionetgen_version(DATA / "zero_order_switchable_rate_compartment.xml") is None
     assert bionetgen_version(tmp_path / "missing.xml") is None
+
+
+def _edited(src: Path, dst: Path, edits: dict[str, str]) -> Path:
+    text = src.read_text(encoding="utf-8")
+    for old, new in edits.items():
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    dst.write_text(text, encoding="utf-8")
+    return dst
+
+
+def test_number_per_quantity_unit_counts_as_a_volume_factor(tmp_path):
+    """A reactant that writes no compartment runs only where every volume factor
+    is 1: every size 1 is not enough when NumberPerQuantityUnit is 10, which
+    makes every factor 1/10 (NFsim refuses that at load itself)."""
+    src = DATA / "compartment_wildcard_binding_sizes.xml"
+    sizes_1 = {'spatialDimensions="2" size="0.3"': 'spatialDimensions="2" size="1"'}
+    unit = _edited(src, tmp_path / "unit.xml", sizes_1)
+    assert nfsim_compartment_faults(unit) == []
+    npqu = _edited(
+        src,
+        tmp_path / "npqu.xml",
+        {
+            **sizes_1,
+            '<model id="compartment_wildcard_binding_sizes">': (
+                '<model id="compartment_wildcard_binding_sizes" NumberPerQuantityUnit="10">'
+            ),
+        },
+    )
+    assert any("writes no compartment for reactant" in f for f in nfsim_compartment_faults(npqu))
+
+
+def test_a_volume_reactant_runs_where_every_size_is_the_same(tmp_path):
+    """Control: the refused crosslink with every compartment of size 2 runs, as
+    every volume factor is then 1/2 (Xlinked 31.5 on NFsim against 31.8 on
+    BioNetGen's network at t = 2, z = -0.7 over 100 runs; the ring with
+    NumberPerQuantityUnit 10, ACring 14.3 against 14.5, z = -0.7)."""
+    src = DATA / "compartment_crosslink_volume_pattern.xml"
+    assert nfsim_compartment_faults(src) != []
+    same = _edited(
+        src,
+        tmp_path / "same.xml",
+        {
+            'spatialDimensions="3" size="5"': 'spatialDimensions="3" size="2"',
+            'spatialDimensions="2" size="0.5"': 'spatialDimensions="2" size="2"',
+        },
+    )
+    assert nfsim_compartment_faults(same) == []
 
 
 def test_a_model_without_compartments_is_not_checked():

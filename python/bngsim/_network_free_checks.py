@@ -744,6 +744,20 @@ def _every_volume_factor_is_one(root: ET.Element) -> bool:
     return True
 
 
+def _every_size_is_the_same(root: ET.Element) -> bool:
+    """Whether every compartment has the same size, so every volume factor
+    BioNetGen or NFsim applies to two or more reactants is the same whichever
+    compartments they are in."""
+    sizes: set[float] = set()
+    for el in root.iter():
+        if _local(el.tag).lower() == "compartment" and el.get("id"):
+            try:
+                sizes.add(float(el.get("size") or ""))
+            except ValueError:
+                return False
+    return len(sizes) <= 1
+
+
 #: Elements that hold molecules: a species, a rule's patterns, an observable's.
 _MOLECULE_HOLDERS = ("Species", "ReactantPattern", "ProductPattern", "Pattern")
 
@@ -751,27 +765,22 @@ _MOLECULE_HOLDERS = ("Species", "ReactantPattern", "ProductPattern", "Pattern")
 def _types_that_can_be_on_a_surface(root: ET.Element, dims: dict[str, int]) -> set[str]:
     """The molecule types a molecule on a surface compartment can have: one
     written on a surface anywhere, one with no compartment of its own in a
-    species or pattern on a surface, one a rule creates with no compartment
-    written (it takes the reaction's), and one a rule moves to a surface."""
+    species or pattern on a surface, and one a rule creates with no compartment
+    written (it takes the reaction's). A rule that moves one molecule writes
+    where it goes; one that moves a species, or moves with MoveConnected, is
+    refused (nfsim_compartment_faults)."""
     out: set[str] = set()
-    created: set[str] = set()
-    moved_to_surface: set[str] = set()
-    for ops in root.iter():
-        if _local(ops.tag) != "ListOfOperations":
-            continue
-        for op in ops:
-            if _local(op.tag) == "Add" and op.get("id"):
-                created.add(op.get("id") or "")
-            elif (
-                _local(op.tag) == "ChangeCompartment"
-                and dims.get(op.get("destination") or "", 3) == 2
-            ):
-                moved_to_surface.add(op.get("id") or "")
+    created = {
+        op.get("id") or ""
+        for ops in root.iter()
+        if _local(ops.tag) == "ListOfOperations"
+        for op in ops
+        if _local(op.tag) == "Add"
+    }
     for holder in root.iter():
         if _local(holder.tag) not in _MOLECULE_HOLDERS:
             continue
         on_surface = dims.get(holder.get("compartment") or "", 3) == 2
-        holder_moved = (holder.get("id") or "") in moved_to_surface
         for mol in holder.iter():
             if _local(mol.tag) != "Molecule" or not mol.get("name"):
                 continue
@@ -780,8 +789,6 @@ def _types_that_can_be_on_a_surface(root: ET.Element, dims: dict[str, int]) -> s
                 (own is not None and dims.get(own, 3) == 2)
                 or (own is None and on_surface)
                 or (own is None and holder.get("compartment") is None and mol.get("id") in created)
-                or holder_moved
-                or (mol.get("id") or "") in moved_to_surface
             ):
                 out.add(mol.get("name") or "")
     return out
@@ -885,13 +892,16 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
       compartment, BioNetGen only those joined to the moved one through it.
     - An ``Arrhenius`` rule: NFsim leaves out the volume factor of one whose
       reactants write no compartment.
-    - A rule that creates a molecule with no compartment written and binds it:
-      BioNetGen has no such reaction, NFsim places it in the reaction's.
+    - A rule that creates a molecule with no compartment written, bound to one
+      with a compartment written or one the rule did not create: BioNetGen has
+      no such reaction, NFsim places it in the reaction's compartment.
     - A reactant of a rule with two or more, with no species compartment, that
       writes no compartment, or writes only volumes but can sit in a complex on
       a surface: NFsim takes the volume factor from the compartments the pattern
       writes, BioNetGen from the reactant species, which is then the surface.
-      Not where every volume factor is 1.
+      A reactant that writes no compartment: not where every volume factor is
+      1. One that writes only volumes: not where every compartment has the same
+      size.
     """
     root = _parse(xml_path)
     if root is None:
@@ -903,6 +913,7 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
     for name in arrhenius_rules(xml_path):
         found.append(f"rule '{name}' has an Arrhenius rate law")
     unit = _every_volume_factor_is_one(root)
+    same_size = _every_size_is_the_same(root)
     declared = _declared_components(root)
     edges = _type_bonds(root)
     surface_types = _types_that_can_be_on_a_surface(root, dims)
@@ -950,14 +961,24 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
                         for site, other in ((a, b), (b, a))
                         if _site_molecule(site) == mid
                     }
+                    # BioNetGen places such a molecule, and a complex of them,
+                    # in the reaction's compartment, but rejects one bound to a
+                    # molecule the rule did not create or that has a compartment
+                    # written; NFsim makes it.
                     if (
                         mol.get("compartment") is None
                         and pp.get("compartment") is None
-                        and any(p not in created for p in partners)
+                        and any(
+                            p not in created
+                            or p not in products
+                            or products[p][1].get("compartment") is not None
+                            for p in partners
+                        )
                     ):
                         found.append(
-                            f"rule '{name}' creates molecule {mol.get('name')} bound to one "
-                            "it did not create and writes no compartment for it"
+                            f"rule '{name}' creates molecule {mol.get('name')} with no "
+                            "compartment written, bound to one that has a compartment "
+                            "written or that the rule did not create"
                         )
         if len(reactants) < 2 or unit:
             continue
@@ -988,9 +1009,14 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
         # BioNetGen divides a two-reactant rule by the volume unless both are on
         # a surface, so a reactant NFsim reads as a volume changes the factor only
         # where the other can be on a surface too. Three or more: always refused.
+        # Where every compartment has the same size, every factor is the same.
         for i, kind in enumerate(kinds):
             others = kinds[:i] + kinds[i + 1 :]
-            if kind == "either" and (len(kinds) > 2 or all(k != "volume" for k in others)):
+            if (
+                kind == "either"
+                and not same_size
+                and (len(kinds) > 2 or all(k != "volume" for k in others))
+            ):
                 via = _reaches_a_surface_type(reactants[i], declared, edges, surface_types)
                 found.append(
                     f"rule '{name}' writes only a volume for reactant {i + 1}, whose {via} can "

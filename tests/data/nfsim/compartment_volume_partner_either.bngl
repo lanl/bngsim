@@ -1,0 +1,38 @@
+# bngsim GH #519 fixture (the compartment refusal), a control: A(x)@EC +
+# L(x)@EC writes only EC for L, whose species is on PM once L binds R there.
+# BioNetGen divides a surface reactant and a volume one by the volume, so it
+# divides by EC's whichever L's species is, as NFsim does: LR, AL and Full agree
+# (Full 26.0 at t = 2 on BioNetGen's network, network SSA, 1,000 runs, sd 4.0;
+# 25.5 on NFsim, 100 runs). bngsim runs it on NFsim.
+begin model
+begin parameters
+kf 0.02
+kr 0.2
+ka 0.02
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+L(r,x)
+R(l)
+A(x)
+end molecule types
+begin seed species
+L(r,x)@EC 200
+R(l)@PM 100
+A(x)@EC 150
+end seed species
+begin observables
+Molecules LR L(r!1).R(l!1)
+Molecules AL A(x!1).L(x!1)
+Species Full R(l!1).L(r!1,x!2).A(x!2)
+end observables
+begin reaction rules
+L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+A(x)@EC + L(x)@EC <-> A(x!1)@EC.L(x!1)@EC ka, kr
+end reaction rules
+end model
+writeXML()

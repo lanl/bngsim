@@ -1,0 +1,29 @@
+# bngsim GH #519 fixture (the compartment refusal): S(a)@PM -> S(a)@PM +
+# X(m!1)@EC.M(x!1) creates M with no compartment written, bound to an X it
+# creates in EC. BioNetGen rejects the product (Xec stays 0); NFsim v2.0.2 made
+# it, with M on PM: Xec 19.4 at t = 2 (20 runs). bngsim refuses it on NFsim.
+begin model
+begin parameters
+  ks 0.5
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+end compartments
+begin molecule types
+  S(a)
+  X(m)
+  M(x)
+end molecule types
+begin seed species
+  S(a)@PM 20
+end seed species
+begin observables
+  Molecules Xec X()@EC
+  Molecules Mpm M()@PM
+end observables
+begin reaction rules
+  S(a)@PM -> S(a)@PM + X(m!1)@EC.M(x!1) ks
+end reaction rules
+end model
+writeXML()

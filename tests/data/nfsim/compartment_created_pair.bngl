@@ -1,0 +1,32 @@
+# bngsim GH #519 fixture (the compartment refusal), a control: S(a)@PM ->
+# S(a)@PM + X(m!1).M(x!1) creates a complex with no compartment written, which
+# BioNetGen and NFsim both place on PM: Xpm 39.4 at t = 5 on BioNetGen's
+# network (network SSA, 1,000 runs, sd 6.3), 39.5 on NFsim (100 runs). bngsim
+# runs it on NFsim.
+begin model
+begin parameters
+  ks 0.5
+  kd 0.1
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+end compartments
+begin molecule types
+  S(a)
+  X(m)
+  M(x)
+end molecule types
+begin seed species
+  S(a)@PM 20
+end seed species
+begin observables
+  Molecules Xpm X()@PM
+  Molecules Xec X()@EC
+end observables
+begin reaction rules
+  S(a)@PM -> S(a)@PM + X(m!1).M(x!1) ks
+  X(m!1).M(x!1) -> 0 kd DeleteMolecules
+end reaction rules
+end model
+writeXML()
