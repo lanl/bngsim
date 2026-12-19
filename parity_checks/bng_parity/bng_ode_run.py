@@ -44,7 +44,7 @@ suite, GH #69.)
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network
+    export BNGPATH=/path/to/BioNetGen-2.9.6      # BNG2.pl + bin/run_network
     python bng_ode_run.py --workers 4 --limit 40
     python generate_bng_matrix.py
     open runs/bng_matrix_ode.html

@@ -122,7 +122,7 @@ shared `_core.differ` oracle, and emit a `_core` report that `generate_bng_matri
 renders to an HTML table:
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.5      # legacy reference (BNG2.pl + run_network + NFsim)
+export BNGPATH=/path/to/BioNetGen-2.9.6      # legacy reference (BNG2.pl + run_network + NFsim)
 python bng_ode_run.py   --workers 4                  # ODE -> runs/report_ode.json
 python bng_stoch_run.py --track ssa --workers 4      # SSA -> runs/report_ssa.json
 python bng_stoch_run.py --track nf  --workers 4      # NF  -> runs/report_nf.json
@@ -143,10 +143,10 @@ python generate_bng_matrix.py runs/report_ode.json   # -> runs/bng_matrix_ode.ht
   leaves the exact solution, and with the model's closed-form solution after.
   The matrix is the single adjudication home.
 - **Reference engine** = legacy BNG from `$BNGPATH`/`$BNG2_PL` (no hardcoded
-  paths). The nightly runs BioNetGen 2.9.5, with NFsim 2.0.1 (2.9.3, with NFsim
-  1.14.3, until #2173). The `parity` dependency group's PyBioNetGen still bundles
-  BioNetGen 2.9.3, whose NFsim 1.14.3 the NF track refuses: set `BNGPATH` to
-  BioNetGen 2.9.4 or later to run it (#2135 tracks the group's move).
+  paths). The nightly runs BioNetGen 2.9.6, with NFsim 2.0.2 (2.9.5, with NFsim
+  2.0.1, until #2135; 2.9.3, with NFsim 1.14.3, until #2173). The `parity`
+  dependency group's PyBioNetGen (0.8.8) bundles the same 2.9.6, so the group
+  alone runs every track.
 
 > **Retired (GH #69).** The earlier `_core` sweep — `parity_core_run.py` /
 > `parity_run.py` driving `parity_diff.py`'s *own* copy of the cross-engine
@@ -172,7 +172,7 @@ only method is unsupported (`pla`) is **skipped** — never silently run on the 
 stack. To make this identical and provable on every machine, three pieces:
 
 - **Pin (`../requirements-pybionetgen.txt`).** PyBioNetGen pinned to the exact
-  RuleWorld commit (`git+…RuleWorld/PyBioNetGen@43b09a5`) — no local checkout, no
+  RuleWorld commit (`git+…RuleWorld/PyBioNetGen@83ba291`, the v0.8.8 tag) — no local checkout, no
   PR-branch, no `PYTHONPATH`. bngsim is *not* pinned alongside it: it ships as an
   ABI-tagged wheel, so the right artifact depends on the target interpreter. The
   bootstrap installs it separately and explicitly — from this tree
@@ -240,7 +240,7 @@ track also answers *how fast does each engine integrate?* — so it **drives bot
 engines directly** instead of through the heavyweight `bionetgen.run()` subtree:
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network
+export BNGPATH=/path/to/BioNetGen-2.9.6      # BNG2.pl + bin/run_network
 python bng_ode_run.py --workers 4            # all 592 ODE jobs -> runs/report_ode.json
 python generate_bng_matrix.py                # -> runs/bng_matrix_ode.html
 open runs/bng_matrix_ode.html
@@ -309,7 +309,7 @@ ensemble** per engine and compares the **observables by name** (a network-free m
 has no species, so observables-by-name is the uniform axis for both).
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network + bin/NFsim
+export BNGPATH=/path/to/BioNetGen-2.9.6      # BNG2.pl + bin/run_network + bin/NFsim
 python bng_stoch_run.py --track ssa --workers 4   # ~110 SSA jobs -> runs/report_ssa.json
 python bng_stoch_run.py --track nf  --workers 4   # ~235 NF jobs  -> runs/report_nf.json
 python generate_bng_matrix.py runs/report_ssa.json   # -> runs/bng_matrix_ssa.html
@@ -342,8 +342,8 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
 - **NF: the same model on both sides (issues #1549, #2173).** bngsim blocks a
   bimolecular rule from binding two sites of one complex, and checks a rule's `+` and
   `.` against its products (`block_same_complex_binding=True`, its default), as
-  BNG2.pl's network does. NFsim 2 (2.0.1 in BioNetGen 2.9.4 and later) makes the same
-  checks by default: `-cb` and `-bscb` change nothing, and `-no-bscb` turns them off.
+  BNG2.pl's network does. NFsim 2 (2.0.1 in BioNetGen 2.9.4 and 2.9.5, 2.0.2 in
+  2.9.6) makes the same checks by default: `-cb` and `-bscb` change nothing, and `-no-bscb` turns them off.
   So the legacy run gets no flag when bngsim blocks and `-no-bscb` when it does not,
   and the runner refuses an NFsim before 2: NFsim 1.14.3 (BioNetGen 2.9.3) blocked
   only under `-cb`. The legacy run also reads bngsim's seed counts: NFsim truncates a

@@ -96,12 +96,12 @@ it runs in, and `Model.from_bngl` runs it from the model's directory, so keep th
 file beside the model; bngsim reads it from there too, wherever the network is
 kept. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
 `ABORT: Expecting operator argument in tfun(...)`. The PyBioNetGen that
-`pip install 'bngsim[bngl]'` installs bundles 2.9.3, so point `$BNGPATH` at a
-BioNetGen 2.9.5 to load such a model (see
+`pip install 'bngsim[bngl]'` installs bundles 2.9.6, which reads it; if
+`$BNGPATH` points at an older BioNetGen, point it at 2.9.6 (see
 [Loading models](loading-models.md)).
 
-BioNetGen 2.9.5 writes some tables into the network wrongly, and BNG2.pl's own
-`simulate` runs them so; `Model.from_bngl` refuses each such network:
+BioNetGen 2.9.5 and 2.9.6 write some tables into the network wrongly, and
+BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such network:
 
 - It takes two functions that differ only inside `tfun()` for one function.
   When two rules with such functions make the same reaction, it keeps one
@@ -194,7 +194,7 @@ the table's range, the first or last value is held.
 ### Header and index spellings
 
 The headers and the index name are normalized before they are checked, as in
-BioNetGen 2.9.5's `TfunReader.pm`, so one file works with any spelling BNG accepts:
+BioNetGen's `TfunReader.pm`, so one file works with any spelling BNG accepts:
 
 - The time index matches case-insensitively: `time`, `Time`, `T`, `TIME` and
   `t()` all name the model's time.
@@ -216,7 +216,7 @@ something else:
 | `tfun([0,1,2], [0,10,20], time)` | `time`, with inline data and no file |
 | `tfun('file.tfun', h)` | the function `h` |
 
-The index may be written as a call, `A_tot()` or `time()`; BioNetGen 2.9.5 copies
+The index may be written as a call, `A_tot()` or `time()`; BioNetGen copies
 the index into the `.net` file as the model wrote it. The table returns its interpolated value at the index's
 current value.
 

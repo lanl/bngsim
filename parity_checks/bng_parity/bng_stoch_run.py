@@ -63,7 +63,7 @@ neither engine runs either, and the row's ``reference_refusal`` is ``"over_budge
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.5   # BNG2.pl + bin/run_network + bin/NFsim
+    export BNGPATH=/path/to/BioNetGen-2.9.6   # BNG2.pl + bin/run_network + bin/NFsim
     python bng_stoch_run.py --track ssa --workers 4 --limit 20
     python bng_stoch_run.py --track nf  --workers 4 --limit 20
     python generate_bng_matrix.py runs/report_ssa.json

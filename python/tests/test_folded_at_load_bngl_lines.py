@@ -16,13 +16,18 @@ an index and a label for its name. BNG2.pl reads two kinds of line otherwise:
   reader froze nothing.
 
 Oracle: the parameters of the network BNG2.pl generates from each form (the
-same in 2.5.1 and 2.9.3; ``readString`` and ``get_line`` are the same text in
-both), and which write the loaded model refuses.
+same in 2.5.1 through 2.9.5; ``readString`` and ``get_line`` are the same text
+in each), and which write the loaded model refuses. BioNetGen 2.9.6 wants a
+blank between a parameter's name and its value, and refuses the forms with
+none, so against it those cases check that the load fails with BNG2.pl's
+reason, and the text reader keeps reading them as 2.9.5 did.
 """
 
 from __future__ import annotations
 
+import re
 import shutil
+import subprocess
 import warnings
 from pathlib import Path
 
@@ -35,6 +40,25 @@ from bngsim.convert._bng2 import find_bng2
 _FOUND = find_bng2()
 HAS_BNG2 = bool(_FOUND) and Path(_FOUND).is_file() and bool(shutil.which("perl"))
 needs_bng2 = pytest.mark.skipif(not HAS_BNG2, reason="BNG2.pl not found")
+
+
+def _bng2_version() -> tuple[int, ...]:
+    """The found BNG2.pl's version, or () where it cannot be told."""
+    if not HAS_BNG2:
+        return ()
+    out = subprocess.run(
+        [shutil.which("perl") or "perl", str(_FOUND), "-v"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    m = re.search(r"BioNetGen version (\d+(?:\.\d+)+)", out.stdout + out.stderr)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+# BioNetGen 2.9.6 refuses a declaration with no blank between name and value.
+WANTS_A_BLANK = _bng2_version() >= (2, 9, 6)
+REFUSED = "Invalid parameter declaration"
 
 MARK = "# folded_at_load=by hand"
 
@@ -119,6 +143,10 @@ def test_a_net_is_read_one_line_to_a_declaration_as_its_loader_reads_it():
 def test_from_bngl_freezes_the_parameter_bng2pl_declares(tmp_path, label, line, value):
     bngl, net = tmp_path / "m.bngl", tmp_path / "m.net"
     bngl.write_text(BNGL.format(line=line), encoding="utf-8")
+    if WANTS_A_BLANK and label.startswith("no blank"):
+        with pytest.raises(bngsim.ModelError, match=REFUSED):
+            bngsim.Model.from_bngl(str(bngl), cache=False, net_out=str(net))
+        return
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model = bngsim.Model.from_bngl(str(bngl), cache=False, net_out=str(net))
@@ -141,6 +169,11 @@ def test_from_bngl_freezes_the_parameter_bng2pl_declares(tmp_path, label, line, 
 def test_from_bngl_joins_two_lines_with_nothing_between_as_bng2pl_does(tmp_path):
     bngl, net = tmp_path / "m.bngl", tmp_path / "m.net"
     bngl.write_text(BNGL.format(line=JOINED[1]), encoding="utf-8")
+    if WANTS_A_BLANK:
+        # g2.0 has no blank between g2 and .0.
+        with pytest.raises(bngsim.ModelError, match=REFUSED):
+            bngsim.Model.from_bngl(str(bngl), cache=False, net_out=str(net))
+        return
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model = bngsim.Model.from_bngl(str(bngl), cache=False, net_out=str(net))
