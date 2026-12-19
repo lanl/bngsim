@@ -244,9 +244,9 @@ class TestTheCount:
         assert jac._budget_cuts() == before
 
 
-def _fresh(script: str) -> str:
+def _fresh(script: str, env: dict[str, str] | None = None) -> str:
     """Run *script* in a new process, one that has not imported sympy, and
-    return what it printed.
+    return what it printed. *env* is added to this process's environment.
 
     With the Jacobian term records off (issue #2354): the process reads the
     suite's codegen cache, which a local run keeps, and a record an earlier run
@@ -257,12 +257,128 @@ def _fresh(script: str) -> str:
         capture_output=True,
         text=True,
         timeout=300,
-        env={**os.environ, "BNGSIM_JAC_TERMS_CACHE": "0"},
+        env={**os.environ, "BNGSIM_JAC_TERMS_CACHE": "0", **(env or {})},
     )
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
 
 
+# What the processes that test where a budget's clock starts run first. Loading
+# sympy there takes an hour on time.perf_counter, the clock every derivation
+# budget is read on, and no more real time than it takes anywhere. The hour is
+# added when sympy's own code starts to run, wherever that is, and not when
+# something only asks where sympy is: the Jacobian's term record reads sympy's
+# version that way, without importing it.
+_SYMPY_TAKES_AN_HOUR = """\
+import importlib.machinery
+import sys
+import time
+
+_perf_counter = time.perf_counter
+_hours = 0
+
+
+def _clock():
+    return _perf_counter() + 3600.0 * _hours
+
+
+class _SympyTakesAnHour:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name != "sympy":
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path, target)
+        if spec is not None:
+            run = spec.loader.exec_module
+
+            def exec_module(module):
+                global _hours
+                _hours += 1
+                run(module)
+
+            spec.loader.exec_module = exec_module
+        return spec
+
+
+time.perf_counter = _clock
+sys.meta_path.insert(0, _SympyTakesAnHour)
+"""
+
+# The control. The budget's clock is read, and then sympy is loaded, outside the
+# load bngsim leaves off that clock: what a derivation that imported sympy
+# itself before asking for it to be loaded would do, which is issue #2101's bug.
+_THE_CLOCK_THEN_SYMPY = """\
+import bngsim._jacobian
+
+_budget_clock = bngsim._jacobian._derivation_clock
+
+
+def _the_clock_then_sympy():
+    reading = _budget_clock()
+    import sympy  # noqa: F401
+    return reading
+
+
+bngsim._jacobian._derivation_clock = _the_clock_then_sympy
+"""
+
+#: The budget those processes give, in seconds: far more than any derivation
+#: there takes, and far less than the hour that loading sympy takes there.
+_A_MINUTE = "60"
+
+#: Each case twice: as bngsim runs it, and with sympy's load charged to the
+#: budget, which has to run out.
+_LOAD_LEFT_OUT_AND_CHARGED = pytest.mark.parametrize(
+    "charged", [False, True], ids=["load_left_out", "load_charged"]
+)
+
+
+def _derive_in_a_new_process(load: str, derive: str, budget_env: str, *, charged: bool) -> str:
+    """Load a model with *load*, an expression, in a new process whose sympy
+    takes an hour to load, and return what *derive*, an expression, comes to
+    under a budget of a minute set in *budget_env*.
+
+    Each derivation here takes milliseconds once sympy is in. So the minute is
+    thousands of times what it needs on any machine, under any load, and the
+    hour is longer than any budget, and whether the derivation completes says
+    only where the budget's clock started. The test this replaced timed sympy's
+    real load against a budget of 0.15 s. That ran out on a busy CI runner
+    (PR #2413), and on a fast Mac with a warm disk, where sympy loads in 0.09 s,
+    a clock that started before the load cut nothing.
+
+    With *charged*, the control: sympy is loaded right after the budget's clock
+    is first read, as :data:`_THE_CLOCK_THEN_SYMPY` says. That derivation has
+    to run out, or the hour never reached the budget's clock, and the case run
+    as bngsim runs it proves nothing.
+    """
+    script = [
+        _SYMPY_TAKES_AN_HOUR,
+        "import bngsim",
+        "import bngsim._codegen as cg",
+        f"model = {load}",
+        'assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"',
+    ]
+    if charged:
+        script.append(_THE_CLOCK_THEN_SYMPY)
+    script += [
+        f"derived = {derive}",
+        'assert "sympy" in sys.modules, "premise: the derivation ran sympy"',
+        "print(derived)",
+    ]
+    return _fresh("\n".join(script), env={budget_env: _A_MINUTE})
+
+
+def _assert_the_load_was_left_out(printed: str, charged: bool) -> None:
+    if charged:
+        assert printed == "False", (
+            "the control completed: the hour sympy took to load did not reach "
+            "the budget's clock (is that clock still time.perf_counter?)"
+        )
+    else:
+        assert printed == "True", "the budget was charged for loading sympy"
+
+
+@_LOAD_LEFT_OUT_AND_CHARGED
 @pytest.mark.parametrize(
     ("phase", "text"),
     [
@@ -280,34 +396,26 @@ def _fresh(script: str) -> str:
         "output_sens_functions",
     ],
 )
-def test_a_budget_is_not_charged_for_loading_sympy(tmp_path, phase, text):
+def test_a_budget_is_not_charged_for_loading_sympy(tmp_path, phase, text, charged):
     """The issue's item 8. Each model derives in milliseconds once sympy is
-    in, and loading sympy takes longer than the budget given here: a build
-    that counted the load against its budget ran out on it. Two models for
-    ∂f/∂p, one whose sympy is a Functional rate law and one whose sympy is a
-    derived rate constant, since either alone sends the build to sympy."""
+    in, and loading sympy takes an hour on the budget's clock here, against a
+    budget of a minute: a build that counted the load against its budget ran
+    out on it. Three models for ∂f/∂p: one whose sympy is a Functional rate
+    law, one whose sympy is a derived rate constant, since either alone sends
+    the build to sympy, and one with a derived Michaelis-Menten constant, whose
+    derivative is taken with no deadline of its own."""
     net = tmp_path / "m.net"
     net.write_text(globals()[text], encoding="utf-8")
     function = "vosc" if text == "TRANSCENDENTAL" else "betaI"
-    call = (
+    derive = (
         "cg.generate_sens_from_model(model, functional=True) is not None"
         if phase == "dfdp"
         else f'cg.output_sens_support(model)["{function}"] is None'
     )
-    printed = _fresh(
-        f"""
-        import os, sys
-        os.environ["{_SENS_ENV}"] = "0.15"
-        import bngsim
-        import bngsim._codegen as cg
-        model = bngsim.Model.from_net({str(net)!r})
-        assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"
-        derived = {call}
-        assert "sympy" in sys.modules, "premise: the derivation ran sympy"
-        print(derived)
-        """
+    printed = _derive_in_a_new_process(
+        f"bngsim.Model.from_net({str(net)!r})", derive, _SENS_ENV, charged=charged
     )
-    assert printed == "True"
+    _assert_the_load_was_left_out(printed, charged)
 
 
 # A Michaelis-Menten reaction on a derived Km, whose derivative is taken with no
@@ -385,26 +493,22 @@ end groups
 """
 
 
-def test_the_jacobian_clock_starts_after_sympy_is_imported(tmp_path):
+@_LOAD_LEFT_OUT_AND_CHARGED
+def test_the_jacobian_clock_starts_after_sympy_is_imported(tmp_path, charged):
     """The same for the analytic Jacobian's budget, the first derivation a run
     makes, in a process that has not imported sympy. This rate law derives in
-    milliseconds once sympy is in, and importing it takes longer than the
-    budget given here, so an attach that counted the import ran out."""
+    milliseconds once sympy is in, and importing it takes an hour on the
+    budget's clock here, so an attach that counted the import ran out.
+    ``prepare_analytical_jacobian`` returns whether the attach completed."""
     net = tmp_path / "osc.net"
     net.write_text(TRANSCENDENTAL, encoding="utf-8")
-    printed = _fresh(
-        f"""
-        import os, sys
-        os.environ["{_JAC_ENV}"] = "0.15"
-        import bngsim
-        model = bngsim.Model.from_net({str(net)!r})
-        assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"
-        model.prepare_analytical_jacobian()
-        assert "sympy" in sys.modules, "premise: the attach ran sympy"
-        print(model._core.analytical_jacobian_complete)
-        """
+    printed = _derive_in_a_new_process(
+        f"bngsim.Model.from_net({str(net)!r})",
+        "model.prepare_analytical_jacobian()",
+        _JAC_ENV,
+        charged=charged,
     )
-    assert printed == "True"
+    _assert_the_load_was_left_out(printed, charged)
 
 
 OSC_SBML = """\
@@ -454,23 +558,18 @@ OSC_SBML = """\
 """
 
 
-def test_the_jacobian_clock_leaves_out_sympy_on_the_sbml_path(tmp_path):
+@_LOAD_LEFT_OUT_AND_CHARGED
+def test_the_jacobian_clock_leaves_out_sympy_on_the_sbml_path(tmp_path, charged):
     """The same on the per-species path an SBML model's Jacobian takes."""
     xml = tmp_path / "osc.xml"
     xml.write_text(OSC_SBML, encoding="utf-8")
-    printed = _fresh(
-        f"""
-        import os, sys
-        os.environ["{_JAC_ENV}"] = "0.15"
-        import bngsim
-        model = bngsim.Model.from_sbml({str(xml)!r})
-        assert "sympy" not in sys.modules, "premise: bngsim loads sympy lazily"
-        model.prepare_analytical_jacobian()
-        assert "sympy" in sys.modules, "premise: the attach ran sympy"
-        print(model._core.analytical_jacobian_complete)
-        """
+    printed = _derive_in_a_new_process(
+        f"bngsim.Model.from_sbml({str(xml)!r})",
+        "model.prepare_analytical_jacobian()",
+        _JAC_ENV,
+        charged=charged,
     )
-    assert printed == "True"
+    _assert_the_load_was_left_out(printed, charged)
 
 
 # A saturable law, which the Jacobian derives natively (GH #151), and a model of
