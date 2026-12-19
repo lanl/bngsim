@@ -55,6 +55,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
+from bngsim._bngl_lines import bare_cr_hint, bngl_lines, read_bngl_text
 from bngsim._exceptions import ConversionError, ConversionWarning, UsageError
 
 __all__ = [
@@ -1234,6 +1235,20 @@ def parse_bngl_protocol(source: str | Path, *, strict: bool = True) -> ProtocolS
     """
     text = _read_text(source)
     src_label = str(source) if _looks_like_path(source) else None
+    # One line of text, taken as text, is not a path that was read.
+    read_from = None if text == str(source) else src_label
+    bare_cr = text.replace("\r\n", "\n").count("\r")
+    if bare_cr > text.count("\n"):
+        # Its lines end in bare carriage returns (classic Mac OS), so it is
+        # one line to BNG2.pl, and here: said, not left as an empty protocol.
+        from bngsim._simulator import _stacklevel_outside_bngsim
+
+        warnings.warn(
+            f"{read_from or 'The BNGL text'} ends its lines with bare carriage returns."
+            + bare_cr_hint(text).replace("\n", " "),
+            ConversionWarning,
+            stacklevel=_stacklevel_outside_bngsim(),
+        )
 
     steps: list[object] = []
     dropped: list[str] = []
@@ -2275,7 +2290,7 @@ def _iter_action_calls(text: str, *, protocol: list[tuple[str, str]] | None = No
 def _logical_lines(text: str):
     """Yield comment-stripped logical lines, joining ``\\``-continuations."""
     buf = ""
-    for physical in text.splitlines():
+    for physical in bngl_lines(text):
         # Strip a `#` comment (BNGL has no `#` string literals in actions).
         hash_idx = physical.find("#")
         if hash_idx != -1:
@@ -2449,9 +2464,10 @@ def _read_text(source: str | Path) -> str:
     # UTF-8, with a byte that is not (a Latin-1 comment) read as U+FFFD: the
     # model loader hands such a file to BNG2.pl as it is, so its actions are
     # read too, not refused with a bare UnicodeDecodeError (issue #1665).
+    # Lines are BNG2.pl's (issue #2318): no newline is made of a lone \r.
     if isinstance(source, Path):
-        return source.read_text(encoding="utf-8", errors="replace")
+        return read_bngl_text(source, "replace")
     s = str(source)
     if "\n" in s or s.lstrip().startswith(("begin", "#")):
         return s
-    return Path(s).read_text(encoding="utf-8", errors="replace")
+    return read_bngl_text(s, "replace")

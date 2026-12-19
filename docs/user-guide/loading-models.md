@@ -354,6 +354,13 @@ A model whose network never stops growing hits `timeout=` (600 s by default)
 and raises `ModelError`. A model BNG2.pl rejects raises `ModelError` with the
 end of BNG2.pl's output, which is where a BNGL syntax error is reported.
 
+Lines end where BNG2.pl ends them: at a newline, with LF and CRLF both read. A
+form feed, a vertical tab, U+2028 and the like do not end a line, so text after
+one in a `#` comment stays in the comment. A bare carriage return (classic Mac
+OS) is a blank inside its line, as BioNetGen reads it, so a file that ends its
+lines with one is a single line: BNG2.pl refuses it, and the error says what
+the carriage return did. Save such a file with LF or CRLF line endings.
+
 ## SBML and Antimony models
 
 BNGsim reads SBML with libsbml and Antimony with libantimony. It handles
