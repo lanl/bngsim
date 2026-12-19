@@ -4,7 +4,7 @@
   "kind": "core",
   "source": {"config": {"biomodels_n_steps": 10, "biomodels_sbml_dir": "$BIOMODELS_SBML_DIR", "biomodels_t_end": 100.0, "corpus": "biomodels", "effort": "high", "jobs": 4, "mean_z_tol": 9.13, "min_mean_count": 2.0, "n_replicates": 100, "per_model_timeout_sec": 120.0, "reference_source": "archive:/home/runner/work/_temp/reference/rr_ssa", "seed_base": 2000}, "event": "pull_request", "generated": "2026-11-01T17:04:09", "run_id": "41327259571", "sha": "0cf18bc3d07ef7a680a2caf1000cccdd3951e8d0", "versions": {"bngsim": "0.16.0", "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39", "python": "3.12.3", "roadrunner": "2.11.0"}},
   "n_cases": 269,
-  "tally": {"BAD_TEST": 5, "DIFF": 90, "PASS": 142, "REFERENCE_FAILED": 29, "TIMEOUT": 3},
+  "tally": {"BAD_TEST": 5, "DIFF": 90, "PASS": 141, "REFERENCE_FAILED": 30, "TIMEOUT": 3},
   "bngsim_phases": ["io_sec", "parse_sec", "interpret_sec", "load_sec", "jac_derive_sec", "codegen_sec", "integrate_cold_sec", "ensemble_sec", "setup_sec"],
   "bngsim_phases_seen": ["codegen_sec", "ensemble_sec", "interpret_sec", "io_sec", "load_sec", "parse_sec"],
   "cases": {
@@ -144,7 +144,7 @@
     "BIOMD0000000791|ssa": {"note": "RoadRunner's gillespie does not fire time-triggered events (RR's own warning: 'time is not treated continuously in a gillespie simulation') \u2014 RR cannot anchor this model and is not used as the refe...", "outcome": "DIFF", "subclass": "rr_time_event_unverified"},
     "BIOMD0000000797|ssa": {"note": "roadrunner (archive): archive_unreplayable: the replay needs RoadRunner over t=0\u21920.1, which the recorded run never ran", "outcome": "REFERENCE_FAILED", "subclass": null},
     "BIOMD0000000800|ssa": {"backend": "interpreted", "bngsim_sec": 30.548801, "note": "partial-horizon adjudication over t=0\u21920.1: ensembles agreed (exact SSA intractable beyond this window \u2014 no full-horizon verdict)", "outcome": "DIFF", "subclass": "partial_horizon"},
-    "BIOMD0000000802|ssa": {"backend": "interpreted", "bngsim_sec": 0.11368, "outcome": "PASS", "subclass": "vacuous_lowcount"},
+    "BIOMD0000000802|ssa": {"backend": "cc", "bngsim_sec": 0.208322, "note": "roadrunner (archive): archive_unreplayable: the replay needs RoadRunner over t=0\u2192100000, which the recorded run never ran", "outcome": "REFERENCE_FAILED", "subclass": null},
     "BIOMD0000000808|ssa": {"note": "roadrunner (archive): archive_stale: no entry for this model", "outcome": "REFERENCE_FAILED", "subclass": null},
     "BIOMD0000000811|ssa": {"backend": "interpreted", "bngsim_sec": 14.877175, "note": "partial-horizon adjudication over t=0\u21920.001: ensembles agreed (exact SSA intractable beyond this window \u2014 no full-horizon verdict)", "outcome": "DIFF", "subclass": "partial_horizon"},
     "BIOMD0000000820|ssa": {"note": "RoadRunner's gillespie does not fire time-triggered events (RR's own warning: 'time is not treated continuously in a gillespie simulation') \u2014 RR cannot anchor this model and is not used as the refe...", "outcome": "DIFF", "subclass": "rr_time_event_unverified"},
