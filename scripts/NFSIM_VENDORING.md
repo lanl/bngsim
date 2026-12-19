@@ -640,8 +640,13 @@ Current carry topics:
   `prepareForSimulation()` flags by type ID): on any other the evaluation
   sets nothing. Without that check, `BLBR_immobilization_simple`, which runs
   an unrelated copy of its aggregation beside the one its functions read, ran
-  13% slower; with it, 1%. A firing that only changes states is untouched.
-  Keep it until upstream does the same
+  13% slower; with it, 1%. The check walks each product complex's members
+  (without complex bookkeeping, its connected molecules) to find a carrier,
+  so a model with such a function still pays on every firing that changes a
+  complex: 6% to 13% longer on `local_func_bug`, `BSA_v6` and
+  `blbr_with_immobilization_2ndtest`, and 22% on a gel of 45,000 molecules
+  beside an unrelated function. A firing that only changes states is
+  untouched. Keep it until upstream does the same
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
