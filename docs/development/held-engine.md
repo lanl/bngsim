@@ -158,7 +158,16 @@ ended there, the integrated clock can stand on the threshold or a rounding
 short of it, and the comparison read there gives the side before the
 crossing. The slot keeps the side it holds where its comparison is back on
 that side at once: its first crossing is within its clocks' rounding of the
-instant, or it takes that side on the first stretch after it. Both are looked
+instant, or it takes that side on the first stretch after it. Where nothing has
+written what the comparison reads since the slot took its side (no event
+that fired at the instant assigns a species it reads, or rescales a
+compartment, and at a leg's start no parameter it reads has been set since
+the last leg ended), the side read off the integrated clock differs from the
+slot's by the clock's rounding alone, and beside a species the solver steps
+through fast that is hundreds or thousands of doubles, not one instant's.
+There the slot keeps its side while its comparison moves back toward it, or
+stands still (its clocks stopped, and it reads no time); only a comparison
+that moves away from it is read as above. Both are looked
 for over at least one time unit past the instant, so a leg that ends at the
 crossing still sees the side after it. Where the integrated clock is instead a
 rounding past a strict threshold at a replan (another event fired at the

@@ -1165,7 +1165,7 @@ class HeldEngine:
         doubt = [k for k in sides if k in held_now and sides[k] != held_now[k]]
         if not doubt:
             return
-        moving_ids = frozenset(i for i, r in moving if r != 0.0)
+        moving_ids = frozenset(i for i, _ in moving)
         switch_ids = frozenset(self.slots[k].switch for k in doubt)
         span = max(t_end - t_start, 1.0)
         while True:
