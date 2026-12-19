@@ -1620,6 +1620,7 @@ def test_a_column_not_finite_inside_the_branch_is_still_refused_2377():
         (0.8, 1.3, 4.0, 0.7, 1e-10),
         (0.7, 1.3, 4.0, 0.7, 1e-10),
         (0.6, 0.0, 5.0, 1.0, 1e-8),
+        (0.6, 4.0 - 2.0**-20, 4.0, 1.0, 1e-8),
     ],
 )
 def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
@@ -1627,9 +1628,10 @@ def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
 ):
     """At a small exponent and a tight tolerance, the column grows like
     (X - Xth)^p faster than the error test allows over any step the clock can
-    take, so CVODES fails on its way from the start, or takes steps too small
-    to move the clock (one of these ground on for minutes). The run is refused
-    by name, as it was before the columns started from inside the branch."""
+    take, so CVODES fails on its way from the start, takes steps too small to
+    move the clock, or takes steps that move the clock but leave X where it is
+    (the last case, millions of them: it ran past 400 s). The run is refused by
+    name, as it was before the columns started from inside the branch."""
     t_star = (xth - x0) / k
     sim = _sim(_power_on_surface(x0, xth, k, p, False), sensitivity_params=["Xth"])
     with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
@@ -1643,11 +1645,9 @@ def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
 
 
 def test_a_column_start_on_a_time_switch_is_refused_as_before_2377():
-    """A time switch that turns the power on with X exactly at its zero starts
-    the column from inside the branch, on the path with no switch roots. The
-    flows' derivative in X is infinite there too, and CVODES fails from it, as it
-    does in today's engine; the run is refused by name, as it was before the
-    start."""
+    """A time switch that turns the power on with X exactly at its zero, on
+    the path with no switch roots, where the right-hand side never reads a
+    column start: the run is refused by name, as it was before the start."""
     model = bngsim.Model.from_antimony_string(
         "species X; X = 2; c = 2; k = 1; p = 0.9\n"
         "J0: -> X; piecewise(k + (X - c)^p, time >= 1, 0)\n"
@@ -1657,3 +1657,21 @@ def test_a_column_start_on_a_time_switch_is_refused_as_before_2377():
             sample_times=[0.0, 1.5, 3.0], rtol=1e-8, atol=1e-10, timeout=60
         )
     assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_later_failure_is_not_blamed_on_the_column_start_2377():
+    """X crosses Xth = 4 at t = 4 and its column starts from inside the branch;
+    Z = 0.1 / (1 - 0.1 t) blows up at t = 10. The run fails there, as the live
+    engine does, not at t = 4 naming the column for Xth: the start's refusal
+    is dropped once the run has left the start."""
+    model = bngsim.Model.from_antimony_string(
+        "species X, Z; X = 0; Z = 0.1; Xth = 4; k = 1; p = 0.9\n"
+        "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
+        "J1: -> Z; Z^2\n"
+    )
+    with pytest.raises(SimulationError) as err:
+        _sim(model, sensitivity_params=["Xth"]).run(
+            sample_times=[0.0, 4.5, 6.0, 9.0, 12.0], rtol=1e-8, atol=1e-10, timeout=60
+        )
+    assert err.value.code != "solver.branch_not_finite"
+    assert "t = 9.99" in str(err.value)

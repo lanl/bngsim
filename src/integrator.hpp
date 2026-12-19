@@ -141,9 +141,10 @@ class Integrator {
     // `(t, x, s)` to the bit, as set_restart_limit does for the flows. Kept
     // across a restart at that point and dropped by one anywhere else.
     // `refusal` is the error the run met there before such a start: the
-    // integrator raises it in place of a failure, or of a step too small to
-    // move its clock, on its way from that start, where the columns are not
-    // resolved at the tolerance. False where the integrator cannot take it.
+    // integrator raises it in place of a failure, a step too small to move
+    // its clock, or steps that move the clock but never the state away from
+    // that start, where the columns are not resolved at the tolerance. False
+    // where the integrator cannot take it, or would not read it.
     virtual bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                                    std::exception_ptr refusal) {
         (void)t;

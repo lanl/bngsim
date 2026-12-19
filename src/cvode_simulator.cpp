@@ -2475,12 +2475,15 @@ struct HeldRestartLimit {
 
     // Issue #2377: the columns' right-hand side to start from at a restart
     // where, on the surface, it is not finite (Integrator::set_columns_start).
+    // `cols_refusal` is kept, and `cols_steps` counts the steps taken, until
+    // the run leaves that start; both integrator-side.
     bool cols_active = false;
     double cols_t = 0.0;
     std::vector<double> cols_x;
     std::vector<double> cols_s;
     std::vector<double> cols_fs;
     std::exception_ptr cols_refusal;
+    long cols_steps = 0;
 
     // Column `iS`'s start where CVODES evaluates it at (cols_t, cols_x) with
     // that column as cols_s has it, to the bit; null anywhere else.
@@ -24624,8 +24627,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         restart_limit_.active = false;
         // A columns' start set for this point stays for it (issue #2377).
         if (restart_limit_.cols_active &&
-            (restart_limit_.cols_t != t || !std::equal(y, y + n_, restart_limit_.cols_x.begin())))
+            (restart_limit_.cols_t != t || !std::equal(y, y + n_, restart_limit_.cols_x.begin()))) {
             restart_limit_.cols_active = false;
+            restart_limit_.cols_refusal = nullptr;
+        }
         data_.nonfinite_witness = {};
         if (s != nullptr && s != cols_.data())
             std::copy(s, s + cols_.size(), cols_.begin());
@@ -24745,6 +24750,11 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
 
     bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                            std::exception_ptr refusal) override {
+        // The right-hand side reads the start only where this restart limit
+        // is wired in, with switch roots (step_to_rooted); elsewhere D8
+        // refuses the run as before.
+        if (data_.held_restart_limit != &restart_limit_)
+            return false;
         const std::size_t m = static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_);
         restart_limit_.cols_active = true;
         restart_limit_.cols_t = t;
@@ -24752,6 +24762,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         restart_limit_.cols_s.assign(s, s + m);
         restart_limit_.cols_fs.assign(fs, fs + m);
         restart_limit_.cols_refusal = std::move(refusal);
+        restart_limit_.cols_steps = 0;
         return true;
     }
 
@@ -24762,8 +24773,32 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     // on its way from that start are not resolved at the tolerance. The run is
     // refused as it was before such a start.
     void refuse_an_unresolved_column_start() const {
-        if (restart_limit_.cols_active && restart_limit_.cols_refusal)
+        if (restart_limit_.cols_refusal)
             std::rethrow_exception(restart_limit_.cols_refusal);
+    }
+
+    // Issue #2377: after a step that moved the clock, at state `y`. A run that
+    // has moved its state 2^-20 of its scale from a columns' start has left
+    // it, and the start's refusal is dropped. One still short of that after
+    // kColumnStartSteps steps is held at the start by the columns' singularity,
+    // in steps that move the clock but not the state, and is refused as before
+    // such a start. (Runs that leave take a few hundred steps at most.)
+    static constexpr long kColumnStartSteps = 10000;
+    void watch_the_column_start(const double *y) {
+        HeldRestartLimit &r = restart_limit_;
+        if (!r.cols_refusal)
+            return;
+        double scale = 1.0;
+        double moved = 0.0;
+        for (int i = 0; i < n_; ++i) {
+            const auto u = static_cast<std::size_t>(i);
+            scale = std::max(scale, std::fabs(r.cols_x[u]));
+            moved = std::max(moved, std::fabs(y[i] - r.cols_x[u]));
+        }
+        if (moved >= std::ldexp(scale, -20))
+            r.cols_refusal = nullptr;
+        else if (++r.cols_steps > kColumnStartSteps)
+            refuse_an_unresolved_column_start();
     }
 
     // Whether column `column` is in a frame whose c is `rate`, as run()
@@ -25619,6 +25654,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             } else {
                 stagnant_steps = 0;
                 t_prev_step = t_b;
+                watch_the_column_start(y_ptr);
             }
             const double t_a = std::max(t_scanned_, std::max(t_restart_, t_b - h_last));
             const double root_tol = held::kHeldRootTolUlps * eps * (std::fabs(t_b) + h_last);
@@ -25851,15 +25887,12 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             }
             if (flag < 0) {
                 rethrow_pending_callback_error(data_);
-                refuse_an_unresolved_column_start();
                 sunrealtype t_internal = t_now_;
                 CVodeGetCurrentTime(mem_, &t_internal);
                 throw SolverFailure(
                     cvode_failure_message(target, flag, data_, static_cast<double>(t_internal)),
                     cvode_failure_flag(flag, data_));
             }
-            if (restart_limit_.cols_active && cvodes_roundoff_steps(mem_) > 0)
-                refuse_an_unresolved_column_start();
             t_now_ = static_cast<double>(t_ret);
             stepped_ = true;
             if (one_step && flag == CV_SUCCESS) {
