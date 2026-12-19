@@ -637,6 +637,29 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-tagged-draw-corrected-count",
+        "kind": "local",
+        "status": (
+            "v2.0.2 counts a reactant a rule does not change once per complex in the propensity "
+            "of a rule whose rate law is a local function (RuleWorld/nfsim#156), but "
+            "DORRxnClass::pickMappingSets() still scaled the tree it draws the tagged reactant "
+            "from by the count once per match. Where each complex of that reactant holds m "
+            "matches of its pattern, only the first 1/m of the tree's weight could be drawn: the "
+            "rule ran at the right total rate on the wrong molecules (z = +17 against the "
+            "network on a ring of three, when the function differs between molecules). The draw "
+            "now uses the counts update_a() multiplies by. Keep the carry until upstream does "
+            "the same."
+        ),
+        "commits": [
+            {
+                "commit": "bf004bef8e1b532f888e0421928c13d1d31e8393",
+                "summary": (
+                    "bngsim: draw a tagged reactant with the counts update_a() multiplies by"
+                ),
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

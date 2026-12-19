@@ -722,7 +722,15 @@ void DORRxnClass::pickMappingSets(double randNumber) const
 			} else {
 				reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 			}
-			rateFactorMultiplier*=getReactantCount(i);
+			// bngsim: the count update_a() multiplies a by.  randNumber is drawn
+			// on [0, a), and the tree is searched for the leaf where its running
+			// sum of rate factors times this multiplier passes randNumber.  With
+			// the uncorrected count, a reactant the rule does not change counted
+			// once per complex (RuleWorld/nfsim#156) made the multiplier m times
+			// too large where each complex holds m matches, so only the first
+			// 1/m of the tree's weight could be drawn: the total rate was right,
+			// but the rule fired on the wrong molecules.
+			rateFactorMultiplier*=getCorrectedReactantCount(i);
 		}
 	}
 
