@@ -237,10 +237,11 @@ reason, an energy rule that:
 - has a reactant molecule that no bond joins to what it changes, such as `E()`
   in `E() + A(s~0) <-> E() + A(s~1)`, or a context more than one bond from what
   it changes;
-- binds a site of one molecule type to the same site of another molecule of
-  that type, such as `A(a) + A(a)`, when an energy pattern gives the binding a
-  context, or when the type has that site more than once, such as
-  `A(a,a) + A(a,a)`, or `A(a) + A(a)` with molecule type `A(a,a)`;
+- joins or separates two molecules of one type at the same site, such as
+  `A(a) + A(a)`, when an energy pattern gives the binding a context, or when
+  the type has that site more than once, such as `A(a,a) + A(a,a)`, or
+  `A(a) + A(a)` with molecule type `A(a,a)`, even if the copies differ in
+  state or the rule only unbinds;
 - writes a state, free, or a bond on a site its molecule type has more than
   once where NFsim cannot tell which copy it names, such as the free `t` in
   `A(h,t,t) + A(h,t,t) -> A(h!1,t,t).A(h,t!1,t)` (the message says
@@ -259,10 +260,13 @@ that:
   molecule next to what the rule changes, at a site the model can bind;
 - writes the site the rule binds or unbinds twice, once with the rule's bond
   and once free or bound to anything, such as `B(a!1,a)` for a rule that binds
-  `B.a`;
-- writes a state on one of two sites of one name on a molecule next to what
-  the rule changes, such as `B(a!1,s~1!?)` where B has two sites `s` (the
-  message says the context cannot be put on the reactant templates).
+  `B.a`.
+
+It refuses an energy rule or an energy pattern that writes a state on a site
+its molecule type has more than once, on a molecule next to what the rule
+changes, such as `B(a!1,s~1!?)` or `C(a!1,y~P,y~P)` where the type has two
+sites of that name (the message says the context cannot be put on the
+reactant templates).
 
 And it refuses an energy pattern whose molecules are joined only by `.`, such
 as `B().C()`, in a model with any energy rule that makes or breaks a bond,
@@ -270,9 +274,9 @@ whatever molecules the pattern names.
 
 In BioNetGen, `C(y~P)` asks for `y` in state `P` and free. To ask for the state
 alone, write `C(y~P!?)`; NFsim runs that form next to the reaction center. On
-a site the model never binds, such as a phosphorylation site no rule binds and
-no seed species holds bound, "free" always holds, so NFsim drops it and runs
-`y~P` as written. The
+a site the model never binds, such as a phosphorylation site that no rule
+binds and that no seed species, observable or energy pattern writes bound,
+"free" always holds, so NFsim drops it and runs `y~P` as written. The
 message names an energy pattern by its id in the XML: `EP1` is the first in the
 energy patterns block.
 
