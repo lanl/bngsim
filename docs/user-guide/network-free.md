@@ -103,7 +103,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | Compartments | refused (below) | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
-| `Arrhenius` (energy) rate law | refused (below) | runs, with limits (below) |
+| `Arrhenius` (energy) rate law | runs, with limits (below) | runs, with limits (below) |
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
@@ -130,14 +130,8 @@ gives synthesis into two compartments one compartment's volume, where BioNetGen
 applies none. Simulate a compartment model's generated network with
 `method="ode"` or `method="ssa"`.
 
-NFsim refuses an `Arrhenius` rule because its expansion of energy rules gives
-rates BioNetGen does not, with no error. It drops a rule's own reactant context,
-and fires a ring-opening rule where it splits a complex instead. In an energy
-pattern it ignores a free site or the partner's type, drops a pattern that names
-a state, and counts no energy on a molecule with two sites of one name. Even a
-plain cooperativity model settles at the wrong equilibrium, and a `set_param` of
-`phi`, `Ea0` or an energy after `initialize()` changes no rate.
-RuleMonkey runs most energy rules at BioNetGen's rates (below).
+Both engines run most `Arrhenius` (energy) rules at BioNetGen's rates; see
+[Arrhenius (energy) rules](#arrhenius-energy-rules) below for what each refuses.
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
@@ -214,15 +208,32 @@ when it does: by the run, with a `bngsim.SimulationError`, or by the
 The error names the rule, the value and the time. NFsim refuses a negative rate
 law without an argument the same way.
 
-### Arrhenius (energy) rules on RuleMonkey
+### Arrhenius (energy) rules
 
-RuleMonkey gives an energy rule BioNetGen's rate, `exp(-(Ea0 + phi*dG))`, where
+Both engines give an energy rule BioNetGen's rate, `exp(-(Ea0 + phi*dG))`, where
 `dG` is the free-energy change of the reaction the rule writes, and `1-phi` for
 the reverse half of a reversible rule. Energies are in units of RT. There is no
 RT in the formula, and a parameter named `RT` is an ordinary parameter. A model
 in kJ/mol divides by its own `RT` where it uses it.
 
-RuleMonkey runs an energy rule that makes one bond between two reactant
+**NFsim** expands each energy rule into conventional rules when it reads the
+XML, one for each combination of the energy patterns around the bond or state
+the rule changes. It runs a rule that makes or breaks one bond, or changes one
+state, including one that binds two molecules of one type or a site that has a
+twin of the same name. A `set_param` of `phi`, `Ea0` or an energy changes the
+rates, after `initialize()` too. It refuses, when the run starts, naming the
+rule and the reason, an energy rule that:
+
+- adds or deletes a molecule;
+- makes or breaks more than one bond, or closes a ring;
+- has include or exclude constraints (the reverse half would need them on its
+  products, which NFsim does not enforce);
+- sees an energy pattern with a molecule more than one bond from the bond or
+  state it changes, or a ring;
+- makes or breaks a bond, in a model with an energy pattern whose molecules are
+  joined only by `.`, such as `B().C()`.
+
+**RuleMonkey** runs an energy rule that makes one bond between two reactant
 patterns, or breaks one within one, between molecules of two types, and does
 nothing else. Where it can, it expands the rule at load. Elsewhere it computes
 `dG` at each firing, as BioNetGen's network does per reaction, which costs more

@@ -20,24 +20,24 @@ where the propensity integrated from the last one reaches an exponential draw
 A RuleMonkey session uses :func:`clock_readers` to refuse a segment whose labels
 are not the clock the model reads.
 
-An Arrhenius (energy-based) rate law is refused on NFsim (issue #854's review).
-Upstream fixed the defects it was first refused for (RuleWorld/nfsim#102: an
-``RT`` BioNetGen does not apply, one-way and state-change rules), but on
-1c45c85 its energy rules still ran at rates BioNetGen does not give, with no
-error (RuleWorld/nfsim#183, issue #519). It dropped a rule's own reactant
-context and fired a ring-opening rule where it split a complex instead; in an
-energy pattern it ignored a free site or the partner's type, dropped a pattern
-that names a state, and counted no energy on a molecule with two sites of one
-name. Even the plain cooperativity model settled at the wrong equilibrium, and
-a ``set_param`` of ``phi``, ``Ea0`` or an energy after ``initialize()`` changed
-no rate. The vendored v2.0.2 carries upstream's fix for #183, and
-``test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does`` checks
-the cases above it covers; drop this refusal once NFsim agrees with every
-network of ``tests/data/nfsim/arrhenius`` and takes such a write
-(``scripts/NFSIM_VENDORING.md``). Energy patterns alone change no rate, so only
-the rate law is refused. So is a rate-law type
-NFsim does not implement: BNG2.pl writes ``Hill`` into the XML, and NFsim drops
-such a rule with a message only its captured log holds, so the rule never fires.
+An Arrhenius (energy-based) rate law runs on NFsim. It was refused from issue
+#854's review until the vendored NFsim carried upstream's fixes for the faults
+it was refused for (RuleWorld/nfsim#102 and #183, in v2.0.2): an ``RT``
+BioNetGen does not apply, a rule's own reactant context dropped, a ring opened
+where a complex should split, and energy patterns misread, so that even the
+plain cooperativity model settled at the wrong equilibrium, and a
+``set_param`` of ``phi``, ``Ea0`` or an energy after ``initialize()`` changed no
+rate. ``test_nfsim_arrhenius.py`` holds every model of
+``tests/data/nfsim/arrhenius`` that runs to its network's SSA, and writes of
+each kind to the network given the same write. NFsim refuses at load, when the run starts, an energy
+rule its expansion cannot represent: one that adds or deletes a molecule,
+makes or breaks two bonds, closes a ring, or has include or exclude
+constraints; an energy pattern more than one bond from the reaction center;
+and, beside a binding rule, an energy pattern whose molecules are joined only
+by ``.`` (bngsim/carry-refuse-unjoined-energy-pattern, which the expansion
+otherwise left out of the rule's energy change). A rate-law type NFsim does not implement is
+refused here: BNG2.pl writes ``Hill`` into the XML, and NFsim drops such a rule
+with a message only its captured log holds, so the rule never fires.
 
 A compartment model is refused on NFsim (issues #1067 and #519). The vendored
 NFsim carries upstream's fixes for the faults it was first refused for
@@ -232,8 +232,8 @@ def rulemonkey_clock(xml_path: str | Path) -> tuple[list[str], list[str]]:
 
 
 # The rate-law types the vendored NFsim implements (NFinput.cpp,
-# initReactionRulePermutation). BNG2.pl writes three more: Arrhenius, refused
-# below for its own reasons; Sat, which NFsim refuses at load; and Hill, which
+# initReactionRulePermutation). BNG2.pl writes three more: Arrhenius, which
+# NFsim expands into rules of its own; Sat, which NFsim refuses at load; and Hill, which
 # NFsim announces only in a log bngsim captures and then drops the rule, so it
 # never fires. An unknown type takes the same path as Hill.
 _NFSIM_RATE_LAWS = frozenset({"Ele", "Function", "FunctionProduct", "MM"})
@@ -459,30 +459,16 @@ def local_functions_on_one_match(xml_path: str | Path) -> list[str]:
 
 def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* has a rule NFsim would run wrong or
-    not at all: an Arrhenius rate law (RuleWorld/nfsim#183), a type NFsim does
-    not implement, a reactant counted once per complex whose complex may hold
-    two matches of its pattern, under a Michaelis-Menten law or a local function
-    read on one molecule (issue #1525)."""
-    arrhenius = arrhenius_rules(xml_path)
+    not at all: a rate-law type NFsim does not implement, a reactant counted
+    once per complex whose complex may hold two matches of its pattern, under a
+    Michaelis-Menten law or a local function read on one molecule (issue #1525)."""
     other = nfsim_unimplemented_rate_laws(xml_path)
     mm_per_complex = mm_rules_counted_per_complex(xml_path)
     one_match = local_functions_on_one_match(xml_path)
-    if not arrhenius and not other and not mm_per_complex and not one_match:
+    if not other and not mm_per_complex and not one_match:
         return
     label, _ = _BACKENDS["nfsim"]
     parts = []
-    if arrhenius:
-        parts.append(
-            "Arrhenius (energy-based) rate laws: rules "
-            + ", ".join(f"'{n}'" for n in arrhenius)
-            + ". NFsim's expansion of energy rules gives rates BioNetGen does not, with "
-            "no error: it drops a rule's own reactant context, fires a ring-opening rule "
-            "where it splits a complex instead, ignores a free site or the partner's type "
-            "in an energy pattern, drops a pattern that names a state, counts no energy "
-            "on a molecule with two sites of one name, and ignores a set_param() of phi, "
-            "Ea0 or an energy after initialize(). method='rm' runs "
-            "most energy rules at BioNetGen's rates"
-        )
     if other:
         parts.append(
             "rate laws NFsim does not implement: "

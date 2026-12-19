@@ -1,0 +1,39 @@
+# NFsim weights each B in one rule's reactant tree by its energy factor. B bound
+# to A binds C e^30 times faster than a lone B (G_coop = -60, phi = 0.5), so
+# once the 1000 A.B have bound C, what is left of the tree's total is the 100
+# lone B's factors of 1 under the rounding of a total near 1e16. The tree kept
+# its total as a running sum: before bngsim/carry-reactant-tree-resum NFsim
+# never bound the lone B (BC 1000 where the network gives 1099.7), and at
+# G_coop = -50 or -70 a pick walked into an empty leaf and crashed.
+begin model
+begin parameters
+  Ea0 0
+  phi 0.5
+  G_BC 0
+  G_coop -60
+end parameters
+begin molecule types
+  A(b)
+  B(a,c)
+  C(b)
+end molecule types
+begin seed species
+  A(b!1).B(a!1,c) 1000
+  B(a,c) 100
+  C(b) 1500
+end seed species
+begin energy patterns
+  B(c!1).C(b!1) G_BC
+  A(b!1).B(a!1,c!2).C(b!2) G_coop
+end energy patterns
+begin observables
+  Molecules BC B(c!1).C(b!1)
+  Molecules ABC A(b!1).B(a!1,c!2).C(b!2)
+  Molecules FreeC C(b)
+end observables
+begin reaction rules
+  B(c) + C(b) <-> B(c!1).C(b!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

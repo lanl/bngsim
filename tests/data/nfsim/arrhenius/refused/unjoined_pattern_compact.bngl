@@ -1,0 +1,37 @@
+# As unjoined_pattern.bngl, for a rule NFsim would run as one compact energy
+# reaction (its context, A on B, sits on its first reactant), which does not
+# take the materialized expansion: A().C() changes its count when a B bound to
+# A binds C. NFsim refuses it at load.
+begin model
+begin parameters
+  Ea0 0
+  phi 0.5
+  G_BC 0
+  G_coop -2
+  G_dot 0.7
+end parameters
+begin molecule types
+  A(b)
+  B(a,c)
+  C(b)
+end molecule types
+begin seed species
+  A(b!1).B(a!1,c) 100
+  B(a,c) 100
+  C(b) 150
+end seed species
+begin energy patterns
+  B(c!1).C(b!1) G_BC
+  A(b!1).B(a!1,c!2).C(b!2) G_coop
+  A().C() G_dot
+end energy patterns
+begin observables
+  Molecules BC B(c!1).C(b!1)
+  Molecules ABC A(b!1).B(a!1,c!2).C(b!2)
+end observables
+begin reaction rules
+  B(c) + C(b) <-> B(c!1).C(b!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()
