@@ -17,7 +17,7 @@ not change C, so the network counts the six complexes that hold a C: each S
 flips to s~1 at a = 6 k1 and back at kb on its own, and an S that starts in s~0
 is in s~0 at t with probability (kb + a exp(-(a + kb) t)) / (a + kb), 30 of
 them 16.36 at t = 4. Counted per match, a = 10 k1 and 12.01. RuleMonkey gives
-16.24 over the same seeds either way. ``..._second_...`` writes C second in
+16.24 over seeds 1-300 with either setting. ``..._second_...`` writes C second in
 the rule, so the reader has to look past the first reactant to find it.
 """
 

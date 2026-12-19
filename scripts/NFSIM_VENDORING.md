@@ -684,10 +684,18 @@ Current carry topics:
   match: in `context_reactant_twice_in_a_complex.bngl`, where four complexes
   hold two catalysts each beside two free ones, S0 at t = 4 averaged 11.99
   over 300 seeds, against 16.36 with each complex counted once, as in the
-  network, and 12.01 with each catalyst counted (z = -27.8). The reader now also turns tracking on for a rule with a
-  reactant pattern that no operation names (`modelHasPureContextReactant()`),
-  which costs only -no-bscb runs, since -bscb tracks complexes anyway. Keep it
-  until upstream does the same
+  network, and 12.01 with each catalyst counted (z = -27.8). The reader now
+  also turns tracking on for a rule with a reactant pattern that no operation
+  names (`modelHasPureContextReactant()`), which costs only -no-bscb runs,
+  since -bscb tracks complexes anyway: within 8% on 36 of the 45 fixtures and
+  corpus models it turns tracking on for, 1.54 times on a head-to-tail
+  polymer of 20,000 monomers, and about 134 bytes a molecule (25% more memory
+  on a million monomers). One molecule stands in for
+  a complex as such a reactant, so under -no-bscb a rule whose other reactant
+  is that molecule does not fire on it: in one dimer `A.A` under
+  `A() + A(s~0) -> A() + A(s~1)` one subunit never converts, as with
+  RuleMonkey under -no-bscb and as NFsim did before wherever it tracked
+  complexes. Keep it until upstream does the same
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`

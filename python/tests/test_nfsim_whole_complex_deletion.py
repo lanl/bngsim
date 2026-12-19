@@ -35,6 +35,10 @@ pytestmark = pytest.mark.skipif(
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
 NET = DATA / "whole_complex_deletion.net"
 XML = DATA / "whole_complex_deletion.xml"
+# The same pools without HH, whose catalyst X is a reactant the rule leaves
+# unchanged: NFsim tracks complexes for such a rule whatever
+# block_same_complex_binding says, so only this copy runs untracked.
+UNTRACKED = DATA / "whole_complex_deletion_untracked"
 
 X0, K, KT, T_END = 2000.0, 1e-3, 2.0, 500.0
 SEEDS = (1, 2, 3)
@@ -76,23 +80,28 @@ def _complexes(observables, per: int) -> float:
     return float(observables[-1]) / per
 
 
-@pytest.fixture(scope="module", params=[True, False], ids=["complexes-tracked", "untracked"])
-def simulator_means(request) -> dict[str, float]:
-    """Pool means over SEEDS from Simulator(method='nf'). With
-    block_same_complex_binding=False and only Molecules observables, NFsim tracks
-    no complexes, and the count of matches in a complex comes from its bonds."""
+def _means(net: Path, xml: Path, bscb: bool, names) -> dict[str, float]:
     runs: dict[str, list[float]] = {}
     for seed in SEEDS:
         sim = bngsim.Simulator(
-            bngsim.Model.from_net(str(NET)),
+            bngsim.Model.from_net(str(net)),
             method="nf",
-            xml_path=str(XML),
-            block_same_complex_binding=request.param,
+            xml_path=str(xml),
+            block_same_complex_binding=bscb,
         )
         r = sim.run(t_span=(0, T_END), n_points=2, seed=seed)
-        for name, (per, _) in {**POOLS, **CONTROLS, "T_m": (2, 0.0)}.items():
+        for name, (per, _) in names.items():
             runs.setdefault(name, []).append(_complexes(r.observables[name], per))
     return {name: statistics.fmean(v) for name, v in runs.items()}
+
+
+@pytest.fixture(scope="module", params=[True, False], ids=["bscb", "no-bscb"])
+def simulator_means(request) -> dict[str, float]:
+    """Pool means over SEEDS from Simulator(method='nf'). NFsim tracks
+    complexes with either setting here (HH's catalyst); see
+    test_without_complex_bookkeeping_the_count_comes_from_bonds for a run that
+    tracks none."""
+    return _means(NET, XML, request.param, {**POOLS, **CONTROLS, "T_m": (2, 0.0)})
 
 
 @pytest.mark.parametrize("name", list(POOLS))
@@ -116,6 +125,17 @@ def test_a_total_rate_is_not_thinned(simulator_means):
     assert simulator_means["T_m"] == pytest.approx(
         X0 - KT * T_END, abs=5 * math.sqrt(KT * T_END / 3)
     )
+
+
+def test_without_complex_bookkeeping_the_count_comes_from_bonds():
+    """With block_same_complex_binding=False, only Molecules observables and no
+    reactant a rule leaves unchanged, NFsim tracks no complexes, and the count of
+    matches in a complex comes from its bonds. Every pool but HH, which the copy
+    drops, is deleted once per complex as above."""
+    names = {n: v for n, v in {**POOLS, **CONTROLS}.items() if n != "H_m"}
+    means = _means(UNTRACKED.with_suffix(".net"), UNTRACKED.with_suffix(".xml"), False, names)
+    for name, (_, expected) in names.items():
+        assert means[name] == pytest.approx(expected, abs=_band(name, expected)), name
 
 
 def test_the_network_bng2pl_generates_runs_each_complex_at_k():
@@ -165,13 +185,14 @@ def test_match_once_counts_a_complex_once_on_a_state_change():
     assert statistics.fmean(flipped["JL1"]) == pytest.approx(once, abs=5 * SE)
 
 
-@pytest.mark.parametrize("tracked", [True, False], ids=["complexes-tracked", "untracked"])
-def test_match_once_on_a_context_reactant_is_not_counted_down_twice(tracked):
+@pytest.mark.parametrize("bscb", [True, False], ids=["bscb", "no-bscb"])
+def test_match_once_on_a_context_reactant_is_not_counted_down_twice(bscb):
     """Uctx makes Z at k per U homodimer, the dimer pure context, so Z = k*X0*t =
-    1000 at t = 500. NFsim counts a context reactant once per complex already
-    while it tracks complexes, and thinning it as well would halve Z: a control
-    there. Untracked, main counted it per match (2000), and the thinning is what
-    counts it once."""
+    1000 at t = 500. NFsim counts a context reactant once per complex, tracking
+    complexes for it whatever block_same_complex_binding says, and thinning it
+    as well would halve Z. Before NFsim tracked complexes for such a reactant
+    with the flag off, it counted the dimer per match there (2000), and the
+    thinning was what counted it once."""
     net, xml = DATA / "match_once_state_change.net", DATA / "match_once_state_change.xml"
     made = []
     for seed in SEEDS:
@@ -179,7 +200,7 @@ def test_match_once_on_a_context_reactant_is_not_counted_down_twice(tracked):
             bngsim.Model.from_net(str(net)),
             method="nf",
             xml_path=str(xml),
-            block_same_complex_binding=tracked,
+            block_same_complex_binding=bscb,
         )
         made.append(float(sim.run(t_span=(0, T_END), n_points=2, seed=seed).observables["Zt"][-1]))
     expected = K * X0 * T_END

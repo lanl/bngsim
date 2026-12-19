@@ -67,8 +67,9 @@ SEED = 1
 # a population no seed species lists, which runs. 140 of 196 with the fixtures for
 # a population nothing seeds or makes and for one that pairs with itself, which
 # run. 143 of 199 with the three fixtures for a reactant a rule does not change
-# under block_same_complex_binding=False, which run.
-FIXTURES_THAT_RUN = 143
+# under block_same_complex_binding=False, which run. 144 of 200 with
+# whole_complex_deletion_untracked, which runs.
+FIXTURES_THAT_RUN = 144
 
 
 def _observables(result) -> np.ndarray:
@@ -137,13 +138,14 @@ def test_the_fixtures_that_run_are_not_fewer() -> None:
 
 @pytest.mark.parametrize("xml", FIXTURES, ids=lambda p: p.stem)
 def test_a_run_without_complex_bookkeeping_ends_cleanly(xml: Path) -> None:
-    # With block_same_complex_binding=False and no Species observable, NFsim
-    # keeps no complexes, a path the runs above never take. NFsim's base before
-    # the refresh to 1c45c85 raised IndexError ("vector") there on models with
-    # dot patterns and segfaulted on ring models, which ends the caller's
-    # process (GH #2296), and upstream 1c45c85 aborted on a fixed species
-    # (RuleWorld/nfsim#178). A run has to end in output or in an error bngsim
-    # raises; in an xdist worker a segfault fails this test as a crashed worker.
+    # With block_same_complex_binding=False, no Species observable and no
+    # reactant a rule leaves unchanged, NFsim keeps no complexes, a path the
+    # runs above never take. NFsim's base before the refresh to 1c45c85 raised
+    # IndexError ("vector") there on models with dot patterns and segfaulted on
+    # ring models, which ends the caller's process (GH #2296), and upstream
+    # 1c45c85 aborted on a fixed species (RuleWorld/nfsim#178). A run has to end
+    # in output or in an error bngsim raises; in an xdist worker a segfault fails
+    # this test as a crashed worker.
     try:
         session = NfsimSession(xml, block_same_complex_binding=False)
         session.initialize(seed=SEED)
