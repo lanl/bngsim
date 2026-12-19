@@ -860,6 +860,24 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-bond-compartment-adjacency",
+        "kind": "local",
+        "status": (
+            "v2.0.2 tests only the reactant species' compartments before a binding. A "
+            "molecule in CP inside a PM complex has the species compartment PM, which "
+            "touches EC, so a binding rule that writes no compartment bound it to a "
+            "molecule in EC, a reaction BioNetGen's network does not have (z = -35 on A-C "
+            "bonds within EC). The carry tests the two molecules of each bond, where the "
+            "rule moves them. Keep it until upstream tests bonds the same way."
+        ),
+        "commits": [
+            {
+                "commit": "b16c1a4e72d00d08801f815621d760e964f84fc9",
+                "summary": "bngsim: bind two molecules only where their compartments touch",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

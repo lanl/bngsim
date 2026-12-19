@@ -1,0 +1,138 @@
+From b16c1a4e72d00d08801f815621d760e964f84fc9 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 06:30:47 -0700
+Subject: [PATCH] bngsim: bind two molecules only where their compartments
+ touch
+
+BioNetGen joins two molecules only where their compartments are the same
+or touch (a volume and a surface that bounds it). NFsim tested the
+compartments of the reactant species only. A molecule in CP that sits in a
+PM complex has the species compartment PM, which touches EC, so a binding
+rule that writes no compartment bound it to a molecule in EC. With EC, PM
+and CP of size 1, A in EC and in CP, B on PM, and C in EC and CP binding A,
+NFsim made about 12 C(EC)-A(CP) bonds and as many C(CP)-A(EC) bonds by
+t = 10 in every run, where BioNetGen's network has no such reaction; A-C
+bonds within EC came out 41 against 50 (z = -35 over 200 runs a side).
+
+Test the two molecules of each bond a rule makes, and for a rule that also
+moves molecules, test them where the rule moves them.
+---
+ .../transformations/transformationSet.cpp     | 46 +++++++++++++++++++
+ .../transformations/transformationSet.hh      |  4 ++
+ 2 files changed, 50 insertions(+)
+
+diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
+index 07ffce70..98b0a7e5 100644
+--- a/src/NFreactions/transformations/transformationSet.cpp
++++ b/src/NFreactions/transformations/transformationSet.cpp
+@@ -56,6 +56,7 @@ void TransformationSet::initCommon()
+ 	this->changesComplexMembership = false;
+ 	this->hasProductSideCheck = false;
+ 	this->hasMoveTransform = false;
++	this->hasBindingTransform = false;
+ 	this->productsCannotForm = false;
+ 
+ 	// complex bookkeeping is off by default
+@@ -324,6 +325,7 @@ bool TransformationSet::addBindingTransformImpl(TemplateMolecule *t1, string bSi
+ 	}
+ 
+ 	Transformation *transformation2 = TransformationFactory::genBindingTransform2(cIndex2, t2);
++	if (!isNewMolecule) hasBindingTransform = true;
+ 
+ 	transformations[reactantIndex1].push_back(transformation1);
+ 	MapGenerator *mg1 = new MapGenerator(transformations[reactantIndex1].size()-1);
+@@ -1202,6 +1204,7 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 	std::unordered_set<Molecule *> deletedMols;
+ 	std::set<std::pair<Molecule *, int> > brokenSites;
+ 	std::unordered_map<Molecule *, std::vector<Molecule *> > addedAdj;
++	std::vector<std::pair<Molecule *, Molecule *> > addedBonds;
+ 
+ 	for (unsigned int r = 0; r < n_reactants; ++r) {
+ 		if (!mappingSets[r]) continue;
+@@ -1272,11 +1275,22 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 				if (m1 && m2 && m1->getMolecule() && m2->getMolecule()) {
+ 					addedAdj[m1->getMolecule()].push_back(m2->getMolecule());
+ 					addedAdj[m2->getMolecule()].push_back(m1->getMolecule());
++					addedBonds.push_back(std::make_pair(m1->getMolecule(), m2->getMolecule()));
+ 				}
+ 			}
+ 		}
+ 	}
+ 
++	// bngsim: a bond joins only molecules whose compartments touch, with each
++	// molecule where this rule moves it (see bondsJoinTouchingCompartments()).
++	for (const std::pair<Molecule *, Molecule *> &bond : addedBonds) {
++		auto c1 = postComp.find(bond.first);
++		auto c2 = postComp.find(bond.second);
++		Compartment *a = c1 != postComp.end() ? c1->second : bond.first->getCompartment();
++		Compartment *b = c2 != postComp.end() ? c2->second : bond.second->getCompartment();
++		if (a && b && !a->adjacent(b)) return false;
++	}
++
+ 	std::unordered_set<Molecule *> checked;
+ 	for (Molecule *seed : seedMolecules) {
+ 		if (!seed || deletedMols.count(seed) || checked.count(seed)) continue;
+@@ -1337,6 +1351,35 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 	return true;
+ }
+ 
++// bngsim: BioNetGen joins two molecules only where their compartments are the
++// same or touch (a volume and a surface that bounds it). The species-level test
++// in checkMolecularity() is not enough: a molecule in CP that sits in a PM
++// complex has the species compartment PM, which touches EC, so a rule that
++// writes no compartment would bind it to a molecule in EC, where BioNetGen's
++// network has no such reaction. So test the two molecules of each bond the rule
++// makes. A rule that also moves molecules is tested in
++// checkTransportCompartmentTopology(), with the compartments after the move.
++bool TransformationSet::bondsJoinTouchingCompartments( MappingSet ** mappingSets ) const
++{
++	for (unsigned int r = 0; r < n_reactants; ++r) {
++		if (!mappingSets[r]) continue;
++		for (unsigned int t = 0; t < transformations[r].size(); ++t) {
++			Transformation *transform = transformations[r].at(t);
++			if (transform->getType() != (int)TransformationFactory::BINDING) continue;
++			BindingTransform *bt = static_cast<BindingTransform *>(transform);
++			int otherR = bt->getOtherReactantIndex();
++			if (otherR < 0 || otherR >= (int)n_reactants || !mappingSets[otherR]) continue;
++			Mapping *m1 = mappingSets[r]->get(t);
++			Mapping *m2 = mappingSets[otherR]->get(bt->getOtherMappingIndex());
++			if (!m1 || !m2 || !m1->getMolecule() || !m2->getMolecule()) continue;
++			Compartment *a = m1->getMolecule()->getCompartment();
++			Compartment *b = m2->getMolecule()->getCompartment();
++			if (a && b && !a->adjacent(b)) return false;
++		}
++	}
++	return true;
++}
++
+ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ {
+ 	// A rule that writes molecules into one product pattern without ever
+@@ -1346,6 +1389,9 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ 	if ( productsCannotForm )
+ 		return false;
+ 
++	if (hasBindingTransform && !hasMoveTransform && !bondsJoinTouchingCompartments(mappingSets))
++		return false;
++
+ 	// Separate reactant species can interact only when they all have a
+ 	// compartment, or all are unplaced. Compartmented reactions may span one
+ 	// 3-D volume and one adjacent 2-D surface (BNG2 interactingSet semantics).
+diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
+index df9a536f..76e4ee55 100644
+--- a/src/NFreactions/transformations/transformationSet.hh
++++ b/src/NFreactions/transformations/transformationSet.hh
+@@ -539,6 +539,10 @@ namespace NFcore
+ 			bool hasProductSideCheck;
+ 			bool checkTransportCompartmentTopology( MappingSet ** mappingSets ) const;
+ 			bool hasMoveTransform;
++			/*! bngsim: whether the rule binds two molecules it matched; see
++			    bondsJoinTouchingCompartments(). */
++			bool bondsJoinTouchingCompartments( MappingSet ** mappingSets ) const;
++			bool hasBindingTransform;
+ 
+ 			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */
+ 			bool productsCannotForm;
+-- 
+2.54.0 (Apple Git-157)
+

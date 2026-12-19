@@ -539,6 +539,10 @@ namespace NFcore
 			bool hasProductSideCheck;
 			bool checkTransportCompartmentTopology( MappingSet ** mappingSets ) const;
 			bool hasMoveTransform;
+			/*! bngsim: whether the rule binds two molecules it matched; see
+			    bondsJoinTouchingCompartments(). */
+			bool bondsJoinTouchingCompartments( MappingSet ** mappingSets ) const;
+			bool hasBindingTransform;
 
 			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */
 			bool productsCannotForm;

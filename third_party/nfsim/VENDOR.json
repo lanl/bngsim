@@ -6,12 +6,12 @@
     "upstream_remote": "https://github.com/RuleWorld/nfsim.git",
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
-    "branch_or_ref": "bngsim/vendor",
-    "commit": "f2aafa910c5d5292ca6267fd9a9990747412ed7e",
+    "branch_or_ref": "bngsim/vendor-comp",
+    "commit": "b16c1a4e72d00d08801f815621d760e964f84fc9",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T12:36:06+00:00",
+  "imported_at_utc": "2026-12-19T13:31:05+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -461,6 +461,17 @@
         {
           "commit": "f2aafa910c5d5292ca6267fd9a9990747412ed7e",
           "summary": "bngsim: refuse four Arrhenius shapes the energy expansion counts wrong"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-bond-compartment-adjacency",
+      "kind": "local",
+      "status": "v2.0.2 tests only the reactant species' compartments before a binding. A molecule in CP inside a PM complex has the species compartment PM, which touches EC, so a binding rule that writes no compartment bound it to a molecule in EC, a reaction BioNetGen's network does not have (z = -35 on A-C bonds within EC). The carry tests the two molecules of each bond, where the rule moves them. Keep it until upstream tests bonds the same way.",
+      "commits": [
+        {
+          "commit": "b16c1a4e72d00d08801f815621d760e964f84fc9",
+          "summary": "bngsim: bind two molecules only where their compartments touch"
         }
       ]
     }
