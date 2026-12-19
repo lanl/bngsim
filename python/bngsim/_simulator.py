@@ -1041,9 +1041,10 @@ class Simulator:
         attempt on one is refused. With ``method="rm"``, ``False`` also stops
         RuleMonkey making that test, so on a model with rings such a rule can
         break a bond inside a ring, which gives wrong counts with no error.
-        RuleMonkey 3.13.0 deprecates ``False`` with ``method="rm"``: it prints
-        a warning to stderr the first time in a process, and RuleMonkey 4.0
-        removes the mode. Complex bookkeeping for ``Species``-typed
+        RuleMonkey 3.13.0 deprecates ``False`` with ``method="rm"``, and bngsim
+        warns of it with a ``FutureWarning``. RuleMonkey 4.0 removes the mode,
+        and once bngsim takes it, ``False`` with ``method="rm"`` is refused with
+        an error. The NFsim methods keep the option. Complex bookkeeping for ``Species``-typed
         observables is enabled whenever the model declares one, whatever this
         setting.
 
@@ -1777,6 +1778,7 @@ class Simulator:
                 load_rulemonkey,
                 refuse_rulemonkey_mixed_scope,
                 warn_rulemonkey_diagnostics,
+                warn_unblocked_same_complex_binding,
             )
 
             refuse_rulemonkey_compartments(xml_path)
@@ -1809,6 +1811,7 @@ class Simulator:
             self._sim.set_reads_clock(reads_clock and not self._rm_clock_offset)
             if gml is not None:
                 self._sim.set_molecule_limit(int_argument("gml", gml))
+            warn_unblocked_same_complex_binding(bool(block_same_complex_binding))
             self._sim.set_block_same_complex_binding(bool(block_same_complex_binding))
         # Default solver options (ODE only)
         self._rtol = 1e-8
