@@ -101,7 +101,11 @@ def test_a_max_time_too_short_returns_where_the_dynamics_went(tmp_path, method, 
     ss = _sim(tmp_path, 4).steady_state(mask=["X()"], method=method, max_time=max_time)
     assert not ss.converged
     assert ss.concentrations[0] == pytest.approx(1.0 - math.exp(-max_time), rel=REL)
-    assert 0.01 < ss.concentrations[1] < 1.0
+    # X is the trajectory's, and not the root for M held there (0.2754 and
+    # 0.9865, for the 0.0362 and 0.7811 a run reaches).
+    run = _sim(tmp_path, 4).run(t_span=(0.0, max_time), n_points=2, rtol=1e-10, atol=1e-12)
+    assert ss.concentrations[1] == pytest.approx(float(run.species[-1, 1]), rel=1e-5)
+    assert ss.concentrations[1] < {1.0: 0.05, 5.0: 0.8}[max_time]
 
 
 def test_the_batch_follows_each_dose(tmp_path):
@@ -115,11 +119,71 @@ def test_the_batch_follows_each_dose(tmp_path):
 
 
 def test_the_steps_of_the_solve_taken_first_are_counted(tmp_path):
-    # The solve taken again marches from the start to rest, as the solve with
-    # no mask does; the 2 steps of the one before it are in the count too.
+    # The solve taken again stops where every species is within its step, as
+    # the solve with no mask does, after the same march; the 2 steps of the
+    # solve before it are in its count as well.
     again = _sim(tmp_path, 4).steady_state(mask=["X()"])
-    waiting_alone = _sim(tmp_path, 4).steady_state(mask=["X()"], criterion="residual")
-    assert again.n_steps > waiting_alone.n_steps > 100
+    plain = _sim(tmp_path, 4).steady_state()
+    assert again.n_steps > plain.n_steps > 100
+    assert again.n_rhs_evals > plain.n_rhs_evals
+
+
+_DATA = Path(__file__).resolve().parents[2] / "tests" / "data"
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_inputs_that_never_settle_are_given_up_on(method):
+    # hawse_reduced_boolean does not come to rest, and its 16th species does
+    # while the species it reads never do. The solve taken again is ended as
+    # a march with no mask is, once the residual of the kept species and the
+    # inputs together has ceased to fall: 11,097 steps. Read off the kept
+    # residual alone it marched 12,877,347 steps of this max_time, and off
+    # the inputs' at the steps the kept species pass, 1,520,864. The bound is
+    # four times the steps as run.
+    path = str(_DATA / "hawse_reduced_boolean.net")
+    n = len(bngsim.Model.from_net(path).species_names)
+    ss = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").steady_state(
+        mask=[i == 15 for i in range(n)], method=method, max_time=100.0
+    )
+    assert not ss.converged
+    assert ss.n_steps < 45_000
+
+
+def test_many_kept_species_are_not_factored_at_every_step(tmp_path):
+    # 300 kept species read M: the wait test factors a 301 by 301 Jacobian,
+    # and is asked where the criterion's step is (the 1st, 2nd, 4th, ... step),
+    # not at each of the march's steps. The masked solve is two solves and
+    # the refused run test between them, 6 times the solve with no mask as
+    # run. The bound is 25 times, in processor time.
+    import time
+
+    species = "".join(f"    {3 + i} K{i}() 0\n" for i in range(300))
+    reactions = "".join(
+        f"    {5 + 2 * i} 0 {3 + i} law\n    {6 + 2 * i} {3 + i} 0 kd\n" for i in range(300)
+    )
+    text = (
+        FLAT_READ.format(n=4, k0=1e-3, k1=1e-3)
+        .replace("end species", species + "end species")
+        .replace("end reactions", reactions + "end reactions")
+    )
+    path = tmp_path / "many.net"
+    path.write_text(text, encoding="utf-8")
+
+    def cpu(**kwargs):
+        sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode")
+        sim.steady_state(**kwargs)  # warm: the first call loads the model's code
+        best = math.inf
+        for _ in range(3):
+            start = time.process_time()
+            ss = sim.steady_state(**kwargs)
+            best = min(best, time.process_time() - start)
+        assert ss.converged
+        assert ss.concentrations[2] == pytest.approx(1.0, rel=REL)
+        return best
+
+    masked = cpu(mask=[False] + [True] * 301)
+    plain = cpu()
+    assert masked < 25.0 * plain
 
 
 def test_the_sensitivity_is_refused_as_at_any_converged_state_with_a_masked_input(tmp_path):
