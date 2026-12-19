@@ -1,0 +1,73 @@
+# A local function that counts a molecule type across the tagged molecule's
+# complex (species scope) must be evaluated again whenever a firing changes
+# what that complex holds, though the counted molecules sit beyond the
+# traversal limit, four links down a chain from the hub. Four independent
+# subsystems, each with a closed form for the fraction of E still in s~0:
+#   split   Es leaves the hub that carries one As       (fast -> slow)
+#   delete  the hub's Ad is deleted                     (fast -> slow)
+#   add     an Aa is made at the end of the hub's chain (slow -> fast)
+#   join    a free Ej binds a hub that carries one Aj   (slow -> fast)
+# The flip rate is k*(0.02 + count of A in E's complex).
+begin model
+begin parameters
+  k    0.5
+  kd   1.0
+  kdel 1.0
+  ksyn 1.0
+  kon  1.0
+  N    20
+end parameters
+begin molecule types
+  Es(h,s~0~1)
+  Hs(e,n)
+  Ls(p,n)
+  As(l)
+  Ed(h,s~0~1)
+  Hd(e,n)
+  Ld(p,n)
+  Ad(l)
+  Ea(h,s~0~1)
+  Ha(e,n)
+  La(p,n)
+  Ta(p,a)
+  Aa(l)
+  Ej(h,s~0~1)
+  Hj(e,n)
+  Lj(p,n)
+  Aj(l)
+end molecule types
+begin seed species
+  Es(h!1,s~0).Hs(e!1,n!2).Ls(p!2,n!3).Ls(p!3,n!4).Ls(p!4,n!5).As(l!5) N
+  Ed(h!1,s~0).Hd(e!1,n!2).Ld(p!2,n!3).Ld(p!3,n!4).Ld(p!4,n!5).Ad(l!5) N
+  Ea(h!1,s~0).Ha(e!1,n!2).La(p!2,n!3).La(p!3,n!4).Ta(p!4,a) N
+  Ej(h,s~0) 1
+  Hj(e,n!1).Lj(p!1,n!2).Lj(p!2,n!3).Lj(p!3,n!4).Aj(l!4) 1
+end seed species
+begin observables
+  Molecules Es0 Es(s~0)
+  Molecules Ed0 Ed(s~0)
+  Molecules Ea0 Ea(s~0)
+  Molecules Ej0 Ej(s~0)
+  Molecules NAs As()
+  Molecules NAd Ad()
+  Molecules NAa Aa()
+  Molecules NAj Aj()
+end observables
+begin functions
+  fs(y) = k*(0.02 + NAs(y))
+  fd(y) = k*(0.02 + NAd(y))
+  fa(y) = k*(0.02 + NAa(y))
+  fj(y) = k*(0.02 + NAj(y))
+end functions
+begin reaction rules
+  Es(h!1).Hs(e!1) -> Es(h) + Hs(e) kd
+  Ad(l!+) -> 0 kdel DeleteMolecules
+  Ta(a) -> Ta(a!1).Aa(l!1) ksyn
+  Ej(h) + Hj(e) -> Ej(h!1).Hj(e!1) kon
+  %y:Es(s~0) -> Es(s~1) fs(y)
+  %y:Ed(s~0) -> Ed(s~1) fd(y)
+  %y:Ea(s~0) -> Ea(s~1) fa(y)
+  %y:Ej(s~0) -> Ej(s~1) fj(y)
+end reaction rules
+end model
+writeXML()

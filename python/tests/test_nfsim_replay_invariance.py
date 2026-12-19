@@ -62,8 +62,9 @@ SEED = 1
 # fixed_species_with_a_bond and fixed_species_of_a_population_type are refused.
 # 136 of 192 with the refusal of a local function beside a context reactant
 # lifted (132 of 190 before): the two fixtures it stopped run, and so do the two
-# fixtures added with the lift.
-FIXTURES_THAT_RUN = 136
+# fixtures added with the lift. 137 of 193 with the fixture for the refresh of a
+# local function read over a complex, which runs.
+FIXTURES_THAT_RUN = 137
 
 
 def _observables(result) -> np.ndarray:
