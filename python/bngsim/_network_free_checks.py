@@ -40,26 +40,28 @@ otherwise left out of the rule's energy change). A rate-law type NFsim does not 
 refused here: BNG2.pl writes ``Hill`` into the XML, and NFsim drops such a rule
 with a message only its captured log holds, so the rule never fires.
 
-A compartment model is refused on NFsim (issues #1067 and #519). The vendored
-NFsim carries upstream's fixes for the faults it was first refused for
-(RuleWorld/nfsim#106, #108, #109, #110: pattern compartments, volume factors,
-created molecules, seed complexes, compartment adjacency and MoveConnected), and
-BioNetGen 2.9.4 writes NumberPerQuantityUnit into the XML
-(RuleWorld/bionetgen#348), so every case in #1067's table now agrees with
-BioNetGen's network. On 1c45c85 NFsim still ran other compartment models wrong
-with no error. It read a species-level compartment on a pattern (``@PM:``) as
-the compartment of every molecule, so on a complex that spans a membrane it
-counted the wrong species, and a rule written with such a prefix on that
-complex never fired. Species transport (``@PM:R() -> @EM:R()``) left a bound
-partner in the old compartment, and molecule transport moved a molecule bound
-to one in a compartment its new one does not touch, where BioNetGen makes no
-reaction. It multiplied zero-order synthesis by NumberPerQuantityUnit, which
-BioNetGen does not, and gave zero-order synthesis into two compartments one
-compartment's volume, where BioNetGen applies none (RuleWorld/nfsim#184,
-RuleWorld/nfsim#185). The vendored v2.0.2 carries upstream's fixes for those,
-and ``test_with_the_refusal_lifted_nfsim_runs_these_as_bng_does`` checks them.
-A narrower envelope kept missing cases before, so every compartment model stays
-refused until the lift ``scripts/NFSIM_VENDORING.md`` lists is done.
+A compartment model runs on NFsim. It was refused (issues #1067 and #519) until
+the vendored NFsim carried upstream's fixes for the faults it was refused for
+(RuleWorld/nfsim#106, #108, #109, #110, #184 and #185, the last two in v2.0.2):
+pattern compartments, volume factors, created molecules, seed complexes,
+compartment adjacency, MoveConnected, a species-level compartment on a complex
+that spans a membrane, species and molecule transport of bound molecules, and
+zero-order synthesis, and BioNetGen 2.9.4 writes NumberPerQuantityUnit into the
+XML (RuleWorld/bionetgen#348). A carry makes NFsim join two molecules only where
+their compartments touch, as BioNetGen does (bngsim/carry-bond-compartment-
+adjacency). ``test_nfsim_compartments.py`` holds a model of each kind against
+BioNetGen's network.
+
+A parameter write on a compartment model is refused on NFsim
+(:func:`refuse_nfsim_compartment_param_writes`). BioNetGen 2.9.5 writes each
+compartment's size into the XML as a number, so neither NFsim nor bngsim can
+tell which parameter a size was given by, and a write to it would leave the
+size, and every volume factor NFsim takes from it, where they were. BioNetGen
+2.9.6 writes the parameter (``sizeParameter``) or expression
+(``sizeExpression``) beside the size; with XML from it the refusal could be
+narrowed to the parameters a size reads. NFsim itself refuses, at load, a
+binding rule that writes no compartment unless every compartment has size 1
+and NumberPerQuantityUnit is unset or 1.
 
 A local function tagged on a molecule the rule does not change is refused on
 both engines where the molecules the rule changes do not fix which molecule the
@@ -122,7 +124,13 @@ from typing import Any
 import numpy as np
 
 from bngsim._error_codes import pass_argument
-from bngsim._exceptions import ArgumentTypeError, BngsimError, ModelError, UsageError
+from bngsim._exceptions import (
+    ArgumentTypeError,
+    BngsimError,
+    ModelError,
+    ParameterError,
+    UsageError,
+)
 
 # `time()` or a bare `time`: the engine binds the clock under both spellings.
 _TIME_REF = re.compile(r"(?<![A-Za-z0-9_])time(?![A-Za-z0-9_])")
@@ -643,28 +651,43 @@ def refuse_rulemonkey_unbonded_context(xml_path: str | Path) -> None:
     )
 
 
-def refuse_nfsim_compartments(xml_path: str | Path) -> None:
-    """Raise :class:`ModelError` if *xml_path* declares compartments. NFsim only:
-    it still runs compartment models wrong in ways a narrower check kept missing
-    (issue #519)."""
-    comps = compartments(xml_path)
-    if not comps:
+def declared_compartments(xml_path: str | Path) -> list[str] | None:
+    """The ids of the compartments *xml_path* declares, or ``None`` when the
+    file cannot be parsed (:func:`refuse_nfsim_compartment_param_writes` then
+    refuses every write)."""
+    if _parse(xml_path) is None:
+        return None
+    return compartments(xml_path)
+
+
+def refuse_nfsim_compartment_param_writes(compartment_ids: list[str] | None, names: Any) -> None:
+    """Raise :class:`ParameterError` when *names* is not empty and the model
+    declares compartments, or *compartment_ids* is ``None`` (the XML could not
+    be read to find out). NFsim only: BioNetGen writes each compartment's size
+    into the XML as a number, so a write to the parameter a size was given by
+    would not reach the size or the volume factors NFsim takes from it, and the
+    XML does not say which parameter that is."""
+    written = sorted(names)
+    if not written:
+        return
+    if compartment_ids is None:
+        raise ParameterError(
+            f"NFsim cannot take a new value of {', '.join(repr(n) for n in written)}: the "
+            "XML could not be read to find whether the model declares compartments, "
+            "where a new parameter value would not reach a compartment's size."
+        )
+    if not compartment_ids:
         return
     label, _ = _BACKENDS["nfsim"]
-    raise ModelError(
-        f"{label} cannot run a compartment model (compartments "
-        + ", ".join(f"'{c}'" for c in comps)
-        + "). NFsim still runs such models wrong without an error: it reads a "
-        "species-level compartment on a pattern (@PM:L().R()) as the compartment of "
-        "every molecule, so on a complex that spans a membrane it counts the wrong "
-        "species, and a rule written with such a prefix on that complex never fires; "
-        "species transport (@PM:R() -> @EM:R()) leaves a bound partner in the old "
-        "compartment; molecule transport moves a molecule bound to one in a compartment "
-        "its new one does not touch, where BioNetGen makes no reaction; it multiplies "
-        "zero-order synthesis by NumberPerQuantityUnit, which BioNetGen does not; and it "
-        "gives zero-order synthesis into two compartments one compartment's volume, "
-        "where BioNetGen applies none. "
-        "Simulate the network BNG2.pl generates with method='ode' or method='ssa'."
+    raise ParameterError(
+        f"{label} cannot take a new parameter value for a compartment model "
+        f"(compartments {', '.join(repr(c) for c in compartment_ids)}; parameters "
+        f"{', '.join(repr(n) for n in written)}). BioNetGen writes each compartment's "
+        "size into the XML as a number, so NFsim cannot tell which parameter a size "
+        "was given by, and a new value of that parameter would leave the size, and "
+        "the volume factors NFsim takes from it, where they were. Write the value "
+        "into the BNGL and generate the XML again, or simulate the generated "
+        "network with method='ode' or method='ssa'."
     )
 
 

@@ -156,6 +156,7 @@ class NfsimSession:
     __slots__ = (
         "_core",
         "_xml_path",
+        "_compartments",
         "_initialized",
         "_destroyed",
         "_seed",
@@ -190,9 +191,9 @@ class NfsimSession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
+            declared_compartments,
             int_argument,
             refuse_context_tags,
-            refuse_nfsim_compartments,
             refuse_nfsim_rate_laws,
             refuse_nfsim_two_bonds,
             refuse_time_dependent_rate_laws,
@@ -202,8 +203,9 @@ class NfsimSession:
         refuse_time_dependent_rate_laws(self._xml_path, "nfsim")
         refuse_nfsim_rate_laws(self._xml_path)
         refuse_context_tags(self._xml_path, "nfsim")
-        refuse_nfsim_compartments(self._xml_path)
         refuse_nfsim_two_bonds(self._xml_path)
+        # A compartment model runs; a parameter write on one is refused (set_param).
+        self._compartments = declared_compartments(self._xml_path)
         self._core = NfsimSimulator(self._xml_path)
         if molecule_limit is not None:
             self._core.set_molecule_limit(int_argument("molecule_limit", molecule_limit))
@@ -271,9 +273,11 @@ class NfsimSession:
         change live counts after ``initialize()``, use
         :meth:`add_species` / :meth:`remove_species`.
 
-        NfsimSession refuses a compartment model (GH #1067). Once that refusal
-        is lifted, note that neither kind of write reaches a compartment's
-        size: BioNetGen writes the size into the XML as a number (issue #1061).
+        On a model that declares compartments, every write is refused:
+        BioNetGen writes each compartment's size into the XML as a number, so
+        NFsim cannot tell which parameter a size was given by, and a write to
+        that parameter would leave the size, and the volume factors NFsim takes
+        from it, where they were.
 
         Parameters
         ----------
@@ -289,9 +293,13 @@ class NfsimSession:
             propagation fails for some dependent parameter. Or, after
             :meth:`initialize`, if NFsim refuses the new value at a rate law
             it makes negative (issue #2236); the session then refuses to
-            advance until :meth:`initialize`, and the override stays set.
+            advance until :meth:`initialize`, and the override stays set. Or
+            if the model declares compartments.
         """
         self._require_alive()
+        from bngsim._network_free_checks import refuse_nfsim_compartment_param_writes
+
+        refuse_nfsim_compartment_param_writes(self._compartments, [name])
         try:
             self._core.set_param(name, float(value))
         except (RuntimeError, ValueError) as e:

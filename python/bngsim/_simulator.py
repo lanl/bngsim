@@ -1328,6 +1328,7 @@ class Simulator:
         "_sim",
         "_rm_clock_offset",
         "_xml_param_names",
+        "_xml_compartments",
         "_xml_seed_species",
         "_xml_stop_names",
         "_rtol",
@@ -1547,6 +1548,8 @@ class Simulator:
         # nf/rm: the ids of the XML's <Parameter> elements, None when the XML
         # cannot be read (issue #1360).
         self._xml_param_names: frozenset[str] | None = frozenset()
+        # The compartments of an NFsim model's XML (a parameter write is refused).
+        self._xml_compartments: list[str] | None = []
         # nf/rm: the XML's seed species, BNGL name -> <Species id=>, None when
         # the XML cannot be read (issue #1373).
         self._xml_seed_species: dict[str, str | None] | None = {}
@@ -1713,9 +1716,9 @@ class Simulator:
                 )
             from bngsim._bngsim_core import NfsimSimulator
             from bngsim._network_free_checks import (
+                declared_compartments,
                 int_argument,
                 refuse_context_tags,
-                refuse_nfsim_compartments,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
@@ -1726,8 +1729,9 @@ class Simulator:
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
-            refuse_nfsim_compartments(xml_path)
             refuse_nfsim_two_bonds(xml_path)
+            # A compartment model runs; a run with a changed parameter is refused.
+            self._xml_compartments = declared_compartments(xml_path)
             self._sim = NfsimSimulator(xml_path)
             # The parameters the backend has, which each run hands it the model's
             # values of where the model has changed them (issue #1360).
@@ -7292,6 +7296,11 @@ class Simulator:
                     )
                     self._sim.set_params(later)
                 else:
+                    from bngsim._network_free_checks import (
+                        refuse_nfsim_compartment_param_writes,
+                    )
+
+                    refuse_nfsim_compartment_param_writes(self._xml_compartments, overrides)
                     for name, value in overrides.items():
                         self._sim.set_param(name, value)
                 # And its seed amounts, the same way (issue #1373). These outrank
