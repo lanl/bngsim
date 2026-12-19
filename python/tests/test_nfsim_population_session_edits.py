@@ -216,3 +216,67 @@ def test_nfsim_adds_a_population_nothing_seeds_or_makes(data_dir: Path) -> None:
             assert obs["Ssp"] == obs["Sop"]
             total += obs["Sop"]
     _assert_mean(total, 30 * p, 30 * p * (1 - p))
+
+
+def test_nfsim_refuses_a_population_past_the_largest_count(data_dir: Path) -> None:
+    """A count past 2**31 - 1 is refused before the edit, so the session goes
+    on from the counts it had."""
+    room = 2**31 - 1 - N0
+    with bngsim.NfsimSession(_xml(data_dir)) as session:
+        session.initialize(1)
+        with pytest.raises(bngsim.SimulationError, match=r"would pass 2147483647"):
+            session.add_species("PN()", room + 1)
+        with pytest.raises(bngsim.SimulationError, match=r"would pass 2147483647"):
+            session.add_molecules("PN", room + 1)
+        assert _obs(session) == {"Pop": N0, "Qop": 0, "Qsp": 0, "Rop": 0}
+        session.add_species("PN()", 5)
+        session.step_to(1.0)
+        obs = _obs(session)
+        assert obs["Pop"] + obs["Qop"] == N0 + 5
+
+
+def test_nfsim_restores_a_population_saved_before_anything_held_it(data_dir: Path) -> None:
+    """Saved while nothing holds SN and restored after 30 were added, SN reads
+    0 and nothing consumes it; 12 added after are consumed from 12."""
+    xml = str(data_dir / "nfsim" / "population_type_only_consumed.xml")
+    p = math.exp(-0.1 * 2 * 5.0)
+    total = 0.0
+    for seed in range(1, SEEDS + 1):
+        with bngsim.NfsimSession(xml) as session:
+            session.initialize(seed)
+            session.save_concentrations()
+            session.add_species("SN()", 30)
+            session.step_to(1.0)
+            session.restore_concentrations()
+            assert _obs(session) == {"Sop": 0, "Ssp": 0}
+            assert session.get_species_count("SN()") == session.get_molecule_count("SN") == 0
+            session.step_to(2.0)
+            assert _obs(session) == {"Sop": 0, "Ssp": 0}
+            session.add_species("SN()", 12)
+            assert _obs(session) == {"Sop": 12, "Ssp": 12}
+            session.step_to(7.0)
+            total += _obs(session)["Sop"]
+    _assert_mean(total, 12 * p, 12 * p * (1 - p))
+
+
+def test_nfsim_pairs_copies_of_a_population_with_each_other(data_dir: Path) -> None:
+    """In ``population_type_dimerizes.bngl`` two PN make a QN at k2 per pair.
+    One PN has no pair, so nothing fires; one more makes a pair, which lasts a
+    time exponential with mean 1 / k2."""
+    xml = str(data_dir / "nfsim" / "population_type_dimerizes.xml")
+    seeds, k2 = 400, 0.1
+    still = 0
+    for seed in range(1, seeds + 1):
+        with bngsim.NfsimSession(xml) as session:
+            session.initialize(seed)
+            session.set_species_count("PN()", 1)
+            session.step_to(10.0)
+            assert _obs(session) == {"Pop": 1, "Qop": 0}
+            session.add_species("PN()", 1)
+            assert session.get_species_count("PN()") == 2
+            session.step_to(15.0)
+            obs = _obs(session)
+            assert (obs["Pop"], obs["Qop"]) in {(2, 0), (0, 1)}
+            still += obs["Pop"] == 2
+    p = math.exp(-k2 * 5.0)
+    assert still == pytest.approx(seeds * p, abs=5 * math.sqrt(seeds * p * (1 - p)))

@@ -1905,8 +1905,7 @@ static void set_population_in_running_system(::NFcore::System *system, ::NFcore:
 // Adds count copies to the molecule that stands for the species, or makes one
 // holding count when there is none yet.
 static void add_population_copies(::NFcore::System *system, ::NFcore::MoleculeType *mt,
-                                  const std::vector<::NFcore::Molecule *> &holders, int count,
-                                  const std::string &call) {
+                                  const std::vector<::NFcore::Molecule *> &holders, int count) {
     if (holders.empty()) {
         ::NFcore::Molecule *mol = mt->genDefaultMolecule();
         mol->setPopulation(count);
@@ -1914,12 +1913,19 @@ static void add_population_copies(::NFcore::System *system, ::NFcore::MoleculeTy
         return;
     }
     ::NFcore::Molecule *mol = holders.front();
-    if (mol->getPopulation() > std::numeric_limits<int>::max() - count) {
-        throw std::runtime_error("NfsimSimulator::" + call + ": the population of '" +
+    set_population_in_running_system(system, mt, mol, mol->getPopulation() + count);
+}
+
+// Refused before the edit, so the session goes on as it was.
+static void check_population_room(::NFcore::MoleculeType *mt,
+                                  const std::vector<::NFcore::Molecule *> &holders, int count,
+                                  const char *call) {
+    if (!holders.empty() &&
+        holders.front()->getPopulation() > std::numeric_limits<int>::max() - count) {
+        throw std::runtime_error(std::string("NfsimSimulator::") + call + ": the population of '" +
                                  mt->getName() + "' would pass " +
                                  std::to_string(std::numeric_limits<int>::max()));
     }
-    set_population_in_running_system(system, mt, mol, mol->getPopulation() + count);
 }
 
 static std::vector<::NFcore::Molecule *> live_molecules(::NFcore::MoleculeType *mt) {
@@ -1978,10 +1984,13 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
     // Add molecules in default (unbound) state using NFsim's built-in method.
     // populateWithDefaultMolecules adds to the existing count (doesn't reset).
     // Each molecule is registered with reaction lists via addMoleculeToRunningSystem.
+    if (mt->isPopulationType()) {
+        check_population_room(mt, live_molecules(mt), count, "add_molecules()");
+    }
     StreamSuppressor suppress;
     auto edit = [&] {
         if (mt->isPopulationType()) {
-            add_population_copies(system, mt, live_molecules(mt), count, "add_molecules");
+            add_population_copies(system, mt, live_molecules(mt), count);
             hold_fixed_species_at_their_counts(system);
             return;
         }
@@ -2033,11 +2042,13 @@ int NfsimSimulator::get_species_count(const std::string &pattern) const {
 
 void NfsimSimulator::Impl::add_species_as(const char *call, const std::string &pattern, int count) {
     auto resolved = resolve_exact_single_molecule_pattern(session_system, pattern);
+    if (resolved.mt->isPopulationType()) {
+        check_population_room(resolved.mt, matching_molecules(resolved), count, call);
+    }
     StreamSuppressor suppress;
     auto edit = [&] {
         if (resolved.mt->isPopulationType()) {
-            add_population_copies(session_system, resolved.mt, matching_molecules(resolved), count,
-                                  call);
+            add_population_copies(session_system, resolved.mt, matching_molecules(resolved), count);
             hold_fixed_species_at_their_counts(session_system);
             return;
         }
