@@ -1429,3 +1429,27 @@ def test_the_four_verbs_are_on_the_top_level_namespace() -> None:
     ):
         assert name in bngsim.__all__
         assert getattr(bngsim, name) is getattr(ch, name)
+
+
+def test_the_mir_cache_calls_answer_on_every_build():
+    """``mir_cache_info`` and ``clear_mir_cache`` answer on a build without the
+    MIR JIT too: nothing is compiled with MIR there, so the cache is empty. The
+    counts on a build with it are tested in test_mir_build_cache.py."""
+    import bngsim
+    from bngsim.cache import MirCacheInfo, clear_mir_cache, mir_cache_info
+
+    info = mir_cache_info()
+    assert isinstance(info, MirCacheInfo)
+    assert set(info.to_dict()) == {
+        "builds",
+        "in_use",
+        "unused",
+        "unused_bytes",
+        "budget_bytes",
+        "hits",
+        "compiles",
+    }
+    assert info.in_use == info.builds - info.unused >= 0
+    if not getattr(bngsim, "HAS_MIR", False):
+        assert (info.builds, info.unused_bytes, info.compiles) == (0, 0, 0)
+        assert clear_mir_cache() == 0

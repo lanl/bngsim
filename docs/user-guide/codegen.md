@@ -126,6 +126,12 @@ compiles its own build, as each did through 0.19. A MIR compile that runs out
 of memory or address space frees the builds no solver is using and tries once
 more. A forked process keeps the builds of its parent.
 
+`bngsim.cache.mir_cache_info()` says what the cache holds: its builds, how many
+a solver is using, what the others hold in bytes, and the budget.
+`bngsim.cache.clear_mir_cache()` frees every build no solver is using and
+returns how many it freed. The cache lives inside one process, so neither has a
+`bngsim-cache` command: that command would only ever see its own, empty, cache.
+
 ### Managing the artifact cache
 
 BNGsim never deletes from the cache as a side effect of using it, since that
