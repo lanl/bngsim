@@ -329,7 +329,11 @@ def test_nfsim_refuses_a_local_function_that_reads_a_table_of_time(tmp_path, ctr
 
 @pytest.mark.parametrize(
     "xml",
-    ["rate_law_tag_reads_no_local_function", "rate_law_product_factor_reads_no_local_function"],
+    [
+        "rate_law_tag_reads_no_local_function",
+        "rate_law_product_factor_reads_no_local_function",
+        "rate_law_zero_argument_call_lists_local_function",
+    ],
 )
 def test_nfsim_refuses_a_tagged_rate_law_that_reads_no_local_function(xml):
     # Since v2.0.2 NFsim reads a function that calls another, so a rule tagged
@@ -339,7 +343,9 @@ def test_nfsim_refuses_a_tagged_rate_law_that_reads_no_local_function(xml):
     # rate kept the value of g() at the molecule's last reaction: AB at t = 10
     # was 49.8 against 55.5, and a set_param of k to 0 left the rule firing.
     # The NFsim before v2.0.2 refused such a rate law at load, and
-    # bngsim/carry-nested-function-refresh refuses it again.
+    # bngsim/carry-nested-function-refresh refuses it again. A function called
+    # with no arguments counts as reading none, even when a hand-written file
+    # lists a local function among its references (the third file).
     with (
         bngsim.NfsimSession(str(DATA / f"{xml}.xml")) as s,
         pytest.raises(SimulationError, match=r"reads no local function"),

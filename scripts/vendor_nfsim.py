@@ -629,7 +629,7 @@ CARRY_QUEUE = (
                 ),
             },
             {
-                "commit": "aea5c250c9f6433d4554eab886e46eb12b57bb51",
+                "commit": "064d2bf12f4a2bc37e9b0fbd63ff939c0bca8636",
                 "summary": (
                     "bngsim: refuse a tagged rate law that reads no local function, and a call "
                     "cycle"

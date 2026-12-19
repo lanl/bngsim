@@ -458,7 +458,9 @@ namespace NFcore {
 				 * in the functions it calls, as read by a local function. */
 				void markCountsReadForRefresh(System *s);
 				/* bngsim: whether it reads a local function, here or in a
-				 * function it calls. */
+				 * function it calls with arguments, the calls that
+				 * markLocalFunctionsForRefresh follows.  A function called with
+				 * no arguments has no molecule to evaluate one on. */
 				bool readsLocalFunction() const;
 				/* bngsim: throw if a call chain from this function comes back to
 				 * a function on it; path holds the functions above this one, and

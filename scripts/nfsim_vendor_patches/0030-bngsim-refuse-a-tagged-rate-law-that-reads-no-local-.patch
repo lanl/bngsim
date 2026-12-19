@@ -1,4 +1,4 @@
-From aea5c250c9f6433d4554eab886e46eb12b57bb51 Mon Sep 17 00:00:00 2001
+From 064d2bf12f4a2bc37e9b0fbd63ff939c0bca8636 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 17:00:08 -0700
 Subject: [PATCH 30/30] bngsim: refuse a tagged rate law that reads no local
@@ -12,7 +12,11 @@ hh(x) = k*2*g(), and then neither a count nor a parameter change ever
 reached the rate: AB at t = 10 was 49.8 where the network gives 55.5,
 and a setParameter of k to 0 left the rule firing. The NFsim before
 v2.0.2 refused such a rate law at load. Refuse it again, in DORRxnClass
-and for either factor in DOR2RxnClass.
+and for either factor in DOR2RxnClass, before the constructor allocates
+anything. Only calls with arguments count, the calls the refresh marks
+follow: a function called with no arguments has no molecule to evaluate
+a local function on, even when a hand-written file lists one among its
+references.
 
 Every walk over the calls between functions (evaluation, the observables
 a rule depends on, the refresh marks) recurses without a bound, so a
@@ -22,12 +26,12 @@ overflowed the stack. Refuse a cycle once the functions are read.
 The XML reader caught the throw and logged only that it caught
 something; it now logs the reason too, as the log is all bngsim reports.
 ---
- src/NFcore/system.cpp                     |  9 +++++++
- src/NFfunction/NFfunction.hh              |  8 +++++++
- src/NFfunction/compositeFunction.cpp      | 29 +++++++++++++++++++++++
+ src/NFcore/system.cpp                     |  9 ++++++++
+ src/NFfunction/NFfunction.hh              | 10 +++++++++
+ src/NFfunction/compositeFunction.cpp      | 27 +++++++++++++++++++++++
  src/NFinput/NFinput.cpp                   |  4 ++++
- src/NFreactions/reactions/DORreaction.cpp | 16 +++++++++++++
- 5 files changed, 66 insertions(+)
+ src/NFreactions/reactions/DORreaction.cpp | 17 ++++++++++++++
+ 5 files changed, 67 insertions(+)
 
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
 index b092359c..892feb47 100644
@@ -50,15 +54,17 @@ index b092359c..892feb47 100644
  
  
 diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
-index 5aa088f5..bb540f21 100644
+index 5aa088f5..898158e2 100644
 --- a/src/NFfunction/NFfunction.hh
 +++ b/src/NFfunction/NFfunction.hh
-@@ -457,6 +457,14 @@ namespace NFcore {
+@@ -457,6 +457,16 @@ namespace NFcore {
  				/* bngsim: mark the counts it reads outside its arguments, here and
  				 * in the functions it calls, as read by a local function. */
  				void markCountsReadForRefresh(System *s);
 +				/* bngsim: whether it reads a local function, here or in a
-+				 * function it calls. */
++				 * function it calls with arguments, the calls that
++				 * markLocalFunctionsForRefresh follows.  A function called with
++				 * no arguments has no molecule to evaluate one on. */
 +				bool readsLocalFunction() const;
 +				/* bngsim: throw if a call chain from this function comes back to
 +				 * a function on it; path holds the functions above this one, and
@@ -69,17 +75,15 @@ index 5aa088f5..bb540f21 100644
  				// AS-2021
  				void fileUpdate();
 diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
-index b1023376..9bb5b8e2 100644
+index b1023376..217f82f0 100644
 --- a/src/NFfunction/compositeFunction.cpp
 +++ b/src/NFfunction/compositeFunction.cpp
-@@ -665,6 +665,35 @@ void CompositeFunction::markCountsReadForRefresh(System *s) {
+@@ -665,6 +665,33 @@ void CompositeFunction::markCountsReadForRefresh(System *s) {
  }
  
  
 +bool CompositeFunction::readsLocalFunction() const {
 +	if(n_lfs>0) return true;
-+	for(int f=0; f<n_cfs; f++)
-+		if(cfs[f]->readsLocalFunction()) return true;
 +	for(const auto &ref : refCfs)
 +		if(ref.cf != nullptr && ref.cf->readsLocalFunction()) return true;
 +	return false;
@@ -124,39 +128,40 @@ index aeaf782d..f6b5229a 100644
  		cout<<"caught something when creating reaction rules.."<<endl;
  		return false;
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index dcd7433b..831ab0b6 100644
+index dcd7433b..7214e42d 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
-@@ -264,6 +264,16 @@ DORRxnClass::DORRxnClass(
- 	//Set the actual function
- 	this->cf = function;
- 
+@@ -127,6 +127,17 @@ DORRxnClass::DORRxnClass(
+ 		vector <string> &lfArgumentPointerNameList, System *s) :
+ 	ReactionClass(name,baseRate,baseRateName,transformationSet,s)
+ {
 +	// bngsim: the rule keeps a rate for each molecule and takes it again only
 +	// when a local function the rate law reads is evaluated on that molecule.
 +	// Since v2.0.2 a rate law can take the molecule as the argument of a
 +	// function it calls and read no local function at all (hh(x) with
 +	// hh(x) = k*2*g()), and then no count or parameter change ever reached
-+	// the rate: AB at t = 10 was 49.8 where the network gives 55.5.
-+	if(!cf->readsLocalFunction()) {
++	// the rate: AB at t = 10 was 49.8 where the network gives 55.5.  Checked
++	// before anything is allocated, as a throw here runs no destructor.
++	if(!function->readsLocalFunction()) {
 +		throw std::runtime_error("DORRxnClass " + name + ": the rate law takes the tagged molecule as an argument but reads no local function, so its rate on a molecule would never be updated");
 +	}
 +
- 	//Add type I molecule dependencies, so that when this function
- 	//is reevaluated on a molecule, the molecule knows to update this reaction.
- 	//This is only necessary for the DOR reactant.
-@@ -1969,6 +1979,12 @@ DOR2RxnClass::DOR2RxnClass(
- 	this->cf1 = function1;
- 	this->cf2 = function2;
+ 	vector <TemplateMolecule *> dorMolecules;
  
+ 	//////////////////////////////////////////////////////////////////////////////////////////
+@@ -1750,6 +1761,12 @@ DOR2RxnClass::DOR2RxnClass(
+ 		System *s
+ 	) : ReactionClass(name,baseRate,baseRateName,transformationSet,s)
+ {
 +	// bngsim: as in DORRxnClass, a factor that reads no local function would
 +	// never be updated on a molecule.
-+	if(!cf1->readsLocalFunction() || !cf2->readsLocalFunction()) {
++	if(!function1->readsLocalFunction() || !function2->readsLocalFunction()) {
 +		throw std::runtime_error("DOR2RxnClass " + name + ": a factor of the rate law takes a tagged molecule as an argument but reads no local function, so its rate on a molecule would never be updated");
 +	}
 +
- 	//Add type I molecule dependencies, so that when this function
- 	//is reevaluated on a molecule, the molecule knows to update this reaction.
- 	//This is only necessary for the DOR reactants.
+ 	//////////////////////////////////////////////////////////////////////////////////////////
+ 	//Step 1: Find the DOR reactants, and make sure there are exactly 2.  DOR reactants
+ 	//can be found because they have a LocalFunctionPointer Transformation that keeps
 -- 
 2.54.0 (Apple Git-157)
 

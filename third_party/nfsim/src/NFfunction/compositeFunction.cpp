@@ -667,8 +667,6 @@ void CompositeFunction::markCountsReadForRefresh(System *s) {
 
 bool CompositeFunction::readsLocalFunction() const {
 	if(n_lfs>0) return true;
-	for(int f=0; f<n_cfs; f++)
-		if(cfs[f]->readsLocalFunction()) return true;
 	for(const auto &ref : refCfs)
 		if(ref.cf != nullptr && ref.cf->readsLocalFunction()) return true;
 	return false;
