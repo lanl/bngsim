@@ -1,0 +1,32 @@
+# A rule makes a molecule of a population type that no seed species lists.
+#
+# PN and QN are population types: one molecule carries the count of each. 40
+# PN are seeded and QN is not. The three E turn each PN into a QN at rate kf
+# and back at rate kb, each unit on its own, so a unit is PN at time t with
+# probability (kb + kf exp(-(kf + kb) nE t)) / (kf + kb), with nE = 3, and the
+# PN count is binomial. BioNetGen's network starts QN at 0.
+begin model
+begin parameters
+  kf  0.05
+  kb  0.02
+end parameters
+begin molecule types
+  PN()  population
+  QN()  population
+  E(s)
+end molecule types
+begin seed species
+  PN()  40
+  E(s)  3
+end seed species
+begin observables
+  Molecules Pop PN()
+  Molecules Qop QN()
+end observables
+begin reaction rules
+  PN() + E(s) -> QN() + E(s)  kf
+  QN() + E(s) -> PN() + E(s)  kb
+end reaction rules
+end model
+
+writeXML()
