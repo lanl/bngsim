@@ -2464,7 +2464,7 @@ def _read_text(source: str | Path) -> str:
     # UTF-8, with a byte that is not (a Latin-1 comment) read as U+FFFD: the
     # model loader hands such a file to BNG2.pl as it is, so its actions are
     # read too, not refused with a bare UnicodeDecodeError (issue #1665).
-    # Lines are BNG2.pl's (issue #2318): no newline is made of a lone \r.
+    # Lines are BNG2.pl's: no newline is made of a lone \r.
     if isinstance(source, Path):
         return read_bngl_text(source, "replace")
     s = str(source)
