@@ -709,6 +709,19 @@ namespace NFcore
 			void notifyComplexTopologyChanged() { ++complexTopologyGeneration; }
 			void updateComplexCountDependentReactions();
 
+			/* bngsim: the molecule types a complex-scoped local function counts
+			 * (each has such a function among its type-II functions). A firing
+			 * that can join or split complexes refreshes their functions on its
+			 * product complexes; see ReactionClass::fire(). Set in
+			 * prepareForSimulation(). */
+			const vector<MoleculeType *> &getComplexScopedTypeIIMoleculeTypes() const {
+				return complexScopedTypeIIMoleculeTypes;
+			}
+			/* bngsim: whether members holds a molecule that carries the value of
+			 * a complex-scoped local function (a type-I molecule of one). On a
+			 * complex that holds none, evaluating such a function sets nothing. */
+			bool holdsComplexScopedFunctionCarrier(const list<Molecule *> &members) const;
+
 
 
 
@@ -1143,6 +1156,8 @@ namespace NFcore
 			//vector <FunctionReference *> functionReferences;
 			vector <GlobalFunction *> globalFunctions;    /*!< container of all global functions available to the system */
 			vector <LocalFunction *> localFunctions;      /*!< container of all local functions available to the system */
+			vector <MoleculeType *> complexScopedTypeIIMoleculeTypes; /*!< bngsim: see getComplexScopedTypeIIMoleculeTypes() */
+			vector <char> carriesComplexScopedFunction; /*!< bngsim: by type ID; see holdsComplexScopedFunctionCarrier() */
 			bool hasGlobalDependentLocalFunctions = false;
 			bool globalLocalFunctionsDirty = false;
 			/* bngsim: the counts local functions read (Observable::isReadByLocalFunction),
@@ -2491,6 +2506,9 @@ namespace NFcore
 			// remember the molecule type of each product molecule a with typeII dependencies
 			vector <MoleculeType *> typeII_products;
 			vector <MoleculeType *>::iterator typeII_iter;
+			/* bngsim: per product complex, whether it holds a molecule that
+			 * carries a complex-scoped local function (see fire()). */
+			vector <char> productComplexHoldsCarrier;
 
 			//Used by the reaction class to make sure that it only updates
 			//each complex once (for observables, and matchOnce reactants)

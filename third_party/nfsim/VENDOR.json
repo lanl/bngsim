@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "f7096c3dfd0dc7ad45c9d8ca6702b66a379b4c48",
+    "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T04:03:13+00:00",
+  "imported_at_utc": "2026-12-19T06:25:48+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -362,6 +362,17 @@
         {
           "commit": "f7096c3dfd0dc7ad45c9d8ca6702b66a379b4c48",
           "summary": "bngsim: pick a reactant the rule does not change once per complex"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-species-scope-refresh",
+      "kind": "local",
+      "status": "fire() evaluated a local function read with complex scope (%y:E(s~0) -> E(s~1) f(y), f counting the A in E's complex) again only when a molecule it counts was among the products, the molecules the traversal limit reaches from the reaction center. With the A farther away than that, an E that left a hub kept the hub's fast rate and an E that bound a hub kept its slow rate: z = -60 and +16 against closed forms on upstream's v2.0.2, where -utl 50 gives the right numbers. A firing that can change what a complex holds now evaluates every such function again on each product complex that holds a molecule carrying one's value; one that only changes states is untouched. Keep the carry until upstream does the same.",
+      "commits": [
+        {
+          "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
+          "summary": "bngsim: refresh a species-scope function when a firing changes its complex"
         }
       ]
     }

@@ -109,6 +109,10 @@ class NfsimSession:
         (the ring-forming model above about 25 times); ``method="rm"`` may
         run it faster. bngsim never takes ``-utl`` from a BNGL action's
         ``param=>``, where models written for older NFsim often pass it.
+        The limit does not reach local functions read over a whole complex
+        (``%x:A()`` with a function counting ``B(x)``): a firing that joins
+        or splits complexes, or adds or removes a molecule, evaluates them
+        again over each complex it changed.
 
     Raises
     ------
