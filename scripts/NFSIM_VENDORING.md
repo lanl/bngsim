@@ -86,8 +86,8 @@ Three bngsim refusals guarded against faults v2.0.2 fixes: a local-function
 rule beside a context reactant (#156), Arrhenius rate laws (#183) and
 compartment models (#184, #185). Each test that pinned the fault, with the
 refusal lifted, now checks that NFsim runs those cases as BioNetGen's network
-does. The refusals stay until a change of their own lifts each one after the
-checks the paragraphs below the queue list.
+does. The first refusal is lifted; the other two stay until a change of their
+own lifts each one after the checks the paragraphs below the queue list.
 
 One fix in v2.0.2 had no carry or refusal in front of it. A TotalRate rule
 picked among all of its matches and dropped a pick that could not fire, so it
@@ -215,9 +215,8 @@ Open upstream at `1c45c85`, and fixed in v2.0.2:
 
 - On a local-function rule, a pure-context homodimer or ring is counted once
   per molecule when the function reads the other reactant (#156). bngsim's
-  embedded NFsim has the same defect and refuses the rule
-  (`local_functions_beside_a_context_reactant`): 1479 and 900 against
-  BioNetGen's 2426 (GH #1955).
+  embedded NFsim had the same defect and refused the rule: 1479 and 900
+  against BioNetGen's 2426 (GH #1955). The refusal is lifted.
 - An RNF `set` or `update` leaves a molecule-scope local function stale (#176),
   the gap the molecule-scope carry closes for `set_param`.
 - The profiler scopes in `TemplateMolecule::compare()` (#177).
@@ -590,13 +589,11 @@ thinning NFsim does for such a reactant (RuleWorld/nfsim#149) cannot correct it
 names fewer copies of a component than a molecule has, or names them all but
 not all alike (GH #519). A rule whose rate is a local function
 (or a product of two) read on one reactant, beside a reactant the rule does not
-change whose pattern may match a complex twice, is refused as well: NFsim counts
-that reactant once per match (RuleWorld/nfsim#156, GH #1955). v2.0.2 counts it
-once per complex, and with the check lifted every refused pool runs at k
-(`test_with_the_check_lifted_nfsim_runs_them_as_the_network_does` in
-`test_nfsim_local_function_context_reactant.py`). The lift drops
-`local_functions_beside_a_context_reactant` from `refuse_nfsim_rate_laws` and
-moves its fixture's pools into the test of what runs. Arrhenius (energy-based) rules are refused. Upstream's fix for the `RT` and
+change whose pattern may match a complex twice, was refused as well: NFsim
+before v2.0.2 counted that reactant once per match (RuleWorld/nfsim#156, GH
+#1955). v2.0.2 counts it once per complex, and the refusal is lifted;
+`test_nfsim_local_function_context_reactant.py` holds every rule it covered to
+the network. If a refresh brings the count back, so must the refusal. Arrhenius (energy-based) rules are refused. Upstream's fix for the `RT` and
 one-way faults they were first refused for (RuleWorld/nfsim#102) is vendored,
 and on 1c45c85 NFsim still misread rule and energy-pattern contexts
 (RuleWorld/nfsim#183): 13 of the 24 models in `tests/data/nfsim/arrhenius`

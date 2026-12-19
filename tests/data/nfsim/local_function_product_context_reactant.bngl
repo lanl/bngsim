@@ -1,12 +1,12 @@
 # A product of two local functions, each read on its own reactant, beside a
 # reactant the rule does not change (bngsim issue #1955, RuleWorld/nfsim#156).
 #
-# NFsim counts the third reactant once per match here as well, so the rule ran
-# at 2k on a homodimer. BNG2.pl writes the rule to XML and refuses to generate
-# a network for a FunctionProduct law, so there is no .net beside this file:
-# the rate once per complex leaves X0*exp(-k*E0*t) substrates, as for the rules
-# of local_function_context_reactant.bngl. bngsim refuses the rule on
-# method="nf".
+# NFsim before v2.0.2 counted the third reactant once per match here as well,
+# so the rule ran at 2k on a homodimer, and bngsim refused it on method="nf".
+# BNG2.pl writes the rule to XML and refuses to generate a network for a
+# FunctionProduct law, so there is no .net beside this file: the rate once per
+# complex leaves X0*exp(-k*E0*t) substrates, as for the rules of
+# local_function_context_reactant.bngl.
 begin model
 begin parameters
   k   2.5e-5

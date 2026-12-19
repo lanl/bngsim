@@ -1,14 +1,15 @@
 """RuleMonkey counts an unchanged reactant beside a local function once per complex.
 
 The rules of ``tests/data/nfsim/local_function_context_reactant.bngl`` are the
-ones ``method="nf"`` refuses (issue #1955): a rate that is a local function read
-on the substrate, beside a catalyst the rule does not change whose complex holds
-two or three matches of its pattern. NFsim ran them at 2k and 3k. RuleMonkey
-runs each as BNG2.pl's network does, X0 exp(-0.5) = 2426.1 of 4000 substrates
-left at t = 2000; the bands are 5 standard errors over three seeds (89).
+ones ``method="nf"`` refused before NFsim v2.0.2 (issue #1955): a rate that is a
+local function read on the substrate, beside a catalyst the rule does not change
+whose complex holds two or three matches of its pattern. NFsim ran them at 2k
+and 3k. RuleMonkey runs each as BNG2.pl's network does, X0 exp(-0.5) = 2426.1 of
+4000 substrates left at t = 2000; the bands are 5 standard errors over three
+seeds (89).
 
 This is the engine's counting on these five rules, not a promise for every rule
-``nf`` refuses: RuleMonkey refuses a function rate on three reactants.
+of the kind: RuleMonkey refuses a function rate on three reactants.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ BAND = 5 * math.sqrt(X0 * SURVIVE * (1 - SURVIVE) / len(SEEDS))
 POOLS = ["DorSub", "DorRing", "PlusDor", "HetTwice", "HetPart"]
 
 
-def test_rulemonkey_runs_the_rules_nfsim_is_refused_as_the_network_does():
+def test_rulemonkey_runs_the_rules_nfsim_once_refused_as_the_network_does():
     runs: dict[str, list[float]] = {}
     for seed in SEEDS:
         sim = bngsim.Simulator(
