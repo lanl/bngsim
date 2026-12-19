@@ -67,6 +67,7 @@ on:
       - ".github/actions/sundials-archive/**"
       - ".github/actions/cached-download/**"
       - "ci/cached_download.py"
+      - "ci/apt_install.sh"
 
 permissions:
   contents: read
@@ -85,10 +86,10 @@ jobs:
       - uses: ./.github/actions/sundials-archive
 
       - name: Install Ninja and reference LAPACK
+        timeout-minutes: 15
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ninja-build liblapack-dev
+          bash ci/apt_install.sh ninja-build liblapack-dev
 
       # Most of this job's 25 minutes was compiling ExprTk, NFsim and SUNDIALS
       # under the sanitizers, none of which changes from one night to the next.

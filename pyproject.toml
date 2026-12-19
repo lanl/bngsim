@@ -160,6 +160,19 @@ benchmarks = [
 roadrunner = [
     "libroadrunner>=2.7",
 ]
+# The documentation build: `uv sync --extra test --extra docs` gives a venv that
+# runs `python -m sphinx -W --keep-going -b html docs docs/_build/html`, as
+# lint.yml's docs job does. docs/requirements.txt lists the same packages, plus
+# numpy for a build with the compiled core mocked and no bngsim installed (CI,
+# Read the Docs), and docs/requirements-ci.txt pins them;
+# test_docs_extra_matches_requirements.py fails if this list and that file drift.
+docs = [
+    "sphinx>=7.2",
+    "myst-parser>=2.0",
+    "furo>=2024.1",
+    "sphinx-copybutton>=0.5",
+    "sphinx-autodoc-typehints>=2.0",
+]
 dev = [
     "bngsim[antimony,pandas,hdf5,xarray,test,jax,vivarium,benchmarks,roadrunner]",
     "ruff>=0.8",

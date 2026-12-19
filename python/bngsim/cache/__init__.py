@@ -91,13 +91,16 @@ __all__ = [
     "CacheEntry",
     "CacheInfo",
     "CacheSweep",
+    "MirCacheInfo",
     "artifact_key",
     "classify",
     "clean_codegen_cache",
     "clear_codegen_cache",
+    "clear_mir_cache",
     "codegen_cache_dir",
     "codegen_cache_info",
     "main",
+    "mir_cache_info",
     "parse_duration",
     "parse_size",
     "prune_codegen_cache",
@@ -1146,6 +1149,77 @@ def clear_codegen_cache(
 
 
 # ─── Argument value parsing ──────────────────────────────────────────────────
+
+# ─── The in-memory MIR cache ─────────────────────────────────────────────────
+#
+# Unlike the directory above, this cache lives inside one process, so it has no
+# command-line verb: a separate bngsim-cache process would only ever see its
+# own, empty, cache.
+
+
+@dataclass(frozen=True)
+class MirCacheInfo:
+    """The process's in-memory cache of MIR builds, as :func:`mir_cache_info`
+    returns it. One build serves every solver of the same generated code in the
+    process; those no solver holds are kept, most recently used first, up to
+    :attr:`budget_bytes`."""
+
+    builds: int
+    """Compiled MIR builds the cache holds."""
+    in_use: int
+    """Of those, the builds a live solver holds. They stay until it is gone."""
+    unused: int
+    """Of those, the builds no solver holds: kept for the next solver of the same
+    code, and what :func:`clear_mir_cache` frees."""
+    unused_bytes: int
+    """What the unused builds hold: MIR's heap, the address space reserved for
+    their code, and their source. This is what the budget bounds."""
+    budget_bytes: int
+    """``BNGSIM_MIR_CACHE_MB`` in bytes; 0 when the cache is off."""
+    hits: int
+    """Builds the cache handed a solver without compiling."""
+    compiles: int
+    """MIR compiles this process has started, through the cache or not."""
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "builds": self.builds,
+            "in_use": self.in_use,
+            "unused": self.unused,
+            "unused_bytes": self.unused_bytes,
+            "budget_bytes": self.budget_bytes,
+            "hits": self.hits,
+            "compiles": self.compiles,
+        }
+
+
+def mir_cache_info() -> MirCacheInfo:
+    """What this process's in-memory cache of MIR builds holds.
+
+    A build without the MIR JIT (``bngsim.HAS_MIR`` false) compiles nothing with
+    MIR, so it reports an empty cache."""
+    from bngsim import _bngsim_core
+
+    info = _bngsim_core._mir_jit_cache_info()
+    return MirCacheInfo(
+        builds=int(info["modules"]),
+        in_use=int(info["modules"]) - int(info["unused"]),
+        unused=int(info["unused"]),
+        unused_bytes=int(info["unused_bytes"]),
+        budget_bytes=int(info["budget_bytes"]),
+        hits=int(info["hits"]),
+        compiles=int(info["compiles"]),
+    )
+
+
+def clear_mir_cache() -> int:
+    """Free every MIR build in this process's cache that no solver holds, and
+    return how many were freed. A build a live solver holds stays until that
+    solver is gone. The next solver of a freed build's code compiles it again."""
+    from bngsim import _bngsim_core
+
+    return int(_bngsim_core._mir_jit_cache_clear())
+
 
 _DURATION_UNITS: dict[str, float] = {
     "s": 1.0,

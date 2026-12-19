@@ -186,16 +186,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euxo pipefail
-          apt_install() {
-            local opts=(-o DPkg::Lock::Timeout=120 -o Acquire::Retries=3)
-            timeout --kill-after=30 180 sudo apt-get "${opts[@]}" update &&
-              timeout --kill-after=30 180 sudo apt-get "${opts[@]}" install -y "$@"
-          }
-          apt_install ${{ matrix.leg.apt }} || {
-            echo "::warning::apt-get failed or hung; trying once more"
-            sleep 15
-            apt_install ${{ matrix.leg.apt }}
-          }
+          bash ci/apt_install.sh ${{ matrix.leg.apt }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3

@@ -5463,7 +5463,7 @@ def _warn_dropped_state_changes(model: Model, path: str | Path) -> None:
     from bngsim._simulator import _stacklevel_outside_bngsim
 
     try:
-        # Lines as the loader read them (issue #2318), or a setParameter in a
+        # Lines as the loader read them, or a setParameter in a
         # comment is warned of.
         text = read_bngl_text(path, "replace")
     except OSError:

@@ -1,4 +1,4 @@
-"""Issue #2318: BNGL text is read into lines where BNG2.pl ends them.
+"""BNGL text is read into lines where BNG2.pl ends them.
 
 ``generation_source`` split a file with ``str.splitlines()``, which ends a line
 at ``\\v``, ``\\f``, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028 and U+2029 as well

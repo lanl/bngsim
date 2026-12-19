@@ -54,6 +54,23 @@ ctest --test-dir build/tests --output-on-failure
 Test counts are deliberately not quoted here. They moved by more than an order of
 magnitude while this page said otherwise.
 
+## Building the docs
+
+The `docs` extra holds what the documentation build needs. Add it to the extras
+you sync, then build as `lint.yml`'s docs job does:
+
+```bash
+uv sync --extra test --extra docs
+uv run --no-sync python -m sphinx -W --keep-going -b html docs docs/_build/html
+```
+
+`-W` turns every Sphinx warning into an error, as in CI. CI builds with the
+compiled core mocked and the tool versions pinned, so a local build that passes
+is a strong sign, not a guarantee, that CI's passes too. Open `docs/_build/html/index.html` to read the result. CI and
+Read the Docs install the pinned `docs/requirements-ci.txt` instead, without
+building bngsim; after changing the extra, change `docs/requirements.txt` to
+match and regenerate the pinned file with the command at its top.
+
 ## Project structure
 
 ```
