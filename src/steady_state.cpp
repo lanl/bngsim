@@ -840,7 +840,39 @@ static bool ss_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
                                  const double *y, double tol) {
     if (opts.criterion != "scaled")
         return ss_inputs_let_a_root(model, rhs, opts, sub, y, tol);
-    return ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs);
+    if (!ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs))
+        return false;
+    // The solve taken again (ss_stopped_beside_a_moving_input): nor an input
+    // the step moves by more than its tolerance, where the step is had.
+    if (opts.wait_for_moving_inputs && opts.criterion_by_distance && !sub.inputs.empty()) {
+        const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
+        if (std::isfinite(distance))
+            return distance <= 1.0;
+    }
+    return true;
+}
+
+// Whether a solve under "scaled" that stopped by its criterion at y, a state
+// the run test then refused, stopped beside a masked input that was still
+// moving: the step that said where to stop moves an input by more than its
+// tolerance. The step puts the kept species at the root for the inputs' values
+// now, and where a kept species reads an input through a law that is flat
+// there, it sees none of what the input's move will do. With M' = 1 - M and
+// X' = M^4/(1 + M^4) - 0.5 X from 0 and only X kept, dX'/dM is 1.4e-23 at the
+// first step's M = 1.5e-8: the step moved M by 1 and X by nothing, the march
+// stopped at its 2nd step, and the solve came back unconverged at X = 9.9e-32
+// at any max_time, where X is 1 at rest. Such a solve is taken again with
+// its stops waiting for those inputs (wait_for_moving_inputs). Not where the
+// run test passes the state: a kept species at rest beside an input that
+// grows without end is a steady state of what is kept.
+static bool ss_stopped_beside_a_moving_input(NetworkModel &model, SteadyStateRhs &rhs,
+                                             const SteadyStateOptions &opts,
+                                             const ResidualSubspace &sub, const double *y) {
+    if (opts.criterion != "scaled" || !opts.criterion_by_distance || sub.inputs.empty() ||
+        opts.wait_for_moving_inputs)
+        return false;
+    const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
+    return std::isfinite(distance) && distance > 1.0;
 }
 
 // A steady state must be finite and (up to a small scale-relative slack)
@@ -7933,6 +7965,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // solve still returns it after the polish below.
     const std::vector<double> ran_from =
         march_departed > 1.0 ? result.concentrations : std::vector<double>{};
+    // The state a solve stopped at by its criterion, to ask of where the run
+    // test refuses it (ss_stopped_beside_a_moving_input).
+    const std::vector<double> stopped_at =
+        result.converged && !integrator_failed ? result.concentrations : std::vector<double>{};
 
     // ── "scaled": the residual test and the runs (issue #1001) ───────────────
     // `converged` is decided here, at the state returned: the parity test,
@@ -8176,6 +8212,24 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             }
         } else {
             result.converged = false;
+        }
+        // A stop beside a masked input that was still moving, refused: the
+        // solve is taken again with its stops waiting for those inputs, and
+        // that solve is the answer where it converges, or where it ends at a
+        // state of finite numbers, which is where the dynamics went.
+        if (!result.converged && static_cast<int>(stopped_at.size()) == ns &&
+            ss_stopped_beside_a_moving_input(model, rhs, *effective, sub, stopped_at.data())) {
+            SteadyStateOptions waiting = opts_in;
+            waiting.wait_for_moving_inputs = true;
+            SteadyStateResult again = find_steady_state(model, waiting);
+            const bool finite =
+                std::all_of(again.concentrations.begin(), again.concentrations.end(),
+                            [](double v) { return std::isfinite(v); });
+            if (again.converged || finite) {
+                again.n_steps += result.n_steps;
+                again.n_rhs_evals += result.n_rhs_evals;
+                return again;
+            }
         }
     }
 
