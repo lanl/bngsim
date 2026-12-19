@@ -134,6 +134,20 @@ class Integrator {
         (void)f_limit;
     }
 
+    // The columns' right-hand side `fs` to start a restart at `(t, x)` with
+    // columns `s` from, where on `(t, x)` it is not finite while the columns
+    // are (issue #2377): the integrator returns it for an evaluation at
+    // `(t, x, s)` to the bit, as set_restart_limit does for the flows. Kept
+    // across a restart at that point and dropped by one anywhere else. False
+    // where the integrator cannot take it.
+    virtual bool set_columns_start(double t, const double *x, const double *s, const double *fs) {
+        (void)t;
+        (void)x;
+        (void)s;
+        (void)fs;
+        return false;
+    }
+
     // Whether the integrator carries column `column`, as it stands, in a
     // frame of its own whose edge moves at `rate` in it (CVODES' comoving
     // frames, which carry a column across the edge of a singular power).

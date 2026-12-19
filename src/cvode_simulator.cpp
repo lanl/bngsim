@@ -2472,6 +2472,31 @@ struct HeldRestartLimit {
                 return false;
         return true;
     }
+
+    // Issue #2377: the columns' right-hand side to start from at a restart
+    // where, on the surface, it is not finite (Integrator::set_columns_start).
+    bool cols_active = false;
+    double cols_t = 0.0;
+    std::vector<double> cols_x;
+    std::vector<double> cols_s;
+    std::vector<double> cols_fs;
+
+    // Column `iS`'s start where CVODES evaluates it at (cols_t, cols_x) with
+    // that column as cols_s has it, to the bit; null anywhere else.
+    const double *column_at(double t_eval, const double *y_ptr, int n, int iS,
+                            const double *ys_ptr) const {
+        if (!cols_active || t_eval != cols_t || static_cast<int>(cols_x.size()) != n || iS < 0)
+            return nullptr;
+        const auto off = static_cast<std::size_t>(iS) * static_cast<std::size_t>(n);
+        if (off + static_cast<std::size_t>(n) > cols_s.size())
+            return nullptr;
+        for (int i = 0; i < n; ++i) {
+            const auto u = static_cast<std::size_t>(i);
+            if (y_ptr[i] != cols_x[u] || ys_ptr[i] != cols_s[off + u])
+                return nullptr;
+        }
+        return cols_fs.data() + off;
+    }
 };
 
 // CVODE's error-weight callback for the tracking absolute tolerance (issue
@@ -4522,6 +4547,16 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
     // unmark the slots this step started at or above 0 from (sens_may_read_at).
     if (data->keep_put_below)
         clear_put_below(data, y);
+    // Issue #2377: at a held restart where this column's right-hand side is
+    // not finite on the surface, the start read just inside the branch.
+    if (data->held_restart_limit != nullptr) {
+        const int n = static_cast<int>(N_VGetLength(y));
+        if (const double *start = data->held_restart_limit->column_at(
+                static_cast<double>(t), y_ptr, n, iS, N_VGetArrayPointer(yS))) {
+            std::copy(start, start + n, ySdot_ptr);
+            return 0;
+        }
+    }
     int rc = sens_fn(Ns, static_cast<double>(t), y_ptr, N_VGetArrayPointer(ydot), iS,
                      N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
                      N_VGetArrayPointer(tmp2));
@@ -24586,6 +24621,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         std::copy(y, y + n_, y_internal_.begin());
         pending_root_.active = false;
         restart_limit_.active = false;
+        // A columns' start set for this point stays for it (issue #2377).
+        if (restart_limit_.cols_active &&
+            (restart_limit_.cols_t != t || !std::equal(y, y + n_, restart_limit_.cols_x.begin())))
+            restart_limit_.cols_active = false;
         data_.nonfinite_witness = {};
         if (s != nullptr && s != cols_.data())
             std::copy(s, s + cols_.size(), cols_.begin());
@@ -24701,6 +24740,16 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         restart_limit_.t = t;
         restart_limit_.x.assign(x, x + n_);
         restart_limit_.f.assign(f_limit, f_limit + n_);
+    }
+
+    bool set_columns_start(double t, const double *x, const double *s, const double *fs) override {
+        const std::size_t m = static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_);
+        restart_limit_.cols_active = true;
+        restart_limit_.cols_t = t;
+        restart_limit_.cols_x.assign(x, x + n_);
+        restart_limit_.cols_s.assign(s, s + m);
+        restart_limit_.cols_fs.assign(fs, fs + m);
+        return true;
     }
 
     const HeldRestartLimit *restart_limit_ptr() const { return &restart_limit_; }
