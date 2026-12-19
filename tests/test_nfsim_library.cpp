@@ -933,10 +933,11 @@ static bool test_function_product_runs(const string & /*xml_path*/) {
     s->prepareForSimulation();
     s->stepTo(200.0);
     // The network turns 4000 substrates over at 2.5e-4 each, leaving
-    // 4000 exp(-0.05) = 3805 at t = 200; NFsim counts the homodimer beside the
-    // rule once per match, twice as fast, leaving 3619. Each is give or take
-    // 19 or less. The band takes either: what this case asks is that the rule
-    // fired, and how often is the Python suite's to judge.
+    // 4000 exp(-0.05) = 3805 at t = 200, as NFsim v2.0.2 does; the NFsim
+    // before counted the homodimer beside the rule once per match, twice as
+    // fast, leaving 3619. Each is give or take 19 or less. The band takes
+    // either: what this case asks is that the rule fired, and how often is the
+    // Python suite's to judge.
     Observable *prod = s->getObservableByName("Prod");
     if (prod == nullptr) {
         cout << "FAILED (observable Prod not found)" << endl;

@@ -1,7 +1,7 @@
 From 76e6deb9723b20be2641adb143dd02f646fa8f04 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 20:07:35 -0700
-Subject: [PATCH 23/30] bngsim: list no matches for a rule while its rate is 0
+Subject: [PATCH 23/32] bngsim: list no matches for a rule while its rate is 0
 
 bngsim hands NFsim every parameter of a model as one a caller may
 change, so NFsim keeps a rule whose rate is 0 at load, which a later

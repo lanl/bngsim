@@ -1,0 +1,118 @@
+# A reactant the rule does not change is counted once per complex in the
+# rule's rate (BioNetGen's count), so a firing must pick it once per complex
+# too. Picked once per match instead, it goes wrong wherever a pick can be
+# rejected at fire time and the complexes hold different numbers of matches
+# (bngsim's NFsim carry bngsim/carry-pick-as-the-rate-counts).
+#
+# Every substrate turns over at a rate that has a closed form, so no network is
+# generated (it would hold 2^30 species):
+#
+#   Dimer*  30 substrates bound to a homodimer catalyst E.E (2 matches of E()),
+#           beside one free catalyst E (1 match). A substrate cannot react with
+#           its own complex, so it turns over at k: 30 exp(-k t) left. Picked
+#           once per match, the pick lands on its own complex 2 times in 3.
+#   Ring*   20 substrates on a ring of four catalysts (4 matches) beside one
+#           free catalyst: 20 exp(-k t). Picked once per match, 4 times in 5.
+#   Excl*, Incl*
+#           4000 free substrates beside 10 rings of two catalysts (2 matches of
+#           E(l!+)) and 10 rings of three (3), with a filter that keeps the
+#           rings of two: 4000 exp(-10 k2 t). Picked once per match, the filter
+#           keeps 20 of 50 picks where it should keep 10 of 20.
+#   Tag     a local function read on the catalyst (the tagged reactant is the
+#           one the rule does not change): four rings of three, each carrying
+#           15 substrates, each of which reacts with the other three rings at
+#           k3 each: 15 exp(-3 k3 t) per ring.
+#
+# *Fn is a local function rate law, *Ele its elementary twin.
+begin model
+begin parameters
+  k   1
+  k2  0.05
+  k3  1/3
+end parameters
+begin molecule types
+  SDimerFn(s~0~1,e)
+  EDimerFn(d,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a)
+  SDimerEle(s~0~1,e)
+  EDimerEle(d,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a)
+  SRingFn(s~0~1,e)
+  ERingFn(l,r,a,a,a,a,a)
+  SRingEle(s~0~1,e)
+  ERingEle(l,r,a,a,a,a,a)
+  SExclFn(s~0~1)
+  EExclFn(l,r,t~p~q)
+  SExclEle(s~0~1)
+  EExclEle(l,r,t~p~q)
+  SInclFn(s~0~1)
+  EInclFn(l,r,t~p~q)
+  SInclEle(s~0~1)
+  EInclEle(l,r,t~p~q)
+  STag(s~0~1,e)
+  ETag(l,r,a,a,a,a,a,t~p~q~r~s)
+end molecule types
+begin seed species
+  EDimerFn(d!1,a!2,a!3,a!4,a!5,a!6,a!7,a!8,a!9,a!10,a!11,a!12,a!13,a!14,a!15,a!16).EDimerFn(d!1,a!17,a!18,a!19,a!20,a!21,a!22,a!23,a!24,a!25,a!26,a!27,a!28,a!29,a!30,a!31).SDimerFn(s~0,e!2).SDimerFn(s~0,e!3).SDimerFn(s~0,e!4).SDimerFn(s~0,e!5).SDimerFn(s~0,e!6).SDimerFn(s~0,e!7).SDimerFn(s~0,e!8).SDimerFn(s~0,e!9).SDimerFn(s~0,e!10).SDimerFn(s~0,e!11).SDimerFn(s~0,e!12).SDimerFn(s~0,e!13).SDimerFn(s~0,e!14).SDimerFn(s~0,e!15).SDimerFn(s~0,e!16).SDimerFn(s~0,e!17).SDimerFn(s~0,e!18).SDimerFn(s~0,e!19).SDimerFn(s~0,e!20).SDimerFn(s~0,e!21).SDimerFn(s~0,e!22).SDimerFn(s~0,e!23).SDimerFn(s~0,e!24).SDimerFn(s~0,e!25).SDimerFn(s~0,e!26).SDimerFn(s~0,e!27).SDimerFn(s~0,e!28).SDimerFn(s~0,e!29).SDimerFn(s~0,e!30).SDimerFn(s~0,e!31)  1
+  EDimerFn(d,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a)  1
+  EDimerEle(d!1,a!2,a!3,a!4,a!5,a!6,a!7,a!8,a!9,a!10,a!11,a!12,a!13,a!14,a!15,a!16).EDimerEle(d!1,a!17,a!18,a!19,a!20,a!21,a!22,a!23,a!24,a!25,a!26,a!27,a!28,a!29,a!30,a!31).SDimerEle(s~0,e!2).SDimerEle(s~0,e!3).SDimerEle(s~0,e!4).SDimerEle(s~0,e!5).SDimerEle(s~0,e!6).SDimerEle(s~0,e!7).SDimerEle(s~0,e!8).SDimerEle(s~0,e!9).SDimerEle(s~0,e!10).SDimerEle(s~0,e!11).SDimerEle(s~0,e!12).SDimerEle(s~0,e!13).SDimerEle(s~0,e!14).SDimerEle(s~0,e!15).SDimerEle(s~0,e!16).SDimerEle(s~0,e!17).SDimerEle(s~0,e!18).SDimerEle(s~0,e!19).SDimerEle(s~0,e!20).SDimerEle(s~0,e!21).SDimerEle(s~0,e!22).SDimerEle(s~0,e!23).SDimerEle(s~0,e!24).SDimerEle(s~0,e!25).SDimerEle(s~0,e!26).SDimerEle(s~0,e!27).SDimerEle(s~0,e!28).SDimerEle(s~0,e!29).SDimerEle(s~0,e!30).SDimerEle(s~0,e!31)  1
+  EDimerEle(d,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a)  1
+  ERingFn(l!1,r!4,a!100,a!101,a!102,a!103,a!104).ERingFn(l!2,r!1,a!105,a!106,a!107,a!108,a!109).ERingFn(l!3,r!2,a!110,a!111,a!112,a!113,a!114).ERingFn(l!4,r!3,a!115,a!116,a!117,a!118,a!119).SRingFn(s~0,e!100).SRingFn(s~0,e!101).SRingFn(s~0,e!102).SRingFn(s~0,e!103).SRingFn(s~0,e!104).SRingFn(s~0,e!105).SRingFn(s~0,e!106).SRingFn(s~0,e!107).SRingFn(s~0,e!108).SRingFn(s~0,e!109).SRingFn(s~0,e!110).SRingFn(s~0,e!111).SRingFn(s~0,e!112).SRingFn(s~0,e!113).SRingFn(s~0,e!114).SRingFn(s~0,e!115).SRingFn(s~0,e!116).SRingFn(s~0,e!117).SRingFn(s~0,e!118).SRingFn(s~0,e!119)  1
+  ERingFn(l,r,a,a,a,a,a)  1
+  ERingEle(l!1,r!4,a!100,a!101,a!102,a!103,a!104).ERingEle(l!2,r!1,a!105,a!106,a!107,a!108,a!109).ERingEle(l!3,r!2,a!110,a!111,a!112,a!113,a!114).ERingEle(l!4,r!3,a!115,a!116,a!117,a!118,a!119).SRingEle(s~0,e!100).SRingEle(s~0,e!101).SRingEle(s~0,e!102).SRingEle(s~0,e!103).SRingEle(s~0,e!104).SRingEle(s~0,e!105).SRingEle(s~0,e!106).SRingEle(s~0,e!107).SRingEle(s~0,e!108).SRingEle(s~0,e!109).SRingEle(s~0,e!110).SRingEle(s~0,e!111).SRingEle(s~0,e!112).SRingEle(s~0,e!113).SRingEle(s~0,e!114).SRingEle(s~0,e!115).SRingEle(s~0,e!116).SRingEle(s~0,e!117).SRingEle(s~0,e!118).SRingEle(s~0,e!119)  1
+  ERingEle(l,r,a,a,a,a,a)  1
+  SExclFn(s~0)  4000
+  EExclFn(l!1,r!2,t~p).EExclFn(l!2,r!1,t~p)  10
+  EExclFn(l!1,r!3,t~q).EExclFn(l!2,r!1,t~q).EExclFn(l!3,r!2,t~q)  10
+  SExclEle(s~0)  4000
+  EExclEle(l!1,r!2,t~p).EExclEle(l!2,r!1,t~p)  10
+  EExclEle(l!1,r!3,t~q).EExclEle(l!2,r!1,t~q).EExclEle(l!3,r!2,t~q)  10
+  SInclFn(s~0)  4000
+  EInclFn(l!1,r!2,t~p).EInclFn(l!2,r!1,t~p)  10
+  EInclFn(l!1,r!3,t~q).EInclFn(l!2,r!1,t~q).EInclFn(l!3,r!2,t~q)  10
+  SInclEle(s~0)  4000
+  EInclEle(l!1,r!2,t~p).EInclEle(l!2,r!1,t~p)  10
+  EInclEle(l!1,r!3,t~q).EInclEle(l!2,r!1,t~q).EInclEle(l!3,r!2,t~q)  10
+  ETag(l!1,r!3,a!100,a!101,a!102,a!103,a!104,t~p).ETag(l!2,r!1,a!105,a!106,a!107,a!108,a!109,t~p).ETag(l!3,r!2,a!110,a!111,a!112,a!113,a!114,t~p).STag(s~0,e!100).STag(s~0,e!101).STag(s~0,e!102).STag(s~0,e!103).STag(s~0,e!104).STag(s~0,e!105).STag(s~0,e!106).STag(s~0,e!107).STag(s~0,e!108).STag(s~0,e!109).STag(s~0,e!110).STag(s~0,e!111).STag(s~0,e!112).STag(s~0,e!113).STag(s~0,e!114)  1
+  ETag(l!1,r!3,a!100,a!101,a!102,a!103,a!104,t~q).ETag(l!2,r!1,a!105,a!106,a!107,a!108,a!109,t~q).ETag(l!3,r!2,a!110,a!111,a!112,a!113,a!114,t~q).STag(s~0,e!100).STag(s~0,e!101).STag(s~0,e!102).STag(s~0,e!103).STag(s~0,e!104).STag(s~0,e!105).STag(s~0,e!106).STag(s~0,e!107).STag(s~0,e!108).STag(s~0,e!109).STag(s~0,e!110).STag(s~0,e!111).STag(s~0,e!112).STag(s~0,e!113).STag(s~0,e!114)  1
+  ETag(l!1,r!3,a!100,a!101,a!102,a!103,a!104,t~r).ETag(l!2,r!1,a!105,a!106,a!107,a!108,a!109,t~r).ETag(l!3,r!2,a!110,a!111,a!112,a!113,a!114,t~r).STag(s~0,e!100).STag(s~0,e!101).STag(s~0,e!102).STag(s~0,e!103).STag(s~0,e!104).STag(s~0,e!105).STag(s~0,e!106).STag(s~0,e!107).STag(s~0,e!108).STag(s~0,e!109).STag(s~0,e!110).STag(s~0,e!111).STag(s~0,e!112).STag(s~0,e!113).STag(s~0,e!114)  1
+  ETag(l!1,r!3,a!100,a!101,a!102,a!103,a!104,t~s).ETag(l!2,r!1,a!105,a!106,a!107,a!108,a!109,t~s).ETag(l!3,r!2,a!110,a!111,a!112,a!113,a!114,t~s).STag(s~0,e!100).STag(s~0,e!101).STag(s~0,e!102).STag(s~0,e!103).STag(s~0,e!104).STag(s~0,e!105).STag(s~0,e!106).STag(s~0,e!107).STag(s~0,e!108).STag(s~0,e!109).STag(s~0,e!110).STag(s~0,e!111).STag(s~0,e!112).STag(s~0,e!113).STag(s~0,e!114)  1
+end seed species
+begin observables
+  Molecules DimerFn SDimerFn(s~0)
+  Molecules DimerEle SDimerEle(s~0)
+  Molecules RingFn SRingFn(s~0)
+  Molecules RingEle SRingEle(s~0)
+  Molecules ExclFn SExclFn(s~0)
+  Molecules ExclEle SExclEle(s~0)
+  Molecules InclFn SInclFn(s~0)
+  Molecules InclEle SInclEle(s~0)
+  Molecules Tag_p STag(s~0,e!1).ETag(a!1,t~p)
+  Molecules Tag_q STag(s~0,e!1).ETag(a!1,t~q)
+  Molecules Tag_r STag(s~0,e!1).ETag(a!1,t~r)
+  Molecules Tag_s STag(s~0,e!1).ETag(a!1,t~s)
+  Molecules NTag ETag()
+  Molecules NDimerFn SDimerFn()
+  Molecules NRingFn SRingFn()
+  Molecules NExclFn SExclFn()
+  Molecules NInclFn SInclFn()
+end observables
+begin functions
+  fDimerFn(x) = if(NDimerFn(x) >= 0, k, 0)
+  fRingFn(x) = if(NRingFn(x) >= 0, k, 0)
+  fExclFn(x) = if(NExclFn(x) >= 0, k2, 0)
+  fInclFn(x) = if(NInclFn(x) >= 0, k2, 0)
+  fTag(x) = if(NTag(x) >= 0, k3, 0)
+end functions
+begin reaction rules
+  R_dimer_fn:  SDimerFn%x(s~0) + EDimerFn() -> SDimerFn%x(s~1) + EDimerFn() fDimerFn(x)
+  R_dimer_ele: SDimerEle(s~0) + EDimerEle() -> SDimerEle(s~1) + EDimerEle() k
+  R_ring_fn:   SRingFn%x(s~0) + ERingFn() -> SRingFn%x(s~1) + ERingFn() fRingFn(x)
+  R_ring_ele:  SRingEle(s~0) + ERingEle() -> SRingEle(s~1) + ERingEle() k
+  R_excl_fn:   SExclFn%x(s~0) + EExclFn(l!+) -> SExclFn%x(s~1) + EExclFn(l!+) fExclFn(x) exclude_reactants(2,EExclFn(t~q))
+  R_excl_ele:  SExclEle(s~0) + EExclEle(l!+) -> SExclEle(s~1) + EExclEle(l!+) k2 exclude_reactants(2,EExclEle(t~q))
+  R_incl_fn:   SInclFn%x(s~0) + EInclFn(l!+) -> SInclFn%x(s~1) + EInclFn(l!+) fInclFn(x) include_reactants(2,EInclFn(t~p))
+  R_incl_ele:  SInclEle(s~0) + EInclEle(l!+) -> SInclEle(s~1) + EInclEle(l!+) k2 include_reactants(2,EInclEle(t~p))
+  R_tag:       STag(s~0) + %x:ETag(l!+) -> STag(s~1) + ETag(l!+) fTag(x)
+end reaction rules
+end model
+
+writeXML()

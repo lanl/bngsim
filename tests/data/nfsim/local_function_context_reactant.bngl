@@ -3,9 +3,10 @@
 #
 # BNG2.pl's network counts a reactant a rule does not change once per complex.
 # NFsim does on an elementary rule, and on a local-function rule for the
-# reactant the function is read on. The reactant beside it is counted once per
-# match, so each rule below ran too fast on NFsim by the matches its catalyst
-# complex holds, with no error. bngsim refuses these rules on method="nf".
+# reactant the function is read on. NFsim before v2.0.2 counted the reactant
+# beside it once per match, so each rule below ran too fast by the matches its
+# catalyst complex holds, with no error, and bngsim refused these rules on
+# method="nf". v2.0.2 counts it once per complex.
 #
 # Every pool has X0 substrates and E0 catalyst complexes, and every rule the
 # same rate per substrate, k*E0: the network leaves X0*exp(-k*E0*t) of each.
@@ -16,7 +17,7 @@
 #   HetTwice  F.G written without F's second site, on a
 #             complex of two F.G pairs                   2
 #   HetPart   F(d!+) on a heterodimer F.G                1: refused all the same,
-#             since the pattern does not say what else the complex holds
+#             since the pattern did not say what else the complex holds
 begin model
 begin parameters
   k   2.5e-5

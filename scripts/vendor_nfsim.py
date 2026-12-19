@@ -637,6 +637,38 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-pick-as-the-rate-counts",
+        "kind": "local",
+        "status": (
+            "v2.0.2 counts a reactant a rule does not change once per complex in the rule's rate "
+            "(RuleWorld/nfsim#156), but the default picks still worked once per match. "
+            "DORRxnClass::pickMappingSets() scaled the tree it draws the tagged reactant from by "
+            "that reactant's count once per match, so where each complex holds m matches only "
+            "the first 1/m of the tree's weight could be drawn: with a local function that "
+            "differs between substrates, the rule fired on the wrong ones (z = +41 against the "
+            "network on a ring of three). And BasicRxnClass, DORRxnClass and DOR2RxnClass picked "
+            "a context reactant uniformly over its matches, and a tagged one over its whole tree, "
+            "so a pick that fire() rejects (the other reactant in the picked complex, or an "
+            "include_reactants / exclude_reactants filter) was rejected as often as the matches "
+            "say: a substrate inside a homodimer catalyst beside one free catalyst turned over "
+            "at 2/3 of the network's rate, under an elementary rate law too. Both now pick as "
+            "update_a() counts; where every match sits in a complex of its own, the picks and "
+            "the random numbers are those of before. Keep the carry until upstream does the same."
+        ),
+        "commits": [
+            {
+                "commit": "bf004bef8e1b532f888e0421928c13d1d31e8393",
+                "summary": (
+                    "bngsim: draw a tagged reactant with the counts update_a() multiplies by"
+                ),
+            },
+            {
+                "commit": "f7096c3dfd0dc7ad45c9d8ca6702b66a379b4c48",
+                "summary": "bngsim: pick a reactant the rule does not change once per complex",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

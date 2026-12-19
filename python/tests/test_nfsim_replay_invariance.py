@@ -60,7 +60,10 @@ SEED = 1
 # compartment refusal's tripwire are refused. 119 of 171 with the eight
 # fixtures for #2310's fixed species (113 of 163 before them): six run, and
 # fixed_species_with_a_bond and fixed_species_of_a_population_type are refused.
-FIXTURES_THAT_RUN = 119
+# 136 of 192 with the refusal of a local function beside a context reactant
+# lifted (132 of 190 before): the two fixtures it stopped run, and so do the two
+# fixtures added with the lift.
+FIXTURES_THAT_RUN = 136
 
 
 def _observables(result) -> np.ndarray:

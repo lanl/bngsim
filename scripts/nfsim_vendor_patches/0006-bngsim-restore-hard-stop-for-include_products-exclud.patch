@@ -1,7 +1,7 @@
 From 21799d12725baa6e5c28883dbe1bfdc2562244a4 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:28:13 -0600
-Subject: [PATCH 06/30] bngsim: restore hard stop for
+Subject: [PATCH 06/32] bngsim: restore hard stop for
  include_products/exclude_products
 
 ---
