@@ -103,18 +103,27 @@ TOL = {
 #     _bng_common._resolve_token); bngsim's #63/#64 remap covers the ODE/NFsim paths.
 #     The 3 `frac` models are no longer in the corpus anyway (their entries were stale).
 
-# Per-model timeout extension (seconds) for models whose overrun is a worker-
-# contention artifact, not a real failure. Both runners read it, from the job's
+# Per-model timeout extension (seconds) for models whose job needs more time than
+# the default to finish, not because they fail. Both runners read it, from the job's
 # baked overrides: an entry applies only above the runner's own default
 # (bng_ode_run.py's DEFAULT_ODE_TIMEOUT, 240 s, for an ODE job; bng_stoch_run.py's
 # DEFAULT_STOCH_TIMEOUT, 1800 s, for a stochastic one), so it may raise a cap and
-# never lower it. Empty since #1549. Its three entries (mlnr 300 s, ERK_model and
-# prion_model 1200 s, all stochastic jobs) were written as extensions of earlier,
-# shorter defaults and, once the default rose to 1800 s (GH #190), each cut its
-# job's cap instead. mlnr,
-# whose ten replicates take about 1,170 s (bngsim 667 s, NFsim 499 s on an M-series
-# Mac under load), timed out at 300 s in 0.17.0's sweep for that reason.
-TIMEOUT: dict[str, tuple[float, str]] = {}
+# never lower it. Three earlier entries (mlnr 300 s, ERK_model and prion_model
+# 1200 s, all stochastic jobs) were written as extensions of earlier, shorter
+# defaults and, once the default rose to 1800 s, each cut its job's cap instead,
+# so they were removed. mlnr, whose ten replicates take about 1,170 s (bngsim
+# 667 s, NFsim 499 s on an M-series Mac under load), timed out at 300 s in
+# 0.17.0's sweep for that reason. An entry here must be above the default.
+TIMEOUT: dict[str, tuple[float, str]] = {
+    "ERK_model.bngl": (
+        5400.0,
+        "two 10-replicate SSA ensembles take ~3540 s on an M1 Max (bngsim 0.17.2 "
+        "134 s/rep, its 65 reactions over the 64-reaction SSA codegen limit so its "
+        "propensities run interpreted; run_network 219 s/rep); uncapped it passes "
+        "with 99.5% of points in agreement. 5400 s leaves ~50% margin and a "
+        "per-replicate cap of ~268 s",
+    ),
+}
 
 
 def overrides_for(basename: str) -> list[dict]:
