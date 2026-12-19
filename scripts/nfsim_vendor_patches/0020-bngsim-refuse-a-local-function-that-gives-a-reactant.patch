@@ -1,7 +1,7 @@
 From 541825039f33b9618ac90fc981ddbc0ccba8c330 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 12 Dec 2026 01:20:59 -0700
-Subject: [PATCH 20/32] bngsim: refuse a local function that gives a reactant a
+Subject: [PATCH 20/33] bngsim: refuse a local function that gives a reactant a
  negative rate
 
 A rule whose rate law has a local function keeps a rate factor for each

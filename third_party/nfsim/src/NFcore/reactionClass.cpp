@@ -1175,17 +1175,52 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			productComponentSizesValid &&
 			productComponentMoleculeCount == products.size();
 
+	// bngsim: a firing that joins or splits complexes, or adds or removes a
+	// molecule, changes what a complex-scoped local function counts in each
+	// product complex, though no molecule the function counts need be among
+	// the products the traversal limit reached. A catalyst that left a hub then
+	// kept the rate the hub's molecules gave it. Refresh every such function on
+	// the product complexes, as if a molecule it counts were a product. The
+	// types added here, from typeII_products[nTypeIIFromProducts] on, are
+	// evaluated only where the complex holds a molecule that carries such a
+	// function's value: on any other the evaluation sets nothing, and skipping
+	// it keeps a firing in a part of the model no such function reads cheap.
+	const unsigned int nTypeIIFromProducts = typeII_products.size();
+	if (transformationSet->canChangeComplexMembership()) {
+		const vector<MoleculeType *> &complexScoped =
+				system->getComplexScopedTypeIIMoleculeTypes();
+		for (vector<MoleculeType *>::const_iterator it = complexScoped.begin();
+				it != complexScoped.end(); ++it) {
+			if (std::find(typeII_products.begin(), typeII_products.end(), *it)
+					== typeII_products.end())
+				typeII_products.push_back(*it);
+		}
+	}
+	const bool refreshesComplexScoped = typeII_products.size() > nTypeIIFromProducts;
+
 	// No Type-II local function depends on these products: avoid traversing
 	// connected components solely to execute an empty update loop.
 	if (!typeII_products.empty()) {
 		// for each typeII product molecule, update all dependent local functions
 		if (system->isUsingComplex()) {
 			// this is the easy way: update all typeI molecules on each complex
+			if (refreshesComplexScoped) {
+				productComplexHoldsCarrier.resize(productComplexes.size());
+				for (unsigned int c = 0; c < productComplexes.size(); ++c)
+					productComplexHoldsCarrier[c] = system->holdsComplexScopedFunctionCarrier(
+							productComplexes[c]->complexMembers);
+			}
 			for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
 				MoleculeType * mt = *typeII_iter;
+				const bool addedForMembership =
+						static_cast<unsigned int>(typeII_iter - typeII_products.begin()) >= nTypeIIFromProducts;
 				for (int i=0; i < mt->getNumOfTypeIIFunctions(); i++) {
-					for ( complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter )
+					for ( complexIter = productComplexes.begin(); complexIter != productComplexes.end(); ++complexIter ) {
+						if (addedForMembership &&
+								!productComplexHoldsCarrier[complexIter - productComplexes.begin()])
+							continue;
 						mt->getTypeIILocalFunction(i)->evaluateOn( *complexIter );
+					}
 				}
 			}
 		}
@@ -1205,8 +1240,13 @@ string ReactionClass::fire(double random_A_number, bool track) {
 							system->recordProfileLocalFunctionComponentCandidate(i != 0);
 					}
 
+					const bool holdsCarrier = refreshesComplexScoped &&
+							system->holdsComplexScopedFunctionCarrier(connectedMols);
 					for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
 						MoleculeType * mt = *typeII_iter;
+						if (static_cast<unsigned int>(typeII_iter - typeII_products.begin()) >= nTypeIIFromProducts
+								&& !holdsCarrier)
+							continue;
 						for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
 							LocalFunction * lf = mt->getTypeIILocalFunction(i);
 							if ( lf->getEvaluateComplexScope() ) {
@@ -1247,8 +1287,13 @@ string ReactionClass::fire(double random_A_number, bool track) {
 							(*cm)->setListMark(seen);
 
 						// evaluate typeII local functions on this connected set
+						const bool holdsCarrier = refreshesComplexScoped &&
+								system->holdsComplexScopedFunctionCarrier(connectedMols);
 						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
 							MoleculeType * mt = *typeII_iter;
+							if (static_cast<unsigned int>(typeII_iter - typeII_products.begin()) >= nTypeIIFromProducts
+									&& !holdsCarrier)
+								continue;
 							for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
 								LocalFunction * lf = mt->getTypeIILocalFunction(i);
 								if ( lf->getEvaluateComplexScope() ) {

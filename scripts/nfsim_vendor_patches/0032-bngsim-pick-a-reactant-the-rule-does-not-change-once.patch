@@ -1,7 +1,7 @@
 From f7096c3dfd0dc7ad45c9d8ca6702b66a379b4c48 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 20:48:08 -0700
-Subject: [PATCH 32/32] bngsim: pick a reactant the rule does not change once
+Subject: [PATCH 32/33] bngsim: pick a reactant the rule does not change once
  per complex
 
 update_a() counts a reactant the rule does not change once per complex

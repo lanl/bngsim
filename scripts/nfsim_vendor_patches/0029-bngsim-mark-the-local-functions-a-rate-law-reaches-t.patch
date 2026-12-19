@@ -1,7 +1,7 @@
 From 89d5c1860da1f0a4470c70fd43700162fc40dd0b Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 16:23:46 -0700
-Subject: [PATCH 29/32] bngsim: mark the local functions a rate law reaches
+Subject: [PATCH 29/33] bngsim: mark the local functions a rate law reaches
  through a function it calls
 
 A composite rate law that reads a count outside its local functions marks

@@ -669,6 +669,29 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-species-scope-refresh",
+        "kind": "local",
+        "status": (
+            "fire() evaluated a local function read with complex scope (%y:E(s~0) -> E(s~1) "
+            "f(y), f counting the A in E's complex) again only when a molecule it counts was "
+            "among the products, the molecules the traversal limit reaches from the reaction "
+            "center. With the A farther away than that, an E that left a hub kept the hub's fast "
+            "rate and an E that bound a hub kept its slow rate: z = -60 and +16 against closed "
+            "forms on upstream's v2.0.2, where -utl 50 gives the right numbers. A firing that can "
+            "change what a complex holds now evaluates every such function again on each product "
+            "complex that holds a molecule carrying one's value; one that only changes states is "
+            "untouched. Keep the carry until upstream does the same."
+        ),
+        "commits": [
+            {
+                "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
+                "summary": (
+                    "bngsim: refresh a species-scope function when a firing changes its complex"
+                ),
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

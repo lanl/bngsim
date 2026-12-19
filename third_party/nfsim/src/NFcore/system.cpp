@@ -752,6 +752,29 @@ void System::prepareForSimulation()
 	for(unsigned int f=0; f<n_cfuncs; f++)
   		compositeFunctions.at(f)->prepareForSimulation(this);
 
+	// bngsim: the molecule types whose type-II functions include one read with
+	// complex scope. Reading the XML set that scope, and each local function
+	// registered the types it counts when it was made.
+	// The molecule types that carry the value of such a function (its type-I
+	// molecule types, a composite rate law's included) are flagged by type ID.
+	complexScopedTypeIIMoleculeTypes.clear();
+	carriesComplexScopedFunction.assign(allMoleculeTypes.size(), 0);
+	for (unsigned int m = 0; m < allMoleculeTypes.size(); m++) {
+		MoleculeType *mt = allMoleculeTypes.at(m);
+		for (int i = 0; i < mt->getNumOfTypeIIFunctions(); i++) {
+			if (mt->getTypeIILocalFunction(i)->getEvaluateComplexScope()) {
+				complexScopedTypeIIMoleculeTypes.push_back(mt);
+				break;
+			}
+		}
+		for (int i = 0; i < mt->getNumOfTypeIFunctions(); i++) {
+			if (mt->getTypeILocalFunction(i)->getEvaluateComplexScope()) {
+				carriesComplexScopedFunction.at(m) = 1;
+				break;
+			}
+		}
+	}
+
   	//cout<<"here 3..."<<endl;
     //this->printAllFunctions();
 
@@ -1025,6 +1048,17 @@ void System::dropDeferredFiringPropensityUpdates()
 {
 	deferringFiringPropensityUpdates = false;
 	heldFiringReactions.clear();
+}
+
+// bngsim: see NFcore.hh. A molecule type's ID is its index in allMoleculeTypes.
+bool System::holdsComplexScopedFunctionCarrier(const list<Molecule *> &members) const
+{
+	for (list<Molecule *>::const_iterator m = members.begin(); m != members.end(); ++m) {
+		const unsigned int id = static_cast<unsigned int>((*m)->getMoleculeType()->getTypeID());
+		if (id < carriesComplexScopedFunction.size() && carriesComplexScopedFunction[id])
+			return true;
+	}
+	return false;
 }
 
 void System::updateComplexCountDependentReactions()
