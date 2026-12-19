@@ -74,6 +74,9 @@ for a in "$@"; do
   case "$a" in
     -print-prog-name=*) echo "query" >> "$FAKECC_LOG"; echo "fakecc: no linker" >&2; exit 1 ;;
     -c) kind=object ;;
+    # The probe by its path, which spawns nothing: under load a grep can
+    # outlast a short probe timeout before the call is logged.
+    */bngsim_toolchain_probe_*/probe.c) kind=probe ;;
     *.c) if grep -q bngsim_toolchain_probe "$a" 2>/dev/null; then kind=probe; fi ;;
   esac
 done
@@ -82,7 +85,7 @@ delegate() { unset SDKROOT; exec "$REAL_CC" "$@"; }
 case "$FAKECC_MODE" in
   model) if [ "$kind" = probe ]; then delegate "$@"; fi ;;
   sdk) case "${SDKROOT:-}" in *Good.sdk) delegate "$@" ;; esac ;;
-  slowprobe) if [ "$kind" = probe ]; then sleep 5; fi ;;
+  slowprobe) if [ "$kind" = probe ]; then exec sleep 60; fi ;;
   link) if [ "$kind" = object ]; then delegate "$@"; fi ;;
   flag) if [ ! -e "$FAKECC_FLAG" ]; then delegate "$@"; fi ;;
 esac
@@ -426,7 +429,9 @@ def test_a_probe_that_proves_nothing_keeps_no_verdict(clean, monkeypatch):
     """A probe that runs out of time says nothing about the toolchain: the
     model's error stands, and the next build is attempted and probed."""
     cc = FakeCC(clean, monkeypatch, "slowprobe")
-    monkeypatch.setattr(tc, "_PROBE_TIMEOUT", 0.5)
+    # Well past the fake compiler's start-up on a loaded machine, and well
+    # short of its sleep, which it execs so that the timeout's kill ends it.
+    monkeypatch.setattr(tc, "_PROBE_TIMEOUT", 3.0)
     for n in (5, 6):
         with pytest.raises(RuntimeError, match="Codegen compilation failed") as err:
             bngsim.Simulator(_chain(n), method="ode", codegen=True)
