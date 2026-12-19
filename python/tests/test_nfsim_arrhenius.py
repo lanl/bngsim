@@ -31,10 +31,10 @@ model here:
 * state_center_bound: a state-change rule on a bound site counted a pattern
   that needs the site free (z = 115); the expansion now keeps that condition
   (bngsim/carry-state-change-unbound-condition).
-* refused/homodimer_context, neighbor_state_unbound, spectator_state_unbound,
-  twin_site_free, twin_site_wildcard: three shapes the expansion counted
-  wrong with no error (z = 70 to 125). NFsim now refuses each at load with its
-  reason (bngsim/carry-refuse-miscounted-energy-shapes);
+* refused/homodimer_context, homodimer_twin_site*, neighbor_state_unbound,
+  spectator_state_unbound, twin_site_free, twin_site_wildcard: four shapes the
+  expansion counted wrong with no error (z = 52 to 125). NFsim now refuses
+  each at load with its reason (bngsim/carry-refuse-miscounted-energy-shapes);
   neighbor_state_any_bond and spectator_state_any_bond write that shape as
   y~P!?, which still runs. state_only_site writes it on sites no rule binds,
   where "free" always holds; NFsim drops it there and runs the model.
@@ -211,8 +211,18 @@ def test_an_energy_pattern_joined_only_by_a_dot_is_refused(name: str) -> None:
 _MISCOUNTED = [
     (
         "refused/homodimer_context",
-        r"Arrhenius rule '_R1' binds two molecules of type A at site a, and its energy "
-        r"patterns give the binding a context",
+        r"Arrhenius rule '_R1' joins or separates two molecules of type A at site a, and its "
+        r"energy patterns give the binding a context",
+    ),
+    (
+        "refused/homodimer_twin_site",
+        r"Arrhenius rule _R1_sym1 joins or separates two molecules of type A at site a, which A "
+        r"has more than once",
+    ),
+    (
+        "refused/homodimer_twin_site_one_written",
+        r"Arrhenius rule _R1_sym1 joins or separates two molecules of type A at site a, which A "
+        r"has more than once",
     ),
     (
         "refused/neighbor_state_unbound",
@@ -243,11 +253,13 @@ _MISCOUNTED = [
 
 @pytest.mark.parametrize(("name", "message"), _MISCOUNTED)
 def test_a_shape_the_expansion_counted_wrong_is_refused(name: str, message: str) -> None:
-    """Each ran on v2.0.2 with no error, z = 70 to 125 against network SSA
-    over 300 seeds: a homodimer binding with an energy context, at twice the
-    rate; a free site with a state next to the reaction center, in an energy
-    pattern or the rule, counted bound; a pattern that writes the binding site
-    twice, one of its two matches left out. misread/samename unbinds from L
+    """Each ran on v2.0.2 with no error, z = 52 to 125 against network SSA
+    over 300 seeds (against NFsim with a plain rate law for the chain, which
+    has no finite network): a homodimer binding with an energy context, at
+    twice the rate; a homodimer binding at a site its type has twice, at about
+    1.5 times the rate; a free site with a state next to the reaction center,
+    in an energy pattern or the rule, counted bound; a pattern that writes the
+    binding site twice, one of its two matches left out. misread/samename unbinds from L
     bound once, where that shape gives the right rate, but NFsim cannot tell
     it will never meet L bound twice. The session and the simulator refuse
     each when the run starts, with the reason."""

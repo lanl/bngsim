@@ -1,0 +1,36 @@
+# NFsim refuses at load (bngsim/carry-refuse-miscounted-energy-shapes): the
+# rule binds site a of one A to site a of another, and A has two sites named
+# a. The expanded reactions bound and unbound at about 1.5 times BioNetGen's
+# rate with no energy context at all (Bonds 293 at t = 0.01 where the network
+# has 237; z = 52 over 300 seeds), though the same rule with a plain rate law
+# runs right on NFsim.
+begin model
+begin parameters
+  Ea0 2
+  phi 0.4
+  G1 4
+  G2 -2
+  G3 1.5
+  Ea1 0.5
+  kf 0.01
+  kr 1
+end parameters
+begin molecule types
+  A(a,a)
+end molecule types
+begin seed species
+  A(a,a) 600
+end seed species
+begin energy patterns
+  A(a!1).A(a!1) G1
+end energy patterns
+begin observables
+  Molecules Bonds A(a!1).A(a!1)
+  Molecules Free A(a,a)
+end observables
+begin reaction rules
+  A(a,a) + A(a,a) <-> A(a!1,a).A(a!1,a) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

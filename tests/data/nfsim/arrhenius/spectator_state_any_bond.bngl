@@ -2,6 +2,7 @@
 # reactant C(a!1,y~P), y in state P and free, which NFsim cannot keep on a
 # spectator of an Arrhenius rule. Written y~P!?, the rule asks for the state
 # alone; NFsim runs it and agrees with the network although S binds C.y.
+# Half the C start in y~0, which the rule does not take, so the state matters.
 begin model
 begin parameters
   Ea0 2
@@ -19,7 +20,8 @@ end molecule types
 begin seed species
   A(b,c) 300
   B(a) 300
-  C(a,y~P) 300
+  C(a,y~0) 150
+  C(a,y~P) 150
   S(p) 300
 end seed species
 begin energy patterns
@@ -30,6 +32,7 @@ begin observables
   Molecules AC A(c!1).C(a!1)
   Molecules CS C(y!1).S(p!1)
   Molecules ABCS A(b!+,c!1).C(a!1,y!+)
+  Molecules ABCP A(b!+,c!1).C(a!1,y~P!?)
 end observables
 begin reaction rules
   A(b,c!1).C(a!1,y~P!?) + B(a) <-> A(b!2,c!1).C(a!1,y~P!?).B(a!2) Arrhenius(phi,Ea0)

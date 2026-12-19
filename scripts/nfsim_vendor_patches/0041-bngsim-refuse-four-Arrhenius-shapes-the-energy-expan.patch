@@ -1,7 +1,7 @@
-From a9690e2d78dc4e7173ac8630ba8c2c26fc08cd1a Mon Sep 17 00:00:00 2001
+From f2aafa910c5d5292ca6267fd9a9990747412ed7e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 04:40:32 -0700
-Subject: [PATCH 41/41] bngsim: refuse three Arrhenius shapes the energy
+Subject: [PATCH 41/41] bngsim: refuse four Arrhenius shapes the energy
  expansion counts wrong
 
 Each ran with no error and a wrong rate:
@@ -17,6 +17,11 @@ Each ran with no error and a wrong rate:
   the model can never bind (a phosphorylation site no rule binds and no
   species holds bound) is always unbound, so there "unbound" is dropped
   and the shape runs: BioNetGen writes y~P there as unbound too.
+- A binding of a site to the same site of the same type where the type has
+  that site more than once (A(a,a) + A(a,a), or A(a) + A(a) on A(a,a)).
+  The expanded reactions bound and unbound at about 1.5 times BioNetGen's
+  rate, with or without an energy context; the same rule with a plain rate
+  law runs right.
 - An energy pattern that writes the binding site both with the rule's bond
   and free or !+ (B(a!1,a), L(r!1,r!+)).  Only the explicit bond's embedding
   was tried, so the change in count through the other copy of the site was
@@ -25,14 +30,14 @@ Each ran with no error and a wrong rate:
 Also print a reason when a variant's context cannot be put on its reactant
 templates; the load failed there with no message.
 ---
- src/NFcore/energyPattern.cpp   | 51 +++++++++++++++++++++++++++++++
- src/NFinput/NFinput.cpp        | 30 +++++++++++++++++++
- src/NFinput/NFinput_energy.cpp | 55 ++++++++++++++++++++++++++++++++++
- src/NFinput/NFinput_energy.hh  | 10 +++++++
- 4 files changed, 146 insertions(+)
+ src/NFcore/energyPattern.cpp   | 51 ++++++++++++++++++++++
+ src/NFinput/NFinput.cpp        | 30 +++++++++++++
+ src/NFinput/NFinput_energy.cpp | 80 ++++++++++++++++++++++++++++++++++
+ src/NFinput/NFinput_energy.hh  | 10 +++++
+ 4 files changed, 171 insertions(+)
 
 diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
-index 8063500a..12c2a97e 100644
+index 8063500a..acc07eb1 100644
 --- a/src/NFcore/energyPattern.cpp
 +++ b/src/NFcore/energyPattern.cpp
 @@ -134,6 +134,21 @@ bool isEnergyPattern1HopAcyclicForCenter(
@@ -98,7 +103,7 @@ index 8063500a..12c2a97e 100644
 +    // rate with no error.
 +    if (molType1 == molType2 && bindSite1 == bindSite2 && !conditions.empty()) {
 +        throw std::runtime_error(
-+            "Arrhenius rule '" + rxnName + "' binds two molecules of type " +
++            "Arrhenius rule '" + rxnName + "' joins or separates two molecules of type " +
 +            molType1 + " at site " + bindSite1 + ", and its energy patterns give "
 +            "the binding a context; the expansion would count a pair that meets "
 +            "the context on one end twice");
@@ -156,7 +161,7 @@ index ab529022..8badded6 100644
  							}
  
 diff --git a/src/NFinput/NFinput_energy.cpp b/src/NFinput/NFinput_energy.cpp
-index 46021358..16cb0597 100644
+index 46021358..00d8f9ed 100644
 --- a/src/NFinput/NFinput_energy.cpp
 +++ b/src/NFinput/NFinput_energy.cpp
 @@ -444,6 +444,44 @@ void parseEnergyBonds(
@@ -227,7 +232,39 @@ index 46021358..16cb0597 100644
          ef->addEnergyPattern(epInfo);
      }
  
-@@ -719,6 +766,10 @@ bool createExpandedBindingReactions(
+@@ -586,6 +633,31 @@ bool createExpandedBindingReactions(
+         }
+     };
+ 
++    // bngsim: a binding of a site to the same site of the same type, where
++    // the type has that site more than once (A(a,a) + A(a,a), or A(a) + A(a)
++    // on A(a,a)), bound and unbound at about 1.5 times BioNetGen's rate after
++    // the expansion, with no energy context needed; the same rule with a
++    // plain rate law runs right.
++    // NFsim names the copies of a repeated site a1, a2, ...; compare and
++    // report the name the model gave them.
++    auto siteClassName = [](MoleculeType *mt, const string &site) -> string {
++        if (!mt) return site;
++        try {
++            int idx = mt->getCompIndexFromName(site);
++            if (idx >= 0 && mt->isEquivalentComponent(idx))
++                return mt->getEquivalenceClassComponentNameFromComponentIndex(idx);
++        } catch (...) {}
++        return site;
++    };
++    const string siteClass1 = siteClassName(molType1, bindSite1);
++    if (mt1Name == mt2Name && siteClass1 == siteClassName(molType2, bindSite2) &&
++        (isEquivalentSite(molType1, bindSite1) || isEquivalentSite(molType2, bindSite2))) {
++        cerr << "Error: Arrhenius rule " << rxnName << " joins or separates two molecules of type "
++             << mt1Name << " at site " << siteClass1 << ", which " << mt1Name
++             << " has more than once; the energy expansion counts those pairs wrong." << endl;
++        return false;
++    }
++
+     /* A mapping-local context can be evaluated from the selected reaction
+      * mapping. Keep the materialized expansion for contexts that span both
+      * reactants, have rule-level context, ring opening/closing, repeated center
+@@ -719,6 +791,10 @@ bool createExpandedBindingReactions(
              }
  
              if (!applyConstraintsToTemplates(rule, ruleContext, t1, t2, s)) {
@@ -238,7 +275,7 @@ index 46021358..16cb0597 100644
                  return false;
              }
  
-@@ -870,6 +921,10 @@ bool createExpandedStateChangeReactions(
+@@ -870,6 +946,10 @@ bool createExpandedStateChangeReactions(
                  templateMolecule->setCompartment(ruleContext.reactantCompartments[0]);
              templateMolecule->addComponentConstraint(component, fromState);
              if (!applyConstraintsToTemplates(rule, ruleContext, templateMolecule, nullptr, s)) {

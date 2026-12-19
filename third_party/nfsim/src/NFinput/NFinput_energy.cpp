@@ -633,6 +633,31 @@ bool createExpandedBindingReactions(
         }
     };
 
+    // bngsim: a binding of a site to the same site of the same type, where
+    // the type has that site more than once (A(a,a) + A(a,a), or A(a) + A(a)
+    // on A(a,a)), bound and unbound at about 1.5 times BioNetGen's rate after
+    // the expansion, with no energy context needed; the same rule with a
+    // plain rate law runs right.
+    // NFsim names the copies of a repeated site a1, a2, ...; compare and
+    // report the name the model gave them.
+    auto siteClassName = [](MoleculeType *mt, const string &site) -> string {
+        if (!mt) return site;
+        try {
+            int idx = mt->getCompIndexFromName(site);
+            if (idx >= 0 && mt->isEquivalentComponent(idx))
+                return mt->getEquivalenceClassComponentNameFromComponentIndex(idx);
+        } catch (...) {}
+        return site;
+    };
+    const string siteClass1 = siteClassName(molType1, bindSite1);
+    if (mt1Name == mt2Name && siteClass1 == siteClassName(molType2, bindSite2) &&
+        (isEquivalentSite(molType1, bindSite1) || isEquivalentSite(molType2, bindSite2))) {
+        cerr << "Error: Arrhenius rule " << rxnName << " joins or separates two molecules of type "
+             << mt1Name << " at site " << siteClass1 << ", which " << mt1Name
+             << " has more than once; the energy expansion counts those pairs wrong." << endl;
+        return false;
+    }
+
     /* A mapping-local context can be evaluated from the selected reaction
      * mapping. Keep the materialized expansion for contexts that span both
      * reactants, have rule-level context, ring opening/closing, repeated center

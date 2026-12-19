@@ -987,7 +987,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
     // rate with no error.
     if (molType1 == molType2 && bindSite1 == bindSite2 && !conditions.empty()) {
         throw std::runtime_error(
-            "Arrhenius rule '" + rxnName + "' binds two molecules of type " +
+            "Arrhenius rule '" + rxnName + "' joins or separates two molecules of type " +
             molType1 + " at site " + bindSite1 + ", and its energy patterns give "
             "the binding a context; the expansion would count a pair that meets "
             "the context on one end twice");

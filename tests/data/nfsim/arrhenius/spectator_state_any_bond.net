@@ -11,38 +11,46 @@ end parameters
 begin species
     1 A(b,c) 300
     2 B(a) 300
-    3 C(a,y~P) 300
-    4 S(p) 300
-    5 A(b,c!1).C(a!1,y~P) 0
-    6 C(a,y~P!1).S(p!1) 0
-    7 A(b!1,c!2).B(a!1).C(a!2,y~P) 0
-    8 A(b,c!1).C(a!1,y~P!2).S(p!2) 0
-    9 A(b!1,c!2).B(a!1).C(a!2,y~P!3).S(p!3) 0
-   10 A(b!1,c).B(a!1) 0
+    3 C(a,y~0) 150
+    4 C(a,y~P) 150
+    5 S(p) 300
+    6 A(b,c!1).C(a!1,y~0) 0
+    7 A(b,c!1).C(a!1,y~P) 0
+    8 C(a,y~P!1).S(p!1) 0
+    9 A(b!1,c!2).B(a!1).C(a!2,y~P) 0
+   10 A(b,c!1).C(a!1,y~P!2).S(p!2) 0
+   11 A(b!1,c!2).B(a!1).C(a!2,y~P!3).S(p!3) 0
+   12 A(b!1,c).B(a!1) 0
+   13 A(b!1,c!2).B(a!1).C(a!2,y~0) 0
 end species
 begin reactions
-    1 1,3 5 kf #_R2
-    2 3,4 6 kf #_R3
-    3 2,5 7 __R1_local1 #_R1
-    4 1,6 8 kf #_R2
-    5 5 1,3 kr #_reverse__R2
-    6 4,5 8 kf #_R3
-    7 6 3,4 kr #_reverse__R3
-    8 2,8 9 __R1_local1 #_R1
-    9 7 2,5 __reverse__R1_local1 #_reverse__R1
-   10 7 3,10 kr #_reverse__R2
-   11 8 1,6 kr #_reverse__R2
-   12 4,7 9 kf #_R3
-   13 8 4,5 kr #_reverse__R3
-   14 9 2,8 __reverse__R1_local1 #_reverse__R1
-   15 3,10 7 kf #_R2
-   16 6,10 9 kf #_R2
-   17 9 6,10 kr #_reverse__R2
-   18 9 4,7 kr #_reverse__R3
+    1 1,3 6 kf #_R2
+    2 1,4 7 kf #_R2
+    3 4,5 8 kf #_R3
+    4 2,7 9 __R1_local1 #_R1
+    5 1,8 10 kf #_R2
+    6 6 1,3 kr #_reverse__R2
+    7 7 1,4 kr #_reverse__R2
+    8 5,7 10 kf #_R3
+    9 8 4,5 kr #_reverse__R3
+   10 2,10 11 __R1_local1 #_R1
+   11 9 2,7 __reverse__R1_local1 #_reverse__R1
+   12 9 4,12 kr #_reverse__R2
+   13 10 1,8 kr #_reverse__R2
+   14 5,9 11 kf #_R3
+   15 10 5,7 kr #_reverse__R3
+   16 11 2,10 __reverse__R1_local1 #_reverse__R1
+   17 3,12 13 kf #_R2
+   18 4,12 9 kf #_R2
+   19 8,12 11 kf #_R2
+   20 11 8,12 kr #_reverse__R2
+   21 11 5,9 kr #_reverse__R3
+   22 13 3,12 kr #_reverse__R2
 end reactions
 begin groups
-    1 AB                   7,9,10
-    2 AC                   5,7,8,9
-    3 CS                   6,8,9
-    4 ABCS                 9
+    1 AB                   9,11,12,13
+    2 AC                   6,7,9,10,11,13
+    3 CS                   8,10,11
+    4 ABCS                 11
+    5 ABCP                 9,11
 end groups

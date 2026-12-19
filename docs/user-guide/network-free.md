@@ -219,8 +219,9 @@ in kJ/mol divides by its own `RT` where it uses it.
 **NFsim** expands each energy rule into conventional rules when it reads the
 XML, one for each combination of the energy patterns around the bond or state
 the rule changes. It runs a rule that makes or breaks one bond, or changes one
-state. That includes a rule that binds two molecules of one type when no energy
-pattern gives the binding a context, and a ring closure written with only the
+state. That includes a rule that binds two molecules of one type at a site the
+type has once, when no energy pattern gives the binding a context, and a ring
+closure written with only the
 new bond, such as `A(y).B(y) <-> A(y!1).B(y!1)`. A `set_param` of `phi`, `Ea0`
 or an energy changes the rates, after `initialize()` too.
 
@@ -238,7 +239,12 @@ reason, an energy rule that:
   it changes;
 - binds a site of one molecule type to the same site of another molecule of
   that type, such as `A(a) + A(a)`, when an energy pattern gives the binding a
-  context;
+  context, or when the type has that site more than once, such as
+  `A(a,a) + A(a,a)`, or `A(a) + A(a)` with molecule type `A(a,a)`;
+- writes a state, free, or a bond on a site its molecule type has more than
+  once where NFsim cannot tell which copy it names, such as the free `t` in
+  `A(h,t,t) + A(h,t,t) -> A(h!1,t,t).A(h,t!1,t)` (the message says
+  "ambiguous symmetric context");
 - writes a site free, with or without a state, or bound to anything, on a
   molecule next to what it changes, such as `y~P` in
   `A(b,c!1).C(a!1,y~P) + B(a)` where another rule binds `C.y`. A site written
@@ -253,7 +259,10 @@ that:
   molecule next to what the rule changes, at a site the model can bind;
 - writes the site the rule binds or unbinds twice, once with the rule's bond
   and once free or bound to anything, such as `B(a!1,a)` for a rule that binds
-  `B.a`.
+  `B.a`;
+- writes a state on one of two sites of one name on a molecule next to what
+  the rule changes, such as `B(a!1,s~1!?)` where B has two sites `s` (the
+  message says the context cannot be put on the reactant templates).
 
 And it refuses an energy pattern whose molecules are joined only by `.`, such
 as `B().C()`, in a model with any energy rule that makes or breaks a bond,

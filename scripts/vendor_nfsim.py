@@ -842,19 +842,21 @@ CARRY_QUEUE = (
         "topic": "bngsim/carry-refuse-miscounted-energy-shapes",
         "kind": "local",
         "status": (
-            "Three Arrhenius shapes ran on the 2.0.2 expansion with a wrong rate and no "
+            "Four Arrhenius shapes ran on the 2.0.2 expansion with a wrong rate and no "
             "error: a binding of one site of one type to itself whose patterns give it a "
             "context (mirrored variants doubled the rate; z scores up to 107 against network "
-            "SSA), a site with a state written unbound on a molecule next to the reaction "
-            'center (the expansion dropped "unbound"; up to 90), and a pattern that writes '
-            "the binding site both bound and free or !+ (one embedding left out; up to 125). "
+            "SSA), the same binding where the type has that site more than once (about 1.5 "
+            "times the rate; up to 65), a site with a state written unbound on a molecule "
+            'next to the reaction center where the model can bind it (the expansion dropped '
+            '"unbound"; up to 90), and a pattern that writes the binding site both bound and '
+            "free or !+ (one embedding left out; up to 125). "
             "Each is now refused at load with its reason. Keep the carry until upstream "
             "takes it or counts these shapes."
         ),
         "commits": [
             {
-                "commit": "a9690e2d78dc4e7173ac8630ba8c2c26fc08cd1a",
-                "summary": "bngsim: refuse three Arrhenius shapes the energy expansion counts wrong",
+                "commit": "f2aafa910c5d5292ca6267fd9a9990747412ed7e",
+                "summary": "bngsim: refuse four Arrhenius shapes the energy expansion counts wrong",
             },
         ],
     },

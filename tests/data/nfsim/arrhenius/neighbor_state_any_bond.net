@@ -14,40 +14,50 @@ end parameters
 begin species
     1 A(b,c) 300
     2 B(a) 300
-    3 C(a,y~P) 300
-    4 S(p) 300
-    5 A(b!1,c).B(a!1) 0
-    6 A(b,c!1).C(a!1,y~P) 0
-    7 C(a,y~P!1).S(p!1) 0
-    8 A(b!1,c!2).B(a!1).C(a!2,y~P) 0
-    9 A(b,c!1).C(a!1,y~P!2).S(p!2) 0
-   10 A(b!1,c!2).B(a!1).C(a!2,y~P!3).S(p!3) 0
+    3 C(a,y~0) 150
+    4 C(a,y~P) 150
+    5 S(p) 300
+    6 A(b!1,c).B(a!1) 0
+    7 A(b,c!1).C(a!1,y~0) 0
+    8 A(b,c!1).C(a!1,y~P) 0
+    9 C(a,y~P!1).S(p!1) 0
+   10 A(b!1,c!2).B(a!1).C(a!2,y~0) 0
+   11 A(b!1,c!2).B(a!1).C(a!2,y~P) 0
+   12 A(b,c!1).C(a!1,y~P!2).S(p!2) 0
+   13 A(b!1,c!2).B(a!1).C(a!2,y~P!3).S(p!3) 0
 end species
 begin reactions
-    1 1,2 5 __R1_local1 #_R1
-    2 1,3 6 kf #_R2
-    3 3,4 7 kf #_R3
-    4 2,6 8 __R1_local2 #_R1
-    5 5 1,2 __reverse__R1_local1 #_reverse__R1
-    6 1,7 9 kf #_R2
-    7 3,5 8 kf #_R2
-    8 5,7 10 kf #_R2
-    9 6 1,3 kr #_reverse__R2
-   10 4,6 9 kf #_R3
-   11 7 3,4 kr #_reverse__R3
-   12 2,9 10 __R1_local2 #_R1
-   13 8 2,6 __reverse__R1_local2 #_reverse__R1
-   14 10 2,9 __reverse__R1_local2 #_reverse__R1
-   15 8 3,5 kr #_reverse__R2
-   16 9 1,7 kr #_reverse__R2
-   17 10 5,7 kr #_reverse__R2
-   18 4,8 10 kf #_R3
-   19 9 4,6 kr #_reverse__R3
-   20 10 4,8 kr #_reverse__R3
+    1 1,2 6 __R1_local1 #_R1
+    2 1,3 7 kf #_R2
+    3 1,4 8 kf #_R2
+    4 4,5 9 kf #_R3
+    5 2,7 10 __R1_local1 #_R1
+    6 2,8 11 __R1_local2 #_R1
+    7 6 1,2 __reverse__R1_local1 #_reverse__R1
+    8 1,9 12 kf #_R2
+    9 3,6 10 kf #_R2
+   10 4,6 11 kf #_R2
+   11 6,9 13 kf #_R2
+   12 7 1,3 kr #_reverse__R2
+   13 8 1,4 kr #_reverse__R2
+   14 5,8 12 kf #_R3
+   15 9 4,5 kr #_reverse__R3
+   16 2,12 13 __R1_local2 #_R1
+   17 10 2,7 __reverse__R1_local1 #_reverse__R1
+   18 11 2,8 __reverse__R1_local2 #_reverse__R1
+   19 13 2,12 __reverse__R1_local2 #_reverse__R1
+   20 10 3,6 kr #_reverse__R2
+   21 11 4,6 kr #_reverse__R2
+   22 12 1,9 kr #_reverse__R2
+   23 13 6,9 kr #_reverse__R2
+   24 5,11 13 kf #_R3
+   25 12 5,8 kr #_reverse__R3
+   26 13 5,11 kr #_reverse__R3
 end reactions
 begin groups
-    1 AB                   5,8,10
-    2 AC                   6,8,9,10
-    3 CS                   7,9,10
-    4 ABCS                 10
+    1 AB                   6,10,11,13
+    2 AC                   7,8,10,11,12,13
+    3 CS                   9,12,13
+    4 ABCS                 13
+    5 ABCP                 11,13
 end groups
