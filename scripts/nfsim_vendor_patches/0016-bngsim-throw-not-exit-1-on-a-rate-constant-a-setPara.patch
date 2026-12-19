@@ -1,7 +1,7 @@
 From 699802d1ea7391723d15cdf2a19fdbd2d970adb3 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 18:13:51 -0700
-Subject: [PATCH 16/33] bngsim: throw, not exit(1), on a rate constant a
+Subject: [PATCH 16/34] bngsim: throw, not exit(1), on a rate constant a
  setParameter makes negative
 
 Since v2.0.2 upstream refuses an elementary rate constant that is
