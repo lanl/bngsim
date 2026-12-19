@@ -171,6 +171,48 @@ Only inequalities get such slots: an equality holds at its crossing alone, so
 the side after it is not the other side of the side before, and it is left to
 the root finder, as before.
 
+An event whose trigger reads only clocks, time and parameters
+(`HeldEventMeta.is_scheduled`) has every crossing on the schedule. At an
+instant that is not one of its trigger's stops (another event's fire, the
+start of a leg that goes on where the last ended, or the time a delayed
+assignment is applied) the integrated clock can stand short of a crossing the
+schedule has already taken: a rounding short (2.9999999999999982 for 3), or,
+beside a fast part of the model that keeps the solver's steps short, hundreds
+to tens of thousands of doubles short, the rounding of its many steps. Read
+there as integrated, the trigger fell back, and the plan worked out again
+from that clock put a second crossing a little later, where the event fired
+again, or again and again until the run was refused (issue #2383). The
+runtime (`HeldEventRuntime::read_scheduled_trigger`) reads such a trigger as
+integrated and, where that differs from the value it holds, carries the
+trigger's species forward along their rates, as far as the first of them
+reaches its rounding (`clock_reach`): two doubles for each step taken since
+the run, or the chain of runs it goes on from, began, and no less than one
+instant (`kSwitchInstantUlps`). A counter clock's rate is constant between
+stops, so the solver integrates it exactly but for each step's rounding,
+measured at a quarter of a double a step at most. Each step rounds the clock
+by doubles of its value and the time by doubles of the time, so the reach
+counts both: a clock at 1e4 stands off the schedule by doubles of 1e4, not of
+1. A clock counting up to 0 from -1000 has passed through values of 1000, but
+has taken as long to do so at its rate, so the time's doubles cover those. If
+the trigger reads the held value again there, the difference is the clock's
+rounding and the held value stands; otherwise the value read is taken. So a
+clock past a crossing still to come, for which a replan has no stop, still
+fires there, as on today's engine, and a threshold set between legs further
+than the clock's rounding is read as set. A clock an event stopped after the
+crossing (a rate set to 0) stands as short of it as where it stopped, and is
+carried along the rate it had where the schedule took the trigger's last
+crossing, in this run or one it goes on from; one with no rate and none
+recorded, such as a counter events set, is read as it stands, so a counter
+set onto its threshold fires. The rule covers the trigger read before an
+instant's batch and in its cascade, at a run's start and where a leg goes on,
+and the check that a delayed, non-persistent event's trigger still holds when
+its assignment is applied. An assignment fired at the instant that sets a
+clock within its rounding short of a threshold it has crossed sets it at the
+threshold, as the run loop already takes it where such a trigger rises again
+within one instant (SBML 01798): the trigger holds, and a delayed,
+non-persistent execution it armed is kept, where the engine had dropped it. A
+clock set further off, such as a reset to 0, is read as set.
+
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
 its two reads on either side of the threshold, or both on the side before it.
