@@ -1,7 +1,7 @@
 From 2d4eaca500894b3d0ae2609af880333bb84ad0b2 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 15 May 2026 15:01:46 -0600
-Subject: [PATCH 01/33] bngsim: add NFsim v1.14.3 selector compat toggle
+Subject: [PATCH 01/34] bngsim: add NFsim v1.14.3 selector compat toggle
 
 On the 9b00d42 base, getNextRxn() records the selection profile before
 the compatibility branch takes its second draw.

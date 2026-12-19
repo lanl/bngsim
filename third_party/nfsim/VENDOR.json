@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
+    "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T06:25:48+00:00",
+  "imported_at_utc": "2026-12-19T09:19:33+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -373,6 +373,17 @@
         {
           "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
           "summary": "bngsim: refresh a species-scope function when a firing changes its complex"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-unseeded-population",
+      "kind": "local",
+      "status": "A rule that makes a molecule of a population type the seed species do not list made MoleculeCreator::map_molecule() print a hint and call exit(1) when the model was read, which ended the process that embeds NFsim (upstream's v2.0.2 still does). BioNetGen's network starts such a species at 0. map_molecule() now makes the population itself at 0, as a seed species of count 0 would, and two seed species that both match what a rule makes throw where they exited. Keep the carry until upstream does the same.",
+      "commits": [
+        {
+          "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
+          "summary": "bngsim: start a population no seed species lists at 0"
         }
       ]
     }

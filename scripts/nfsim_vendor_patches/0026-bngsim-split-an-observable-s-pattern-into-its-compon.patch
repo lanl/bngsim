@@ -1,7 +1,7 @@
 From 676fafbc27f3221cd4c61cabc97f08bc8880e896 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 13:23:42 -0700
-Subject: [PATCH 26/33] bngsim: split an observable's pattern into its
+Subject: [PATCH 26/34] bngsim: split an observable's pattern into its
  components once
 
 v2.0.2's TemplateMolecule::countMatches() (#197) walks the whole pattern

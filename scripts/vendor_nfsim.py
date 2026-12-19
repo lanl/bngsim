@@ -692,6 +692,25 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-unseeded-population",
+        "kind": "local",
+        "status": (
+            "A rule that makes a molecule of a population type the seed species do not list "
+            "made MoleculeCreator::map_molecule() print a hint and call exit(1) when the model "
+            "was read, which ended the process that embeds NFsim (upstream's v2.0.2 still "
+            "does). BioNetGen's network starts such a species at 0. map_molecule() now makes "
+            "the population itself at 0, as a seed species of count 0 would, and two seed "
+            "species that both match what a rule makes throw where they exited. Keep the carry "
+            "until upstream does the same."
+        ),
+        "commits": [
+            {
+                "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
+                "summary": "bngsim: start a population no seed species lists at 0",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
@@ -727,7 +746,6 @@ EXIT_CALL_COUNTS: dict[str, int] = {
     # NFsim's RuleMonkey mode, which only the command-line program's -rm flag
     # turns on; bngsim never calls runNFsimMain() or runRNFscript().
     "src/NFreactions/reactions/reaction.cpp": 4,
-    "src/NFreactions/transformations/moleculeCreator.cpp": 2,
     "src/NFreactions/transformations/speciesCreator.cpp": 2,
     "src/NFreactions/transformations/transformation.hh": 1,
     "src/NFreactions/transformations/transformationSet.cpp": 19,
