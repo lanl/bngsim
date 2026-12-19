@@ -3518,6 +3518,18 @@ bool NFinput::initReactionRulePermutation(
 										     << " has bond/unbound constraint on spectator molecule unsupported by expansion." << endl;
 										return false;
 									}
+									// bngsim: C(a!1,y~P) asks for y in state P and free;
+									// a spectator's sites reach the expanded rule only as
+									// partner states, which drop "free".
+									if (cr.numBonds == "0") {
+										cerr << "Arrhenius rule " << rxnName
+										     << " writes site " << allMols[mIdx].name << "." << cr.name
+										     << " of a spectator molecule with a state and unbound; the"
+										     << " expansion can keep the state but not the unbound"
+										     << " requirement (write " << cr.name << "~" << cr.state
+										     << "!? if a bond there does not matter)." << endl;
+										return false;
+									}
 								}
 							}
 

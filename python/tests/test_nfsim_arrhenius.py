@@ -12,7 +12,8 @@ sample times, and a parameter written mid-run must agree with the network given
 the same write.
 
 Checking v2.0.2 against those networks and 19 probe models found three faults,
-each now a carry, and each with a model here:
+and a review's 60 more probes four more, each now a carry, and each with a
+model here:
 
 * strong_coop: a reactant tree kept its total as a running sum, so after the
   cooperative B (factor e^30) had bound, the 100 lone B (factor 1) were lost in
@@ -27,6 +28,15 @@ each now a carry, and each with a model here:
   (bngsim/carry-compact-coefficient-resum). No observable here moves without
   that carry; the model is a control for the grouped sparse selector, which no
   other model reaches.
+* state_center_bound: a state-change rule on a bound site counted a pattern
+  that needs the site free (z = 115); the expansion now keeps that condition
+  (bngsim/carry-state-change-unbound-condition).
+* refused/homodimer_context, neighbor_state_unbound, spectator_state_unbound,
+  twin_site_free, twin_site_wildcard: three shapes the expansion counted
+  wrong with no error (z = 70 to 125). NFsim now refuses each at load with its
+  reason (bngsim/carry-refuse-miscounted-energy-shapes);
+  neighbor_state_any_bond and spectator_state_any_bond write that shape as
+  y~P!?, which still runs.
 """
 
 from __future__ import annotations
@@ -48,12 +58,13 @@ N_NF, N_SSA = 100, 400
 Z_MAX = 4.5
 
 # Every model that runs: the folder, its misread/ cases, and the probes added
-# with the lift. misread/chain2ctx has an energy pattern two bonds from the
-# reaction center, which NFsim refuses at load.
+# with the lift. NFsim refuses two misread/ cases at load: chain2ctx has an
+# energy pattern two bonds from the reaction center, and samename writes the
+# site the rule unbinds twice (see _MISCOUNTED).
 MODELS = sorted(
     p.relative_to(ARR).with_suffix("").as_posix()
     for p in [*ARR.glob("*.xml"), *ARR.glob("misread/*.xml")]
-    if p.stem != "chain2ctx"
+    if p.stem not in ("chain2ctx", "samename")
 )
 
 
@@ -150,14 +161,15 @@ def test_an_energy_pattern_two_bonds_from_the_center_is_refused_at_load() -> Non
 _LONE_BOUND = (601 - math.sqrt(601**2 - 4 * 50_000)) / 2
 
 
-@pytest.mark.parametrize("g_coop", [-50.0, -60.0, -70.0, -100.0])
+@pytest.mark.parametrize("g_coop", [-60.0, -70.0, -100.0])
 def test_a_strong_cooperativity_leaves_the_lone_partners_their_rate(
     tmp_path: Path, g_coop: float
 ) -> None:
     """In strong_coop, the 1000 B bound to A bind C first, factor e^(-g_coop/2),
     and then the 100 lone B bind the 500 C left, to x = 99.75 of them. Without
     the tree's resum NFsim held BC at exactly 1000 (G_coop = -60, -100) or
-    crashed (-50, -70)."""
+    crashed (-70). G_coop = -50 crashed too, but not in 10 seeds, so it is not
+    a case here."""
     xml = ARR / "strong_coop.xml"
     text = xml.read_text()
     pattern = r'<Parameter id="G_coop" type="Constant" value="[^"]*" expr="[^"]*"/>'
@@ -191,6 +203,61 @@ def test_an_energy_pattern_joined_only_by_a_dot_is_refused(name: str) -> None:
         s.initialize(seed=1)
     m = bngsim.Model.from_net(str(xml.with_suffix(".net")))
     with pytest.raises(SimulationError, match=_UNJOINED):
+        bngsim.Simulator(m, method="nf", xml_path=str(xml)).run(t_span=(0, 1), n_points=2, seed=1)
+
+
+# Each shape the expansion counted wrong, the message NFsim refuses it with.
+_MISCOUNTED = [
+    (
+        "refused/homodimer_context",
+        r"Arrhenius rule '_R1' binds two molecules of type A at site a, and its energy "
+        r"patterns give the binding a context",
+    ),
+    (
+        "refused/neighbor_state_unbound",
+        r"energy pattern 'EP2' \(site C\.y on a molecule next to the reaction center has a "
+        r"state and is written unbound",
+    ),
+    (
+        "refused/spectator_state_unbound",
+        r"Arrhenius rule _R1 writes site C\.y of a spectator molecule with a state and unbound",
+    ),
+    (
+        "refused/twin_site_free",
+        r"energy pattern 'EP2' for Arrhenius rule '_R1_sym1' \(it writes B\.a both with the "
+        r"rule's bond and free",
+    ),
+    (
+        "refused/twin_site_wildcard",
+        r"energy pattern 'EP2' for Arrhenius rule '_R1_sym1' \(it writes L\.r both with the "
+        r"rule's bond and bound to anything",
+    ),
+    (
+        "misread/samename",
+        r"energy pattern 'EP2' for Arrhenius rule '_R1_sym1' \(it writes L\.r both with the "
+        r"rule's bond and bound to anything",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "message"), _MISCOUNTED)
+def test_a_shape_the_expansion_counted_wrong_is_refused(name: str, message: str) -> None:
+    """Each ran on v2.0.2 with no error, z = 70 to 125 against network SSA
+    over 300 seeds: a homodimer binding with an energy context, at twice the
+    rate; a free site with a state next to the reaction center, in an energy
+    pattern or the rule, counted bound; a pattern that writes the binding site
+    twice, one of its two matches left out. misread/samename unbinds from L
+    bound once, where that shape gives the right rate, but NFsim cannot tell
+    it will never meet L bound twice. The session and the simulator refuse
+    each when the run starts, with the reason."""
+    xml = ARR / f"{name}.xml"
+    with (
+        bngsim.NfsimSession(str(xml)) as s,
+        pytest.raises(SimulationError, match=message),
+    ):
+        s.initialize(seed=1)
+    m = bngsim.Model.from_net(str(xml.with_suffix(".net")))
+    with pytest.raises(SimulationError, match=message):
         bngsim.Simulator(m, method="nf", xml_path=str(xml)).run(t_span=(0, 1), n_points=2, seed=1)
 
 

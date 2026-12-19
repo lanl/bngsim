@@ -2,6 +2,10 @@
 # The cooperativity pattern L(r!1,r!+).R(l!1) needs the OTHER r bound, so it
 # does not apply: BNG2 rate exp(-(Ea0+phi*(-G_LR))) = exp(-0.9) = 0.4066.
 # If applied anyway: exp(-(0.2+0.35*3)) = 0.2865.
+# NFsim refuses it at load (bngsim/carry-refuse-miscounted-energy-shapes): the
+# pattern writes L.r both with the bond the rule breaks and as r!+, and from L
+# bound twice the expansion would leave out the match through the r!+. This
+# model never binds L twice, so the refusal costs it a right answer.
 begin model
 begin parameters
   Ea0 0.2

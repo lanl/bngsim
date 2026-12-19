@@ -219,19 +219,49 @@ in kJ/mol divides by its own `RT` where it uses it.
 **NFsim** expands each energy rule into conventional rules when it reads the
 XML, one for each combination of the energy patterns around the bond or state
 the rule changes. It runs a rule that makes or breaks one bond, or changes one
-state, including one that binds two molecules of one type or a site that has a
-twin of the same name. A `set_param` of `phi`, `Ea0` or an energy changes the
-rates, after `initialize()` too. It refuses, when the run starts, naming the
-rule and the reason, an energy rule that:
+state. That includes a rule that binds two molecules of one type when no energy
+pattern gives the binding a context, and a ring closure written with only the
+new bond, such as `A(y).B(y) <-> A(y!1).B(y!1)`. A `set_param` of `phi`, `Ea0`
+or an energy changes the rates, after `initialize()` too.
+
+It refuses, when the run starts, naming the rule or the energy pattern and the
+reason, an energy rule that:
 
 - adds or deletes a molecule;
-- makes or breaks more than one bond, or closes a ring;
-- has include or exclude constraints (the reverse half would need them on its
-  products, which NFsim does not enforce);
-- sees an energy pattern with a molecule more than one bond from the bond or
-  state it changes, or a ring;
-- makes or breaks a bond, in a model with an energy pattern whose molecules are
-  joined only by `.`, such as `B().C()`.
+- makes or breaks more than one bond, makes or breaks a bond and changes a
+  state, or changes two states;
+- closes a ring whose other bonds it writes;
+- is reversible and has include or exclude constraints (the reverse half would
+  need them on its products, which NFsim does not enforce);
+- has a reactant molecule that no bond joins to what it changes, such as `E()`
+  in `E() + A(s~0) <-> E() + A(s~1)`, or a context more than one bond from what
+  it changes;
+- binds a site of one molecule type to the same site of another molecule of
+  that type, such as `A(a) + A(a)`, when an energy pattern gives the binding a
+  context;
+- writes a site free, with or without a state, or bound to anything, on a
+  molecule next to what it changes, such as `y~P` in
+  `A(b,c!1).C(a!1,y~P) + B(a)`.
+
+It refuses, in the same way, an energy pattern that an energy rule sees and
+that:
+
+- has a molecule more than one bond from the bond or state the rule changes,
+  or a ring;
+- writes a site free, with or without a state, or bound to anything, on a
+  molecule next to what the rule changes;
+- writes the site the rule binds or unbinds twice, once with the rule's bond
+  and once free or bound to anything, such as `B(a!1,a)` for a rule that binds
+  `B.a`.
+
+And it refuses an energy pattern whose molecules are joined only by `.`, such
+as `B().C()`, in a model with any energy rule that makes or breaks a bond,
+whatever molecules the pattern names.
+
+In BioNetGen, `C(y~P)` asks for `y` in state `P` and free. To ask for the state
+alone, write `C(y~P!?)`; NFsim runs that form next to the reaction center. The
+message names an energy pattern by its id in the XML: `EP1` is the first in the
+energy patterns block.
 
 **RuleMonkey** runs an energy rule that makes one bond between two reactant
 patterns, or breaks one within one, between molecules of two types, and does
@@ -250,8 +280,9 @@ It refuses, naming the rule and the reason, an energy rule that:
 
 BioNetGen writes the reverse half of a reversible rule `X` as `_reverse_X`. So
 two one-way rules named `X` and `_reverse_X`, mirror images with the same `phi`
-and `Ea0`, read as one reversible rule, and RuleMonkey gives the second `1-phi`
-where BioNetGen gives it `phi`.
+and `Ea0`, read as one reversible rule, and RuleMonkey and NFsim give the second
+`1-phi` where BioNetGen gives it `phi`. The XML BioNetGen writes is the same for
+both, so neither engine can tell them apart: do not name a rule `_reverse_X`.
 
 ## Rate laws that read `time()`
 

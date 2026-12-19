@@ -1,7 +1,7 @@
-From 63b9a0bc00837f7bc332ad2f4048bde8b312a1c6 Mon Sep 17 00:00:00 2001
+From 6f6fed5942088e9806cf71ca53a6c2914a93f817 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 03:20:08 -0700
-Subject: [PATCH 39/39] bngsim: refuse an energy pattern whose molecules its
+Subject: [PATCH 39/41] bngsim: refuse an energy pattern whose molecules its
  bonds do not join, for a binding rule
 
 A pattern such as B().C() matches wherever its molecules share a complex.
@@ -11,14 +11,14 @@ the sites they name, so the energy change left it out and the rates came
 out wrong with no error. Refuse such a pattern for every binding rule, as
 multi-hop patterns are refused.
 ---
- src/NFcore/energyPattern.cpp | 44 ++++++++++++++++++++++++++++++++++++
- 1 file changed, 44 insertions(+)
+ src/NFcore/energyPattern.cpp | 45 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
 
 diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
-index 28de9d10..84e96e54 100644
+index 28de9d10..2dc76c6d 100644
 --- a/src/NFcore/energyPattern.cpp
 +++ b/src/NFcore/energyPattern.cpp
-@@ -151,6 +151,43 @@ void requireEnergyPattern1HopAcyclicForCenter(
+@@ -151,6 +151,44 @@ void requireEnergyPattern1HopAcyclicForCenter(
      }
  }
  
@@ -52,8 +52,9 @@ index 28de9d10..84e96e54 100644
 +            if (findRoot(mi) != first) {
 +                throw std::runtime_error(
 +                    "Energy rule expansion cannot represent energy pattern '" +
-+                    ep.id + "' (molecules not all joined by bonds; a binding "
-+                    "or unbinding changes its count)");
++                    ep.id + "' (molecules not all joined by bonds, which the "
++                    "expansion cannot count for a binding rule; NFsim refuses "
++                    "such a pattern for every binding rule in the model)");
 +            }
 +        }
 +    }
@@ -62,7 +63,7 @@ index 28de9d10..84e96e54 100644
  struct CenterEmbedding {
      int patternIndex = -1;
      double sign = 1.0; // +1.0 formed/gained, -1.0 broken/lost
-@@ -548,6 +585,12 @@ bool EnergyFunction::getBindingContext(
+@@ -548,6 +586,12 @@ bool EnergyFunction::getBindingContext(
      context.basePatternIndices.clear();
  
      if (molType1 == molType2) return false;
@@ -75,7 +76,7 @@ index 28de9d10..84e96e54 100644
  
      vector<int> relevant;
      findRelevantPatternsForBinding(molType1, bindSite1, molType2, bindSite2, relevant);
-@@ -731,6 +774,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
+@@ -731,6 +775,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
      const string &runtimeSite2
  ) const {
      vector<ExpandedRuleInfo> expanded;

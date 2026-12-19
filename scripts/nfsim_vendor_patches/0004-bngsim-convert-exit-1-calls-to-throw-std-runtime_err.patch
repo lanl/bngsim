@@ -1,7 +1,7 @@
 From a5d1dd6311802496b9e0b8d576da9318c58c9f5d Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 22 Feb 2026 01:59:39 -0700
-Subject: [PATCH 04/39] bngsim: convert exit(1) calls to throw
+Subject: [PATCH 04/41] bngsim: convert exit(1) calls to throw
  std::runtime_error
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

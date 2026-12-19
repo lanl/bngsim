@@ -1,7 +1,7 @@
 From 000e17f6db56d06a68059ed83eb56007f8f2bd14 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 10:57:15 -0700
-Subject: [PATCH 13/39] bngsim: check the System name where it names a file,
+Subject: [PATCH 13/41] bngsim: check the System name where it names a file,
  not when the System is built
 
 Upstream 3527edb ("security: validate all System output names") makes

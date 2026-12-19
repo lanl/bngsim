@@ -1,0 +1,35 @@
+# NFsim refuses at load (bngsim/carry-refuse-miscounted-energy-shapes): L has
+# two sites named r, and the pattern L(r!1,r!+).R(l!1) writes one with the
+# bond the rule makes and the other bound to anything. When R binds the
+# second r, the pattern gains a match through the r!+ as well; the expansion
+# counted only the bonded one (z = 87).
+begin model
+begin parameters
+  Ea0 2
+  phi 0.4
+  G_LR 4
+  G_full -1.5
+end parameters
+begin molecule types
+  L(r,r)
+  R(l)
+end molecule types
+begin seed species
+  L(r,r) 300
+  R(l) 500
+end seed species
+begin energy patterns
+  L(r!1).R(l!1) G_LR
+  L(r!1,r!+).R(l!1) G_full
+end energy patterns
+begin observables
+  Molecules Bound L(r!1).R(l!1)
+  Species L2 L(r!+,r!+)
+  Molecules FreeR R(l)
+end observables
+begin reaction rules
+  L(r) + R(l) <-> L(r!1).R(l!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

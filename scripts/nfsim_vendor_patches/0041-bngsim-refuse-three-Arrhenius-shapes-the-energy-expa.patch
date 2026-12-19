@@ -1,0 +1,156 @@
+From ce8bca616170d02b9b48ace612ecf4583933886c Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 04:40:32 -0700
+Subject: [PATCH 41/41] bngsim: refuse three Arrhenius shapes the energy
+ expansion counts wrong
+
+Each ran with no error and a wrong rate:
+
+- A binding of one site of one molecule type to itself (A(a) + A(a)) whose
+  energy patterns give it a context.  The expansion makes mirrored variants,
+  and a pair that meets the context on one end matches both, so it bound
+  and unbound at twice the rate.
+- A site with a state, written unbound, on a molecule next to the reaction
+  center, in an energy pattern or in the rule (C(a!1,y~P)).  The expansion
+  keeps the state and drops "unbound", so it counted the pattern with y
+  bound.  Writing y~P!? asks for the state alone and still runs.
+- An energy pattern that writes the binding site both with the rule's bond
+  and free or !+ (B(a!1,a), L(r!1,r!+)).  Only the explicit bond's embedding
+  was tried, so the change in count through the other copy of the site was
+  left out.
+
+Also print a reason when a variant's context cannot be put on its reactant
+templates; the load failed there with no message.
+---
+ src/NFcore/energyPattern.cpp   | 50 ++++++++++++++++++++++++++++++++++
+ src/NFinput/NFinput.cpp        | 12 ++++++++
+ src/NFinput/NFinput_energy.cpp |  8 ++++++
+ 3 files changed, 70 insertions(+)
+
+diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
+index 8063500a..7a0a21b0 100644
+--- a/src/NFcore/energyPattern.cpp
++++ b/src/NFcore/energyPattern.cpp
+@@ -134,6 +134,20 @@ bool isEnergyPattern1HopAcyclicForCenter(
+                 if (reason) *reason = "bond/unbound constraint on non-center neighbor molecule";
+                 return false;
+             }
++            // bngsim: C(a!1,y~P) asks for y in state P and free.  A
++            // neighbor's sites reach the expanded rule only as partner
++            // states, which keep the state and drop "free", so the pattern
++            // was counted with y bound as well.
++            if (comp.isUnbound) {
++                if (reason) {
++                    *reason = "site " + mol.typeName + "." + comp.name +
++                        " on a molecule next to the reaction center has a state "
++                        "and is written unbound; the expansion can keep the state "
++                        "but not the unbound requirement (write " + comp.name +
++                        "~" + comp.stateConstraint + "!? if a bond there does not matter)";
++                }
++                return false;
++            }
+         }
+     }
+     return true;
+@@ -866,6 +880,29 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
+             }
+         }
+ 
++        // bngsim: a pattern that also writes the binding site free or !+
++        // (B(a!1,a), L(r!1,r!+)) matches the binding through that copy of
++        // the site as well, but the embeddings below are tried only when no
++        // explicit bond matched, so its change in count was left out of ΔG
++        // with no error.
++        if (matchedExplicitBond) {
++            for (const auto &mol : ep.molecules) {
++                for (const auto &comp : mol.components) {
++                    const bool isBindSite =
++                        (mol.typeName == molType1 && comp.name == bindSite1) ||
++                        (mol.typeName == molType2 && comp.name == bindSite2);
++                    if (isBindSite && (comp.isUnbound || comp.isWildcardBound)) {
++                        throw std::runtime_error(
++                            "Energy rule expansion cannot represent energy pattern '" +
++                            ep.id + "' for Arrhenius rule '" + rxnName + "' (it writes " +
++                            mol.typeName + "." + comp.name + " both with the rule's bond and " +
++                            (comp.isUnbound ? "free" : "bound to anything") +
++                            "; the expansion counts only the first)");
++                    }
++                }
++            }
++        }
++
+         // 2. Wildcard-bond (!+) and explicitly unbound (A(b)) single-site embeddings
+         if (!matchedExplicitBond) {
+             auto trySiteReactant = [&](int reactantIdx, const string &mtName,
+@@ -942,6 +979,19 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
+         }
+     }
+ 
++    // bngsim: when both ends of the bond are one site of one molecule type
++    // (A(a) + A(a)), a context condition on one end has a mirror on the
++    // other.  A pair that meets it on one end only matches both mirrored
++    // variants, one orientation each, and bound and unbound at twice the
++    // rate with no error.
++    if (molType1 == molType2 && bindSite1 == bindSite2 && !conditions.empty()) {
++        throw std::runtime_error(
++            "Arrhenius rule '" + rxnName + "' binds two molecules of type " +
++            molType1 + " at site " + bindSite1 + ", and its energy patterns give "
++            "the binding a context; the expansion would count a pair that meets "
++            "the context on one end twice");
++    }
++
+     if (conditions.empty()) {
+         ExpandedRuleInfo fwd;
+         fwd.name = rxnName + "_fwd";
+diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
+index ab529022..7c20ca0c 100644
+--- a/src/NFinput/NFinput.cpp
++++ b/src/NFinput/NFinput.cpp
+@@ -3518,6 +3518,18 @@ bool NFinput::initReactionRulePermutation(
+ 										     << " has bond/unbound constraint on spectator molecule unsupported by expansion." << endl;
+ 										return false;
+ 									}
++									// bngsim: C(a!1,y~P) asks for y in state P and free;
++									// a spectator's sites reach the expanded rule only as
++									// partner states, which drop "free".
++									if (cr.numBonds == "0") {
++										cerr << "Arrhenius rule " << rxnName
++										     << " writes site " << allMols[mIdx].name << "." << cr.name
++										     << " of a spectator molecule with a state and unbound; the"
++										     << " expansion can keep the state but not the unbound"
++										     << " requirement (write " << cr.name << "~" << cr.state
++										     << "!? if a bond there does not matter)." << endl;
++										return false;
++									}
+ 								}
+ 							}
+ 
+diff --git a/src/NFinput/NFinput_energy.cpp b/src/NFinput/NFinput_energy.cpp
+index 46021358..d0b84f16 100644
+--- a/src/NFinput/NFinput_energy.cpp
++++ b/src/NFinput/NFinput_energy.cpp
+@@ -719,6 +719,10 @@ bool createExpandedBindingReactions(
+             }
+ 
+             if (!applyConstraintsToTemplates(rule, ruleContext, t1, t2, s)) {
++                cerr << "Error: Arrhenius rule variant " << rule.name
++                     << " has a context NFsim cannot put on its reactant templates"
++                     << " (a condition on one of two sites of one name, or"
++                     << " compartments that conflict)." << endl;
+                 return false;
+             }
+ 
+@@ -870,6 +874,10 @@ bool createExpandedStateChangeReactions(
+                 templateMolecule->setCompartment(ruleContext.reactantCompartments[0]);
+             templateMolecule->addComponentConstraint(component, fromState);
+             if (!applyConstraintsToTemplates(rule, ruleContext, templateMolecule, nullptr, s)) {
++                cerr << "Error: Arrhenius rule variant " << rule.name
++                     << " has a context NFsim cannot put on its reactant template"
++                     << " (a condition on one of two sites of one name, or"
++                     << " compartments that conflict)." << endl;
+                 return false;
+             }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

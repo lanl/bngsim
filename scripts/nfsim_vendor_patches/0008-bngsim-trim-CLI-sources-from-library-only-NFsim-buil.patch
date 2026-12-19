@@ -1,7 +1,7 @@
 From 74ecb2498bb323d5b0be5178543d805c86f3715c Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:33:55 -0600
-Subject: [PATCH 08/39] bngsim: trim CLI sources from library-only NFsim build
+Subject: [PATCH 08/41] bngsim: trim CLI sources from library-only NFsim build
 
 ---
  CMakeLists.txt | 10 ++++++++++

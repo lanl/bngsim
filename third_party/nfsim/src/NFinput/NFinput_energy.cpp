@@ -719,6 +719,10 @@ bool createExpandedBindingReactions(
             }
 
             if (!applyConstraintsToTemplates(rule, ruleContext, t1, t2, s)) {
+                cerr << "Error: Arrhenius rule variant " << rule.name
+                     << " has a context NFsim cannot put on its reactant templates"
+                     << " (a condition on one of two sites of one name, or"
+                     << " compartments that conflict)." << endl;
                 return false;
             }
 
@@ -870,6 +874,10 @@ bool createExpandedStateChangeReactions(
                 templateMolecule->setCompartment(ruleContext.reactantCompartments[0]);
             templateMolecule->addComponentConstraint(component, fromState);
             if (!applyConstraintsToTemplates(rule, ruleContext, templateMolecule, nullptr, s)) {
+                cerr << "Error: Arrhenius rule variant " << rule.name
+                     << " has a context NFsim cannot put on its reactant template"
+                     << " (a condition on one of two sites of one name, or"
+                     << " compartments that conflict)." << endl;
                 return false;
             }
 

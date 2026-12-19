@@ -1,0 +1,35 @@
+From 16dfb7b9c2f7ccf1fff0128f47044f4a0acd973a Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 04:39:23 -0700
+Subject: [PATCH 40/41] bngsim: keep the unbound condition on a state-change
+ site an energy pattern writes unbound
+
+An energy pattern A(y~P) holds only while y is free. For a state-change
+rule on y, the expansion kept the bond condition on the changing site but
+dropped the unbound one, so a rule that changes y while y is bound
+(A(y~0!1).S(p!1) <-> A(y~P!1).S(p!1)) counted the pattern anyway and ran
+at the wrong rate with no error.  Keep the unbound condition; the variant
+that needs y free then contradicts the rule's own bond and is dropped.
+---
+ src/NFcore/energyPattern.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
+index 2dc76c6d..8063500a 100644
+--- a/src/NFcore/energyPattern.cpp
++++ b/src/NFcore/energyPattern.cpp
+@@ -347,7 +347,10 @@ void extractMoleculeContextConditions(
+                     }
+                 }
+                 out.push_back(std::move(bc));
+-            } else if (comp.isUnbound && !isCenter) {
++            } else if (comp.isUnbound && (!isCenter || centerIsStateChange)) {
++                // bngsim: for a state change, a pattern that writes the
++                // changing site unbound (A(y~P)) holds only while the site is
++                // free; dropping this counted it on a bound site too.
+                 ContextCondition uc;
+                 uc.kind = ContextCondition::Kind::Unbound;
+                 uc.molType = mol.typeName;
+-- 
+2.54.0 (Apple Git-157)
+

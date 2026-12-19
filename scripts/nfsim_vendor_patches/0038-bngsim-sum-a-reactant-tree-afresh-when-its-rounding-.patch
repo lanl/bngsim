@@ -1,7 +1,7 @@
-From 95508f222d01c08f60154e15a64f3822f881e781 Mon Sep 17 00:00:00 2001
+From 2d8a9f13735fa299152916e4305bead838418c4e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 03:39:56 -0700
-Subject: [PATCH 38/39] bngsim: sum a reactant tree afresh when its rounding
+Subject: [PATCH 38/41] bngsim: sum a reactant tree afresh when its rounding
  could reach 2^-32 of its total
 
 The total and the left sums of a ReactantTree are running sums. After a
@@ -12,23 +12,44 @@ empty leaf. Bound the rounding by the sum, in ulps, of the totals the
 updates left, and sum the tree afresh from its leaves once the bound
 reaches 2^-32 of the total.
 ---
- .../reactantLists/reactantTree.cpp            | 59 +++++++++++++++++++
- src/NFreactions/reactantLists/reactantTree.hh |  8 +++
- 2 files changed, 67 insertions(+)
+ .../reactantLists/reactantTree.cpp            | 93 +++++++++++++++++++
+ src/NFreactions/reactantLists/reactantTree.hh | 13 +++
+ 2 files changed, 106 insertions(+)
 
 diff --git a/src/NFreactions/reactantLists/reactantTree.cpp b/src/NFreactions/reactantLists/reactantTree.cpp
-index 5a89104f..33e467f1 100644
+index 5a89104f..c9ba9b22 100644
 --- a/src/NFreactions/reactantLists/reactantTree.cpp
 +++ b/src/NFreactions/reactantLists/reactantTree.cpp
-@@ -90,6 +90,7 @@ ReactantTree::ReactantTree(
+@@ -90,6 +90,8 @@ ReactantTree::ReactantTree(
  	this->singleMappingFastPath = false;
  	this->singleMappingId = 0;
  	this->singleMappingRateFactor = 0.0;
 +	this->rateFactorRoundingMass = 0.0;
++	this->nonzeroLeafCount = 0;
  	this->mutationGen = 1;
  	this->cachedDistinctComplexCount = -1;
  	this->cachedDistinctComplexMutationGen = 0;
-@@ -290,6 +291,7 @@ void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
+@@ -225,6 +227,11 @@ void ReactantTree::expandTree(int newCapacity)
+ 	this->n_mappingSets=xx_n_mappingSets;
+ 	this->firstMappingTreeIndex = xx_firstMappingTreeIndex;
+ 
++	// bngsim: the reinsertion above rebuilt the sums with running adds that
++	// the rounding bound has not seen; sum them afresh, which also counts
++	// the nonzero leaves.
++	resumRateFactorSums();
++
+ 	if (profile)
+ 		system->recordProfileReactantTreeExpansion(
+ 				static_cast<unsigned long long>(this->maxElementCount - oldCapacity),
+@@ -280,6 +287,7 @@ void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
+ 
+ 	unsigned int cn = navigateAndInsertTree(firstMappingTreeIndex, leftElementCount, rightElementCount, leftRateFactorSum, rateFactor);
+ 
++	noteLeafRateFactorChange(leftRateFactorSum[cn], rateFactor);
+ 	leftRateFactorSum[cn] = rateFactor;
+ 	leftRateFactorSum[0] += rateFactor;
+ 
+@@ -290,6 +298,7 @@ void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
  	//msPositionMap[mappingSetId];  //this does not change
  	msTreePositionMap[mappingSetId]=msTreeArrayPosition;  //remember what position in the tree this mappingSet is at
  	reverseMsTreePositionMap[msTreeArrayPosition]=mappingSetId;  //remember what mappingSet is at this tree position
@@ -36,7 +57,15 @@ index 5a89104f..33e467f1 100644
  
  
  	// Check if this mapping set has clones... if so we must confirm them too...
-@@ -364,6 +366,7 @@ void ReactantTree::removeFromTreeOnly(int msTreeArrayPosition, unsigned int mapp
+@@ -342,6 +351,7 @@ void ReactantTree::removeFromTreeOnly(int msTreeArrayPosition, unsigned int mapp
+ 
+ 	//Get the rate factor from the bottom of the tree and set it to zero
+ 	double rateFactor = leftRateFactorSum[cn];
++	noteLeafRateFactorChange(rateFactor, 0.0);
+ 	leftRateFactorSum[cn] = 0;
+ 
+ 	if(n_mappingSets<=1)
+@@ -364,6 +374,7 @@ void ReactantTree::removeFromTreeOnly(int msTreeArrayPosition, unsigned int mapp
  		}
  		cn = parent;
  	}
@@ -44,7 +73,23 @@ index 5a89104f..33e467f1 100644
  
  	//Now, remove this guy from the tree array by telling the arrays
  	//that this leaf in the tree is empty and this mappingSet is not
-@@ -566,6 +569,7 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
+@@ -524,6 +535,7 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
+ 		// the full tree without losing this update.
+ 		unsigned int treeIndex = msTreePositionMap[mappingSetId];
+ 		unsigned int cn = treeIndex + this->maxElementCount;
++		noteLeafRateFactorChange(leftRateFactorSum[cn], newRateFactor);
+ 		leftRateFactorSum[cn] = newRateFactor;
+ 		leftRateFactorSum[0] = newRateFactor;
+ 		return true;
+@@ -549,6 +561,7 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
+ 	//Make sure there is something to change!  If not, just get out of here!
+ 	if(oldRateFactor==newRateFactor) return false;
+ 
++	noteLeafRateFactorChange(oldRateFactor, newRateFactor);
+ 	leftRateFactorSum[cn] = newRateFactor;
+ 	leftRateFactorSum[0] -= oldRateFactor;
+ 	leftRateFactorSum[0] += newRateFactor;
+@@ -566,6 +579,7 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
  
  		cn = parent;
  	}
@@ -52,7 +97,7 @@ index 5a89104f..33e467f1 100644
  
  
  	// Check if this mapping set has clones... if so we must update them too...
-@@ -585,6 +589,61 @@ MappingSet * ReactantTree::getMappingSet(unsigned int mappingSetId) const
+@@ -585,6 +599,85 @@ MappingSet * ReactantTree::getMappingSet(unsigned int mappingSetId) const
  }
  
  
@@ -72,23 +117,45 @@ index 5a89104f..33e467f1 100644
 + * total and of every left sum.  Sum the tree afresh from its leaves once that
 + * bound reaches 2^-32 of the total, that is once the sum of totals exceeds
 + * 2^20 times the total.  Where the total does not fall, that is once in about
-+ * a million updates; after a fall, at once. */
++ * a million updates; after a fall, at once.
++ *
++ * A total of exactly zero is the exception.  When every leaf is zero the
++ * total is right and nothing can be picked from the tree, and a tree that
++ * empties and refills, as the reactant list of a rare species does, would
++ * otherwise be summed afresh at every emptying.  Leave the bound as it is
++ * then: the test at the next nonzero total covers the rounding the sums
++ * still carry.  When a leaf is not zero, rounding has lost it, and the tree
++ * is summed afresh at once. */
++void ReactantTree::noteLeafRateFactorChange(double oldRateFactor,
++		double newRateFactor)
++{
++	nonzeroLeafCount += (newRateFactor != 0.0) - (oldRateFactor != 0.0);
++}
++
++
 +void ReactantTree::noteRateFactorSumUpdate()
 +{
 +	static const double massPerTotal = 1048576.0; // 2^20
 +	double total = fabs(leftRateFactorSum[0]);
++	if (total == 0.0) {
++		if (nonzeroLeafCount != 0) resumRateFactorSums();
++		return;
++	}
 +	rateFactorRoundingMass += total;
 +	if (rateFactorRoundingMass > massPerTotal * total)
 +		resumRateFactorSums();
 +}
 +
 +
-+double ReactantTree::resumRateFactorSubtree(unsigned int node)
++double ReactantTree::resumRateFactorSubtree(unsigned int node,
++		int &nonzeroLeaves)
 +{
-+	if (node >= firstMappingTreeIndex)
++	if (node >= firstMappingTreeIndex) {
++		if (leftRateFactorSum[node] != 0.0) ++nonzeroLeaves;
 +		return leftRateFactorSum[node];
-+	double left = resumRateFactorSubtree(2 * node);
-+	double right = resumRateFactorSubtree(2 * node + 1);
++	}
++	double left = resumRateFactorSubtree(2 * node, nonzeroLeaves);
++	double right = resumRateFactorSubtree(2 * node + 1, nonzeroLeaves);
 +	leftRateFactorSum[node] = left;
 +	return left + right;
 +}
@@ -104,8 +171,10 @@ index 5a89104f..33e467f1 100644
 +		rateFactorRoundingMass = 0.0;
 +		return;
 +	}
-+	double total = resumRateFactorSubtree(1);
++	int nonzeroLeaves = 0;
++	double total = resumRateFactorSubtree(1, nonzeroLeaves);
 +	leftRateFactorSum[0] = total;
++	nonzeroLeafCount = nonzeroLeaves;
 +	rateFactorRoundingMass =
 +			static_cast<double>(treeDepth + 1) * fabs(total);
 +}
@@ -115,10 +184,10 @@ index 5a89104f..33e467f1 100644
  {
  	if (!singleMappingFastPath) return;
 diff --git a/src/NFreactions/reactantLists/reactantTree.hh b/src/NFreactions/reactantLists/reactantTree.hh
-index d59b2c8a..a52c6aaa 100644
+index d59b2c8a..529d567a 100644
 --- a/src/NFreactions/reactantLists/reactantTree.hh
 +++ b/src/NFreactions/reactantLists/reactantTree.hh
-@@ -265,6 +265,14 @@ namespace NFcore
+@@ -265,6 +265,19 @@ namespace NFcore
  			void materializeSingleMappingTree();
  			void refreshSingleMappingFastPath();
  
@@ -126,9 +195,14 @@ index d59b2c8a..a52c6aaa 100644
 +			 * leftRateFactorSum carry, in ulps: the sum of the totals the
 +			 * updates have left since the tree was last summed afresh. */
 +			double rateFactorRoundingMass;
++			/* bngsim: how many leaves hold a nonzero rate factor, kept
++			 * exactly, so a total of zero can be told apart from a total
++			 * that rounding has brought to zero. */
++			int nonzeroLeafCount;
++			void noteLeafRateFactorChange(double oldRateFactor, double newRateFactor);
 +			void noteRateFactorSumUpdate();
 +			void resumRateFactorSums();
-+			double resumRateFactorSubtree(unsigned int node);
++			double resumRateFactorSubtree(unsigned int node, int &nonzeroLeaves);
 +
  			uint64_t mutationGen;
  			mutable int cachedDistinctComplexCount;

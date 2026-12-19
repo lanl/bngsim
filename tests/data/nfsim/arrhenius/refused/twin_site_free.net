@@ -1,0 +1,28 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 Ea0                   2  # Constant
+    2 phi                   0.4  # Constant
+    3 G1                    4  # Constant
+    4 G2                    -1.5  # Constant
+    5 __R1_local1           exp((-(Ea0+(phi*(G1+G2)))))  # ConstantExpression
+    6 __R1_local2           exp((-(Ea0+(phi*(G1+(-G2))))))  # ConstantExpression
+    7 __reverse__R1_local1  exp((-(Ea0+((1-phi)*((-G1)+(-G2))))))  # ConstantExpression
+    8 __reverse__R1_local2  exp((-(Ea0+((1-phi)*((-G1)+G2)))))  # ConstantExpression
+end parameters
+begin species
+    1 A(b) 500
+    2 B(a,a) 300
+    3 A(b!1).B(a!1,a) 0
+    4 A(b!1).A(b!2).B(a!2,a!1) 0
+end species
+begin reactions
+    1 1,2 3 2*__R1_local1 #_R1
+    2 1,3 4 __R1_local2 #_R1
+    3 3 1,2 __reverse__R1_local1 #_reverse__R1
+    4 4 1,3 2*__reverse__R1_local2 #_reverse__R1
+end reactions
+begin groups
+    1 Bound                3,2*4
+    2 B2                   4
+    3 FreeA                1
+end groups
