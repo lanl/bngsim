@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <vector>
 
 namespace bngsim {
@@ -138,13 +139,18 @@ class Integrator {
     // columns `s` from, where on `(t, x)` it is not finite while the columns
     // are (issue #2377): the integrator returns it for an evaluation at
     // `(t, x, s)` to the bit, as set_restart_limit does for the flows. Kept
-    // across a restart at that point and dropped by one anywhere else. False
-    // where the integrator cannot take it.
-    virtual bool set_columns_start(double t, const double *x, const double *s, const double *fs) {
+    // across a restart at that point and dropped by one anywhere else.
+    // `refusal` is the error the run met there before such a start: the
+    // integrator raises it in place of a failure, or of a step too small to
+    // move its clock, on its way from that start, where the columns are not
+    // resolved at the tolerance. False where the integrator cannot take it.
+    virtual bool set_columns_start(double t, const double *x, const double *s, const double *fs,
+                                   std::exception_ptr refusal) {
         (void)t;
         (void)x;
         (void)s;
         (void)fs;
+        (void)refusal;
         return false;
     }
 

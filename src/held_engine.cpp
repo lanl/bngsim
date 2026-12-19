@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <map>
@@ -699,11 +700,12 @@ void flows_on_side(Integrator &integ, double t, const double *x, int n, const st
 // finite, a column whose right-hand side is not finite there while the column
 // itself is, as d/dXth of (X - Xth)^0.9 on X = Xth, starts from its right-hand
 // side read a small step along `f`, inside the branches just set. Writes those
-// columns of `fs` and hands `fs` to the integrator for the restart. Leaves
-// `fs` as it was where that read is not finite either, or the integrator
-// cannot take it, and D8 refuses it as before.
-void columns_inside(Integrator &integ, double t, const double *x, const std::vector<double> &f,
-                    const double *s, std::vector<double> &fs) {
+// columns of `fs` and hands `fs` to the integrator for the restart, with the
+// refusal D8 makes here, which the integrator raises where it cannot resolve
+// the columns from that start. Leaves `fs` as it was where that read is not
+// finite either, or the integrator cannot take it, and D8 refuses it as before.
+void columns_inside(Integrator &integ, Host &host, double t, const double *x,
+                    const std::vector<double> &f, const double *s, std::vector<double> &fs) {
     const int n = integ.size();
     const auto un = static_cast<std::size_t>(n);
     const std::size_t m = un * static_cast<std::size_t>(integ.columns());
@@ -732,7 +734,15 @@ void columns_inside(Integrator &integ, double t, const double *x, const std::vec
             std::copy(inside.begin() + static_cast<std::ptrdiff_t>(off),
                       inside.begin() + static_cast<std::ptrdiff_t>(off + un), col);
     }
-    if (all_finite(start) && integ.set_columns_start(t, x, s, start.data()))
+    if (!all_finite(start))
+        return;
+    std::exception_ptr refusal;
+    try {
+        host.require_finite(t, x, f.data(), fs.data());
+    } catch (...) {
+        refusal = std::current_exception();
+    }
+    if (refusal && integ.set_columns_start(t, x, s, start.data(), refusal))
         fs = std::move(start);
 }
 
@@ -2082,7 +2092,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                       nc > 0 ? fs.data() : nullptr) &&
                           nc > 0;
         if (cols && !all_finite(fs))
-            columns_inside(integ, t, integ.state(), f, s, fs);
+            columns_inside(integ, host, t, integ.state(), f, s, fs);
         host.require_finite(t, integ.state(), f.data(), cols ? fs.data() : nullptr);
     };
 

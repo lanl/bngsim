@@ -1612,3 +1612,31 @@ def test_a_column_not_finite_inside_the_branch_is_still_refused_2377():
             sample_times=[0.0, 6.0, 10.0], rtol=1e-8, atol=1e-10
         )
     assert err.value.code == "solver.branch_not_finite"
+
+
+@pytest.mark.parametrize(
+    ("p", "x0", "xth", "k", "rtol"),
+    [
+        (0.8, 1.3, 4.0, 0.7, 1e-10),
+        (0.7, 1.3, 4.0, 0.7, 1e-10),
+        (0.6, 0.0, 5.0, 1.0, 1e-8),
+    ],
+)
+def test_a_column_start_the_integrator_cannot_resolve_is_refused_as_before_2377(
+    p, x0, xth, k, rtol
+):
+    """At a small exponent and a tight tolerance, the column grows like
+    (X - Xth)^p faster than the error test allows over any step the clock can
+    take, so CVODES fails on its way from the start, or takes steps too small
+    to move the clock (one of these ground on for minutes). The run is refused
+    by name, as it was before the columns started from inside the branch."""
+    t_star = (xth - x0) / k
+    sim = _sim(_power_on_surface(x0, xth, k, p, False), sensitivity_params=["Xth"])
+    with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
+        sim.run(
+            sample_times=[0.0, t_star + 0.5, t_star + 2.0, 10.0],
+            rtol=rtol,
+            atol=rtol / 100,
+            timeout=60,
+        )
+    assert err.value.code == "solver.branch_not_finite"
