@@ -33,6 +33,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1875,6 +1876,67 @@ static void remove_molecule_from_running_system(::NFcore::System *system,
     mt->removeMoleculeFromRunningSystem(mol);
 }
 
+// A molecule of a population type stands for as many copies of its species as
+// its population count says. Such a type has no components (NFsim refuses one
+// that has), so its species is the type itself, and NFsim keeps one molecule
+// for it, whose count the rules change. The edits change that count, as a
+// firing does: the molecule leaves its observables, takes the new count and
+// comes back, and each reaction it is a reactant of takes its rate again.
+// Adding molecules instead added ones that held 0 and counted for nothing, and
+// taking one out took out the molecule a rule making the species adds to.
+static int copies_of(const ::NFcore::Molecule *mol) {
+    return mol->isPopulationType() ? mol->getPopulation() : 1;
+}
+
+static void set_population_in_running_system(::NFcore::System *system, ::NFcore::MoleculeType *mt,
+                                             ::NFcore::Molecule *mol, int population) {
+    if (system->isUsingComplex()) {
+        system->removeComplexFromSpeciesObservables(mol->getComplex());
+    }
+    mol->removeFromObservables();
+    mol->setPopulation(population);
+    mol->addToObservables();
+    if (system->isUsingComplex()) {
+        system->addComplexToSpeciesObservables(mol->getComplex());
+    }
+    mt->updateRxnMembership(mol);
+}
+
+// Adds count copies to the molecule that stands for the species, or makes one
+// holding count when there is none yet.
+static void add_population_copies(::NFcore::System *system, ::NFcore::MoleculeType *mt,
+                                  const std::vector<::NFcore::Molecule *> &holders, int count) {
+    if (holders.empty()) {
+        ::NFcore::Molecule *mol = mt->genDefaultMolecule();
+        mol->setPopulation(count);
+        add_molecule_to_running_system(system, mt, mol);
+        return;
+    }
+    ::NFcore::Molecule *mol = holders.front();
+    set_population_in_running_system(system, mt, mol, mol->getPopulation() + count);
+}
+
+// Refused before the edit, so the session goes on as it was.
+static void check_population_room(::NFcore::MoleculeType *mt,
+                                  const std::vector<::NFcore::Molecule *> &holders, int count,
+                                  const char *call) {
+    if (!holders.empty() &&
+        holders.front()->getPopulation() > std::numeric_limits<int>::max() - count) {
+        throw std::runtime_error(std::string("NfsimSimulator::") + call + ": the population of '" +
+                                 mt->getName() + "' would pass " +
+                                 std::to_string(std::numeric_limits<int>::max()));
+    }
+}
+
+static std::vector<::NFcore::Molecule *> live_molecules(::NFcore::MoleculeType *mt) {
+    std::vector<::NFcore::Molecule *> molecules;
+    const int n_molecules = mt->getMoleculeCount();
+    for (int i = 0; i < n_molecules; ++i) {
+        molecules.push_back(mt->getMolecule(i));
+    }
+    return molecules;
+}
+
 // An edit sets the count each fixed ($) species is held at from then on: the
 // count of its free molecules the edit leaves. The network keeps a fixed
 // species at a value set_concentration gives it; NFsim held one at its seeded
@@ -1922,8 +1984,16 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
     // Add molecules in default (unbound) state using NFsim's built-in method.
     // populateWithDefaultMolecules adds to the existing count (doesn't reset).
     // Each molecule is registered with reaction lists via addMoleculeToRunningSystem.
+    if (mt->isPopulationType()) {
+        check_population_room(mt, live_molecules(mt), count, "add_molecules()");
+    }
     StreamSuppressor suppress;
     auto edit = [&] {
+        if (mt->isPopulationType()) {
+            add_population_copies(system, mt, live_molecules(mt), count);
+            hold_fixed_species_at_their_counts(system);
+            return;
+        }
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = mt->genDefaultMolecule();
             // genDefaultMolecule() may hand back a molecule a rule took out,
@@ -1950,19 +2020,38 @@ int NfsimSimulator::get_molecule_count(const std::string &molecule_type_name) co
         throw std::runtime_error("NfsimSimulator::get_molecule_count: unknown MoleculeType '" +
                                  molecule_type_name + "'");
     }
-    return mt->getMoleculeCount();
+    if (!mt->isPopulationType()) {
+        return mt->getMoleculeCount();
+    }
+    long long copies = 0;
+    for (::NFcore::Molecule *mol : live_molecules(mt)) {
+        copies += mol->getPopulation();
+    }
+    return static_cast<int>(std::min<long long>(copies, std::numeric_limits<int>::max()));
 }
 
 int NfsimSimulator::get_species_count(const std::string &pattern) const {
     impl_->require_session();
     auto resolved = resolve_exact_single_molecule_pattern(impl_->session_system, pattern);
-    return static_cast<int>(matching_molecules(resolved).size());
+    long long copies = 0;
+    for (::NFcore::Molecule *mol : matching_molecules(resolved)) {
+        copies += copies_of(mol);
+    }
+    return static_cast<int>(std::min<long long>(copies, std::numeric_limits<int>::max()));
 }
 
 void NfsimSimulator::Impl::add_species_as(const char *call, const std::string &pattern, int count) {
     auto resolved = resolve_exact_single_molecule_pattern(session_system, pattern);
+    if (resolved.mt->isPopulationType()) {
+        check_population_room(resolved.mt, matching_molecules(resolved), count, call);
+    }
     StreamSuppressor suppress;
     auto edit = [&] {
+        if (resolved.mt->isPopulationType()) {
+            add_population_copies(session_system, resolved.mt, matching_molecules(resolved), count);
+            hold_fixed_species_at_their_counts(session_system);
+            return;
+        }
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = resolved.mt->genDefaultMolecule();
             for (const auto &kv : resolved.nonclass) {
@@ -1996,14 +2085,36 @@ void NfsimSimulator::Impl::remove_species_as(const char *call, const std::string
                                              int count) {
     auto resolved = resolve_exact_single_molecule_pattern(session_system, pattern);
     auto matches = matching_molecules(resolved);
-    if (static_cast<int>(matches.size()) < count) {
+    long long found = 0;
+    for (::NFcore::Molecule *mol : matches) {
+        found += copies_of(mol);
+    }
+    if (found < count) {
         throw std::runtime_error("NfsimSimulator::remove_species: insufficient matches for '" +
                                  pattern + "' (requested " + std::to_string(count) + ", found " +
-                                 std::to_string(matches.size()) + ")");
+                                 std::to_string(found) + ")");
     }
 
     StreamSuppressor suppress;
     auto edit = [&] {
+        if (resolved.mt->isPopulationType()) {
+            // Take the copies off the molecules that stand for them; the
+            // molecules stay, at 0 if need be, for the rules that add to them.
+            int left = count;
+            for (::NFcore::Molecule *mol : matches) {
+                if (left == 0) {
+                    break;
+                }
+                const int take = std::min(left, mol->getPopulation());
+                if (take > 0) {
+                    set_population_in_running_system(session_system, resolved.mt, mol,
+                                                     mol->getPopulation() - take);
+                    left -= take;
+                }
+            }
+            hold_fixed_species_at_their_counts(session_system);
+            return;
+        }
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = matches[static_cast<size_t>(i)];
             remove_molecule_from_running_system(session_system, resolved.mt, mol);

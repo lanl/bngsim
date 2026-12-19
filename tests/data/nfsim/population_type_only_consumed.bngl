@@ -1,0 +1,27 @@
+# A population type that no seed species lists and no rule makes.
+#
+# SN is a population type: one molecule would carry its count, but nothing
+# seeds or makes SN, so NFsim has no molecule for it until a session adds some.
+# The two E consume each unit at rate kd on its own, so of the units added at
+# one time a unit is left a time t later with probability exp(-kd nE t), with
+# nE = 2, and the SN count is binomial.
+begin model
+begin parameters
+  kd  0.1
+end parameters
+begin molecule types
+  SN()  population
+  E(s)
+end molecule types
+begin seed species
+  E(s)  2
+end seed species
+begin observables
+  Molecules Sop SN()
+  Species   Ssp SN()
+end observables
+begin reaction rules
+  SN() + E(s) -> E(s)  kd
+end reaction rules
+end model
+writeXML()

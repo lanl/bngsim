@@ -1,0 +1,28 @@
+# Two copies of one population react with each other.
+#
+# PN is a population type. Two PN make a QN at rate k2 per pair, so with P
+# copies of PN the rule fires at k2 P (P - 1) / 2, as in BioNetGen's network:
+# NFsim corrects the count of pairs for a reactant that a population pairs
+# with itself. One PN makes nothing, and two make a QN after a time that is
+# exponential with mean 1 / k2.
+begin model
+begin parameters
+  k2  0.1
+end parameters
+begin molecule types
+  PN()  population
+  QN()  population
+end molecule types
+begin seed species
+  PN()  40
+  QN()  0
+end seed species
+begin observables
+  Molecules Pop PN()
+  Molecules Qop QN()
+end observables
+begin reaction rules
+  PN() + PN() -> QN()  k2
+end reaction rules
+end model
+writeXML()
