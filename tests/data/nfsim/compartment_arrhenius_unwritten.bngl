@@ -1,0 +1,43 @@
+# bngsim GH #519 fixture (the compartment refusal): Arrhenius binding rules
+# that write no compartment, in one compartment of size 4 (the shape of
+# BioNetGen's energy_example1). BioNetGen divides by the volume; NFsim v2.0.2
+# did not: SAB 24.1 at t = 0.5 on BioNetGen's network (network SSA, 60 runs),
+# 91.2 on NFsim (z = 84). bngsim refuses an Arrhenius rule in a compartment
+# model on NFsim.
+begin model
+begin parameters
+  G1 -2
+  G2 -2
+  G12 -1
+  phi 0.5
+  E0 5
+end parameters
+begin compartments
+  CP 3 4
+end compartments
+begin molecule types
+  S(a,b)
+  A(s)
+  B(s)
+end molecule types
+begin seed species
+  S(a,b)@CP 150
+  A(s)@CP 200
+  B(s)@CP 200
+end seed species
+begin energy patterns
+  S(a!0).A(s!0) G1
+  S(b!0).B(s!0) G2
+  S(a!0,b!1).A(s!0).B(s!1) G12
+end energy patterns
+begin observables
+  Molecules SA S(a!0).A(s!0)
+  Molecules SB S(b!0).B(s!0)
+  Molecules SAB S(a!0,b!1).A(s!0).B(s!1)
+end observables
+begin reaction rules
+  S(a) + A(s) <-> S(a!0).A(s!0) Arrhenius(phi,E0)
+  S(b) + B(s) <-> S(b!0).B(s!0) Arrhenius(phi,E0)
+end reaction rules
+end model
+writeXML()

@@ -1,9 +1,11 @@
 # bngsim GH #519 fixture (the compartment refusal): A (in CP or in EC) and C (in
 # EC or in CP) both bind B on PM, and a unimolecular rule closes an A-C bond
 # inside the complex. BioNetGen closes it only between molecules in one volume
-# (Bad1, Bad2 stay 0; ACring 37.9 at t = 10, network SSA, 200 runs). NFsim
-# v2.0.2 closed it across PM too: Bad1 and Bad2 about 14.5 each at t = 10 and
-# ACring 60.4 (z = 47).
+# (Bad1, Bad2 stay 0; ACring 39.5 at t = 10, network SSA, 400 runs). NFsim
+# v2.0.2 closed it across PM too: Bad1 and Bad2 about 16 each at t = 10 and
+# ACring 62.9 (z = 58, 200 runs). Every size is 1: otherwise an A left bound to
+# C after its bond to B breaks sits on PM while the binding rules write CP or
+# EC for it, a volume factor bngsim refuses on NFsim.
 begin model
 begin parameters
   kf 0.01
@@ -12,8 +14,8 @@ begin parameters
   ko 0.5
 end parameters
 begin compartments
-  EC 3 2
-  PM 2 0.5 EC
+  EC 3 1
+  PM 2 1 EC
   CP 3 1 PM
 end compartments
 begin molecule types

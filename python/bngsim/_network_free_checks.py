@@ -691,6 +691,355 @@ def refuse_nfsim_compartment_param_writes(compartment_ids: list[str] | None, nam
     )
 
 
+#: The comment BioNetGen writes near the top of its XML
+#: (``<!-- Created by BioNetGen 2.9.5  -->``).
+_BIONETGEN_STAMP = re.compile(r"<!--\s*Created by BioNetGen\s+(\d+(?:\.\d+)+)")
+
+
+def bionetgen_version(xml_path: str | Path) -> tuple[int, ...] | None:
+    """The version of the BioNetGen that wrote *xml_path*, from the comment it
+    writes near the top, or ``None`` where there is none (XML written by hand or
+    by another tool) or the file cannot be read."""
+    try:
+        with open(xml_path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(1024)
+    except OSError:
+        return None
+    found = _BIONETGEN_STAMP.search(head)
+    return tuple(int(x) for x in found.group(1).split(".")) if found else None
+
+
+def _compartment_dimensions(root: ET.Element) -> dict[str, int]:
+    """Each declared compartment's spatial dimensions (3 where not written)."""
+    dims: dict[str, int] = {}
+    for lst in root.iter():
+        if _local(lst.tag) != "ListOfCompartments":
+            continue
+        for c in lst:
+            if _local(c.tag).lower() == "compartment" and c.get("id"):
+                try:
+                    dims[c.get("id") or ""] = int(float(c.get("spatialDimensions") or 3))
+                except ValueError:
+                    dims[c.get("id") or ""] = 2
+    return dims
+
+
+def _every_volume_factor_is_one(root: ET.Element) -> bool:
+    """Whether every compartment has size 1 and NumberPerQuantityUnit is unset
+    or 1, so no volume factor NFsim or BioNetGen applies differs from 1."""
+    for el in root.iter():
+        tag = _local(el.tag)
+        if tag == "model" and el.get("NumberPerQuantityUnit") is not None:
+            try:
+                if float(el.get("NumberPerQuantityUnit") or "") != 1.0:
+                    return False
+            except ValueError:
+                return False
+        if tag.lower() == "compartment" and el.get("id"):
+            try:
+                if float(el.get("size") or "") != 1.0:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
+#: Elements that hold molecules: a species, a rule's patterns, an observable's.
+_MOLECULE_HOLDERS = ("Species", "ReactantPattern", "ProductPattern", "Pattern")
+
+
+def _types_that_can_be_on_a_surface(root: ET.Element, dims: dict[str, int]) -> set[str]:
+    """The molecule types a molecule on a surface compartment can have: one
+    written on a surface anywhere, one with no compartment of its own in a
+    species or pattern on a surface, one a rule creates with no compartment
+    written (it takes the reaction's), and one a rule moves to a surface."""
+    out: set[str] = set()
+    created: set[str] = set()
+    moved_to_surface: set[str] = set()
+    for ops in root.iter():
+        if _local(ops.tag) != "ListOfOperations":
+            continue
+        for op in ops:
+            if _local(op.tag) == "Add" and op.get("id"):
+                created.add(op.get("id") or "")
+            elif (
+                _local(op.tag) == "ChangeCompartment"
+                and dims.get(op.get("destination") or "", 3) == 2
+            ):
+                moved_to_surface.add(op.get("id") or "")
+    for holder in root.iter():
+        if _local(holder.tag) not in _MOLECULE_HOLDERS:
+            continue
+        on_surface = dims.get(holder.get("compartment") or "", 3) == 2
+        holder_moved = (holder.get("id") or "") in moved_to_surface
+        for mol in holder.iter():
+            if _local(mol.tag) != "Molecule" or not mol.get("name"):
+                continue
+            own = mol.get("compartment")
+            if (
+                (own is not None and dims.get(own, 3) == 2)
+                or (own is None and on_surface)
+                or (own is None and holder.get("compartment") is None and mol.get("id") in created)
+                or holder_moved
+                or (mol.get("id") or "") in moved_to_surface
+            ):
+                out.add(mol.get("name") or "")
+    return out
+
+
+def _type_bonds(root: ET.Element) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """For each ``(molecule type, component name)``, the ``(type, component)``
+    ends a bond can join it to. Every bond in a run starts as one in a seed
+    species or one a rule adds; the bonds patterns name are included too."""
+    owner: dict[str, tuple[str, str]] = {}
+    for mol in root.iter():
+        if _local(mol.tag) != "Molecule" or not mol.get("name"):
+            continue
+        for lst in _children(mol, "ListOfComponents"):
+            for comp in _children(lst, "Component"):
+                if comp.get("id"):
+                    owner[comp.get("id") or ""] = (mol.get("name") or "", comp.get("name") or "")
+    edges: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for el in root.iter():
+        if _local(el.tag) not in ("Bond", "AddBond"):
+            continue
+        a, b = owner.get(el.get("site1") or ""), owner.get(el.get("site2") or "")
+        if a and b:
+            edges.setdefault(a, set()).add(b)
+            edges.setdefault(b, set()).add(a)
+    return edges
+
+
+def _reaches_a_surface_type(
+    pattern: ET.Element,
+    declared: dict[str, dict[str, int]],
+    edges: dict[tuple[str, str], set[tuple[str, str]]],
+    surface_types: set[str],
+) -> str | None:
+    """A molecule of *pattern* (one that writes no surface compartment and no
+    species compartment) through which a matched complex can hold a molecule
+    on a surface, or ``None``. A molecule with no compartment of its own counts
+    when its type can be on a surface; so does one with a component the pattern
+    leaves open (not written free and not bound inside the pattern) where a
+    bond can lead, through any chain of types, to a type that can be on a
+    surface. A molecule a bond reaches at one component goes on through its
+    others: every component of its type but one copy of that one."""
+    inside = {
+        site
+        for lst in _children(pattern, "ListOfBonds")
+        for bond in _children(lst, "Bond")
+        for site in (bond.get("site1"), bond.get("site2"))
+        if site
+    }
+    for mol in pattern.iter():
+        if _local(mol.tag) != "Molecule" or not mol.get("name"):
+            continue
+        mtype = mol.get("name") or ""
+        if mol.get("compartment") is None and mtype in surface_types:
+            return mtype
+        closed: dict[str, int] = {}
+        for lst in _children(mol, "ListOfComponents"):
+            for comp in _children(lst, "Component"):
+                if comp.get("numberOfBonds") == "0" or (comp.get("id") or "") in inside:
+                    name = comp.get("name") or ""
+                    closed[name] = closed.get(name, 0) + 1
+        frontier = [
+            end
+            for name in _component_names(mtype, declared, edges)
+            if closed.get(name, 0) < declared.get(mtype, {}).get(name, 1)
+            for end in edges.get((mtype, name), set())
+        ]
+        seen: set[tuple[str, str]] = set()
+        while frontier:
+            end = frontier.pop()
+            if end in seen:
+                continue
+            seen.add(end)
+            t, entered = end
+            if t in surface_types:
+                return mtype
+            for name in _component_names(t, declared, edges):
+                if name == entered and declared.get(t, {}).get(name, 1) < 2:
+                    continue
+                frontier.extend(edges.get((t, name), set()))
+    return None
+
+
+def _component_names(
+    mtype: str,
+    declared: dict[str, dict[str, int]],
+    edges: dict[tuple[str, str], set[tuple[str, str]]],
+) -> set[str]:
+    """The component names of *mtype*: those it declares and any a bond names."""
+    return set(declared.get(mtype, {})) | {c for (t, c) in edges if t == mtype}
+
+
+def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
+    """The shapes of a compartment model NFsim v2.0.2 runs otherwise than
+    BioNetGen's network, each naming its rule; empty for a model without
+    compartments or a file that cannot be parsed.
+
+    - A rule that moves a whole species (``@PM:R.R -> @EM:R.R``): NFsim moves it
+      once for each way the pattern matches the species, BioNetGen once.
+    - ``MoveConnected``: NFsim moves every molecule of the complex in the
+      compartment, BioNetGen only those joined to the moved one through it.
+    - An ``Arrhenius`` rule: NFsim leaves out the volume factor of one whose
+      reactants write no compartment.
+    - A rule that creates a molecule with no compartment written and binds it:
+      BioNetGen has no such reaction, NFsim places it in the reaction's.
+    - A reactant of a rule with two or more, with no species compartment, that
+      writes no compartment, or writes only volumes but can sit in a complex on
+      a surface: NFsim takes the volume factor from the compartments the pattern
+      writes, BioNetGen from the reactant species, which is then the surface.
+      Not where every volume factor is 1.
+    """
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    dims = _compartment_dimensions(root)
+    if not dims:
+        return []
+    found: list[str] = []
+    for name in arrhenius_rules(xml_path):
+        found.append(f"rule '{name}' has an Arrhenius rate law")
+    unit = _every_volume_factor_is_one(root)
+    declared = _declared_components(root)
+    edges = _type_bonds(root)
+    surface_types = _types_that_can_be_on_a_surface(root, dims)
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        name = _rule_name(rule)
+        reactants = [
+            rp
+            for lst in _children(rule, "ListOfReactantPatterns")
+            for rp in _children(lst, "ReactantPattern")
+        ]
+        reactant_ids = {rp.get("id") for rp in reactants}
+        products = {
+            mol.get("id"): (pp, mol)
+            for lst in _children(rule, "ListOfProductPatterns")
+            for pp in _children(lst, "ProductPattern")
+            for mol in pp.iter()
+            if _local(mol.tag) == "Molecule"
+        }
+        bonds = [
+            (el.get("site1") or "", el.get("site2") or "")
+            for el in rule.iter()
+            if _local(el.tag) in ("Bond", "AddBond")
+        ]
+        created = {
+            op.get("id")
+            for ops in _children(rule, "ListOfOperations")
+            for op in ops
+            if _local(op.tag) == "Add"
+        }
+        for ops in _children(rule, "ListOfOperations"):
+            for op in ops:
+                tag = _local(op.tag)
+                if tag == "ChangeCompartment" and op.get("id") in reactant_ids:
+                    found.append(f"rule '{name}' moves a whole species")
+                elif tag == "ChangeCompartment" and _truthy_flag(op.get("moveConnected")):
+                    found.append(f"rule '{name}' moves a complex with MoveConnected")
+                elif tag == "Add" and op.get("id") in products:
+                    pp, mol = products[op.get("id")]
+                    mid = op.get("id") or ""
+                    partners = {
+                        _site_molecule(other)
+                        for a, b in bonds
+                        for site, other in ((a, b), (b, a))
+                        if _site_molecule(site) == mid
+                    }
+                    if (
+                        mol.get("compartment") is None
+                        and pp.get("compartment") is None
+                        and any(p not in created for p in partners)
+                    ):
+                        found.append(
+                            f"rule '{name}' creates molecule {mol.get('name')} bound to one "
+                            "it did not create and writes no compartment for it"
+                        )
+        if len(reactants) < 2 or unit:
+            continue
+        # How each reactant's volume factor reads: "surface" or "volume" where
+        # NFsim and BioNetGen agree, "unwritten", or "either" (the pattern writes
+        # only volumes, which NFsim goes by, but the species can be on a surface).
+        kinds: list[str] = []
+        for i, rp in enumerate(reactants, 1):
+            if rp.get("compartment") is not None:
+                kinds.append(
+                    "surface" if dims.get(rp.get("compartment") or "", 3) == 2 else "volume"
+                )
+                continue
+            written = [
+                m.get("compartment")
+                for m in rp.iter()
+                if _local(m.tag) == "Molecule" and m.get("compartment") is not None
+            ]
+            if any(dims.get(c or "", 3) == 2 for c in written):
+                kinds.append("surface")
+            elif not written:
+                kinds.append("unwritten")
+                found.append(f"rule '{name}' writes no compartment for reactant {i}")
+            elif _reaches_a_surface_type(rp, declared, edges, surface_types) is not None:
+                kinds.append("either")
+            else:
+                kinds.append("volume")
+        # BioNetGen divides a two-reactant rule by the volume unless both are on
+        # a surface, so a reactant NFsim reads as a volume changes the factor only
+        # where the other can be on a surface too. Three or more: always refused.
+        for i, kind in enumerate(kinds):
+            others = kinds[:i] + kinds[i + 1 :]
+            if kind == "either" and (len(kinds) > 2 or all(k != "volume" for k in others)):
+                via = _reaches_a_surface_type(reactants[i], declared, edges, surface_types)
+                found.append(
+                    f"rule '{name}' writes only a volume for reactant {i + 1}, whose {via} can "
+                    "sit in a complex on a surface"
+                )
+    return _unique(found)
+
+
+def _site_molecule(site: str) -> str:
+    """The molecule id a component id belongs to (``RR1_PP1_M2_C1`` ->
+    ``RR1_PP1_M2``)."""
+    return site.rsplit("_C", 1)[0]
+
+
+def refuse_nfsim_compartment_models(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` for a compartment model NFsim would run
+    otherwise than BioNetGen's network: XML from a BioNetGen older than 2.9.4,
+    or a shape :func:`nfsim_compartment_faults` reports. NFsim only."""
+    root = _parse(xml_path)
+    if root is None or not _compartment_dimensions(root):
+        return
+    label, _ = _BACKENDS["nfsim"]
+    version = bionetgen_version(xml_path)
+    if version is not None and version < (2, 9, 4):
+        raise ModelError(
+            f"{label} cannot run a compartment model from XML that BioNetGen "
+            f"{'.'.join(str(v) for v in version)} wrote: BioNetGen older than 2.9.4 leaves "
+            "NumberPerQuantityUnit out of the XML, so where the model sets it, NFsim "
+            "would run every reaction of two or more reactants in a compartment that many "
+            "times too fast. Generate the XML again with BioNetGen 2.9.4 or later (point "
+            "$BNGPATH at it), or simulate the network with method='ode' or method='ssa'."
+        )
+    found = nfsim_compartment_faults(xml_path)
+    if not found:
+        return
+    raise ModelError(
+        f"{label} cannot run this compartment model as BioNetGen does: "
+        + "; ".join(found)
+        + ". NFsim moves a whole species once for each way its pattern matches it, "
+        "moves every molecule of a complex in the compartment under MoveConnected, "
+        "leaves out the volume factor of some Arrhenius rules, places a created molecule "
+        "BioNetGen rejects, and takes a reactant's volume factor from the compartments "
+        "its pattern writes where BioNetGen takes it from the species: a reactant that "
+        "can sit in a complex on a surface needs its species compartment written "
+        "(@PM:L(r)) or a molecule on the surface in its pattern. Simulate the network "
+        "BNG2.pl generates with method='ode' or method='ssa'."
+    )
+
+
 def refuse_time_dependent_rate_laws(xml_path: str | Path, backend: str) -> None:
     """Raise :class:`ModelError` if *xml_path* has a function reading the clock.
 

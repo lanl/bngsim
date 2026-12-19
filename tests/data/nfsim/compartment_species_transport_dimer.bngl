@@ -1,0 +1,32 @@
+# bngsim GH #519 fixture (the compartment refusal): @PM:R.R -> @EM:R.R moves a
+# whole receptor dimer, which the pattern matches two ways. BioNetGen moves it
+# at ke, NFsim v2.0.2 at 2 ke: Rem 156 at t = 10 on BioNetGen's network
+# (network SSA, 40 runs; 400 (1 - exp(-0.5)) = 157), 255 on NFsim (z = 30).
+# bngsim refuses species transport on NFsim.
+begin model
+begin parameters
+ke 0.05
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+  EM 2 0.2 CP
+  EN 3 0.1 EM
+end compartments
+begin molecule types
+R(d)
+end molecule types
+begin seed species
+R(d!1)@PM.R(d!1)@PM 200
+R(d)@PM 100
+end seed species
+begin observables
+Molecules Rem R()@EM
+Molecules Rpm R()@PM
+end observables
+begin reaction rules
+@PM:R.R -> @EM:R.R ke
+end reaction rules
+end model
+writeXML()

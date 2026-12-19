@@ -1,0 +1,41 @@
+# bngsim GH #519 fixture (the compartment refusal): MoveConnected moves L from
+# EC to CP with what is joined to it through EC. Two L in EC joined only
+# through a receptor dimer on PM: BioNetGen moves one L, NFsim v2.0.2 moved both
+# (every molecule of the complex in EC). BothCP 2.9 at t = 2 on BioNetGen's
+# network (network SSA, 60 runs), 13.4 on NFsim (z = 23). bngsim refuses
+# MoveConnected on NFsim.
+begin model
+begin parameters
+kf 0.02
+kr 0.1
+kd 0.02
+kt 0.2
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+L(r)
+R(l,d)
+end molecule types
+begin seed species
+L(r)@EC 200
+R(l,d)@PM 120
+end seed species
+begin observables
+Molecules Lec L()@EC
+Molecules Lcp L()@CP
+Species Mixed L()@EC.L()@CP
+Species BothCP L()@CP.L()@CP
+Molecules RR R(d!1).R(d!1)
+end observables
+begin reaction rules
+L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+R(d)@PM + R(d)@PM <-> R(d!1)@PM.R(d!1)@PM kd, kr
+L(r!+)@EC -> L(r!+)@CP kt MoveConnected
+L(r!1)@CP.R(l!1)@PM -> L(r)@CP + R(l)@PM kr
+end reaction rules
+end model
+writeXML()

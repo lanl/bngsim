@@ -3,8 +3,9 @@
 # binding's rate by the volume of the compartment it happens in. NFsim v2.0.2
 # cannot apply that factor to a rule whose reactant compartments it has to work
 # out at each firing, so it refuses the rule at load ("wildcard reactant
-# compartments") unless every compartment has size 1. bngsim passes the refusal
-# on as an error.
+# compartments") unless every compartment has size 1. bngsim refuses the model
+# before NFsim loads it: a reactant that writes no compartment, where a size is
+# not 1.
 begin model
 begin parameters
   kd 0.05

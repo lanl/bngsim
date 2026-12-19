@@ -72,8 +72,11 @@ SEED = 1
 # run on NFsim: energy_arrhenius runs. 161 of 205 with compartment models run
 # (#519): the twelve fixtures the compartment refusal stopped run, and four of
 # the five fixtures added with the lift; NFsim refuses
-# compartment_wildcard_binding_sizes at load for its compartment sizes.
-FIXTURES_THAT_RUN = 161
+# compartment_wildcard_binding_sizes at load for its compartment sizes. 163 of
+# 214 with the shapes NFsim runs otherwise than BioNetGen refused before it
+# loads them: compartment_transport_bound (species transport) stops, and of the
+# nine fixtures added with those refusals, three run and six are refused.
+FIXTURES_THAT_RUN = 163
 
 
 def _observables(result) -> np.ndarray:

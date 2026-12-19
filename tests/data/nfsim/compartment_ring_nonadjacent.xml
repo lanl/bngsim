@@ -29,8 +29,8 @@
       </MoleculeType>
     </ListOfMoleculeTypes>
     <ListOfCompartments>
-      <compartment id="EC" spatialDimensions="3" size="2"/>
-      <compartment id="PM" spatialDimensions="2" size="0.5" outside="EC"/>
+      <compartment id="EC" spatialDimensions="3" size="1"/>
+      <compartment id="PM" spatialDimensions="2" size="1" outside="EC"/>
       <compartment id="CP" spatialDimensions="3" size="1" outside="PM"/>
     </ListOfCompartments>
     <ListOfSpecies>

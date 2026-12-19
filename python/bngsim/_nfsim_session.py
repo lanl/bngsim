@@ -25,6 +25,7 @@ from typing import NoReturn
 
 from bngsim._exceptions import (
     BngsimError,
+    NotSupportedError,
     ParameterError,
     SimulationError,
     SimulationTimeout,
@@ -194,6 +195,7 @@ class NfsimSession:
             declared_compartments,
             int_argument,
             refuse_context_tags,
+            refuse_nfsim_compartment_models,
             refuse_nfsim_rate_laws,
             refuse_nfsim_two_bonds,
             refuse_time_dependent_rate_laws,
@@ -204,7 +206,9 @@ class NfsimSession:
         refuse_nfsim_rate_laws(self._xml_path)
         refuse_context_tags(self._xml_path, "nfsim")
         refuse_nfsim_two_bonds(self._xml_path)
-        # A compartment model runs; a parameter write on one is refused (set_param).
+        refuse_nfsim_compartment_models(self._xml_path)
+        # A compartment model runs; a parameter write on one is refused
+        # (set_param), and so is an edit by species pattern (_refuse_species_edit).
         self._compartments = declared_compartments(self._xml_path)
         self._core = NfsimSimulator(self._xml_path)
         if molecule_limit is not None:
@@ -651,6 +655,7 @@ class NfsimSession:
         rule making the species does.
         """
         self._require_initialized()
+        self._refuse_species_edit("add_molecules")
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(
@@ -691,6 +696,7 @@ class NfsimSession:
             Current exact species count.
         """
         self._require_initialized()
+        self._refuse_species_edit("get_species_count")
         try:
             return self._core.get_species_count(pattern)
         except RuntimeError as e:
@@ -722,6 +728,7 @@ class NfsimSession:
         gives it (issue #2327).
         """
         self._require_initialized()
+        self._refuse_species_edit("add_species")
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
@@ -756,6 +763,7 @@ class NfsimSession:
         gives it (issue #2327).
         """
         self._require_initialized()
+        self._refuse_species_edit("remove_species")
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
@@ -778,6 +786,7 @@ class NfsimSession:
         gives it (issue #2327).
         """
         self._require_initialized()
+        self._refuse_species_edit("set_species_count")
         count = round_half_up(count)
         if count < 0:
             raise UsageError(f"count must be nonnegative, got {count}")
@@ -785,6 +794,24 @@ class NfsimSession:
             self._core.set_species_count(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"NFsim set_species_count failed: {e}") from e
+
+    def _refuse_species_edit(self, call: str) -> None:
+        """Refuse *call* on a compartment model: the session's species calls
+        read a pattern without its compartment, so a molecule they add sits in
+        no compartment and reacts with nothing, and a count or removal by a
+        pattern that names one (``@EC::L(r)``) takes every compartment."""
+        if not self._compartments:
+            return
+        raise NotSupportedError(
+            f"NfsimSession.{call} cannot edit a compartment model (compartments "
+            f"{', '.join(repr(c) for c in self._compartments)}): it reads a species "
+            "pattern without its compartment, so a molecule it adds is placed in no "
+            "compartment and reacts with nothing, and a count or removal by a pattern "
+            "that names one takes every compartment. get_molecule_count, "
+            "save_concentrations and restore_concentrations work; to start from other "
+            "counts, write them into the BNGL, or set them on the Model with "
+            "set_concentration and run Simulator(method='nf')."
+        )
 
     def get_parameter(self, name: str) -> float:
         """Evaluate and return a parameter value from the live session.

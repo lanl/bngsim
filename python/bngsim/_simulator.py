@@ -1719,6 +1719,7 @@ class Simulator:
                 declared_compartments,
                 int_argument,
                 refuse_context_tags,
+                refuse_nfsim_compartment_models,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
@@ -1730,6 +1731,7 @@ class Simulator:
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
             refuse_nfsim_two_bonds(xml_path)
+            refuse_nfsim_compartment_models(xml_path)
             # A compartment model runs; a run with a changed parameter is refused.
             self._xml_compartments = declared_compartments(xml_path)
             self._sim = NfsimSimulator(xml_path)
@@ -7075,8 +7077,9 @@ class Simulator:
 
         # NFsim on a compartment model takes no parameter write: a changed
         # parameter is refused here, before the start is reset, as its own error
-        # (Model.reset() leaves parameters as they are).
-        if self._method == "nfsim" and self._xml_compartments != []:
+        # (Model.reset() leaves parameters as they are). An XML that could not be
+        # read is refused in the run, where parameter_overrides() says so.
+        if self._method == "nfsim" and self._xml_compartments:
             from bngsim._network_free_checks import refuse_nfsim_compartment_param_writes
             from bngsim._network_free_params import parameter_overrides
 

@@ -1,13 +1,13 @@
-"""GH #519, #1067: NFsim runs a compartment model, and refuses a parameter write
-on one.
+"""GH #519, #1067: NFsim runs a compartment model in the shapes it runs as
+BioNetGen's network does, refuses the rest, and refuses a parameter write and an
+edit by species pattern on one.
 
 NFsim ran compartment models wrong with no error, so NfsimSession and
 Simulator(method='nf') refused every model that declares compartments. The
-vendored NFsim now carries upstream's fixes for every fault that refusal was
-kept for: the cases GH #1067 listed (RuleWorld/nfsim#106, #108, #109, #110),
-with NumberPerQuantityUnit written into the XML by BioNetGen 2.9.4
-(RuleWorld/bionetgen#348), and four faults found on 1c45c85 (RuleWorld/nfsim#184
-and #185, fixed in v2.0.2):
+vendored NFsim now carries upstream's fixes for the cases GH #1067 listed
+(RuleWorld/nfsim#106, #108, #109, #110), with NumberPerQuantityUnit written into
+the XML by BioNetGen 2.9.4 (RuleWorld/bionetgen#348), and four faults found on
+1c45c85 (RuleWorld/nfsim#184 and #185, fixed in v2.0.2):
 
 * a species-level compartment on a pattern (``@PM:L().R()``) was read as the
   compartment of every molecule, so on a complex that spans a membrane NFsim
@@ -24,14 +24,31 @@ v2.0.2 still joined two molecules whose compartments do not touch, where the
 species they sat in did: a molecule in CP inside a PM complex has the species
 compartment PM, which touches EC. bngsim/carry-bond-compartment-adjacency tests
 the two molecules of each bond a rule makes, a moved or created one where the
-rule places it (test_a_bond_joins_only_touching_compartments).
+rule places it, and each bond a moved molecule keeps
+(test_a_bond_joins_only_touching_compartments, test_a_move_keeps_no_bond_across).
+
+What v2.0.2 still runs otherwise than BioNetGen is refused before NFsim loads
+the model (_network_free_checks.refuse_nfsim_compartment_models; the fixtures'
+headers give both sides):
+
+* XML from a BioNetGen older than 2.9.4, which leaves NumberPerQuantityUnit out;
+* species transport, which NFsim fires once for each way the pattern matches
+  the species;
+* MoveConnected, under which NFsim moves every molecule of the complex in the
+  compartment;
+* an Arrhenius rule, whose volume factor NFsim leaves out on some paths;
+* a created molecule with no compartment written, bound to one the rule did not
+  create, which BioNetGen rejects;
+* a reactant of a rule with two or more that writes no compartment, or only a
+  volume where its species can be on a surface, unless every volume factor is
+  1: NFsim takes the factor from the compartments the pattern writes, BioNetGen
+  from the reactant species.
 
 A parameter write is refused on a compartment model: BioNetGen 2.9.5 writes
 each compartment's size into the XML as a number, so a write to the parameter a
 size was given by would leave the size, and every volume factor NFsim takes
-from it, where they were. NFsim itself refuses, at load, a binding rule that
-writes no compartment unless every compartment has size 1 and
-NumberPerQuantityUnit is unset or 1.
+from it, where they were. So is a session edit by species pattern, which reads
+the pattern without its compartment.
 """
 
 from __future__ import annotations
@@ -42,10 +59,12 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim import ParameterError, SimulationError
+from bngsim import ModelError, NotSupportedError, ParameterError
 from bngsim._network_free_checks import (
+    bionetgen_version,
     compartments,
     declared_compartments,
+    nfsim_compartment_faults,
     refuse_nfsim_compartment_param_writes,
 )
 
@@ -64,16 +83,17 @@ COMPARTMENT_MODELS = [
     "compartment_created_molecule.xml",
     "molecule_compartment_degradation.xml",
     "compartment_species_prefix.xml",
-    "compartment_transport_bound.xml",
     "compartment_npqu_zero_order.xml",
+    "compartment_npqu_bimolecular.xml",
     "compartment_synthesis_two_compartments.xml",
     "zero_order_switchable_rate_compartment.xml",
     "compartment_bond_adjacency.xml",
     "compartment_ring_nonadjacent.xml",
     "compartment_move_and_bind.xml",
+    "compartment_move_keeps_bond.xml",
     "compartment_create_bound.xml",
+    "compartment_crosslink_species_prefix.xml",
     "local_function_compartment_total.xml",
-    "compartment_test/simple_compartment_system.xml",
 ]
 
 
@@ -89,6 +109,7 @@ def _counts(name: str, seed: int, t_end: float) -> dict[str, float]:
 def test_a_compartment_model_runs(fixture):
     xml = DATA / fixture
     assert compartments(xml)
+    assert nfsim_compartment_faults(xml) == []
     with bngsim.NfsimSession(str(xml)) as s:
         s.initialize(seed=1)
         s.step_to(1.0)
@@ -103,9 +124,6 @@ def test_nfsim_runs_these_as_bng_does():
       ``@PM:L().R()`` and ``@PM:L()``, and 0 under ``@EC:L()``; NFsim counted
       0, 0 and 200, and ``@PM:L(r!1).R(l!1) -> ...`` never fired (LR 3.7 at
       t = 20 on BNG's network, 200 on NFsim).
-    * ``@PM:R() -> @EM:R()`` takes the bound L into EN (L in EN equals R in
-      EM), where NFsim left it in EC; BNG rejects ``Q()@PM -> Q()@EM`` for a Q
-      bound to K in EC (Q in EM stays 0), where NFsim moved it.
     * NumberPerQuantityUnit 3 leaves zero-order synthesis at its rate (A 100 at
       t = 10), where NFsim tripled it.
     * Zero-order synthesis into EC and CP runs with no volume (C 25), where
@@ -123,11 +141,6 @@ def test_nfsim_runs_these_as_bng_does():
     assert mean("compartment_species_prefix", "LR", 20.0) == pytest.approx(
         3.7, abs=5 * math.sqrt(3.7 / 3)
     )
-
-    for seed in (1, 2, 3):
-        moved = _counts("compartment_transport_bound", seed, 20.0)
-        assert moved["Len"] == moved["Rem"] > 0
-        assert moved["Qem"] == 0
 
     for name, obs, bng in (
         ("compartment_npqu_zero_order", "Aec", 100.0),
@@ -166,11 +179,12 @@ def test_a_species_level_compartment_on_an_observable_counts_that_species():
 
 # Each fixture: the observables BioNetGen holds at 0 (bonds between molecules in
 # compartments that do not touch), and one count with its value at t = 10 on
-# BioNetGen's network (network SSA, 200 runs). NFsim v2.0.2 made those bonds in
-# every run and missed the count (the fixtures' headers give both sides).
+# BioNetGen's network (network SSA, 200 runs; 400 for the ring). NFsim v2.0.2
+# made those bonds in every run and missed the count (the fixtures' headers give
+# both sides).
 BOND_MODELS = [
     ("compartment_bond_adjacency", ("Bad1", "Bad2"), "ACec", 50.06),
-    ("compartment_ring_nonadjacent", ("Bad1", "Bad2"), "ACring", 37.87),
+    ("compartment_ring_nonadjacent", ("Bad1", "Bad2"), "ACring", 39.51),
     ("compartment_move_and_bind", ("Bad",), "ABpm", 37.85),
     ("compartment_create_bound", ("ABec",), "ABpm", 13.04),
 ]
@@ -191,16 +205,125 @@ def test_a_bond_joins_only_touching_compartments(name, forbidden, obs, bng):
     assert mean == pytest.approx(bng, abs=5 * math.sqrt(bng / len(runs)))
 
 
-def test_a_bond_rule_that_writes_no_compartment_is_refused_unless_sizes_are_1():
-    """NFsim cannot give a binding rule that writes no compartment the volume
-    factor BioNetGen applies where a compartment's size is not 1, and refuses it
-    at load; bngsim passes the refusal on."""
-    xml = DATA / "compartment_wildcard_binding_sizes.xml"
-    with (
-        bngsim.NfsimSession(str(xml)) as s,
-        pytest.raises(SimulationError, match="wildcard reactant compartments"),
-    ):
+def test_a_move_keeps_no_bond_across():
+    """``L(r!+)@EC -> L(r!+)@CP`` on an L also bound to a second L in EC would
+    leave a bond between CP and EC, so BioNetGen makes no reaction for that
+    species: only the 100 L of L.R move, Lcp = 100 (1 - exp(-0.2 t)), and Bad
+    stays 0. NFsim v2.0.2 moved them all: Lcp 173 and Bad 86.5 at t = 10."""
+    runs = [_counts("compartment_move_keeps_bond", seed, 10.0) for seed in range(1, 21)]
+    assert all(run["Bad"] == 0 for run in runs), runs
+    p = 1.0 - math.exp(-2.0)
+    mean = float(np.mean([run["Lcp"] for run in runs]))
+    # Within 5 SE of the closed form over 20 runs, each count binomial.
+    assert mean == pytest.approx(100 * p, abs=5 * math.sqrt(100 * p * (1 - p) / len(runs)))
+
+
+def test_a_reactant_written_with_its_species_compartment_runs_as_bng_does():
+    """The control for the crosslink refused below: written with species
+    compartments (``@PM:L(r) + @PM:R(l)``), the second binding takes PM's area,
+    as BioNetGen's network does. Xlinked at t = 2 is 51.7 on BioNetGen's network
+    (network SSA, 2,000 runs, sd 4.0); written with ``L(r)@EC``, NFsim v2.0.2
+    gave 14.5."""
+    runs = [
+        _counts("compartment_crosslink_species_prefix", seed, 2.0)["Xlinked"]
+        for seed in range(1, 21)
+    ]
+    assert float(np.mean(runs)) == pytest.approx(51.74, abs=5 * 4.0 / math.sqrt(len(runs)))
+
+
+def test_number_per_quantity_unit_divides_a_binding():
+    """NumberPerQuantityUnit 10 in EC of size 2 divides kf by 20, as BioNetGen's
+    network does: AB 60.0 at t = 0.3 (network SSA, 1,000 runs, sd 3.5). The
+    same model's XML from BioNetGen 2.9.3, which leaves NumberPerQuantityUnit
+    out, bound ten times too fast on NFsim (AB 93.9) and is refused below."""
+    runs = [_counts("compartment_npqu_bimolecular", seed, 0.3)["AB"] for seed in range(1, 11)]
+    assert float(np.mean(runs)) == pytest.approx(60.03, abs=5 * 3.47 / math.sqrt(len(runs)))
+
+
+# Each fixture NFsim v2.0.2 runs otherwise than BioNetGen's network, and what
+# the refusal names (the fixtures' headers give both sides).
+REFUSED = [
+    ("compartment_npqu_bimolecular_bng293", r"XML that BioNetGen 2\.9\.3 wrote"),
+    ("compartment_test/simple_compartment_system", r"XML that BioNetGen 2\.1\.5 wrote"),
+    ("compartment_species_transport_dimer", r"rule '_R1' moves a whole species"),
+    ("compartment_transport_bound", r"moves a whole species"),
+    ("compartment_moveconnected_span", r"rule '_R3' moves a complex with MoveConnected"),
+    ("compartment_arrhenius_unwritten", r"rule '_R1' has an Arrhenius rate law"),
+    (
+        "compartment_created_unwritten_bound",
+        r"rule '_R1' creates molecule L bound to one it did not create",
+    ),
+    (
+        "compartment_crosslink_volume_pattern",
+        r"rule '_R1' writes only a volume for reactant 1, whose L can sit in a "
+        r"complex on a surface",
+    ),
+    ("compartment_wildcard_binding_sizes", r"writes no compartment for reactant 1"),
+]
+
+
+@pytest.mark.parametrize("name, why", REFUSED)
+def test_a_shape_nfsim_runs_otherwise_is_refused(name, why, simple_decay_net):
+    """Refused before NFsim loads the model, by the session and the Simulator,
+    as a ModelError that names the rule. On v2.0.2: the species transport moved
+    receptor dimers at twice BNG's rate (Rem 255 against 156 at t = 10),
+    MoveConnected moved both L of a complex BNG moves one of (BothCP 13.4
+    against 2.9), the Arrhenius rules ran without the volume (SAB 91 against 24),
+    the created L was placed where BNG makes no reaction (Ltot 31 against 0),
+    and the crosslink took EC's volume for a PM species (Xlinked 14.5 against
+    52.4)."""
+    xml = str(DATA / f"{name}.xml")
+    with pytest.raises(ModelError, match=why):
+        bngsim.NfsimSession(xml)
+    model = bngsim.Model.from_net(str(simple_decay_net))
+    with pytest.raises(ModelError, match=why):
+        bngsim.Simulator(model, method="nf", xml_path=xml)
+
+
+def test_the_version_is_read_from_bionetgens_stamp(tmp_path):
+    assert bionetgen_version(DATA / "compartment_npqu_bimolecular.xml") == (2, 9, 5)
+    assert bionetgen_version(DATA / "compartment_npqu_bimolecular_bng293.xml") == (2, 9, 3)
+    # XML written by hand or another tool carries no stamp: not refused for it.
+    assert bionetgen_version(DATA / "zero_order_switchable_rate_compartment.xml") is None
+    assert bionetgen_version(tmp_path / "missing.xml") is None
+
+
+def test_a_model_without_compartments_is_not_checked():
+    """Control: an Arrhenius rule outside a compartment model is NFsim's own
+    business (refuse_nfsim_rate_laws), not this check's."""
+    assert nfsim_compartment_faults(DATA / "energy_arrhenius.xml") == []
+
+
+SPECIES_EDITS = [
+    ("add_molecules", ("L", 5)),
+    ("add_species", ("L(r,r)", 5)),
+    ("remove_species", ("L(r,r)", 5)),
+    ("set_species_count", ("L(r,r)", 5)),
+    ("get_species_count", ("@EC::L(r,r)",)),
+]
+
+
+@pytest.mark.parametrize("call, args", SPECIES_EDITS)
+def test_the_session_refuses_an_edit_by_species_pattern(call, args):
+    """The session's species calls read the pattern without its compartment: a
+    molecule they added sat in no compartment and bound nothing, and
+    get_species_count("@EC::L(r)") counted every compartment. Refused; the
+    molecule count still reads."""
+    with bngsim.NfsimSession(str(DATA / "compartment_crosslink_species_prefix.xml")) as s:
         s.initialize(seed=1)
+        with pytest.raises(NotSupportedError, match=rf"NfsimSession\.{call} cannot edit"):
+            getattr(s, call)(*args)
+        assert s.get_molecule_count("L") == 150
+        s.step_to(0.5)
+
+
+def test_a_model_without_compartments_still_takes_a_species_edit():
+    """Control."""
+    with bngsim.NfsimSession(str(DATA / "simple_nfsim.xml")) as s:
+        s.initialize(seed=1)
+        before = s.get_molecule_count("X")
+        s.add_molecules("X", 3)
+        assert s.get_molecule_count("X") == before + 3
 
 
 WRITE_REFUSED = (
@@ -252,6 +375,7 @@ def test_an_xml_that_cannot_be_read_refuses_every_write(tmp_path):
     bad = tmp_path / "bad.xml"
     bad.write_text("<sbml><model>", encoding="utf-8")
     assert declared_compartments(bad) is None
+    assert nfsim_compartment_faults(bad) == []
     with pytest.raises(ParameterError, match=r"NFsim cannot take a new value of 'k'.*could not"):
         refuse_nfsim_compartment_param_writes(None, ["k"])
     refuse_nfsim_compartment_param_writes(None, [])

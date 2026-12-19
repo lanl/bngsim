@@ -3,8 +3,11 @@
 # @PM:R() -> @EM:R() moves the whole species, so BioNetGen takes L from EC into
 # EN, the side of EM that faces EC: L()@EN equals R()@EM at every time. R()@PM ->
 # R()@EM moves one molecule, and BioNetGen makes no reaction for a Q bound to K
-# in EC, which EM does not touch: Q()@EM stays 0. NFsim leaves L in EC (L@EN 0)
-# and moves the bound Q.
+# in EC, which EM does not touch: Q()@EM stays 0. NFsim on 1c45c85 left L in EC
+# (L@EN 0) and moved the bound Q. NFsim v2.0.2 runs this model as BioNetGen
+# does, but moves a species once for each way the pattern matches it
+# (compartment_species_transport_dimer.bngl), so bngsim refuses species
+# transport on NFsim.
 begin model
 begin parameters
   ke 0.3

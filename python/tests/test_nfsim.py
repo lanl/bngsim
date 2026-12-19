@@ -301,12 +301,22 @@ class TestNfsimMethod:
 
         assert result.n_species == 0
 
-    def test_compartment_xml_runs(self, dummy_model, nfsim_compartment_xml):
+    def test_compartment_xml_runs(self, dummy_model, data_dir):
         """GH #519: method='nfsim' runs a compartment model (it refused one
         until the vendored NFsim ran them as BioNetGen's network does)."""
-        sim = bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_compartment_xml))
+        xml = data_dir / "nfsim" / "compartment_bimolecular_size2.xml"
+        sim = bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(xml))
         result = sim.run(t_span=(0, 1), n_points=3, seed=42)
         assert np.all(np.isfinite(np.asarray(result.observables, dtype=float)))
+
+    def test_compartment_xml_from_an_old_bionetgen_is_refused(
+        self, dummy_model, nfsim_compartment_xml
+    ):
+        """BioNetGen older than 2.9.4 leaves NumberPerQuantityUnit out of the
+        XML, so a compartment model from it is refused (this one is from
+        2.1.5); the core still loads it below."""
+        with pytest.raises(bngsim.ModelError, match=r"BioNetGen 2\.1\.5 wrote"):
+            bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_compartment_xml))
 
     def test_compartment_xml_smoke(self, nfsim_compartment_xml):
         """cBNGL smoke test, through the core: the compartmental XML parses and
