@@ -21,6 +21,9 @@ collector takes a notice: a run's own notices go on its Result, and a notice
 of the call around it (a batch's warning about every row) goes on each Result
 the call returns. A collector is per thread, so a batch row run on a worker
 thread collects its own.
+
+A Simulator is built before any such call, and keeps what it said then with
+:func:`building`: each Result of its runs carries that too (issue #2410).
 """
 
 from __future__ import annotations
@@ -111,6 +114,11 @@ CODES: dict[str, str] = {
     ),
     "sens.chunk_split": (
         "A group of sensitivity columns failed together and each was solved on its own."
+    ),
+    "sens.crossing_jump_dropped": (
+        "The analytic sensitivity right-hand side was declined in a model with a condition "
+        "whose crossing time moves; CVODES' difference quotient, which carried the columns, "
+        "drops the jump at that crossing, so the columns can be wrong from it on."
     ),
     "sens.detection_failed": (
         "Finding the switch, event or state crossings a sensitivity depends on failed; "
@@ -253,6 +261,11 @@ ACTIONS: dict[str, str] = {
         "finite differences."
     ),
     "sens.chunk_split": "Nothing to fix: the columns stand, at more cost.",
+    "sens.crossing_jump_dropped": (
+        "Check the columns against a finite difference of the trajectory before relying "
+        "on them. The message names what declined the analytic right-hand side; where it "
+        "says that removing the decline restores the jump, remove it."
+    ),
     "sens.detection_failed": (
         "Check gradients across the model's switches and events by finite differences."
     ),
@@ -401,10 +414,19 @@ def warn(
     warnings.warn(message, category, stacklevel=level)
 
 
-def log(logger: logging.Logger, code: str, msg: str, *args: Any, emit: bool = True) -> None:
+def log(
+    logger: logging.Logger,
+    code: str,
+    msg: str,
+    *args: Any,
+    emit: bool = True,
+    record: bool = True,
+) -> None:
     """``logger.warning(msg, *args)``, after recording the notice; ``emit=False``
-    records without logging."""
-    note("log", code, (msg % args) if args else msg)
+    records without logging, and ``record=False`` logs a notice that another
+    site records."""
+    if record:
+        note("log", code, (msg % args) if args else msg)
     if emit:
         # The record names the line that logged, not this one.
         logger.warning(msg, *args, stacklevel=2)
@@ -416,6 +438,14 @@ def carry(exc: BaseException) -> None:
     notices would otherwise go with the error it discards."""
     for n in getattr(exc, "notices", ()):
         note(n["category"], n["code"], n["message"])
+
+
+def again(notes: Iterable[Notice]) -> None:
+    """Record *notes*, made and recorded before, with the call being made: a
+    notice of what each run stands on, which was said once, where that was
+    settled (issue #2410)."""
+    for n in notes:
+        note(n.category, n.code, n.message)
 
 
 def seen(code: str) -> bool:
@@ -482,6 +512,38 @@ def collected(fn: _F) -> _F:
             _collector.reset(token)
         if notes:
             attach(out, notes)
+        return out
+
+    WRAPPER_CODES.add(wrapper.__code__)  # type: ignore[attr-defined]
+    return wrapper  # type: ignore[return-value]
+
+
+def building(fn: _F) -> _F:
+    """Keep the notices each call of *fn*, a method that builds what its
+    object runs, gives on the object, as ``_built_notices``, for every Result
+    the object's runs return (issue #2410).
+
+    A Simulator is built once and run many times. What it says while it is
+    built (a compile that failed, a derivation cut by its budget, a setting it
+    could not read) is of each run on what it built, and no call that returns a
+    Result was being made to collect it. What a call that returns has said is
+    added to what the object keeps; a call that raises built nothing, and adds
+    nothing. Either way it is given to the collector around the call too, as it
+    was before, so a call that builds a Simulator and returns its run's Result
+    (``Result.rerun()``), or raises, still carries it."""
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        notes: list[Notice] = []
+        token = _collector.set(notes)
+        try:
+            out = fn(self, *args, **kwargs)
+        finally:
+            _collector.reset(token)
+            outer = _collector.get()
+            if outer is not None:
+                outer.extend(notes)
+        self._built_notices = unique((*getattr(self, "_built_notices", ()), *notes))
         return out
 
     WRAPPER_CODES.add(wrapper.__code__)  # type: ignore[attr-defined]

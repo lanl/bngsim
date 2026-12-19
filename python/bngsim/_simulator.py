@@ -58,6 +58,7 @@ from bngsim._codegen import (
     output_sens_support_of_artifact,
     prepare_model_codegen_artifact,
     read_sens_decline_note,
+    say_sens_decline,
 )
 from bngsim._describe import ode_refusals, steady_state_refusals
 from bngsim._error_codes import pass_argument, use_method, use_name
@@ -1446,6 +1447,12 @@ class Simulator:
         # Memoized: does the codegen artifact export bngsim_codegen_sens_rhs?
         # (issue #358 — decides the in-branch switch-time refusal narrowing)
         "_codegen_sens_rhs_available",
+        # Issue #2410 — memoized with it: the notice of why the artifact has no
+        # analytic sensitivity RHS, which each run on it carries.
+        "_sens_decline_notices_memo",
+        # Issue #2410 — what this Simulator said while it was built
+        # (_notices.building), which each Result of its runs carries.
+        "_built_notices",
         "_net_path",
         # JAX AD Jacobian support
         "_jax_jac_evaluator",
@@ -1463,12 +1470,19 @@ class Simulator:
         "_branch_scan_cache",
     )
 
+    #: Set by :func:`bngsim._notices.building` (issue #2410).
+    _built_notices: tuple[_notices.Notice, ...]
+
     def __new__(cls, *args: Any, switches: str = "live", **kwargs: Any) -> Simulator:
         # Issue #2052: switches="held" is a Simulator on the held engine.
         if cls is Simulator and switches == "held":
             cls = HeldSimulator
         return super().__new__(cls)
 
+    # Issue #2410: what is said while the Simulator is built goes on each of its
+    # runs. The wrapper is a frame between the caller and this one, so a warning
+    # here that names the caller's line counts it (stacklevel=3).
+    @_notices.building
     def __init__(
         self,
         model: Model,
@@ -1913,7 +1927,7 @@ class Simulator:
                 "Simulator(net_path=...) is deprecated and ignored: every backend, "
                 "jacobian='jax' included, reads the model it is given.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
 
         # ── Lazy analytical Functional Jacobian + large-model auto-codegen ────
@@ -2181,7 +2195,7 @@ class Simulator:
                 "to Python-C++ callback overhead per Jacobian "
                 "evaluation. Use jacobian='auto' for production. "
                 "jacobian='jax' is intended for AD research only.",
-                stacklevel=2,
+                stacklevel=3,
             )
             # Built from the model, whatever it was loaded from (#803 step 4); a
             # model the JAX RHS does not implement, or would misdescribe, is
@@ -2935,6 +2949,21 @@ class Simulator:
         # refusing a model the build actually admitted.
         if self._codegen_provides_sens_rhs() if analytic is None else analytic:
             return
+        try:
+            self._refuse_crossing_on_the_quotient(time_course, params, state_crossings, core)
+        except SensitivityUnsupportedError:
+            # Issue #2410: the refusal is of a run on code with no analytic
+            # sensitivity right-hand side, and says why that code has none. The
+            # build that declined it logged it once; a run that goes ahead notes
+            # it on its Result (_stamp), or on its error (_say_why_on_failure).
+            _notices.again(self._sens_decline_notices())
+            raise
+
+    def _refuse_crossing_on_the_quotient(
+        self, time_course: bool, params: Sequence[str] | None, state_crossings: bool, core
+    ) -> None:
+        """The refusals of :meth:`_raise_if_uncompensated_crossing_sensitivities`
+        for a run left on the difference quotient."""
         from bngsim._switch_sensitivity import model_uncompensated_crossing_reason
 
         kept = self._branch_scan_cache
@@ -3824,6 +3853,41 @@ class Simulator:
         self._codegen_sens_rhs_available: bool | None = available
         return available
 
+    def _sens_decline_of_artifact(self) -> str | None:
+        """Why the artifact this Simulator holds has no analytic sensitivity
+        RHS, as the record kept with it says, or ``None`` where none says
+        (:attr:`sens_rhs_decline_reason`, without asking whether the model is
+        still what the artifact was built for)."""
+        if self._codegen_so_path:
+            note = read_sens_decline_note(self._codegen_so_path)
+            if note is not None:
+                return note
+        return getattr(self._model, "_codegen_sens_decline", None)
+
+    def _sens_decline_notices(self) -> tuple[_notices.Notice, ...]:
+        """The notice of a run whose sensitivity columns CVODES' difference
+        quotient carried, saying why the artifact it ran has no analytic
+        sensitivity RHS (issue #2410), or none where it has one.
+
+        The build that declined logged it once, and a build is made once and
+        run many times: in the constructor, where nothing collects, or for
+        another Simulator on the same model, whose artifact this one takes up
+        without a build. So each run notes it again, from the record kept beside
+        the artifact (issue #438), which whatever resolved the artifact reads
+        alike. Memoized with :meth:`_codegen_provides_sens_rhs`."""
+        memo = getattr(self, "_sens_decline_notices_memo", None)
+        if memo is not None:
+            return memo
+        said: tuple[_notices.Notice, ...] = ()
+        if not self._codegen_provides_sens_rhs():
+            reason = self._sens_decline_of_artifact()
+            if reason is not None:
+                with _notices.collecting() as notes:
+                    say_sens_decline(reason, emit=False)
+                said = tuple(notes)
+        self._sens_decline_notices_memo: tuple[_notices.Notice, ...] | None = said
+        return said
+
     def _codegen_artifact_changed(self) -> None:
         """Forget what was memoized about the attached codegen artifact.
 
@@ -3842,6 +3906,7 @@ class Simulator:
         rebuild produces nothing.
         """
         self._codegen_sens_rhs_available = None
+        self._sens_decline_notices_memo = None
         # Issue #2225: the library held for the steady-state solves is the old
         # artifact's; let go of it, as a solve did at its end.
         self._ss_codegen_library = None
@@ -4112,6 +4177,10 @@ class Simulator:
             if watched:
                 opts.set_stall_watch_conditions(watched)
 
+    # Issue #2410: a build of the sensitivity code after construction (a method
+    # that takes sensitivity_params, a rebuild for the model as it is now) says
+    # what it says of the runs after it too, as the one in the constructor does.
+    @_notices.building
     def _auto_codegen_for_sensitivity(
         self, *, jit_backend: str, n_sens_dirs: int | None = None
     ) -> None:
@@ -4552,6 +4621,11 @@ class Simulator:
                     sensitivity_ic=list(self._sensitivity_ic) or None,
                     sensitivity_method=self._sensitivity_method,
                 )
+                # Issue #2410: its rows are runs of this Simulator's call, and
+                # carry what this one said when it was built.
+                runner._built_notices = _notices.unique(
+                    (*self._built_notices, *runner._built_notices)
+                )
                 # A clone carries the artifact the model holds, built for the
                 # batch's attachment, and a Simulator built on it takes it up;
                 # it is built again here for the clone's own.
@@ -4817,13 +4891,26 @@ class Simulator:
         ic_seed: dict[str, dict[str, float]] | None = None,
         model: Model | None = None,
     ) -> Result:
-        """Attach per-species V_c, stochastic seed and ∂x(0)/∂θ to *result*.
+        """Attach per-species V_c, stochastic seed and ∂x(0)/∂θ to *result*,
+        and the notices of the code it ran on.
 
         *model* is the model the result was integrated on, when that is not this
         Simulator's: a batch row runs on its own clone, whose compartment sizes
         the row may have written, and every report remap below reads them
         (issue #743).
         """
+        # Issue #2410: what was said while this Simulator was built is of each
+        # run on what it built, and a run whose columns CVODES' difference
+        # quotient carried says why. Each run's own notices follow, as the call
+        # that collects them adds them.
+        said = self._built_notices
+        if result.has_sensitivities or result.has_sensitivities_ic:
+            said = (*said, *self._sens_decline_notices())
+        else:
+            # What a build said of the sensitivity columns (a derivative it
+            # left out, a budget it ran past) is not of a run that computed none.
+            said = tuple(n for n in said if not n.code.startswith("sens."))
+        _notices.attach(result, list(said))
         vf = self._get_volume_factors(model)
         if vf:
             result._species_volume_factors = vf
@@ -4854,6 +4941,24 @@ class Simulator:
         result._ar_sens_map = ar_map
         result._ar_sens_blocked = ar_blocked
         return result
+
+    def _say_why_on_failure(
+        self, exc: BngsimError, sensitivities: bool | None = None
+    ) -> BngsimError:
+        """Put on *exc*, the error of a run that failed, why the code its
+        sensitivity columns ran on has no analytic sensitivity RHS, as
+        :meth:`_stamp` puts it on the Result of a run that returns (issue
+        #2410). On the error itself, not the call's notices: a batch's other
+        rows may run on other code. *sensitivities* says whether the run had
+        sensitivity columns; ``None``, as this Simulator's runs do. Returns
+        *exc*."""
+        if sensitivities is None:
+            sensitivities = self._method == "ode" and bool(
+                self._sensitivity_params or self._sensitivity_ic
+            )
+        if sensitivities:
+            exc._add_notices([n.as_dict() for n in self._sens_decline_notices()])
+        return exc
 
     # The maps besides _ar_report_map that the passes of _stamp read observable
     # or function columns through, to report a species (issue #2164). A pass
@@ -7423,7 +7528,7 @@ class Simulator:
                 core_result = self._sim.run(times, used_seed, timeout_seconds)
             else:
                 raise ValueError(f"Unknown method: {self._method}")
-        except _PASSED_THROUGH + _ONCE_PLAIN:
+        except _PASSED_THROUGH + _ONCE_PLAIN as e:
             # Already a typed bngsim exception (raised via the C++ translator)
             # — pass through unchanged so callers can classify wall-clock
             # terminations, and a refusal by name (#1313), distinctly from
@@ -7444,10 +7549,14 @@ class Simulator:
             # the other two did not. The solver's own refusal where the state
             # leaves a rate-law equality (issue #1279) arrives here typed too.
             self._undo_start_reset(undo_reset)
+            if isinstance(e, _PASSED_THROUGH):
+                self._say_why_on_failure(e)
             raise
         except RuntimeError as e:
             self._undo_start_reset(undo_reset)
-            raise SimulationError(f"Simulation failed: {e}{_tracking_hint(track_decades)}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Simulation failed: {e}{_tracking_hint(track_decades)}")
+            ) from e
         except BaseException:
             # A refusal of an argument read against the start (an atol of the
             # wrong length, issue #1701), or an interrupt.
@@ -9855,18 +9964,22 @@ class Simulator:
             # The solver's refusal partway, by type, and by row (issue #1435): it
             # can turn on the row's values, and a scan has to say which row. A
             # runtime_error said so as "Batch simulation N failed".
-            raise type(e)(f"run_batch row {index}: {e}") from None
+            raise self._say_why_on_failure(type(e)(f"run_batch row {index}: {e}")) from None
         except UsageError as e:
             if e.code != _SPAN_OUT_OF_REACH:
                 raise
             # Over (0, 3e306) a row at k = 1 returns and one at k = 1e-300 does
             # not: the row is named, as for a refusal partway (issue #1838).
             raise UsageError(f"run_batch row {index}: {e}", code=_SPAN_OUT_OF_REACH) from None
-        except _PASSED_THROUGH + _ONCE_PLAIN:
+        except _PASSED_THROUGH + _ONCE_PLAIN as e:
             # A timeout or a refusal is the row's, as it is from run().
+            if isinstance(e, _PASSED_THROUGH):
+                self._say_why_on_failure(e)
             raise
         except RuntimeError as e:
-            raise SimulationError(f"Batch simulation {index} failed: {e}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Batch simulation {index} failed: {e}")
+            ) from e
 
         result = Result(core_result)
         if self._method != "ode" or clone._core.events_draw:
@@ -10763,14 +10876,18 @@ class Simulator:
             # #1838), as run() passes it: wrapped below, it was a "Sensitivity
             # chunk failed" whose columns were retried and blamed on tolerance.
             raise
-        except SensitivityUnsupportedError:
+        except SensitivityUnsupportedError as e:
             # The solver's refusal of the model mid-run (issue #1279), typed as
             # one raised while the chunk sets up: no column runs alone either.
             _note_roundoff_steps_raised(sim, ts)
+            self._say_why_on_failure(e, sensitivities=True)
             raise
         except RuntimeError as e:
             _note_roundoff_steps_raised(sim, ts)
-            raise SimulationError(f"Sensitivity chunk failed (params={sens_params}): {e}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Sensitivity chunk failed (params={sens_params}): {e}"),
+                sensitivities=True,
+            ) from e
         # Recorded with the chunk, which holds its warnings; the stitched
         # result warns of them on the caller's thread (issue #1837).
         _say_roundoff_steps(core_result)
@@ -14470,11 +14587,7 @@ class Simulator:
         """
         if self.has_analytic_sens_rhs:
             return None
-        if self._codegen_so_path:
-            note = read_sens_decline_note(self._codegen_so_path)
-            if note is not None:
-                return note
-        return getattr(self._model, "_codegen_sens_decline", None)
+        return self._sens_decline_of_artifact()
 
     @property
     def current_time(self) -> float:

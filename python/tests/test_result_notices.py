@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import shutil
 import warnings
 from pathlib import Path
 
@@ -48,8 +49,10 @@ NOT_OF_A_RUN: dict[tuple[str, str], str] = {
     ("_result.py", "_identifiability_from_fim"): "reading a result's sensitivities",
     ("_sbml_loader.py", "*"): "an SBML or Antimony load",
     ("_simulator.py", "Simulator.__init__"): (
-        "building the Simulator: what it says then is not of any one run, and its "
-        "SSA validation reads the state at construction, not a run's start. A "
+        "building the Simulator: a deprecated argument and the cost of "
+        "jacobian='jax' are of the call, not of any one run, and its SSA validation "
+        "reads the state at construction, not a run's start. What it says through "
+        "_notices is kept for each of its runs (issue #2410). A "
         "sensitivity run_batch builds one for rows of another attachment inside the "
         "call; what that says of the call's arguments was said when this one was built"
     ),
@@ -544,3 +547,371 @@ def test_a_failed_chunks_notices_reach_the_recovered_result(
         t_span=(0, 1), n_points=3, params=["kf", "A0"], chunk_size=2, n_workers=n_workers
     )
     assert "noted by the failed chunk" in [n["message"] for n in r.notices]
+
+
+# ─── Issue #2410: what a Simulator says while it is built ─────────────────
+#
+# Simulator() compiles a model's code, and on that model's first build says
+# why the analytic sensitivity right-hand side was declined. No call was
+# collecting then, so no Result carried it, and a second Simulator on the
+# compiled model said nothing at all.
+
+_CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
+
+# The issue's model. W's rate law reads a step table at t = 3; Y's switches on
+# at t = tau. With tau = 3 the two coincide, the crossing time moves with tau,
+# and the right-hand side bngsim declines leaves CVODES' difference quotient
+# to integrate straight through the jump (issue #1797).
+MOVING_CROSSING = """\
+begin parameters
+    1 a 2
+    2 k 0.5
+    3 q 0.7
+    4 tau 3.0
+end parameters
+begin functions
+    1 tf() tfun([0,3],[0,1],time(),method=>"step")
+    2 fY() if(time()>=tau,k*Xo,0)
+    3 fW() q*Xo*tf()
+    4 fX() a
+end functions
+begin species
+    1 X() 0
+    2 Y() 0
+    3 W() 0
+end species
+begin reactions
+    1 0 1 fX
+    2 0 2 fY
+    3 0 3 fW
+end reactions
+begin groups
+    1 Xo 1
+end groups
+"""
+
+# |I - thresh| written with clamp() over a parameter bound, which bngsim does
+# not differentiate: the decline is slow, not wrong (issue #438).
+SMOOTH_DECLINE = """\
+begin parameters
+    1 beta 0.002
+    2 gamma 0.15
+    3 thresh 40.0
+    4 big 1e300
+end parameters
+begin functions
+    1 betaI() beta*(clamp(0,I-thresh,big)+clamp(0,thresh-I,big))*I
+end functions
+begin species
+    1 Sus() 1000
+    2 Inf() 1
+    3 Rec() 0
+end species
+begin reactions
+    1 1 2 betaI
+    2 2 3 gamma
+end reactions
+begin groups
+    1 I 2
+end groups
+"""
+
+
+@pytest.fixture
+def cold_codegen_cache(tmp_path: Path, monkeypatch) -> Path:
+    """A codegen cache of the test's own, so the first Simulator compiles."""
+    import bngsim._codegen as cg
+
+    d = tmp_path / "codegen-cache"
+    d.mkdir()
+    monkeypatch.setattr(cg, "CACHE_DIR", d)
+    return d
+
+
+def _declines_logged(caplog) -> list[str]:
+    return [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Forward sensitivity:")
+    ]
+
+
+@needs_cc
+def test_each_run_on_a_declined_build_says_its_columns_may_be_wrong(
+    tmp_path: Path, cold_codegen_cache, caplog
+) -> None:
+    model = _net(tmp_path, "crossing.net", MOVING_CROSSING)
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        sim = Simulator(model, sensitivity_params=["tau"])
+        runs = []
+        for _ in range(2):
+            model.reset()
+            runs.append(sim.run(t_span=(0, 7.5), n_points=16))
+        # A second Simulator on the compiled model builds nothing and logs
+        # nothing; its runs are on the same declined code all the same.
+        again = Simulator(model, sensitivity_params=["tau"])
+        model.reset()
+        runs.append(again.run(t_span=(0, 7.5), n_points=16))
+    assert sim.sens_rhs_decline_reason is not None
+    # Logged once, where the build declined, not again for each run.
+    assert len(_declines_logged(caplog)) == 1
+    for r in runs:
+        assert r.has_sensitivities
+        (notice,) = r.notices
+        assert notice["code"] == "sens.crossing_jump_dropped"
+        assert notice["category"] == "log"
+        assert notice["message"] == _declines_logged(caplog)[0]
+
+
+@needs_cc
+def test_every_route_to_a_run_on_a_declined_build_says_so(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "crossing.net", MOVING_CROSSING)
+    sim = Simulator(model, sensitivity_params=["tau"])
+    rows = sim.run_batch(t_span=(0, 7.5), n_points=8, params=[{"k": 0.4}, {"k": 0.6}])
+    assert [_codes(r) for r in rows] == [["sens.crossing_jump_dropped"]] * 2
+    model.reset()
+    assert _codes(sim.run_until(3.0)) == ["sens.crossing_jump_dropped"]
+    # A plain Simulator on a model of its own builds plain code, and its
+    # sensitivity call builds the declined code after it: each Result that
+    # call returns says so, chunked or not.
+    other = _net(tmp_path, "crossing-again.net", MOVING_CROSSING)
+    plain = Simulator(other)
+    for chunk_size in (2, 1):
+        other.reset()
+        r = plain.compute_all_sensitivities(
+            t_span=(0, 7.5), n_points=8, params=["tau", "k"], chunk_size=chunk_size
+        )
+        assert _codes(r) == ["sens.crossing_jump_dropped"]
+    # A run without sensitivities, on that same code, computes no columns to
+    # be wrong.
+    other.reset()
+    assert _codes(plain.run(t_span=(0, 7.5), n_points=8)) == []
+
+
+@needs_cc
+def test_a_smooth_decline_says_it_is_slow_not_wrong(tmp_path: Path, cold_codegen_cache) -> None:
+    model = _net(tmp_path, "smooth.net", SMOOTH_DECLINE)
+    sim = Simulator(model, sensitivity_params=["beta"])
+    first = sim.run(t_span=(0, 10), n_points=5)
+    model.reset()
+    second = Simulator(model, sensitivity_params=["beta"]).run(t_span=(0, 10), n_points=5)
+    assert _codes(first) == _codes(second) == ["sens.rhs_difference_quotient"]
+    assert "finite difference" in _notices.ACTIONS["sens.crossing_jump_dropped"]
+    assert "finite difference" not in _notices.ACTIONS["sens.rhs_difference_quotient"]
+
+
+@needs_cc
+def test_a_run_on_an_analytic_right_hand_side_says_nothing_of_it(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "ab.net", AB)
+    sim = Simulator(model, sensitivity_params=["kf"])
+    assert sim.has_analytic_sens_rhs
+    r = sim.run(t_span=(0, 1), n_points=3)
+    assert r.has_sensitivities
+    assert r.notices == []
+
+
+# mratio() has no closed-form derivative in its first argument, so while k2
+# is attached to k1 the analytic right-hand side is declined. Pinned, k2 is a
+# number, and the code built again has one.
+DERIVED_DECLINE = """\
+begin parameters
+    1 k1 1
+    2 k2 mratio(k1,2,0.5)+1
+end parameters
+begin species
+    1 A() 10
+    2 B() 0
+end species
+begin reactions
+    1 1 2 k2
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+
+
+@needs_cc
+def test_a_run_on_code_built_again_says_what_that_code_says(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "derived.net", DERIVED_DECLINE)
+    sim = Simulator(model, sensitivity_params=["k1"])
+    assert _codes(sim.run(t_span=(0, 1), n_points=3)) == ["sens.rhs_difference_quotient"]
+    model.reset()
+    model.set_param("k2", 5.0)
+    model.reset()
+    second = sim.run(t_span=(0, 1), n_points=3)
+    assert sim.has_analytic_sens_rhs
+    assert second.notices == []
+
+
+@needs_cc
+def test_a_notice_given_while_the_sensitivity_code_is_built_later_is_on_later_runs(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """compute_all_sensitivities builds the sensitivity code a plain Simulator
+    did not have. What that build says is of every run on the code after it."""
+    model = _net(tmp_path, "ab.net", AB)
+    sim = Simulator(model)
+    real = simulator_module.prepare_model_codegen_artifact
+
+    def noisy(*args, **kwargs):
+        _notices.note("log", "codegen.toolchain", "said while the code was built")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(simulator_module, "prepare_model_codegen_artifact", noisy)
+    r = sim.compute_all_sensitivities(t_span=(0, 1), n_points=3, params=["kf"])
+    monkeypatch.setattr(simulator_module, "prepare_model_codegen_artifact", real)
+    model.reset()
+    later = sim.run(t_span=(0, 1), n_points=3)
+    for result in (r, later):
+        assert [n["message"] for n in result.notices] == ["said while the code was built"]
+
+
+# Two functional rate laws, for a derivation budget to run out over.
+TWO_LAWS = """\
+begin parameters
+    1 kf 0.5
+    2 A0 10
+end parameters
+begin functions
+    1 f1() kf*Atot
+    2 f2() kf/(1+Atot)
+end functions
+begin species
+    1 A() A0
+    2 B() 0
+end species
+begin reactions
+    1 1 2 f1
+    2 2 1 f2
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+
+
+@needs_cc
+def test_what_a_build_says_of_the_columns_is_not_on_a_run_without_them(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """compute_all_sensitivities builds the sensitivity code, and its
+    derivation runs past its budget. A plain run on that code afterwards
+    computed no columns for the budget to have cut."""
+    monkeypatch.setenv("BNGSIM_SENS_DERIV_BUDGET_S", "1e-9")
+    model = _net(tmp_path, "two.net", TWO_LAWS)
+    sim = Simulator(model)
+    r = sim.compute_all_sensitivities(t_span=(0, 10), n_points=5, params=["kf"])
+    assert "sens.output_budget" in _codes(r)
+    model.reset()
+    assert _codes(sim.run(t_span=(0, 10), n_points=5)) == []
+
+
+@needs_cc
+def test_a_batch_row_run_on_code_of_its_own_carries_what_the_simulator_said(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """A row that pins a derived parameter runs on code built for it, by a
+    Simulator run_batch builds inside the call. It is still a row of this
+    Simulator's call: it carries what this one said when it was built, and,
+    its code having the analytic right-hand side, no decline."""
+    monkeypatch.setenv("BNGSIM_SPARSE_LU_FILL_MAX", "two")
+    monkeypatch.setattr(simulator_module, "_LU_FILL_SETTINGS_WARNED", set())
+    model = _net(tmp_path, "derived.net", DERIVED_DECLINE)
+    sim = Simulator(model, sensitivity_params=["k1"])
+    rows = sim.run_batch(t_span=(0, 1), n_points=3, params=[{"k1": 1.5}, {"k2": 5.0}, {"k1": 1.7}])
+    declined = ["config.ignored_setting", "sens.rhs_difference_quotient"]
+    assert [_codes(r) for r in rows] == [declined, ["config.ignored_setting"], declined]
+
+
+# A condition on the state in a model whose analytic right-hand side is
+# declined: on the difference quotient, a sensitivity run is refused.
+STATE_CONDITION = SMOOTH_DECLINE.replace(
+    "end functions", "    2 g() if(I>50,gamma,gamma/2)\nend functions"
+).replace("    2 2 3 gamma", "    2 2 3 g")
+
+
+@needs_cc
+def test_a_refused_sensitivity_run_says_why_its_code_has_no_analytic_columns(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "refused.net", STATE_CONDITION)
+    with pytest.raises(bngsim.SensitivityUnsupportedError) as built_in_the_call:
+        Simulator(model).compute_all_sensitivities(t_span=(0, 10), n_points=8, params=["beta"])
+    model.reset()
+    sim = Simulator(model, sensitivity_params=["beta"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError) as built_before:
+        sim.run(t_span=(0, 10), n_points=8)
+    for refusal in (built_in_the_call.value, built_before.value):
+        assert [n["code"] for n in refusal.notices] == ["sens.crossing_jump_dropped"]
+
+
+# The declined model with a law that blows Inf up within the span: CVODE fails.
+BLOWS_UP = SMOOTH_DECLINE.replace("end functions", "    2 bl() I*I\nend functions").replace(
+    "end reactions", "    3 2 2,2 bl\nend reactions"
+)
+
+
+@needs_cc
+def test_a_failed_sensitivity_run_says_why_its_code_has_no_analytic_columns(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "blows-up.net", BLOWS_UP)
+    with pytest.raises(bngsim.SimulationError) as built_in_the_call:
+        Simulator(model).compute_all_sensitivities(t_span=(0, 1000), n_points=8, params=["beta"])
+    model.reset()
+    sim = Simulator(model, sensitivity_params=["beta"])
+    with pytest.raises(bngsim.SimulationError) as built_before:
+        sim.run(t_span=(0, 1000), n_points=8)
+    model.reset()
+    with pytest.raises(bngsim.SimulationError) as a_row:
+        sim.run_batch(t_span=(0, 1000), n_points=8, params=[{"gamma": 0.2}])
+    for failure in (built_in_the_call.value, built_before.value, a_row.value):
+        codes = [n["code"] for n in failure.notices]
+        assert codes.count("sens.rhs_difference_quotient") == 1, codes
+    # A run without sensitivities on the same code fails without it.
+    model.reset()
+    with pytest.raises(bngsim.SimulationError) as plain:
+        Simulator(model).run(t_span=(0, 1000), n_points=8)
+    assert not [n for n in plain.value.notices if n["code"].startswith("sens.")]
+
+
+def test_a_notice_given_while_a_simulator_is_built_is_on_each_of_its_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Building checks BNGSIM_SPARSE_LU_FILL_MAX and says once a value that it
+    ignores it. Every run of that Simulator ran with the setting ignored."""
+    monkeypatch.setenv("BNGSIM_SPARSE_LU_FILL_MAX", "two")
+    monkeypatch.setattr(simulator_module, "_LU_FILL_SETTINGS_WARNED", set())
+    sim = Simulator(_net(tmp_path, "ab.net", AB))
+    first = sim.run(t_span=(0, 1), n_points=2, start="initial")
+    second = sim.run(t_span=(0, 1), n_points=2, start="initial")
+    sim.model.reset()
+    rows = sim.run_batch(t_span=(0, 1), n_points=2, params=[{"kf": 0.1}, {"kf": 0.2}])
+    for r in (first, second, *rows):
+        assert _codes(r) == ["config.ignored_setting"]
+    assert "BNGSIM_SPARSE_LU_FILL_MAX='two'" in first.notices[0]["message"]
+
+
+def test_a_notice_given_while_building_also_reaches_the_call_around_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BNGSIM_SPARSE_LU_FILL_MAX", "two")
+    monkeypatch.setattr(simulator_module, "_LU_FILL_SETTINGS_WARNED", set())
+    with _notices.collecting() as around:
+        Simulator(_net(tmp_path, "ab.net", AB))
+    assert [n.code for n in around] == ["config.ignored_setting"]
+
+
+def test_a_deprecated_argument_still_names_the_callers_line(tmp_path: Path) -> None:
+    """Keeping what construction says wraps __init__ in a frame of its own;
+    its warnings still name the line that called Simulator()."""
+    model = _net(tmp_path, "ab.net", AB)
+    with pytest.warns(DeprecationWarning, match="net_path") as shown:
+        Simulator(model, net_path=str(tmp_path / "ab.net"))
+    assert [w.filename for w in shown if w.category is DeprecationWarning] == [__file__]

@@ -1147,8 +1147,9 @@ class Result:
     @property
     def notices(self) -> list[dict[str, str]]:
         """Every warning, fallback and solver complaint of the call that made
-        this result, each once (issue #1703): the run's own in the order it
-        gave them, then those of the call around it (a batch's, a scan's, a
+        this result, each once (issue #1703): what the :class:`Simulator` that
+        ran it said when it was built, then the run's own in the order it gave
+        them, then those of the call around it (a batch's, a scan's, a
         ``run_until`` step's).
 
         Each is a dict: ``category``, the warning's class name
@@ -1164,14 +1165,23 @@ class Result:
         about some of them (a row whose species stay below the tolerance) on
         those alone.
 
-        Not here: what the :class:`Simulator` said when it was built (its SSA
-        validation, a compiler it could not use), which :attr:`record`'s
-        ``backend`` reflects; what a protocol says of its actions as it reads
-        them; and the lines SUNDIALS writes to standard error itself. An empty
-        list is a run that warned of nothing else. The error-code reference
-        page lists every notice code with what to do about it, and a run that
-        raises keeps its notices on the error, as :attr:`BngsimError.notices
-        <bngsim.BngsimError.notices>`.
+        What a Simulator said when it was built (a compiler it could not use,
+        a setting it ignores) is on each result of its runs, and what it said
+        of the sensitivity columns on each result that has them (issue #2410).
+        A result with sensitivities also says why the code it ran on has no
+        analytic sensitivity right-hand side, where it has none, though that
+        was said once, when the code was compiled:
+        ``sens.rhs_difference_quotient``, or ``sens.crossing_jump_dropped``
+        where the columns can be wrong. The error of such a run that is refused
+        or fails says it too.
+
+        Not here: the Simulator's SSA validation, which reads the state when
+        it is built, not a run's start; what a protocol says of its actions as
+        it reads them; and the lines SUNDIALS writes to standard error itself.
+        An empty list is a run that warned of nothing else. The error-code
+        reference page lists every notice code with what to do about it, and a
+        run that raises keeps its notices on the error, as
+        :attr:`BngsimError.notices <bngsim.BngsimError.notices>`.
         """
         return [n.as_dict() for n in self._notices]
 
