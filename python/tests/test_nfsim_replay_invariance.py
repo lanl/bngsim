@@ -66,8 +66,9 @@ SEED = 1
 # local function read over a complex, which runs. 138 of 194 with the fixture for
 # a population no seed species lists, which runs. 140 of 196 with the fixtures for
 # a population nothing seeds or makes and for one that pairs with itself, which
-# run.
-FIXTURES_THAT_RUN = 140
+# run. 143 of 199 with the three fixtures for a reactant a rule does not change
+# under block_same_complex_binding=False, which run.
+FIXTURES_THAT_RUN = 143
 
 
 def _observables(result) -> np.ndarray:
