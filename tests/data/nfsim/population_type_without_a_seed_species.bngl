@@ -4,15 +4,19 @@
 # PN are seeded and QN is not. The three E turn each PN into a QN at rate kf
 # and back at rate kb, each unit on its own, so a unit is PN at time t with
 # probability (kb + kf exp(-(kf + kb) nE t)) / (kf + kb), with nE = 3, and the
-# PN count is binomial. BioNetGen's network starts QN at 0.
+# PN count is binomial. The E also make RN, which no seed species lists and
+# no rule consumes, at rate kr each, so the RN count is Poisson with mean
+# kr nE t. BioNetGen's network starts QN and RN at 0.
 begin model
 begin parameters
   kf  0.05
   kb  0.02
+  kr  0.1
 end parameters
 begin molecule types
   PN()  population
   QN()  population
+  RN()  population
   E(s)
 end molecule types
 begin seed species
@@ -22,10 +26,13 @@ end seed species
 begin observables
   Molecules Pop PN()
   Molecules Qop QN()
+  Species Qsp QN()
+  Molecules Rop RN()
 end observables
 begin reaction rules
   PN() + E(s) -> QN() + E(s)  kf
   QN() + E(s) -> PN() + E(s)  kb
+  E(s) -> E(s) + RN()  kr
 end reaction rules
 end model
 

@@ -5,6 +5,7 @@
     <ListOfParameters>
       <Parameter id="kf" type="Constant" value="0.05" expr="0.05"/>
       <Parameter id="kb" type="Constant" value="0.02" expr="0.02"/>
+      <Parameter id="kr" type="Constant" value="0.1" expr="0.1"/>
     </ListOfParameters>
     <ListOfMoleculeTypes>
       <MoleculeType id="E">
@@ -14,6 +15,7 @@
       </MoleculeType>
       <MoleculeType id="PN" population="1"/>
       <MoleculeType id="QN" population="1"/>
+      <MoleculeType id="RN" population="1"/>
     </ListOfMoleculeTypes>
     <ListOfCompartments>
     </ListOfCompartments>
@@ -130,6 +132,47 @@
           <Delete id="RR2_RP1" DeleteMolecules="0"/>
         </ListOfOperations>
       </ReactionRule>
+      <ReactionRule id="RR3" name="_R3" symmetry_factor="1">
+        <ListOfReactantPatterns>
+          <ReactantPattern id="RR3_RP1">
+            <ListOfMolecules>
+              <Molecule id="RR3_RP1_M1" name="E">
+                <ListOfComponents>
+                  <Component id="RR3_RP1_M1_C1" name="s" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ReactantPattern>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR3_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR3_PP1_M1" name="E">
+                <ListOfComponents>
+                  <Component id="RR3_PP1_M1_C1" name="s" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </ProductPattern>
+          <ProductPattern id="RR3_PP2">
+            <ListOfMolecules>
+              <Molecule id="RR3_PP2_M1" name="RN"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR3_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="kr"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+          <MapItem sourceID="RR3_RP1_M1" targetID="RR3_PP1_M1"/>
+          <MapItem sourceID="RR3_RP1_M1_C1" targetID="RR3_PP1_M1_C1"/>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR3_PP2_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
     </ListOfReactionRules>
     <ListOfObservables>
       <Observable id="O1" name="Pop" type="Molecules" output="1">
@@ -146,6 +189,24 @@
           <Pattern id="O2_P1" automorphisms="1">
             <ListOfMolecules>
               <Molecule id="O2_P1_M1" name="QN"/>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O3" name="Qsp" type="Species" output="1">
+        <ListOfPatterns>
+          <Pattern id="O3_P1" matchOnce="1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O3_P1_M1" name="QN"/>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O4" name="Rop" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O4_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O4_P1_M1" name="RN"/>
             </ListOfMolecules>
           </Pattern>
         </ListOfPatterns>
