@@ -114,6 +114,10 @@ TOL = {
 # so they were removed. mlnr, whose ten replicates take about 1,170 s (bngsim
 # 667 s, NFsim 499 s on an M-series Mac under load), timed out at 300 s in
 # 0.17.0's sweep for that reason. An entry here must be above the default.
+# An explicit --timeout replaces every entry (bng_stoch_run.py drops the job
+# overrides when one is given), and the nightly passes --timeout 1800, so an
+# entry raises the cap of a run without --timeout, such as a re-measurement,
+# and not the nightly's.
 TIMEOUT: dict[str, tuple[float, str]] = {
     "ERK_model.bngl": (
         5400.0,
