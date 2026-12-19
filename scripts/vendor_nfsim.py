@@ -869,13 +869,15 @@ CARRY_QUEUE = (
             "touches EC, so a binding rule that writes no compartment bound it to a "
             "molecule in EC, a reaction BioNetGen's network does not have (z = -35 on A-C "
             "bonds within EC), and the same held where the rule moves or creates the "
-            "molecule it binds. The carry tests the two molecules of each bond, where the "
-            "rule places them. Keep it until upstream tests bonds the same way."
+            "molecule it binds. A rule that moved a molecule also kept its other bonds "
+            "wherever they then led (z = 190). The carry tests the two molecules of each "
+            "bond a rule makes or keeps, where the rule leaves them. Keep it until upstream "
+            "tests bonds the same way."
         ),
         "commits": [
             {
-                "commit": "c862613d2ac960580760500dcbebb2102a7217d8",
-                "summary": "bngsim: bind two molecules only where their compartments touch",
+                "commit": "8f75a5d45f7d543be772a9447e05564ce80a5ea3",
+                "summary": "bngsim: keep every bond between compartments that touch",
             },
         ],
     },

@@ -1314,6 +1314,15 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
 				if (brokenSites.count(std::make_pair(cur, ci))) continue;
 				if (!cur->isBindingSiteBonded(ci)) continue;
 				Molecule *partner = cur->getBondedMolecule(ci);
+				// bngsim: a bond the rule keeps must join touching compartments too,
+				// each molecule where the rule leaves it; BioNetGen rejects the
+				// product otherwise (the complex test below passes a molecule
+				// moved from EC to CP that stays bound to one in EC beside PM).
+				if (partner && !deletedMols.count(partner) && c != NULL) {
+					auto pit = postComp.find(partner);
+					Compartment *pc = (pit != postComp.end()) ? pit->second : partner->getCompartment();
+					if (pc != NULL && !c->adjacent(pc)) return false;
+				}
 				if (partner && !deletedMols.count(partner) && checked.insert(partner).second) {
 					queue.push_back(partner);
 				}
