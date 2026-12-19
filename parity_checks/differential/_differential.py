@@ -2055,6 +2055,40 @@ def checks_for(job: Job, checks=CHECKS) -> tuple[str, ...]:
     return tuple(c for c in checks if c not in SSA_CHECKS + NF_CHECKS)
 
 
+def _ssa_replicate(job: Job, compiled: bool, seed: int):
+    """One replicate over ``job``'s grid, run a sample interval at a time from
+    where the last stopped, the interval ``i`` at seed ``seed * 1_000_003 + i``
+    (the same on both sides, so equal propensities give equal draws). Returns
+    the species at each sample time (``None`` for a replicate left out), the
+    propensity backend, the firings so far, and whether the clock stopped it.
+    A replicate is left out once it has fired more than
+    ``SSA_REPLICATE_MAX_FIRINGS``, or once one interval runs past
+    ``SSA_REPLICATE_TIMEOUT``, where the count is never looked at."""
+    import bngsim
+
+    kw = {} if compiled else {"codegen": False}
+    sim = bngsim.Simulator(load(job.path), method="ssa", **kw)
+    times = np.linspace(job.t_start, job.t_end, job.n_points)
+    rows, fired, backend = [], 0, None
+    for i in range(len(times) - 1):
+        try:
+            r = sim.run(
+                t_span=(float(times[i]), float(times[i + 1])),
+                n_points=2,
+                seed=seed * 1_000_003 + i,
+                timeout=SSA_REPLICATE_TIMEOUT,
+            )
+        except bngsim.SimulationTimeout:
+            return None, backend, fired, True
+        species = np.asarray(r.species, dtype=float)
+        rows.extend(species if i == 0 else species[1:])
+        backend = r.ssa_diagnostics.get("propensity_backend", "unknown")
+        fired += int(r.solver_stats.get("n_steps", 0))
+        if fired > SSA_REPLICATE_MAX_FIRINGS:
+            return None, backend, fired, False
+    return np.asarray(rows), backend, fired, False
+
+
 def _ssa_runs(
     job: Job,
     compiled: bool,
@@ -2062,38 +2096,34 @@ def _ssa_runs(
     *,
     seeds=None,
     give_up: int | None = None,
-) -> tuple[list[np.ndarray], set[str], list[int], list[int]]:
-    """SSA replicates at ``seeds`` (``n``, or ``job.n_rep``, of them from
-    ``job.seed`` on): the species trajectories of those that finish, the
-    propensity backends they report, each one's firings, and the seeds that
-    ran past ``SSA_REPLICATE_TIMEOUT``, which have no trajectory. ``give_up``
-    stops at that many such seeds. ``compiled`` is the default Simulator
-    (``codegen=True`` is refused for SSA: the default builds cc, or mir, where
-    a compiler is), the other ``codegen=False``."""
-    import bngsim
-
+    give_up_clocked: int | None = None,
+) -> tuple[list[np.ndarray], set[str], list[int], list[int], list[int]]:
+    """Replicates (``_ssa_replicate``) at ``seeds`` (``n``, or ``job.n_rep``,
+    of them from ``job.seed`` on): the species trajectories of those kept, the
+    propensity backends reported, each kept one's firings, the seeds left out,
+    and those of them the clock stopped. It stops at ``give_up`` seeds left
+    out, or ``give_up_clocked`` stopped by the clock. ``compiled`` is the
+    default Simulator (``codegen=True`` is refused for SSA: the default builds
+    cc, or mir, where a compiler is), the other ``codegen=False``."""
     if seeds is None:
         seeds = range(job.seed, job.seed + (job.n_rep if n is None else n))
-    out, backends, fired, over = [], set(), [], []
+    out, backends, fired, over, clocked = [], set(), [], [], []
     for seed in seeds:
-        kw = {} if compiled else {"codegen": False}
-        sim = bngsim.Simulator(load(job.path), method="ssa", **kw)
-        try:
-            r = sim.run(
-                t_span=(job.t_start, job.t_end),
-                n_points=job.n_points,
-                seed=seed,
-                timeout=SSA_REPLICATE_TIMEOUT,
-            )
-        except bngsim.SimulationTimeout:
+        traj, backend, count, clock = _ssa_replicate(job, compiled, seed)
+        if backend is not None:
+            backends.add(backend)
+        if traj is None:
             over.append(seed)
-            if give_up is not None and len(over) >= give_up:
+            if clock:
+                clocked.append(seed)
+            if (give_up is not None and len(over) >= give_up) or (
+                give_up_clocked is not None and len(clocked) >= give_up_clocked
+            ):
                 break
             continue
-        out.append(np.asarray(r.species, dtype=float))
-        backends.add(r.ssa_diagnostics.get("propensity_backend", "unknown"))
-        fired.append(int(r.solver_stats.get("n_steps", 0)))
-    return out, backends, fired, over
+        out.append(traj)
+        fired.append(count)
+    return out, backends, fired, over, clocked
 
 
 def _all_elementary(job: Job) -> bool:
@@ -2132,17 +2162,39 @@ SSA_CHECK_MAX_FIRINGS = 5_000_000
 #: The probe's first segment is this many decades short of the whole window.
 SSA_PROBE_DECADES = 4
 
-#: The wall time a replicate of the check may take before it is taken for one
-#: that fires without bound over the window. A backstop, not a budget: under
-#: SSA_CHECK_MAX_FIRINGS a replicate takes about a second, and such a seed does
-#: not finish at all (BIOMD0000000552 fires 129 times to t = 150 at seed 1 and
-#: never reaches it at seed 10, interpreted or compiled; #1603 describes the
-#: kind). bngsim's SSA takes no firing cap, so seconds are the only bound.
-SSA_REPLICATE_TIMEOUT = 60.0
+#: The most firings a replicate of the ensembles may take over the window
+#: before it is left out: a count, so the seeds a row keeps do not depend on
+#: the runner. The probe sizes the window from one replicate, and other seeds
+#: of the same model can fire far more over it: BIOMD0000000760's about 1e7
+#: where the probe's fired under 5e6; BIOMD0000000886, bistable, 7,421 at seed 1
+#: and 1.42e9 at seed 12 over t=0->16; BIOMD0000000687 about 100 over t=0->3.5
+#: at most seeds and past 1e7 at about one in four. A burst at the start can
+#: also put a replicate's firings before the probe's first look
+#: (BIOMD0000000885: 1e8 by t = 5e-8).
+SSA_REPLICATE_MAX_FIRINGS = 4 * SSA_CHECK_MAX_FIRINGS
 
-#: The seeds that may run past SSA_REPLICATE_TIMEOUT before the check gives up
-#: the window: each costs the timeout, and the ensemble it leaves is smaller.
+#: The wall time one sample interval of a replicate may take: a backstop for a
+#: replicate that fires without bound inside one interval, where the count is
+#: never looked at (BIOMD0000000552 fires 129 times to t = 150 at seed 1 and
+#: never reaches it at seed 10, interpreted or compiled; #1603 describes the
+#: kind). bngsim's SSA takes no firing cap, so seconds are the only bound
+#: inside a run. An interval that takes this long has fired past
+#: SSA_REPLICATE_MAX_FIRINGS on any model that costs under 6 us a firing, so it
+#: leaves out only seeds the count would: interpreted, rr_ssa's models cost
+#: 0.15 us a firing at the median and 2.9 us at most among those that fire
+#: more than 1e5 times over their window (M3 Max; eight whose runs ran away
+#: were not timed).
+SSA_REPLICATE_TIMEOUT = 120.0
+
+#: Seeds the clock stops before the row compares nothing: each costs
+#: SSA_REPLICATE_TIMEOUT, so they bound the row's wall time. A model with
+#: seeds that fire without bound has three such within its first few.
 SSA_MAX_RUNAWAY_SEEDS = 3
+
+#: Where the interpreter leaves out more than half the seeds, the window
+#: shrinks tenfold, at most this many times; past that the row compares
+#: nothing.
+SSA_WINDOW_SHRINKS = 2
 
 
 def _ssa_probe(job: Job) -> tuple[Job | None, set[str], str]:
@@ -2183,7 +2235,7 @@ def _ssa_probe(job: Job) -> tuple[Job | None, set[str], str]:
         fired = int(r.solver_stats.get("n_steps", 0))
         if total + fired > SSA_CHECK_MAX_FIRINGS:
             at = t + (end - t) * (SSA_CHECK_MAX_FIRINGS - total) / fired
-            span = float(f"{at - job.t_start:.2g}")
+            span = min(float(f"{at - job.t_start:.2g}"), job.t_end - job.t_start)
             why = (
                 f"a replicate fired {total + fired:.3g} times to t={end:g}, past the "
                 f"check's {SSA_CHECK_MAX_FIRINGS:.3g} a replicate"
@@ -2231,33 +2283,64 @@ def check_ssa(job: Job, checks=SSA_CHECKS) -> dict[str, Verdict]:
         # The probe's replicate says whether the default compiles: where the
         # engine declines the library, one codegen=False run over its first
         # segment is all either check reads, not an ensemble of each.
-        part, comp_backends, why = _ssa_probe(job)
+        part, probe_backends, why = _ssa_probe(job)
         if part is None:
             v = Verdict("skip", note=f"no window to compare: {why}")
             return {c: v for c in checks}
-        over = runaway = []
-        if comp_backends == {"interpreted"}:
+        comp_backends = set(probe_backends)
+        over, clocked, runaway, unmatched, dropped, shrunk = [], [], [], [], [], 0
+        seeds = list(range(part.seed, part.seed + part.n_rep))
+        if probe_backends == {"interpreted"}:
             comp = []
             first = (job.t_end - job.t_start) * 10.0**-SSA_PROBE_DECADES
             first_job = replace(job, t_end=job.t_start + first, n_points=2)
-            interp, interp_backends, _, _ = _ssa_runs(first_job, compiled=False, n=1)
+            interp, interp_backends, _, _, _ = _ssa_runs(first_job, compiled=False, n=1)
         else:
-            # The interpreter is the reference: a seed it does not finish fires
-            # without bound over the window, and both sides leave it out. The
-            # compiled side must finish every seed the interpreter does.
-            interp, interp_backends, _, over = _ssa_runs(
-                part, compiled=False, give_up=SSA_MAX_RUNAWAY_SEEDS
-            )
-            if len(over) >= SSA_MAX_RUNAWAY_SEEDS:
-                v = Verdict(
-                    "skip",
-                    note=f"no window to compare: seeds {over} each ran past "
-                    f"{SSA_REPLICATE_TIMEOUT:g} s interpreted over t={part.t_start:g}->"
-                    f"{part.t_end:g}, firing without bound",
+            # The interpreter is the reference: a seed it leaves out fires far
+            # past the window's budget, and both sides leave it out. Where it
+            # leaves out more than half, the window shrinks tenfold.
+            while True:
+                interp, interp_backends, _, over, now = _ssa_runs(
+                    part,
+                    compiled=False,
+                    give_up=part.n_rep // 2 + 1,
+                    give_up_clocked=SSA_MAX_RUNAWAY_SEEDS - len(clocked),
                 )
-                return {c: v for c in checks}
+                clocked += now
+                if len(clocked) >= SSA_MAX_RUNAWAY_SEEDS:
+                    v = Verdict(
+                        "skip",
+                        note=f"no window to compare: seeds {clocked} each ran past "
+                        f"{SSA_REPLICATE_TIMEOUT:g} s interpreted in one sample interval, "
+                        "firing without bound",
+                    )
+                    return {c: v for c in checks}
+                if interp and 2 * len(over) <= part.n_rep:
+                    break
+                if shrunk == SSA_WINDOW_SHRINKS:
+                    v = Verdict(
+                        "skip",
+                        note=f"no window to compare: over t={part.t_start:g}->"
+                        f"{part.t_end:g}, the interpreter left out {len(over)} seeds "
+                        f"{over}, more than half, each past "
+                        f"{SSA_REPLICATE_MAX_FIRINGS:.3g} firings",
+                    )
+                    return {c: v for c in checks}
+                span = float(f"{(part.t_end - part.t_start) / 10:.2g}")
+                part, shrunk = replace(part, t_end=part.t_start + span), shrunk + 1
             seeds = [s for s in range(part.seed, part.seed + part.n_rep) if s not in over]
-            comp, comp_backends, _, runaway = _ssa_runs(part, compiled=True, seeds=seeds)
+            comp, backends, _, comp_over, runaway = _ssa_runs(
+                part, compiled=True, seeds=seeds, give_up_clocked=1
+            )
+            comp_backends |= backends
+            # A seed the compiled side alone leaves out by its count fired
+            # differently: a finding where the draws must agree one for one,
+            # and otherwise a seed left out of both sides.
+            unmatched = [s for s in comp_over if s not in runaway]
+            if unmatched and not runaway and not _all_elementary(part):
+                dropped = unmatched
+                interp = [t for s, t in zip(seeds, interp, strict=True) if s not in dropped]
+                seeds = [s for s in seeds if s not in dropped]
     except Exception as e:  # noqa: BLE001 - no base, as for ODE
         v = Verdict("no_base", None, f"the SSA runs: {type(e).__name__}: {_first_line(e)}")
         return {c: v for c in checks}
@@ -2281,24 +2364,50 @@ def check_ssa(job: Job, checks=SSA_CHECKS) -> dict[str, Verdict]:
             out["ssa_cc_vs_interp"] = Verdict(
                 "diff",
                 float(len(runaway)),
-                f"seeds {runaway} finished interpreted and ran past "
-                f"{SSA_REPLICATE_TIMEOUT:g} s compiled",
-                {"seeds_past_timeout": runaway},
+                f"seeds {runaway} kept interpreted and ran past "
+                f"{SSA_REPLICATE_TIMEOUT:g} s compiled in one sample interval",
+                {"seeds_past_timeout_compiled": runaway},
+            )
+        elif unmatched and not dropped:
+            out["ssa_cc_vs_interp"] = Verdict(
+                "diff",
+                float(len(unmatched)),
+                f"mass-action laws alone, and seeds {unmatched} fired past "
+                f"{SSA_REPLICATE_MAX_FIRINGS:.3g} times compiled and not interpreted",
+                {"seeds_differing": unmatched},
+            )
+        elif not interp and not no_compiler:
+            out["ssa_cc_vs_interp"] = Verdict(
+                "skip", note="no seed kept on both sides", extra={"seeds_left_out": over}
             )
         else:
-            seeds = [s for s in range(part.seed, part.seed + part.n_rep) if s not in over]
             out["ssa_cc_vs_interp"] = _guard(
                 lambda: _ssa_verdict(part, interp, comp, no_compiler, differ, oracles, seeds)
             )
     said, extra = "", {}
     if over:
         said += (
-            f"; seeds {over} left out: each ran past {SSA_REPLICATE_TIMEOUT:g} s "
-            "interpreted, firing without bound"
+            f"; seeds {over} left out: each fired past {SSA_REPLICATE_MAX_FIRINGS:.3g} "
+            "times interpreted"
         )
+        if clocked:
+            said += f" ({clocked} ran past {SSA_REPLICATE_TIMEOUT:g} s in one sample interval)"
         extra["seeds_left_out"] = over
-    if why:
-        said += f"; over t={part.t_start:g}->{part.t_end:g} of the job's {job.t_end:g}: {why}"
+    if dropped:
+        said += (
+            f"; seeds {dropped} left out: each fired past "
+            f"{SSA_REPLICATE_MAX_FIRINGS:.3g} times compiled and not interpreted "
+            "(functional laws)"
+        )
+        extra["seeds_left_out_compiled"] = dropped
+    if why or shrunk:
+        said += f"; over t={part.t_start:g}->{part.t_end:g} of the job's {job.t_end:g}"
+        said += f": {why}" if why else ""
+        if shrunk:
+            said += (
+                f"; the window shrunk tenfold {shrunk} time(s), where the interpreter "
+                "left out more than half the seeds"
+            )
         extra["window"] = [part.t_start, part.t_end]
     if said:
         out = {
