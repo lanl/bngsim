@@ -200,6 +200,21 @@ def test_a_recorded_error_does_not_say_where_the_checkout_is(tool) -> None:
         assert form not in got["error"]
 
 
+def test_a_path_given_from_above_the_checkout_is_replaced_whole(tool, monkeypatch) -> None:
+    """A model named from the checkout's parent (``bngsim/tests/...``) is named
+    in NFsim's message twice: as given, and absolute in its log. The path as
+    given is the tail of the absolute one, so replaced first it left the
+    absolute one's head behind, in recordings whose set order put it first."""
+    root = tool.BNGSIM_ROOT
+    monkeypatch.chdir(root.parent)
+    xml = Path(root.name) / "tests" / "data" / "nfsim" / "malformed.xml"
+    key = tool.model_key(xml)
+    message = f"Failed to load XML file: {xml} | reading xml file ({xml.resolve()})"
+    assert tool._without_path(message, xml) == (
+        f"Failed to load XML file: {key} | reading xml file ({key})"
+    )
+
+
 def test_a_process_nfsim_ends_is_recorded_as_crashed(tool, monkeypatch) -> None:
     """An exit() or a crash in NFsim ends the model's own process, not the recording."""
     xml = _DATA / "simple_system.xml"

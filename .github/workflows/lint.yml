@@ -83,8 +83,10 @@ jobs:
           base="$(python3 -c 'import json; print(json.load(open("third_party/nfsim/VENDOR.json"))["source"]["base_commit"])')"
           git clone --quiet --filter=blob:none https://github.com/RuleWorld/nfsim.git /tmp/nfsim-vendor-candidate
           git -C /tmp/nfsim-vendor-candidate checkout --quiet -B bngsim/vendor "$base"
+          # --keep-cr: some upstream files have Windows line endings, and without
+          # it git am strips the carriage returns from a patch's context lines.
           git -C /tmp/nfsim-vendor-candidate -c user.name=ci -c user.email=ci@invalid \
-            am --quiet "$GITHUB_WORKSPACE"/scripts/nfsim_vendor_patches/*.patch
+            am --quiet --keep-cr "$GITHUB_WORKSPACE"/scripts/nfsim_vendor_patches/*.patch
 
       - name: vendor_nfsim.py --verify-clean
         run: python3 scripts/vendor_nfsim.py --nfsim-repo /tmp/nfsim-vendor-candidate --verify-clean

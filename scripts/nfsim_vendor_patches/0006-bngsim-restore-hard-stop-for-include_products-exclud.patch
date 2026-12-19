@@ -1,7 +1,7 @@
-From e1669cc4faa2930a896abe147f17e437c6d7e7b4 Mon Sep 17 00:00:00 2001
+From 21799d12725baa6e5c28883dbe1bfdc2562244a4 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:28:13 -0600
-Subject: [PATCH 06/18] bngsim: restore hard stop for
+Subject: [PATCH 06/30] bngsim: restore hard stop for
  include_products/exclude_products
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 06/18] bngsim: restore hard stop for
  1 file changed, 6 insertions(+), 75 deletions(-)
 
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index 62e43ef..97d7762 100644
+index bde84a0f..5e288d1d 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -2590,83 +2590,14 @@ bool NFinput::initReactionRulePermutation(
+@@ -2619,83 +2619,14 @@ bool NFinput::initReactionRulePermutation(
  					}
  				}
  
@@ -103,5 +103,5 @@ index 62e43ef..97d7762 100644
  
  				//Next extract out the state changes
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

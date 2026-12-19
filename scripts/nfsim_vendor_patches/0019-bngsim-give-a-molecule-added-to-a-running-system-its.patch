@@ -1,7 +1,7 @@
-From 1017964136bdb98343a076119fe41799f3578969 Mon Sep 17 00:00:00 2001
+From 1751f4f0563b20955bfe69f4e07ccf2e725cd2b7 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 12 Dec 2026 00:12:55 -0700
-Subject: [PATCH 21/22] bngsim: give a molecule added to a running system its
+Subject: [PATCH 19/30] bngsim: give a molecule added to a running system its
  local-function values
 
 Setup evaluates every local function on every molecule
@@ -28,17 +28,24 @@ AddMolecule transform created, once the products are counted and in
 their reactions, and the top-up on each molecule it adds. The species
 creator, which no XML reader builds, and System::addConcentration, which
 only an RNF script reaches, are left as they are.
+
+Since v2.0.2 upstream gives a molecule an AddMolecule transform creates,
+and a fixed species it tops up, its values of the local functions read
+with species scope (81a36fd, RuleWorld/nfsim#175), but not of those read
+with molecule scope only, such as fC(x) above, tagged %x:C(s~0). Its two
+blocks are replaced by the calls to
+System::evaluateLocalFunctionsOnNewComplex(), which gives both.
 ---
- src/NFcore/NFcore.hh         |  7 +++++++
- src/NFcore/reactionClass.cpp | 15 +++++++++++++++
- src/NFcore/system.cpp        | 26 ++++++++++++++++++++++++++
- 3 files changed, 48 insertions(+)
+ src/NFcore/NFcore.hh         |  7 +++++
+ src/NFcore/reactionClass.cpp | 59 +++++++++---------------------------
+ src/NFcore/system.cpp        | 36 +++++++++++++++++-----
+ 3 files changed, 50 insertions(+), 52 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 8977cc5..f4303dd 100644
+index 57884df3..084d497e 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -699,6 +699,13 @@ namespace NFcore
+@@ -711,6 +711,13 @@ namespace NFcore
  
  
  			void evaluateAllLocalFunctions();
@@ -53,7 +60,7 @@ index 8977cc5..f4303dd 100644
  			 * they read has changed; the refresh is deferred to the end of the
  			 * current reaction firing (ruleworld/nfsim#104). */
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 1cb034c..ea48326 100755
+index 01b9282f..64825e69 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -3,6 +3,7 @@
@@ -64,7 +71,7 @@ index 1cb034c..ea48326 100755
  #include <unordered_set>
  #include <iomanip>
  #include <sstream>
-@@ -906,6 +907,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -926,6 +927,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	}
  
  	// Add newly created molecules to the list of products
@@ -73,38 +80,92 @@ index 1cb034c..ea48326 100755
  	this->transformationSet->getListOfAddedMolecules(mappingSet,products,traversalLimit);
  
  	// Track molecules that were explicitly mapped by this firing when either
-@@ -1188,6 +1191,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1213,50 +1216,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		}
  	}
  
+-	// Initialize species-scope Type-I local functions on newly synthesized
+-	// molecules whose product complex holds no Type-II molecules of that
+-	// function (#175).
+-	if (this->transformationSet->getNumOfAddMoleculeTransforms() > 0) {
+-		std::unordered_set<LocalFunction*> evaluatedTypeIIFunctions;
+-		for (typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter) {
+-			MoleculeType *mt = *typeII_iter;
+-			for (int i = 0; i < mt->getNumOfTypeIIFunctions(); i++)
+-				evaluatedTypeIIFunctions.insert(mt->getTypeIILocalFunction(i));
+-		}
+-
+-		for (unsigned int r = this->transformationSet->getNreactants();
+-				r < this->transformationSet->getNmappingSets(); ++r) {
+-			if (mappingSet[r] == 0 || mappingSet[r]->getNumOfMappings() == 0)
+-				continue;
+-			Molecule *newMol = mappingSet[r]->get(0)->getMolecule();
+-			if (newMol == 0 || !newMol->isAlive() || newMol->isPopulationType())
+-				continue;
+-			MoleculeType *mt = newMol->getMoleculeType();
+-			int nTypeI = mt->getNumOfTypeIFunctions();
+-			if (nTypeI == 0)
+-				continue;
+-
+-			if (system->isUsingComplex()) {
+-				Complex *c = newMol->getComplex();
+-				for (int i = 0; i < nTypeI; ++i) {
+-					LocalFunction *lf = mt->getTypeILocalFunction(i);
+-					if (lf == 0 || !lf->getEvaluateComplexScope())
+-						continue;
+-					if (evaluatedTypeIIFunctions.find(lf) != evaluatedTypeIIFunctions.end())
+-						continue;
+-					lf->evaluateOn(c);
+-				}
+-			} else {
+-				for (int i = 0; i < nTypeI; ++i) {
+-					LocalFunction *lf = mt->getTypeILocalFunction(i);
+-					if (lf == 0 || !lf->getEvaluateComplexScope())
+-						continue;
+-					if (evaluatedTypeIIFunctions.find(lf) != evaluatedTypeIIFunctions.end())
+-						continue;
+-					lf->evaluateOn(newMol, LocalFunction::SPECIES);
+-				}
+-			}
+-		}
 +	// bngsim: the loop above evaluates local functions only on complexes that
 +	// hold a molecule their observables count, so a molecule this firing
 +	// created that only holds a value had none (0 -> C(s~0) with
 +	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
++	// Upstream's block here (#175) gives a new molecule its species-scope
++	// values only; this gives it the molecule-scope ones too.
 +	if (products.size() > productsBeforeAdded) {
 +		list <Molecule *>::iterator added = products.begin();
 +		std::advance(added, productsBeforeAdded);
 +		for ( ; added != products.end(); ++added)
 +			if ((*added)->isAlive())
 +				this->system->evaluateLocalFunctionsOnNewComplex(*added);
-+	}
-+
+ 	}
+ 
  	// A system observable that some local function reads may have moved during
- 	// this firing. Refresh those cached type-II values once, now that all
- 	// observable updates for the event are complete (ruleworld/nfsim#104).
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index bfbb174..da48adb 100644
+index adb7ba57..b637f855 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -1861,6 +1861,7 @@ bool System::replenishFixedSpeciesInFiring() {
- 			// a free molecule is a complex of its own. Without complex bookkeeping
- 			// the System keeps no complexes, and getComplex() would look one up.
- 			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
-+			evaluateLocalFunctionsOnNewComplex(fresh);  // bngsim
- 			updated = true;
- 			current++;
- 		}
-@@ -2604,6 +2605,31 @@ void System::refreshDirtyGlobalLocalFunctions() {
+@@ -1878,14 +1878,9 @@ bool System::replenishFixedSpeciesInFiring() {
+ 				mt->addMoleculeToRunningSystem(fresh);
+ 				// a free molecule is a complex of its own (#178: guard with useComplex)
+ 				if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
+-				// Initialize species-scope Type-I local functions on the new molecule (#175).
+-				for (int lfIdx = 0; lfIdx < mt->getNumOfTypeIFunctions(); lfIdx++) {
+-					LocalFunction *lf = mt->getTypeILocalFunction(lfIdx);
+-					if (lf != 0 && lf->getEvaluateComplexScope()) {
+-						if (useComplex) lf->evaluateOn(fresh->getComplex());
+-						else lf->evaluateOn(fresh, LocalFunction::SPECIES);
+-					}
+-				}
++				// bngsim: the new molecule's local-function values, species- and
++				// molecule-scope; upstream (#175) gives it the species-scope ones.
++				evaluateLocalFunctionsOnNewComplex(fresh);
+ 				updated = true;
+ 				current++;
+ 			}
+@@ -2660,6 +2655,31 @@ void System::refreshDirtyGlobalLocalFunctions() {
  }
  
  
@@ -137,5 +198,5 @@ index bfbb174..da48adb 100644
  
  	//Don't do all the work if we don't actually have to...
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

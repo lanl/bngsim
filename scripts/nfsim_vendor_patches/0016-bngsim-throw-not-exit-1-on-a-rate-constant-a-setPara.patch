@@ -1,0 +1,77 @@
+From 699802d1ea7391723d15cdf2a19fdbd2d970adb3 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 18:13:51 -0700
+Subject: [PATCH 16/30] bngsim: throw, not exit(1), on a rate constant a
+ setParameter makes negative
+
+Since v2.0.2 upstream refuses an elementary rate constant that is
+negative or not a number at load (ecdf168, RuleWorld/nfsim#181), as
+this carry did on the 1c45c85 base, and the carry's own check at load is
+dropped. Upstream also refuses one in
+ReactionClass::resetBaseRateFromSystemParamter(), after a setParameter,
+when it is negative or not finite, and there it calls exit(1), which
+ends the embedding host's process.
+
+resetBaseRateFromSystemParamter() throws std::runtime_error instead on a
+negative rate constant, before it stores it, naming the rule, the
+parameter and the value. One that a setParameter makes not a number or
+infinite is stored, as before: the total propensity is then not finite,
+and the embedding host reports it after the step
+(bngsim/carry-exact-total-propensity), so a write that passes through
+such a value (V = 0 where kv = 1/(NA*V)) still goes through. With
+100 A(s~0) -> A(s~1) at k = -1 beside C() -> 0 at kc = 1, 1000 C, the
+negative propensity left 430 C at t = 1 where 1000/e = 368 should be.
+---
+ src/NFcore/reactionClass.cpp | 29 ++++++++++++++++++-----------
+ 1 file changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index ef39d9ae..01b9282f 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -4,6 +4,9 @@
+ #include "NFcore.hh"
+ #include "compartment.hh"
+ #include <unordered_set>
++#include <iomanip>
++#include <sstream>
++#include <stdexcept>
+ 
+ 
+ using namespace std;
+@@ -485,17 +488,21 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
+ 		double parameterRate = this->baseRateExpression
+ 			? this->baseRateExpression()
+ 			: system->getParameter(this->baseRateParameterName);
+-		if (!std::isfinite(parameterRate) || parameterRate < 0) {
+-			cerr << "Error: reaction '" << name << "' rate constant";
+-			if (!this->baseRateParameterName.empty()) {
+-				cerr << " parameter '" << this->baseRateParameterName << "'";
+-			}
+-			if (parameterRate < 0) {
+-				cerr << " cannot be negative (value: " << parameterRate << "). Quitting." << endl;
+-			} else {
+-				cerr << " must be finite (value: " << parameterRate << "). Quitting." << endl;
+-			}
+-			exit(1);
++		// bngsim: upstream stops the process here (exit(1)) on a rate constant
++		// that is negative or not finite. A negative one is thrown instead,
++		// before it is stored: its propensity would lower the total every other
++		// rule is drawn from, as a rate law that is a function would were it not
++		// refused. One that is not a number is stored, as before: the total that
++		// is then not finite is the host's to report after the step, and a write
++		// that passes through one (V = 0 in kph*kv*NA*V, kv = 1/(NA*V)) goes
++		// through.
++		if (parameterRate < 0) {
++			std::ostringstream msg;
++			msg << std::setprecision(17) << "ReactionRule " << name << " has rate constant ";
++			if (!this->baseRateParameterName.empty())
++				msg << this->baseRateParameterName << " = ";
++			msg << parameterRate << ", and a rate constant cannot be negative.";
++			throw std::runtime_error(msg.str());
+ 		}
+ 		if ( transformationSet->usingSymmetryFactor() ) {
+ 			this->baseRate = transformationSet->getSymmetryFactor() * parameterRate;
+-- 
+2.54.0 (Apple Git-157)
+

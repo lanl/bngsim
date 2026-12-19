@@ -1,7 +1,7 @@
-From 9089c7ddf9200e08ed8f3e6f8eea74a68eaa5faf Mon Sep 17 00:00:00 2001
+From a5d1dd6311802496b9e0b8d576da9318c58c9f5d Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 22 Feb 2026 01:59:39 -0700
-Subject: [PATCH 04/18] bngsim: convert exit(1) calls to throw
+Subject: [PATCH 04/30] bngsim: convert exit(1) calls to throw
  std::runtime_error
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -40,16 +40,17 @@ that can be caught and translated to RuntimeError by the bngsim host.
  6 files changed, 53 insertions(+), 50 deletions(-)
 
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index 3bc465e..5d4169c 100644
+index c9318cbd..c96570a5 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  #include <iostream>
+ #include <algorithm>
 +#include <stdexcept>
  #include "NFcore.hh"
  
  #if defined(_MSC_VER)
-@@ -148,7 +149,7 @@ const string& MoleculeType::getComponentName(int cIndex) const {
+@@ -149,7 +150,7 @@ const string& MoleculeType::getComponentName(int cIndex) const {
  		cerr<<"in MoleculeType:getComponentName, can't get that component!"<<endl;
  		cerr<<"looking for cIndex: "<<cIndex<<endl;
  		cerr<<"I only have: "<<numOfComponents<<" components."<<endl;
@@ -58,7 +59,7 @@ index 3bc465e..5d4169c 100644
  	}
  	return this->compName[cIndex];
  }
-@@ -170,7 +171,7 @@ void MoleculeType::init(
+@@ -171,7 +172,7 @@ void MoleculeType::init(
  			(int)isIntegerComponent.size()!=numOfComponents) {
  		cout<<"Error creating MoleculeType: '"<<name<<"': The length of the input vectors\n";
  		cout<<"do not match, so I can't initialize this object.\n";
@@ -67,7 +68,7 @@ index 3bc465e..5d4169c 100644
  	}
  
  	//Now we can get on with initializing the MoleculeType information
-@@ -320,7 +321,7 @@ bool MoleculeType::isIntegerComponent(const string& cName) const {
+@@ -321,7 +322,7 @@ bool MoleculeType::isIntegerComponent(const string& cName) const {
  	cerr<<"!!! error !!! cannot find site name "<< cName << " in MoleculeType: "<<name;
  	cerr<<"in function isIntegerComponent(string cName).  "<<endl;
  	this->printDetails();
@@ -76,7 +77,7 @@ index 3bc465e..5d4169c 100644
  }
  bool MoleculeType::isIntegerComponent(int cIndex) const {
  	if(cIndex>=0 && cIndex<numOfComponents) {
-@@ -329,7 +330,7 @@ bool MoleculeType::isIntegerComponent(int cIndex) const {
+@@ -330,7 +331,7 @@ bool MoleculeType::isIntegerComponent(int cIndex) const {
  		cerr<<"!!! error !!! "<< cIndex << " is not a valid component index in MoleculeType: "<<name;
  		cerr<<"in function isIntegerComponent(int cIndex).  "<<endl;
  		this->printDetails();
@@ -85,7 +86,7 @@ index 3bc465e..5d4169c 100644
  	}
  }
  
-@@ -364,7 +365,7 @@ string MoleculeType::getEquivalenceClassComponentNameFromComponentIndex(int cInd
+@@ -365,7 +366,7 @@ string MoleculeType::getEquivalenceClassComponentNameFromComponentIndex(int cInd
  		}
  	}
  	cerr<<"Could not find equivalency class component string for component number: "<<cIndex<<"!!!"<<endl;
@@ -94,7 +95,7 @@ index 3bc465e..5d4169c 100644
  }
  
  void MoleculeType::getEquivalencyClass(int *&components, int &n_components, const string& cName) const {
-@@ -383,7 +384,7 @@ int MoleculeType::getEquivalencyClassNumber(const string& cName) const {
+@@ -384,7 +385,7 @@ int MoleculeType::getEquivalencyClassNumber(const string& cName) const {
  		}
  	}
  	cerr<<"Could not find equivalency class number for component named: "<<cName<<"!!!"<<endl;
@@ -103,7 +104,7 @@ index 3bc465e..5d4169c 100644
  }
  
  
-@@ -393,11 +394,11 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
+@@ -394,11 +395,11 @@ string MoleculeType::getComponentStateName(int cIndex, int cValue) {
  	if(cValue==Molecule::NOSTATE) return "NO_STATE";
  	if( cIndex>=(int)possibleCompStates.size() || cIndex<0 ){
  		cerr<<"Component index out of range (moltype="<<getName()<<" cIndex="<<cIndex<<")!!!"<<endl;
@@ -117,7 +118,7 @@ index 3bc465e..5d4169c 100644
  	}
  	return possibleCompStates.at(cIndex).at(cValue);
  }
-@@ -559,7 +560,7 @@ int MoleculeType::getStateValueFromName(int cIndex, string stateName) const
+@@ -618,7 +619,7 @@ int MoleculeType::getStateValueFromName(int cIndex, string stateName) const
  	cerr<<"Error!  '"<<stateName<<" is not a recognized possible state for '"<<compName[cIndex]<<"' in MoleculeType: '"<<name<<"'"<<endl;
  	cerr<<"For that, I'm quitting!";
  	printDetails();
@@ -126,7 +127,7 @@ index 3bc465e..5d4169c 100644
  }
  
  
-@@ -1177,7 +1178,7 @@ int MoleculeType::getRxnIndex(ReactionClass * rxn, int rxnPosition)
+@@ -1236,7 +1237,7 @@ int MoleculeType::getRxnIndex(ReactionClass * rxn, int rxnPosition)
  				return r;
  	}
  	cerr<<"Could not find this rxn: " << rxn->getName() << " in molecule Type: "<<name<<endl;
@@ -136,10 +137,10 @@ index 3bc465e..5d4169c 100644
  
  
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index cdd072f..ec57bd5 100644
+index e8565994..508ae14a 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -302,7 +302,7 @@ void System::setOutputToBinary()
+@@ -305,7 +305,7 @@ void System::setOutputToBinary()
  		cerr<<"This problem is caused when you call 'setOutputToBinary()' after you call\n";
  		cerr<<"registerOutputFileLocation().\n";
  		cerr<<"So I'm just going to stop now."<<endl;
@@ -148,7 +149,7 @@ index cdd072f..ec57bd5 100644
  	}
  }
  
-@@ -330,7 +330,7 @@ void System::registerOutputFileLocation(const string& filename)
+@@ -333,7 +333,7 @@ void System::registerOutputFileLocation(const string& filename)
  		if(!outputFileStream.is_open()) {
  			cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  			cerr<<"quitting."<<endl;
@@ -157,7 +158,7 @@ index cdd072f..ec57bd5 100644
  		}
  
  		//ios_base::out -- Set for output only
-@@ -363,7 +363,7 @@ void System::registerOutputFileLocation(const string& filename)
+@@ -366,7 +366,7 @@ void System::registerOutputFileLocation(const string& filename)
  		if(!outputFileStream.is_open()) {
  			cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  			cerr<<"quitting."<<endl;
@@ -166,7 +167,7 @@ index cdd072f..ec57bd5 100644
  		}
  
  		outputFileStream.setf(ios::scientific);
-@@ -385,7 +385,7 @@ void System::registerReactionFileLocation(const string& filename)
+@@ -388,7 +388,7 @@ void System::registerReactionFileLocation(const string& filename)
  	if(!reactionOutputFileStream.is_open()) {
  		cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -175,7 +176,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	reactionOutputFileStream.setf(ios::fixed);
-@@ -401,7 +401,7 @@ void System::registerMoleculeTypeFileLocation(const string& filename) {
+@@ -404,7 +404,7 @@ void System::registerMoleculeTypeFileLocation(const string& filename) {
  	if(!moleculeTypeFileStream.is_open()) {
  		cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -184,7 +185,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	moleculeTypeFileStream.setf(ios::dec);
-@@ -417,7 +417,7 @@ void System::registerRxnListFileLocation(const string& filename) {
+@@ -420,7 +420,7 @@ void System::registerRxnListFileLocation(const string& filename) {
  	if(!rxnListFileStream.is_open()) {
  		cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -193,7 +194,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	rxnListFileStream.setf(ios::dec);
-@@ -437,7 +437,7 @@ void System::registerConnectedRxnFileLocation(const string& filename)
+@@ -440,7 +440,7 @@ void System::registerConnectedRxnFileLocation(const string& filename)
  	if(!connectedRxnFileStream.is_open()) {
  		cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -202,7 +203,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	connectedRxnFileStream.setf(ios::scientific);
-@@ -462,7 +462,7 @@ void System::registerListOfConnectedRxnFileLocation(const string& filename)
+@@ -465,7 +465,7 @@ void System::registerListOfConnectedRxnFileLocation(const string& filename)
  	if(!connectedRxnListFileStream.is_open()) {
  		cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -211,7 +212,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	connectedRxnListFileStream.setf(ios::scientific);
-@@ -483,7 +483,7 @@ void System::tagReaction(unsigned int rID) {
+@@ -486,7 +486,7 @@ void System::tagReaction(unsigned int rID) {
  		cerr<<"!!! Error when trying to tag reaction with reaction ID "<<rID<<endl;
  		cerr<<"!!! Reaction with that ID does not exist."<<endl;
  		cerr<<"!!! quitting now."<<endl;
@@ -220,7 +221,7 @@ index cdd072f..ec57bd5 100644
  	}
  	allReactions.at(rID)->tag();
  
-@@ -1078,7 +1078,7 @@ double System::getNextRxn()
+@@ -1115,7 +1115,7 @@ double System::getNextRxn()
  	double x = selector->getNextReactionClass(nextReaction);
  	if((int)x==-1) {
  		this->printAllReactions();
@@ -229,7 +230,7 @@ index cdd072f..ec57bd5 100644
  	}
  	// The selector may have summed its total afresh while picking.
  	a_tot = selector->getAtot();
-@@ -2272,7 +2272,7 @@ bool System::saveSpecies(const string& filename)
+@@ -2330,7 +2330,7 @@ bool System::saveSpecies(const string& filename)
  	if(!speciesFile.is_open()) {
  		cerr<<"Error in System when calling System::saveSpecies(string)!  Cannot open output stream to file "<<filename<<". "<<endl;
  		cerr<<"quitting."<<endl;
@@ -238,7 +239,7 @@ index cdd072f..ec57bd5 100644
  	}
  
  	cout<<"\n\nsaving list of final molecular species..."<<endl;
-@@ -2888,7 +2888,7 @@ void System::outputAllPropensities(double time, int rxnFired)
+@@ -2962,7 +2962,7 @@ void System::outputAllPropensities(double time, int rxnFired)
  		if(!outputFileStream.is_open()) {
  				cerr<<"Error in System!  cannot open output stream to file "<<filename<<". "<<endl;
  				cerr<<"quitting."<<endl;
@@ -248,10 +249,10 @@ index cdd072f..ec57bd5 100644
  
  		propensityDumpStream<<"time rxn";
 diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
-index 141b826..3cfd01c 100644
+index 0440c020..569d1ae4 100644
 --- a/src/NFfunction/compositeFunction.cpp
 +++ b/src/NFfunction/compositeFunction.cpp
-@@ -119,7 +119,7 @@ void CompositeFunction::setGlobalObservableDependency(ReactionClass *r, System *
+@@ -154,7 +154,7 @@ void CompositeFunction::setGlobalObservableDependency(ReactionClass *r, System *
  				cerr<<"When creating a FunctionalRxnClass of name: "+r->getName()+" you provided a function that\n";
  				cerr<<"depends on an observable type that I can't yet handle! (which is "+gf->getVarRefType(vr)+"\n";
  				cerr<<"try using type: 'MoleculeObservable' for now.\n";
@@ -260,7 +261,7 @@ index 141b826..3cfd01c 100644
  			}
  		}
  	}
-@@ -298,7 +298,7 @@ void CompositeFunction::finalizeInitialization(System *s)
+@@ -427,7 +427,7 @@ void CompositeFunction::finalizeInitialization(System *s)
  		} catch (std::runtime_error e) {
  			cerr<<"When referencing a reactant, you must include the reactant number"<<endl;
  			cerr<<e.what()<<endl;
@@ -269,7 +270,7 @@ index 141b826..3cfd01c 100644
  		}
  
  		bool isTwoDigitNumber = true;
-@@ -314,7 +314,7 @@ void CompositeFunction::finalizeInitialization(System *s)
+@@ -443,7 +443,7 @@ void CompositeFunction::finalizeInitialization(System *s)
  
  		if(isTwoDigitNumber) {
  			cerr<<"When referencing a reactant, you can only reference reactant numbers up to 9."<<endl;
@@ -278,7 +279,7 @@ index 141b826..3cfd01c 100644
  		}
  
  		if(iOneDigit>maxReactantIndex) maxReactantIndex = iOneDigit;
-@@ -385,7 +385,7 @@ void CompositeFunction::prepareForSimulation(System *s)
+@@ -520,7 +520,7 @@ void CompositeFunction::prepareForSimulation(System *s)
  		cout<<"Error preparing function "<<name<<" in class CompositeFunction!!  This is what happened:"<<endl;
  		cout<< "  "<<e.GetMsg() << endl;
  		cout<<"Quitting."<<endl;
@@ -287,7 +288,7 @@ index 141b826..3cfd01c 100644
  	}
  
  
-@@ -497,7 +497,7 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
+@@ -671,7 +671,7 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
  			cout<<"Error evaluating composite function: "<<name<<endl;
  			cout<<"This function depends on local functions, but you gave no molecules"<<endl;
  			cout<<"or scope when calling this function.  Time to quit."<<endl;
@@ -297,7 +298,7 @@ index 141b826..3cfd01c 100644
  
  	}
 diff --git a/src/NFfunction/function.cpp b/src/NFfunction/function.cpp
-index 111d0cc..f942631 100644
+index 111d0cc4..f9426311 100644
 --- a/src/NFfunction/function.cpp
 +++ b/src/NFfunction/function.cpp
 @@ -64,7 +64,7 @@ GlobalFunction::GlobalFunction(const string& name,
@@ -346,7 +347,7 @@ index 111d0cc..f942631 100644
  }
  StateCounter::~StateCounter() {
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index df3eff9..62e43ef 100644
+index d8305953..bde84a0f 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
 @@ -1,6 +1,7 @@
@@ -357,7 +358,7 @@ index df3eff9..62e43ef 100644
  
  
  #include <algorithm>
-@@ -2140,7 +2141,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -2169,7 +2170,7 @@ bool NFinput::initReactionRulePermutation(
  						if (verbose) cout << "\t\t\tUsing symmetry factor = " << symmetryFactor << endl;
  					} catch (std::runtime_error &e1) {
  						cerr<<"Error!! Symmetry Factor for ReactionRule "<<rxnName<<" was not set properly.  quitting."<<endl;
@@ -366,7 +367,7 @@ index df3eff9..62e43ef 100644
  					}
  				}
  
-@@ -2754,7 +2755,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -2785,7 +2786,7 @@ bool NFinput::initReactionRulePermutation(
  								//if(allowedStates.find(c->t->getMoleculeTypeName()+"_"+lookupname+"_"+finalState)==allowedStates.end()) {
  									cout<<"Error! in NFinput, when looking up state: "<<c->t->getMoleculeTypeName()+"_"+c->symPermutationName+"_"+finalState<<endl;
  									cout<<"Could not find this in the list of allowed states!  exiting!"<<endl;
@@ -375,7 +376,7 @@ index df3eff9..62e43ef 100644
  								//}
  							}
  							finalStateInt = allowedStates.find(c->t->getMoleculeTypeName()+"_"+lookupname+"_"+finalState)->second;
-@@ -3115,7 +3116,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -3179,7 +3180,7 @@ bool NFinput::initReactionRulePermutation(
  								cerr<<"Error in adding an delete molecule operation in ReactionClass: '"+rxnName+"'."<<endl;
  
  								cerr<<"Invalid read!  Looking for "<<id<<" but could not find it!"<<endl;
@@ -384,7 +385,7 @@ index df3eff9..62e43ef 100644
  							}
  
  						} catch (exception& e) {
-@@ -3182,7 +3183,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -3284,7 +3285,7 @@ bool NFinput::initReactionRulePermutation(
  					} catch (std::runtime_error &e1) {
  						//cerr<<e1.what()<<endl;
  						cerr<<"Error!! totalrate flag for ReactionRule "<<rxnName<<" was not set properly.  quitting."<<endl;
@@ -393,7 +394,7 @@ index df3eff9..62e43ef 100644
  					}
  				}
  
-@@ -3499,7 +3500,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -3979,7 +3980,7 @@ bool NFinput::initReactionRulePermutation(
  							if(lf!=NULL) {
  								cout<<"Error!! call a local function through a composite function always!"<<endl;
  								cout<<"DOR rxn should never directly call a local function."<<endl;
@@ -402,7 +403,7 @@ index df3eff9..62e43ef 100644
  							} else {
  								if (refuseReactantCountBeyondRule(s, rxnName, functionName, ts)) {
  									delete ts;
-@@ -3607,13 +3608,13 @@ bool NFinput::initReactionRulePermutation(
+@@ -4087,13 +4088,13 @@ bool NFinput::initReactionRulePermutation(
  						if ( funcArgs1.size() < 1 )
  						{
  							cout<<"Error!! FunctionProduct ratelaw is missing argument for function1."<<endl;
@@ -418,7 +419,7 @@ index df3eff9..62e43ef 100644
  						}
  
  
-@@ -3633,7 +3634,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -4113,7 +4114,7 @@ bool NFinput::initReactionRulePermutation(
  						if(lf1 != NULL) {
  							cout<<"Error!! call a local function through a composite function always!"<<endl;
  							cout<<"DOR rxn should never directly call a local function."<<endl;
@@ -427,7 +428,7 @@ index df3eff9..62e43ef 100644
  						}
  
  						string functionName2 = pRateLaw->Attribute("name2");
-@@ -3641,7 +3642,7 @@ bool NFinput::initReactionRulePermutation(
+@@ -4121,7 +4122,7 @@ bool NFinput::initReactionRulePermutation(
  						if(lf2 != NULL) {
  							cout<<"Error!! call a local function through a composite function always!"<<endl;
  							cout<<"DOR rxn should never directly call a local function."<<endl;
@@ -436,7 +437,7 @@ index df3eff9..62e43ef 100644
  						}
  
  						if (refuseReactantCountBeyondRule(s, rxnName, functionName1, ts) ||
-@@ -4465,13 +4466,13 @@ TemplateMolecule *NFinput::readPattern(
+@@ -4958,13 +4959,13 @@ TemplateMolecule *NFinput::readPattern(
  				cerr<<"\n\nError!  You cannot include a 'null' molecule in any reactant or observable pattern!"<<endl;
  				cerr<<"Null is a keyword in NFsim used for degradation, so cannot be used.  Check your"<<endl;
  				cerr<<"rules and patterns and remove any usage of 'Null' or 'null' or 'NULL'."<<endl;
@@ -453,18 +454,18 @@ index df3eff9..62e43ef 100644
  
  
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index 0bb6c83..0c7655f 100644
+index b8465a49..f3a3e38c 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
-@@ -3,6 +3,7 @@
- 
- 
- #include "reaction.hh"
+@@ -8,6 +8,7 @@
+ #include <functional>
+ #include <unordered_map>
+ #include <unordered_set>
 +#include <stdexcept>
  
  
  using namespace std;
-@@ -25,7 +26,7 @@ FunctionalRxnClass::FunctionalRxnClass(string name, GlobalFunction *gf, Transfor
+@@ -107,7 +108,7 @@ FunctionalRxnClass::FunctionalRxnClass(string name, GlobalFunction *gf, Transfor
  			cerr<<"When creating a FunctionalRxnClass of name: "+name+" you provided a function that\n";
  			cerr<<"depends on an observable type that I can't yet handle! (which is "+gf->getVarRefType(vr)+"\n";
  			cerr<<"try using type: 'MoleculeObservable' for now.\n";
@@ -473,7 +474,7 @@ index 0bb6c83..0c7655f 100644
  		}
  	}
  }
-@@ -48,7 +49,7 @@ double FunctionalRxnClass::update_a() {
+@@ -134,7 +135,7 @@ double FunctionalRxnClass::update_a() {
  		cerr<<"Warning!!  You have on the fly observables turned off, but you are using functional\n";
  		cerr<<"reactions which depend on observables.  Therefore, you cannot turn off onTheFlyObservables!\n";
  		cerr<<"exiting now."<<endl;
@@ -482,7 +483,7 @@ index 0bb6c83..0c7655f 100644
  	}
  
  
-@@ -74,7 +75,7 @@ double FunctionalRxnClass::update_a() {
+@@ -160,7 +161,7 @@ double FunctionalRxnClass::update_a() {
  	//	cout<<"and here"<<endl;
  	} else {
  		cout<<"Error!  Functional rxn is not properly initialized, but is being used!"<<endl;
@@ -491,7 +492,7 @@ index 0bb6c83..0c7655f 100644
  	}
  
  	a *= this->volumeConversionFactor;
-@@ -110,7 +111,7 @@ double FunctionalRxnClass::update_a() {
+@@ -196,7 +197,7 @@ double FunctionalRxnClass::update_a() {
  		cout<<"\nhere is the offending reaction: \n";
  		this->printDetails();
  		cout<<"\n\nquitting."<<endl;
@@ -500,7 +501,7 @@ index 0bb6c83..0c7655f 100644
  	}
  
  
-@@ -194,7 +195,7 @@ MMRxnClass::MMRxnClass(string name, double kcat, double Km, TransformationSet *t
+@@ -271,7 +272,7 @@ MMRxnClass::MMRxnClass(string name, double kcat, double Km, TransformationSet *t
  		cerr<<"but you don't have the correct number of reactants!  Michaelis-Menten reactions require\n";
  		cerr<<"exactly 2 reactants.  A substrate (always given first) and an enzyme (always given second)\n";
  		cerr<<"Read your tutorial next time... now I will quit."<<endl;
@@ -509,7 +510,7 @@ index 0bb6c83..0c7655f 100644
  	}
  }
  MMRxnClass::~MMRxnClass() {};
-@@ -511,7 +512,7 @@ void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
+@@ -691,7 +692,7 @@ void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
  	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)
  	{
  		cout<<"Error removing molecule from a reaction!!  Invalid molecule or reactant position given.  Quitting."<<endl;
@@ -518,7 +519,7 @@ index 0bb6c83..0c7655f 100644
  	}
  
  
-@@ -530,7 +531,7 @@ void BasicRxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int
+@@ -710,7 +711,7 @@ void BasicRxnClass::notifyRateFactorChange(Molecule * m, int reactantIndex, int
  {
  	cerr<<"You are trying to notify a Basic Reaction of a rate Factor Change!!! You should only use this"<<endl;
  	cerr<<"function for DORrxnClass rules!  For this offense, I must abort now."<<endl;
@@ -526,7 +527,7 @@ index 0bb6c83..0c7655f 100644
 +	throw std::runtime_error("function for DORrxnClass rules!  For this offense, I must abort now");
  }
  
- double BasicRxnClass::exactRuleMonkey_a()
+ namespace {
 -- 
-2.53.0
+2.54.0 (Apple Git-157)
 

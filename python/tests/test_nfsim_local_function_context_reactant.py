@@ -6,7 +6,9 @@ for the reactant the function is read on. The reactant beside it is counted
 once per match (RuleWorld/nfsim#156), so
 ``%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)`` ran at 2k on
 homodimers and at 3k on a ring of three under ``method="nf"``, with no error.
-bngsim refuses such a rule until NFsim counts it right.
+bngsim refuses such a rule. Upstream fixed it in v2.0.2, and with the check
+lifted the vendored NFsim runs every refused rule at k; the refusal stays
+until a change of its own lifts it.
 
 ``tests/data/nfsim/local_function_context_reactant.bngl`` holds the rules that
 are refused and ``..._runs.bngl`` the ones beside them that NFsim runs as the
@@ -131,18 +133,15 @@ def test_nfsim_runs_the_rules_beside_them_as_the_network_does():
         assert means[pool] == pytest.approx(expected[pool], abs=BAND), pool
 
 
-def test_what_the_refusal_keeps_out(monkeypatch):
-    """With the check lifted, NFsim runs each refused rule faster by the matches
-    its catalyst complex holds: 2k on a homodimer, 3k on the ring, and k where
-    the complex holds one. When this fails because the rules run at k, NFsim
-    counts the reactant per complex and the refusal can go."""
+def test_with_the_check_lifted_nfsim_runs_them_as_the_network_does(monkeypatch):
+    """With the check lifted, NFsim runs each refused rule at k, as the network
+    does. On 1c45c85 it ran each one faster by the matches its catalyst complex
+    holds: 2k on a homodimer, 3k on the ring, and k where the complex holds
+    one. When this fails, a refresh has brought that count back."""
     monkeypatch.setattr(checks, "local_functions_beside_a_context_reactant", lambda _: [])
     means = _means(REFUSED, "nf")
     for pool, matches in REFUSED_RULES.values():
-        left = X0 * math.exp(-matches * RATE * T_END)
-        q = left / X0
-        band = 5 * math.sqrt(X0 * q * (1 - q) / len(SEEDS))
-        assert means[pool] == pytest.approx(left, abs=band), (pool, matches)
+        assert means[pool] == pytest.approx(X0 * SURVIVE, abs=BAND), (pool, matches)
 
 
 def test_a_product_of_two_local_functions_is_named_and_refused():
@@ -154,9 +153,10 @@ def test_a_product_of_two_local_functions_is_named_and_refused():
         NfsimSession(str(PRODUCT_XML))
 
 
-def test_what_the_refusal_keeps_out_under_a_product(monkeypatch):
-    """With the check lifted, the product rule runs at 2k on its homodimer:
-    X0 exp(-1) = 1471.5 left, where once per complex leaves 2426.1."""
+def test_with_the_check_lifted_the_product_rule_runs_at_k(monkeypatch):
+    """With the check lifted, the product rule runs at k on its homodimer,
+    leaving X0 exp(-0.5) = 2426.1, where on 1c45c85 it ran at 2k and left
+    1471.5."""
     monkeypatch.setattr(checks, "local_functions_beside_a_context_reactant", lambda _: [])
     left = []
     for seed in SEEDS:
@@ -168,10 +168,7 @@ def test_what_the_refusal_keeps_out_under_a_product(monkeypatch):
         )
         left.append(float(counts["Prod"]))
         session.destroy()
-    twice = X0 * math.exp(-2 * RATE * T_END)
-    q = twice / X0
-    band = 5 * math.sqrt(X0 * q * (1 - q) / len(SEEDS))
-    assert statistics.fmean(left) == pytest.approx(twice, abs=band)
+    assert statistics.fmean(left) == pytest.approx(X0 * SURVIVE, abs=BAND)
 
 
 def _pattern(text: str, pid: str) -> str:

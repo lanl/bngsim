@@ -200,7 +200,9 @@ namespace NFcore
 				specified compartment.
 				@author Achyudhan
 			*/
-			bool addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected = false);
+			bool addMoveTransform(TemplateMolecule *t, Compartment *c, bool moveConnected = false,
+				bool isSpeciesTransport = false, Compartment *sourceCompartment = NULL,
+				bool flipOrientation = false, System *system = NULL);
 
 			/*!
 				Adds a create species transform (this was formerly "addAddMolecule")
@@ -408,6 +410,12 @@ namespace NFcore
 
 			void addExcludeReactant(int reactantIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
 			void addIncludeReactant(int reactantIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
+			/* Copies the reactant filters (exclude_reactants / include_reactants) of
+			 * another TransformationSet, renumbering reactants: a filter on reactant i
+			 * of 'other' is added here on reactant newIndexOf[i].  Returns false if a
+			 * filtered reactant has no counterpart (newIndexOf[i] < 0). */
+			bool copyReactantFiltersFrom(const TransformationSet *other, const vector<int> &newIndexOf);
+			bool hasReactantFilters() const { return !reactantFilters.empty(); }
 			bool checkReactantFilters(int reactantIndex, Molecule *mol) const;
 
 			void addExcludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
@@ -529,6 +537,8 @@ namespace NFcore
 			/*! Whether any bond this rule deletes has a product-side condition: its two
 			    molecules must separate ("+") or must stay in one complex ("."). */
 			bool hasProductSideCheck;
+			bool checkTransportCompartmentTopology( MappingSet ** mappingSets ) const;
+			bool hasMoveTransform;
 
 			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */
 			bool productsCannotForm;

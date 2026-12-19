@@ -1,0 +1,123 @@
+From 89d5c1860da1f0a4470c70fd43700162fc40dd0b Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 18 Dec 2026 16:23:46 -0700
+Subject: [PATCH 29/30] bngsim: mark the local functions a rate law reaches
+ through a function it calls
+
+A composite rate law that reads a count outside its local functions marks
+those local functions for the refresh, which evaluates the rate again on
+each molecule when the count changes. Since v2.0.2 a function can call
+another (ruleworld/nfsim#200), and the marking looked only at the rate
+law's own global functions and local functions. Two cases kept the rate
+the molecule had at its last reaction:
+
+- the count read in a function the rate law calls: fB(x)*c() with
+  c() = 2*g() and g() = 1+0.01*MAB;
+- the local function in a function the rate law calls: h(x)*g() with
+  h(x) = 2*fB(x).
+
+Against the network, AB at t = 10 was 49.8 where 55.5 is right (z = -8.9
+over 100 seeds in each). Follow the functions the rate law calls, for the
+counts it reads and for the local functions to mark.
+---
+ src/NFfunction/NFfunction.hh         | 11 ++++++
+ src/NFfunction/compositeFunction.cpp | 50 ++++++++++++++++++++++------
+ 2 files changed, 51 insertions(+), 10 deletions(-)
+
+diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
+index 92ce1e4b..5aa088f5 100644
+--- a/src/NFfunction/NFfunction.hh
++++ b/src/NFfunction/NFfunction.hh
+@@ -446,6 +446,17 @@ namespace NFcore {
+ 				/* argScope[a] is the scope (LocalFunction::SPECIES or MOLECULE) the
+ 				 * rule reads argument a with. */
+ 				void addTypeIMoleculeDependency(MoleculeType *mt, const int *argScope);
++				/* bngsim: whether the value can change with no reaction on the
++				 * molecule, as it reads a count through a global function or a
++				 * table counter, here or in a function it calls. */
++				bool readsChangingGlobal() const;
++				/* bngsim: mark the local functions it reads, here and in the
++				 * functions it calls with arguments, for the refresh; false if
++				 * there are none. */
++				bool markLocalFunctionsForRefresh();
++				/* bngsim: mark the counts it reads outside its arguments, here and
++				 * in the functions it calls, as read by a local function. */
++				void markCountsReadForRefresh(System *s);
+ 
+ 				// AS-2021
+ 				void fileUpdate();
+diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
+index e51a4b57..b1023376 100644
+--- a/src/NFfunction/compositeFunction.cpp
++++ b/src/NFfunction/compositeFunction.cpp
+@@ -599,20 +599,16 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
+ 	// table had when the molecule last reacted. One that reads only parameters
+ 	// changes only with them, and a parameter update evaluates every local
+ 	// function again (System::updateSystemWithNewParameters).
+-	bool readsChangingGlobal = ctrType=="Observable" || ctrType=="Function";
+-	for(int f=0; f<n_gfs && !readsChangingGlobal; f++)
+-		readsChangingGlobal = gfs[f]->getNumOfVarRefs()>0 || gfs[f]->getCtrType()=="Observable";
+-	if(readsChangingGlobal && n_lfs>0) {
+-		for(int i=0; i<n_lfs; i++)
+-			lfs[i]->markDependsOnGlobalObservable();
++	// bngsim: since v2.0.2 a function can call another (ruleworld/nfsim#200),
++	// so the count can be read in a function this one calls, as in fB(x)*c()
++	// with c() = 2*g(), and the local functions can sit in one it calls, as in
++	// h(x)*g() with h(x) = 2*fB(x). Both kept stale values too.
++	if(readsChangingGlobal() && markLocalFunctionsForRefresh()) {
+ 		mt->getSystem()->noteGlobalDependentLocalFunction();
+ 		notesEvaluationTo = mt->getSystem();
+ 		// bngsim: and the counts that change them, so a change to one walks
+ 		// those local functions (System::refreshDirtyGlobalLocalFunctions).
+-		for(int f=0; f<n_gfs; f++)
+-			gfs[f]->markObservablesReadByLocalFunction(mt->getSystem());
+-		if(ctrObservable) ctrObservable->markReadByLocalFunction();
+-		if(ctrType=="Function" && funcPtr) funcPtr->markObservablesReadByLocalFunction(mt->getSystem());
++		markCountsReadForRefresh(mt->getSystem());
+ 	}
+ 	// enable complex-scoped evaluation for each local function that is read
+ 	// with species scope.  refLfScopes[r] is the index of the argument that
+@@ -635,6 +631,40 @@ void CompositeFunction::addTypeIMoleculeDependency(MoleculeType *mt, const int *
+ }
+ 
+ 
++bool CompositeFunction::readsChangingGlobal() const {
++	if(ctrType=="Observable" || ctrType=="Function") return true;
++	for(int f=0; f<n_gfs; f++)
++		if(gfs[f]->getNumOfVarRefs()>0 || gfs[f]->getCtrType()=="Observable") return true;
++	for(int f=0; f<n_cfs; f++)
++		if(cfs[f]->readsChangingGlobal()) return true;
++	for(const auto &ref : refCfs)
++		if(ref.cf != nullptr && ref.cf->readsChangingGlobal()) return true;
++	return false;
++}
++
++
++bool CompositeFunction::markLocalFunctionsForRefresh() {
++	bool marked = n_lfs>0;
++	for(int i=0; i<n_lfs; i++)
++		lfs[i]->markDependsOnGlobalObservable();
++	for(const auto &ref : refCfs)
++		if(ref.cf != nullptr && ref.cf->markLocalFunctionsForRefresh()) marked = true;
++	return marked;
++}
++
++
++void CompositeFunction::markCountsReadForRefresh(System *s) {
++	for(int f=0; f<n_gfs; f++)
++		gfs[f]->markObservablesReadByLocalFunction(s);
++	if(ctrObservable) ctrObservable->markReadByLocalFunction();
++	if(ctrType=="Function" && funcPtr) funcPtr->markObservablesReadByLocalFunction(s);
++	for(int f=0; f<n_cfs; f++)
++		cfs[f]->markCountsReadForRefresh(s);
++	for(const auto &ref : refCfs)
++		if(ref.cf != nullptr) ref.cf->markCountsReadForRefresh(s);
++}
++
++
+ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curReactantCounts, int n_reactants) {
+ 
+ 	// bngsim: the global functions are read afresh here
+-- 
+2.54.0 (Apple Git-157)
+

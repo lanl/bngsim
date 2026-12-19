@@ -329,17 +329,13 @@ bool ReactionClass::dependsOnComplexMembership() const {
 	for (unsigned int i=0; i<n_reactants; i++) {
 		if (matchOncePerReactant[i] || contextCountsPerComplex[i]) return true;
 	}
-	// RuleMonkey's exact propensity leaves out reactant pairs in one complex.
-	if (useRuleMonkey && n_reactants > 1) return true;
 	return false;
 }
 
 bool ReactionClass::dependsOnComplexTopology() const {
-	// RuleMonkey's exact propensity also runs the rule's product-side checks
-	// on each reactant pair, and whether a "+" separates its products depends
-	// on rings inside the complex, which any bond change can open or close.
-	return useRuleMonkey && n_reactants > 1 &&
-			transformationSet->hasProductSideChecks();
+	// RuleMonkey 3.x does not enumerate pair-level product-side topology checks
+	// inside update_a(); those are enforced at fire time via checkMolecularity().
+	return false;
 }
 
 bool ReactionClass::hasMoveConnectedTransform() const {
@@ -392,6 +388,8 @@ bool ReactionClass::isReactionConnected(ReactionClass * rxn) {
 void ReactionClass::updateListMatches(Molecule *m, unsigned int reactantPos,
 		ReactantList *rl, int rxnIndex)
 {
+	uint64_t savedMutationGen = rl->getMutationGen();
+	bool anyRealChange = false;
 	MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
 	comparisonResult = reactantTemplates[reactantPos]->compareAll(m,rl,symmetricMappingSet);
 	for(vector<MappingSet *>::iterator it=symmetricMappingSet.begin(); it!=symmetricMappingSet.end(); ++it) {
@@ -415,11 +413,18 @@ void ReactionClass::updateListMatches(Molecule *m, unsigned int reactantPos,
 			rl->removeMappingSet((*it)->getId());
 		} else {
 			m->setRxnListMappingId(rxnIndex,(*it)->getId());
+			anyRealChange = true;
 		}
 	}
 	for(MappingIdSet::iterator old=deleteMs.begin(); old!=deleteMs.end(); ++old) {
 		rl->removeMappingSet(*old);
 		m->deleteRxnListMappingId(rxnIndex,*old);
+		anyRealChange = true;
+	}
+	// If no match was added or removed, restore mutationGen so the cached
+	// distinct-complex count stays valid (#156).
+	if (!anyRealChange) {
+		rl->restoreMutationGen(savedMutationGen);
 	}
 }
 
@@ -482,30 +487,34 @@ void ReactionClass::setBaseRate(double newBaseRate,string newBaseRateName) {
 
 void ReactionClass::resetBaseRateFromSystemParamter() {
 
-	if(!this->baseRateParameterName.empty()) {
-		// bngsim: NFinput refuses a negative rate constant at load. One that
-		// becomes negative here is refused too, before it is stored: its
-		// propensity would lower the total every other rule is drawn from, as a
-		// rate law that is a function would were it not refused. One that is
-		// not a number is stored, as before: the total that is then not finite
-		// is the host's to report after the step, and a write that passes
-		// through one (V = 0 in kph*kv*NA*V, kv = 1/(NA*V)) goes through.
-		double newRate = system->getParameter(this->baseRateParameterName);
-		if (newRate < 0) {
+	if(this->baseRateExpression || !this->baseRateParameterName.empty()) {
+		double parameterRate = this->baseRateExpression
+			? this->baseRateExpression()
+			: system->getParameter(this->baseRateParameterName);
+		// bngsim: upstream stops the process here (exit(1)) on a rate constant
+		// that is negative or not finite. A negative one is thrown instead,
+		// before it is stored: its propensity would lower the total every other
+		// rule is drawn from, as a rate law that is a function would were it not
+		// refused. One that is not a number is stored, as before: the total that
+		// is then not finite is the host's to report after the step, and a write
+		// that passes through one (V = 0 in kph*kv*NA*V, kv = 1/(NA*V)) goes
+		// through.
+		if (parameterRate < 0) {
 			std::ostringstream msg;
-			msg << std::setprecision(17) << "ReactionRule " << name << " has rate constant "
-			    << this->baseRateParameterName << " = " << newRate
-			    << ", and a rate constant cannot be negative.";
+			msg << std::setprecision(17) << "ReactionRule " << name << " has rate constant ";
+			if (!this->baseRateParameterName.empty())
+				msg << this->baseRateParameterName << " = ";
+			msg << parameterRate << ", and a rate constant cannot be negative.";
 			throw std::runtime_error(msg.str());
 		}
 		if ( transformationSet->usingSymmetryFactor() ) {
-			this->baseRate = transformationSet->getSymmetryFactor() * system->getParameter(this->baseRateParameterName);
+			this->baseRate = transformationSet->getSymmetryFactor() * parameterRate;
 		}
 		else if (isDimerStyle) {
-			this->baseRate = 0.5 * system->getParameter(this->baseRateParameterName);
+			this->baseRate = 0.5 * parameterRate;
 		}
 		else {
-			this->baseRate=system->getParameter(this->baseRateParameterName);
+			this->baseRate = parameterRate;
 		}
 		this->baseRate *= reactantVolumeConversionFactor;
 		if (reactantVolumeScaling) reactantUnscaledBaseRate = this->baseRate / reactantVolumeConversionFactor;
@@ -515,12 +524,12 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
 		}
 		this->update_a();
 	}
-	else if (reactionType != OBS_DEPENDENT_RXN &&
+	else if (!appliesVolumeConversionFactor() &&
 			zeroOrderVolumeScaling && n_reactants == 0) {
 		this->baseRate = zeroOrderUnscaledBaseRate * volumeConversionFactor;
 		this->update_a();
 	}
-	else if (reactionType != OBS_DEPENDENT_RXN && reactantVolumeScaling) {
+	else if (!appliesVolumeConversionFactor() && reactantVolumeScaling) {
 		this->baseRate = reactantUnscaledBaseRate * reactantVolumeConversionFactor;
 		this->update_a();
 	}
@@ -558,7 +567,7 @@ void ReactionClass::applyZeroOrderVolumeScaling(Compartment *productCompartment)
 	zeroOrderCompartment = productCompartment;
 	zeroOrderVolumeScaling = productCompartment != 0;
 	refreshZeroOrderVolumeFactor();
-	if (reactionType != OBS_DEPENDENT_RXN && zeroOrderVolumeScaling) {
+	if (!appliesVolumeConversionFactor() && zeroOrderVolumeScaling) {
 		// Keep the source parameter name attached so later updates can reapply
 		// the current compartment size.
 		zeroOrderUnscaledBaseRate = baseRate;
@@ -569,10 +578,10 @@ void ReactionClass::applyZeroOrderVolumeScaling(Compartment *productCompartment)
 
 void ReactionClass::refreshZeroOrderVolumeFactor() {
 	if (!zeroOrderVolumeScaling || zeroOrderCompartment == 0) return;
-	double scaledVolume = zeroOrderCompartment->getSize();
-	if (system != 0 && system->getNumberPerQuantityUnit() > 0.0)
-		scaledVolume *= system->getNumberPerQuantityUnit();
-	volumeConversionFactor = scaledVolume;
+	// BioNetGen's Rxn.pm (get_intensive_to_extensive_units_conversion) applies
+	// NumberPerQuantityUnit only to reactions of order >= 2; zero-order
+	// synthesis scales by the product compartment size alone (RuleWorld/nfsim#185).
+	volumeConversionFactor = zeroOrderCompartment->getSize();
 }
 
 void ReactionClass::setReactantVolumeCompartments(const vector<Compartment*>& compartments) {
@@ -594,7 +603,7 @@ void ReactionClass::refreshReactantVolumeFactor() {
 	}
 	if (!std::isfinite(denominator) || denominator <= 0.0) return;
 	reactantVolumeConversionFactor = 1.0 / denominator;
-	if (reactionType == OBS_DEPENDENT_RXN) volumeConversionFactor = reactantVolumeConversionFactor;
+	if (appliesVolumeConversionFactor()) volumeConversionFactor = reactantVolumeConversionFactor;
 	else baseRate = reactantUnscaledBaseRate * reactantVolumeConversionFactor;
 	// The rate is not computed here.  When the model loads, this runs before
 	// the functions a rate law can read are prepared, and every rate is
@@ -743,6 +752,10 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// This has to come before checkMolecularity, which reads the complex of each
 	// reactant's first mapped molecule when complex bookkeeping is on.
 	for (unsigned int k=0; k<n_reactants; k++) {
+		if (mappingSet[k] == 0) {
+			++(System::NULL_EVENT_COUNTER);
+			return string("");
+		}
 		Mapping *picked = mappingSet[k]->get(0);
 		if (picked == 0 || picked->getMolecule() == 0) {
 			++(System::NULL_EVENT_COUNTER);
@@ -854,8 +867,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
 					profileElapsedSeconds(directProductStart),
 					static_cast<unsigned long long>(products.size()));
 	} else {
+		int effectiveTraversalLimit = traversalLimit;
+		if ((system->hasSpeciesCompartmentPatterns() ||
+				transformationSet->hasMoveConnectedTransform()) &&
+				effectiveTraversalLimit < 1000000) {
+			effectiveTraversalLimit = 1000000;
+		}
 		this->transformationSet->getListOfProducts(
-				mappingSet, products, traversalLimit, &productComponentSizes,
+				mappingSet, products, effectiveTraversalLimit, &productComponentSizes,
 				&productComponentsTruncated);
 	}
 
@@ -943,6 +962,7 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	//  This will also create new molecules, as required.  As a side effect,
 	//  deleted molecules will be removed from observables.
 	// AS2023 - if tracking is turned on, transform needs a string to build up
+	uint64_t topoGenBefore = this->system->getComplexTopologyGeneration();
 	string logstr;
 	if (this->system->getReactionTrackingStatus()) {
 		logstr = this->transformationSet->transform(this->mappingSet, true);
@@ -988,7 +1008,9 @@ string ReactionClass::fire(double random_A_number, bool track) {
 				MoleculeType *mt = mol->getMoleculeType();
 				if (findIndirectMembershipDecision(mt) == 0) {
 					indirectMembershipDecisions.push_back(
-							make_pair(mt, mt->canSkipIndirectMembership(this)));
+							make_pair(mt,
+							!system->hasSpeciesCompartmentPatterns() &&
+							mt->canSkipIndirectMembership(this)));
 				}
 			}
 		}
@@ -1119,16 +1141,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	}
 	if (deferMembershipPropensityUpdates)
 		this->system->endDeferredMembershipPropensityUpdates();
-
-	// A fixed species the firing took from, or added to, is put back at its
-	// count here, inside the span: a rate that reads it is then computed at
-	// the fixed count, not one off it (which k*(A - 50) with $A() 50 is
-	// negative at, and the run stopped there).
+	// Replenish fixed species inside the firing's deferred-propensity hold so
+	// rates that read fixed species or multiple observables are evaluated once
+	// from the post-replenishment state (#167).
 	this->system->replenishFixedSpeciesInFiring();
 	// The products are counted again and are in their reactions: compute what
 	// was held, from this state.
 	if (this->onTheFlyObservables)
 		this->system->endDeferredFiringPropensityUpdates();
+	// If this firing split or merged any complexes, refresh rules with
+	// pure-context per-complex reactants even if they lie beyond UTL (#116 part 1).
+	if (this->system->getComplexTopologyGeneration() != topoGenBefore) {
+		this->system->updateComplexCountDependentReactions();
+	}
 	if (profileMembership)
 		system->recordProfileMembershipPhase(
 			profileElapsedSeconds(profileMembershipStart));
@@ -1248,6 +1273,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// hold a molecule their observables count, so a molecule this firing
 	// created that only holds a value had none (0 -> C(s~0) with
 	// %x:C(s~0) -> C(s~1) fC(x): no C turned over). Give each its values.
+	// Upstream's block here (#175) gives a new molecule its species-scope
+	// values only; this gives it the molecule-scope ones too.
 	if (products.size() > productsBeforeAdded) {
 		vector <Molecule *>::iterator added = products.begin();
 		std::advance(added, productsBeforeAdded);

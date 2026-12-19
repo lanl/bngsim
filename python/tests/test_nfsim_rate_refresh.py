@@ -278,16 +278,19 @@ def test_the_simulator_refuses_an_arrhenius_model(arrhenius_xml, simple_decay_ne
         bngsim.Simulator(m, method="nf", xml_path=str(arrhenius_xml))
 
 
-def test_what_the_arrhenius_refusal_keeps_out(monkeypatch, data_dir: Path):
-    """With the refusal lifted, NFsim unbinds ``A(s~0).B``, which the rule
-    ``A(b!1,s~1).B(a!1) -> A(b,s~1) + B(a)`` never matches. It also splits the
-    chain ``A.B`` with ``A(x!1).B(y!1) -> A(x).B(y)``, whose product must stay
-    one complex, and never opens the ring ``A.B.C``. BioNetGen keeps both of the
-    first at 1000 and opens the ring at k. And a set_param of Ea0 after
-    initialize() leaves the run seed for seed what it was; BioNetGen slows the
-    rules (RuleWorld/nfsim#183). When this fails,
-    run NFsim against the networks in tests/data/nfsim/arrhenius: the refusal may
-    go."""
+def test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does(
+    monkeypatch, data_dir: Path
+):
+    """With the refusal lifted, NFsim keeps ``A(s~0).B``, which the rule
+    ``A(b!1,s~1).B(a!1) -> A(b,s~1) + B(a)`` never matches, and the chain
+    ``A.B``, which ``A(x!1).B(y!1) -> A(x).B(y)`` must leave one complex, at
+    1000, and opens the ring ``A.B.C`` at k, as BioNetGen does. A set_param of
+    Ea0 after initialize() slows the one-way unbinding rule as it does on the
+    network (CD 91.4 at t = 2, against 51.4 at the Ea0 the model was loaded
+    with). On 1c45c85 NFsim unbound the first two at k, never opened the ring,
+    and ran the same seed for seed after the write (RuleWorld/nfsim#183, fixed
+    in v2.0.2). When this fails, a refresh has brought one of those faults
+    back."""
     monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
     n, t_end, seeds = 1000, 2.0, range(1, 6)
     k = math.exp(-(0.2 + 0.35 * 2))  # exp(-(Ea0 + phi*dG)), the bond energy only
@@ -305,21 +308,25 @@ def test_what_the_arrhenius_refusal_keeps_out(monkeypatch, data_dir: Path):
                 out.append(dict(zip(names, values, strict=True))[obs])
         return float(np.mean(out))
 
-    assert mean("misread/rule_context", "AB0") == pytest.approx(left, abs=band)  # BNG: 1000
-    assert mean("misread/ringopen", "Open") == pytest.approx(left, abs=band)  # BNG: 1000
-    assert mean("misread/ringopen", "Ring") == n  # BNG: left
+    assert mean("misread/rule_context", "AB0") == n
+    assert mean("misread/ringopen", "Open") == n
+    assert mean("misread/ringopen", "Ring") == pytest.approx(left, abs=band)
 
+    # 100 C.D unbind one way at exp(-(Ea0 + phi*dG)), dG = -Gf_CD = 2.
     one_way = data_dir / "nfsim" / "arrhenius" / "arrhenius_one_way.xml"
-
-    def counts(write: bool) -> list[float]:
+    cd0, phi, dg, written = 100, 0.3, 2.0, range(1, 11)
+    cd = cd0 * math.exp(-math.exp(-(2.5 + phi * dg)) * t_end)
+    q = cd / cd0
+    cd_band = 5 * math.sqrt(cd0 * q * (1 - q) / len(written))
+    after_write = []
+    for seed in written:
         with bngsim.NfsimSession(str(one_way)) as s:
-            s.initialize(seed=3)
-            if write:
-                s.set_param("Ea0", 2.5)  # from 0.5: every rule 7.4 times slower
+            s.initialize(seed=seed)
+            s.set_param("Ea0", 2.5)  # from 0.5: every rule 7.4 times slower
             s.step_to(t_end)
-            return list(s.get_observable_values())
-
-    assert counts(write=True) == counts(write=False)  # BNG: CD 91, not 51
+            names, values = s.get_observable_names(), s.get_observable_values()
+            after_write.append(dict(zip(names, values, strict=True))["CD"])
+    assert float(np.mean(after_write)) == pytest.approx(cd, abs=cd_band)
 
 
 @pytest.mark.parametrize("block_same_complex_binding", [True, False])
@@ -417,6 +424,8 @@ def test_a_rule_nfsim_cannot_build_fails_the_load_not_the_process(data_dir: Path
 # ─── A rate constant that is negative is refused ────────────────────────────
 
 _NEGATIVE = "has rate constant kf = -1, and a rate constant cannot be negative"
+# NFsim's own refusal at load, since v2.0.2 (RuleWorld/nfsim#181).
+_NEGATIVE_AT_LOAD = "has a negative or non-numeric rate constant: kf (has value: -1)"
 
 
 @pytest.mark.parametrize("how", ["written", "set_before_initialize"])
@@ -434,7 +443,7 @@ def test_a_rate_constant_negative_at_load_is_refused(nfsim_switchable_rate_xml, 
             nf.set_param(name, value)
         with pytest.raises(SimulationError, match="NFsim initialization failed") as err:
             nf.initialize(seed=1)
-    assert _NEGATIVE in " ".join(str(err.value).split())
+    assert _NEGATIVE_AT_LOAD in " ".join(str(err.value).split())
 
 
 def test_a_set_param_that_makes_a_rate_constant_negative_is_refused(nfsim_switchable_rate_xml):

@@ -262,9 +262,12 @@ def _without_path(message: str, xml: Path) -> str:
     """The message with the model's own path replaced by its key.
 
     NFsim names the file it failed to read, and the path depends on where the
-    checkout is, so two recordings made from two checkouts would differ.
+    checkout is, so two recordings made from two checkouts would differ. The
+    longest form goes first: a relative path is the tail of the absolute one,
+    and replaced first it would leave the rest of the absolute path behind.
     """
-    for form in {str(xml.resolve()), str(xml.absolute()), str(xml), xml.resolve().as_posix()}:
+    forms = {str(xml.resolve()), str(xml.absolute()), str(xml), xml.resolve().as_posix()}
+    for form in sorted(forms, key=len, reverse=True):
         message = message.replace(form, model_key(xml))
     return message
 

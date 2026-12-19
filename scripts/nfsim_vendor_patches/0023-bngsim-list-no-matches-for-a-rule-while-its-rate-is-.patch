@@ -1,7 +1,7 @@
-From a9ef62d261995f9d353df7be160ca387ab5b7744 Mon Sep 17 00:00:00 2001
+From 76e6deb9723b20be2641adb143dd02f646fa8f04 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 20:07:35 -0700
-Subject: [PATCH 26/26] bngsim: list no matches for a rule while its rate is 0
+Subject: [PATCH 23/30] bngsim: list no matches for a rule while its rate is 0
 
 bngsim hands NFsim every parameter of a model as one a caller may
 change, so NFsim keeps a rule whose rate is 0 at load, which a later
@@ -36,10 +36,10 @@ their lists as before.
  6 files changed, 99 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 1c92eaf..79e7cbc 100644
+index ffc588f9..183de517 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -2148,6 +2148,25 @@ namespace NFcore
+@@ -2155,6 +2155,25 @@ namespace NFcore
  			}
  			virtual void remove(Molecule *m, unsigned int reactantPos) = 0;
  
@@ -65,7 +65,7 @@ index 1c92eaf..79e7cbc 100644
  			virtual double update_a() = 0;
  			/* Whether this reaction can use a conservative, endpoint-local
  			 * membership refresh after it fires. */
-@@ -2393,6 +2412,17 @@ namespace NFcore
+@@ -2415,6 +2434,17 @@ namespace NFcore
  			unsigned long long deferredFiringUpdateGeneration = 0;
  			bool readsObservable = false;
  
@@ -84,10 +84,10 @@ index 1c92eaf..79e7cbc 100644
  
  			/* Used for scanning all reactants and products to infer connectivity
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index 9ca3283..6da099c 100644
+index 046a78f7..1bc1c82d 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
-@@ -770,6 +770,8 @@ void MoleculeType::prepareForSimulation()
+@@ -778,6 +778,8 @@ void MoleculeType::prepareForSimulation()
    		//Check each reaction and add this molecule as a reactant if we have to
  		for(rxnIter = reactions.begin(), r=0; rxnIter != reactions.end(); rxnIter++, r++ )
  		{
@@ -96,7 +96,7 @@ index 9ca3283..6da099c 100644
  			if ((*rxnIter)->usesIncrementalMembership())
  				(*rxnIter)->tryToAddWithIndex(
  						mol, reactionPositions.at(r), r);
-@@ -940,6 +942,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+@@ -948,6 +950,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
  						it != entry.reactionIndices.end(); ++it) {
  					unsigned int r = *it;
  					ReactionClass *rxn = reactions.at(r);
@@ -105,7 +105,7 @@ index 9ca3283..6da099c 100644
  					if (useCompactPartnerPoolIndex &&
  							compactMembershipBitIsSet(*partnerCandidates, r)) {
  						if (!compactPartnerPoolChanged) continue;
-@@ -1027,6 +1031,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+@@ -1035,6 +1039,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
  				unsigned int r = static_cast<unsigned int>((wordIndex << 6) + bit);
  				candidates &= candidates - 1;
  				ReactionClass *rxn = reactions[r];
@@ -114,7 +114,7 @@ index 9ca3283..6da099c 100644
  				std::uint64_t reactionBit = std::uint64_t(1) << bit;
  				bool contextCandidate =
  						(contextCandidateBits & reactionBit) != 0;
-@@ -1098,6 +1104,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
+@@ -1106,6 +1112,8 @@ void MoleculeType::updateRxnMembership(Molecule * m,
  	for( unsigned int r=0; r<reactions.size(); r++ )
  	{
  		ReactionClass * rxn=reactions.at(r);
@@ -123,7 +123,7 @@ index 9ca3283..6da099c 100644
  		if (useCompactPartnerPoolIndex &&
  				compactMembershipBitIsSet(*partnerCandidates, r)) {
  			if (!compactPartnerPoolChanged) continue;
-@@ -1187,6 +1195,8 @@ void MoleculeType::updateConnectedRxnMembership(Molecule * m,
+@@ -1195,6 +1203,8 @@ void MoleculeType::updateConnectedRxnMembership(Molecule * m,
  	for (unsigned int c=0; c<connectedIdx.size(); c++) {
  		const unsigned int r = (unsigned int)connectedIdx[c];
  		rxn = reactions[r];
@@ -132,7 +132,7 @@ index 9ca3283..6da099c 100644
  		if (!rxn->shouldUpdateMembership(m, firedReaction, directProduct))
  			continue;
  		int pos = reactionPositions.at(r);
-@@ -1277,6 +1287,8 @@ void MoleculeType::removeFromRxns(Molecule * m)
+@@ -1285,6 +1295,8 @@ void MoleculeType::removeFromRxns(Molecule * m)
  		/* A molecule deleted by a firing leaves its reactions while the
  		 * firing's products are out of the observables: a rate that reads one
  		 * is computed when the firing is done (issue #115). */
@@ -142,10 +142,10 @@ index 9ca3283..6da099c 100644
  			(*rxnIter)->remove(m, reactionPositions.at(r));
  			continue;
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index cf457d5..ce3555d 100755
+index 33e91d12..c0290d93 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -527,6 +527,33 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
+@@ -536,6 +536,33 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
  
  }
  
@@ -180,10 +180,10 @@ index cf457d5..ce3555d 100755
  	zeroOrderCompartment = productCompartment;
  	zeroOrderVolumeScaling = productCompartment != 0;
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index c595cbd..235534e 100644
+index 0dd18b10..b64e43cf 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -2941,6 +2941,11 @@ void System::updateSystemWithNewParameters() {
+@@ -2997,6 +2997,11 @@ void System::updateSystemWithNewParameters() {
  		if (allReactions.at(r)->usesZeroOrderVolumeScaling())
  			allReactions.at(r)->update_a();
  	}
@@ -196,18 +196,18 @@ index c595cbd..235534e 100644
  
  	//Update Atot (the total propensity of the system)
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index 0c7655f..7b0fb1c 100644
+index f3a3e38c..f06a96ad 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
-@@ -4,6 +4,7 @@
- 
- #include "reaction.hh"
+@@ -9,6 +9,7 @@
+ #include <unordered_map>
+ #include <unordered_set>
  #include <stdexcept>
 +#include <typeinfo>
  
  
  using namespace std;
-@@ -437,7 +438,20 @@ void BasicRxnClass::init()
+@@ -617,7 +618,20 @@ void BasicRxnClass::init()
  
  void BasicRxnClass::prepareForSimulation()
  {
@@ -228,7 +228,7 @@ index 0c7655f..7b0fb1c 100644
  }
  
  
-@@ -462,6 +476,8 @@ void BasicRxnClass::prepareForSimulation()
+@@ -642,6 +656,8 @@ void BasicRxnClass::prepareForSimulation()
   */
  bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
  {
@@ -237,7 +237,7 @@ index 0c7655f..7b0fb1c 100644
  	if (system != 0 && system->isProfilingEnabled())
  		system->recordProfileMatchCandidate();
  
-@@ -507,6 +523,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
+@@ -687,6 +703,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
  
  void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
  {
@@ -247,10 +247,10 @@ index 0c7655f..7b0fb1c 100644
  	//First a bit of error checking...
  	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)
 diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
-index 28b32b5..0eb2cce 100644
+index c58c915a..5c51ffdb 100644
 --- a/src/NFreactions/reactions/reaction.hh
 +++ b/src/NFreactions/reactions/reaction.hh
-@@ -58,6 +58,13 @@ namespace NFcore
+@@ -64,6 +64,13 @@ namespace NFcore
  
  			virtual void printFullDetails() const;
  

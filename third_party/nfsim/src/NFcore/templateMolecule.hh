@@ -78,6 +78,10 @@ namespace NFcore
 		void addComponentConstraint(const string& cName, int stateValue);
 		void addComponentExclusion(const string& cName, const string& stateName);
 		void addComponentExclusion(const string& cName, int stateValue);
+		void addBondExclusion(const string& cName, MoleculeType *partnerType,
+				const string& partnerCompName,
+				const vector<pair<string, string> >& partnerStates = vector<pair<string, string> >(),
+				Compartment *partnerCompartment = 0);
 		void addBond(string thisBsiteName,TemplateMolecule *t2, string bSiteName2);
 
 		/* Methods for adding a disjoint component to a template pattern
@@ -120,12 +124,25 @@ namespace NFcore
 		/* functions that are needed to match to a molecule instance */
 		bool compare(Molecule *m);
 		bool compare(Molecule *m, ReactantContainer *rc, MappingSet *ms,bool holdMolClearToEnd=false,vector<MappingSet*>* v = 0);
+		bool compareImpl(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet);
+		bool compareProfiled(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet);
 
 		/* Maps the pattern headed by this template onto m in every way that
 		   differs in what the rule changes, pushing one MappingSet per match
 		   onto rc and listing them in matches.  Returns false if m does not
 		   match.  findSymCompForks() must have been called on the pattern. */
 		bool compareAll(Molecule *m, ReactantContainer *rc, vector<MappingSet*> &matches);
+
+		/* Counts all embeddings of this pattern rooted at m.  For a single
+		   connected pattern this is 0 or 1; for a pattern with disconnected
+		   parts (connectedTo edges) it counts every injective assignment of
+		   the remaining bonded components in m's complex (#197). */
+		int countMatches(Molecule *m, const list<Molecule *> *knownComplexMembers = nullptr);
+		/* bngsim: countMatches()'s embeddings of patternComponents from
+		   compIdx on among mols, the molecules of m's complex. */
+		int countComponentEmbeddings(size_t compIdx, const list<Molecule *> &mols);
+		static bool matchPatternComponent(const vector<TemplateMolecule *> &comp,
+				Molecule *startMol, vector<Molecule *> &claimed);
 
 		/* Records, for each symmetric component bonded in the pattern,
 		   whether the templates beyond it hold a map generator other than
@@ -160,6 +177,14 @@ namespace NFcore
 		 */
 		bool sharesSpecifiedComponentWith(TemplateMolecule* tm);
 
+		/* True iff both templates are single-molecule patterns with no bonds,
+		 * no symmetric components, and no disjoint parts, and impose the exact
+		 * same molecule-type, compartment, bond-state, and component-state
+		 * constraints — guaranteeing at most one mapping per molecule and
+		 * identical matched molecule sets.
+		 */
+		bool hasIdenticalSingleMoleculePattern(const TemplateMolecule *other) const;
+
 
 		//////////////////////////////////////////////////////////////////////////////////////////////
 		//returns false if they are not symmetric, or true if they are
@@ -188,12 +213,15 @@ namespace NFcore
 		/* Compartment constraints for cBNGL */
 		Compartment* getCompartment() const { return compartment; }
 		void setCompartment(Compartment* comp) { compartment = comp; }
+		Compartment* getSpeciesCompartment() const { return speciesCompartment; }
+		void setSpeciesCompartment(Compartment* comp) { speciesCompartment = comp; }
 		string getCompartmentId() const;
 
 	protected:
 
 		// Helper functions for comparing a template molecule to a regular molecule
 		bool checkBasicComponents(Molecule *m);
+		bool matchesBondExclusions(Molecule *m) const;
 		bool checkBonds(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd);
 		bool checkSymmetricComponents(Molecule *m, ReactantContainer *rc, MappingSet *ms, bool holdMolClearToEnd, vector<MappingSet*> *symmetricMappingSet);
 		bool isSymBondCandidate(Molecule *m, int c, int site);
@@ -236,6 +264,17 @@ namespace NFcore
 		int *compStateExclusion_Comp;
 		int *compStateExclusion_Exclusion;
 
+		// Bond exclusions: site must NOT be bonded to a matching partner
+		struct BondExclusion {
+			int compIndex;
+			MoleculeType *partnerType;
+			int partnerCompIndex;
+			int partnerEqClass;
+			vector<pair<int, int> > partnerStates;
+			Compartment *partnerCompartment;
+		};
+		vector<BondExclusion> bondExclusions;
+
 		// The set of connections that a particular site is connected to
 		int n_bonds;
 		int *bondComp;
@@ -250,6 +289,15 @@ namespace NFcore
 		//connected to some other Template via .. the dot operator "."
 		int n_connectedTo;
 		TemplateMolecule ** connectedTo;
+		/* bngsim: how countMatches() counts the pattern this template heads,
+		   worked out on its first call: -1 until then, 0 with compare(), 1 by
+		   embedding each of patternComponents in turn.  A pattern is complete
+		   before an observable counts with it; clearConnectedTo() forgets the
+		   answer.  patternClaimedScratch holds, per component, the molecules
+		   its embedding claims. */
+		signed char patternHasConnectedTo;
+		vector<vector<TemplateMolecule *> > patternComponents;
+		vector<vector<Molecule *> > patternClaimedScratch;
 		bool *hasTraversedDownConnectedTo;
 		int *otherTemplateConnectedToIndex;
 		bool *connectedToHasRxnCenter;
@@ -289,6 +337,8 @@ namespace NFcore
 		static const int MAX_DISJOINT_ITER = 100000;
 		static bool s_inDisjointMatch;
 		static std::unordered_set<std::pair<TemplateMolecule*, Molecule*>, PairHasher> s_failedMatchCache;
+		static bool s_skipConnectedTo;
+		static vector<Molecule *> *s_componentClaimedMols;
 
 		// The choices compareAll() steps through: a decision is a symmetric
 		// component whose bonded molecule could be any of several, each giving
@@ -309,6 +359,7 @@ namespace NFcore
 
 		/* Compartment for cBNGL spatial models */
 		Compartment *compartment;
+		Compartment *speciesCompartment;
 
 	};
 

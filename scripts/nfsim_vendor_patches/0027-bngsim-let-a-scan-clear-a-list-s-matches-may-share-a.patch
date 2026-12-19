@@ -1,0 +1,296 @@
+From 396c8daf9ba03dc256978622582cc2f83ca0d637 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 18 Dec 2026 13:28:52 -0700
+Subject: [PATCH 27/30] bngsim: let a scan clear a list's "matches may share a
+ complex" mark
+
+v2.0.2 refreshes every rule with a per-complex context reactant after any
+merge or split, and marks each of its lists as holding matches that may
+share a complex.  The mark never clears, so from the first bond on every
+propensity update sorts the whole list to count distinct complexes.  On
+Model_ZAP, whose kinase LCK() is a context reactant of twelve rules, that
+took a run from 3 s to 57 s.
+
+A scan that finds every match in a complex of its own now clears the mark,
+and the finding holds until a merge moves a molecule of the matched type
+into another complex: a split cannot put two matches in one complex, and a
+merge can only if the complex it absorbs holds a molecule of that type.
+Each merge stamps the types of the molecules it moves, in the walk it
+already makes.  Adding a match in a complex of more than one molecule sets
+the mark again, as before.  A list built without a System is marked and
+read as upstream does.
+---
+ src/NFcore/NFcore.hh                          |  8 ++++++
+ src/NFcore/complex.cpp                        |  8 +++++-
+ .../reactantLists/reactantList.cpp            | 27 +++++++++++++++++++
+ src/NFreactions/reactantLists/reactantList.hh | 20 ++++++++++++--
+ .../reactantLists/reactantTree.cpp            | 27 +++++++++++++++++++
+ src/NFreactions/reactantLists/reactantTree.hh | 20 ++++++++++++--
+ src/NFreactions/reactions/reaction.cpp        | 24 ++++++++++-------
+ 7 files changed, 119 insertions(+), 15 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 282928b3..12e7c987 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -1333,6 +1333,13 @@ namespace NFcore
+ 			int getTypeID() const { return type_id; };
+ 			System * getSystem() const { return system; };
+ 
++			/*! bngsim: the complex-topology generation of the last merge that
++			    moved a molecule of this type into another complex.  A list whose
++			    matches were each in a complex of their own stays so until such a
++			    merge (see ReactantList::mayShareComplexes()). */
++			void noteMergedAt(uint64_t topoGen) { lastMergeTopologyGen = topoGen; }
++			uint64_t getLastMergeTopologyGeneration() const { return lastMergeTopologyGen; }
++
+ 			//Function to access component information
+ 			int getNumOfComponents() const { return numOfComponents; };
+ 			const string& getComponentName(int cIndex) const;
+@@ -1545,6 +1552,7 @@ namespace NFcore
+ 			System *system;
+ 			string name;
+ 			int type_id;
++			uint64_t lastMergeTopologyGen = 0;  // bngsim, see noteMergedAt()
+ 
+ 			//keeps track of the key information about a MoleculeType - the component
+ 			int numOfComponents;
+diff --git a/src/NFcore/complex.cpp b/src/NFcore/complex.cpp
+index 2ce2c27b..8c0145fb 100644
+--- a/src/NFcore/complex.cpp
++++ b/src/NFcore/complex.cpp
+@@ -226,8 +226,14 @@ void Complex::printDegreeDistribution()
+ 
+ void Complex::refactorToNewComplex(int new_ID_complex)
+ {
+-	for( molIter = complexMembers.begin(); molIter != complexMembers.end(); molIter++ )
++	// bngsim: only mergeWithList() calls this, so each molecule moved here is
++	// merged into another complex; stamp its type (see
++	// MoleculeType::noteMergedAt())
++	uint64_t topoGen = system != 0 ? system->getComplexTopologyGeneration() : 0;
++	for( molIter = complexMembers.begin(); molIter != complexMembers.end(); molIter++ ) {
+   		(*molIter)->moveToNewComplex(new_ID_complex);
++		if (system != 0) (*molIter)->getMoleculeType()->noteMergedAt(topoGen);
++	}
+ }
+ 
+ /* for binding, we want to merge a new complex, c, with our complex, this */
+diff --git a/src/NFreactions/reactantLists/reactantList.cpp b/src/NFreactions/reactantLists/reactantList.cpp
+index 6ec28ea6..4c057f82 100644
+--- a/src/NFreactions/reactantLists/reactantList.cpp
++++ b/src/NFreactions/reactantLists/reactantList.cpp
+@@ -7,6 +7,10 @@ ReactantList::ReactantList(unsigned int reactantIndex, TransformationSet *ts,
+ 		unsigned int init_capacity, System *system)
+ {
+ 	this->anyMultiMoleculeComplex = false;
++	this->distinctAtTopologyGen = 0;
++	this->rootType = 0;
++	if (ts != 0 && ts->getTemplateMolecule(reactantIndex) != 0)
++		this->rootType = ts->getTemplateMolecule(reactantIndex)->getMoleculeType();
+ 	this->mutationGen = 1;
+ 	this->cachedDistinctComplexCount = -1;
+ 	this->cachedDistinctComplexMutationGen = 0;
+@@ -271,3 +275,26 @@ void ReactantList::printDetails() const
+ 	}
+ 	cout<<endl;
+ }
++
++void ReactantList::markMayShareComplexes()
++{
++	// with a System, mayShareComplexes() sees each merge that matters itself
++	if (system == 0) anyMultiMoleculeComplex = true;
++}
++
++bool ReactantList::mayShareComplexes() const
++{
++	if (anyMultiMoleculeComplex) return true;
++	if (system == 0) return false;
++	uint64_t mergedAt = rootType != 0
++		? rootType->getLastMergeTopologyGeneration()
++		: system->getComplexTopologyGeneration();
++	return mergedAt > distinctAtTopologyGen;
++}
++
++void ReactantList::noteDistinctComplexes(uint64_t topoGen)
++{
++	if (system == 0) return;
++	anyMultiMoleculeComplex = false;
++	distinctAtTopologyGen = topoGen;
++}
+diff --git a/src/NFreactions/reactantLists/reactantList.hh b/src/NFreactions/reactantLists/reactantList.hh
+index 7bd6a2f1..a54d3954 100644
+--- a/src/NFreactions/reactantLists/reactantList.hh
++++ b/src/NFreactions/reactantLists/reactantList.hh
+@@ -12,6 +12,7 @@ namespace NFcore
+ 	class TransformationSet;
+ 	class MappingSet;
+ 	class System;
++	class MoleculeType;
+ 
+ 
+ 	//!  Maintains a list of MappingSets needed by ReactionClass
+@@ -66,8 +67,17 @@ namespace NFcore
+ 			void noteMappedComplexSize(int complexSize) {
+ 				if (complexSize > 1) anyMultiMoleculeComplex = true;
+ 			}
+-			void markMayShareComplexes() { anyMultiMoleculeComplex = true; }
+-			bool mayShareComplexes() const { return anyMultiMoleculeComplex; }
++			/*! bngsim: a scan that finds every match in a complex of its own
++			    clears the mark, and the finding holds until a merge moves a
++			    molecule of the matched type into another complex (a split cannot
++			    put two matches in one complex).  So the mark is made only by
++			    noteMappedComplexSize(); without this, v2.0.2 marked a list after
++			    every merge or split for the rest of the run, and every count
++			    after that sorted the whole list.  A list built without a System
++			    is marked and read as upstream does. */
++			void markMayShareComplexes();
++			bool mayShareComplexes() const;
++			void noteDistinctComplexes(uint64_t topoGen);
+ 			uint64_t getMutationGen() const { return mutationGen; }
+ 			void restoreMutationGen(uint64_t gen) { mutationGen = gen; }
+ 			bool getCachedDistinctComplexCount(uint64_t topoGen, int &out) const {
+@@ -148,6 +158,12 @@ namespace NFcore
+ 			/*! Maintains the number of mappingSets on this list */
+ 			int n_mappingSets;
+ 			bool anyMultiMoleculeComplex;
++			/*! bngsim: the topology generation at which a scan last found
++			    every match in a complex of its own; 0 if never. */
++			uint64_t distinctAtTopologyGen;
++			/*! bngsim: the type of the molecule each match is read off; 0 if
++			    unknown, when any merge counts. */
++			MoleculeType *rootType;
+ 
+ 			/*! The total capacity that this list can hold */
+ 			int capacity;
+diff --git a/src/NFreactions/reactantLists/reactantTree.cpp b/src/NFreactions/reactantLists/reactantTree.cpp
+index fb028a62..5a89104f 100644
+--- a/src/NFreactions/reactantLists/reactantTree.cpp
++++ b/src/NFreactions/reactantLists/reactantTree.cpp
+@@ -19,6 +19,10 @@ ReactantTree::ReactantTree(
+ 		System *system)
+ {
+ 	this->anyMultiMoleculeComplex = false;
++	this->distinctAtTopologyGen = 0;
++	this->rootType = 0;
++	if (ts != 0 && ts->getTemplateMolecule(reactantIndex) != 0)
++		this->rootType = ts->getTemplateMolecule(reactantIndex)->getMoleculeType();
+ 
+ 	//First set basic properties of the tree
+ 	this->reactantIndex=reactantIndex;
+@@ -709,3 +713,26 @@ unsigned int ReactantTree::navigateAndInsertTree(unsigned int firstTreeIndex, in
+ 
+ 	return cn;
+ }
++
++void ReactantTree::markMayShareComplexes()
++{
++	// with a System, mayShareComplexes() sees each merge that matters itself
++	if (system == 0) anyMultiMoleculeComplex = true;
++}
++
++bool ReactantTree::mayShareComplexes() const
++{
++	if (anyMultiMoleculeComplex) return true;
++	if (system == 0) return false;
++	uint64_t mergedAt = rootType != 0
++		? rootType->getLastMergeTopologyGeneration()
++		: system->getComplexTopologyGeneration();
++	return mergedAt > distinctAtTopologyGen;
++}
++
++void ReactantTree::noteDistinctComplexes(uint64_t topoGen)
++{
++	if (system == 0) return;
++	anyMultiMoleculeComplex = false;
++	distinctAtTopologyGen = topoGen;
++}
+diff --git a/src/NFreactions/reactantLists/reactantTree.hh b/src/NFreactions/reactantLists/reactantTree.hh
+index cb05da30..d59b2c8a 100644
+--- a/src/NFreactions/reactantLists/reactantTree.hh
++++ b/src/NFreactions/reactantLists/reactantTree.hh
+@@ -13,6 +13,7 @@ namespace NFcore
+ 	class MappingSet;
+ 	class ReactantContainer;
+ 	class System;
++	class MoleculeType;
+ 
+ 
+ 	//!  Maintains a tree of MappingSets needed by Distribution of Rates Reactions
+@@ -121,8 +122,17 @@ namespace NFcore
+ 			void noteMappedComplexSize(int complexSize) {
+ 				if (complexSize > 1) anyMultiMoleculeComplex = true;
+ 			}
+-			void markMayShareComplexes() { anyMultiMoleculeComplex = true; }
+-			bool mayShareComplexes() const { return anyMultiMoleculeComplex; }
++			/*! bngsim: a scan that finds every match in a complex of its own
++			    clears the mark, and the finding holds until a merge moves a
++			    molecule of the matched type into another complex (a split cannot
++			    put two matches in one complex).  So the mark is made only by
++			    noteMappedComplexSize(); without this, v2.0.2 marked a list after
++			    every merge or split for the rest of the run, and every count
++			    after that sorted the whole list.  A list built without a System
++			    is marked and read as upstream does. */
++			void markMayShareComplexes();
++			bool mayShareComplexes() const;
++			void noteDistinctComplexes(uint64_t topoGen);
+ 			uint64_t getMutationGen() const { return mutationGen; }
+ 			void restoreMutationGen(uint64_t gen) { mutationGen = gen; }
+ 			bool getCachedDistinctComplexCount(uint64_t topoGen, int &out) const {
+@@ -193,6 +203,12 @@ namespace NFcore
+ 
+ 
+ 			bool anyMultiMoleculeComplex;
++			/*! bngsim: the topology generation at which a scan last found
++			    every match in a complex of its own; 0 if never. */
++			uint64_t distinctAtTopologyGen;
++			/*! bngsim: the type of the molecule each match is read off; 0 if
++			    unknown, when any merge counts. */
++			MoleculeType *rootType;
+ 			TransformationSet *ts;       //Keeps track of the set of transformations
+ 			System *system;              //System used for opt-in profiling
+ 			unsigned int reactantIndex;  //the index of the tree
+diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
+index f06a96ad..19ee73a3 100644
+--- a/src/NFreactions/reactions/reaction.cpp
++++ b/src/NFreactions/reactions/reaction.cpp
+@@ -486,11 +486,13 @@ int NFcore::countDistinctComplexes(ReactantList *rl, const System *sys)
+ {
+ 	if (!rl->mayShareComplexes()) return rl->size();
+ 	uint64_t topoGen = sys ? sys->getComplexTopologyGeneration() : 0;
+-	int cached = 0;
+-	if (sys && rl->getCachedDistinctComplexCount(topoGen, cached))
+-		return cached;
+-	int count = distinctComplexesOf(rl, rl->size());
+-	if (sys) rl->setCachedDistinctComplexCount(topoGen, count);
++	int count = 0;
++	if (!(sys && rl->getCachedDistinctComplexCount(topoGen, count))) {
++		count = distinctComplexesOf(rl, rl->size());
++		if (sys) rl->setCachedDistinctComplexCount(topoGen, count);
++	}
++	// bngsim: every match in a complex of its own; see mayShareComplexes()
++	if (sys && count == rl->size()) rl->noteDistinctComplexes(topoGen);
+ 	return count;
+ }
+ 
+@@ -498,11 +500,13 @@ int NFcore::countDistinctComplexes(ReactantTree *tree, const System *sys)
+ {
+ 	if (!tree->mayShareComplexes()) return tree->size();
+ 	uint64_t topoGen = sys ? sys->getComplexTopologyGeneration() : 0;
+-	int cached = 0;
+-	if (sys && tree->getCachedDistinctComplexCount(topoGen, cached))
+-		return cached;
+-	int count = distinctComplexesOf(tree, tree->size());
+-	if (sys) tree->setCachedDistinctComplexCount(topoGen, count);
++	int count = 0;
++	if (!(sys && tree->getCachedDistinctComplexCount(topoGen, count))) {
++		count = distinctComplexesOf(tree, tree->size());
++		if (sys) tree->setCachedDistinctComplexCount(topoGen, count);
++	}
++	// bngsim: every match in a complex of its own; see mayShareComplexes()
++	if (sys && count == tree->size()) tree->noteDistinctComplexes(topoGen);
+ 	return count;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

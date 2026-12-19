@@ -1,0 +1,36 @@
+# A rule tagged on A whose rate law passes the tag to hh(x) = 2*k*g(), which
+# reads no local function. NFsim takes a tagged rule's rate on a molecule again
+# only when a local function it reads is evaluated there, so the rate kept the
+# value of g() at the molecule's last reaction (AB at t = 10 was 49.8 where the
+# network gives 55.5). NFsim reads a function that calls another since v2.0.2,
+# and bngsim/carry-nested-function-refresh refuses this rate law, as the NFsim
+# before v2.0.2 did.
+begin model
+begin parameters
+  k 0.001
+  kr 0.1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c)
+  Molecules MAB A(b!1).B(a!1)
+end observables
+begin functions
+  fB(x) = k*(1+AC(x))
+  g() = 1+0.01*MAB
+  hh(x) = 2*k*g()
+end functions
+begin reaction rules
+  %x:A(b) + B(a) -> A(b!1).B(a!1) hh(x)
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+end reaction rules
+end model
+writeXML()

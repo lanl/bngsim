@@ -15,6 +15,10 @@ bngsim/carry-local-function-refresh covers them:
 * a composite rate law whose global function or table counter reads an
   observable (``fB(x)*g()``, ``fB(x)*tfun(..., MAB)``, ``fB(x)*tf()``).
 
+Since v2.0.2 NFsim reads a function that calls another, and
+bngsim/carry-nested-function-refresh follows the calls: ``fB(x)*c()`` with
+``c() = 2*g()``, and ``h(x)*g()`` with ``h(x) = 2*fB(x)``, kept stale values too.
+
 bngsim/carry-local-function-refresh-trigger walks the values again only when a
 count they read has moved, as upstream's walk at every firing cost minutes. It
 walks too where a value was taken at a count that then went back: a firing puts
@@ -84,6 +88,14 @@ AGREE = [
     # 2*k*tfun(..., MAB) is the same rate.
     ("rate_law_table_function_counter", "rate_law_table_function_counter_global", 10, "AB"),
     ("rate_law_named_table_counter", "rate_law_table_function_counter_global", 10, "AB"),
+    # Since v2.0.2 NFsim reads a function that calls another. fB(x)*c() reads
+    # MAB through c() = 2*g(), and h(x)*g() reaches its local function through
+    # h(x) = 2*fB(x): both were 49.8 against 55.5 at t = 10 before
+    # bngsim/carry-nested-function-refresh. h(x) = fB(x)*g() as the whole rate
+    # law marks its own local function.
+    ("rate_law_local_times_nested_global", "rate_law_local_times_nested_global", 10, "AB"),
+    ("rate_law_nested_local_times_global", "rate_law_nested_local_times_global", 10, "AB"),
+    ("rate_law_nested_local_reads_global", "rate_law_nested_local_reads_global", 10, "AB"),
     # Tagged on C, which no observable of fC counts and which never meets an A
     # or a B: C1 was 38.9 against 49.5 at t = 50 before the carry.
     ("local_function_tag_type_not_observed", "local_function_tag_type_not_observed", 50, "C1"),
@@ -311,5 +323,41 @@ def test_nfsim_refuses_a_local_function_that_reads_a_table_of_time(tmp_path, ctr
             SimulationError,
             match=r"'_rateLaw1', which takes arguments and reads a table function of time",
         ),
+    ):
+        s.initialize(seed=1)
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "rate_law_tag_reads_no_local_function",
+        "rate_law_product_factor_reads_no_local_function",
+        "rate_law_zero_argument_call_lists_local_function",
+    ],
+)
+def test_nfsim_refuses_a_tagged_rate_law_that_reads_no_local_function(xml):
+    # Since v2.0.2 NFsim reads a function that calls another, so a rule tagged
+    # on a molecule can pass the tag to a function that reads no local
+    # function, hh(x) = 2*k*g(). NFsim takes a tagged rule's rate on a molecule
+    # again only when a local function it reads is evaluated there, so the
+    # rate kept the value of g() at the molecule's last reaction: AB at t = 10
+    # was 49.8 against 55.5, and a set_param of k to 0 left the rule firing.
+    # The NFsim before v2.0.2 refused such a rate law at load, and
+    # bngsim/carry-nested-function-refresh refuses it again. A function called
+    # with no arguments counts as reading none, even when a hand-written file
+    # lists a local function among its references (the third file).
+    with (
+        bngsim.NfsimSession(str(DATA / f"{xml}.xml")) as s,
+        pytest.raises(SimulationError, match=r"reads no local function"),
+    ):
+        s.initialize(seed=1)
+
+
+def test_nfsim_refuses_a_cycle_of_function_calls():
+    # c() = 2*d(), d() = 0.5*e(), e() = 1*c(): BioNetGen refuses such a model,
+    # but NFsim v2.0.2 read a hand-written one and overflowed the stack.
+    with (
+        bngsim.NfsimSession(str(DATA / "function_call_cycle.xml")) as s,
+        pytest.raises(SimulationError, match=r"calls itself \(e -> c -> d -> e\)"),
     ):
         s.initialize(seed=1)

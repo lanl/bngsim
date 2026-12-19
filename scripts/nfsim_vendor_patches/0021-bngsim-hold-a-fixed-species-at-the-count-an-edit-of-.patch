@@ -1,0 +1,66 @@
+From 6b345622b9d5592ade746f93be3f18d63892e022 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sun, 13 Dec 2026 00:09:59 -0700
+Subject: [PATCH 21/30] bngsim: hold a fixed species at the count an edit of a
+ running system sets
+
+Since v2.0.2 upstream holds a fixed ($) species as a species, by its
+component states and compartment, not by its molecule type (e31bebb,
+RuleWorld/nfsim#186), which this carry did on the 1c45c85 base
+(lanl/bngsim#2310), and refuses a fixed species with a bond or of a
+population molecule type, as the carry did.
+
+The carry keeps MoleculeType::holdFixedSpeciesAtTheirCounts(), which
+makes the count of each fixed species of a type the count of its free
+molecules now, for a caller that edits a running system. The network
+keeps a fixed species at a count an action sets, but the top-up put an
+edited one back at its seeded count at the next firing: with
+$C(s~0) 100, setting C(s~0) to 50 between two runs read 100 again at
+t = 1 (lanl/bngsim#2327).
+---
+ src/NFcore/NFcore.hh        |  6 ++++++
+ src/NFcore/moleculeType.cpp | 11 +++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index e005aeb0..a1f00185 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -1520,6 +1520,12 @@ namespace NFcore
+ 			// True when mol is alive, unbonded, in f's compartment (if named),
+ 			// and in f's states (comparing each equivalency class as a multiset).
+ 			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
++			// bngsim: hold each fixed species from now on at the count of its
++			// free molecules now: an edit of a running system, such as
++			// bngsim's add_species() or a restore of saved concentrations,
++			// sets the count held, as the network keeps a fixed species at a
++			// count an action sets
++			void holdFixedSpeciesAtTheirCounts();
+ 
+ 		protected:
+ 
+diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
+index c96570a5..046a78f7 100644
+--- a/src/NFcore/moleculeType.cpp
++++ b/src/NFcore/moleculeType.cpp
+@@ -465,6 +465,17 @@ bool MoleculeType::isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const
+ }
+ 
+ 
++// bngsim: see NFcore.hh
++void MoleculeType::holdFixedSpeciesAtTheirCounts()
++{
++	for (FixedSpecies &f : fixedSpecies_) {
++		int current = 0;
++		for (int j = 0; j < getMoleculeCount(); j++)
++			if (isOfFixedSpecies(getMolecule(j), f)) current++;
++		f.count = current;
++	}
++}
++
+ Molecule *MoleculeType::genDefaultMolecule(Compartment *c)
+ {
+ 	Molecule *m;
+-- 
+2.54.0 (Apple Git-157)
+
