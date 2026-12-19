@@ -4567,6 +4567,10 @@ bool NFinput::initReactionRules(
 		//If we got here, then by golly, I think we have a new reaction rule
 		return true;
 
+	} catch (const std::exception &e) {
+		// bngsim: say why, as the log is all the host reports.
+		cout<<"caught something when creating reaction rules: "<<e.what()<<endl;
+		return false;
 	} catch (...) {
 		cout<<"caught something when creating reaction rules.."<<endl;
 		return false;

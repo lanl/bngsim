@@ -613,8 +613,12 @@ CARRY_QUEUE = (
             "functions, so a rate law that read a count through a function it calls "
             "(fB(x)*c(), c() = 2*g()), or reached its local functions through one "
             "(h(x)*g(), h(x) = 2*fB(x)), kept a stale rate: z = -8.9 against the network. The "
-            "marking now follows the functions a rate law calls. Keep it with "
-            "bngsim/carry-local-function-refresh."
+            "marking now follows the functions a rate law calls. A rule tagged on a molecule "
+            "whose rate law passes the tag to a function that reads no local function "
+            "(hh(x) = k*2*g()) has nothing to refresh, and no count or parameter change reached "
+            "its rate; it is refused at load, as 1c45c85 refused it. So is a cycle of calls, "
+            "which BioNetGen refuses and on which every walk over the calls overflowed the stack. "
+            "Keep it with bngsim/carry-local-function-refresh."
         ),
         "commits": [
             {
@@ -622,6 +626,13 @@ CARRY_QUEUE = (
                 "summary": (
                     "bngsim: mark the local functions a rate law reaches through a function it "
                     "calls"
+                ),
+            },
+            {
+                "commit": "aea5c250c9f6433d4554eab886e46eb12b57bb51",
+                "summary": (
+                    "bngsim: refuse a tagged rate law that reads no local function, and a call "
+                    "cycle"
                 ),
             },
         ],

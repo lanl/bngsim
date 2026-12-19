@@ -264,6 +264,16 @@ DORRxnClass::DORRxnClass(
 	//Set the actual function
 	this->cf = function;
 
+	// bngsim: the rule keeps a rate for each molecule and takes it again only
+	// when a local function the rate law reads is evaluated on that molecule.
+	// Since v2.0.2 a rate law can take the molecule as the argument of a
+	// function it calls and read no local function at all (hh(x) with
+	// hh(x) = k*2*g()), and then no count or parameter change ever reached
+	// the rate: AB at t = 10 was 49.8 where the network gives 55.5.
+	if(!cf->readsLocalFunction()) {
+		throw std::runtime_error("DORRxnClass " + name + ": the rate law takes the tagged molecule as an argument but reads no local function, so its rate on a molecule would never be updated");
+	}
+
 	//Add type I molecule dependencies, so that when this function
 	//is reevaluated on a molecule, the molecule knows to update this reaction.
 	//This is only necessary for the DOR reactant.
@@ -1968,6 +1978,12 @@ DOR2RxnClass::DOR2RxnClass(
 	//Set the actual functions
 	this->cf1 = function1;
 	this->cf2 = function2;
+
+	// bngsim: as in DORRxnClass, a factor that reads no local function would
+	// never be updated on a molecule.
+	if(!cf1->readsLocalFunction() || !cf2->readsLocalFunction()) {
+		throw std::runtime_error("DOR2RxnClass " + name + ": a factor of the rate law takes a tagged molecule as an argument but reads no local function, so its rate on a molecule would never be updated");
+	}
 
 	//Add type I molecule dependencies, so that when this function
 	//is reevaluated on a molecule, the molecule knows to update this reaction.

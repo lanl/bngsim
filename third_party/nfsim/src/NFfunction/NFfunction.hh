@@ -457,6 +457,14 @@ namespace NFcore {
 				/* bngsim: mark the counts it reads outside its arguments, here and
 				 * in the functions it calls, as read by a local function. */
 				void markCountsReadForRefresh(System *s);
+				/* bngsim: whether it reads a local function, here or in a
+				 * function it calls. */
+				bool readsLocalFunction() const;
+				/* bngsim: throw if a call chain from this function comes back to
+				 * a function on it; path holds the functions above this one, and
+				 * checked the functions whose calls are known to end. */
+				void refuseCallCycle(vector <const CompositeFunction *> &path,
+						set <const CompositeFunction *> &checked) const;
 
 				// AS-2021
 				void fileUpdate();

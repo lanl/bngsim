@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "89d5c1860da1f0a4470c70fd43700162fc40dd0b",
+    "commit": "aea5c250c9f6433d4554eab886e46eb12b57bb51",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-18T23:24:16+00:00",
+  "imported_at_utc": "2026-12-19T00:09:37+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -338,11 +338,15 @@
     {
       "topic": "bngsim/carry-nested-function-refresh",
       "kind": "local",
-      "status": "Since v2.0.2 a function can call another (RuleWorld/nfsim#200), which 1c45c85 refused at load. bngsim/carry-local-function-refresh marked a composite rate law's local functions for the refresh only from the rate law's own global functions and local functions, so a rate law that read a count through a function it calls (fB(x)*c(), c() = 2*g()), or reached its local functions through one (h(x)*g(), h(x) = 2*fB(x)), kept a stale rate: z = -8.9 against the network. The marking now follows the functions a rate law calls. Keep it with bngsim/carry-local-function-refresh.",
+      "status": "Since v2.0.2 a function can call another (RuleWorld/nfsim#200), which 1c45c85 refused at load. bngsim/carry-local-function-refresh marked a composite rate law's local functions for the refresh only from the rate law's own global functions and local functions, so a rate law that read a count through a function it calls (fB(x)*c(), c() = 2*g()), or reached its local functions through one (h(x)*g(), h(x) = 2*fB(x)), kept a stale rate: z = -8.9 against the network. The marking now follows the functions a rate law calls. A rule tagged on a molecule whose rate law passes the tag to a function that reads no local function (hh(x) = k*2*g()) has nothing to refresh, and no count or parameter change reached its rate; it is refused at load, as 1c45c85 refused it. So is a cycle of calls, which BioNetGen refuses and on which every walk over the calls overflowed the stack. Keep it with bngsim/carry-local-function-refresh.",
       "commits": [
         {
           "commit": "89d5c1860da1f0a4470c70fd43700162fc40dd0b",
           "summary": "bngsim: mark the local functions a rate law reaches through a function it calls"
+        },
+        {
+          "commit": "aea5c250c9f6433d4554eab886e46eb12b57bb51",
+          "summary": "bngsim: refuse a tagged rate law that reads no local function, and a call cycle"
         }
       ]
     }

@@ -665,6 +665,35 @@ void CompositeFunction::markCountsReadForRefresh(System *s) {
 }
 
 
+bool CompositeFunction::readsLocalFunction() const {
+	if(n_lfs>0) return true;
+	for(int f=0; f<n_cfs; f++)
+		if(cfs[f]->readsLocalFunction()) return true;
+	for(const auto &ref : refCfs)
+		if(ref.cf != nullptr && ref.cf->readsLocalFunction()) return true;
+	return false;
+}
+
+
+void CompositeFunction::refuseCallCycle(vector <const CompositeFunction *> &path,
+		set <const CompositeFunction *> &checked) const {
+	if(checked.count(this)) return;
+	auto onPath = std::find(path.begin(), path.end(), this);
+	if(onPath != path.end()) {
+		string chain;
+		for(auto it = onPath; it != path.end(); ++it) chain += (*it)->name + " -> ";
+		throw std::runtime_error("the function " + name + " calls itself (" + chain + name + ")");
+	}
+	path.push_back(this);
+	for(int f=0; f<n_cfs; f++)
+		cfs[f]->refuseCallCycle(path, checked);
+	for(const auto &ref : refCfs)
+		if(ref.cf != nullptr) ref.cf->refuseCallCycle(path, checked);
+	path.pop_back();
+	checked.insert(this);
+}
+
+
 double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curReactantCounts, int n_reactants) {
 
 	// bngsim: the global functions are read afresh here

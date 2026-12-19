@@ -325,3 +325,33 @@ def test_nfsim_refuses_a_local_function_that_reads_a_table_of_time(tmp_path, ctr
         ),
     ):
         s.initialize(seed=1)
+
+
+@pytest.mark.parametrize(
+    "xml",
+    ["rate_law_tag_reads_no_local_function", "rate_law_product_factor_reads_no_local_function"],
+)
+def test_nfsim_refuses_a_tagged_rate_law_that_reads_no_local_function(xml):
+    # Since v2.0.2 NFsim reads a function that calls another, so a rule tagged
+    # on a molecule can pass the tag to a function that reads no local
+    # function, hh(x) = 2*k*g(). NFsim takes a tagged rule's rate on a molecule
+    # again only when a local function it reads is evaluated there, so the
+    # rate kept the value of g() at the molecule's last reaction: AB at t = 10
+    # was 49.8 against 55.5, and a set_param of k to 0 left the rule firing.
+    # The NFsim before v2.0.2 refused such a rate law at load, and
+    # bngsim/carry-nested-function-refresh refuses it again.
+    with (
+        bngsim.NfsimSession(str(DATA / f"{xml}.xml")) as s,
+        pytest.raises(SimulationError, match=r"reads no local function"),
+    ):
+        s.initialize(seed=1)
+
+
+def test_nfsim_refuses_a_cycle_of_function_calls():
+    # c() = 2*d(), d() = 0.5*e(), e() = 1*c(): BioNetGen refuses such a model,
+    # but NFsim v2.0.2 read a hand-written one and overflowed the stack.
+    with (
+        bngsim.NfsimSession(str(DATA / "function_call_cycle.xml")) as s,
+        pytest.raises(SimulationError, match=r"calls itself \(e -> c -> d -> e\)"),
+    ):
+        s.initialize(seed=1)

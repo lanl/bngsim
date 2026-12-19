@@ -2793,6 +2793,15 @@ void System::finalizeCompositeFunctions()
 	for( int i=0; i<n_cfuncs; i++) {
 		compositeFunctions.at(i)->finalizeInitialization(this);
 	}
+	// bngsim: since v2.0.2 a function can call another, and every walk over
+	// the calls (evaluation, the observables a rule depends on, the refresh
+	// marks) recurses without a bound, so a cycle, which BioNetGen refuses
+	// but a hand-written file can hold, overflowed the stack.
+	vector <const CompositeFunction *> path;
+	set <const CompositeFunction *> checked;
+	for( int i=0; i<n_cfuncs; i++) {
+		compositeFunctions.at(i)->refuseCallCycle(path, checked);
+	}
 }
 
 
