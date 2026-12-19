@@ -1,7 +1,7 @@
 From 80b8744b31651c97622e2766ba473a86a949fb61 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 11:46:35 -0700
-Subject: [PATCH 24/35] bngsim: throw instead of exit(1) at the stops v2.0.2
+Subject: [PATCH 24/36] bngsim: throw instead of exit(1) at the stops v2.0.2
  added that a model can reach
 
 Upstream v2.0.2 adds nine exit(1) calls to the files bngsim vendors.

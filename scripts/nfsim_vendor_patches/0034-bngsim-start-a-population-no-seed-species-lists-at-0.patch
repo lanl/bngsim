@@ -1,7 +1,7 @@
 From 784498f4d4363ef4a159806ae64c8dae6dcdb274 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 23:37:39 -0700
-Subject: [PATCH 34/35] bngsim: start a population no seed species lists at 0
+Subject: [PATCH 34/36] bngsim: start a population no seed species lists at 0
 
 A rule that makes a molecule of a population type maps its product, when
 the rule is read, to the one molecule that carries that type's count.

@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
+    "commit": "a59fafec666dafed1fb16f4019a98cc577127fd4",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T10:51:34+00:00",
+  "imported_at_utc": "2026-12-19T10:52:13+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -395,6 +395,17 @@
         {
           "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
           "summary": "bngsim: save and restore a population's count with the snapshot"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-context-reactant-bookkeeping",
+      "kind": "local",
+      "status": "ReactionClass counts a reactant the rule does not transform once per complex, as BNG's network does, but only while the System tracks complexes. Under -no-bscb (bngsim's block_same_complex_binding=False), with no Species observable and no pattern that needs bookkeeping, NFsim counted each match instead, so a complex that holds the pattern twice gave the rule twice the rate. The reader now turns complex tracking on for a model with such a reactant. Keep the carry until upstream does the same.",
+      "commits": [
+        {
+          "commit": "a59fafec666dafed1fb16f4019a98cc577127fd4",
+          "summary": "bngsim: track complexes for a reactant a rule does not transform"
         }
       ]
     }

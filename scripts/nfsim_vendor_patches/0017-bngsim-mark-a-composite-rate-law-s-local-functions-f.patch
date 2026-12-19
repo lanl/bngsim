@@ -1,7 +1,7 @@
 From e9d282203b85752a3b52619ac457259dce3db333 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 22:57:31 -0700
-Subject: [PATCH 17/35] bngsim: mark a composite rate law's local functions for
+Subject: [PATCH 17/36] bngsim: mark a composite rate law's local functions for
  the refresh
 
 ruleworld/nfsim#104's fix refreshes a local function that reads a global
