@@ -27,11 +27,12 @@ fi
 sources=/etc/apt/sources.list.d/ubuntu.sources
 
 has_archive() {
-  # A deb822 URIs: line in ubuntu.sources, or an active deb line in
-  # sources.list, that names an Ubuntu archive.
-  { [ -s "$sources" ] && grep -Eq '^[[:space:]]*URIs:.*ubuntu' "$sources"; } ||
+  # A deb822 URIs: line with a value in ubuntu.sources, or an active deb line in
+  # sources.list. Any value counts: a healthy hosted runner names no Ubuntu host
+  # there but a mirror list, "URIs: mirror+file:/etc/apt/apt-mirrors.txt".
+  { [ -s "$sources" ] && grep -Eq '^[[:space:]]*URIs:[[:space:]]*[^[:space:]]' "$sources"; } ||
     { [ -s /etc/apt/sources.list ] &&
-      grep -Eq '^[[:space:]]*deb[[:space:]].*ubuntu' /etc/apt/sources.list; }
+      grep -Eq '^[[:space:]]*deb[[:space:]]' /etc/apt/sources.list; }
 }
 
 restore_sources() {
@@ -41,6 +42,7 @@ restore_sources() {
   local main security keyring=""
   # The archive key's file has been .gpg; look for the name this release uses,
   # and leave Signed-By out where neither is there, so apt uses its trusted keys.
+  local k
   for k in /usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.pgp; do
     if [ -f "$k" ]; then
       keyring=$'\nSigned-By: '"$k"
