@@ -26,7 +26,7 @@ import bngsim
 import pytest
 
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
-COMPARTMENT_XML = DATA / "compartment_bimolecular_size2.xml"
+COMPARTMENT_XML = DATA / "compartment_test" / "simple_compartment_system.xml"
 SWITCH_XML = DATA / "first_order_switch.xml"
 SESSIONS = [
     pytest.param("NfsimSession", "HAS_NFSIM", id="nfsim"),
@@ -113,8 +113,9 @@ def test_a_build_without_the_engine_raises_runtimeerror_and_nothing_else(
 def test_a_constructor_that_refuses_the_model_still_reports_nothing(
     cls_name, flag, unraisable, deleted
 ):
-    """Neither engine runs compartments, and each refuses them after _destroyed
-    is set, so __del__ calls destroy() on a session with no core. That was quiet
+    """Each engine refuses this compartment model after _destroyed is set
+    (RuleMonkey runs no compartments; NFsim none from XML a BioNetGen older than
+    2.9.4 wrote), so __del__ calls destroy() on a session with no core. That was quiet
     before this fix too; it is held here so the fix trades no noise for another."""
     _need(flag, cls_name)
     with pytest.raises(bngsim.ModelError, match="compartment"):

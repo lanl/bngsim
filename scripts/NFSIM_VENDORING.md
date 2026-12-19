@@ -43,7 +43,9 @@ that checkout, so run the copy in the checkout you mean to change (GH #864).
   bngsim/carry-reactant-tree-resum,
   bngsim/carry-refuse-unjoined-energy-pattern,
   bngsim/carry-state-change-unbound-condition and
-  bngsim/carry-refuse-miscounted-energy-shapes.
+  bngsim/carry-refuse-miscounted-energy-shapes. Lifting the refusal of
+  compartment models added one (42 patches),
+  bngsim/carry-bond-compartment-adjacency.
   The refresh before, from `9b00d42` to `1c45c85`, took
   the queue from 33 carries to 18 (GH #519; "The Refresh To `1c45c85`").
 - The ExprTk shim carry **forwards** NFsim's mu::Parser shim to the host single
@@ -107,8 +109,8 @@ reactant once per complex in the rule's rate but still picked it, and drew the
 molecule the function is read on, as if it counted once per match
 (bngsim/carry-pick-as-the-rate-counts). The second is lifted with three
 carries, for faults that checking it against the networks found (the
-paragraphs below the queue). The third stays until a change of its own lifts
-it after the checks listed there.
+paragraphs below the queue). The third is lifted with one carry, for a fault
+the same checks found (bngsim/carry-bond-compartment-adjacency).
 
 One fix in v2.0.2 had no carry or refusal in front of it. A TotalRate rule
 picked among all of its matches and dropped a pick that could not fire, so it
@@ -816,21 +818,13 @@ of those faults back, refuse the rules again. A rate-law type outside Ele, MM, F
 is refused because NFsim implements none: it drops a Hill rule silently (upstream v2.0.1
 refuses it at load, RuleWorld/nfsim#135).
 
-Compartment models are refused (`refuse_nfsim_compartments`, GH #1067, #519).
-Upstream's fixes for the cases GH #1067 listed (RuleWorld/nfsim#106, #108, #109,
-#110, all from RuleWorld/nfsim#111) are vendored, and BioNetGen 2.9.4 writes
+Compartment models run on NFsim (GH #1067, #519). Upstream's fixes for the
+cases GH #1067 listed (RuleWorld/nfsim#106, #108, #109, #110, all from
+RuleWorld/nfsim#111) are vendored, and BioNetGen 2.9.4 writes
 `NumberPerQuantityUnit` into the XML (RuleWorld/bionetgen#348; 2.9.3 does not).
-On 1c45c85, with XML from BioNetGen 2.9.5, every case in #1067's table agrees
-with the generated network under SSA (200 seeds a side, |z| at most 3; closed
-forms within 2.7 SE over 1000 seeds). So do BNG's Validate cBNGL models
-(`issue_348_number_per_quantity_unit`, `test_synthesis_cBNGL_simple`,
-`test_synthesis_complex_0_cBNGL` and `test_synthesis_complex_source_cBNGL`, also
-at sizes other than 1, `univ_synth`, and `test_compartment_XML` at volume 1), and
-so do binding between a volume and a membrane or within a membrane, function and
-local-function rate laws in a compartment, and a `set_param` of a rate constant
-before or after `initialize()`. Five kinds of case ran wrong there, with the
-same numbers on upstream's own CLI (RuleWorld/nfsim#184 for the first three,
-RuleWorld/nfsim#185 for the last two), all fixed in v2.0.2:
+On 1c45c85 five kinds of case still ran wrong, with the same numbers on
+upstream's own CLI (RuleWorld/nfsim#184 for the first three, RuleWorld/nfsim#185
+for the last two), all fixed in v2.0.2:
 
 - a species-level compartment (`@PM:`) on a pattern that matches a complex
   spanning a membrane is read as every molecule's compartment:
@@ -848,21 +842,98 @@ RuleWorld/nfsim#185 for the last two), all fixed in v2.0.2:
   lowest-dimensional, the first among equals), where BNG warns that it does not
   know how and applies none.
 
-`test_with_the_refusal_lifted_nfsim_runs_these_as_bng_does` in
-`test_nfsim_compartments.py` checks one fixture per kind against BNG's network.
-Before the refusal goes, run #1067's cases and the Validate models again on
-v2.0.2. The lift requires a BioNetGen that writes `NumberPerQuantityUnit`, deletes
-the refusal, turns #1067's cases and the Validate models into value tests, and
-moves #854's compartment tests back to `NfsimSession`. It must settle two more
-things. NFsim refuses at load a rule of two reactants with no compartment
-written unless every compartment has size 1 and no size parameter, and
-`NumberPerQuantityUnit` is unset or 1 (`localfunc_endocytosis`,
-`test_compartment_XML` at volume 2), which reaches the user as a
-`SimulationError` from `initialize()`. And a `set_param` of a compartment's size
-reaches no volume factor in an `NfsimSession` (RuleWorld/bionetgen#347,
-RuleWorld/nfsim#105): `univ_synth` at volEC 20 gives B 86 against 174, so refuse
-that write. `Motivating_example_cBNGL` stays refused after the lift, for its
-two-bond components.
+v2.0.2 still joined molecules whose own compartments do not touch.
+`selectReactionCompartment()` tests the reactants' species compartments, and a
+molecule in CP that sits in a PM complex has the species compartment PM, which
+touches EC. A binding rule that writes no compartment (every size 1, so NFsim
+does not refuse it) made about 11 A(CP)-C(EC) bonds and as many A(EC)-C(CP)
+bonds by t = 10, where BNG's network has none, and A-C within EC came out 40.6
+against 50.1 (z = -35, 200 runs a side). So did a unimolecular rule closing a
+ring across PM (14.5 each way, z = 58), a rule that moves A from EC to CP as it
+binds a B in EC inside a PM complex (Bad 22.9, z = 98), and a rule that creates
+an A in CP bound to such a B (13.0, z = 59).
+And a rule that moved a molecule kept its other bonds wherever they then led:
+L in EC, bound to R on PM and to another L in EC, moved to CP stayed bound to
+that L (about 86 CP-EC bonds per run by t = 10, where the network has none;
+z = 190). bngsim/carry-bond-compartment-adjacency tests the two molecules of
+each bond a rule makes, a moved one where the transport puts it and a created
+one where its rule places it, and each bond a moving rule keeps, with its
+molecules where the rule leaves them; a firing that breaks the rule is a null
+event.
+
+With the refusal lifted, on v2.0.2 with the carry and XML from BioNetGen 2.9.5,
+NFsim agrees with the generated network under SSA (200 runs a side, |z| at most
+3.3, and at most 2.7 at 1,000 runs for the four highest) on every case in
+#1067's table, the fixtures above, BNG's Validate cBNGL models
+(`test_synthesis_cBNGL_simple`, `test_synthesis_complex_0_cBNGL`,
+`test_synthesis_complex_source_cBNGL`, `univ_synth`, `test_compartment_XML`),
+and probes of binding between a volume and a membrane and within a membrane,
+function and local-function rate laws, and molecule transport of a bound
+molecule. `test_nfsim_compartments.py` holds a fixture of each fault with its
+value on the network.
+
+Review found shapes v2.0.2 still runs otherwise, which no carry fixes. bngsim
+refuses them when a `Simulator(method="nf")` or an `NfsimSession` is built
+(`refuse_nfsim_compartment_models` in `_network_free_checks.py`), naming the
+rule, and `test_nfsim_compartments.py` holds a fixture of each:
+
+- XML from BioNetGen older than 2.9.4 has no `NumberPerQuantityUnit`: a
+  binding at 10 per unit ran at AB 93.9 against the network's 60.0
+  (`compartment_npqu_bimolecular_bng293.xml`).
+- XML that declares compartments but that Python's parser rejects (a comment
+  holding `--`, which TinyXML takes) cannot be checked, so it is refused. A
+  compartment's dimensions are read as NFsim reads them, `spatialDimensions`,
+  else `dimension`, else 3.
+- Species transport (a `ChangeCompartment` on a reactant pattern, `@PM:R() ->
+  @EM:R()`) moves a species once for each way the pattern matches it, BNG once:
+  Rem 255 against 156 on a dimer.
+- `MoveConnected` moves every molecule of the complex that sits in the
+  compartment, BNG only those joined to the moved one through it: BothCP 13.4
+  against 2.9.
+- An `Arrhenius` rule whose reactants write no compartment gets no volume
+  factor: SAB 91 against 24. Every energy rule in a compartment model is
+  refused.
+- A rule that creates a molecule with no compartment written, bound to one
+  that has a compartment written or that the rule did not create: BNG rejects
+  the rule ("invalid bonds with respect to compartment topology"), NFsim
+  places the molecule in the reaction's compartment (Ltot 31, Xec 19.4, against
+  none). A created complex with no compartment anywhere runs as BNG places it.
+- NFsim takes a reactant's volume factor from the compartments its pattern
+  writes, BNG from the reactant species. A reactant that writes no compartment,
+  in a rule of two or more, is refused unless every volume factor is 1 (every
+  size 1, `NumberPerQuantityUnit` unset or 1); one that writes only volumes is
+  refused where its molecules can sit in a complex on a surface, unless every
+  compartment has the same size (Xlinked 14.5 against 51.7, LB 28.6 against
+  80.1, XB 9.1 against 26.1, and 9.1 against 26.3 where a species prefix
+  created the molecule, Ap 140.1 against 190.5 through two bonds, Lp 76.4
+  against 169.8 through `r!+`). Written with its species compartment
+  (`@PM:L(r)`), the same reactant runs as BNG does (51.7 against 51.7). NFsim
+  anchors the first surface the patterns write, else the first volume, where
+  BNG anchors the species of fewest dimensions. Beside reactants that write
+  only volumes, such a reactant listed first runs as BNG does (Lp 125.3
+  against 126.0, and 36.0 against 35.2 with three reactants); listed second it
+  is refused unless the volumes the rule writes have one size (Lp 75.8 against
+  126.4, BR 53.6 against 70.5). Beside a surface reactant it is refused in any
+  place (Lp 60.7 against 151.3).
+
+`NfsimSession`'s species calls (`add_molecules`, `add_species`,
+`remove_species`, `set_species_count`, `get_species_count`) read a pattern
+without its compartment, so they are refused on a compartment model too. The
+refusals reach further than the faults: `Motivating_example_cBNGL` is refused
+for `Rule1`, whose reactant writes no compartment, besides its two-bond
+components.
+
+bngsim refuses every parameter write on a compartment model, in
+`NfsimSession.set_param` and in a `Simulator(method="nf")` run whose model has
+a changed parameter: BioNetGen 2.9.5 writes each size as a number, so a write
+to the parameter a size was given by reaches no volume factor
+(RuleWorld/bionetgen#347, RuleWorld/nfsim#105; `univ_synth` at volEC 20 gave B
+86 against 174). BioNetGen 2.9.6 writes `sizeParameter` or `sizeExpression`
+beside each size, so with XML from it the refusal can narrow to the parameters
+a size reads; NFsim v2.0.2 reads `sizeParameter` only after `initialize()` and
+ignores `sizeExpression`, so a write before `initialize()` needs bngsim to
+resolve it. #854's compartment tests stay on the core `NfsimSimulator`, which
+none of these refusals guard.
 
 Dropped carries that are now upstream include connectivity determinism,
 observable-output accessors, NFsim's library-build/export toggles, the old

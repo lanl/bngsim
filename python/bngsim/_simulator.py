@@ -1328,6 +1328,7 @@ class Simulator:
         "_sim",
         "_rm_clock_offset",
         "_xml_param_names",
+        "_xml_compartments",
         "_xml_seed_species",
         "_xml_stop_names",
         "_rtol",
@@ -1547,6 +1548,8 @@ class Simulator:
         # nf/rm: the ids of the XML's <Parameter> elements, None when the XML
         # cannot be read (issue #1360).
         self._xml_param_names: frozenset[str] | None = frozenset()
+        # The compartments of an NFsim model's XML (a parameter write is refused).
+        self._xml_compartments: list[str] | None = []
         # nf/rm: the XML's seed species, BNGL name -> <Species id=>, None when
         # the XML cannot be read (issue #1373).
         self._xml_seed_species: dict[str, str | None] | None = {}
@@ -1713,9 +1716,10 @@ class Simulator:
                 )
             from bngsim._bngsim_core import NfsimSimulator
             from bngsim._network_free_checks import (
+                declared_compartments,
                 int_argument,
                 refuse_context_tags,
-                refuse_nfsim_compartments,
+                refuse_nfsim_compartment_models,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
@@ -1726,8 +1730,10 @@ class Simulator:
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
-            refuse_nfsim_compartments(xml_path)
             refuse_nfsim_two_bonds(xml_path)
+            refuse_nfsim_compartment_models(xml_path)
+            # A compartment model runs; a run with a changed parameter is refused.
+            self._xml_compartments = declared_compartments(xml_path)
             self._sim = NfsimSimulator(xml_path)
             # The parameters the backend has, which each run hands it the model's
             # values of where the model has changed them (issue #1360).
@@ -7069,6 +7075,19 @@ class Simulator:
                 n_points,
             )
 
+        # NFsim on a compartment model takes no parameter write: a changed
+        # parameter is refused here, before the start is reset, as its own error
+        # (Model.reset() leaves parameters as they are). An XML that could not be
+        # read is refused in the run, where parameter_overrides() says so.
+        if self._method == "nfsim" and self._xml_compartments:
+            from bngsim._network_free_checks import refuse_nfsim_compartment_param_writes
+            from bngsim._network_free_params import parameter_overrides
+
+            refuse_nfsim_compartment_param_writes(
+                self._xml_compartments,
+                parameter_overrides(self._model, self._xml_param_names),
+            )
+
         # Issue #1701 — the start. start="initial" resets the model here, after
         # every refusal made of the arguments and before anything that reads the
         # state (the atol's scales, the IC seeds); a refusal or failure from here
@@ -7750,7 +7769,8 @@ class Simulator:
                 f"run_batch does not run method={self._requested_method!r}. Scan a "
                 "network-free model point by point: set each point's parameters "
                 "with Model.set_param and call Simulator.run, which hands the "
-                "backend every parameter the model has changed.",
+                "backend every parameter the model has changed (NFsim takes no "
+                "parameter write on a model that declares compartments).",
                 code="usage.method_unsupported",
             )
         if params is None or len(params) == 0:

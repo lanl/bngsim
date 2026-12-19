@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture (the compartment refusal), the control for
+# compartment_crosslink_volume_pattern.bngl: the same model with each binding
+# written with its species compartment (@EC:L(r) + @PM:R(l) and
+# @PM:L(r) + @PM:R(l)), which NFsim reads as BioNetGen does. Xlinked at t = 2
+# is 51.7 on BioNetGen's network (network SSA, 2,000 runs, sd 4.0) and 51.7 on
+# NFsim (200 runs).
+begin model
+begin parameters
+  kf 0.01
+  kr 0.3
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+  L(r,r)
+  R(l)
+end molecule types
+begin seed species
+  L(r,r)@EC 150
+  R(l)@PM 200
+end seed species
+begin observables
+  Molecules Bonds L(r!1).R(l!1)
+  Species Xlinked R(l!1).L(r!1,r!2).R(l!2)
+  Molecules Rfree R(l)
+  Molecules Lfree L(r,r)
+end observables
+begin reaction rules
+  @EC:L(r) + @PM:R(l) -> @PM:L(r!1).R(l!1) kf
+  @PM:L(r) + @PM:R(l) -> @PM:L(r!1).R(l!1) kf
+  L(r!1).R(l!1) -> L(r) + R(l) kr
+end reaction rules
+end model
+writeXML()

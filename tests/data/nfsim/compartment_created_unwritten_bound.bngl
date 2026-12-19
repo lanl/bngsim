@@ -1,0 +1,38 @@
+# bngsim GH #519 fixture (the compartment refusal): R(a) -> R(a!1).L(r!1)
+# creates an L with no compartment written, bound to R. BioNetGen makes no
+# reaction for it (L has no compartment), so Ltot stays 0; NFsim v2.0.2 placed
+# L in R's compartment: Ltot 31.2 at t = 10 (z = 56 over 60 runs). bngsim
+# refuses it on NFsim.
+begin model
+begin parameters
+ks 0.05
+kr 0.1
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+R(a)
+L(r)
+end molecule types
+begin seed species
+R(a)@PM 80
+R(a)@EC 40
+end seed species
+begin observables
+Molecules LRpm L(r!1).R(a!1)@PM
+Molecules LRec L(r!1).R(a!1)@EC
+Molecules Lec L()@EC
+Molecules Lpm L()@PM
+Molecules Lcp L()@CP
+Molecules Ltot L()
+end observables
+begin reaction rules
+R(a) -> R(a!1).L(r!1) ks
+L(r!1).R(a!1) -> R(a) kr DeleteMolecules
+R(a)@EC -> R(a)@PM kr
+end reaction rules
+end model
+writeXML()

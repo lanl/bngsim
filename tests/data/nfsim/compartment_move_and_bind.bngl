@@ -1,0 +1,38 @@
+# bngsim GH #519 fixture (the compartment refusal): a rule moves A from EC to CP
+# as it binds a B whose compartment it does not write. Half the B sit on PM;
+# half sit in EC bound to S on PM, a PM species. BioNetGen binds A in CP only to
+# B on PM, which CP touches (Bad stays 0; ABpm 37.85 at t = 10, network SSA, 200
+# runs). NFsim v2.0.2 also bound it to B in EC: Bad 22.9 and ABpm 22.7 at
+# t = 10 (z = 98 and -44 over 200 runs a side).
+begin model
+begin parameters
+  kf 0.01
+  kr 0.1
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  A(b)
+  B(a,s)
+  S(b)
+end molecule types
+begin seed species
+  A(b)@EC 100
+  B(a,s)@PM 50
+  B(a,s!1)@EC.S(b!1)@PM 50
+end seed species
+begin observables
+  Molecules ABpm A(b!1)@CP.B(a!1)@PM
+  Molecules Bad A(b!1)@CP.B(a!1)@EC
+  Molecules Acp A()@CP
+  Molecules Aec A()@EC
+end observables
+begin reaction rules
+  A(b)@EC + B(a) -> A(b!1)@CP.B(a!1) kf
+  A(b!1).B(a!1) -> A(b) + B(a) kr
+end reaction rules
+end model
+writeXML()

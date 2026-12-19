@@ -2,7 +2,8 @@
 # creates C with no compartment written; BNG places it in A's compartment, NFsim
 # in none, so C@EC() counts 0 against 86.5 at t = 20
 # (RuleWorld/nfsim#109).
-# Fixed upstream and vendored with GH #519; refused like every compartment model.
+# Fixed upstream and vendored with GH #519; runs on NFsim since the compartment
+# refusal was lifted (test_nfsim_compartments.py).
 # example of universal synthesis
 begin model
 begin parameters

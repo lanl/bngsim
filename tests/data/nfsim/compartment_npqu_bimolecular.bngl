@@ -1,0 +1,32 @@
+# bngsim GH #519 fixture (the compartment refusal): NumberPerQuantityUnit on a
+# bimolecular rule in a compartment. BioNetGen divides kf by V*NPQU = 2*10, so
+# AB is 60.0 at t = 0.3 (network SSA, 1,000 runs, sd 3.5). BioNetGen 2.9.3 and
+# earlier leave NumberPerQuantityUnit out of the XML, and NFsim, taking it as 1,
+# bound 10 times too fast on that XML (AB 93.9 at t = 0.3, z = 76 over 50 runs).
+# compartment_npqu_bimolecular_bng293.xml is this file's XML from BioNetGen
+# 2.9.3, which bngsim refuses on NFsim; compartment_npqu_bimolecular.xml is from
+# 2.9.5.
+setOption("NumberPerQuantityUnit",10)
+begin model
+begin parameters
+  kf 1
+end parameters
+begin compartments
+  EC 3 2
+end compartments
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b)@EC 100
+  B(a)@EC 100
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin reaction rules
+  A(b)@EC + B(a)@EC -> A(b!1)@EC.B(a!1)@EC kf
+end reaction rules
+end model
+writeXML()

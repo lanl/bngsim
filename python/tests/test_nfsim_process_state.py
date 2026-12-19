@@ -53,9 +53,8 @@ def places(tmp_path, monkeypatch):
 
 
 def _core(xml: Path, **params):
-    """The core simulator, which loads at initialize(): bngsim's Python layer
-    refuses a compartment model before NFsim reads it (#1067), so the loader's
-    throw is reached here, the embeddable C++ surface the issue is about."""
+    """The core simulator, which loads at initialize(): the embeddable C++
+    surface the issue is about, where the loader's throw is reached."""
     sim = bngsim._bngsim_core.NfsimSimulator(str(xml))
     for name, value in params.items():
         sim.set_param(name, value)

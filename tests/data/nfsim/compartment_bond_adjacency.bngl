@@ -1,0 +1,46 @@
+# bngsim GH #519 fixture (the compartment refusal): a binding rule that writes no
+# compartment, with A in EC and in CP, B on PM, and C in EC and in CP. A molecule
+# in CP bound to B sits in a PM species, and PM touches EC, but BioNetGen joins
+# two molecules only where their own compartments touch: it makes no A-C bond
+# between EC and CP (Bad1, Bad2 stay 0), and A-C within EC reaches 50.06 at
+# t = 10 (network SSA, 200 runs). NFsim v2.0.2 tested the reactant species'
+# compartments only: by t = 10 it made about 11 bonds each way (Bad1, Bad2) and
+# ACec came out 40.6 (z = -35 over 200 runs a side). Every size is 1, so NFsim
+# does not refuse the rule for writing no compartment.
+begin model
+begin parameters
+  kf 0.01
+  kr 0.2
+  kc 0.02
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a)
+end molecule types
+begin seed species
+  A(b,c)@EC 100
+  A(b,c)@CP 100
+  B(a)@PM 80
+  C(a)@CP 60
+  C(a)@EC 60
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules ACcp A(c!1).C(a!1)@CP
+  Molecules ACec A(c!1)@EC.C(a!1)@EC
+  Molecules AC A(c!1).C(a!1)
+  Molecules Bad1 A(c!1)@CP.C(a!1)@EC
+  Molecules Bad2 A(c!1)@EC.C(a!1)@CP
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) kf, kr
+  A(c) + C(a) <-> A(c!1).C(a!1) kc, kr
+end reaction rules
+end model
+writeXML()

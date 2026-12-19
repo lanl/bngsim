@@ -1,0 +1,32 @@
+# bngsim GH #519 fixture (the compartment refusal): L(r!+)@EC -> L(r!+)@CP
+# moves an L bound to R on PM. Where that L is also bound to a second L in EC,
+# the move would leave a bond between CP and EC, which do not touch, and
+# BioNetGen makes no reaction; only the 100 L of L.R move, so
+# Lcp = 100 (1 - exp(-0.2 t)), 86.5 at t = 10, and Bad stays 0. NFsim v2.0.2
+# moved them all: Lcp 173 and Bad 86.5 at t = 10 (z = 190 over 60 runs).
+begin model
+begin parameters
+  kt 0.2
+end parameters
+begin compartments
+  EC 3 1
+  PM 2 1 EC
+  CP 3 1 PM
+end compartments
+begin molecule types
+  L(r,d)
+  R(l)
+end molecule types
+begin seed species
+  L(r!1,d!2)@EC.R(l!1)@PM.L(r,d!2)@EC 100
+  L(r!1,d)@EC.R(l!1)@PM 100
+end seed species
+begin observables
+  Molecules Lcp L()@CP
+  Molecules Bad L(d!1)@CP.L(d!1)@EC
+end observables
+begin reaction rules
+  L(r!+)@EC -> L(r!+)@CP kt
+end reaction rules
+end model
+writeXML()

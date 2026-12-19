@@ -1,0 +1,211 @@
+From 8f75a5d45f7d543be772a9447e05564ce80a5ea3 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 06:30:47 -0700
+Subject: [PATCH] bngsim: keep every bond between compartments that touch
+
+BioNetGen joins two molecules only where their compartments are the same
+or touch (a volume and a surface that bounds it). NFsim tested the
+compartments of the reactant species only. A molecule in CP that sits in a
+PM complex has the species compartment PM, which touches EC, so a binding
+rule that writes no compartment bound it to a molecule in EC. With EC, PM
+and CP of size 1, A in EC and in CP, B on PM, and C in EC and CP binding A,
+NFsim made about 12 C(EC)-A(CP) bonds and as many C(CP)-A(EC) bonds by
+t = 10 in every run, where BioNetGen's network has no such reaction; A-C
+bonds within EC came out 41 against 50 (z = -35 over 200 runs a side).
+The same held where the rule moves a molecule as it binds it (A from EC
+to CP binding a B in EC that sits in a PM complex: 9 to 14 such bonds per
+run by t = 20) and where it creates the molecule it binds (a new A in CP
+bound to that B: 16 or 17 per run). And a rule that moved a molecule
+kept its other bonds wherever they then led: L in EC, bound to R on PM
+and to another L in EC, moved to CP stayed bound to that L (about 86
+CP-EC bonds per run by t = 10, where the network has none; z = 190).
+
+Test the two molecules of each bond a rule makes, a created molecule
+where its rule places it and a moved one where the rule moves it, and
+each bond a moving rule keeps, with its molecules where the rule leaves
+them.
+---
+ .../transformations/moleculeCreator.hh        |  3 +
+ .../transformations/transformation.hh         |  2 +
+ .../transformations/transformationSet.cpp     | 75 +++++++++++++++++++
+ .../transformations/transformationSet.hh      |  9 +++
+ 4 files changed, 89 insertions(+)
+
+diff --git a/src/NFreactions/transformations/moleculeCreator.hh b/src/NFreactions/transformations/moleculeCreator.hh
+index 488f38f7..b3aa2a03 100644
+--- a/src/NFreactions/transformations/moleculeCreator.hh
++++ b/src/NFreactions/transformations/moleculeCreator.hh
+@@ -43,6 +43,9 @@ namespace NFcore
+ 			// get the template molecule
+ 			TemplateMolecule * getTemplateMolecule () const { return template_molecule; };
+ 
++			// bngsim: the compartment the rule writes for the molecule (NULL: inherited)
++			Compartment * getCompartment () const { return compartment; };
++
+ 			// check if this is a population type
+ 			bool isPopulationType () const { return population_type; }
+ 
+diff --git a/src/NFreactions/transformations/transformation.hh b/src/NFreactions/transformations/transformation.hh
+index a68d568f..8aeb8188 100644
+--- a/src/NFreactions/transformations/transformation.hh
++++ b/src/NFreactions/transformations/transformation.hh
+@@ -389,6 +389,8 @@ namespace NFcore
+ 			bool isPopulationType() const;
+ 			// get pointer to population molecule
+ 			Molecule * get_population_pointer() const;
++			/*! bngsim: the creator, for the compartment it places the molecule in. */
++			MoleculeCreator * getMoleculeCreator() const { return mc; };
+ 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
+ 
+ 		protected:
+diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
+index 07ffce70..6b167104 100644
+--- a/src/NFreactions/transformations/transformationSet.cpp
++++ b/src/NFreactions/transformations/transformationSet.cpp
+@@ -56,6 +56,7 @@ void TransformationSet::initCommon()
+ 	this->changesComplexMembership = false;
+ 	this->hasProductSideCheck = false;
+ 	this->hasMoveTransform = false;
++	this->hasBindingTransform = false;
+ 	this->productsCannotForm = false;
+ 
+ 	// complex bookkeeping is off by default
+@@ -324,6 +325,7 @@ bool TransformationSet::addBindingTransformImpl(TemplateMolecule *t1, string bSi
+ 	}
+ 
+ 	Transformation *transformation2 = TransformationFactory::genBindingTransform2(cIndex2, t2);
++	hasBindingTransform = true;
+ 
+ 	transformations[reactantIndex1].push_back(transformation1);
+ 	MapGenerator *mg1 = new MapGenerator(transformations[reactantIndex1].size()-1);
+@@ -1277,6 +1279,10 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 		}
+ 	}
+ 
++	// bngsim: a bond joins only molecules whose compartments touch, with each
++	// molecule where this rule moves it (see bondsJoinTouchingCompartments()).
++	if (hasBindingTransform && !bondsJoinTouchingCompartments(mappingSets, &postComp)) return false;
++
+ 	std::unordered_set<Molecule *> checked;
+ 	for (Molecule *seed : seedMolecules) {
+ 		if (!seed || deletedMols.count(seed) || checked.count(seed)) continue;
+@@ -1308,6 +1314,15 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 				if (brokenSites.count(std::make_pair(cur, ci))) continue;
+ 				if (!cur->isBindingSiteBonded(ci)) continue;
+ 				Molecule *partner = cur->getBondedMolecule(ci);
++				// bngsim: a bond the rule keeps must join touching compartments too,
++				// each molecule where the rule leaves it; BioNetGen rejects the
++				// product otherwise (the complex test below passes a molecule
++				// moved from EC to CP that stays bound to one in EC beside PM).
++				if (partner && !deletedMols.count(partner) && c != NULL) {
++					auto pit = postComp.find(partner);
++					Compartment *pc = (pit != postComp.end()) ? pit->second : partner->getCompartment();
++					if (pc != NULL && !c->adjacent(pc)) return false;
++				}
+ 				if (partner && !deletedMols.count(partner) && checked.insert(partner).second) {
+ 					queue.push_back(partner);
+ 				}
+@@ -1337,6 +1352,63 @@ bool TransformationSet::checkTransportCompartmentTopology( MappingSet ** mapping
+ 	return true;
+ }
+ 
++// bngsim: BioNetGen joins two molecules only where their compartments are the
++// same or touch (a volume and a surface that bounds it). The species-level test
++// in checkMolecularity() is not enough: a molecule in CP that sits in a PM
++// complex has the species compartment PM, which touches EC, so a rule that
++// writes no compartment would bind it to a molecule in EC, where BioNetGen's
++// network has no such reaction. So test the two molecules of each bond the rule
++// makes, a molecule the rule creates included, where the rule leaves them:
++// movedTo holds the molecules a transport moves, with where it moves them
++// (checkTransportCompartmentTopology()).
++bool TransformationSet::bondsJoinTouchingCompartments( MappingSet ** mappingSets,
++		const std::unordered_map<Molecule *, Compartment *> *movedTo ) const
++{
++	if (!mappingSets) return true;
++	int nSets = (int)getNmappingSets();
++	for (int r = 0; r < nSets; ++r) {
++		for (unsigned int t = 0; t < transformations[r].size(); ++t) {
++			Transformation *transform = transformations[r].at(t);
++			if (transform->getType() != (int)TransformationFactory::BINDING) continue;
++			BindingTransform *bt = static_cast<BindingTransform *>(transform);
++			int otherR = bt->getOtherReactantIndex();
++			if (otherR < 0 || otherR >= nSets) continue;
++			Compartment *a = bondEndCompartment(r, (int)t, mappingSets, movedTo);
++			Compartment *b = bondEndCompartment(otherR, bt->getOtherMappingIndex(), mappingSets, movedTo);
++			if (a && b && !a->adjacent(b)) return false;
++		}
++	}
++	return true;
++}
++
++// bngsim: the compartment the molecule at one end of a new bond sits in once the
++// rule fires. A matched molecule (r below n_reactants) sits where it is, or where
++// movedTo says a transport moves it. A created molecule sits in the compartment
++// its rule writes for it, or else inherits the reaction's, as
++// MoleculeCreator::create_molecule() places it. NULL when that is not known.
++Compartment *TransformationSet::bondEndCompartment( int r, int mappingIndex,
++		MappingSet ** mappingSets,
++		const std::unordered_map<Molecule *, Compartment *> *movedTo ) const
++{
++	if (r < (int)n_reactants) {
++		if (!mappingSets[r]) return NULL;
++		Mapping *mapping = mappingSets[r]->get(mappingIndex);
++		Molecule *molecule = mapping ? mapping->getMolecule() : NULL;
++		if (!molecule) return NULL;
++		if (movedTo) {
++			auto moved = movedTo->find(molecule);
++			if (moved != movedTo->end()) return moved->second;
++		}
++		return molecule->getCompartment();
++	}
++	unsigned int created = (unsigned int)r - n_reactants;
++	if (created >= addMoleculeTransformations.size()) return NULL;
++	Compartment *own = addMoleculeTransformations.at(created)->getMoleculeCreator()->getCompartment();
++	if (own) return own;
++	bool compatible = true;
++	return selectReactionCompartment(mappingSets, n_reactants, compatible);
++}
++
+ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ {
+ 	// A rule that writes molecules into one product pattern without ever
+@@ -1346,6 +1418,9 @@ bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
+ 	if ( productsCannotForm )
+ 		return false;
+ 
++	if (hasBindingTransform && !hasMoveTransform && !bondsJoinTouchingCompartments(mappingSets, NULL))
++		return false;
++
+ 	// Separate reactant species can interact only when they all have a
+ 	// compartment, or all are unplaced. Compartmented reactions may span one
+ 	// 3-D volume and one adjacent 2-D surface (BNG2 interactingSet semantics).
+diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
+index df9a536f..0a347da0 100644
+--- a/src/NFreactions/transformations/transformationSet.hh
++++ b/src/NFreactions/transformations/transformationSet.hh
+@@ -5,6 +5,7 @@
+ #include "../NFreactions.hh"
+ #include <algorithm>
+ #include <set>
++#include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
+ #include <utility>
+@@ -539,6 +540,14 @@ namespace NFcore
+ 			bool hasProductSideCheck;
+ 			bool checkTransportCompartmentTopology( MappingSet ** mappingSets ) const;
+ 			bool hasMoveTransform;
++			/*! bngsim: whether each bond the rule makes joins two molecules whose
++			    compartments touch, with a moved molecule where movedTo puts it. */
++			bool bondsJoinTouchingCompartments( MappingSet ** mappingSets,
++					const std::unordered_map<Molecule *, Compartment *> *movedTo ) const;
++			Compartment *bondEndCompartment( int r, int mappingIndex, MappingSet ** mappingSets,
++					const std::unordered_map<Molecule *, Compartment *> *movedTo ) const;
++			/*! bngsim: whether the rule makes a bond (see bondsJoinTouchingCompartments()). */
++			bool hasBindingTransform;
+ 
+ 			/*! Whether the rule's product patterns can never form; see setProductsCannotForm(). */
+ 			bool productsCannotForm;
+-- 
+2.54.0 (Apple Git-157)
+

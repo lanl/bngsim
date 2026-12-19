@@ -389,6 +389,8 @@ namespace NFcore
 			bool isPopulationType() const;
 			// get pointer to population molecule
 			Molecule * get_population_pointer() const;
+			/*! bngsim: the creator, for the compartment it places the molecule in. */
+			MoleculeCreator * getMoleculeCreator() const { return mc; };
 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
 
 		protected:
