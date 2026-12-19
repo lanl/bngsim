@@ -1,7 +1,7 @@
 From bf004bef8e1b532f888e0421928c13d1d31e8393 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 20:07:25 -0700
-Subject: [PATCH 31/31] bngsim: draw a tagged reactant with the counts
+Subject: [PATCH 31/32] bngsim: draw a tagged reactant with the counts
  update_a() multiplies by
 
 DORRxnClass::update_a() multiplies the tree's rate-factor sum by each

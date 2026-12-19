@@ -719,6 +719,9 @@ void DORRxnClass::pickMappingSets(double randNumber) const
 		if(i!=(unsigned)DORreactantIndex) {
 			if ( isPopulationType[i] ) {
 				reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+			} else if (contextCountsPerComplex[i]) {
+				// bngsim: once per complex, as getCorrectedReactantCount() counts it
+				pickOncePerComplex(reactantLists[i], mappingSet[i], system);
 			} else {
 				reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 			}
@@ -735,6 +738,16 @@ void DORRxnClass::pickMappingSets(double randNumber) const
 	}
 
 	if(randNumber<0) randNumber = system->getRNG().random(this->a);
+	if (contextCountsPerComplex[DORreactantIndex]
+			&& countDistinctComplexes(reactantTree, system) < reactantTree->size()) {
+		// bngsim: update_a() sums one rate factor per complex for a tagged
+		// reactant the rule does not change, so randNumber / the multiplier lies
+		// on [0, that sum), and a search of the whole tree, whose sum is larger,
+		// could reach only its first part.  Draw on the per-complex terms.
+		mappingSet[DORreactantIndex] =
+				pickFromTreeOncePerComplex(reactantTree, randNumber / rateFactorMultiplier);
+		return;
+	}
 	reactantTree->pickReactantFromValue(mappingSet[DORreactantIndex],randNumber,rateFactorMultiplier);
 
 	//mappingSet[DORreactantIndex]->printDetails();
@@ -2447,6 +2460,9 @@ void DOR2RxnClass::pickMappingSets(double randNumber) const
 		if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
 			if ( isPopulationType[i] ) {
 				reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+			} else if (contextCountsPerComplex[i]) {
+				// bngsim: once per complex, as getCorrectedReactantCount() counts it
+				pickOncePerComplex(reactantLists[i], mappingSet[i], system);
 			} else {
 				reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 			}
@@ -2454,11 +2470,25 @@ void DOR2RxnClass::pickMappingSets(double randNumber) const
 		}
 	}
 
-	double randNumber1 = system->getRNG().random( reactantTree1->getRateFactorSum() );
-	reactantTree1->pickReactantFromValue( mappingSet[DORreactantIndex1], randNumber1, 1.0);
+	// bngsim: a tagged reactant the rule does not change is summed once per
+	// complex in update_a(), so it is drawn on those terms.
+	if (contextCountsPerComplex[DORreactantIndex1]
+			&& countDistinctComplexes(reactantTree1, system) < reactantTree1->size()) {
+		double value = system->getRNG().random(perComplexRateFactorSum(reactantTree1));
+		mappingSet[DORreactantIndex1] = pickFromTreeOncePerComplex(reactantTree1, value);
+	} else {
+		double randNumber1 = system->getRNG().random( reactantTree1->getRateFactorSum() );
+		reactantTree1->pickReactantFromValue( mappingSet[DORreactantIndex1], randNumber1, 1.0);
+	}
 
-	double randNumber2 = system->getRNG().random( reactantTree2->getRateFactorSum() );
-	reactantTree2->pickReactantFromValue( mappingSet[DORreactantIndex2], randNumber2, 1.0);
+	if (contextCountsPerComplex[DORreactantIndex2]
+			&& countDistinctComplexes(reactantTree2, system) < reactantTree2->size()) {
+		double value = system->getRNG().random(perComplexRateFactorSum(reactantTree2));
+		mappingSet[DORreactantIndex2] = pickFromTreeOncePerComplex(reactantTree2, value);
+	} else {
+		double randNumber2 = system->getRNG().random( reactantTree2->getRateFactorSum() );
+		reactantTree2->pickReactantFromValue( mappingSet[DORreactantIndex2], randNumber2, 1.0);
+	}
 
 }
 

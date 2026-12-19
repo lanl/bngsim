@@ -38,6 +38,24 @@ namespace NFcore
 	                                    std::vector<MappingSet*> &out,
 	                                    std::vector<int> *flatIndices = 0);
 
+	/* bngsim: the picks that match those counts.  A reactant the rule does not
+	 * change is counted once per complex in the rule's rate, so a firing must pick
+	 * it once per complex too: uniformly over complexes, not over matches.  The
+	 * two differ wherever the complexes hold different numbers of matches and a
+	 * pick can be rejected at fire time (the other reactant sits in the picked
+	 * complex, or a reactant filter rules the complex out).  Where every match is
+	 * in a complex of its own, each pick is the one pickRandom() and the tree
+	 * search make, with the same random numbers. */
+
+	/*! Picks a context reactant's match uniformly over the complexes the list's
+	    matches sit in: the first match of each complex, in list order. */
+	void pickOncePerComplex(ReactantList *rl, MappingSet *&ms, System *sys);
+
+	/*! The first match, in the tree's index order, of the complex at which the
+	    running sum of perComplexRateFactorSum()'s terms passes `value`, which is
+	    drawn on [0, perComplexRateFactorSum(tree)). */
+	MappingSet *pickFromTreeOncePerComplex(ReactantTree *tree, double value);
+
 	class BasicRxnClass : public ReactionClass {
 		public:
 			BasicRxnClass(string name, double baseRate, string baseRateName, TransformationSet *transformationSet, System *s);

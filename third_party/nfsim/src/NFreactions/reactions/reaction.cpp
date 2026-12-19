@@ -566,6 +566,44 @@ void NFcore::collectReactantRepresentatives(ReactantList *rl, bool perComplex,
 }
 
 
+void NFcore::pickOncePerComplex(ReactantList *rl, MappingSet *&ms, System *sys)
+{
+	// countDistinctComplexes() is cached on the topology and on the list, and
+	// update_a() has just asked it, so a list whose matches each sit in a
+	// complex of their own costs nothing more than pickRandom().
+	if (countDistinctComplexes(rl, sys) < rl->size()) {
+		static thread_local std::vector<MappingSet*> reps;
+		collectReactantRepresentatives(rl, true, reps);
+		if (!reps.empty()) {
+			ms = reps[sys->getRNG().random_int(0, (int)reps.size())];
+			return;
+		}
+	}
+	rl->pickRandom(ms, sys->getRNG());
+}
+
+MappingSet *NFcore::pickFromTreeOncePerComplex(ReactantTree *tree, double value)
+{
+	// The same walk and the same terms as perComplexRateFactorSum().
+	static thread_local std::unordered_set<int> seen;
+	seen.clear();
+	MappingSet *last = 0;
+	double cum = 0.0;
+	int size = tree->size();
+	for (int i = 0; i < size; ++i) {
+		MappingSet *ms = tree->getMappingSetByIndex(i);
+		if (!ms || ms->getNumOfMappings() == 0) continue;
+		Mapping *mapping = ms->get(0);
+		if (!mapping || !mapping->getMolecule()) continue;
+		if (!seen.insert(mapping->getMolecule()->getComplexID()).second) continue;
+		last = ms;
+		cum += tree->getRateFactor(i);
+		if (value < cum) return ms;
+	}
+	return last;
+}
+
+
 BasicRxnClass::BasicRxnClass(string name, double baseRate, string baseRateName, TransformationSet *transformationSet, System *s) :
 	ReactionClass(name,baseRate,baseRateName,transformationSet,s)
 {
@@ -1273,6 +1311,9 @@ void BasicRxnClass::pickMappingSets(double random_A_number) const
 	{
 		if ( isPopulationType[i] ) {
 			reactantLists[i]->pickRandomFromPopulation(mappingSet[i], system->getRNG());
+		} else if (contextCountsPerComplex[i]) {
+			// bngsim: once per complex, as getCorrectedReactantCount() counts it
+			pickOncePerComplex(reactantLists[i], mappingSet[i], system);
 		} else {
 			reactantLists[i]->pickRandom(mappingSet[i], system->getRNG());
 		}

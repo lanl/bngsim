@@ -76,3 +76,43 @@ def test_rulemonkey_draws_each_kind_at_its_own_rate():
             survive = expected[name] / n0
             band = 5 * math.sqrt(n0 * survive * (1 - survive) / len(SEEDS))
             assert statistics.fmean(runs[name]) == pytest.approx(expected[name], abs=band), name
+
+
+def test_rulemonkey_picks_a_context_reactant_once_per_complex():
+    """``context_reactant_pick_once_per_complex.bngl``, the oracle for
+    ``test_nfsim_context_reactant_pick.py``: RuleMonkey leaves each pool at its
+    closed form, within 5 standard errors over 30 seeds. A pick of the reactant
+    the rule does not change can be rejected at fire time there, on the other
+    reactant's own complex or by an include_reactants or exclude_reactants
+    filter, and the complexes hold different numbers of matches."""
+    xml = BASE.with_name("context_reactant_pick_once_per_complex.xml")
+    pools = {
+        "DimerFn": (30, -1.0),
+        "DimerEle": (30, -1.0),
+        "RingFn": (20, -1.0),
+        "RingEle": (20, -1.0),
+        "ExclFn": (4000, -0.5),
+        "ExclEle": (4000, -0.5),
+        "InclFn": (4000, -0.5),
+        "InclEle": (4000, -0.5),
+        "Tag_p": (15, -1.0),
+        "Tag_q": (15, -1.0),
+        "Tag_r": (15, -1.0),
+        "Tag_s": (15, -1.0),
+    }
+    seeds = range(1, 31)
+    runs: dict[str, list[float]] = {}
+    for seed in seeds:
+        session = bngsim.RuleMonkeySession(str(xml))
+        session.initialize(seed)
+        session.step_to(1.0)
+        counts = dict(
+            zip(session.get_observable_names(), session.get_observable_values(), strict=True)
+        )
+        session.destroy()
+        for pool in pools:
+            runs.setdefault(pool, []).append(float(counts[pool]))
+    for pool, (n0, exponent) in pools.items():
+        survive = math.exp(exponent)
+        band = 5 * math.sqrt(n0 * survive * (1 - survive) / len(seeds))
+        assert statistics.fmean(runs[pool]) == pytest.approx(n0 * survive, abs=band), pool

@@ -299,11 +299,16 @@ modify. It counted the second reactant once per match, so
 `%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)` ran at 2k on
 homodimers and at 3k on a ring of three, with no error, and `nf` refused such a
 rule. v2.0.2 counts it once per complex in the rule's rate, and BNGsim carries a
-fix to how NFsim then picks the first reactant: v2.0.2 picked it as if the
-second still counted once per match, so where the function differs between
-molecules the rule fired on the wrong ones. `nf` now runs these rules as the
-network does on the shapes measured: homodimers, a ring of three, `E(d!+)`, a
-catalyst written as part of a larger complex, and a product of two local
+fix to the picks NFsim makes when the rule fires, which still worked once per
+match. Where the function differs between molecules, v2.0.2 fired the rule on
+the wrong ones. Where a firing can be turned down, on the first reactant's own
+complex or by an `include_reactants` or `exclude_reactants` filter, it turned
+down a complex that holds more matches more often than its count allows, so the
+rule ran too slowly, under an elementary rate as well: 30 substrates on a
+homodimer catalyst beside one free catalyst turned over at 2/3 of their rate.
+`nf` now runs these rules as the network does on the shapes measured:
+homodimers, rings of three and four, `E(d!+)`, a catalyst written as part of a
+larger complex, a filter on rings of two and three, and a product of two local
 functions beside a third, unmodified reactant. `rm` runs the two-reactant rules
 the same way; it refuses a function rate on three reactants.
 

@@ -159,11 +159,12 @@ def test_the_network_runs_each_kind_at_its_own_rate():
 def test_nfsim_draws_each_kind_at_its_own_rate():
     """A local function that differs between substrates, read on the
     substrate, beside a catalyst whose complex holds two or three matches.
-    v2.0.2 drew the substrate from the first half or third of the substrates'
-    weight, where kind a, seeded first, sits: it kept 257 to 304 of kind c where the
-    network keeps 187.7 (z = +10 to +17), and 1494 to 1564 of kind a where the
-    network keeps 1637.5. Mono's catalyst holds one match, and ran as the
-    network does all along."""
+    v2.0.2 scaled the draw by the catalyst's matches where the rate counts its
+    complexes, so at any moment only the first half or third of the tree that
+    holds the substrates' weights could be drawn: it kept 257 to 304 of kind c
+    where the network keeps 187.7 (z = +10 to +17), and 1494 to 1564 of kind a
+    where the network keeps 1637.5. Mono's catalyst holds one match, and ran as
+    the network does all along."""
     expected = _network(VARYING)
     means = _means(VARYING, "nf")
     for pool in VARYING_POOLS:

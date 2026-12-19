@@ -1,7 +1,7 @@
 From 1f113d7ab2a8cfd411272d58b7f3763e3738187e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:31:23 -0600
-Subject: [PATCH 07/31] bngsim: prune NFtest headers from vendored facade
+Subject: [PATCH 07/32] bngsim: prune NFtest headers from vendored facade
 
 On the 9b00d42 base this also drops the NFtest headers upstream added
 since (rng, commandLineParser, energyPattern).
