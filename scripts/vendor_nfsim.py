@@ -847,7 +847,7 @@ CARRY_QUEUE = (
             "context (mirrored variants doubled the rate; z scores up to 107 against network "
             "SSA), the same binding where the type has that site more than once (about 1.5 "
             "times the rate; up to 65), a site with a state written unbound on a molecule "
-            'next to the reaction center where the model can bind it (the expansion dropped '
+            "next to the reaction center where the model can bind it (the expansion dropped "
             '"unbound"; up to 90), and a pattern that writes the binding site both bound and '
             "free or !+ (one embedding left out; up to 125). "
             "Each is now refused at load with its reason. Keep the carry until upstream "

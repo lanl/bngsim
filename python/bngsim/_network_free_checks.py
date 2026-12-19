@@ -29,8 +29,9 @@ plain cooperativity model settled at the wrong equilibrium, and a
 ``set_param`` of ``phi``, ``Ea0`` or an energy after ``initialize()`` changed no
 rate. ``test_nfsim_arrhenius.py`` holds every model of
 ``tests/data/nfsim/arrhenius`` that runs to its network's SSA, and writes of
-each kind to the network given the same write. NFsim refuses at load, when the run starts, an energy
-rule its expansion cannot represent: one that adds or deletes a molecule,
+each kind to the network given the same write. NFsim refuses at load, when
+the run starts, an energy rule its expansion cannot represent: one that adds
+or deletes a molecule,
 makes or breaks two bonds, closes a ring, or has include or exclude
 constraints; an energy pattern more than one bond from the reaction center;
 and, beside a binding rule, an energy pattern whose molecules are joined only
