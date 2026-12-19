@@ -7769,7 +7769,8 @@ class Simulator:
                 f"run_batch does not run method={self._requested_method!r}. Scan a "
                 "network-free model point by point: set each point's parameters "
                 "with Model.set_param and call Simulator.run, which hands the "
-                "backend every parameter the model has changed.",
+                "backend every parameter the model has changed (NFsim takes no "
+                "parameter write on a model that declares compartments).",
                 code="usage.method_unsupported",
             )
         if params is None or len(params) == 0:

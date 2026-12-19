@@ -100,7 +100,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 
 | Model feature | NFsim (`nf`) | RuleMonkey (`rm`) |
 |---|---|---|
-| Compartments | runs; a parameter write is refused, and a binding rule that writes no compartment is refused when the run starts unless every compartment has size 1 (below) | refused |
+| Compartments | runs, except the shapes listed below, which are refused when the simulator or session is built; a parameter write and a session species edit are refused | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
 | `Arrhenius` (energy) rate law | runs, with limits (below) | runs, with limits (below) |
@@ -116,9 +116,35 @@ the generated network with `method="ode"` or `method="ssa"`.
 
 NFsim runs a model that declares compartments as BioNetGen's network does:
 compartments on patterns and species, volume factors, molecules a rule creates,
-seed complexes, `MoveConnected`, species and molecule transport, zero-order
-synthesis, and bonds, which join only molecules whose compartments are the same
-or touch (a volume and a surface that bounds it). Three limits apply:
+seed complexes, molecule transport, zero-order synthesis, and bonds, which join
+only molecules whose compartments are the same or touch (a volume and a surface
+that bounds it). It runs some shapes otherwise than the network, and refuses
+them when the simulator or session is built, naming the rule:
+
+- XML that BioNetGen older than 2.9.4 wrote. Those versions leave
+  `NumberPerQuantityUnit` out of the XML, so where the model sets it NFsim
+  would run every reaction of two or more reactants that many times too fast.
+  Generate the XML again with BioNetGen 2.9.4 or later.
+- A rule that moves a whole species (`@PM:R.R -> @EM:R.R`). NFsim moves the
+  species once for each way the pattern matches it, BioNetGen once.
+- `MoveConnected`. NFsim moves every molecule of the complex that sits in the
+  compartment, BioNetGen only those joined to the moved molecule through it.
+- An `Arrhenius` rule. NFsim leaves out the volume factor of some, such as one
+  whose reactants write no compartment.
+- A rule that creates a molecule with no compartment written, bound to a
+  molecule that has a compartment written or that the rule did not create.
+  BioNetGen rejects the rule; NFsim runs it.
+- A rule of two or more reactants with a reactant that writes no compartment,
+  such as `R(d) + R(d) <-> R(d!1).R(d!1)`, unless every compartment has size 1
+  and `NumberPerQuantityUnit` is unset or 1; or with a reactant that writes only
+  volumes, such as `L(r)@EC`, where `L` can sit in a complex on a surface,
+  unless every compartment has the same size. NFsim takes a reactant's volume
+  factor from the compartments its pattern writes, BioNetGen from the species,
+  which can be on the surface. Write the species compartment (`@PM:L(r)`), or a
+  molecule on the surface into the pattern.
+
+Simulate a refused model's network with `method="ode"` or `method="ssa"`.
+Three more limits apply:
 
 - A parameter write is refused, by `NfsimSession.set_param` before or after
   `initialize()`, and by a `Simulator(method="nf")` run whose model has a
@@ -127,11 +153,14 @@ or touch (a volume and a surface that bounds it). Three limits apply:
   value of that parameter would leave the size, and the volume factors NFsim
   takes from it, where they were. Write the value into the BNGL and generate the
   XML again.
-- NFsim refuses, when the run starts, a binding rule that writes no compartment
-  for a reactant, such as `R(d) + R(d) <-> R(d!1).R(d!1)`, unless every
-  compartment has size 1 and `NumberPerQuantityUnit` is unset or 1: it cannot
-  give such a rule the volume factor BioNetGen applies. Write the reactants'
-  compartments into the rule (`R(d)@PM + R(d)@PM`).
+- `NfsimSession.add_molecules`, `add_species`, `remove_species`,
+  `set_species_count` and `get_species_count` are refused. They read a species
+  pattern without its compartment, so a molecule they add sits in no
+  compartment and reacts with nothing, and a count or removal by a pattern that
+  names a compartment takes every compartment. `get_molecule_count`,
+  `save_concentrations` and `restore_concentrations` work. To start from other
+  counts, write them into the BNGL, or set them on the `Model` with
+  `set_concentration` and run `Simulator(method="nf")`.
 - A component with two bonds is refused, as in any model (below).
 
 Both engines run most `Arrhenius` (energy) rules at BioNetGen's rates; see
@@ -228,6 +257,8 @@ type has once, when no energy pattern gives the binding a context, and a ring
 closure written with only the
 new bond, such as `A(y).B(y) <-> A(y!1).B(y!1)`. A `set_param` of `phi`, `Ea0`
 or an energy changes the rates, after `initialize()` too.
+In a model that declares compartments NFsim refuses every energy rule, when the
+simulator or session is built (see [What each engine refuses](#what-each-engine-refuses)).
 
 It refuses, when the run starts, naming the rule or the energy pattern and the
 reason, an energy rule that:
