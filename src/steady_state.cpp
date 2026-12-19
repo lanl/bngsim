@@ -8255,7 +8255,9 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                 const int steps = result.n_steps + again.n_steps;
                 const int rhs_evals = result.n_rhs_evals + again.n_rhs_evals;
                 if (again.converged || finite) {
-                    again.solver_jacobian_retried = result.solver_jacobian_retried;
+                    // Either solve's retry on difference quotients is reported.
+                    again.solver_jacobian_retried =
+                        again.solver_jacobian_retried || result.solver_jacobian_retried;
                     result = std::move(again);
                     result.n_steps = steps;
                     result.n_rhs_evals = rhs_evals;

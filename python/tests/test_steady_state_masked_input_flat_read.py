@@ -149,6 +149,22 @@ def test_inputs_that_never_settle_are_given_up_on(method):
     assert ss.n_steps < 45_000
 
 
+def test_a_retry_on_difference_quotients_by_the_solve_taken_again_is_reported():
+    # With only its 4th species kept, the first solve stops by its criterion
+    # on the closed-form Jacobian (521 steps, unconverged). The solve taken
+    # again marches on over the model's discontinuity, where the closed form
+    # fails, and is retried on difference quotients, which converge. The
+    # result says so, as a solve that retried at once does.
+    path = str(_DATA / "ltype_calcium_discontinuous_jacobian.net")
+    n = len(bngsim.Model.from_net(path).species_names)
+    ss = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").steady_state(
+        mask=[i == 3 for i in range(n)], method="newton"
+    )
+    assert ss.converged
+    assert ss.solver_jacobian_source == "finite-difference"
+    assert ss.solver_jacobian_retried
+
+
 def test_many_kept_species_are_not_factored_at_every_step(tmp_path):
     # In units of 1e-9 every rate is under tol, so the kept species pass at
     # every step of the march. The wait test factors a 301 by 301 Jacobian,
@@ -176,11 +192,16 @@ def test_many_kept_species_are_not_factored_at_every_step(tmp_path):
     def cpu(**kwargs):
         sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode")
         sim.steady_state(atol=1e-17, **kwargs)  # warm: the first call loads the model's code
+        # Each timing is of enough solves to span 0.2 s: the processor clock
+        # of Windows reads in ticks of 15.6 ms, more than one solve takes.
         best = math.inf
         for _ in range(3):
+            calls = 0
             start = time.process_time()
-            ss = sim.steady_state(atol=1e-17, **kwargs)
-            best = min(best, time.process_time() - start)
+            while (spent := time.process_time() - start) < 0.2:
+                ss = sim.steady_state(atol=1e-17, **kwargs)
+                calls += 1
+            best = min(best, spent / calls)
         assert ss.converged
         # M* = 1e-9, and each kept species rests at 0.5 s/kd/2 = 5e-10.
         assert ss.concentrations[0] == pytest.approx(scale, rel=REL)
