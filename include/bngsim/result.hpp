@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,9 +23,9 @@ enum LinearSolverKind {
 };
 
 struct SolverStats {
-    int n_steps = 0;     // total internal solver steps
-    int n_rhs_evals = 0; // RHS function evaluations
-    int n_jac_evals = 0; // linear-solver setups (CVodeGetNumLinSolvSetups)
+    std::int64_t n_steps = 0;     // total internal solver steps (SSA firings past 2^31, #2352)
+    std::int64_t n_rhs_evals = 0; // RHS function evaluations (SSA: firings, #2352)
+    int n_jac_evals = 0;          // linear-solver setups (CVodeGetNumLinSolvSetups)
     // RHS evaluations spent forming Jacobians by difference quotients, which
     // n_rhs_evals does not count (issue #1333): bngsim's dense and colored
     // quotients' (#1302's jump test included), and CVODE's own where it forms
@@ -118,6 +119,12 @@ struct SsaDiagnostics {
     // (per-reaction compute_propensity + sum tree — native arithmetic for
     // mass-action, ExprTk for Functional rate laws). Default "interpreted".
     std::string propensity_backend = "interpreted";
+
+    // Issue #2352 — what ended the run before its last time: "max_sim_steps"
+    // where the cap on its firings did (SsaSimulator::run's max_sim_steps), in
+    // which case the result's last row is at the last firing's time. Empty for
+    // a run that went to its end time, and on every other backend.
+    std::string ended_by;
 
     // ─── GH #15 — PSA partial-scaling diagnostics ──────────────────────────────
     // Populated only when the run used partial scaling (poplevel > 1); left at the

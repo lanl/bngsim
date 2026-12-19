@@ -928,7 +928,9 @@ def _protocol_algorithm(exp, i: int) -> tuple[str, list[tuple[str, str]]]:
                 lost.append(f"seed=>{raw}, which is not an integer seed")
             else:
                 params.append((_KISAO_SEED, str(seed)))
-    for key in ("pla_config", "steady_state"):
+    # max_sim_steps ends an SSA or PSA run at a number of firings (issue #2352),
+    # which no KiSAO parameter says.
+    for key in ("pla_config", "steady_state", "max_sim_steps"):
         if key in exp.extra:
             lost.append(f"{key}=>{exp.extra[key]}")
     if lost:

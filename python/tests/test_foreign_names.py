@@ -106,14 +106,15 @@ PINNED = {
         "t_end", "t_eval", "t_start", "tend", "times", "tspan", "y0",
     ],
     "Simulator.parameter_scan": [
-        "sample_times", "scan_values", "start", "suffix", "t_eval", "times", "values",
+        "max_sim_steps", "sample_times", "scan_values", "start", "suffix", "t_eval", "times",
+        "values",
     ],
-    "Simulator.run_batch": ["sample_times", "start", "t_eval", "times", "y0"],
-    "Simulator.run_replicates": ["sample_times", "start", "t_eval", "times"],
-    "Simulator.bifurcate": ["sample_times", "t_eval", "times"],
+    "Simulator.run_batch": ["max_sim_steps", "sample_times", "start", "t_eval", "times", "y0"],
+    "Simulator.run_replicates": ["max_sim_steps", "sample_times", "start", "t_eval", "times"],
+    "Simulator.bifurcate": ["max_sim_steps", "sample_times", "t_eval", "times"],
     "Simulator.run_until": [
-        "duration", "end", "max_step", "sample_times", "t_end", "t_eval", "t_start", "tend",
-        "timeout", "times",
+        "duration", "end", "max_sim_steps", "max_step", "sample_times", "t_end", "t_eval",
+        "t_start", "tend", "timeout", "times",
     ],
     "pattern": [
         'from bngsim import simulate', 'model.k1', 'model.k1 = value', 'model["S1"]',

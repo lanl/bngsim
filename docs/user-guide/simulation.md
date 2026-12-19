@@ -345,3 +345,25 @@ model.reset()
 rows = sim.run_batch(params=[{"kr": 0.1}, {"kr": 1e-4}], t_span=(0, 100))
 [r.stop_condition for r in rows]   # ['low_hot', None]
 ```
+
+### A cap on a stochastic run's firings
+
+`run(max_sim_steps=N)` ends an SSA or PSA run once it has fired N reactions,
+counted from the start of the run, as BNG2.pl's `simulate({max_sim_steps=>N})`
+does (`run_network -M`). In PSA a firing is a scaled firing. The run returns
+its result without raising, and `Result.ended_by` reads `"max_sim_steps"`. The
+rows at the grid's times before the last firing are followed by one last row at
+that firing's time, and the model is left at that row's state and time. With
+the same seed, the rows at the grid's times are those of the run without the
+cap. A run that ends before it has fired N times is unchanged, and its
+`ended_by` is `None`. Where the last firing's time is a grid time, as it can be
+far from time 0, where firing times round onto the grid, the last two rows
+share that time: the grid row before the firing and the row after it.
+`Result.rerun(max_sim_steps=M)` reruns with another cap, and
+`max_sim_steps=None` with none.
+
+`None`, the default, sets no cap. A cap must be a whole number of 1 or more:
+`run_network` reads 0 as "fire nothing" and floors a fraction, and BNGsim takes
+neither reading. An event or a rate rule is not a firing. The cap is refused
+while a stop condition is registered, and `run_batch`, `run_replicates` and
+`parameter_scan` do not take it yet.

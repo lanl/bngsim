@@ -1434,6 +1434,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("n_rounded_populations", &bngsim::SsaDiagnostics::n_rounded_populations)
         .def_readwrite("first_rounded_species", &bngsim::SsaDiagnostics::first_rounded_species)
         .def_readwrite("propensity_backend", &bngsim::SsaDiagnostics::propensity_backend)
+        .def_readwrite("ended_by", &bngsim::SsaDiagnostics::ended_by)
         // GH #15 — PSA partial-scaling diagnostics.
         .def_readwrite("psa_active", &bngsim::SsaDiagnostics::psa_active)
         .def_readwrite("psa_reaction_index", &bngsim::SsaDiagnostics::psa_reaction_index)
@@ -4284,7 +4285,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "run",
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
                double timeout_seconds, py::object stop, std::vector<int> stop_species_columns,
-               std::vector<int> stop_observable_columns) {
+               std::vector<int> stop_observable_columns,
+               std::optional<std::int64_t> max_sim_steps) {
                 const bngsim::StopCheck check =
                     make_stop_check(std::move(stop), std::move(stop_species_columns),
                                     std::move(stop_observable_columns));
@@ -4292,25 +4294,30 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 bngsim::Result result;
                 {
                     py::gil_scoped_release release;
-                    result = self.run(times, seed, timeout_seconds, check);
+                    result = self.run(times, seed, timeout_seconds, check, max_sim_steps);
                 }
                 return result;
             },
             py::arg("times"), py::arg("seed") = 42, py::arg("timeout_seconds") = 0.0,
             py::arg("stop") = py::none(), py::arg("stop_species_columns") = std::vector<int>(),
             py::arg("stop_observable_columns") = std::vector<int>(),
+            py::arg("max_sim_steps") = py::none(),
             "Run exact SSA simulation with deterministic seed (releases GIL). "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
             "raises bngsim.SimulationTimeout. stop (issue #2018), when given, is "
             "called as stop(row, t, species, observables, at_root) at each row "
             "recorded, with the stop_species_columns of the state and the "
             "stop_observable_columns of the observables; where it returns True "
-            "the run ends at that row.")
+            "the run ends at that row. max_sim_steps (issue #2352), when given, caps "
+            "the reactions the run fires: the run that reaches it ends at that firing, "
+            "with one more row at the firing's time, and ssa_diagnostics.ended_by reads "
+            "'max_sim_steps'. It must be 1 or more, and cannot be given with stop.")
         .def(
             "run_psa",
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
                double poplevel, double timeout_seconds, py::object stop,
-               std::vector<int> stop_species_columns, std::vector<int> stop_observable_columns) {
+               std::vector<int> stop_species_columns, std::vector<int> stop_observable_columns,
+               std::optional<std::int64_t> max_sim_steps) {
                 const bngsim::StopCheck check =
                     make_stop_check(std::move(stop), std::move(stop_species_columns),
                                     std::move(stop_observable_columns));
@@ -4318,7 +4325,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 bngsim::Result result;
                 {
                     py::gil_scoped_release release;
-                    result = self.run_psa(times, seed, poplevel, timeout_seconds, check);
+                    result =
+                        self.run_psa(times, seed, poplevel, timeout_seconds, check, max_sim_steps);
                 }
                 return result;
             },
@@ -4326,12 +4334,14 @@ PYBIND11_MODULE(_bngsim_core, m) {
             py::arg("timeout_seconds") = 0.0, py::arg("stop") = py::none(),
             py::arg("stop_species_columns") = std::vector<int>(),
             py::arg("stop_observable_columns") = std::vector<int>(),
+            py::arg("max_sim_steps") = py::none(),
             "Run PSA (Partial Scaling Algorithm) simulation.\n"
             "Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).\n"
             "poplevel = N_c (critical population size, must be > 1). Releases GIL. "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
-            "raises bngsim.SimulationTimeout. stop, stop_species_columns and "
-            "stop_observable_columns as for run().")
+            "raises bngsim.SimulationTimeout. stop, stop_species_columns, "
+            "stop_observable_columns and max_sim_steps as for run(); a firing is a "
+            "scaled firing.")
         .def("set_propensity_library", &bngsim::SsaSimulator::set_propensity_library,
              py::arg("so_path"),
              "GH #190: supply a cc-compiled value-specialized propensity .so "

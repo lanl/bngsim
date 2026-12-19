@@ -209,11 +209,18 @@ def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
     which is never the first (the solve checks for a steady state from the
     second row on). A stop on the end's own row truncates nothing, so a result
     that still holds every row of the grid and says the steady state was
-    reached stopped there: that row is the steady state, and it stays."""
+    reached stopped there: that row is the steady state, and it stays.
+
+    Nor is it there where a cap on an SSA or PSA run's firings ended the run
+    (``run(max_sim_steps=)``, issue #2352): the result's last row is then the
+    one at the last firing's time, and it stays, however many rows there
+    are."""
     if not (lead or trail):
         return
     n = int(core.n_times)
-    stopped = bool(getattr(core.solver_stats, "steady_state_reached", False))
+    stopped = bool(getattr(core.solver_stats, "steady_state_reached", False)) or bool(
+        getattr(core.ssa_diagnostics, "ended_by", "")
+    )
     end = n - 1 if trail and n == n_grid and not stopped else n
     core.keep_rows(min(lead, end), end)
 
