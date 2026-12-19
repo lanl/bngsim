@@ -672,17 +672,20 @@ def test_every_route_to_a_run_on_a_declined_build_says_so(
     assert [_codes(r) for r in rows] == [["sens.crossing_jump_dropped"]] * 2
     model.reset()
     assert _codes(sim.run_until(3.0)) == ["sens.crossing_jump_dropped"]
-    # A plain Simulator's own sensitivity call builds the declined code anew,
-    # and says so on each Result it returns, chunked or not.
-    plain = Simulator(model)
+    # A plain Simulator on a model of its own builds plain code, and its
+    # sensitivity call builds the declined code after it: each Result that
+    # call returns says so, chunked or not.
+    other = _net(tmp_path, "crossing-again.net", MOVING_CROSSING)
+    plain = Simulator(other)
     for chunk_size in (2, 1):
-        model.reset()
+        other.reset()
         r = plain.compute_all_sensitivities(
             t_span=(0, 7.5), n_points=8, params=["tau", "k"], chunk_size=chunk_size
         )
         assert _codes(r) == ["sens.crossing_jump_dropped"]
-    # A run without sensitivities computes no columns to be wrong.
-    model.reset()
+    # A run without sensitivities, on that same code, computes no columns to
+    # be wrong.
+    other.reset()
     assert _codes(plain.run(t_span=(0, 7.5), n_points=8)) == []
 
 
@@ -708,6 +711,65 @@ def test_a_run_on_an_analytic_right_hand_side_says_nothing_of_it(
     r = sim.run(t_span=(0, 1), n_points=3)
     assert r.has_sensitivities
     assert r.notices == []
+
+
+# mratio() has no closed-form derivative in its first argument, so while k2
+# is attached to k1 the analytic right-hand side is declined. Pinned, k2 is a
+# number, and the code built again has one.
+DERIVED_DECLINE = """\
+begin parameters
+    1 k1 1
+    2 k2 mratio(k1,2,0.5)+1
+end parameters
+begin species
+    1 A() 10
+    2 B() 0
+end species
+begin reactions
+    1 1 2 k2
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+
+
+@needs_cc
+def test_a_run_on_code_built_again_says_what_that_code_says(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "derived.net", DERIVED_DECLINE)
+    sim = Simulator(model, sensitivity_params=["k1"])
+    assert _codes(sim.run(t_span=(0, 1), n_points=3)) == ["sens.rhs_difference_quotient"]
+    model.reset()
+    model.set_param("k2", 5.0)
+    model.reset()
+    second = sim.run(t_span=(0, 1), n_points=3)
+    assert sim.has_analytic_sens_rhs
+    assert second.notices == []
+
+
+@needs_cc
+def test_a_notice_given_while_the_sensitivity_code_is_built_later_is_on_later_runs(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """compute_all_sensitivities builds the sensitivity code a plain Simulator
+    did not have. What that build says is of every run on the code after it."""
+    model = _net(tmp_path, "ab.net", AB)
+    sim = Simulator(model)
+    real = simulator_module.prepare_model_codegen_artifact
+
+    def noisy(*args, **kwargs):
+        _notices.note("log", "codegen.toolchain", "said while the code was built")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(simulator_module, "prepare_model_codegen_artifact", noisy)
+    r = sim.compute_all_sensitivities(t_span=(0, 1), n_points=3, params=["kf"])
+    monkeypatch.setattr(simulator_module, "prepare_model_codegen_artifact", real)
+    model.reset()
+    later = sim.run(t_span=(0, 1), n_points=3)
+    for result in (r, later):
+        assert [n["message"] for n in result.notices] == ["said while the code was built"]
 
 
 def test_a_notice_given_while_a_simulator_is_built_is_on_each_of_its_runs(
