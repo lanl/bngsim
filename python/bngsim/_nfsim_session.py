@@ -596,7 +596,8 @@ class NfsimSession:
         Returns
         -------
         int
-            Current molecule count.
+            Current molecule count. For a population type, the number of
+            copies its population stands for.
         """
         self._require_initialized()
         return self._core.get_molecule_count(mol_type)
@@ -628,6 +629,9 @@ class NfsimSession:
         A fixed (``$``) species is held from then on at the count the edit
         leaves, as the network keeps one at a value ``set_concentration``
         gives it (issue #2327).
+
+        For a population type, the edit adds *count* to the population, as a
+        rule making the species does.
         """
         self._require_initialized()
         count = round_half_up(count)
@@ -649,6 +653,10 @@ class NfsimSession:
         species patterns must list every component and specify every stateful
         component state so that the live-session operation is unambiguous.
         Multi-molecule complex patterns fail clearly.
+
+        For a population type, the count is the number of copies the
+        population stands for, and :meth:`add_species`,
+        :meth:`remove_species` and :meth:`set_species_count` change it.
 
         Symmetric components (e.g. ``L(r~u~c~g, r~u~c~g)`` declares two sites
         named ``r``) are matched by sorted multiset of state/bond constraints
