@@ -2152,7 +2152,7 @@ _NOT_COMPILED = (
 #: Since #2363 compiles rate laws that read functions, the check runs an
 #: ensemble each way on most of rr_ssa's models, where it skipped all but 23.
 #: Over their own windows the busiest fire 10^8 to 10^9 times a replicate
-#: (BIOMD0000000762: 1.2 billion; 67 s compiled and 202 s interpreted on an M3
+#: (BIOMD0000000762: 1.2 billion; 67 s compiled and 202 s interpreted on an M1
 #: Max), so eleven rows passed the nightly's 1500 s cap and the path-agreement
 #: job its 180 minutes from 2026-12-17, with no report. A job that fires more
 #: than this over its window runs both ensembles over the start of it that
@@ -2182,7 +2182,7 @@ SSA_REPLICATE_MAX_FIRINGS = 4 * SSA_CHECK_MAX_FIRINGS
 #: SSA_REPLICATE_MAX_FIRINGS on any model that costs under 6 us a firing, so it
 #: leaves out only seeds the count would: interpreted, rr_ssa's models cost
 #: 0.15 us a firing at the median and 2.9 us at most among those that fire
-#: more than 1e5 times over their window (M3 Max; eight whose runs ran away
+#: more than 1e5 times over their window (M1 Max; eight whose runs ran away
 #: were not timed).
 SSA_REPLICATE_TIMEOUT = 120.0
 
@@ -2390,8 +2390,9 @@ def check_ssa(job: Job, checks=SSA_CHECKS) -> dict[str, Verdict]:
             f"; seeds {over} left out: each fired past {SSA_REPLICATE_MAX_FIRINGS:.3g} "
             "times interpreted"
         )
-        if clocked:
-            said += f" ({clocked} ran past {SSA_REPLICATE_TIMEOUT:g} s in one sample interval)"
+        timed = [s for s in clocked if s in over]
+        if timed:
+            said += f" ({timed} ran past {SSA_REPLICATE_TIMEOUT:g} s in one sample interval)"
         extra["seeds_left_out"] = over
     if dropped:
         said += (
