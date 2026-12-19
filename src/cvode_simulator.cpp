@@ -955,6 +955,9 @@ struct PoleGuardWatch {
     // an atol is 0; or the tracking rule (issue #213) where `tracking` is set.
     double rtol = 0.0;
     double atol = 0.0;
+    // The atol the time is weighed by (pole_watch_tolerances): the run's, or
+    // the least of its per-species ones.
+    double time_atol = 0.0;
     N_Vector vabstol = nullptr;
     bool atolmin0 = false;
     const AtolTracking *tracking = nullptr;
@@ -1322,9 +1325,8 @@ static double pole_node_error(const PoleGuardWatch &w, const PolePlan::Node &n, 
         break;
     case PoleGuardOp::Sin:
     case PoleGuardOp::Cos:
-        // A slope of 1 at most; near a zero the value's own rounding is that
-        // of its operand, not of the value.
-        e = err[n.a] + u * std::fmax(std::fabs(v), std::fabs(val[n.a]) * u) + here;
+        // A slope of 1 at most.
+        e = err[n.a] + here;
         break;
     case PoleGuardOp::Add:
     case PoleGuardOp::Sub:
@@ -1420,7 +1422,7 @@ static PoleInterval pole_node_interval(const PoleGuardWatch &w, const PolePlan::
         for (const GroupEntry &e :
              w.model->observables()[static_cast<std::size_t>(n.index)].entries) {
             const int s = e.species_index - 1;
-            if (s < 0 || s >= static_cast<int>(slots.size()))
+            if (s < 0 || s >= w.model->n_species()) // `slots` holds the time too
                 continue;
             const Species &sp = species[static_cast<std::size_t>(s)];
             const double f = e.factor * (sp.amount_valued ? sp.volume_factor : 1.0);
@@ -1453,16 +1455,22 @@ static PoleInterval pole_node_interval(const PoleGuardWatch &w, const PolePlan::
     }
     case PoleGuardOp::Sin:
     case PoleGuardOp::Cos: {
-        // At one point, its value there (widened by its rounding); over any
-        // longer interval, [-1, 1].
+        // Its value at the middle, give or take half the interval's width (a
+        // slope of 1 at most) and the rounding of each step, within [-1, 1].
+        // (Read as [-1, 1] over any interval that is not a point, a
+        // denominator 1 + X + 0.01*cos(t) had no sign the run resolved within
+        // 0.01 of its zero, and a run went through its pole and back unseen.)
         const PoleInterval a = iv[n.a];
-        if (a.first == a.second && std::isfinite(a.first)) {
-            const double v = n.kind == PoleGuardOp::Sin ? std::sin(a.first) : std::cos(a.first);
-            const double r =
-                4.0 * std::numeric_limits<double>::epsilon() * std::fmax(1.0, std::fabs(a.first));
-            return {v - r, v + r};
-        }
-        return {-1.0, 1.0};
+        if (!std::isfinite(a.first) || !std::isfinite(a.second))
+            return {-1.0, 1.0};
+        const double mid = a.first + 0.5 * (a.second - a.first);
+        const double r = std::nextafter(std::fmax(mid - a.first, a.second - mid), inf);
+        if (!(r < 2.0))
+            return {-1.0, 1.0};
+        const double v = n.kind == PoleGuardOp::Sin ? std::sin(mid) : std::cos(mid);
+        const double lo = std::nextafter(std::nextafter(v, -inf) - r, -inf);
+        const double hi = std::nextafter(std::nextafter(v, inf) + r, inf);
+        return {std::fmax(-1.0, lo), std::fmin(1.0, hi)};
     }
     default:
         break;
@@ -1637,8 +1645,17 @@ static const double *pole_watch_tolerances(PoleGuardWatch &w, N_Vector ewt) {
     const double *e = N_VGetArrayPointer(ewt);
     const int ns = w.model->n_species();
     for (const int s : w.plan->touched) {
-        // The time has no tolerance: a point is at its time.
-        const double weight = s < ns ? e[s] : 0.0;
+        if (s >= ns) {
+            // The time's, as CVODE's rule would weigh a clock species T with
+            // T' = 1 at its value: the run resolves a sign over the time as it
+            // does over such a species. With none, a zero of D where only the
+            // time moved across the step had no rung to read a rate on, and a
+            // numerator that is 0 with D read one unit in the last place off.
+            w.tol[static_cast<std::size_t>(s)] =
+                w.rtol * std::fabs(w.point[static_cast<std::size_t>(s)]) + w.time_atol;
+            continue;
+        }
+        const double weight = e[s];
         w.tol[static_cast<std::size_t>(s)] = weight > 0.0 ? 1.0 / weight : 0.0;
     }
     return w.tol.data();
@@ -2632,8 +2649,8 @@ static void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUse
     }
     if (w.scratch == nullptr || (!atol_v.empty() && w.vabstol == nullptr))
         throw std::runtime_error("N_VClone failed for the pole watch");
-    w.atolmin0 =
-        atol_v.empty() ? atol == 0.0 : *std::min_element(atol_v.begin(), atol_v.end()) == 0.0;
+    w.time_atol = atol_v.empty() ? atol : *std::min_element(atol_v.begin(), atol_v.end());
+    w.atolmin0 = w.time_atol == 0.0;
     data.pole_watch = &w;
     const int flag = CVodeWFtolerances(cvode_mem, cvode_watched_ewt);
     if (flag != CV_SUCCESS) {

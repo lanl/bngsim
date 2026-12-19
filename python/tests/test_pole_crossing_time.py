@@ -106,11 +106,17 @@ def test_it_is_refused_where_its_clock_species_form_is():
 
 
 def test_without_the_watch_the_run_steps_across():
-    # The control: the same model with no guard returns rows past t*.
-    r = bngsim.Simulator(_unwatched(_model(OVER_TIME)), "ode").run(
-        t_span=(0.0, 3.0), n_points=31, **TOL
-    )
-    assert abs(float(np.asarray(r.species)[-1, 0])) > 1e6
+    # The control: the same model with no guard is not refused for a pole. It
+    # returns rows past t* on a branch that differs by path and platform, or
+    # fails in the solver.
+    try:
+        r = bngsim.Simulator(_unwatched(_model(OVER_TIME)), "ode").run(
+            t_span=(0.0, 3.0), n_points=31, **TOL
+        )
+    except bngsim.SimulationError as err:
+        assert err.code != "solver.pole_crossed"
+    else:
+        assert float(np.asarray(r.time)[-1]) == 3.0 > _t_star()
 
 
 def test_a_run_that_starts_later_reads_its_own_time():
@@ -178,6 +184,57 @@ def test_a_zero_of_a_denominator_over_the_time_that_is_no_pole_is_not_refused():
     x = np.asarray(r.species)[:, 0]
     assert np.all(np.isfinite(x)) and np.all(np.diff(x) >= 0.0)
     assert 1.0 < x[-1] < 4.0
+
+
+def test_a_zero_where_only_the_time_moves_is_read_on_the_rate_law():
+    # As above with E, which nothing changes, in the denominator: across the
+    # step the time is the only slot of E·(1.5 - t) that moves. Weighed at no
+    # tolerance, the time gave the rate law no rung to be read on, and the
+    # numerator, which is not 0 there, refused the run.
+    for species in ("species E = 1", "const species E = 1"):
+        text = f"species X = 1; {species}\nK = 1\nR1: -> X; 1/(1 + (K/(E*(1.5 - time)))^2)\n"
+        r = bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+        x = np.asarray(r.species)[:, list(r.species_names).index("X")]
+        assert np.all(np.isfinite(x)) and 1.0 < x[-1] < 4.0
+
+
+@pytest.mark.parametrize("tz", [0.7, 1.1, 1.3, 1.5, 1.7, 2.3])
+@pytest.mark.parametrize(
+    "law, rate",
+    [
+        # (tz - t)·X/(E·(tz - t)) is X/E wherever it is defined.
+        pytest.param("0.1*(tz - time)*X/(E*(tz - time))", lambda x, e: 0.1 * x / e, id="x-over-e"),
+        pytest.param("tanh(1/(3 + X)) + (tz - time)*X/(X*(tz - time))", None, id="beside-a-tanh"),
+    ],
+)
+def test_a_numerator_that_is_0_with_the_denominator_runs_at_every_time(tz, law, rate):
+    # The numerator is 0 at t = tz, where the denominator is: no pole. Read at
+    # the zero as a point, it was 0 or one unit in the last place off 0 by
+    # tz's last bit, and the run was refused at tz = 1.3 and 1.7 and not at
+    # the others.
+    text = f"species X = 1; species E = 2\ntz = {tz}\nR1: -> X; {law}\n"
+    r = bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    x = np.asarray(r.species)[:, list(r.species_names).index("X")]
+    assert np.all(np.isfinite(x))
+    if rate is not None:
+        # X' = 0.1·X/E with E = 2: X(3) = exp(0.15).
+        assert x[-1] == pytest.approx(np.exp(0.15), rel=1e-4)
+
+
+def test_a_quotient_over_the_time_in_a_branch_leaves_the_rest_of_the_law_read():
+    # piecewise(1/(30 + t·P), t < 5, 1) + 1/(1 + (0.5/S)^2), with S falling
+    # through 0 at t = 10, where the second term tends to 0. Counted as a
+    # quotient the engine watches, the one in the branch kept the law from
+    # being read as a program, and the run was refused at S = 0.
+    text = (
+        "species S = 1, P = 1, Y = 0\n"
+        "R1: S -> ; 0.1\n"
+        "R2: -> Y; piecewise(1/(30 + time*P), time < 5, 1) + 1/(1 + (0.5/S)^2)\n"
+    )
+    r = bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 14.0), n_points=15, **TOL)
+    s = np.asarray(r.species)[:, list(r.species_names).index("S")]
+    assert s[-1] < -0.3  # it crossed
+    assert np.all(np.isfinite(np.asarray(r.species)))
 
 
 def test_a_rate_rule_with_an_odd_power_over_the_time():

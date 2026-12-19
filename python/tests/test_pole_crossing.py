@@ -135,9 +135,9 @@ def test_unwatched_the_run_steps_across_the_pole_with_no_error():
     "law",
     [
         pytest.param("5*S/(Km + S)", id="alone"),
-        # A rate law that reads the time is no program: it is read without its
-        # time course, which is finite at the pole.
-        pytest.param("(1 + 0.5*sin(time))*(5*S/(Km + S))", id="times-a-time-course"),
+        # A rate law with a function the programs do not have is no program:
+        # it is read without its time course, which is finite at the pole.
+        pytest.param("(1 + 0.5*tanh(time))*(5*S/(Km + S))", id="times-a-time-course"),
     ],
 )
 def test_a_michaelis_menten_law_carried_to_its_pole_is_refused(law):
@@ -312,17 +312,19 @@ R2: -> Y; {law}
         pytest.param("k*S*(1 - P/(S*Keq))", id="a-factor-outside-the-quotient"),
         pytest.param("1/(1 + (0.5/S)^2)", id="a-quotient-inside-a-denominator"),
         pytest.param("P/(1 + 0.5/S)", id="a-denominator-through-infinity"),
-        # A rate law that also reads the time is no program, and is read
-        # without the terms and factors that read no quotient: a time course,
-        # a stimulus. Read whole, in the numerator's place, the first two were
-        # refused.
+        # A rate law with a function the programs do not have, or a
+        # piecewise, is no program, and is read without the terms and factors
+        # that read no quotient: a time course, a stimulus. Read whole, in the
+        # numerator's place, the first two were refused.
         pytest.param(
-            "(1 + 0.5*sin(time))*k*S*(1 - P/(S*Keq))", id="a-factor-outside-times-a-time-course"
+            "(1 + 0.5*tanh(time))*k*S*(1 - P/(S*Keq))", id="a-factor-outside-times-a-time-course"
         ),
         pytest.param(
             "piecewise(2, time < 5, 1) + 1/(1 + (0.5/S)^2)", id="a-nested-quotient-and-a-stimulus"
         ),
-        pytest.param("k*S*(1 - P/(S*Keq))/(2 + cos(time))", id="divided-by-a-time-course"),
+        pytest.param("k*S*(1 - P/(S*Keq))/(2 + tanh(time))", id="divided-by-a-time-course"),
+        # And one the programs read whole, its time course with it.
+        pytest.param("k*S*(1 - P/(S*Keq))/(2 + cos(time))", id="divided-by-a-cosine"),
     ],
 )
 def test_a_zero_that_is_no_pole_of_the_rate_law_is_crossed(law):

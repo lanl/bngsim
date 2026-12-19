@@ -270,7 +270,11 @@ class _Model:
     def watches(self, node: Node) -> bool:
         """Whether ``node`` reads, anywhere in it (an ``if``'s branches
         included, functions written out), a quotient whose denominator is a
-        program that reads the state: one the engine may watch."""
+        program over the state, the observables and the parameters that reads
+        the state. Not one whose denominator reads the time, ``sin`` or
+        ``cos``: in a term that is no program (a branch of an ``if``), such a
+        quotient is left with the term, as a stimulus is, where counting it
+        kept the rest of the rate from being read."""
         stack = [node]
         seen: set[str] = set()
         while stack:
@@ -295,7 +299,7 @@ class _Model:
                     denominator = base
             if denominator is not None:
                 d = self.program(denominator)
-                if d is not None and _reads_state(d):
+                if d is not None and _reads_state(d) and not _reads_clock(d):
                     return True
             stack.extend(n.children)
         return False
@@ -304,7 +308,7 @@ class _Model:
         """A rate ``node`` as the engine reads it for a pole: its program, or,
         where it is no program, the program of what is left of it once each
         term and factor that reads no watched quotient is dropped (a stimulus
-        ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*sin(time)``).
+        ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*tanh(time)``).
         Those are finite where a quotient's denominator is 0, so the rest grows
         without bound there where the rate does. None where a watched quotient
         is read in some other way that is no program."""
@@ -429,6 +433,11 @@ def _quotients(tree: Node, model: _Model) -> tuple[list[tuple[Node, Node]], list
 
 def _reads_state(program: tuple) -> bool:
     return any(op[0] in (_OBSERVABLE, _SPECIES) for op in program)
+
+
+def _reads_clock(program: tuple) -> bool:
+    """Whether a program reads the time, or ``sin`` or ``cos``."""
+    return any(op[0] in (_TIME, _SIN, _COS) for op in program)
 
 
 def _owner(name: str) -> str:
