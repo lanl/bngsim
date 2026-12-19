@@ -1109,11 +1109,13 @@ struct NfsimSimulator::Impl {
             traversal_limit >= 0 ? traversal_limit : automatic_traversal_limit.value_or(no_limit);
         system->setUniversalTraversalLimit(utl);
         system->setNFsimV1143Compatibility(nfsim_v1143_compat);
-        // NFsim's System constructors leave its three debugging flags
-        // uninitialized; only NFsim's own command line sets them. Whatever the
-        // heap held made a run with connectivity on log every firing to files
-        // never opened, and UBSan stops on the bool read (the sanitizer job's
-        // NFsim crashes since #1818, issue #1816).
+        // NFsim's System constructors used to leave its three debugging flags
+        // uninitialized, so whatever the heap held made a run with
+        // connectivity on log every firing to files never opened, and UBSan
+        // stopped on the bool read. Upstream NFsim now gives them in-class
+        // defaults of false (NFcore.hh), which the vendored base has. These
+        // setters only restate those defaults, so a base without them cannot
+        // bring the garbage reads back.
         system->setTrackConnected(false);
         system->setPrintConnected(false);
         system->setRxnNumberTrack(false);
