@@ -90,6 +90,7 @@ ReactantTree::ReactantTree(
 	this->singleMappingFastPath = false;
 	this->singleMappingId = 0;
 	this->singleMappingRateFactor = 0.0;
+	this->rateFactorRoundingMass = 0.0;
 	this->mutationGen = 1;
 	this->cachedDistinctComplexCount = -1;
 	this->cachedDistinctComplexMutationGen = 0;
@@ -290,6 +291,7 @@ void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
 	//msPositionMap[mappingSetId];  //this does not change
 	msTreePositionMap[mappingSetId]=msTreeArrayPosition;  //remember what position in the tree this mappingSet is at
 	reverseMsTreePositionMap[msTreeArrayPosition]=mappingSetId;  //remember what mappingSet is at this tree position
+	noteRateFactorSumUpdate();
 
 
 	// Check if this mapping set has clones... if so we must confirm them too...
@@ -364,6 +366,7 @@ void ReactantTree::removeFromTreeOnly(int msTreeArrayPosition, unsigned int mapp
 		}
 		cn = parent;
 	}
+	noteRateFactorSumUpdate();
 
 	//Now, remove this guy from the tree array by telling the arrays
 	//that this leaf in the tree is empty and this mappingSet is not
@@ -566,6 +569,7 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
 
 		cn = parent;
 	}
+	noteRateFactorSumUpdate();
 
 
 	// Check if this mapping set has clones... if so we must update them too...
@@ -582,6 +586,61 @@ bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
 MappingSet * ReactantTree::getMappingSet(unsigned int mappingSetId) const
 {
 	return mappingSets[msPositionMap[mappingSetId]];
+}
+
+
+/* bngsim: the total in leftRateFactorSum[0] and the left sums are running
+ * sums: an update subtracts the old rate factor and adds the new one, and
+ * each of those rounds by up to half an ulp of the value it leaves.  After a
+ * large total falls, what is left carries the rounding of the largest totals
+ * the sums have held.  Rate factors e^50 apart, as an energy rule with a
+ * strong cooperativity gives, lose the small ones entirely: the total comes
+ * out zero, negative, or far off, the rule's propensity with it, and a pick
+ * can walk into an empty leaf.
+ *
+ * The rate factors are not negative, so the value an update's subtraction
+ * leaves is at most the total the update leaves, and each left sum is at most
+ * the total.  An update's rounding is therefore at most one ulp of the total
+ * it leaves, and the sum of those totals, in ulps, bounds the rounding of the
+ * total and of every left sum.  Sum the tree afresh from its leaves once that
+ * bound reaches 2^-32 of the total, that is once the sum of totals exceeds
+ * 2^20 times the total.  Where the total does not fall, that is once in about
+ * a million updates; after a fall, at once. */
+void ReactantTree::noteRateFactorSumUpdate()
+{
+	static const double massPerTotal = 1048576.0; // 2^20
+	double total = fabs(leftRateFactorSum[0]);
+	rateFactorRoundingMass += total;
+	if (rateFactorRoundingMass > massPerTotal * total)
+		resumRateFactorSums();
+}
+
+
+double ReactantTree::resumRateFactorSubtree(unsigned int node)
+{
+	if (node >= firstMappingTreeIndex)
+		return leftRateFactorSum[node];
+	double left = resumRateFactorSubtree(2 * node);
+	double right = resumRateFactorSubtree(2 * node + 1);
+	leftRateFactorSum[node] = left;
+	return left + right;
+}
+
+
+/* Sum every left sum and the total afresh from the leaves.  The leaves hold
+ * the rate factors themselves (an empty leaf holds zero), so they carry no
+ * rounding; each sum now carries at most treeDepth half-ulp roundings of the
+ * total. */
+void ReactantTree::resumRateFactorSums()
+{
+	if (singleMappingFastPath) {
+		rateFactorRoundingMass = 0.0;
+		return;
+	}
+	double total = resumRateFactorSubtree(1);
+	leftRateFactorSum[0] = total;
+	rateFactorRoundingMass =
+			static_cast<double>(treeDepth + 1) * fabs(total);
 }
 
 

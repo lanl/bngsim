@@ -1,7 +1,7 @@
 From 688a09efabf221d32a030f93723b7f2ba4ca513a Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 01:13:37 -0700
-Subject: [PATCH 35/36] bngsim: save and restore a population's count with the
+Subject: [PATCH 35/39] bngsim: save and restore a population's count with the
  snapshot
 
 SystemSnapshot recorded each molecule's states and bonds but not the count a population-type molecule stands for. A restore takes the molecule back from its type's pool, which keeps the count it had at the restore, so restoring a saved state left every population where the run had taken it. The snapshot now records the count and the restore sets it.

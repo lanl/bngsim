@@ -288,6 +288,33 @@ double DirectSelector::refactorPropensities()
  * refactorPropensities(), this does not ask any reaction to recompute. */
 double DirectSelector::resumAtotFromCache()
 {
+	/* The compact partner-pool coefficient sums are running sums too
+	 * (new - old in update() and updateBatch()), and
+	 * applyCompactPoolGroupSize() adds them, times the change in a pool's
+	 * size, to Atot and the block sums.  Rebuild them from the
+	 * coefficients, as refactorPropensities() does, or their drift goes
+	 * back into the total this is about to make exact. */
+	if (sparseSelectionSafe) {
+		for (vector<CompactPoolSelectionGroup>::iterator it =
+				compactPoolSelectionGroups.begin();
+				it != compactPoolSelectionGroups.end(); ++it) {
+			it->totalCoefficient = 0.0;
+			std::fill(it->blockCoefficients.begin(),
+					it->blockCoefficients.end(), 0.0);
+		}
+		for (int r = 0; r < n_reactions; r++) {
+			int groupIndex = compactPoolGroupByReaction[
+					static_cast<std::size_t>(r)];
+			if (groupIndex < 0) continue;
+			double coefficient =
+					compactPoolCoefficients[static_cast<std::size_t>(r)];
+			CompactPoolSelectionGroup &group = compactPoolSelectionGroups[
+					static_cast<std::size_t>(groupIndex)];
+			group.totalCoefficient += coefficient;
+			group.blockCoefficients[static_cast<std::size_t>(r) /
+					selectionBlockSize] += coefficient;
+		}
+	}
 	Atot = 0;
 	std::fill(selectionBlockPropensities.begin(),
 			selectionBlockPropensities.end(), 0.0);

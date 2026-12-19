@@ -748,6 +748,74 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-compact-coefficient-resum",
+        "kind": "local",
+        "status": (
+            "DirectSelector sums its total propensity afresh once the running total falls "
+            "below 2^-10 of its peak, goes below 0, or has taken 4096 updates "
+            "(bngsim/carry-exact-total-propensity), but it left the compact partner-pool "
+            "coefficient sums running. Those are added, times the change in a pool's size, to "
+            "the total, so their drift went back into a total the resum had just made exact. "
+            "The resum now rebuilds them from the coefficients. Only a model whose every "
+            "reaction is a compact energy reaction keeps them. Keep the carry until upstream "
+            "takes it with bngsim/carry-exact-total-propensity."
+        ),
+        "commits": [
+            {
+                "commit": "451294b83b84e3318f6c6f4b445e107eded8b77f",
+                "summary": (
+                    "bngsim: rebuild the compact partner-pool coefficient sums when the total "
+                    "is summed afresh"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-reactant-tree-resum",
+        "kind": "local",
+        "status": (
+            "A ReactantTree keeps its total and left sums as running sums. After a large "
+            "total falls, what is left carries the rounding of the largest totals the sums "
+            "held. Energy rules with a strong cooperativity give rate factors e^50 apart, and "
+            "the small ones were lost: a lone partner never bound, or a pick walked into an "
+            "empty leaf and the process crashed. The tree now bounds its rounding by the sum "
+            "of the totals its updates left and sums itself afresh from its leaves once the "
+            "bound reaches 2^-32 of the total. Keep the carry until upstream takes it."
+        ),
+        "commits": [
+            {
+                "commit": "95508f222d01c08f60154e15a64f3822f881e781",
+                "summary": (
+                    "bngsim: sum a reactant tree afresh when its rounding could reach 2^-32 of "
+                    "its total"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-refuse-unjoined-energy-pattern",
+        "kind": "local",
+        "status": (
+            "An energy pattern whose molecules its bonds do not join, such as B().C(), "
+            "matches wherever its molecules share a complex, so a binding or unbinding "
+            "changes its count whether or not it names the sites that bind. The 2.0.2 "
+            "expansion picks the patterns a binding rule sees by the sites they name and left "
+            "such a pattern out of the energy change: with B().C() at 0.7 the rates were wrong "
+            "with no error (a z score of 44 against network SSA). Such a pattern is now "
+            "refused at load for every binding rule, as multi-hop patterns are. Keep the "
+            "carry until upstream either takes it or counts the pattern."
+        ),
+        "commits": [
+            {
+                "commit": "63b9a0bc00837f7bc332ad2f4048bde8b312a1c6",
+                "summary": (
+                    "bngsim: refuse an energy pattern whose molecules its bonds do not join, "
+                    "for a binding rule"
+                ),
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

@@ -151,6 +151,43 @@ void requireEnergyPattern1HopAcyclicForCenter(
     }
 }
 
+// bngsim: an energy pattern whose molecules are not all joined by its own
+// bonds (B().C(), or A(b!+).B(a!+)) matches wherever its molecules share a
+// complex.  A binding that joins two complexes, or an unbinding that splits
+// one, changes its count whether or not the pattern names the sites that
+// bind, but findRelevantPatternsForBinding() picks patterns by the sites they
+// name, so ΔG left it out and the rates came out wrong with no error.
+// Refuse such a pattern for every binding rule.
+void requireEnergyPatternsConnectedForBinding(
+    const std::vector<EnergyPatternInfo> &patterns) {
+    for (const auto &ep : patterns) {
+        const std::size_t nMols = ep.molecules.size();
+        if (nMols <= 1) continue;
+        std::vector<std::size_t> root(nMols);
+        for (std::size_t mi = 0; mi < nMols; ++mi) root[mi] = mi;
+        auto findRoot = [&root](std::size_t mi) {
+            while (root[mi] != mi) mi = root[mi] = root[root[mi]];
+            return mi;
+        };
+        for (const auto &b : ep.bonds) {
+            if (b.mol1 < 0 || b.mol2 < 0 ||
+                static_cast<std::size_t>(b.mol1) >= nMols ||
+                static_cast<std::size_t>(b.mol2) >= nMols) continue;
+            root[findRoot(static_cast<std::size_t>(b.mol1))] =
+                findRoot(static_cast<std::size_t>(b.mol2));
+        }
+        const std::size_t first = findRoot(0);
+        for (std::size_t mi = 1; mi < nMols; ++mi) {
+            if (findRoot(mi) != first) {
+                throw std::runtime_error(
+                    "Energy rule expansion cannot represent energy pattern '" +
+                    ep.id + "' (molecules not all joined by bonds; a binding "
+                    "or unbinding changes its count)");
+            }
+        }
+    }
+}
+
 struct CenterEmbedding {
     int patternIndex = -1;
     double sign = 1.0; // +1.0 formed/gained, -1.0 broken/lost
@@ -548,6 +585,12 @@ bool EnergyFunction::getBindingContext(
     context.basePatternIndices.clear();
 
     if (molType1 == molType2) return false;
+    // bngsim: expandBindingRule() refuses a pattern this cannot represent.
+    try {
+        requireEnergyPatternsConnectedForBinding(patterns);
+    } catch (const std::runtime_error &) {
+        return false;
+    }
 
     vector<int> relevant;
     findRelevantPatternsForBinding(molType1, bindSite1, molType2, bindSite2, relevant);
@@ -731,6 +774,7 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
     const string &runtimeSite2
 ) const {
     vector<ExpandedRuleInfo> expanded;
+    requireEnergyPatternsConnectedForBinding(patterns);
 
     vector<int> relevant;
     findRelevantPatternsForBinding(molType1, bindSite1, molType2, bindSite2, relevant);

@@ -1,7 +1,7 @@
 From 1751f4f0563b20955bfe69f4e07ccf2e725cd2b7 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 12 Dec 2026 00:12:55 -0700
-Subject: [PATCH 19/36] bngsim: give a molecule added to a running system its
+Subject: [PATCH 19/39] bngsim: give a molecule added to a running system its
  local-function values
 
 Setup evaluates every local function on every molecule

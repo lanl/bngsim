@@ -1,7 +1,7 @@
 From a59fafec666dafed1fb16f4019a98cc577127fd4 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 01:37:40 -0700
-Subject: [PATCH 36/36] bngsim: track complexes for a reactant a rule does not
+Subject: [PATCH 36/39] bngsim: track complexes for a reactant a rule does not
  transform
 
 ReactionClass counts a pure context reactant once per complex, as BNG does, but only while the System tracks complexes. With -no-bscb and no other need for bookkeeping, NFsim counted each match instead, so a complex that holds the pattern twice gave the rule twice the rate BNG gives it. The reader now turns complex tracking on for such a reactant, as it does for a Species observable.

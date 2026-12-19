@@ -1,7 +1,7 @@
 From f3f4827f74c03a4e29c38ada297ab23d2e8f9814 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 15:39:07 -0700
-Subject: [PATCH 15/36] bngsim: test the products as the rule writes them
+Subject: [PATCH 15/39] bngsim: test the products as the rule writes them
  whatever complex bookkeeping says
 
 A rule whose products are written apart (A.B -> A + B) may fire only

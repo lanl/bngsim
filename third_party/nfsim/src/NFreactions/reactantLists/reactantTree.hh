@@ -265,6 +265,14 @@ namespace NFcore
 			void materializeSingleMappingTree();
 			void refreshSingleMappingFastPath();
 
+			/* bngsim: a bound on the rounding the running sums in
+			 * leftRateFactorSum carry, in ulps: the sum of the totals the
+			 * updates have left since the tree was last summed afresh. */
+			double rateFactorRoundingMass;
+			void noteRateFactorSumUpdate();
+			void resumRateFactorSums();
+			double resumRateFactorSubtree(unsigned int node);
+
 			uint64_t mutationGen;
 			mutable int cachedDistinctComplexCount;
 			mutable uint64_t cachedDistinctComplexMutationGen;

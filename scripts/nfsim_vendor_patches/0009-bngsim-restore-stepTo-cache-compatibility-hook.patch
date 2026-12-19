@@ -1,7 +1,7 @@
 From 86e41a03ddd7c6100ab81452e86c887671172ac8 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:36:15 -0600
-Subject: [PATCH 09/36] bngsim: restore stepTo cache compatibility hook
+Subject: [PATCH 09/39] bngsim: restore stepTo cache compatibility hook
 
 ---
  src/NFcore/NFcore.hh | 10 +++++-----

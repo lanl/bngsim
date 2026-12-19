@@ -1,7 +1,7 @@
 From 065bd2fcaee8ed6399f3f53e43864a142e8ef17b Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 15:16:29 -0700
-Subject: [PATCH 14/36] bngsim: throw instead of exit(1) where a firing or a
+Subject: [PATCH 14/39] bngsim: throw instead of exit(1) where a firing or a
  time table cannot go on
 
 Upstream added three exit(1) calls that a model can reach during a run,
