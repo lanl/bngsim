@@ -85,9 +85,15 @@ class NfsimSession:
         rule that deletes nothing (``A + B -> A + B`` changing states) may
         match two molecules of one complex and fire. With ``False`` a gelling
         model can run far slower: it fills with ring bonds such a rule may
-        never break, and each attempt on one is refused. Complex bookkeeping
-        for ``Species``-typed observables is enabled whenever the model
-        declares one, whatever this setting.
+        never break, and each attempt on one is refused. NFsim keeps complex
+        bookkeeping, whatever this setting, where the model declares a
+        ``Species``-typed observable or a rule has a reactant it leaves
+        unchanged (the catalyst ``E`` in ``E() + S(s~0) -> E() + S(s~1)``), and
+        counts such a reactant once per complex, as BNG2.pl's network does. One
+        molecule then stands in for each complex as that reactant, and with
+        ``False`` a rule does not fire where its other reactant is that same
+        molecule: in one dimer ``A.A`` under ``A() + A(s~0) -> A() + A(s~1)``,
+        one subunit never converts, as with RuleMonkey's ``False``.
     traversal_limit : int, optional
         NFsim ``-utl N``: after a firing, NFsim looks for the matches the firing
         may have changed only within ``N - 1`` bonds of the molecules it changed.

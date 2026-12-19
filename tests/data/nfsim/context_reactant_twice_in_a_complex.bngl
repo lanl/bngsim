@@ -1,0 +1,33 @@
+# A rule's context reactant matches twice in one complex.
+#
+# Each of the 4 hubs holds two C, and 2 C are free. The rule C() + S(s~0) ->
+# C() + S(s~1) does not change C, so BioNetGen counts C once per complex: the
+# 6 complexes that hold a C (4 hubs and 2 free C) each give one reaction, at
+# rate k1, with each S(s~0). Each S then flips to s~1 at a = k1 * 6 and back at
+# kb on its own, so an S that starts in s~0 is in s~0 at time t with
+# probability (kb + a exp(-(a + kb) t)) / (a + kb). Counting each match of C
+# instead gives a = k1 * 10.
+begin model
+begin parameters
+  k1  0.05
+  kb  0.3
+end parameters
+begin molecule types
+  C(h)
+  H(c,c)
+  S(s~0~1)
+end molecule types
+begin seed species
+  C(h!1).H(c!1,c!2).C(h!2)  4
+  C(h)                      2
+  S(s~0)                    30
+end seed species
+begin observables
+  Molecules S0 S(s~0)
+end observables
+begin reaction rules
+  C() + S(s~0) -> C() + S(s~1)  k1
+  S(s~1) -> S(s~0)  kb
+end reaction rules
+end model
+writeXML()

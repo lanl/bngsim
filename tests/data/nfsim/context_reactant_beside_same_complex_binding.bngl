@@ -1,0 +1,35 @@
+# A rule with a reactant it does not change, beside a rule that can bind two
+# molecules of one complex.
+#
+# The one P.Q complex has a free P(x) and a free Q(y), and P(x) + Q(y) binds
+# them. BioNetGen binds molecules of two complexes only, so the bond never
+# forms. NFsim's -no-bscb mode (block_same_complex_binding=False) binds them
+# anyway, at kon. C() + S(s~0) -> C() + S(s~1) does not change C, and NFsim
+# tracks complexes to count C once per complex: tracking must not block the
+# binding the mode allows.
+begin model
+begin parameters
+  kon  1
+  k1   0.1
+end parameters
+begin molecule types
+  P(x,z)
+  Q(y,z)
+  C()
+  S(s~0~1)
+end molecule types
+begin seed species
+  P(x,z!1).Q(y,z!1)  1
+  C()                1
+  S(s~0)             1
+end seed species
+begin observables
+  Molecules Bound P(x!+)
+  Molecules S1 S(s~1)
+end observables
+begin reaction rules
+  P(x) + Q(y) -> P(x!1).Q(y!1)  kon
+  C() + S(s~0) -> C() + S(s~1)  k1
+end reaction rules
+end model
+writeXML()

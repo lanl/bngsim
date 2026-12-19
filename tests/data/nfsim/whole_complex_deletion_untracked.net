@@ -1,0 +1,57 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k                1e-3  # Constant
+    2 kT               2  # Constant
+    3 X0               2000  # Constant
+    4 _LKL_del_local1  if((1>0),(3*k),k)  # ConstantExpression
+end parameters
+begin functions
+    1 kg() k
+    2 _rateLaw2() kT
+end functions
+begin species
+    1 A(d!1).A(d!1) X0
+    2 R(a!1,b!2).R(a!3,b!1).R(a!4,b!3).R(a!2,b!4) X0
+    3 M(g!1,s~a).M(g!2,s~b).N(m1!1,m2!2) X0
+    4 Q(d!1).Q(d!1) X0
+    5 Q(d) X0
+    6 G(d!1).G(d!1) X0
+    7 K(m1!1,m2!2).L(g!1,s~a).L(g!2,s~b) X0
+    8 J(d!1).J(d!1) X0
+    9 T(d!1).T(d!1) X0
+   10 C(d!1).D(d!1) X0
+   11 B(d!1).B(d!1) X0
+   12 P(z!1).P(z!2).Z(s!1,s!2) X0
+   13 M2(g!1,s~a).M2(g!2,s~b).N2(m1!1,m2!2) X0
+end species
+begin reactions
+    1 1 0 k #AA_del
+    2 2 0 k #R4_del
+    3 3 0 k #MNM_del
+    4 4 0 k #QQ_del
+    5 5 0 k #QQ_del
+    6 6 0 kg #GG_del
+    7 7 0 _LKL_del_local1 #LKL_del
+    8 8 0 k #JJ_del
+    9 9 0 _rateLaw2 #TT_del
+   10 10 0 k #CD_del
+   11 11 0 k #BB_del
+   12 12 0 k #ZPP_del
+   13 13 0 k #M2a_del
+end reactions
+begin groups
+    1 A_m                  2*1
+    2 R_m                  4*2
+    3 N_m                  3
+    4 Qfree                5
+    5 Qbound               2*4
+    6 G_m                  2*6
+    7 K_m                  7
+    8 J_m                  2*8
+    9 T_m                  2*9
+   10 C_m                  10
+   11 B_m                  2*11
+   12 Z_m                  12
+   13 La                   7
+   14 N2_m                 13
+end groups

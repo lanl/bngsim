@@ -729,6 +729,25 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-context-reactant-bookkeeping",
+        "kind": "local",
+        "status": (
+            "ReactionClass counts a reactant the rule does not transform once per complex, as "
+            "BNG's network does, but only while the System tracks complexes. Under -no-bscb "
+            "(bngsim's block_same_complex_binding=False), with no Species observable and no "
+            "pattern that needs bookkeeping, NFsim counted each match instead, so a complex "
+            "that holds the pattern twice gave the rule twice the rate. The reader now turns "
+            "complex tracking on for a model with such a reactant. Keep the carry until "
+            "upstream does the same."
+        ),
+        "commits": [
+            {
+                "commit": "a59fafec666dafed1fb16f4019a98cc577127fd4",
+                "summary": "bngsim: track complexes for a reactant a rule does not transform",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
