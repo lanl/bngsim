@@ -1,4 +1,4 @@
-From ce8bca616170d02b9b48ace612ecf4583933886c Mon Sep 17 00:00:00 2001
+From a9690e2d78dc4e7173ac8630ba8c2c26fc08cd1a Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 19 Dec 2026 04:40:32 -0700
 Subject: [PATCH 41/41] bngsim: refuse three Arrhenius shapes the energy
@@ -13,7 +13,10 @@ Each ran with no error and a wrong rate:
 - A site with a state, written unbound, on a molecule next to the reaction
   center, in an energy pattern or in the rule (C(a!1,y~P)).  The expansion
   keeps the state and drops "unbound", so it counted the pattern with y
-  bound.  Writing y~P!? asks for the state alone and still runs.
+  bound.  Writing y~P!? asks for the state alone and still runs.  A site
+  the model can never bind (a phosphorylation site no rule binds and no
+  species holds bound) is always unbound, so there "unbound" is dropped
+  and the shape runs: BioNetGen writes y~P there as unbound too.
 - An energy pattern that writes the binding site both with the rule's bond
   and free or !+ (B(a!1,a), L(r!1,r!+)).  Only the explicit bond's embedding
   was tried, so the change in count through the other copy of the site was
@@ -22,23 +25,25 @@ Each ran with no error and a wrong rate:
 Also print a reason when a variant's context cannot be put on its reactant
 templates; the load failed there with no message.
 ---
- src/NFcore/energyPattern.cpp   | 50 ++++++++++++++++++++++++++++++++++
- src/NFinput/NFinput.cpp        | 12 ++++++++
- src/NFinput/NFinput_energy.cpp |  8 ++++++
- 3 files changed, 70 insertions(+)
+ src/NFcore/energyPattern.cpp   | 51 +++++++++++++++++++++++++++++++
+ src/NFinput/NFinput.cpp        | 30 +++++++++++++++++++
+ src/NFinput/NFinput_energy.cpp | 55 ++++++++++++++++++++++++++++++++++
+ src/NFinput/NFinput_energy.hh  | 10 +++++++
+ 4 files changed, 146 insertions(+)
 
 diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
-index 8063500a..7a0a21b0 100644
+index 8063500a..12c2a97e 100644
 --- a/src/NFcore/energyPattern.cpp
 +++ b/src/NFcore/energyPattern.cpp
-@@ -134,6 +134,20 @@ bool isEnergyPattern1HopAcyclicForCenter(
+@@ -134,6 +134,21 @@ bool isEnergyPattern1HopAcyclicForCenter(
                  if (reason) *reason = "bond/unbound constraint on non-center neighbor molecule";
                  return false;
              }
 +            // bngsim: C(a!1,y~P) asks for y in state P and free.  A
 +            // neighbor's sites reach the expanded rule only as partner
 +            // states, which keep the state and drop "free", so the pattern
-+            // was counted with y bound as well.
++            // was counted with y bound as well.  parseEnergyPatterns() has
++            // already dropped "free" on a site nothing can bind.
 +            if (comp.isUnbound) {
 +                if (reason) {
 +                    *reason = "site " + mol.typeName + "." + comp.name +
@@ -52,7 +57,7 @@ index 8063500a..7a0a21b0 100644
          }
      }
      return true;
-@@ -866,6 +880,29 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
+@@ -866,6 +881,29 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
              }
          }
  
@@ -82,7 +87,7 @@ index 8063500a..7a0a21b0 100644
          // 2. Wildcard-bond (!+) and explicitly unbound (A(b)) single-site embeddings
          if (!matchedExplicitBond) {
              auto trySiteReactant = [&](int reactantIdx, const string &mtName,
-@@ -942,6 +979,19 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
+@@ -942,6 +980,19 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
          }
      }
  
@@ -103,17 +108,42 @@ index 8063500a..7a0a21b0 100644
          ExpandedRuleInfo fwd;
          fwd.name = rxnName + "_fwd";
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index ab529022..7c20ca0c 100644
+index ab529022..8badded6 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -3518,6 +3518,18 @@ bool NFinput::initReactionRulePermutation(
+@@ -3407,6 +3407,23 @@ bool NFinput::initReactionRulePermutation(
+ 							TiXmlElement *pRPs = pRxnRule->FirstChildElement("ListOfReactantPatterns");
+ 							if (!pRPs) return true;
+ 
++							// bngsim: whether the model can ever bind a site, built on
++							// first use (see sitesThatCanBind()); a model element that
++							// cannot be found counts every site as one that can bind.
++							std::set<std::pair<string, string> > canBindSites;
++							bool canBindKnown = false, modelFound = false;
++							auto siteCanBind = [&](const string &molName, const string &compName) {
++								if (!canBindKnown) {
++									TiXmlNode *list = pRxnRule->Parent();
++									TiXmlNode *model = list ? list->Parent() : nullptr;
++									TiXmlElement *pModelEl = model ? model->ToElement() : nullptr;
++									modelFound = pModelEl != nullptr;
++									if (modelFound) canBindSites = NFinput::sitesThatCanBind(pModelEl);
++									canBindKnown = true;
++								}
++								return !modelFound || canBindSites.count(make_pair(molName, compName)) != 0;
++							};
++
+ 							struct XmlCompRec {
+ 								string id;
+ 								string name;
+@@ -3518,6 +3535,19 @@ bool NFinput::initReactionRulePermutation(
  										     << " has bond/unbound constraint on spectator molecule unsupported by expansion." << endl;
  										return false;
  									}
 +									// bngsim: C(a!1,y~P) asks for y in state P and free;
 +									// a spectator's sites reach the expanded rule only as
-+									// partner states, which drop "free".
-+									if (cr.numBonds == "0") {
++									// partner states, which drop "free".  At a site nothing
++									// can bind, "free" always holds and there is nothing to drop.
++									if (cr.numBonds == "0" && siteCanBind(allMols[mIdx].name, cr.name)) {
 +										cerr << "Arrhenius rule " << rxnName
 +										     << " writes site " << allMols[mIdx].name << "." << cr.name
 +										     << " of a spectator molecule with a state and unbound; the"
@@ -126,10 +156,78 @@ index ab529022..7c20ca0c 100644
  							}
  
 diff --git a/src/NFinput/NFinput_energy.cpp b/src/NFinput/NFinput_energy.cpp
-index 46021358..d0b84f16 100644
+index 46021358..16cb0597 100644
 --- a/src/NFinput/NFinput_energy.cpp
 +++ b/src/NFinput/NFinput_energy.cpp
-@@ -719,6 +719,10 @@ bool createExpandedBindingReactions(
+@@ -444,6 +444,44 @@ void parseEnergyBonds(
+ 
+ } // namespace
+ 
++static void collectSitesThatCanBind(
++    TiXmlElement *el,
++    const string &molName,
++    map<string, pair<string, string> > &siteById,
++    set<string> &bondSiteIds,
++    set<pair<string, string> > &canBind)
++{
++    for (TiXmlElement *c = el->FirstChildElement(); c != 0; c = c->NextSiblingElement()) {
++        const string tag = c->Value() ? c->Value() : "";
++        string childMol = molName;
++        if (tag == "Molecule") childMol = c->Attribute("name") ? c->Attribute("name") : "";
++        if (tag == "Component" && !molName.empty() && c->Attribute("name")) {
++            const pair<string, string> site(molName, c->Attribute("name"));
++            if (c->Attribute("id")) siteById[c->Attribute("id")] = site;
++            const string numBonds = c->Attribute("numberOfBonds") ? c->Attribute("numberOfBonds") : "";
++            if (!numBonds.empty() && numBonds != "0" && numBonds != "?") canBind.insert(site);
++        }
++        if (tag == "Bond" || tag == "AddBond" || tag == "DeleteBond") {
++            if (c->Attribute("site1")) bondSiteIds.insert(c->Attribute("site1"));
++            if (c->Attribute("site2")) bondSiteIds.insert(c->Attribute("site2"));
++        }
++        collectSitesThatCanBind(c, childMol, siteById, bondSiteIds, canBind);
++    }
++}
++
++set<pair<string, string> > sitesThatCanBind(TiXmlElement *pModel)
++{
++    map<string, pair<string, string> > siteById;
++    set<string> bondSiteIds;
++    set<pair<string, string> > canBind;
++    if (pModel) collectSitesThatCanBind(pModel, "", siteById, bondSiteIds, canBind);
++    for (const auto &id : bondSiteIds) {
++        auto found = siteById.find(id);
++        if (found != siteById.end()) canBind.insert(found->second);
++    }
++    return canBind;
++}
++
+ /*
+  * Parse <ListOfEnergyPatterns> from the XML model element.
+  */
+@@ -468,6 +506,7 @@ bool parseEnergyPatterns(
+     if (parameter.find("phi") != parameter.end())
+         phi = parameter.find("phi")->second;
+     EnergyFunction *ef = new EnergyFunction(phi, RT);
++    const set<pair<string, string> > canBind = sitesThatCanBind(pModel);
+ 
+     TiXmlElement *pEP;
+     for (pEP = pList->FirstChildElement("EnergyPattern");
+@@ -520,6 +559,14 @@ bool parseEnergyPatterns(
+             : pEP->FirstChildElement("ListOfBonds");
+         parseEnergyBonds(pListOfBonds, epInfo, compIdMap);
+ 
++        // bngsim: "free" on a site nothing can bind always holds; drop it, so
++        // that a state written on such a site (y~P, which BioNetGen writes as
++        // free) next to the reaction center asks for the state alone.
++        for (auto &mol : epInfo.molecules)
++            for (auto &comp : mol.components)
++                if (comp.isUnbound && canBind.count(make_pair(mol.typeName, comp.name)) == 0)
++                    comp.isUnbound = false;
++
+         ef->addEnergyPattern(epInfo);
+     }
+ 
+@@ -719,6 +766,10 @@ bool createExpandedBindingReactions(
              }
  
              if (!applyConstraintsToTemplates(rule, ruleContext, t1, t2, s)) {
@@ -140,7 +238,7 @@ index 46021358..d0b84f16 100644
                  return false;
              }
  
-@@ -870,6 +874,10 @@ bool createExpandedStateChangeReactions(
+@@ -870,6 +921,10 @@ bool createExpandedStateChangeReactions(
                  templateMolecule->setCompartment(ruleContext.reactantCompartments[0]);
              templateMolecule->addComponentConstraint(component, fromState);
              if (!applyConstraintsToTemplates(rule, ruleContext, templateMolecule, nullptr, s)) {
@@ -151,6 +249,34 @@ index 46021358..d0b84f16 100644
                  return false;
              }
  
+diff --git a/src/NFinput/NFinput_energy.hh b/src/NFinput/NFinput_energy.hh
+index e8632d5e..91f5f069 100644
+--- a/src/NFinput/NFinput_energy.hh
++++ b/src/NFinput/NFinput_energy.hh
+@@ -14,6 +14,7 @@
+ 
+ #include <functional>
+ #include <map>
++#include <set>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -67,6 +68,15 @@ namespace NFinput {
+      * Creates an EnergyFunction on the System if patterns exist.
+      * Call this AFTER initParameters() and BEFORE initReactionRules().
+      */
++    /*
++     * bngsim: the (molecule type, site) pairs the model can ever bind: each
++     * component written with a bond or !+ anywhere in the XML, and each site
++     * a Bond, AddBond or DeleteBond names.  BioNetGen writes a site with a
++     * state and no bond, such as y~P on a phosphorylation site, as free; at a
++     * site outside this set nothing is ever bound, so "free" always holds.
++     */
++    std::set<std::pair<std::string, std::string> > sitesThatCanBind(TiXmlElement *pModel);
++
+     bool parseEnergyPatterns(
+         TiXmlElement *pModel,
+         NFcore::System *s,
 -- 
 2.54.0 (Apple Git-157)
 

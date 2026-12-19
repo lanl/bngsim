@@ -36,7 +36,8 @@ model here:
   wrong with no error (z = 70 to 125). NFsim now refuses each at load with its
   reason (bngsim/carry-refuse-miscounted-energy-shapes);
   neighbor_state_any_bond and spectator_state_any_bond write that shape as
-  y~P!?, which still runs.
+  y~P!?, which still runs. state_only_site writes it on sites no rule binds,
+  where "free" always holds; NFsim drops it there and runs the model.
 """
 
 from __future__ import annotations

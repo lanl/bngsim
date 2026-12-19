@@ -137,7 +137,8 @@ bool isEnergyPattern1HopAcyclicForCenter(
             // bngsim: C(a!1,y~P) asks for y in state P and free.  A
             // neighbor's sites reach the expanded rule only as partner
             // states, which keep the state and drop "free", so the pattern
-            // was counted with y bound as well.
+            // was counted with y bound as well.  parseEnergyPatterns() has
+            // already dropped "free" on a site nothing can bind.
             if (comp.isUnbound) {
                 if (reason) {
                     *reason = "site " + mol.typeName + "." + comp.name +

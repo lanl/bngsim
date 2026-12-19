@@ -1,0 +1,51 @@
+# A.s, B.t and C.y only change state; no rule binds them. BioNetGen writes
+# y~P on such a site as free, as it does on a site that can bind, but there
+# the condition always holds, so NFsim drops it and runs each shape that
+# refused/neighbor_state_unbound and refused/spectator_state_unbound are
+# refused for: C(a!2,y~P) next to the A-B bond in an energy pattern, the
+# rule's own spectator C(a!1,y~P), and A(s~1).B(t~1) next to each state
+# change. It agrees with the network.
+begin model
+begin parameters
+  Ea0 2
+  Ea1 0.5
+  phi 0.4
+  G1 3
+  G2 -1.5
+  G3 0.8
+  kf 0.01
+  kr 1
+end parameters
+begin molecule types
+  A(b,c,s~0~1)
+  B(a,t~0~1)
+  C(a,y~0~P)
+end molecule types
+begin seed species
+  A(b,c,s~0) 300
+  B(a,t~0) 300
+  C(a,y~0) 300
+end seed species
+begin energy patterns
+  A(b!1).B(a!1) G1
+  A(b!1,c!2).B(a!1).C(a!2,y~P) G2
+  A(s~1,b!1).B(a!1,t~1) G3
+end energy patterns
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c!1).C(a!1)
+  Molecules CP C(y~P)
+  Molecules S1 A(s~1)
+  Molecules T1 B(t~1)
+  Molecules ABCP A(b!+,c!1).C(a!1,y~P)
+end observables
+begin reaction rules
+  A(b,c!1).C(a!1,y~P) + B(a) <-> A(b!2,c!1).C(a!1,y~P).B(a!2) Arrhenius(phi,Ea0)
+  A(c) + C(a) <-> A(c!1).C(a!1) kf, kr
+  C(y~0) <-> C(y~P) 1, 1
+  A(s~0) <-> A(s~1) Arrhenius(phi,Ea1)
+  B(t~0) <-> B(t~1) Arrhenius(phi,Ea1)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

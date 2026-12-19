@@ -853,7 +853,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "ce8bca616170d02b9b48ace612ecf4583933886c",
+                "commit": "a9690e2d78dc4e7173ac8630ba8c2c26fc08cd1a",
                 "summary": "bngsim: refuse three Arrhenius shapes the energy expansion counts wrong",
             },
         ],

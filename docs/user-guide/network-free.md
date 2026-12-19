@@ -241,7 +241,8 @@ reason, an energy rule that:
   context;
 - writes a site free, with or without a state, or bound to anything, on a
   molecule next to what it changes, such as `y~P` in
-  `A(b,c!1).C(a!1,y~P) + B(a)`.
+  `A(b,c!1).C(a!1,y~P) + B(a)` where another rule binds `C.y`. A site written
+  with a state that the model never binds runs (below).
 
 It refuses, in the same way, an energy pattern that an energy rule sees and
 that:
@@ -249,7 +250,7 @@ that:
 - has a molecule more than one bond from the bond or state the rule changes,
   or a ring;
 - writes a site free, with or without a state, or bound to anything, on a
-  molecule next to what the rule changes;
+  molecule next to what the rule changes, at a site the model can bind;
 - writes the site the rule binds or unbinds twice, once with the rule's bond
   and once free or bound to anything, such as `B(a!1,a)` for a rule that binds
   `B.a`.
@@ -259,7 +260,10 @@ as `B().C()`, in a model with any energy rule that makes or breaks a bond,
 whatever molecules the pattern names.
 
 In BioNetGen, `C(y~P)` asks for `y` in state `P` and free. To ask for the state
-alone, write `C(y~P!?)`; NFsim runs that form next to the reaction center. The
+alone, write `C(y~P!?)`; NFsim runs that form next to the reaction center. On
+a site the model never binds, such as a phosphorylation site no rule binds and
+no seed species holds bound, "free" always holds, so NFsim drops it and runs
+`y~P` as written. The
 message names an energy pattern by its id in the XML: `EP1` is the first in the
 energy patterns block.
 
