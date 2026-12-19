@@ -38,7 +38,15 @@ restore_sources() {
   # shellcheck disable=SC1091
   . /etc/os-release
   local codename="${VERSION_CODENAME:?no VERSION_CODENAME in /etc/os-release}"
-  local main security
+  local main security keyring=""
+  # The archive key's file has been .gpg; look for the name this release uses,
+  # and leave Signed-By out where neither is there, so apt uses its trusted keys.
+  for k in /usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.pgp; do
+    if [ -f "$k" ]; then
+      keyring=$'\nSigned-By: '"$k"
+      break
+    fi
+  done
   case "$(dpkg --print-architecture)" in
     amd64 | i386)
       main=http://archive.ubuntu.com/ubuntu/
@@ -54,14 +62,12 @@ restore_sources() {
 Types: deb
 URIs: $main
 Suites: $codename $codename-updates $codename-backports
-Components: main restricted universe multiverse
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+Components: main restricted universe multiverse$keyring
 
 Types: deb
 URIs: $security
 Suites: $codename-security
-Components: main restricted universe multiverse
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+Components: main restricted universe multiverse$keyring
 EOF
 }
 
