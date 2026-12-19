@@ -880,6 +880,10 @@ rule, and `test_nfsim_compartments.py` holds a fixture of each:
 - XML from BioNetGen older than 2.9.4 has no `NumberPerQuantityUnit`: a
   binding at 10 per unit ran at AB 93.9 against the network's 60.0
   (`compartment_npqu_bimolecular_bng293.xml`).
+- XML that declares compartments but that Python's parser rejects (a comment
+  holding `--`, which TinyXML takes) cannot be checked, so it is refused. A
+  compartment's dimensions are read as NFsim reads them, `spatialDimensions`,
+  else `dimension`, else 3.
 - Species transport (a `ChangeCompartment` on a reactant pattern, `@PM:R() ->
   @EM:R()`) moves a species once for each way the pattern matches it, BNG once:
   Rem 255 against 156 on a dimer.
@@ -899,9 +903,18 @@ rule, and `test_nfsim_compartments.py` holds a fixture of each:
   in a rule of two or more, is refused unless every volume factor is 1 (every
   size 1, `NumberPerQuantityUnit` unset or 1); one that writes only volumes is
   refused where its molecules can sit in a complex on a surface, unless every
-  compartment has the same size (Xlinked 14.5 against 52.4, LB 28.6 against
-  80.1, XB 9.1 against 26.1). Written with its species compartment
-  (`@PM:L(r)`), the same reactant runs as BNG does (51.7 against 51.7).
+  compartment has the same size (Xlinked 14.5 against 51.7, LB 28.6 against
+  80.1, XB 9.1 against 26.1, and 9.1 against 26.3 where a species prefix
+  created the molecule, Ap 140.1 against 190.5 through two bonds, Lp 76.4
+  against 169.8 through `r!+`). Written with its species compartment
+  (`@PM:L(r)`), the same reactant runs as BNG does (51.7 against 51.7). NFsim
+  anchors the first surface the patterns write, else the first volume, where
+  BNG anchors the species of fewest dimensions. Beside reactants that write
+  only volumes, such a reactant listed first runs as BNG does (Lp 125.3
+  against 126.0, and 36.0 against 35.2 with three reactants); listed second it
+  is refused unless the volumes the rule writes have one size (Lp 75.8 against
+  126.4, BR 53.6 against 70.5). Beside a surface reactant it is refused in any
+  place (Lp 60.7 against 151.3).
 
 `NfsimSession`'s species calls (`add_molecules`, `add_species`,
 `remove_species`, `set_species_count`, `get_species_count`) read a pattern

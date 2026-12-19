@@ -1,0 +1,40 @@
+# bngsim GH #519 fixture (the compartment refusal), a control:
+# A(m)@EC -> @PM:A(m!1)@EC.M(a!1) creates an M with no compartment of its own
+# in a product whose species compartment is PM, where BioNetGen places it, and
+# two rules make N and K in CP, one by a species prefix. NFsim agrees: Mpm 39.3
+# and Ncp 200.0 at t = 10 on BioNetGen's network (network SSA, 1,000 runs, sd
+# 4.9 and 14.4), 38.9 and 197.8 on NFsim (100 runs). bngsim runs it on NFsim.
+begin model
+begin parameters
+ks 0.05
+ks2 0.2
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+A(m)
+M(a)
+N()
+K()
+end molecule types
+begin seed species
+A(m)@EC 100
+end seed species
+begin observables
+Molecules Mpm M()@PM
+Molecules Mec M()@EC
+Molecules Ncp N()@CP
+Molecules Nec N()@EC
+Molecules Kcp K()@CP
+Molecules Kec K()@EC
+end observables
+begin reaction rules
+A(m)@EC -> @PM:A(m!1)@EC.M(a!1) ks
+A()@EC -> A()@EC + @CP:N() ks2
+A()@EC -> A()@EC + K()@CP ks2
+end reaction rules
+end model
+writeXML()

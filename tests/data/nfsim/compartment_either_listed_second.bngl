@@ -1,0 +1,39 @@
+# bngsim GH #519 fixture (the compartment refusal): B()@CP + L(s~u)@EC writes
+# only EC for L, listed second, and L's species is on PM once L binds R there.
+# BioNetGen divides by CP's volume (2), the reactant in a volume; NFsim anchors
+# the first reactant, B, and divides by the volume L's pattern writes, EC's (5):
+# Lp 126.4 at t = 10 on BioNetGen's network (network SSA, 400 runs, sd 5.8),
+# 75.8 on NFsim v2.0.2 (100 runs, sd 6.4). bngsim refuses it on NFsim;
+# compartment_either_listed_first.bngl lists L first and runs.
+begin model
+begin parameters
+kf 0.02
+kr 0.2
+kp 0.02
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+L(r,s~u~p)
+R(l)
+B()
+end molecule types
+begin seed species
+L(r,s~u)@EC 200
+R(l)@PM 150
+B()@CP 30
+end seed species
+begin observables
+Molecules Lp L(s~p)
+Molecules LR L(r!1).R(l!1)
+Molecules LpFree L(r,s~p)
+end observables
+begin reaction rules
+L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+B()@CP + L(s~u)@EC -> B()@CP + L(s~p)@EC kp
+end reaction rules
+end model
+writeXML()

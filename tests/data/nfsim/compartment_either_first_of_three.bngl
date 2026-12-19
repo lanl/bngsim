@@ -1,0 +1,40 @@
+# bngsim GH #519 fixture (the compartment refusal), a control:
+# L(s~u)@EC + A()@CP + C()@CP lists first an L whose species is on PM once L
+# binds R. BioNetGen anchors the PM species and divides by CP's volume twice;
+# NFsim anchors L's EC and divides by CP's twice, the same: Lp 35.2 at t = 10 on
+# BioNetGen's network (network SSA, 400 runs, sd 5.1), 36.0 on NFsim v2.0.2
+# (100 runs, sd 5.3). bngsim runs it on NFsim.
+begin model
+begin parameters
+  kf 0.02
+  kr 0.2
+  kp 0.0002
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+  L(r,s~u~p)
+  R(l)
+  A()
+  C()
+end molecule types
+begin seed species
+  L(r,s~u)@EC 200
+  R(l)@PM 150
+  A()@CP 30
+  C()@CP 30
+end seed species
+begin observables
+  Molecules Lp L(s~p)
+  Molecules LR L(r!1).R(l!1)
+  Molecules LpFree L(r,s~p)
+end observables
+begin reaction rules
+  L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+  L(s~u)@EC + A()@CP + C()@CP -> L(s~p)@EC + A()@CP + C()@CP kp
+end reaction rules
+end model
+writeXML()

@@ -125,6 +125,10 @@ them when the simulator or session is built, naming the rule:
   `NumberPerQuantityUnit` out of the XML, so where the model sets it NFsim
   would run every reaction of two or more reactants that many times too fast.
   Generate the XML again with BioNetGen 2.9.4 or later.
+- XML that declares compartments but that Python's XML parser rejects, such as
+  a comment holding `--`. NFsim's reader takes some text Python's does not, and
+  such a model cannot be checked for the shapes below. Generate the XML again
+  with BNG2.pl.
 - A rule that moves a whole species (`@PM:R.R -> @EM:R.R`). NFsim moves the
   species once for each way the pattern matches it, BioNetGen once.
 - `MoveConnected`. NFsim moves every molecule of the complex that sits in the
@@ -137,11 +141,14 @@ them when the simulator or session is built, naming the rule:
 - A rule of two or more reactants with a reactant that writes no compartment,
   such as `R(d) + R(d) <-> R(d!1).R(d!1)`, unless every compartment has size 1
   and `NumberPerQuantityUnit` is unset or 1; or with a reactant that writes only
-  volumes, such as `L(r)@EC`, where `L` can sit in a complex on a surface,
-  unless every compartment has the same size. NFsim takes a reactant's volume
-  factor from the compartments its pattern writes, BioNetGen from the species,
-  which can be on the surface. Write the species compartment (`@PM:L(r)`), or a
-  molecule on the surface into the pattern.
+  volumes, such as `L(r)@EC`, where `L` can sit in a complex on a surface.
+  Such a reactant runs where every compartment has the same size, and beside
+  reactants that write only volumes where it is listed first or the volumes the
+  rule writes have one size. NFsim takes a reactant's volume factor from the
+  compartments its pattern writes, BioNetGen from the species, which can be on
+  the surface. Write the species compartment (`@PM:L(r)`), put a molecule on
+  the surface into the pattern, or, beside reactants in volumes, list it
+  first.
 
 Simulate a refused model's network with `method="ode"` or `method="ssa"`.
 Three more limits apply:

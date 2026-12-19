@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture (the compartment refusal): K(a)@PM phosphorylates A in
+# A.B complexes. A(s~u)@EC + K(a)@PM writes only EC for A, whose species is on
+# PM once B binds R there, two bonds from A. BioNetGen divides those by PM's
+# area (0.5), NFsim v2.0.2 by EC's volume (5): Ap 190.5 at t = 10 on
+# BioNetGen's network (network SSA, 400 runs, sd 2.8), 140.1 on NFsim (100
+# runs, sd 6.5). bngsim refuses it on NFsim.
+begin model
+begin parameters
+  kb 0.02
+  kr 0.2
+  kp 0.02
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+end compartments
+begin molecule types
+  A(y,s~u~p)
+  B(a,r)
+  R(b)
+  K(a)
+end molecule types
+begin seed species
+  A(y!1,s~u)@EC.B(a!1,r)@EC 200
+  R(b)@PM 150
+  K(a)@PM 30
+end seed species
+begin observables
+  Molecules Ap A(s~p)
+  Molecules AR A(y!1).B(a!1,r!2).R(b!2)
+end observables
+begin reaction rules
+  B(r)@EC + R(b)@PM <-> B(r!1)@EC.R(b!1)@PM kb, kr
+  A(s~u)@EC + K(a)@PM -> A(s~p)@EC + K(a)@PM kp
+end reaction rules
+end model
+writeXML()

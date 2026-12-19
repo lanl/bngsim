@@ -1,0 +1,37 @@
+# bngsim GH #519 fixture (the compartment refusal): B(r)@CP binds the R of an
+# L.R written L(r!1)@EC.R(l!1,b), listed second: the pattern writes only EC, and
+# R sits on PM. BioNetGen divides by CP's volume (2), NFsim v2.0.2 by EC's (5):
+# BR 70.5 at t = 10 on BioNetGen's network (network SSA, 400 runs, sd 3.9),
+# 53.6 on NFsim (100 runs, sd 4.2). bngsim refuses it on NFsim.
+begin model
+begin parameters
+kf 0.02
+kr 0.2
+kb 0.02
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+  CP 3 2 PM
+end compartments
+begin molecule types
+L(r)
+R(l,b)
+B(r)
+end molecule types
+begin seed species
+L(r)@EC 200
+R(l,b)@PM 150
+B(r)@CP 100
+end seed species
+begin observables
+Molecules LR L(r!1).R(l!1)
+Molecules BR B(r!1).R(b!1)
+end observables
+begin reaction rules
+L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+B(r)@CP + L(r!1)@EC.R(l!1,b) -> B(r!2)@CP.R(l!1,b!2).L(r!1)@EC kb
+B(r!1).R(b!1) -> B(r) + R(b) kr
+end reaction rules
+end model
+writeXML()

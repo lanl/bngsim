@@ -1,0 +1,35 @@
+# bngsim GH #519 fixture (the compartment refusal): L(r!+,s~u)@EC + K(a)@PM
+# acts on an L bound to anything, which here is R on PM, so L's species is on
+# PM. BioNetGen divides by PM's area (0.5), NFsim v2.0.2 by EC's volume (5): Lp
+# 169.8 at t = 10 on BioNetGen's network (network SSA, 400 runs, sd 4.3), 76.4
+# on NFsim (100 runs, sd 5.4). bngsim refuses it on NFsim.
+begin model
+begin parameters
+  kf 0.02
+  kr 0.2
+  kp 0.02
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+end compartments
+begin molecule types
+  L(r,s~u~p)
+  R(l)
+  K(a)
+end molecule types
+begin seed species
+  L(r,s~u)@EC 200
+  R(l)@PM 150
+  K(a)@PM 30
+end seed species
+begin observables
+  Molecules Lp L(s~p)
+  Molecules LR L(r!1).R(l!1)
+end observables
+begin reaction rules
+  L(r)@EC + R(l)@PM <-> L(r!1)@EC.R(l!1)@PM kf, kr
+  L(r!+,s~u)@EC + K(a)@PM -> L(r!+,s~p)@EC + K(a)@PM kp
+end reaction rules
+end model
+writeXML()

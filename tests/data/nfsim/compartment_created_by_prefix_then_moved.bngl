@@ -1,0 +1,38 @@
+# bngsim GH #519 fixture (the compartment refusal): as
+# compartment_created_then_moved.bngl, but S makes @PM:X(m!1,b).M(x!1), which
+# writes PM on the species and no compartment on M; X moves to EC and binds B
+# on PM. BioNetGen divides X(b)@EC + B(l)@PM by PM's area (0.5), NFsim v2.0.2
+# by EC's volume (5): XB 26.3 at t = 5 on BioNetGen's network (network SSA,
+# 400 runs, sd 4.7), 9.1 on NFsim (100 runs, sd 2.6). bngsim refuses it on
+# NFsim.
+begin model
+begin parameters
+  ks 0.5
+  kt 0.5
+  kf 0.01
+end parameters
+begin compartments
+  EC 3 5
+  PM 2 0.5 EC
+end compartments
+begin molecule types
+  S(a)
+  X(m,b)
+  M(x)
+  B(l)
+end molecule types
+begin seed species
+  S(a)@PM 20
+  B(l)@PM 100
+end seed species
+begin observables
+  Molecules Xec X()@EC
+  Molecules XB X(b!1).B(l!1)
+end observables
+begin reaction rules
+  S(a)@PM -> S(a)@PM + @PM:X(m!1,b).M(x!1) ks
+  X(b)@PM -> X(b)@EC kt
+  X(b)@EC + B(l)@PM -> X(b!1)@EC.B(l!1)@PM kf
+end reaction rules
+end model
+writeXML()

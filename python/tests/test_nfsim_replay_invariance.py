@@ -76,7 +76,9 @@ SEED = 1
 # 219 with the shapes NFsim runs otherwise than BioNetGen refused before it
 # loads them: compartment_transport_bound (species transport) stops, and of the
 # fourteen fixtures added with those refusals, five run and nine are refused.
-FIXTURES_THAT_RUN = 165
+# 168 of 229 with the ten fixtures a second review of those refusals added:
+# three run, and seven are refused.
+FIXTURES_THAT_RUN = 168
 
 
 def _observables(result) -> np.ndarray:

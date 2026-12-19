@@ -39,10 +39,14 @@ headers give both sides):
 * an Arrhenius rule, whose volume factor NFsim leaves out on some paths;
 * a created molecule with no compartment written, bound to one with a
   compartment written or one the rule did not create, which BioNetGen rejects;
-* a reactant of a rule with two or more that writes no compartment, or only a
-  volume where its species can be on a surface, unless every volume factor is
-  1: NFsim takes the factor from the compartments the pattern writes, BioNetGen
-  from the reactant species.
+* a reactant of a rule with two or more that writes no compartment, unless
+  every volume factor is 1, or only a volume where its species can be on a
+  surface, unless every compartment has the same size or, beside reactants in
+  volumes only, it is listed first or the volumes have one size: NFsim takes
+  the factor from the compartments the pattern writes, BioNetGen from the
+  reactant species;
+* XML that declares compartments but that Python cannot parse, which NFsim's
+  reader may take but bngsim cannot check.
 
 A parameter write is refused on a compartment model: BioNetGen 2.9.5 writes
 each compartment's size into the XML as a number, so a write to the parameter a
@@ -95,6 +99,9 @@ COMPARTMENT_MODELS = [
     "compartment_crosslink_species_prefix.xml",
     "compartment_volume_partner_either.xml",
     "compartment_created_pair.xml",
+    "compartment_either_listed_first.xml",
+    "compartment_either_first_of_three.xml",
+    "compartment_created_in_prefixed_product.xml",
     "local_function_compartment_total.xml",
 ]
 
@@ -241,6 +248,15 @@ CONTROL_VALUES = [
     ("compartment_volume_partner_either", "Full", 2.0, 26.00, 3.95),
     # A created complex with no compartment written sits in the reaction's.
     ("compartment_created_pair", "Xpm", 5.0, 39.44, 6.28),
+    # A reactant whose species may be on a surface, listed first beside one in
+    # another volume: NFsim divides by the partner's volume, as BioNetGen does
+    # (network SSA at 1,000 runs, 400 for the rule of three).
+    ("compartment_either_listed_first", "Lp", 10.0, 125.97, 5.85),
+    ("compartment_either_first_of_three", "Lp", 10.0, 35.17, 5.11),
+    # A created molecule with no compartment of its own in a product with a
+    # species compartment sits in that compartment.
+    ("compartment_created_in_prefixed_product", "Mpm", 10.0, 39.32, 4.92),
+    ("compartment_created_in_prefixed_product", "Ncp", 10.0, 200.03, 14.38),
 ]
 
 
@@ -290,6 +306,36 @@ REFUSED = [
         "compartment_created_then_moved",
         r"rule '_R3' writes only a volume for reactant 1, whose X can sit",
     ),
+    (
+        "compartment_created_by_prefix_then_moved",
+        r"rule '_R3' writes only a volume for reactant 1, whose X can sit",
+    ),
+    (
+        "compartment_either_two_hops",
+        r"rule '_R2' writes only a volume for reactant 1, whose A can sit",
+    ),
+    (
+        "compartment_either_repeated_site",
+        r"rule '_R2' writes only a volume for reactant 1, whose L can sit",
+    ),
+    (
+        "compartment_either_bound_wildcard",
+        r"rule '_R2' writes only a volume for reactant 1, whose L can sit",
+    ),
+    (
+        "compartment_either_beside_surface_and_volume",
+        r"rule '_R2' writes only a volume for reactant 1, whose L can sit",
+    ),
+    (
+        "compartment_either_listed_second",
+        r"rule '_R2' writes only a volume for reactant 2, whose L can sit in a complex "
+        r"on a surface, after a reactant in a volume of another size",
+    ),
+    (
+        "compartment_either_listed_second_binding",
+        r"rule '_R2' writes only a volume for reactant 2, whose R can sit in a complex "
+        r"on a surface, after a reactant in a volume of another size",
+    ),
     ("compartment_wildcard_binding_sizes", r"writes no compartment for reactant 1"),
 ]
 
@@ -302,8 +348,12 @@ def test_a_shape_nfsim_runs_otherwise_is_refused(name, why, simple_decay_net):
     MoveConnected moved both L of a complex BNG moves one of (BothCP 13.4
     against 2.9), the Arrhenius rules ran without the volume (SAB 91 against 24),
     created molecules were placed where BNG makes no reaction (Ltot 31 against
-    0, Xec 19 against 0), and three bindings took EC's volume for a PM species
-    (Xlinked 14.5 against 52.4, LB 28.6 against 80.1, XB 9.1 against 26.1)."""
+    0, Xec 19 against 0), and ten rules took EC's volume for a reactant whose
+    species was on PM: Xlinked 14.5 against 51.7, LB 28.6 against 80.1, XB 9.1
+    against 26.1 and 26.3, Ap and Lp 140 against 191 (through two bonds, and
+    through the second of two sites), Lp 76 against 170 and 61 against 151,
+    where BioNetGen divides by PM's area, and Lp 76 against 126 and BR 54
+    against 70, where it divides by CP's volume."""
     xml = str(DATA / f"{name}.xml")
     with pytest.raises(ModelError, match=why):
         bngsim.NfsimSession(xml)
@@ -366,6 +416,64 @@ def test_a_volume_reactant_runs_where_every_size_is_the_same(tmp_path):
         },
     )
     assert nfsim_compartment_faults(same) == []
+
+
+def test_a_reactant_listed_second_runs_where_the_volumes_have_one_size(tmp_path):
+    """Control: the refused rule that lists second a reactant whose species can
+    be on a surface runs where the volumes the rule writes, CP's and EC's, have
+    one size, though PM's differs: NFsim's factor, 1/EC, is then BioNetGen's,
+    1/CP."""
+    src = DATA / "compartment_either_listed_second.xml"
+    assert nfsim_compartment_faults(src) != []
+    one = _edited(
+        src,
+        tmp_path / "one.xml",
+        {
+            '<compartment id="CP" spatialDimensions="3" size="2"': (
+                '<compartment id="CP" spatialDimensions="3" size="5"'
+            )
+        },
+    )
+    assert nfsim_compartment_faults(one) == []
+
+
+def test_a_compartments_dimension_is_read_as_nfsim_reads_it(tmp_path):
+    """NFsim takes a compartment's dimensions from ``dimension`` where
+    ``spatialDimensions`` is not written, so a surface written that way is
+    still a surface to the refusals: the crosslink written so ran at Xlinked
+    21.1 over 20 runs against 51.9 on BioNetGen's network."""
+    src = DATA / "compartment_crosslink_volume_pattern.xml"
+    alias = tmp_path / "alias.xml"
+    alias.write_text(
+        src.read_text(encoding="utf-8").replace("spatialDimensions=", "dimension="),
+        encoding="utf-8",
+    )
+    assert nfsim_compartment_faults(alias) == nfsim_compartment_faults(src) != []
+
+
+def test_compartment_xml_python_cannot_parse_is_refused(tmp_path, simple_decay_net):
+    """NFsim's XML reader takes text Python's rejects, such as ``--`` inside a
+    comment; such a model cannot be checked, so where its text declares
+    compartments it is refused. The refused species transport written so ran
+    at Rem 238 at t = 10, where BioNetGen's network gives 156."""
+    src = DATA / "compartment_species_transport_dimer.xml"
+    bad = _edited(src, tmp_path / "bad.xml", {"<model ": "<!-- a -- b -->\n<model "})
+    with pytest.raises(ModelError, match="does not parse as XML"):
+        bngsim.NfsimSession(str(bad))
+    model = bngsim.Model.from_net(str(simple_decay_net))
+    with pytest.raises(ModelError, match="does not parse as XML"):
+        bngsim.Simulator(model, method="nf", xml_path=str(bad))
+
+
+def test_xml_python_cannot_parse_without_compartments_still_runs(tmp_path):
+    """Control: the same text in a model without compartments is left to
+    NFsim, which reads it."""
+    src = DATA / "simple_nfsim.xml"
+    bad = _edited(src, tmp_path / "bad.xml", {"<model ": "<!-- a -- b -->\n<model "})
+    with bngsim.NfsimSession(str(bad)) as s:
+        s.initialize(seed=1)
+        s.step_to(1.0)
+        assert np.all(np.isfinite(s.get_observable_values()))
 
 
 def test_a_model_without_compartments_is_not_checked():

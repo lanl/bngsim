@@ -1,9 +1,9 @@
 # bngsim GH #519 fixture (the compartment refusal): a bivalent ligand L in EC
 # crosslinks receptors R on PM. The rule writes only EC for L, but once L has
 # one bond it sits in a PM species, and BioNetGen divides the second binding by
-# PM's area (0.5) where NFsim divides by EC's volume (5): Xlinked 52.4 at t = 2
-# on BioNetGen's network (network SSA, 100 runs), 14.5 on NFsim v2.0.2 (z = -71
-# over 100 runs a side). bngsim refuses it on NFsim;
+# PM's area (0.5) where NFsim divides by EC's volume (5): Xlinked 51.7 at t = 2
+# on BioNetGen's network (network SSA, 2,000 runs, sd 4.0), 14.5 on NFsim
+# v2.0.2 (100 runs, sd 3.2). bngsim refuses it on NFsim;
 # compartment_crosslink_species_prefix.bngl writes the species compartments
 # and runs.
 begin model

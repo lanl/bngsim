@@ -710,18 +710,45 @@ def bionetgen_version(xml_path: str | Path) -> tuple[int, ...] | None:
 
 
 def _compartment_dimensions(root: ET.Element) -> dict[str, int]:
-    """Each declared compartment's spatial dimensions (3 where not written)."""
+    """Each declared compartment's spatial dimensions, read as NFsim reads them:
+    ``spatialDimensions``, else ``dimension``, else 3. A value that is not a
+    number counts as a surface."""
     dims: dict[str, int] = {}
     for lst in root.iter():
         if _local(lst.tag) != "ListOfCompartments":
             continue
         for c in lst:
             if _local(c.tag).lower() == "compartment" and c.get("id"):
+                written = c.get("spatialDimensions")
+                if written is None:
+                    written = c.get("dimension")
                 try:
-                    dims[c.get("id") or ""] = int(float(c.get("spatialDimensions") or 3))
+                    dims[c.get("id") or ""] = int(float(written if written is not None else 3))
                 except ValueError:
                     dims[c.get("id") or ""] = 2
     return dims
+
+
+def _compartment_sizes(root: ET.Element) -> dict[str, float | None]:
+    """Each declared compartment's size (``None`` where it is not a number)."""
+    sizes: dict[str, float | None] = {}
+    for el in root.iter():
+        if _local(el.tag).lower() == "compartment" and el.get("id"):
+            try:
+                sizes[el.get("id") or ""] = float(el.get("size") or "")
+            except ValueError:
+                sizes[el.get("id") or ""] = None
+    return sizes
+
+
+def _written_volumes(pattern: ET.Element, dims: dict[str, int]) -> set[str]:
+    """The volume compartments *pattern* writes, on itself or its molecules."""
+    return {
+        c
+        for el in [pattern, *(m for m in pattern.iter() if _local(m.tag) == "Molecule")]
+        for c in [el.get("compartment")]
+        if c is not None and dims.get(c, 3) != 2
+    }
 
 
 def _every_volume_factor_is_one(root: ET.Element) -> bool:
@@ -899,9 +926,10 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
       writes no compartment, or writes only volumes but can sit in a complex on
       a surface: NFsim takes the volume factor from the compartments the pattern
       writes, BioNetGen from the reactant species, which is then the surface.
-      A reactant that writes no compartment: not where every volume factor is
-      1. One that writes only volumes: not where every compartment has the same
-      size.
+      A reactant that writes no compartment is let through where every volume
+      factor is 1. One that writes only volumes is let through where every
+      compartment has the same size, and beside reactants in volumes only,
+      where it is listed first or the volumes the rule writes have one size.
     """
     root = _parse(xml_path)
     if root is None:
@@ -914,6 +942,7 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
         found.append(f"rule '{name}' has an Arrhenius rate law")
     unit = _every_volume_factor_is_one(root)
     same_size = _every_size_is_the_same(root)
+    sizes = _compartment_sizes(root)
     declared = _declared_components(root)
     edges = _type_bonds(root)
     surface_types = _types_that_can_be_on_a_surface(root, dims)
@@ -1006,21 +1035,33 @@ def nfsim_compartment_faults(xml_path: str | Path) -> list[str]:
                 kinds.append("either")
             else:
                 kinds.append("volume")
-        # BioNetGen divides a two-reactant rule by the volume unless both are on
-        # a surface, so a reactant NFsim reads as a volume changes the factor only
-        # where the other can be on a surface too. Three or more: always refused.
-        # Where every compartment has the same size, every factor is the same.
+        # BioNetGen anchors a reaction in a reactant species of the fewest
+        # dimensions and divides by the compartment of each other one. NFsim does
+        # the same from the compartments the patterns write, anchoring the first
+        # surface written, else the first volume (NFinput.cpp). An "either"
+        # reactant beside volume ones only: BioNetGen anchors it (on a surface)
+        # and divides by the others' volumes; so does NFsim where the either
+        # reactant comes first, but otherwise it anchors the first reactant's
+        # volume and divides by the either reactant's own, which is the same
+        # factor only where the volumes have one size. Beside a surface, another
+        # either reactant or an unwritten one: refused. Where every compartment
+        # has the same size, every factor is the same.
+        rule_sizes = {sizes.get(c) for rp in reactants for c in _written_volumes(rp, dims)}
+        one_size = len(rule_sizes) <= 1 and None not in rule_sizes
         for i, kind in enumerate(kinds):
+            if kind != "either" or same_size:
+                continue
             others = kinds[:i] + kinds[i + 1 :]
-            if (
-                kind == "either"
-                and not same_size
-                and (len(kinds) > 2 or all(k != "volume" for k in others))
-            ):
-                via = _reaches_a_surface_type(reactants[i], declared, edges, surface_types)
+            via = _reaches_a_surface_type(reactants[i], declared, edges, surface_types)
+            if any(k != "volume" for k in others):
                 found.append(
                     f"rule '{name}' writes only a volume for reactant {i + 1}, whose {via} can "
                     "sit in a complex on a surface"
+                )
+            elif i > 0 and not one_size:
+                found.append(
+                    f"rule '{name}' writes only a volume for reactant {i + 1}, whose {via} can "
+                    "sit in a complex on a surface, after a reactant in a volume of another size"
                 )
     return _unique(found)
 
@@ -1034,11 +1075,23 @@ def _site_molecule(site: str) -> str:
 def refuse_nfsim_compartment_models(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` for a compartment model NFsim would run
     otherwise than BioNetGen's network: XML from a BioNetGen older than 2.9.4,
-    or a shape :func:`nfsim_compartment_faults` reports. NFsim only."""
-    root = _parse(xml_path)
-    if root is None or not _compartment_dimensions(root):
-        return
+    or a shape :func:`nfsim_compartment_faults` reports. NFsim only. XML that
+    declares compartments but that Python's parser rejects is refused too:
+    NFsim's reader takes some text Python's does not, and such a model could
+    not be checked."""
     label, _ = _BACKENDS["nfsim"]
+    root = _parse(xml_path)
+    if root is None:
+        if _declares_compartments(xml_path):
+            raise ModelError(
+                f"{label} cannot run this compartment model: its XML does not parse as "
+                "XML here, so it cannot be checked for the shapes NFsim runs otherwise "
+                "than BioNetGen. Generate the XML again with BNG2.pl (writeXML), or "
+                "simulate the network with method='ode' or method='ssa'."
+            )
+        return
+    if not _compartment_dimensions(root):
+        return
     version = bionetgen_version(xml_path)
     if version is not None and version < (2, 9, 4):
         raise ModelError(
@@ -1061,9 +1114,27 @@ def refuse_nfsim_compartment_models(xml_path: str | Path) -> None:
         "BioNetGen rejects, and takes a reactant's volume factor from the compartments "
         "its pattern writes where BioNetGen takes it from the species: a reactant that "
         "can sit in a complex on a surface needs its species compartment written "
-        "(@PM:L(r)) or a molecule on the surface in its pattern. Simulate the network "
-        "BNG2.pl generates with method='ode' or method='ssa'."
+        "(@PM:L(r)) or a molecule on the surface in its pattern, or, beside a reactant "
+        "in a volume, to be listed first. Simulate the network BNG2.pl generates with "
+        "method='ode' or method='ssa'."
     )
+
+
+#: A compartment declared in text Python's XML parser rejects.
+_DECLARED_COMPARTMENT = re.compile(
+    r"<\s*ListOfCompartments\b(?:(?!</\s*ListOfCompartments).)*?<\s*[Cc]ompartment\b",
+    re.DOTALL,
+)
+
+
+def _declares_compartments(xml_path: str | Path) -> bool:
+    """Whether the text of *xml_path* declares a compartment, read without an
+    XML parser (``False`` where the file cannot be read)."""
+    try:
+        with open(xml_path, encoding="utf-8", errors="replace") as fh:
+            return _DECLARED_COMPARTMENT.search(fh.read()) is not None
+    except OSError:
+        return False
 
 
 def refuse_time_dependent_rate_laws(xml_path: str | Path, backend: str) -> None:
