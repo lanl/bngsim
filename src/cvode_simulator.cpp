@@ -4553,7 +4553,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
         clear_put_below(data, y);
     // Issue #2377: at a held restart where this column's right-hand side is
     // not finite on the surface, the start read just inside the branch.
-    if (data->held_restart_limit != nullptr) {
+    if (data->held_restart_limit != nullptr && data->held_restart_limit->cols_active) {
         const int n = static_cast<int>(N_VGetLength(y));
         if (const double *start = data->held_restart_limit->column_at(
                 static_cast<double>(t), y_ptr, n, iS, N_VGetArrayPointer(yS))) {
