@@ -695,6 +695,11 @@ under `bngsim/scripts/nfsim_vendor_patches/`, and re-run `vendor_nfsim.py`.
 
 ## Rebuild The Candidate Checkout
 
+`git am` needs `--keep-cr`: some of upstream's files, such as
+`reactantTree.hh`, have Windows line endings, and without it `git am`
+strips the carriage returns from a patch's context lines, so a carry that
+touches such a file no longer applies.
+
 Fresh clone from the canonical upstream remote:
 
 ```sh
@@ -702,7 +707,7 @@ BNGSIM_ROOT=/path/to/bngsim   # this checkout, whatever its directory is called
 git clone https://github.com/RuleWorld/nfsim.git /tmp/nfsim-vendor-candidate
 git -C /tmp/nfsim-vendor-candidate fetch origin --prune
 git -C /tmp/nfsim-vendor-candidate checkout -B bngsim/vendor origin/master
-git -C /tmp/nfsim-vendor-candidate am \
+git -C /tmp/nfsim-vendor-candidate am --keep-cr \
   "$BNGSIM_ROOT"/scripts/nfsim_vendor_patches/*.patch
 git -C /tmp/nfsim-vendor-candidate status --short --branch
 ```
@@ -715,7 +720,7 @@ git clone /path/to/nfsim-cache /tmp/nfsim-vendor-candidate
 git -C /tmp/nfsim-vendor-candidate remote set-url origin https://github.com/RuleWorld/nfsim.git
 git -C /tmp/nfsim-vendor-candidate fetch origin --prune
 git -C /tmp/nfsim-vendor-candidate checkout -B bngsim/vendor origin/master
-git -C /tmp/nfsim-vendor-candidate am \
+git -C /tmp/nfsim-vendor-candidate am --keep-cr \
   "$BNGSIM_ROOT"/scripts/nfsim_vendor_patches/*.patch
 git -C /tmp/nfsim-vendor-candidate status --short --branch
 ```
@@ -739,7 +744,7 @@ from the merge base with `origin/master`, so it verifies either way:
 BNGSIM_ROOT=/path/to/bngsim   # this checkout, whatever its directory is called
 git -C /tmp/nfsim-vendor-candidate fetch origin --prune
 git -C /tmp/nfsim-vendor-candidate checkout -B bngsim/vendor origin/master
-git -C /tmp/nfsim-vendor-candidate am \
+git -C /tmp/nfsim-vendor-candidate am --keep-cr \
   "$BNGSIM_ROOT"/scripts/nfsim_vendor_patches/*.patch
 ```
 

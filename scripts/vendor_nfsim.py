@@ -1243,7 +1243,17 @@ def rebuild_candidate_from_patches(nfsim_repo: Path) -> tuple[Path, str]:
     patches = patch_series_files()
     if not patches:
         raise RuntimeError(f"No *.patch files found in {PATCHES_DIR}")
-    am_cmd = ["git", "-C", str(tmp_repo), "am", "--quiet", *[str(p) for p in patches]]
+    # --keep-cr: some upstream files have Windows line endings, and without it
+    # git am strips the carriage returns from a patch's context lines.
+    am_cmd = [
+        "git",
+        "-C",
+        str(tmp_repo),
+        "am",
+        "--quiet",
+        "--keep-cr",
+        *[str(p) for p in patches],
+    ]
     completed = subprocess.run(am_cmd, check=False, capture_output=True, text=True)
     if completed.returncode != 0:
         subprocess.run(["git", "-C", str(tmp_repo), "am", "--abort"], check=False)
