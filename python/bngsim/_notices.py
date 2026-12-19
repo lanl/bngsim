@@ -440,6 +440,14 @@ def carry(exc: BaseException) -> None:
         note(n["category"], n["code"], n["message"])
 
 
+def again(notes: Iterable[Notice]) -> None:
+    """Record *notes*, made and recorded before, with the call being made: a
+    notice of what each run stands on, which was said once, where that was
+    settled (issue #2410)."""
+    for n in notes:
+        note(n.category, n.code, n.message)
+
+
 def seen(code: str) -> bool:
     """Whether the call being made has recorded a notice of *code*."""
     notes = _collector.get()

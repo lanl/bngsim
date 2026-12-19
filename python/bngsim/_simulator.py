@@ -1438,6 +1438,9 @@ class Simulator:
         "_branch_scan_cache",
     )
 
+    #: Set by :func:`bngsim._notices.building` (issue #2410).
+    _built_notices: tuple[_notices.Notice, ...]
+
     def __new__(cls, *args: Any, switches: str = "live", **kwargs: Any) -> Simulator:
         # Issue #2052: switches="held" is a Simulator on the held engine.
         if cls is Simulator and switches == "held":
@@ -2914,6 +2917,21 @@ class Simulator:
         # refusing a model the build actually admitted.
         if self._codegen_provides_sens_rhs() if analytic is None else analytic:
             return
+        try:
+            self._refuse_crossing_on_the_quotient(time_course, params, state_crossings, core)
+        except SensitivityUnsupportedError:
+            # Issue #2410: the refusal is of a run on code with no analytic
+            # sensitivity right-hand side, and says why that code has none. The
+            # build that declined it logged it once; a run that goes ahead notes
+            # it on its Result (_stamp).
+            _notices.again(self._sens_decline_notices())
+            raise
+
+    def _refuse_crossing_on_the_quotient(
+        self, time_course: bool, params: Sequence[str] | None, state_crossings: bool, core
+    ) -> None:
+        """The refusals of :meth:`_raise_if_uncompensated_crossing_sensitivities`
+        for a run left on the difference quotient."""
         from bngsim._switch_sensitivity import model_uncompensated_crossing_reason
 
         kept = self._branch_scan_cache
@@ -4571,6 +4589,11 @@ class Simulator:
                     sensitivity_ic=list(self._sensitivity_ic) or None,
                     sensitivity_method=self._sensitivity_method,
                 )
+                # Issue #2410: its rows are runs of this Simulator's call, and
+                # carry what this one said when it was built.
+                runner._built_notices = _notices.unique(
+                    (*self._built_notices, *runner._built_notices)
+                )
                 # A clone carries the artifact the model holds, built for the
                 # batch's attachment, and a Simulator built on it takes it up;
                 # it is built again here for the clone's own.
@@ -4848,9 +4871,13 @@ class Simulator:
         # run on what it built, and a run whose columns CVODES' difference
         # quotient carried says why. Each run's own notices follow, as the call
         # that collects them adds them.
-        said: tuple[_notices.Notice, ...] = getattr(self, "_built_notices", ())
+        said = self._built_notices
         if result.has_sensitivities or result.has_sensitivities_ic:
             said = (*said, *self._sens_decline_notices())
+        else:
+            # What a build said of the sensitivity columns (a derivative it
+            # left out, a budget it ran past) is not of a run that computed none.
+            said = tuple(n for n in said if not n.code.startswith("sens."))
         _notices.attach(result, list(said))
         vf = self._get_volume_factors(model)
         if vf:

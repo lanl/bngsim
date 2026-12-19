@@ -966,8 +966,7 @@ sim.sens_rhs_decline_reason    # why, in words, or None
 Each result of a run on the fallback says so too: `result.notices` holds the
 reason under the code `sens.rhs_difference_quotient`, or under
 `sens.crossing_jump_dropped` where the model has a condition whose crossing
-time moves with a parameter, so the columns can be wrong after the crossing
-(issue #2410).
+time moves with a parameter, so the columns can be wrong after the crossing.
 
 On the fallback, a time course is refused before it starts if the model has:
 

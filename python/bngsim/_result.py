@@ -1142,11 +1142,13 @@ class Result:
         those alone.
 
         What a Simulator said when it was built (a compiler it could not use,
-        a setting it ignores) is on each result of its runs (issue #2410). So
-        is, on a result with sensitivities, why the code it ran on has no
-        analytic sensitivity right-hand side, though that was said once, when
-        the code was compiled: ``sens.rhs_difference_quotient``, or
-        ``sens.crossing_jump_dropped`` where the columns can be wrong.
+        a setting it ignores) is on each result of its runs, and what it said
+        of the sensitivity columns on each result that has them (issue #2410).
+        A result with sensitivities also says why the code it ran on has no
+        analytic sensitivity right-hand side, where it has none, though that
+        was said once, when the code was compiled:
+        ``sens.rhs_difference_quotient``, or ``sens.crossing_jump_dropped``
+        where the columns can be wrong. A refusal of such a run says it too.
 
         Not here: the Simulator's SSA validation, which reads the state when
         it is built, not a run's start; what a protocol says of its actions as

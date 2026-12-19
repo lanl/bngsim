@@ -772,6 +772,85 @@ def test_a_notice_given_while_the_sensitivity_code_is_built_later_is_on_later_ru
         assert [n["message"] for n in result.notices] == ["said while the code was built"]
 
 
+# Two functional rate laws, for a derivation budget to run out over.
+TWO_LAWS = """\
+begin parameters
+    1 kf 0.5
+    2 A0 10
+end parameters
+begin functions
+    1 f1() kf*Atot
+    2 f2() kf/(1+Atot)
+end functions
+begin species
+    1 A() A0
+    2 B() 0
+end species
+begin reactions
+    1 1 2 f1
+    2 2 1 f2
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+
+
+@needs_cc
+def test_what_a_build_says_of_the_columns_is_not_on_a_run_without_them(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """compute_all_sensitivities builds the sensitivity code, and its
+    derivation runs past its budget. A plain run on that code afterwards
+    computed no columns for the budget to have cut."""
+    monkeypatch.setenv("BNGSIM_SENS_DERIV_BUDGET_S", "1e-9")
+    model = _net(tmp_path, "two.net", TWO_LAWS)
+    sim = Simulator(model)
+    r = sim.compute_all_sensitivities(t_span=(0, 10), n_points=5, params=["kf"])
+    assert "sens.output_budget" in _codes(r)
+    model.reset()
+    assert _codes(sim.run(t_span=(0, 10), n_points=5)) == []
+
+
+@needs_cc
+def test_a_batch_row_run_on_code_of_its_own_carries_what_the_simulator_said(
+    tmp_path: Path, cold_codegen_cache, monkeypatch
+) -> None:
+    """A row that pins a derived parameter runs on code built for it, by a
+    Simulator run_batch builds inside the call. It is still a row of this
+    Simulator's call: it carries what this one said when it was built, and,
+    its code having the analytic right-hand side, no decline."""
+    monkeypatch.setenv("BNGSIM_SPARSE_LU_FILL_MAX", "two")
+    monkeypatch.setattr(simulator_module, "_LU_FILL_SETTINGS_WARNED", set())
+    model = _net(tmp_path, "derived.net", DERIVED_DECLINE)
+    sim = Simulator(model, sensitivity_params=["k1"])
+    rows = sim.run_batch(t_span=(0, 1), n_points=3, params=[{"k1": 1.5}, {"k2": 5.0}, {"k1": 1.7}])
+    declined = ["config.ignored_setting", "sens.rhs_difference_quotient"]
+    assert [_codes(r) for r in rows] == [declined, ["config.ignored_setting"], declined]
+
+
+# A condition on the state in a model whose analytic right-hand side is
+# declined: on the difference quotient, a sensitivity run is refused.
+STATE_CONDITION = SMOOTH_DECLINE.replace(
+    "end functions", "    2 g() if(I>50,gamma,gamma/2)\nend functions"
+).replace("    2 2 3 gamma", "    2 2 3 g")
+
+
+@needs_cc
+def test_a_refused_sensitivity_run_says_why_its_code_has_no_analytic_columns(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "refused.net", STATE_CONDITION)
+    with pytest.raises(bngsim.SensitivityUnsupportedError) as built_in_the_call:
+        Simulator(model).compute_all_sensitivities(t_span=(0, 10), n_points=8, params=["beta"])
+    model.reset()
+    sim = Simulator(model, sensitivity_params=["beta"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError) as built_before:
+        sim.run(t_span=(0, 10), n_points=8)
+    for refusal in (built_in_the_call.value, built_before.value):
+        assert [n["code"] for n in refusal.notices] == ["sens.crossing_jump_dropped"]
+
+
 def test_a_notice_given_while_a_simulator_is_built_is_on_each_of_its_runs(
     tmp_path: Path, monkeypatch
 ) -> None:
