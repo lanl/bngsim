@@ -103,6 +103,10 @@ CODES: dict[str, str] = {
     "rerun.different_build": (
         "A Result.rerun() ran on another bngsim version or build than the run it repeats."
     ),
+    "rulemonkey.deprecated_option": (
+        'block_same_complex_binding=False with method="rm" is deprecated: RuleMonkey 4.0 '
+        "removes the mode."
+    ),
     "rulemonkey.unsupported": "RuleMonkey reported a construct it does not support as written.",
     "scan.dose_dropped": (
         "A parameter scan cannot move the species the scanned parameter seeds: each "
@@ -247,6 +251,11 @@ ACTIONS: dict[str, str] = {
     "rerun.different_build": (
         "Nothing to fix for an ODE run; for a stochastic run, compare the two as "
         "realizations, not as one run."
+    ),
+    "rulemonkey.deprecated_option": (
+        'Leave `block_same_complex_binding` at its default, `True`, for `method="rm"`. '
+        "Once bngsim takes RuleMonkey 4.0, `False` is refused there with an error. "
+        '`method="nf"` keeps the option.'
     ),
     "rulemonkey.unsupported": (
         "Read the message for the construct; the model may need another method to run as written."
