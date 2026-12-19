@@ -9305,15 +9305,33 @@ def _warn_functional_sens_rhs_refused(reason: str) -> None:
     only thing it changes here is the closing sentence: the missing piece is not
     machinery nobody has written, it is the decline itself.
     """
+    # Issue #438: before the warning, not instead of it. The logger is the channel
+    # a cache hit cannot reach, so every decline is also written down where the
+    # artifact can carry it — see the decline record below.
+    _record_sens_decline(reason)
+    # Issue #2410: logged here, where the build reaches its verdict, and recorded
+    # on no Result from here. A build is made once and run many times, often
+    # inside no call that collects; each run on the declined code notes it on its
+    # own Result from that record (Simulator._stamp), whichever build it runs.
+    say_sens_decline(reason, record=False)
+
+
+def say_sens_decline(reason: str, *, emit: bool = True, record: bool = True) -> None:
+    """Log why the analytic sensitivity RHS was declined, *reason*, in the words
+    :func:`_warn_functional_sens_rhs_refused` gives; ``emit=False`` records the
+    notice without logging, and ``record=False`` logs it without recording.
+
+    The code says which of the two declines it is (issue #2410). Where the
+    difference quotient answers the question more slowly, it is
+    ``sens.rhs_difference_quotient``. Where it drops the jump at a crossing whose
+    time moves (an :class:`~bngsim._switch_sensitivity.UncompensatedCrossingReason`),
+    it is ``sens.crossing_jump_dropped``, whose advice is to check the columns.
+    """
     from bngsim._switch_sensitivity import (
         DeclinedAtMovingCrossingReason,
         UncompensatedCrossingReason,
     )
 
-    # Issue #438: before the warning, not instead of it. The logger is the channel
-    # a cache hit cannot reach, so every decline is also written down where the
-    # artifact can carry it — see the decline record below.
-    _record_sens_decline(reason)
     if isinstance(reason, UncompensatedCrossingReason):
         remedy = (
             "The analytic sensitivity RHS does apply that jump, so removing the decline "
@@ -9332,7 +9350,7 @@ def _warn_functional_sens_rhs_refused(reason: str) -> None:
         )
         _notices.log(
             logger,
-            "sens.rhs_difference_quotient",
+            "sens.crossing_jump_dropped",
             "Forward sensitivity: %s. The analytic sensitivity RHS is declined for this "
             "model, and CVODES' internal difference quotient — which is used instead — "
             "does NOT recover the missing term: it integrates the variational equation "
@@ -9342,6 +9360,8 @@ def _warn_functional_sens_rhs_refused(reason: str) -> None:
             "of the trajectory before relying on these columns. %s",
             reason,
             remedy,
+            emit=emit,
+            record=record,
         )
         return
     _notices.log(
@@ -9361,6 +9381,8 @@ def _warn_functional_sens_rhs_refused(reason: str) -> None:
         "laws' text; one written some other way is read across and is not "
         "seen).",
         reason,
+        emit=emit,
+        record=record,
     )
 
 
@@ -9409,7 +9431,7 @@ _SENS_DECLINE_NOTE_VERSION = 1
 
 #: The reason's class, by name, because it is the difference between "slower" and
 #: "wrong" and a JSON string has no room for a Python type. See
-#: :func:`_warn_functional_sens_rhs_refused`, which branches on the same three.
+#: :func:`say_sens_decline`, which branches on the same three.
 _SENS_DECLINE_PLAIN = "plain"
 _SENS_DECLINE_UNCOMPENSATED = "uncompensated_crossing"
 _SENS_DECLINE_AT_MOVING_CROSSING = "declined_at_moving_crossing"
@@ -9494,7 +9516,7 @@ def _sens_decline_note_path(so_path: str | os.PathLike[str]) -> Path:
 def _sens_decline_class(reason: str) -> str:
     """Name the reason's class for the note, since JSON has no room for a type.
 
-    The class is what :func:`_warn_functional_sens_rhs_refused` branches on, and it
+    The class is what :func:`say_sens_decline` branches on, and it
     is the difference between a fallback that is correct and slower and one that
     answers a different question — so a note that dropped it would persist the
     less important half of the reason.

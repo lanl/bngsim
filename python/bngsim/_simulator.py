@@ -58,6 +58,7 @@ from bngsim._codegen import (
     output_sens_support_of_artifact,
     prepare_model_codegen_artifact,
     read_sens_decline_note,
+    say_sens_decline,
 )
 from bngsim._describe import ode_refusals, steady_state_refusals
 from bngsim._error_codes import pass_argument, use_method, use_name
@@ -1414,6 +1415,12 @@ class Simulator:
         # Memoized: does the codegen artifact export bngsim_codegen_sens_rhs?
         # (issue #358 — decides the in-branch switch-time refusal narrowing)
         "_codegen_sens_rhs_available",
+        # Issue #2410 — memoized with it: the notice of why the artifact has no
+        # analytic sensitivity RHS, which each run on it carries.
+        "_sens_decline_notices_memo",
+        # Issue #2410 — what this Simulator said while it was built
+        # (_notices.building), which each Result of its runs carries.
+        "_built_notices",
         "_net_path",
         # JAX AD Jacobian support
         "_jax_jac_evaluator",
@@ -1437,6 +1444,10 @@ class Simulator:
             cls = HeldSimulator
         return super().__new__(cls)
 
+    # Issue #2410: what is said while the Simulator is built goes on each of its
+    # runs. The wrapper is a frame between the caller and this one, so a warning
+    # here that names the caller's line counts it (stacklevel=3).
+    @_notices.building
     def __init__(
         self,
         model: Model,
@@ -1881,7 +1892,7 @@ class Simulator:
                 "Simulator(net_path=...) is deprecated and ignored: every backend, "
                 "jacobian='jax' included, reads the model it is given.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
 
         # ── Lazy analytical Functional Jacobian + large-model auto-codegen ────
@@ -2149,7 +2160,7 @@ class Simulator:
                 "to Python-C++ callback overhead per Jacobian "
                 "evaluation. Use jacobian='auto' for production. "
                 "jacobian='jax' is intended for AD research only.",
-                stacklevel=2,
+                stacklevel=3,
             )
             # Built from the model, whatever it was loaded from (#803 step 4); a
             # model the JAX RHS does not implement, or would misdescribe, is
@@ -3792,6 +3803,41 @@ class Simulator:
         self._codegen_sens_rhs_available: bool | None = available
         return available
 
+    def _sens_decline_of_artifact(self) -> str | None:
+        """Why the artifact this Simulator holds has no analytic sensitivity
+        RHS, as the record kept with it says, or ``None`` where none says
+        (:attr:`sens_rhs_decline_reason`, without asking whether the model is
+        still what the artifact was built for)."""
+        if self._codegen_so_path:
+            note = read_sens_decline_note(self._codegen_so_path)
+            if note is not None:
+                return note
+        return getattr(self._model, "_codegen_sens_decline", None)
+
+    def _sens_decline_notices(self) -> tuple[_notices.Notice, ...]:
+        """The notice of a run whose sensitivity columns CVODES' difference
+        quotient carried, saying why the artifact it ran has no analytic
+        sensitivity RHS (issue #2410), or none where it has one.
+
+        The build that declined logged it once, and a build is made once and
+        run many times: in the constructor, where nothing collects, or for
+        another Simulator on the same model, whose artifact this one takes up
+        without a build. So each run notes it again, from the record kept beside
+        the artifact (issue #438), which whatever resolved the artifact reads
+        alike. Memoized with :meth:`_codegen_provides_sens_rhs`."""
+        memo = getattr(self, "_sens_decline_notices_memo", None)
+        if memo is not None:
+            return memo
+        said: tuple[_notices.Notice, ...] = ()
+        if not self._codegen_provides_sens_rhs():
+            reason = self._sens_decline_of_artifact()
+            if reason is not None:
+                with _notices.collecting() as notes:
+                    say_sens_decline(reason, emit=False)
+                said = tuple(notes)
+        self._sens_decline_notices_memo: tuple[_notices.Notice, ...] | None = said
+        return said
+
     def _codegen_artifact_changed(self) -> None:
         """Forget what was memoized about the attached codegen artifact.
 
@@ -3810,6 +3856,7 @@ class Simulator:
         rebuild produces nothing.
         """
         self._codegen_sens_rhs_available = None
+        self._sens_decline_notices_memo = None
         # Issue #2225: the library held for the steady-state solves is the old
         # artifact's; let go of it, as a solve did at its end.
         self._ss_codegen_library = None
@@ -4080,6 +4127,10 @@ class Simulator:
             if watched:
                 opts.set_stall_watch_conditions(watched)
 
+    # Issue #2410: a build of the sensitivity code after construction (a method
+    # that takes sensitivity_params, a rebuild for the model as it is now) says
+    # what it says of the runs after it too, as the one in the constructor does.
+    @_notices.building
     def _auto_codegen_for_sensitivity(
         self, *, jit_backend: str, n_sens_dirs: int | None = None
     ) -> None:
@@ -4785,13 +4836,22 @@ class Simulator:
         ic_seed: dict[str, dict[str, float]] | None = None,
         model: Model | None = None,
     ) -> Result:
-        """Attach per-species V_c, stochastic seed and ∂x(0)/∂θ to *result*.
+        """Attach per-species V_c, stochastic seed and ∂x(0)/∂θ to *result*,
+        and the notices of the code it ran on.
 
         *model* is the model the result was integrated on, when that is not this
         Simulator's: a batch row runs on its own clone, whose compartment sizes
         the row may have written, and every report remap below reads them
         (issue #743).
         """
+        # Issue #2410: what was said while this Simulator was built is of each
+        # run on what it built, and a run whose columns CVODES' difference
+        # quotient carried says why. Each run's own notices follow, as the call
+        # that collects them adds them.
+        said: tuple[_notices.Notice, ...] = getattr(self, "_built_notices", ())
+        if result.has_sensitivities or result.has_sensitivities_ic:
+            said = (*said, *self._sens_decline_notices())
+        _notices.attach(result, list(said))
         vf = self._get_volume_factors(model)
         if vf:
             result._species_volume_factors = vf
@@ -14378,11 +14438,7 @@ class Simulator:
         """
         if self.has_analytic_sens_rhs:
             return None
-        if self._codegen_so_path:
-            note = read_sens_decline_note(self._codegen_so_path)
-            if note is not None:
-                return note
-        return getattr(self._model, "_codegen_sens_decline", None)
+        return self._sens_decline_of_artifact()
 
     @property
     def current_time(self) -> float:
