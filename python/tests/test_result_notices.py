@@ -851,6 +851,36 @@ def test_a_refused_sensitivity_run_says_why_its_code_has_no_analytic_columns(
         assert [n["code"] for n in refusal.notices] == ["sens.crossing_jump_dropped"]
 
 
+# The declined model with a law that blows Inf up within the span: CVODE fails.
+BLOWS_UP = SMOOTH_DECLINE.replace("end functions", "    2 bl() I*I\nend functions").replace(
+    "end reactions", "    3 2 2,2 bl\nend reactions"
+)
+
+
+@needs_cc
+def test_a_failed_sensitivity_run_says_why_its_code_has_no_analytic_columns(
+    tmp_path: Path, cold_codegen_cache
+) -> None:
+    model = _net(tmp_path, "blows-up.net", BLOWS_UP)
+    with pytest.raises(bngsim.SimulationError) as built_in_the_call:
+        Simulator(model).compute_all_sensitivities(t_span=(0, 1000), n_points=8, params=["beta"])
+    model.reset()
+    sim = Simulator(model, sensitivity_params=["beta"])
+    with pytest.raises(bngsim.SimulationError) as built_before:
+        sim.run(t_span=(0, 1000), n_points=8)
+    model.reset()
+    with pytest.raises(bngsim.SimulationError) as a_row:
+        sim.run_batch(t_span=(0, 1000), n_points=8, params=[{"gamma": 0.2}])
+    for failure in (built_in_the_call.value, built_before.value, a_row.value):
+        codes = [n["code"] for n in failure.notices]
+        assert codes.count("sens.rhs_difference_quotient") == 1, codes
+    # A run without sensitivities on the same code fails without it.
+    model.reset()
+    with pytest.raises(bngsim.SimulationError) as plain:
+        Simulator(model).run(t_span=(0, 1000), n_points=8)
+    assert not [n for n in plain.value.notices if n["code"].startswith("sens.")]
+
+
 def test_a_notice_given_while_a_simulator_is_built_is_on_each_of_its_runs(
     tmp_path: Path, monkeypatch
 ) -> None:

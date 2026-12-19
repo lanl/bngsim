@@ -1148,7 +1148,8 @@ class Result:
         analytic sensitivity right-hand side, where it has none, though that
         was said once, when the code was compiled:
         ``sens.rhs_difference_quotient``, or ``sens.crossing_jump_dropped``
-        where the columns can be wrong. A refusal of such a run says it too.
+        where the columns can be wrong. The error of such a run that is refused
+        or fails says it too.
 
         Not here: the Simulator's SSA validation, which reads the state when
         it is built, not a run's start; what a protocol says of its actions as

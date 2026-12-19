@@ -2923,7 +2923,7 @@ class Simulator:
             # Issue #2410: the refusal is of a run on code with no analytic
             # sensitivity right-hand side, and says why that code has none. The
             # build that declined it logged it once; a run that goes ahead notes
-            # it on its Result (_stamp).
+            # it on its Result (_stamp), or on its error (_say_why_on_failure).
             _notices.again(self._sens_decline_notices())
             raise
 
@@ -4909,6 +4909,24 @@ class Simulator:
         result._ar_sens_map = ar_map
         result._ar_sens_blocked = ar_blocked
         return result
+
+    def _say_why_on_failure(
+        self, exc: BngsimError, sensitivities: bool | None = None
+    ) -> BngsimError:
+        """Put on *exc*, the error of a run that failed, why the code its
+        sensitivity columns ran on has no analytic sensitivity RHS, as
+        :meth:`_stamp` puts it on the Result of a run that returns (issue
+        #2410). On the error itself, not the call's notices: a batch's other
+        rows may run on other code. *sensitivities* says whether the run had
+        sensitivity columns; ``None``, as this Simulator's runs do. Returns
+        *exc*."""
+        if sensitivities is None:
+            sensitivities = self._method == "ode" and bool(
+                self._sensitivity_params or self._sensitivity_ic
+            )
+        if sensitivities:
+            exc._add_notices([n.as_dict() for n in self._sens_decline_notices()])
+        return exc
 
     # The maps besides _ar_report_map that the passes of _stamp read observable
     # or function columns through, to report a species (issue #2164). A pass
@@ -7420,7 +7438,7 @@ class Simulator:
                 core_result = self._sim.run(times, used_seed, timeout_seconds)
             else:
                 raise ValueError(f"Unknown method: {self._method}")
-        except _PASSED_THROUGH + _ONCE_PLAIN:
+        except _PASSED_THROUGH + _ONCE_PLAIN as e:
             # Already a typed bngsim exception (raised via the C++ translator)
             # — pass through unchanged so callers can classify wall-clock
             # terminations, and a refusal by name (#1313), distinctly from
@@ -7441,10 +7459,14 @@ class Simulator:
             # the other two did not. The solver's own refusal where the state
             # leaves a rate-law equality (issue #1279) arrives here typed too.
             self._undo_start_reset(undo_reset)
+            if isinstance(e, _PASSED_THROUGH):
+                self._say_why_on_failure(e)
             raise
         except RuntimeError as e:
             self._undo_start_reset(undo_reset)
-            raise SimulationError(f"Simulation failed: {e}{_tracking_hint(track_decades)}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Simulation failed: {e}{_tracking_hint(track_decades)}")
+            ) from e
         except BaseException:
             # A refusal of an argument read against the start (an atol of the
             # wrong length, issue #1701), or an interrupt.
@@ -9851,18 +9873,22 @@ class Simulator:
             # The solver's refusal partway, by type, and by row (issue #1435): it
             # can turn on the row's values, and a scan has to say which row. A
             # runtime_error said so as "Batch simulation N failed".
-            raise type(e)(f"run_batch row {index}: {e}") from None
+            raise self._say_why_on_failure(type(e)(f"run_batch row {index}: {e}")) from None
         except UsageError as e:
             if e.code != _SPAN_OUT_OF_REACH:
                 raise
             # Over (0, 3e306) a row at k = 1 returns and one at k = 1e-300 does
             # not: the row is named, as for a refusal partway (issue #1838).
             raise UsageError(f"run_batch row {index}: {e}", code=_SPAN_OUT_OF_REACH) from None
-        except _PASSED_THROUGH + _ONCE_PLAIN:
+        except _PASSED_THROUGH + _ONCE_PLAIN as e:
             # A timeout or a refusal is the row's, as it is from run().
+            if isinstance(e, _PASSED_THROUGH):
+                self._say_why_on_failure(e)
             raise
         except RuntimeError as e:
-            raise SimulationError(f"Batch simulation {index} failed: {e}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Batch simulation {index} failed: {e}")
+            ) from e
 
         result = Result(core_result)
         if self._method != "ode" or clone._core.events_draw:
@@ -10759,14 +10785,18 @@ class Simulator:
             # #1838), as run() passes it: wrapped below, it was a "Sensitivity
             # chunk failed" whose columns were retried and blamed on tolerance.
             raise
-        except SensitivityUnsupportedError:
+        except SensitivityUnsupportedError as e:
             # The solver's refusal of the model mid-run (issue #1279), typed as
             # one raised while the chunk sets up: no column runs alone either.
             _note_roundoff_steps_raised(sim, ts)
+            self._say_why_on_failure(e, sensitivities=True)
             raise
         except RuntimeError as e:
             _note_roundoff_steps_raised(sim, ts)
-            raise SimulationError(f"Sensitivity chunk failed (params={sens_params}): {e}") from e
+            raise self._say_why_on_failure(
+                SimulationError(f"Sensitivity chunk failed (params={sens_params}): {e}"),
+                sensitivities=True,
+            ) from e
         # Recorded with the chunk, which holds its warnings; the stitched
         # result warns of them on the caller's thread (issue #1837).
         _say_roundoff_steps(core_result)
