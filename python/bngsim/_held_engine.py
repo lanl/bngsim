@@ -339,8 +339,7 @@ class HeldEngine:
             k for k, s in enumerate(held.slots) if table[s.switch].where == "event trigger"
         )
         # What each trigger slot's comparison reads: its clocks (species, and
-        # parameters events set) and its parameters; and the events that
-        # rescale a compartment's species, which write them all (#2375).
+        # parameters events set) and its parameters (#2375).
         sp_index = {n: i for i, n in enumerate(model._core.species_names)}
         param_set = frozenset(model._core.param_names)
         self._slot_species = {
@@ -352,9 +351,15 @@ class HeldEngine:
             k: tuple(sorted(n for n in table[held.slots[k].switch].names if n in param_set))
             for k in self._trigger_slots
         }
-        self._rescaling_events = frozenset(
-            i for i, c in enumerate(model._core.event_size_jump_compartments) if c
-        )
+        # The trigger slots each event writes a value of: those whose
+        # comparisons read a species it assigns (an event that rescales a
+        # compartment's species assigns them all).
+        self._slots_written = {
+            ei: frozenset(
+                k for k in self._trigger_slots if self._slot_species[k] & moves.assigned_species
+            )
+            for ei, moves in enumerate(self.schedule.event_moves)
+        }
         # The trigger slots whose comparisons read time, which moves when
         # every clock stands still.
         from ._crossing_schedule import _contains_time
@@ -1131,13 +1136,15 @@ class HeldEngine:
     def _unwritten_by(self, fired_events: Sequence[int]) -> frozenset[int]:
         """The trigger slots whose comparisons read no species the events of
         ``fired_events`` assign (:func:`_keeps_its_side`); none where one of
-        them rescales a compartment's species, or is not the model's."""
-        written: set[int] = set()
+        them is not the model's."""
+        out = self._trigger_slots
         for ei in fired_events:
-            if not 0 <= ei < len(self.schedule.event_moves) or ei in self._rescaling_events:
+            written = self._slots_written.get(ei)
+            if written is None:
                 return frozenset()
-            written |= self.schedule.moved_by(ei).assigned_species
-        return frozenset(k for k in self._trigger_slots if not self._slot_species[k] & written)
+            if written:
+                out = out - written
+        return out
 
     def _slot_param_values(self) -> dict[int, tuple[float, ...]]:
         """The parameters each trigger slot's comparison reads, by value."""
