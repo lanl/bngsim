@@ -1838,8 +1838,16 @@ class _Context:
         ]
         absz = np.where(np.isfinite(z), np.abs(z), -1.0)
         worst = int(np.argmax(absz)) if len(names) and (absz >= 0).any() else None
+        # A capped run and its reruns each end at their own last firing (issue
+        # #2352): their last rows are after the same number of firings, not at
+        # one time.
+        at_last = (
+            "at the last row, after the run's max_sim_steps firings, each"
+            if self.result._ended_by == "max_sim_steps"
+            else "at the last time each"
+        )
         note = (
-            f"{n} reruns at seeds {seeds[0]}, ..., {seeds[-1]}: at the last time each "
+            f"{n} reruns at seeds {seeds[0]}, ..., {seeds[-1]}: {at_last} "
             "observable's mean over them, their standard deviation and the mean's standard "
             "error, and how far this run is from the mean in standard deviations of one "
             f"draw, sd*sqrt(1 + 1/{n}) (None where they all agree); it reports, and judges "

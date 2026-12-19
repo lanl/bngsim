@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -112,14 +113,28 @@ class SsaSimulator {
     // with the row as the result holds it; where it holds, the run ends
     // there: the result is cut after that row and the model is left at its
     // state and time.
+    //
+    // `max_sim_steps` (issue #2352), when set, caps the reactions the run
+    // fires, counted from its start, as run_network's -M does. The run that
+    // reaches it ends at that firing: the rows at the grid's times before it
+    // are those of the run without the cap (same seed, same draws), one more
+    // row follows at the firing's time with the state after it (and after the
+    // events it triggers at that time), the result is cut there, its
+    // ssa_diagnostics().ended_by reads "max_sim_steps", and the model is left
+    // at that state and time. An event or a rate rule is not a firing. Not
+    // set, nothing changes. A value below 1 is refused, and so is a cap given
+    // together with `stop` (std::invalid_argument).
     Result run(const TimeSpec &times, uint64_t seed = 42, double timeout_seconds = 0.0,
-               const StopCheck &stop = StopCheck());
+               const StopCheck &stop = StopCheck(),
+               std::optional<std::int64_t> max_sim_steps = std::nullopt);
 
     // Run PSA (Partial Scaling Algorithm) simulation.
     // poplevel = N_c, the critical population size (must be > 1).
     // Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).
+    // `max_sim_steps` as for run(); a firing is a scaled firing (one leap).
     Result run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
-                   double timeout_seconds = 0.0, const StopCheck &stop = StopCheck());
+                   double timeout_seconds = 0.0, const StopCheck &stop = StopCheck(),
+                   std::optional<std::int64_t> max_sim_steps = std::nullopt);
 
     // GH #190 — supply the path to a cc-compiled value-specialized propensity
     // .so (symbol bngsim_ssa_propensities), produced by the Python codegen
@@ -164,8 +179,9 @@ class SsaSimulator {
     std::unique_ptr<Impl> impl_;
 
     // Internal: shared SSA/PSA simulation loop
+    // step_cap: the firings after which the run ends; INT64_MAX for no cap.
     Result run_internal(const TimeSpec &times, uint64_t seed, double poplevel,
-                        double timeout_seconds, const StopCheck &stop);
+                        double timeout_seconds, const StopCheck &stop, std::int64_t step_cap);
 };
 
 } // namespace bngsim

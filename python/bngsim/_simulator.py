@@ -266,6 +266,38 @@ def _tracking_hint(decades: float) -> str:
 
 _PACKAGE_DIR = os.path.dirname(__file__) + os.sep
 
+# The largest cap the engine counts to (a 64-bit count of firings).
+_MAX_SIM_STEPS_LIMIT = 2**63 - 1
+
+
+def _check_max_sim_steps(value: Any) -> int | None:
+    """``run(max_sim_steps=)`` as the engine takes it (issue #2352): ``None``
+    for no cap, else a whole number of firings, 1 or more. ``run_network``
+    reads 0 as "fire nothing" and floors a fraction; both are refused here
+    rather than given those readings, and so is a bool, which is no count."""
+    if value is None:
+        return None
+    cap: int | None = None
+    if isinstance(value, (bool, np.bool_)):
+        pass
+    elif isinstance(value, (int, np.integer)) or (
+        isinstance(value, (float, np.floating)) and math.isfinite(value) and value == int(value)
+    ):
+        cap = int(value)
+    if cap is None or cap < 1:
+        raise UsageError(
+            f"max_sim_steps must be None or a whole number of firings, 1 or more, got "
+            f"{value!r}. None (the default) sets no cap; BNG2.pl's run_network reads 0 as "
+            '"fire nothing" and floors a fraction, and neither is taken here.'
+        )
+    if cap > _MAX_SIM_STEPS_LIMIT:
+        raise UsageError(
+            f"max_sim_steps must be at most {_MAX_SIM_STEPS_LIMIT} (2**63 - 1), got "
+            f"{value!r}. Leave it out for a run with no cap."
+        )
+    return cap
+
+
 # Issue #1700: each run call's signature without its catch-alls, filled at the
 # end of the module once the class exists. Declared here with its type: a
 # global inferred only below would defer mypy's check of every method reading
@@ -4930,6 +4962,7 @@ class Simulator:
         model: Model | None = None,
         concentrations_set: dict[str, float] | None = None,
         record: str = "all",
+        max_sim_steps: int | None = None,
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -5020,6 +5053,7 @@ class Simulator:
             attachment=_record.attachment(self._model if model is None else model),
             record=record,
             switches=self._SWITCHES,
+            max_sim_steps=max_sim_steps if ssa else None,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -6615,6 +6649,7 @@ class Simulator:
         carry_sensitivities: bool = False,
         start: Literal["live", "initial"] | None = None,
         record: Literal["all", "species"] = "all",
+        max_sim_steps: int | None = None,
         **_foreign: NoReturn,
     ) -> Result:
         """Run a simulation.
@@ -6846,6 +6881,28 @@ class Simulator:
             run evaluates them as before and leaves them out of the result
             (issue #2197).
 
+        max_sim_steps : int, optional
+            SSA and PSA only (issue #2352): a cap on the number of reactions
+            the run fires, counted from the start of the run, under the name
+            BNG2.pl's ``simulate`` gives it (``run_network -M``). In PSA a
+            firing is a scaled firing. A run that reaches the cap ends at
+            that firing and returns its result without raising:
+            :attr:`Result.ended_by` reads ``"max_sim_steps"``, the rows at
+            the grid's times before the firing are followed by one last row
+            at the firing's time, holding the state after it, and the model
+            is left at that state and time. With the same ``seed``, the rows
+            at the grid's times are those of the run without the cap. A run
+            that ends before it fires that many runs as it does without the
+            cap, and its ``ended_by`` is ``None``. An event or a rate rule
+            is not a firing; the events the last firing triggers at its time
+            run before the run ends.
+
+            ``None`` (default) sets no cap. A value must be a whole number,
+            1 or more: ``run_network`` reads 0 as "fire nothing" and floors
+            a fraction, and neither reading is taken here. Refused together
+            with a stop condition (:meth:`add_stop_condition`), which is
+            asked at the grid's rows.
+
         Returns
         -------
         Result
@@ -6947,6 +7004,32 @@ class Simulator:
             if ss_tol_value < 0.0:
                 raise UsageError(
                     f"steady_state_tol must be non-negative or None, got {steady_state_tol!r}"
+                )
+
+        # Issue #2352 — the cap on an SSA or PSA run's firings, checked before
+        # anything changes.
+        step_cap = _check_max_sim_steps(max_sim_steps)
+        if step_cap is not None:
+            if self._method not in ("ssa", "psa"):
+                raise UsageError(
+                    "max_sim_steps is only supported for method='ssa' and method='psa' "
+                    f"(got method='{self._method}'): it caps the reactions a stochastic "
+                    "run fires."
+                    + (
+                        " For an ODE run, max_steps= bounds the solver's internal steps."
+                        if self._method == "ode"
+                        else ""
+                    ),
+                    code="usage.method_unsupported",
+                    remedies=[use_method("ssa")],
+                )
+            if self._stop_conditions:
+                raise UsageError(
+                    "max_sim_steps is refused while stop conditions are registered "
+                    "(add_stop_condition): a stop condition is asked at the rows of the "
+                    "grid, and a run the cap ends has a last row that is not one of them. "
+                    "Call clear_stop_conditions() first, or leave max_sim_steps out.",
+                    code="usage.conflicting_arguments",
                 )
 
         # Issue #1701 — where the run starts, checked before anything changes.
@@ -7264,13 +7347,20 @@ class Simulator:
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
                 stops = self._ssa_stops(self._model, n_rows, lead, trail)
                 stops_given = bool(stops)
-                core_result = self._sim.run(times, used_seed, timeout_seconds, **stops)
+                core_result = self._sim.run(
+                    times, used_seed, timeout_seconds, max_sim_steps=step_cap, **stops
+                )
             elif self._method == "psa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
                 stops = self._ssa_stops(self._model, n_rows, lead, trail)
                 stops_given = bool(stops)
                 core_result = self._sim.run_psa(
-                    times, used_seed, self._poplevel, timeout_seconds, **stops
+                    times,
+                    used_seed,
+                    self._poplevel,
+                    timeout_seconds,
+                    max_sim_steps=step_cap,
+                    **stops,
                 )
             elif self._method == "nfsim" or self._method == "rulemonkey":
                 from bngsim._network_free_params import parameter_overrides, species_amounts
@@ -7412,6 +7502,7 @@ class Simulator:
             carry=start_carry,
             concentrations_set=start_set,
             record=record,
+            max_sim_steps=step_cap,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather
@@ -13590,6 +13681,7 @@ class Simulator:
         out._varvol_conc_factor = cut_map(result._varvol_conc_factor)
         out._varvol_amount_factor = cut_map(result._varvol_amount_factor)
         out._stop_condition = result._stop_condition
+        out._ended_by = result._ended_by  # issue #2352
         out._started_from = result._started_from
         out._start_state = result._start_state
         out._start_state_sha256 = result._start_state_sha256

@@ -371,6 +371,7 @@ class Result:
 
     __slots__ = (
         "_stop_condition",
+        "_ended_by",
         "_started_from",
         "_start_state",
         "_start_state_sha256",
@@ -760,6 +761,13 @@ class Result:
         # was cut at; None where none was met (issue #1369).
         self._stop_condition: str | None = None
 
+        # What ended the run before its last time, other than a stop condition:
+        # "max_sim_steps" where the cap on an SSA or PSA run's firings did
+        # (issue #2352); None for a run that went to its end.
+        self._ended_by: str | None = (
+            (getattr(core.ssa_diagnostics, "ended_by", "") or None) if core is not None else None
+        )
+
         # Issue #1701: where the run started, "initial" or "live", and the
         # state vector it started from, whose sha256 is computed on first read
         # (a run_until loop of short steps pays for no hash it never reads) and
@@ -835,6 +843,21 @@ class Result:
         on it, as it does on the result :meth:`Simulator.run` raises with.
         """
         return self._stop_condition
+
+    @property
+    def ended_by(self) -> str | None:
+        """What ended the run before the end of its time span, or ``None``.
+
+        ``"max_sim_steps"`` where an SSA or PSA run reached the cap on its
+        firings (``run(max_sim_steps=)``, issue #2352). The run returned
+        without raising; the last row of the result is at the time of the
+        last firing, after the rows at the grid's times before it, and the
+        model was left at that row's state and time. ``None`` for a run that
+        went to the end of its span, and for one a stop condition cut
+        (:attr:`stop_condition` names that). :meth:`save` and
+        :meth:`to_xarray` carry it.
+        """
+        return self._ended_by
 
     @property
     def started_from(self) -> str | None:
@@ -1057,7 +1080,8 @@ class Result:
             :class:`Simulator` takes: ``t_span``, ``n_points``,
             ``sample_times``, ``seed``, ``rtol``, ``atol``, ``max_steps``,
             ``max_step``, ``timeout``, ``steady_state``, ``steady_state_tol``,
-            ``method``, ``poplevel``, ``jacobian``, ``codegen``; and
+            ``method``, ``poplevel``, ``jacobian``, ``codegen``,
+            ``max_sim_steps`` (``None`` for no cap); and
             ``linear_solver`` (an ODE run's: ``"dense"``, ``"klu"``, or
             ``"auto"`` for the Simulator's own rule; the Simulator's
             ``force_dense_linear_solver`` and ``force_sparse_linear_solver``:
@@ -3003,9 +3027,10 @@ class Result:
         labeled coords as the per-field DataArrays on :attr:`xr`.
 
         ``custom_attrs`` is mirrored onto ``ds.attrs``; the stochastic
-        ``seed`` (when present) is stored as ``ds.attrs["seed"]``, and the
+        ``seed`` (when present) is stored as ``ds.attrs["seed"]``, the
         :attr:`stop_condition` the result was cut at as
-        ``ds.attrs["stop_condition"]``. :attr:`started_from` and
+        ``ds.attrs["stop_condition"]``, and what ended the run early
+        (:attr:`ended_by`) as ``ds.attrs["ended_by"]``. :attr:`started_from` and
         :attr:`start_state_sha256`, where recorded, are
         ``ds.attrs["started_from"]`` and ``ds.attrs["start_state_sha256"]``,
         and :attr:`record`, as :meth:`summary` gives it (without the start
@@ -3126,6 +3151,8 @@ class Result:
             attrs["seed"] = int(self._seed)
         if self._stop_condition is not None:
             attrs["stop_condition"] = self._stop_condition
+        if self._ended_by is not None:
+            attrs["ended_by"] = self._ended_by
         if self._started_from is not None:
             attrs["started_from"] = self._started_from
         if self.start_state_sha256 is not None:
@@ -3354,6 +3381,7 @@ class Result:
             lists), ``species_names``/``observable_names``/``expression_names``,
             the ``has_sensitivities*`` flags, ``sensitivity_params``,
             ``sensitivity_ic_species``, ``solver_stats``, ``seed``,
+            ``ended_by`` (:attr:`ended_by`, issue #2352),
             ``started_from`` and ``start_state_sha256`` (where the run started,
             issue #1701; see :attr:`started_from`), and ``record``
             (:attr:`record`, issue #1703), without ``run.start_state``, the
@@ -3404,6 +3432,7 @@ class Result:
             "sensitivity_ic_species": list(self._sensitivity_ic_species),
             "solver_stats": dict(self._solver_stats),
             "seed": self._seed,
+            "ended_by": self._ended_by,
             "started_from": self._started_from,
             "start_state_sha256": self.start_state_sha256,
             "record": _record.record(self, start_state=False),
@@ -4067,6 +4096,10 @@ class Result:
             # does, so the format version stands.
             if self._stop_condition is not None:
                 f.attrs["stop_condition"] = self._stop_condition
+            # What ended the run early (issue #2352), written only where
+            # something did; absent loads as None, as any older file does.
+            if self._ended_by is not None:
+                f.attrs["ended_by"] = self._ended_by
             # Where the run started (issue #1701), written where recorded. Absent
             # loads as None, as any older file does, so the format version stands.
             if self._started_from is not None:
@@ -4447,6 +4480,7 @@ class Result:
             stop_condition = (
                 _text(f.attrs["stop_condition"]) if "stop_condition" in f.attrs else None
             )
+            ended_by = _text(f.attrs["ended_by"]) if "ended_by" in f.attrs else None
             started_from = _text(f.attrs["started_from"]) if "started_from" in f.attrs else None
             start_state_sha256 = (
                 _text(f.attrs["start_state_sha256"]) if "start_state_sha256" in f.attrs else None
@@ -4556,6 +4590,7 @@ class Result:
         result._varvol_amount_factor = amount_factor
         result._volume_record_missing = volume_record_missing
         result._stop_condition = stop_condition
+        result._ended_by = ended_by
         result._started_from = started_from
         result._start_state_sha256 = start_state_sha256
         result._start_state = start_state

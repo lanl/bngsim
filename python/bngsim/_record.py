@@ -168,6 +168,9 @@ class RunCapture(NamedTuple):
     #: The Simulator's ``switches=``: ``"live"``, today's engine, or
     #: ``"held"``, the held engine (issue #2052).
     switches: str = "live"
+    #: An SSA or PSA run's ``max_sim_steps=``, the cap on its firings (issue
+    #: #2352); ``None`` where none was set.
+    max_sim_steps: int | None = None
 
 
 def _num(x: Any, kind: type = float) -> Any:
@@ -198,6 +201,7 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "max_steps": _num(c.max_steps, int),
         "max_step": _num(c.max_step),
+        "max_sim_steps": _num(c.max_sim_steps, int),
         "steady_state": bool(c.steady_state),
         "steady_state_tol": _num(c.steady_state_tol),
         "carry_sensitivities": bool(c.carry_sensitivities),

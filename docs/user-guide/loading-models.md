@@ -316,8 +316,14 @@ BNG2.pl:
 - A file with no model block, such as the actions file `omex_to_net` writes,
   runs every action on the network you give it.
 
+An SSA or PSA `simulate` takes `max_sim_steps`, as `run(max_sim_steps=)` does:
+the run ends once it has fired that many reactions, and the next action starts
+from there. `"INFINITY"` is no cap, and a fraction is floored, as `run_network`
+floors it.
+
 These are refused before anything runs: a network-free (NFsim) step; PLA;
-run arguments such as `stop_if` or `max_sim_steps`; an action that changes
+run arguments such as `stop_if`, or a `max_sim_steps` that is below 1 once
+floored, that is not a number, or that an ODE run or a scan gives; an action that changes
 results but has no step to run, such as `setVolume`; and an argument the
 protocol can only hold approximately. `allow_lossy=True` runs the last two as
 closely as it can, with a warning. A run with no `method` runs as ODE, and a

@@ -29,6 +29,14 @@ The semantics are BNG2.pl's (``Perl2/BNGModel.pm`` and ``BNGAction.pm``, 2.9.3):
   state as it was: the parameter, the amounts and the clock (issue #2261).
 * Tolerances default to ``run_network``'s, 1e-8 absolute and relative, held
   exactly (:class:`~bngsim.ExactAtol`).
+* ``max_sim_steps`` caps the reactions an SSA or PSA ``simulate`` fires, as
+  ``run_network -M`` does (issue #2352): the run that reaches it ends at that
+  firing, its result's last row at the firing's time, and the next action
+  starts from that state and time. ``"INFINITY"`` is no cap, and ``"INT_MAX"``
+  and ``"LONG_MAX"`` are those numbers, and a fraction is floored, as
+  ``run_network`` reads them. A value below 1 once floored, or text that is not
+  a number, is refused (``run_network`` fires nothing there), as is the
+  argument on an ODE run or a scan.
 
 What bngsim cannot run as written is refused before anything runs: a
 network-free (NFsim) step, which needs a live NFsim session; PLA, which bngsim
@@ -112,11 +120,20 @@ _OUTPUT_KEYS = frozenset(
 _REFUSED_KEYS = {
     "stop_if": "stop_if ends a run when a condition holds",
     "print_on_stop": "print_on_stop goes with stop_if",
-    "max_sim_steps": "max_sim_steps ends a run after a number of steps",
     "output_step_interval": "output_step_interval writes rows between the grid's times",
     "netfile": "netfile runs a different network file",
     "argfile": "argfile reads the run's arguments from a file",
     "check_product_scale": "check_product_scale changes how PSA scales products",
+}
+# ``max_sim_steps`` (issue #2352): read for an SSA or PSA ``simulate``, where it
+# is ``Simulator.run(max_sim_steps=)``, and refused for any other run.
+_MAX_SIM_STEPS = "max_sim_steps"
+# The words run_network's -M takes beside a number (run_network.cpp), and the
+# cap each is: INFINITY is its default, no cap.
+_MAX_SIM_STEPS_WORDS: dict[str, int | None] = {
+    "INT_MAX": 2**31 - 1,
+    "LONG_MAX": 2**63 - 1,
+    "INFINITY": None,
 }
 # Hash keys a scan reads here: ``parallel=>1`` runs its points in ``num_cores``
 # forked processes (issue #2261), which :meth:`_Runner._scan` replays.
@@ -276,9 +293,11 @@ def run_protocol(
     ------
     ConversionError
         Before anything runs, if a step cannot be run here: a network-free or PLA
-        run, a run argument such as ``stop_if``, an action that changes results
-        but carries no step (unless ``allow_lossy``), or an argument the protocol
-        holds only approximately (unless ``allow_lossy``). While running, if a
+        run, a run argument such as ``stop_if``, a ``max_sim_steps`` that is not
+        a number of 1 or more or that an ODE run or a scan gives, an action
+        that changes results but carries no step (unless ``allow_lossy``), or an
+        argument the protocol holds only approximately (unless ``allow_lossy``).
+        While running, if a
         step names a parameter or species the model does not have, or resets to
         a state nothing saved, which BNG2.pl refuses too.
     """
@@ -458,6 +477,10 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
             low = str(key).lower()
             if low in _REFUSED_KEYS:
                 problems.append(f"{where}: {_REFUSED_KEYS[low]}, which a replay does not do")
+            elif low == _MAX_SIM_STEPS:
+                why = _max_sim_steps_problem(step, step.extra[key])
+                if why is not None:
+                    problems.append(f"{where}: {why}")
         if step.is_scan:
             problems.extend(f"{where}: {why}" for why in _parallel_problems(step))
         if step.is_scan and not step.scan_parameter:
@@ -487,6 +510,88 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
             ConversionWarning,
             stacklevel=3,
         )
+
+
+def _max_sim_steps(raw: Any) -> int | None:
+    """A ``max_sim_steps`` hash value as :meth:`Simulator.run` takes it: the
+    cap, or ``None`` for run_network's ``INFINITY``, which is no cap.
+
+    BNG2.pl hands the value to ``run_network -M`` as written, which reads the
+    words ``INT_MAX``, ``LONG_MAX`` and ``INFINITY`` and otherwise takes
+    ``floor(atof(value))``: a fraction floored, and 0 or less (text that is not
+    a number, a parameter's name included, reads as 0) for a run that fires
+    nothing. A number is floored as run_network floors it, and taken if it is
+    then 1 or more, as is one of the words; anything else raises
+    ``ValueError`` saying what run_network would make of it (issue #2352)."""
+    if isinstance(raw, str):
+        word = raw.strip()
+        if word in _MAX_SIM_STEPS_WORDS:
+            return _MAX_SIM_STEPS_WORDS[word]
+        # A plain decimal number in ASCII, all of the value: Python's float()
+        # also reads 1_000 and other scripts' digits, which atof does not, and
+        # atof reads the number a value starts with and drops the rest.
+        if not re.fullmatch(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?", word):
+            raise ValueError(
+                f"max_sim_steps=>{raw!r} is not a plain number: run_network does not evaluate "
+                "it in the model, and its atof reads only the number the text starts with (0 "
+                "where there is none, a run that fires nothing), so a replay takes a plain "
+                "number or one of INT_MAX, LONG_MAX and INFINITY only"
+            )
+        value: float = float(word)
+        # The integer it spells, where it spells one: through a float, a cap
+        # past 2**53 would change.
+        raw = int(word) if re.fullmatch(r"[+-]?[0-9]+", word) else value
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"max_sim_steps=>{raw!r} is not a number")
+    given = raw
+    if isinstance(raw, float):
+        if math.isnan(raw):
+            raise ValueError("max_sim_steps=>nan is not a number of steps")
+        if math.isinf(raw):
+            if raw > 0:
+                return None  # past every count, as run_network's INFINITY
+        else:
+            raw = math.floor(raw)  # run_network's floor(atof(value))
+    if raw < 1:
+        raise ValueError(
+            f"max_sim_steps=>{given!r}: run_network floors a cap and fires nothing for 0 "
+            "or less, and bngsim takes a cap of 1 or more only (leave the argument out for "
+            "no cap)"
+        )
+    return min(int(raw), 2**63 - 1)
+
+
+def _max_sim_steps_problem(exp: Experiment, raw: Any) -> str | None:
+    """Why a replay does not run *exp* with its ``max_sim_steps`` (issue
+    #2352), or ``None`` where it does: an SSA or PSA ``simulate`` with a cap
+    :func:`_max_sim_steps` reads."""
+    if exp.is_scan:
+        return (
+            "max_sim_steps ends a run after a number of steps, which a replay does not do "
+            "for the runs of a scan"
+        )
+    method = _method_of(exp)
+    if method == "ode":
+        return (
+            "max_sim_steps ends a run after a number of steps, which a replay does only "
+            "for an SSA or PSA run: run_network caps an ODE run's CVODE steps, which "
+            "bngsim's solver does not take one for one"
+        )
+    if method not in ("ssa", "psa"):
+        return (
+            "max_sim_steps ends a run after a number of steps, which a replay does only "
+            "for an SSA or PSA run"
+        )
+    if exp.output_start is not None:
+        return (
+            "max_sim_steps counts a run's steps from its start, and the part before the "
+            "output start is run apart from the part that is output"
+        )
+    try:
+        _max_sim_steps(raw)
+    except ValueError as e:
+        return str(e)
+    return None
 
 
 def _parallel_of(exp: Experiment) -> bool:
@@ -1277,6 +1382,7 @@ class _Runner:
                 and low not in _OUTPUT_KEYS
                 and low not in _REFUSED_KEYS
                 and low not in _SCAN_KEYS
+                and low != _MAX_SIM_STEPS
             ):
                 warnings.warn(
                     f"{_describe(exp)}: {key} is not an argument this replay reads; it is ignored",
@@ -1329,6 +1435,14 @@ class _Runner:
                 if seed is not None
                 else int(self._seeds.spawn(1)[0].generate_state(1)[0] >> 1)
             )
+            # Issue #2352: the cap on the run's firings, checked before any
+            # step ran (_check_runnable). The run that reaches it ends there,
+            # and the next action starts from that state and time.
+            for key, raw in exp.extra.items():
+                if str(key).lower() == _MAX_SIM_STEPS:
+                    cap = _max_sim_steps(raw)
+                    if cap is not None:
+                        kwargs["max_sim_steps"] = cap
         self._resolve_symbolic()
         # A simulate action runs from the state the protocol left, as BNG2.pl's
         # does, from whatever time it names; the first was asked above (#1701).

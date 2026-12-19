@@ -687,6 +687,21 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
         if method != "compute_all_sensitivities"
         for name in ("sample_times", "times", "t_eval")
     ]
+    # Issue #2352: max_sim_steps is run()'s alone for now. Without a row, the
+    # nearest names a batch call offered were max_steps and max_step, an ODE
+    # solver's bounds.
+    + [
+        ForeignName(
+            f"Simulator.{method}",
+            "max_sim_steps",
+            "",
+            f"{method}() takes no max_sim_steps yet: sim.run(..., max_sim_steps=n) caps the "
+            "reactions one SSA or PSA run fires. max_steps= and max_step= bound an ODE "
+            "solver's steps, not a stochastic run's firings.",
+            "bngsim",
+        )
+        for method in ("run_batch", "run_replicates", "parameter_scan", "bifurcate", "run_until")
+    ]
     # ── Patterns: for the agent guide only ───────────────────────────────
     #
     # Habits whose error cannot name bngsim's call without slowing calls that
