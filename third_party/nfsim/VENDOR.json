@@ -6,12 +6,12 @@
     "upstream_remote": "https://github.com/RuleWorld/nfsim.git",
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
-    "branch_or_ref": "bngsim/vendor",
-    "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
+    "branch_or_ref": "bngsim/vendor-snap",
+    "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T09:19:33+00:00",
+  "imported_at_utc": "2026-12-19T08:13:47+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -384,6 +384,17 @@
         {
           "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
           "summary": "bngsim: start a population no seed species lists at 0"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-population-snapshot",
+      "kind": "local",
+      "status": "SystemSnapshot recorded each molecule's states and bonds but not the count a population-type molecule stands for, and a restore takes the molecule back from its type's pool with the count it had at the restore. So restoring a saved state (bngsim's restore_concentrations(), NFsim's resetConcentrations) left every population where the run had taken it. The snapshot now records the count and the restore sets it. Keep the carry until upstream does the same.",
+      "commits": [
+        {
+          "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
+          "summary": "bngsim: save and restore a population's count with the snapshot"
         }
       ]
     }
