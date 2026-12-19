@@ -12,10 +12,11 @@ its parameters no longer gave, with no warning:
   (fixed by RuleWorld/nfsim#111). BNG writes ``symmetry_factor="1"`` for every zero-order rule, so
   only XML written some other way reaches this.
 * Arrhenius (energy) rules: NFsim's expansion divided every energy by an RT that
-  BioNetGen does not apply and got one-way rules wrong (RuleWorld/nfsim#102).
-  The vendored NFsim carries upstream's fix for that, but still misreads rule and
-  energy-pattern contexts (RuleWorld/nfsim#183), so the rules stay refused by
-  name, and so is a rate-law type NFsim does not implement: it dropped a Hill rule.
+  BioNetGen does not apply and got one-way rules wrong (RuleWorld/nfsim#102),
+  and misread rule and energy-pattern contexts (RuleWorld/nfsim#183). NFsim
+  v2.0.2 fixes both, and the rules run (``test_nfsim_arrhenius.py`` checks them
+  against the network). A rate-law type NFsim does not implement is refused by
+  name: it dropped a Hill rule.
 * A function NFsim cannot build -- a local-function rate law reading both
   reactants, a local function reading a Species observable or taking two
   arguments, a function calling a function and reading an observable -- made
@@ -47,7 +48,6 @@ import bngsim
 import numpy as np
 import pytest
 from bngsim import ModelError, SimulationError
-from bngsim import _network_free_checks as checks
 from bngsim._network_free_checks import arrhenius_rules, nfsim_unimplemented_rate_laws
 
 pytestmark = pytest.mark.skipif(
@@ -250,38 +250,30 @@ def test_a_post_init_kp_runs_as_kp_written_into_the_xml(request, tmp_path, fixtu
     assert abs(post[-1] - mean[-1]) < 5 * np.sqrt(var[-1])
 
 
-# ─── Arrhenius: refused on NFsim by name ─────────────────────────────────────
+# ─── Arrhenius: runs on NFsim ───────────────────────────────────────────────
 
 
-@pytest.fixture
-def arrhenius_xml(data_dir: Path) -> Path:
-    """Two reversible Arrhenius binding rules and a cooperativity energy pattern."""
-    return data_dir / "nfsim" / "energy_arrhenius.xml"
-
-
-_REFUSAL = (
-    r"Arrhenius \(energy-based\) rate laws: "
-    r"rules '_R1', '_reverse__R1', '_R2', '_reverse__R2'.*"
-    r"NFsim's expansion of energy rules gives rates BioNetGen does not.*"
-    r"after initialize\(\)\. method='rm' runs most energy rules"
-)
-
-
-def test_the_session_refuses_an_arrhenius_model(arrhenius_xml):
-    with pytest.raises(ModelError, match=_REFUSAL):
-        bngsim.NfsimSession(str(arrhenius_xml))
-
-
-def test_the_simulator_refuses_an_arrhenius_model(arrhenius_xml, simple_decay_net):
+def test_the_session_and_the_simulator_run_an_arrhenius_model(data_dir: Path, simple_decay_net):
+    """Two reversible Arrhenius binding rules and a cooperativity energy
+    pattern run through both entry points, seed for seed alike. bngsim refused
+    them by name on NFsim before v2.0.2."""
+    xml = data_dir / "nfsim" / "energy_arrhenius.xml"
     m = bngsim.Model.from_net(str(simple_decay_net))
-    with pytest.raises(ModelError, match=_REFUSAL):
-        bngsim.Simulator(m, method="nf", xml_path=str(arrhenius_xml))
+    run = bngsim.Simulator(m, method="nf", xml_path=str(xml)).run(
+        t_span=(0, 10), n_points=11, seed=7
+    )
+    with bngsim.NfsimSession(str(xml)) as s:
+        s.initialize(seed=7)
+        session = s.simulate(0.0, 10.0, n_points=11)
+    for name in ("AB", "BC"):
+        np.testing.assert_array_equal(
+            np.asarray(run.observables[name]), np.asarray(session.observables[name])
+        )
+        assert 0 < session.observables[name][-1] < 100
 
 
-def test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does(
-    monkeypatch, data_dir: Path
-):
-    """With the refusal lifted, NFsim keeps ``A(s~0).B``, which the rule
+def test_nfsim_reads_these_contexts_as_bng_does(data_dir: Path):
+    """NFsim keeps ``A(s~0).B``, which the rule
     ``A(b!1,s~1).B(a!1) -> A(b,s~1) + B(a)`` never matches, and the chain
     ``A.B``, which ``A(x!1).B(y!1) -> A(x).B(y)`` must leave one complex, at
     1000, and opens the ring ``A.B.C`` at k, as BioNetGen does. A set_param of
@@ -291,7 +283,6 @@ def test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does(
     and ran the same seed for seed after the write (RuleWorld/nfsim#183, fixed
     in v2.0.2). When this fails, a refresh has brought one of those faults
     back."""
-    monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
     n, t_end, seeds = 1000, 2.0, range(1, 6)
     k = math.exp(-(0.2 + 0.35 * 2))  # exp(-(Ea0 + phi*dG)), the bond energy only
     left = n * math.exp(-k * t_end)
@@ -332,9 +323,9 @@ def test_with_the_refusal_lifted_nfsim_reads_these_contexts_as_bng_does(
 @pytest.mark.parametrize("block_same_complex_binding", [True, False])
 @pytest.mark.parametrize("name", ["ring_two_bonds", "ring_two_bonds_context"])
 def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
-    monkeypatch, data_dir: Path, name: str, block_same_complex_binding: bool
+    data_dir: Path, name: str, block_same_complex_binding: bool
 ):
-    """With the refusal lifted, the reverse half of A(b) + B(a) <-> A(b!1).B(a!1)
+    """The reverse half of A(b) + B(a) <-> A(b!1).B(a!1)
     breaks b only where that leaves A and B in two complexes, so a dimer also
     joined by c is never opened, and Ring stays 100 at every sample, as on
     BNG2's network. NFsim's loader built the reverse half without that check
@@ -344,7 +335,6 @@ def test_the_reverse_half_of_an_arrhenius_rule_leaves_a_ring_closed(
     the rule down the other. A refresh that loses either fails here. The rule
     does fire: the dimers joined by b alone come apart, so ABb falls from 200
     toward the network's 190.5."""
-    monkeypatch.setattr(checks, "arrhenius_rules", lambda _: [])
     xml = data_dir / "nfsim" / "arrhenius" / f"{name}.xml"
     for seed in (1, 2, 3):
         with bngsim.NfsimSession(

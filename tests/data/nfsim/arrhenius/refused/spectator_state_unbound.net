@@ -1,0 +1,46 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 Ea0                   2  # Constant
+    2 phi                   0.4  # Constant
+    3 G1                    3  # Constant
+    4 kf                    0.01  # Constant
+    5 kr                    1  # Constant
+    6 __R1_local1           exp((-(Ea0+(phi*G1))))  # ConstantExpression
+    7 __reverse__R1_local1  exp((-(Ea0+((1-phi)*(-G1)))))  # ConstantExpression
+end parameters
+begin species
+    1 A(b,c) 300
+    2 B(a) 300
+    3 C(a,y~P) 300
+    4 S(p) 300
+    5 A(b,c!1).C(a!1,y~P) 0
+    6 C(a,y~P!1).S(p!1) 0
+    7 A(b!1,c!2).B(a!1).C(a!2,y~P) 0
+    8 A(b,c!1).C(a!1,y~P!2).S(p!2) 0
+    9 A(b!1,c).B(a!1) 0
+   10 A(b!1,c!2).B(a!1).C(a!2,y~P!3).S(p!3) 0
+end species
+begin reactions
+    1 1,3 5 kf #_R2
+    2 3,4 6 kf #_R3
+    3 2,5 7 __R1_local1 #_R1
+    4 1,6 8 kf #_R2
+    5 5 1,3 kr #_reverse__R2
+    6 4,5 8 kf #_R3
+    7 6 3,4 kr #_reverse__R3
+    8 7 2,5 __reverse__R1_local1 #_reverse__R1
+    9 7 3,9 kr #_reverse__R2
+   10 8 1,6 kr #_reverse__R2
+   11 4,7 10 kf #_R3
+   12 8 4,5 kr #_reverse__R3
+   13 3,9 7 kf #_R2
+   14 6,9 10 kf #_R2
+   15 10 6,9 kr #_reverse__R2
+   16 10 4,7 kr #_reverse__R3
+end reactions
+begin groups
+    1 AB                   7,9,10
+    2 AC                   5,7,8,10
+    3 CS                   6,8,10
+    4 ABCS                 10
+end groups

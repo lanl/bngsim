@@ -1,0 +1,27 @@
+# Arrhenius binding of two molecules of one type, A(a)+A(a) <-> A(a!1).A(a!1),
+# with the dimer's energy in a pattern of its own.
+begin model
+begin parameters
+  Ea0 0.3
+  phi 0.4
+  G1 -2
+end parameters
+begin molecule types
+  A(a)
+end molecule types
+begin seed species
+  A(a) 200
+end seed species
+begin energy patterns
+  A(a!1).A(a!1) G1
+end energy patterns
+begin observables
+  Molecules Dimer A(a!1).A(a!1)
+  Molecules Free A(a)
+end observables
+begin reaction rules
+  A(a) + A(a) <-> A(a!1).A(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

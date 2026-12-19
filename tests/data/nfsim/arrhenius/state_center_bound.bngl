@@ -1,0 +1,39 @@
+# A(y~P) holds only while y is free. The Arrhenius rule changes y while y is
+# bound to S, so BioNetGen never counts A(y~P) for it. The 2.0.2 expansion
+# dropped the unbound condition on the changing site and counted the pattern
+# anyway (z = 115 against network SSA over 300 seeds); it now keeps the
+# condition (bngsim/carry-state-change-unbound-condition).
+begin model
+begin parameters
+  Ea0 0.5
+  phi 0.4
+  G1 0.5
+  G2 -2
+  kf 0.01
+  kr 1
+end parameters
+begin molecule types
+  A(y~0~P)
+  S(p)
+end molecule types
+begin seed species
+  A(y~0) 400
+  S(p) 300
+end seed species
+begin energy patterns
+  A(y~P!1).S(p!1) G1
+  A(y~P) G2
+end energy patterns
+begin observables
+  Molecules AS A(y!1).S(p!1)
+  Molecules APfree A(y~P)
+  Molecules APbound A(y~P!+)
+end observables
+begin reaction rules
+  A(y~0!1).S(p!1) <-> A(y~P!1).S(p!1) Arrhenius(phi,Ea0)
+  A(y) + S(p) <-> A(y!1).S(p!1) kf, kr
+  A(y~0) <-> A(y~P) 0.2, 0.2
+end reaction rules
+end model
+generate_network({overwrite=>1,max_iter=>8})
+writeXML()

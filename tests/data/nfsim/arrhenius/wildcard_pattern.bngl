@@ -1,0 +1,36 @@
+# An energy pattern of one molecule with two wildcard bonds, A(b!+,c!+): its
+# count changes when either rule binds, and NFsim's expansion counts it, as
+# BNG2 does. Beside it, a dot-joined pattern is refused (refused/).
+begin model
+begin parameters
+  Ea0 0.2
+  phi 0.5
+  G_AB -1.5
+  G_wild -1
+  G_dot 0.7
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+  C(a) 60
+end seed species
+begin energy patterns
+  A(b!+,c!+) G_wild
+end energy patterns
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c!1).C(a!1)
+  Molecules ABC A(b!1,c!2).B(a!1).C(a!2)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+  A(c) + C(a) <-> A(c!1).C(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

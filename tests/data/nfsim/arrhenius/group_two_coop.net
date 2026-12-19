@@ -1,0 +1,38 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 Ea0                   0  # Constant
+    2 phi                   0.5  # Constant
+    3 G_BC                  0  # Constant
+    4 G_DC                  0  # Constant
+    5 G_coop                -60  # Constant
+    6 G_DE                  -1  # Constant
+    7 __R1_local1           exp((-(Ea0+(phi*(G_BC+G_coop)))))  # ConstantExpression
+    8 __R2_local1           exp((-(Ea0+(phi*(G_DC+G_DE)))))  # ConstantExpression
+    9 __R2_local2           exp((-(Ea0+(phi*G_DC))))  # ConstantExpression
+   10 __reverse__R1_local1  exp((-(Ea0+((1-phi)*((-G_BC)+(-G_coop))))))  # ConstantExpression
+   11 __reverse__R2_local1  exp((-(Ea0+((1-phi)*((-G_DC)+(-G_DE))))))  # ConstantExpression
+   12 __reverse__R2_local2  exp((-(Ea0+((1-phi)*(-G_DC)))))  # ConstantExpression
+end parameters
+begin species
+    1 A(b!1).B(a!1,c) 1000
+    2 D(c,e!1).E(d!1) 50
+    3 D(c,e) 50
+    4 C(b) 1500
+    5 A(b!1).B(a!1,c!2).C(b!2) 0
+    6 C(b!1).D(c!1,e!2).E(d!2) 0
+    7 C(b!1).D(c!1,e) 0
+end species
+begin reactions
+    1 1,4 5 __R1_local1 #_R1
+    2 2,4 6 __R2_local1 #_R2
+    3 3,4 7 __R2_local2 #_R2
+    4 5 1,4 __reverse__R1_local1 #_reverse__R1
+    5 6 2,4 __reverse__R2_local1 #_reverse__R2
+    6 7 3,4 __reverse__R2_local2 #_reverse__R2
+end reactions
+begin groups
+    1 BC                   5
+    2 DC                   6,7
+    3 EDC                  6
+    4 FreeC                4
+end groups

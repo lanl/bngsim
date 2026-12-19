@@ -748,6 +748,118 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-compact-coefficient-resum",
+        "kind": "local",
+        "status": (
+            "DirectSelector sums its total propensity afresh once the running total falls "
+            "below 2^-10 of its peak, goes below 0, or has taken 4096 updates "
+            "(bngsim/carry-exact-total-propensity), but it left the compact partner-pool "
+            "coefficient sums running. Those are added, times the change in a pool's size, to "
+            "the total, so their drift went back into a total the resum had just made exact. "
+            "The resum now rebuilds them from the coefficients. Only a model whose every "
+            "reaction is a compact energy reaction keeps them. Keep the carry until upstream "
+            "takes it with bngsim/carry-exact-total-propensity."
+        ),
+        "commits": [
+            {
+                "commit": "451294b83b84e3318f6c6f4b445e107eded8b77f",
+                "summary": (
+                    "bngsim: rebuild the compact partner-pool coefficient sums when the total "
+                    "is summed afresh"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-reactant-tree-resum",
+        "kind": "local",
+        "status": (
+            "A ReactantTree keeps its total and left sums as running sums. After a large "
+            "total falls, what is left carries the rounding of the largest totals the sums "
+            "held. Energy rules with a strong cooperativity give rate factors e^50 apart, and "
+            "the small ones were lost: a lone partner never bound, or a pick walked into an "
+            "empty leaf and the process crashed. The tree now bounds its rounding by the sum "
+            "of the totals its updates left and sums itself afresh from its leaves once the "
+            "bound reaches 2^-32 of the total, and after it grows. A total of exactly zero "
+            "with every leaf zero is left alone, so a tree that empties and refills is not "
+            "summed afresh at each emptying. Keep the carry until upstream takes it."
+        ),
+        "commits": [
+            {
+                "commit": "2d8a9f13735fa299152916e4305bead838418c4e",
+                "summary": (
+                    "bngsim: sum a reactant tree afresh when its rounding could reach 2^-32 of "
+                    "its total"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-refuse-unjoined-energy-pattern",
+        "kind": "local",
+        "status": (
+            "An energy pattern whose molecules its bonds do not join, such as B().C(), "
+            "matches wherever its molecules share a complex, so a binding or unbinding "
+            "changes its count whether or not it names the sites that bind. The 2.0.2 "
+            "expansion picks the patterns a binding rule sees by the sites they name and left "
+            "such a pattern out of the energy change: with B().C() at 0.7 the rates were wrong "
+            "with no error (a z score of 44 against network SSA). Such a pattern is now "
+            "refused at load for every binding rule, as multi-hop patterns are. Keep the "
+            "carry until upstream either takes it or counts the pattern."
+        ),
+        "commits": [
+            {
+                "commit": "6f6fed5942088e9806cf71ca53a6c2914a93f817",
+                "summary": (
+                    "bngsim: refuse an energy pattern whose molecules its bonds do not join, "
+                    "for a binding rule"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-state-change-unbound-condition",
+        "kind": "local",
+        "status": (
+            "An energy pattern A(y~P) holds only while y is free. For a state-change rule on "
+            "y, the 2.0.2 expansion kept the bond condition on the changing site and dropped "
+            "the unbound one, so a rule that changes y while y is bound counted the pattern "
+            "anyway (a z score of 115 against network SSA). The unbound condition is now "
+            "kept. Keep the carry until upstream takes it."
+        ),
+        "commits": [
+            {
+                "commit": "16dfb7b9c2f7ccf1fff0128f47044f4a0acd973a",
+                "summary": (
+                    "bngsim: keep the unbound condition on a state-change site an energy "
+                    "pattern writes unbound"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-refuse-miscounted-energy-shapes",
+        "kind": "local",
+        "status": (
+            "Four Arrhenius shapes ran on the 2.0.2 expansion with a wrong rate and no "
+            "error: a binding of one site of one type to itself whose patterns give it a "
+            "context (mirrored variants doubled the rate; z scores up to 107 against network "
+            "SSA), the same binding where the type has that site more than once (about 1.5 "
+            "times the rate; up to 65), a site with a state written unbound on a molecule "
+            "next to the reaction center where the model can bind it (the expansion dropped "
+            '"unbound"; up to 90), and a pattern that writes the binding site both bound and '
+            "free or !+ (one embedding left out; up to 125). "
+            "Each is now refused at load with its reason. Keep the carry until upstream "
+            "takes it or counts these shapes."
+        ),
+        "commits": [
+            {
+                "commit": "f2aafa910c5d5292ca6267fd9a9990747412ed7e",
+                "summary": "bngsim: refuse four Arrhenius shapes the energy expansion counts wrong",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

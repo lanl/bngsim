@@ -1,0 +1,35 @@
+# NFsim refuses at load (bngsim/carry-refuse-miscounted-energy-shapes): B has
+# two sites named a, and the pattern A(b!1).B(a!1,a) writes one with the bond
+# the rule makes and the other free. When A binds the second a, the pattern
+# loses its match through the free a; the expansion tried only the bonded
+# one, so the energy change was G1 where BioNetGen has G1 - G2 (z = 125).
+begin model
+begin parameters
+  Ea0 2
+  phi 0.4
+  G1 4
+  G2 -1.5
+end parameters
+begin molecule types
+  A(b)
+  B(a,a)
+end molecule types
+begin seed species
+  A(b) 500
+  B(a,a) 300
+end seed species
+begin energy patterns
+  A(b!1).B(a!1) G1
+  A(b!1).B(a!1,a) G2
+end energy patterns
+begin observables
+  Molecules Bound A(b!1).B(a!1)
+  Species B2 B(a!+,a!+)
+  Molecules FreeA A(b)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

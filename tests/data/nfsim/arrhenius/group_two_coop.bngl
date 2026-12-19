@@ -1,0 +1,47 @@
+# Two cooperative binding rules, B(c)+C(b) and D(c)+C(b), share the pool of
+# free C, so NFsim's sparse selector groups them. B bound to A binds C e^30
+# times faster than a lone B (G_coop = -60). The group's coefficient sum was a
+# running sum the total's resum left alone
+# (bngsim/carry-compact-coefficient-resum): on this model 44 of 4,403 steps had
+# the total propensity more than 0.1% off, the worst 54%.
+begin model
+begin parameters
+  Ea0 0
+  phi 0.5
+  G_BC 0
+  G_DC 0
+  G_coop -60
+  G_DE -1
+end parameters
+begin molecule types
+  A(b)
+  B(a,c)
+  C(b)
+  D(c,e)
+  E(d)
+end molecule types
+begin seed species
+  A(b!1).B(a!1,c) 1000
+  E(d!1).D(e!1,c) 50
+  D(c,e) 50
+  C(b) 1500
+end seed species
+begin energy patterns
+  B(c!1).C(b!1) G_BC
+  A(b!1).B(a!1,c!2).C(b!2) G_coop
+  D(c!1).C(b!1) G_DC
+  E(d!1).D(e!1,c!2).C(b!2) G_DE
+end energy patterns
+begin observables
+  Molecules BC B(c!1).C(b!1)
+  Molecules DC D(c!1).C(b!1)
+  Molecules EDC E(d!1).D(e!1,c!2).C(b!2)
+  Molecules FreeC C(b)
+end observables
+begin reaction rules
+  B(c) + C(b) <-> B(c!1).C(b!1) Arrhenius(phi,Ea0)
+  D(c) + C(b) <-> D(c!1).C(b!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

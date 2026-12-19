@@ -3407,6 +3407,23 @@ bool NFinput::initReactionRulePermutation(
 							TiXmlElement *pRPs = pRxnRule->FirstChildElement("ListOfReactantPatterns");
 							if (!pRPs) return true;
 
+							// bngsim: whether the model can ever bind a site, built on
+							// first use (see sitesThatCanBind()); a model element that
+							// cannot be found counts every site as one that can bind.
+							std::set<std::pair<string, string> > canBindSites;
+							bool canBindKnown = false, modelFound = false;
+							auto siteCanBind = [&](const string &molName, const string &compName) {
+								if (!canBindKnown) {
+									TiXmlNode *list = pRxnRule->Parent();
+									TiXmlNode *model = list ? list->Parent() : nullptr;
+									TiXmlElement *pModelEl = model ? model->ToElement() : nullptr;
+									modelFound = pModelEl != nullptr;
+									if (modelFound) canBindSites = NFinput::sitesThatCanBind(pModelEl);
+									canBindKnown = true;
+								}
+								return !modelFound || canBindSites.count(make_pair(molName, compName)) != 0;
+							};
+
 							struct XmlCompRec {
 								string id;
 								string name;
@@ -3516,6 +3533,19 @@ bool NFinput::initReactionRulePermutation(
 									if (cr.numBonds == "+" || (cr.numBonds == "0" && cr.state.empty())) {
 										cerr << "Arrhenius rule " << rxnName
 										     << " has bond/unbound constraint on spectator molecule unsupported by expansion." << endl;
+										return false;
+									}
+									// bngsim: C(a!1,y~P) asks for y in state P and free;
+									// a spectator's sites reach the expanded rule only as
+									// partner states, which drop "free".  At a site nothing
+									// can bind, "free" always holds and there is nothing to drop.
+									if (cr.numBonds == "0" && siteCanBind(allMols[mIdx].name, cr.name)) {
+										cerr << "Arrhenius rule " << rxnName
+										     << " writes site " << allMols[mIdx].name << "." << cr.name
+										     << " of a spectator molecule with a state and unbound; the"
+										     << " expansion can keep the state but not the unbound"
+										     << " requirement (write " << cr.name << "~" << cr.state
+										     << "!? if a bond there does not matter)." << endl;
 										return false;
 									}
 								}

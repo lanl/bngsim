@@ -1,0 +1,39 @@
+# NFsim refuses at load (bngsim/carry-refuse-unjoined-energy-pattern): B().C()
+# matches wherever B and C share a complex, so binding C to an A that holds B
+# changes its count, but the expansion picks the patterns a binding rule sees
+# by the sites they name and left it out: NFsim settled away from the network
+# (z = 44 over 1,000 seeds) with no error. This rule takes the materialized
+# expansion.
+begin model
+begin parameters
+  Ea0 0.2
+  phi 0.5
+  G_AB -1.5
+  G_wild -1
+  G_dot 0.7
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a)
+end molecule types
+begin seed species
+  A(b,c) 100
+  B(a) 100
+  C(a) 60
+end seed species
+begin energy patterns
+  B().C() G_dot
+end energy patterns
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c!1).C(a!1)
+  Molecules ABC A(b!1,c!2).B(a!1).C(a!2)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+  A(c) + C(a) <-> A(c!1).C(a!1) Arrhenius(phi,Ea0)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

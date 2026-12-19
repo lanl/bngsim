@@ -1,0 +1,44 @@
+# NFsim refuses at load (bngsim/carry-refuse-miscounted-energy-shapes): in
+# A(b!1,c!2).B(a!1).C(a!2,y~P), y is in state P and free, and C sits next to
+# the A-B bond the rule makes. The expansion kept the state and dropped "free",
+# so it counted the pattern while S held C.y (z = 70 over 300 seeds). See
+# ../neighbor_state_any_bond for y~P!?, which runs.
+begin model
+begin parameters
+  Ea0 2
+  phi 0.4
+  G1 5
+  G2 -3
+  kf 0.01
+  kr 1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a,y~0~P)
+  S(p)
+end molecule types
+begin seed species
+  A(b,c) 300
+  B(a) 300
+  C(a,y~P) 300
+  S(p) 300
+end seed species
+begin energy patterns
+  A(b!1).B(a!1) G1
+  A(b!1,c!2).B(a!1).C(a!2,y~P) G2
+end energy patterns
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c!1).C(a!1)
+  Molecules CS C(y!1).S(p!1)
+  Molecules ABCS A(b!+,c!1).C(a!1,y!+)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+  A(c) + C(a) <-> A(c!1).C(a!1) kf, kr
+  C(y~P) + S(p) <-> C(y~P!1).S(p!1) kf, kr
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

@@ -1,0 +1,46 @@
+# Control for a refusal: refused/neighbor_state_unbound writes C(a!2,y~P), y in
+# state P and free, which the expansion cannot keep on a molecule next to the
+# reaction center. Written y~P!?, the pattern asks for the state alone; NFsim
+# runs it and agrees with the network although another rule binds C.y. Half
+# the C start in y~0, which the pattern does not count, so the state matters.
+begin model
+begin parameters
+  Ea0 2
+  phi 0.4
+  G1 5
+  G2 -3
+  kf 0.01
+  kr 1
+end parameters
+begin molecule types
+  A(b,c)
+  B(a)
+  C(a,y~0~P)
+  S(p)
+end molecule types
+begin seed species
+  A(b,c) 300
+  B(a) 300
+  C(a,y~0) 150
+  C(a,y~P) 150
+  S(p) 300
+end seed species
+begin energy patterns
+  A(b!1).B(a!1) G1
+  A(b!1,c!2).B(a!1).C(a!2,y~P!?) G2
+end energy patterns
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules AC A(c!1).C(a!1)
+  Molecules CS C(y!1).S(p!1)
+  Molecules ABCS A(b!+,c!1).C(a!1,y!+)
+  Molecules ABCP A(b!+,c!1).C(a!1,y~P!?)
+end observables
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(phi,Ea0)
+  A(c) + C(a) <-> A(c!1).C(a!1) kf, kr
+  C(y~P) + S(p) <-> C(y~P!1).S(p!1) kf, kr
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

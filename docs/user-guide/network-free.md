@@ -103,7 +103,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | Compartments | refused (below) | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
-| `Arrhenius` (energy) rate law | refused (below) | runs, with limits (below) |
+| `Arrhenius` (energy) rate law | runs, with limits (below) | runs, with limits (below) |
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
@@ -130,14 +130,8 @@ gives synthesis into two compartments one compartment's volume, where BioNetGen
 applies none. Simulate a compartment model's generated network with
 `method="ode"` or `method="ssa"`.
 
-NFsim refuses an `Arrhenius` rule because its expansion of energy rules gives
-rates BioNetGen does not, with no error. It drops a rule's own reactant context,
-and fires a ring-opening rule where it splits a complex instead. In an energy
-pattern it ignores a free site or the partner's type, drops a pattern that names
-a state, and counts no energy on a molecule with two sites of one name. Even a
-plain cooperativity model settles at the wrong equilibrium, and a `set_param` of
-`phi`, `Ea0` or an energy after `initialize()` changes no rate.
-RuleMonkey runs most energy rules at BioNetGen's rates (below).
+Both engines run most `Arrhenius` (energy) rules at BioNetGen's rates; see
+[Arrhenius (energy) rules](#arrhenius-energy-rules) below for what each refuses.
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
@@ -214,15 +208,79 @@ when it does: by the run, with a `bngsim.SimulationError`, or by the
 The error names the rule, the value and the time. NFsim refuses a negative rate
 law without an argument the same way.
 
-### Arrhenius (energy) rules on RuleMonkey
+### Arrhenius (energy) rules
 
-RuleMonkey gives an energy rule BioNetGen's rate, `exp(-(Ea0 + phi*dG))`, where
+Both engines give an energy rule BioNetGen's rate, `exp(-(Ea0 + phi*dG))`, where
 `dG` is the free-energy change of the reaction the rule writes, and `1-phi` for
 the reverse half of a reversible rule. Energies are in units of RT. There is no
 RT in the formula, and a parameter named `RT` is an ordinary parameter. A model
 in kJ/mol divides by its own `RT` where it uses it.
 
-RuleMonkey runs an energy rule that makes one bond between two reactant
+**NFsim** expands each energy rule into conventional rules when it reads the
+XML, one for each combination of the energy patterns around the bond or state
+the rule changes. It runs a rule that makes or breaks one bond, or changes one
+state. That includes a rule that binds two molecules of one type at a site the
+type has once, when no energy pattern gives the binding a context, and a ring
+closure written with only the
+new bond, such as `A(y).B(y) <-> A(y!1).B(y!1)`. A `set_param` of `phi`, `Ea0`
+or an energy changes the rates, after `initialize()` too.
+
+It refuses, when the run starts, naming the rule or the energy pattern and the
+reason, an energy rule that:
+
+- adds or deletes a molecule;
+- makes or breaks more than one bond, makes or breaks a bond and changes a
+  state, or changes two states;
+- closes a ring whose other bonds it writes;
+- is reversible and has include or exclude constraints (the reverse half would
+  need them on its products, which NFsim does not enforce);
+- has a reactant molecule that no bond joins to what it changes, such as `E()`
+  in `E() + A(s~0) <-> E() + A(s~1)`, or a context more than one bond from what
+  it changes;
+- joins or separates two molecules of one type at the same site, such as
+  `A(a) + A(a)`, when an energy pattern gives the binding a context, or when
+  the type has that site more than once, such as `A(a,a) + A(a,a)`, or
+  `A(a) + A(a)` with molecule type `A(a,a)`, even if the copies differ in
+  state or the rule only unbinds;
+- writes a state, free, or a bond on a site its molecule type has more than
+  once where NFsim cannot tell which copy it names, such as the free `t` in
+  `A(h,t,t) + A(h,t,t) -> A(h!1,t,t).A(h,t!1,t)` (the message says
+  "ambiguous symmetric context");
+- writes a site free, with or without a state, or bound to anything, on a
+  molecule next to what it changes, such as `y~P` in
+  `A(b,c!1).C(a!1,y~P) + B(a)` where another rule binds `C.y`. A site written
+  with a state that the model never binds runs (below).
+
+It refuses, in the same way, an energy pattern that an energy rule sees and
+that:
+
+- has a molecule more than one bond from the bond or state the rule changes,
+  or a ring;
+- writes a site free, with or without a state, or bound to anything, on a
+  molecule next to what the rule changes, at a site the model can bind;
+- writes the site the rule binds or unbinds twice, once with the rule's bond
+  and once free or bound to anything, such as `B(a!1,a)` for a rule that binds
+  `B.a`.
+
+It refuses an energy rule or an energy pattern that writes a state on a site
+its molecule type has more than once, on a molecule next to what the rule
+changes, such as `B(a!1,s~1!?)` or `C(a!1,y~P,y~P)` where the type has two
+sites of that name (the message says the context cannot be put on the
+reactant templates).
+
+And it refuses an energy pattern whose molecules are joined only by `.`, such
+as `B().C()`, in a model with any energy rule that makes or breaks a bond,
+whatever molecules the pattern names.
+
+In BioNetGen, `C(y~P)` asks for `y` in state `P` and free. To ask for the state
+alone, write `C(y~P!?)`; NFsim runs that form next to the reaction center. On
+a site the model never binds, such as a phosphorylation site that no rule
+binds and that no seed species, observable or energy pattern writes bound,
+"free" always holds, so NFsim drops it and runs `y~P` as written. The
+message names an energy pattern by its id in the XML: `EP1` is the first in the
+energy patterns block.
+
+**RuleMonkey** runs an energy rule that makes one bond between two reactant
 patterns, or breaks one within one, between molecules of two types, and does
 nothing else. Where it can, it expands the rule at load. Elsewhere it computes
 `dG` at each firing, as BioNetGen's network does per reaction, which costs more
@@ -239,8 +297,9 @@ It refuses, naming the rule and the reason, an energy rule that:
 
 BioNetGen writes the reverse half of a reversible rule `X` as `_reverse_X`. So
 two one-way rules named `X` and `_reverse_X`, mirror images with the same `phi`
-and `Ea0`, read as one reversible rule, and RuleMonkey gives the second `1-phi`
-where BioNetGen gives it `phi`.
+and `Ea0`, read as one reversible rule, and RuleMonkey and NFsim give the second
+`1-phi` where BioNetGen gives it `phi`. The XML BioNetGen writes is the same for
+both, so neither engine can tell them apart: do not name a rule `_reverse_X`.
 
 ## Rate laws that read `time()`
 

@@ -68,8 +68,9 @@ SEED = 1
 # a population nothing seeds or makes and for one that pairs with itself, which
 # run. 143 of 199 with the three fixtures for a reactant a rule does not change
 # under block_same_complex_binding=False, which run. 144 of 200 with
-# whole_complex_deletion_untracked, which runs.
-FIXTURES_THAT_RUN = 144
+# whole_complex_deletion_untracked, which runs. 145 of 200 with Arrhenius rules
+# run on NFsim: energy_arrhenius runs.
+FIXTURES_THAT_RUN = 145
 
 
 def _observables(result) -> np.ndarray:

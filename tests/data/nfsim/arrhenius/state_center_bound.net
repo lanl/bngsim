@@ -1,0 +1,35 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 Ea0                   0.5  # Constant
+    2 phi                   0.4  # Constant
+    3 G1                    0.5  # Constant
+    4 G2                    -2  # Constant
+    5 kf                    0.01  # Constant
+    6 kr                    1  # Constant
+    7 _rateLaw1             0.2  # Constant
+    8 _rateLaw2             0.2  # Constant
+    9 __R1_local1           exp((-(Ea0+(phi*G1))))  # ConstantExpression
+   10 __reverse__R1_local1  exp((-(Ea0+((1-phi)*(-G1)))))  # ConstantExpression
+end parameters
+begin species
+    1 A(y~0) 400
+    2 S(p) 300
+    3 A(y~0!1).S(p!1) 0
+    4 A(y~P) 0
+    5 A(y~P!1).S(p!1) 0
+end species
+begin reactions
+    1 1,2 3 kf #_R2
+    2 1 4 _rateLaw1 #_R3
+    3 3 5 __R1_local1 #_R1
+    4 2,4 5 kf #_R2
+    5 3 1,2 kr #_reverse__R2
+    6 4 1 _rateLaw2 #_reverse__R3
+    7 5 3 __reverse__R1_local1 #_reverse__R1
+    8 5 2,4 kr #_reverse__R2
+end reactions
+begin groups
+    1 AS                   3,5
+    2 APfree               4
+    3 APbound              5
+end groups

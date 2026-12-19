@@ -1,7 +1,7 @@
 From 00b834a718361a36446f3b66ed05e28ed6084169 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 23:42:04 -0700
-Subject: [PATCH 18/36] bngsim: refresh local functions only when a count they
+Subject: [PATCH 18/41] bngsim: refresh local functions only when a count they
  read changes
 
 ruleworld/nfsim#104's fix marks the cached values of local functions

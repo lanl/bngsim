@@ -1,0 +1,52 @@
+From 451294b83b84e3318f6c6f4b445e107eded8b77f Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Sat, 19 Dec 2026 02:52:46 -0700
+Subject: [PATCH 37/41] bngsim: rebuild the compact partner-pool coefficient
+ sums when the total is summed afresh
+
+DirectSelector::resumAtotFromCache() sums Atot and the block sums afresh from the propensities it holds, once the running total has fallen far below its peak, gone below 0, or taken 4096 updates. The coefficient sums of each compact partner-pool group are running sums too, and applyCompactPoolGroupSize() adds them, times the change in a pool's size, to Atot and the block sums. So a drift in them went back into a total the resum had just made exact. The resum now rebuilds them from the coefficients, as refactorPropensities() does. Only the sparse selection path keeps these sums: a model whose every reaction is a compact energy reaction.
+---
+ .../reactionSelector/directSelector.cpp       | 27 +++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/src/NFcore/reactionSelector/directSelector.cpp b/src/NFcore/reactionSelector/directSelector.cpp
+index a97e5722..e3332522 100644
+--- a/src/NFcore/reactionSelector/directSelector.cpp
++++ b/src/NFcore/reactionSelector/directSelector.cpp
+@@ -288,6 +288,33 @@ double DirectSelector::refactorPropensities()
+  * refactorPropensities(), this does not ask any reaction to recompute. */
+ double DirectSelector::resumAtotFromCache()
+ {
++	/* The compact partner-pool coefficient sums are running sums too
++	 * (new - old in update() and updateBatch()), and
++	 * applyCompactPoolGroupSize() adds them, times the change in a pool's
++	 * size, to Atot and the block sums.  Rebuild them from the
++	 * coefficients, as refactorPropensities() does, or their drift goes
++	 * back into the total this is about to make exact. */
++	if (sparseSelectionSafe) {
++		for (vector<CompactPoolSelectionGroup>::iterator it =
++				compactPoolSelectionGroups.begin();
++				it != compactPoolSelectionGroups.end(); ++it) {
++			it->totalCoefficient = 0.0;
++			std::fill(it->blockCoefficients.begin(),
++					it->blockCoefficients.end(), 0.0);
++		}
++		for (int r = 0; r < n_reactions; r++) {
++			int groupIndex = compactPoolGroupByReaction[
++					static_cast<std::size_t>(r)];
++			if (groupIndex < 0) continue;
++			double coefficient =
++					compactPoolCoefficients[static_cast<std::size_t>(r)];
++			CompactPoolSelectionGroup &group = compactPoolSelectionGroups[
++					static_cast<std::size_t>(groupIndex)];
++			group.totalCoefficient += coefficient;
++			group.blockCoefficients[static_cast<std::size_t>(r) /
++					selectionBlockSize] += coefficient;
++		}
++	}
+ 	Atot = 0;
+ 	std::fill(selectionBlockPropensities.begin(),
+ 			selectionBlockPropensities.end(), 0.0);
+-- 
+2.54.0 (Apple Git-157)
+
