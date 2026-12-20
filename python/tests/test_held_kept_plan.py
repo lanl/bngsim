@@ -1,0 +1,265 @@
+"""The held engine keeps its plan between fires (#2409).
+
+A fire that moves the crossing schedule has the run plan the rest of itself
+again (contract G7 step 7). Planned over the whole rest of the run at each
+fire, a run whose events fire F times did work that grew as F²:
+BIOMD0000000408 ran 50 times slower held than on today's engine. The run now
+keeps its plan and works out again only what a fire changes
+(``bngsim._held_replan``).
+
+Two things are checked here:
+
+- the kept plan is the plan a full replan gives, the same doubles. With
+  ``BNGSIM_HELD_CHECK_REPLANS=1`` each replan is worked out both ways and the
+  two compared field by field; each model below runs that way, and its rows
+  must match a run that plans in full at each fire, bit for bit;
+- the planning work grows with the fires, not with their square. It is
+  counted (the crossings the schedule works out, and the times the plan reads
+  the probes at), not timed.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import bngsim
+import numpy as np
+import pytest
+
+_EVENTS_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "sbml_events"
+
+#: Small models whose events move the schedule, each with its end time. Each
+#: covers a part of what a replan works out again.
+_MODELS = {
+    # A fire moves the clock its own trigger and a rate law read (the shape
+    # of BIOMD0000000408's pulses), beside time switches it does not move.
+    "moved_clock": (
+        "species X, Y, Z; X = 5; Y = 0; Z = 0; var last = 0; step = 0.7\n"
+        "J0: X -> ; 0.3*X\n"
+        "J1: -> Y; piecewise(1, time - last > 0.3, 0)\n"
+        "J2: -> Z; piecewise(1, time >= 2.5, 0) + piecewise(2, time >= 6.1, 0)\n"
+        "E1: at (time - last >= step): X = X + 2, last = time\n",
+        10.0,
+    ),
+    # A periodic trigger whose fires write a parameter only a rate law's
+    # switch reads (the shape of MODEL1108260014), beside a second event that
+    # moves nothing the plan reads.
+    "periodic_trigger": (
+        "species X, Y; X = 1; Y = 0; var p = 0; var u = 0\n"
+        "J0: -> X; 1 - 0.2*X\n"
+        "J1: -> Y; piecewise(1, p > 3, 0)\n"
+        "E1: at (sin(time*20) > 0): p = piecewise(X, p < X, p)\n"
+        "E2: at (time >= 2.2): u = u + 1\n",
+        6.0,
+    ),
+    # A counter clock that moves at a rate other than 0, reset by its own
+    # event, read by a rate law: each replan starts it again from where the
+    # run has integrated it.
+    "moving_clock": (
+        "species c, Y, Z; c = 0; Y = 0; Z = 0; k = 1.3\n"
+        "J0: -> c; k\n"
+        "J1: -> Y; piecewise(1, c >= 0.5, 0)\n"
+        "J2: -> Z; piecewise(1, time >= 0.25, 0) + piecewise(1, time >= 2.75, 0)\n"
+        "E1: at (c >= 1): c = 0\n",
+        8.0,
+    ),
+    # Time switches that cross where the events fire, and an event that moves
+    # one of them onto the next fire.
+    "crossing_at_fire": (
+        "species Y, Z; Y = 0; Z = 0; var tn = 1; var te = 2\n"
+        "J0: -> Y; piecewise(1, time >= 3, 0) + piecewise(1, time >= te, 0)\n"
+        "J1: -> Z; piecewise(1, time >= 2, 0)\n"
+        "E1: at (time >= tn): tn = tn + 1, te = tn + 1\n",
+        8.0,
+    ),
+    # An event that stands true after it fires, beside a periodic one that
+    # moves the schedule.
+    "standing": (
+        "species X, N, Y; X = 0; N = 0; Y = 0; var last = 0\n"
+        "J0: -> X; 1\n"
+        "J1: -> Y; piecewise(1, time - last > 0.2, 0)\n"
+        "E1: at (X > 1.5): N = N + 1\n"
+        "E2: at (time - last >= 0.5): last = time\n",
+        5.0,
+    ),
+    # A trigger slot (a trigger joining a clock to the state) and its twin on
+    # the clock alone, the clock reset by the first.
+    "trigger_slot": (
+        "species X, A, B, c; X = 20; A = 3; B = 0; c = 0\n"
+        "J0: X -> ; 0.1*X\n"
+        "J1: -> c; 1\n"
+        "E1: at (c > 2 && X > 1), priority=2: A = A*2, c = 0\n"
+        "E2: at (c > 2), priority=1: B = B + 1\n",
+        12.0,
+    ),
+    # A strict time trigger that moves its own time.
+    "strict_time": (
+        "species X, Y; X = 0; Y = 0; var tn = 0.25\n"
+        "J0: -> X; 1 - X\n"
+        "J1: -> Y; piecewise(1, time > tn, 0)\n"
+        "E1: at (time > tn): tn = tn + 0.25, X = X + 0.1\n",
+        3.0,
+    ),
+    # A delayed event beside the one that moves its clock.
+    "delayed": (
+        "species X, Y; X = 0; Y = 0; var last = 0\n"
+        "J0: -> X; 1 - X\n"
+        "J1: -> Y; piecewise(1, time - last > 0.1, 0)\n"
+        "E1: at 0.2 after (time - last >= 0.5): X = X + 1\n"
+        "E2: at (time - last >= 0.5): last = time\n",
+        4.0,
+    ),
+}
+
+
+def _run(model, t_end, *, n_points=81, sample_times=None, **sim_kwargs):
+    sim = bngsim.Simulator(model, method="ode", switches="held", **sim_kwargs)
+    if sample_times is not None:
+        return sim.run(sample_times=sample_times, rtol=1e-10, atol=1e-12)
+    return sim.run(t_span=(0.0, t_end), n_points=n_points, rtol=1e-10, atol=1e-12)
+
+
+def _bits(a) -> np.ndarray:
+    return np.ascontiguousarray(np.asarray(a, dtype=np.float64)).view(np.uint64)
+
+
+def _same(a, b) -> bool:
+    a, b = _bits(a), _bits(b)
+    return a.shape == b.shape and np.array_equal(a, b)
+
+
+def _checked_both_ways(monkeypatch, make, t_end, **kwargs):
+    """Run ``make()`` held with check mode on, the kept plan against a full
+    replan at each fire; then without the kept plan. The number of replans
+    checked, and the two results."""
+    from bngsim import _held_replan
+
+    checked = {"n": 0}
+    compare = _held_replan.compare
+
+    def counted(*args):
+        checked["n"] += 1
+        return compare(*args)
+
+    monkeypatch.setattr(_held_replan, "compare", counted)
+    monkeypatch.setenv(_held_replan.CHECK_ENV, "1")
+    kept = _run(make(), t_end, **kwargs)
+    monkeypatch.delenv(_held_replan.CHECK_ENV)
+    monkeypatch.setattr(_held_replan, "KEEP", False)
+    full = _run(make(), t_end, **kwargs)
+    return checked["n"], kept, full
+
+
+@pytest.mark.parametrize("name", list(_MODELS))
+def test_kept_plan_equals_a_full_replan_at_each_fire(monkeypatch, name):
+    text, t_end = _MODELS[name]
+    n, kept, full = _checked_both_ways(
+        monkeypatch, lambda: bngsim.Model.from_antimony_string(text), t_end
+    )
+    assert n >= 3, f"{name}: only {n} replans were checked"
+    assert _same(kept.time, full.time)
+    assert _same(kept.species, full.species)
+
+
+def test_kept_plan_equals_a_full_replan_on_rows_at_the_fires(monkeypatch):
+    """Rows on the instants the events fire at, and a double either side, read
+    the slots there as the events do (#2388)."""
+    text, t_end = _MODELS["crossing_at_fire"]
+    times = sorted(
+        {0.0}
+        | {
+            u
+            for t in (1.0, 2.0, 3.0, 4.0, 5.0)
+            for u in (math.nextafter(t, -math.inf), t, math.nextafter(t, math.inf))
+        }
+        | {t_end}
+    )
+    n, kept, full = _checked_both_ways(
+        monkeypatch, lambda: bngsim.Model.from_antimony_string(text), t_end, sample_times=times
+    )
+    assert n >= 3
+    assert _same(kept.species, full.species)
+
+
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        ("moved_clock", {"sensitivity_params": ["step"]}),
+        ("moving_clock", {"sensitivity_params": ["k"]}),
+        ("strict_time", {"sensitivity_ic": ["X"]}),
+    ],
+)
+def test_kept_plan_equals_a_full_replan_with_sensitivities(monkeypatch, name, kwargs):
+    text, t_end = _MODELS[name]
+    n, kept, full = _checked_both_ways(
+        monkeypatch, lambda: bngsim.Model.from_antimony_string(text), t_end, **kwargs
+    )
+    assert n >= 3
+    assert _same(kept.species, full.species)
+    assert _same(kept.sensitivities, full.sensitivities)
+
+
+@pytest.mark.parametrize(("name", "t_end"), [("BIOMD0000000408", 2.0), ("MODEL1108260014", 1.0)])
+def test_kept_plan_equals_a_full_replan_on_the_issue_models(monkeypatch, name, t_end):
+    path = _EVENTS_DIR / f"{name}.xml"
+    n, kept, full = _checked_both_ways(
+        monkeypatch, lambda: bngsim.Model.from_sbml(str(path)), t_end, n_points=101
+    )
+    assert n >= 10
+    assert _same(kept.species, full.species)
+
+
+# ── The planning work grows with the fires ────────────────────────────────────
+
+
+def _planning_work(monkeypatch, periods: int) -> int:
+    """The crossings the schedule works out, and the times the plan reads the
+    probes at, over a held run whose event fires once each period. A time
+    switch per period is crossed on the way, and no fire moves one."""
+    from bngsim import _held_engine
+    from bngsim._crossing_schedule import CrossingSchedule
+
+    w = 20.0
+    period = 2.0 * math.pi / w
+    t_end = periods * period
+    switches = " + ".join(
+        f"piecewise(1, time >= {(i + 0.37) * period!r}, 0)" for i in range(periods)
+    )
+    text = (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0\n"
+        "J0: -> X; 1 - 0.2*X\n"
+        "J1: -> Y; piecewise(1, p > 3, 0)\n"
+        f"J2: -> Z; {switches}\n"
+        f"E1: at (sin(time*{w!r}) > 0): p = piecewise(X, p < X, p)\n"
+    )
+    work = {"n": 0}
+    evaluate = CrossingSchedule.evaluate
+    probe_reader = _held_engine._probe_reader
+
+    def counted_evaluate(self, *args, **kwargs):
+        ev = evaluate(self, *args, **kwargs)
+        work["n"] += len(ev.crossings)
+        return ev
+
+    def counted_probe_reader(live, at):
+        def counted_at(t):
+            work["n"] += 1
+            return at(t)
+
+        return probe_reader(live, counted_at)
+
+    monkeypatch.setattr(CrossingSchedule, "evaluate", counted_evaluate)
+    monkeypatch.setattr(_held_engine, "_probe_reader", counted_probe_reader)
+    res = _run(bngsim.Model.from_antimony_string(text), t_end, n_points=11)
+    assert res.species["Z"][-1] > periods - 1  # each switch was crossed
+    return work["n"]
+
+
+def test_planning_work_grows_with_the_fires_not_their_square(monkeypatch):
+    """Twice the fires (and twice the switches) take about twice the planning
+    work. Planned in full at each fire, they took four times as much: each of
+    the F fires planned the O(F) crossings left after it."""
+    small = _planning_work(monkeypatch, 30)
+    large = _planning_work(monkeypatch, 60)
+    assert large < 2.5 * small, f"planning work {small} → {large} for twice the fires"

@@ -286,6 +286,35 @@ their expressions changes, since the schedule is then made again.
 `test_held_warm_runs.py` checks each warm run to the bit against the same run
 on a Simulator built for it alone.
 
+Within a run, an event that moves the schedule has the plan worked out again
+where it fires (G7 step 7). The run keeps its plan between such fires, and a
+fire works out again only what it changes (`bngsim._held_replan`, #2409).
+Worked out over the whole rest of the run at each fire, a run whose events
+fire F times did planning work that grew as F², and BIOMD0000000408 ran 50
+times slower held than on today's engine. A fire works out again:
+
+- from the fire to the run's end, the crossings of each switch it moves
+  (`CrossingSchedule.event_moves`), and of each switch on a counter clock with
+  a rate other than 0, which the replan starts again from where the run has
+  integrated it (#2383);
+- near the fire, the crossings of each slot and event line with a crossing
+  within one instant of it, and of the lines of events whose triggers stand
+  true after it: from the fire up to the first crossing whose next stretch has
+  a point `_READ_AT` reads inside it. Past that crossing, nothing a stretch
+  reads depends on where the plan started;
+- each slot with a crossing where an event line's crossing moved to or from,
+  where a row reads the slot as the event does (#2388);
+- at each instant any of these changed, what joins slots and lines there: an
+  event held at its crossing (#2386), the τ of a fire moved past its crossing,
+  and each moving clock's value at an instant the right-hand side flips on.
+
+The rest of the plan is kept as it was. The result is the plan a full replan
+gives, to the double. With `BNGSIM_HELD_CHECK_REPLANS=1` set, each replan is
+worked out both ways and the two compared field by field, and a difference is
+raised as an error. `test_held_kept_plan.py` runs models that cover each rule
+that way, the issue's two models included, and counts the planning work, which
+grows with the fires and not with their square.
+
 ## The run loop
 
 `held::run` (`src/held_engine.cpp`) runs the plan on an integrator. In the
