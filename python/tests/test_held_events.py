@@ -1165,6 +1165,29 @@ def test_gated_clock_trigger_fires_with_its_twin_across_legs_2386(split, p1, p2,
     assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
 
 
+@pytest.mark.parametrize("reader", ["rate_law", "output"])
+@pytest.mark.parametrize(
+    ("p1", "p2", "want"), [(1, 2, 12.0), (2, 1, 5.0)], ids=["E2_first", "E1_first"]
+)
+def test_gated_clock_trigger_fires_with_its_twin_each_period_of_a_reset_clock_2386(
+    reader, p1, p2, want
+):
+    """E2 sets the clock back to 0, so the triggers cross again 5 later. Both
+    fire together each period: read off the clock a double early, E2 fired
+    alone and set c back before E1 could fire."""
+    extra = _TWIN_READERS[reader].format(cmp="c > 5")
+    text = (
+        "species X, A, N1, N2, c, Y; X = 20; A = 3; N1 = 0; N2 = 0; c = 1; Y = 0\nk = 1\n"
+        f"J0: X -> ; 0.1*X\nJ1: -> c; k\n{extra}"
+        f"E1: at (c > 5 && X > 1), priority={p1}: A = A*2, N1 = N1 + 1\n"
+        f"E2: at (c > 5), priority={p2}: A = A + 1, N2 = N2 + 1, c = 0\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 9.0, 10.0], rtol=1e-10, atol=1e-12
+    )
+    assert (res.species["A"][-1], *_fires(res)) == (want, 2.0, 2.0)
+
+
 @pytest.mark.parametrize(
     ("text", "t_end", "rtol"),
     [
