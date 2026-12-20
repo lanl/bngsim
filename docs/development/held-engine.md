@@ -309,8 +309,9 @@ times slower held than on today's engine. A fire works out again:
 
 The rest of the plan is kept as it was. The result is the plan a full replan
 gives, to the double. With `BNGSIM_HELD_CHECK_REPLANS=1` set, each replan is
-worked out both ways and the two compared field by field, and a difference is
-raised as an error. `test_held_kept_plan.py` runs models that cover each rule
+worked out both ways and the two compared field by field, as is what the run
+keeps of its plan after the fire with what a full replan would keep; a
+difference is raised as an error. `test_held_kept_plan.py` runs models that cover each rule
 that way, the issue's two models included, and counts the planning work, which
 grows with the fires and not with their square.
 

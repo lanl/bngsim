@@ -32,7 +32,8 @@ trigger, or a trigger slot's line):
 
 The result is the plan a full replan gives, the same doubles. With
 ``BNGSIM_HELD_CHECK_REPLANS=1`` each replan is worked out both ways and the
-two compared, field by field (:func:`compare`).
+two compared, field by field (:func:`compare`), and what the run keeps of its
+plan after the fire with what a full replan would keep (:func:`compare_kept`).
 """
 
 from __future__ import annotations
@@ -694,3 +695,42 @@ def compare(t_now: float, kept, full) -> None:
         f"{len(ib)}; first extra at t = "
         f"{(kept.instants if len(ia) > len(ib) else full.instants)[min(len(ia), len(ib))].t!r}"
     )
+
+
+def compare_kept(t_now: float, kept: KeptPlan, fresh: KeptPlan) -> None:
+    """Raise where what the run keeps of its plan after ``t_now`` differs from
+    what a plan worked out in full there keeps (``fresh``): each track's
+    crossings, each entry by time, and the index of both. A stale entry here
+    has not changed the run yet, but would at a later fire."""
+
+    def after(d: dict, read) -> dict:
+        return {_bits(t): tuple(map(read, v)) for t, v in d.items() if t > t_now}
+
+    def crossings(tracks: list[list[float]]) -> list:
+        return [tuple(_bits(t) for t in ts if t > t_now) for ts in tracks]
+
+    def pair(e) -> tuple:
+        return (int(e[0]), _bits(e[1]))
+
+    def moved(e) -> tuple:
+        return (_stop(e[0]), tuple(map(_bits, e[1])))
+
+    parts = (
+        ("slot crossings", lambda p: crossings(p.s_times)),
+        ("line crossings", lambda p: crossings(p.e_times)),
+        ("flips", lambda p: after(p.changes, pair)),
+        ("row reads", lambda p: after(p.row_reads, pair)),
+        ("event stops", lambda p: after(p.stops, _stop)),
+        ("stops held at their crossings", lambda p: after(p.held, _stop)),
+        ("fires moved past their crossings", lambda p: after(p.moved, moved)),
+        ("index", lambda p: {_bits(t): d for t, d in p.ix.items() if t > t_now}),
+        ("slots crossing", lambda p: {_bits(t): c for t, c in p.slot_cross.items() if t > t_now}),
+        ("lines crossing", lambda p: {_bits(t): c for t, c in p.line_count.items() if t > t_now}),
+    )
+    for name, read in parts:
+        a, b = read(kept), read(fresh)
+        if a != b:
+            raise RuntimeError(
+                f"held replan at t = {t_now!r}: the kept plan's {name} after it differ from "
+                f"those of a plan worked out in full there: kept {a!r}, full {b!r}"
+            )

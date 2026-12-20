@@ -1764,6 +1764,13 @@ class HeldEngine:
             full = _WORK_OUT(self, t_now, t_end, y, check, columns, n_ic, start_clocks, **how)
             self._replanned(want, full, moved_slots, full.instants)
             _held_replan.compare(t_now, res, want)
+            # And what the run keeps of its plan, as that full replan keeps it.
+            fresh = _held_replan.KeptPlan()
+            again = fresh.focus(self, t_now, t_end, y, fired_events, columns, n_ic)
+            _WORK_OUT(
+                self, t_now, t_end, y, check, columns, n_ic, start_clocks, focus=again, **how
+            )
+            _held_replan.compare_kept(t_now, keep, fresh)
             keep.checked += 1
         return res
 

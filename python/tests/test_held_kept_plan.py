@@ -11,8 +11,9 @@ Two things are checked here:
 
 - the kept plan is the plan a full replan gives, the same doubles. With
   ``BNGSIM_HELD_CHECK_REPLANS=1`` each replan is worked out both ways and the
-  two compared field by field; each model below runs that way, and its rows
-  must match a run that plans in full at each fire, bit for bit;
+  two compared field by field, and what the run keeps of its plan with what a
+  full replan would keep; each model below runs that way, and its rows must
+  match a run that plans in full at each fire, bit for bit;
 - the planning work grows with the fires, not with their square. It is
   counted (the crossings the schedule works out, and the times the plan reads
   the probes at), not timed.
@@ -348,8 +349,10 @@ def test_slot_crossing_often_beside_a_trigger_that_does(monkeypatch):
 def _planning_work(monkeypatch, periods: int) -> int:
     """The crossings the schedule works out, and the times the plan reads the
     probes at, over a held run whose event fires once each period. A time
-    switch per period is crossed on the way, and no fire moves one; nor the
-    trigger slot of a second event, whose clock crosses about as often."""
+    switch per period is crossed on the way, and no fire moves one, nor the
+    trigger slot of a second event that crosses more often still (a
+    comparison of a clock that stands still, in a trigger that reads the
+    state)."""
     from bngsim import _held_engine
     from bngsim._crossing_schedule import CrossingSchedule
 
@@ -360,12 +363,13 @@ def _planning_work(monkeypatch, periods: int) -> int:
         f"piecewise(1, time >= {(i + 0.37) * period!r}, 0)" for i in range(periods)
     )
     text = (
-        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0; var q = 0\n"
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0; var q = 0; var r = 0\n"
         "J0: -> X; 1 - 0.2*X\n"
         "J1: -> Y; piecewise(1, p > 3, 0)\n"
         f"J2: -> Z; {switches}\n"
         f"E1: at (sin(time*{w!r}) > 0): p = piecewise(X, p < X, p)\n"
-        "E2: at (sin(time*7) > 0.5 && X > 0): q = q + 1\n"
+        "E2: at (sin(time*13) - q > 0.5 && X > 0): r = r + 1\n"
+        "E3: at (time > 1e6): q = 1\n"
     )
     work = {"n": 0}
     monkeypatch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
