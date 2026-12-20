@@ -457,6 +457,12 @@ one. See the [codegen guide](../user-guide/codegen.md#managing-the-artifact-cach
 - **`bngsim.prune_codegen_cache(cache_dir=None, *, orphaned=False, keep_keys=(), older_than=None, max_size=None, min_age=3600.0, dry_run=False)`** → `CacheSweep` — bound the cache by orphan status (`orphaned=True` drops every artifact built under another codegen key, the targeted sweep after an emitter edit, but leaves `other_arch` to the install that can load it), age (`older_than="30d"`) and/or total size (`max_size="2G"`), evicting least-recently-used artifacts. At least one bound is required; the partial sweep runs first, so the size cap covers the whole directory. `keep_keys` spares other installs sharing the directory (`None` in it spares the pre-#363 names) and is only accepted with `orphaned=True`.
 - **`bngsim.clear_codegen_cache(cache_dir=None, *, min_age=0.0, dry_run=False)`** → `CacheSweep` — remove every artifact and partial BNGsim owns.
 
+The in-memory cache of MIR builds, which lives inside one process and so has no
+`bngsim-cache` verb (see the [codegen guide](../user-guide/codegen.md#the-cache)):
+
+- **`bngsim.cache.mir_cache_info()`** → `MirCacheInfo` — `builds`, `in_use` (held by a live solver), `unused`, `unused_bytes` (what the unused builds hold, which `BNGSIM_MIR_CACHE_MB` bounds), `budget_bytes` (0 when the cache is off), `hits` and `compiles`. `.to_dict()` is the JSON form. Empty on a build without MIR.
+- **`bngsim.cache.clear_mir_cache()`** → `int` — free every build no solver holds, and return how many. A build in use stays until its solver is gone.
+
 Beside an artifact whose analytic `∂f/∂p` was declined, BNGsim writes a small
 decline note (`rhs_<key>_<hash>.sens.json`, issue #438) so the reason survives a
 warm cache. Beside an artifact built with the output-sensitivity code it writes a

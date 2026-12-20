@@ -87,6 +87,7 @@ on:
       - ".github/actions/sundials-archive/**"
       - ".github/actions/cached-download/**"
       - "ci/cached_download.py"
+      - "ci/apt_install.sh"
   pull_request:
     paths: *native_paths
 
@@ -123,18 +124,9 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euxo pipefail
-          apt_install() {
-            local opts=(-o DPkg::Lock::Timeout=120 -o Acquire::Retries=3)
-            timeout --kill-after=30 180 sudo apt-get "${opts[@]}" update &&
-              timeout --kill-after=30 180 sudo apt-get "${opts[@]}" install -y "$@"
-          }
           # matrix.apt is empty on the stock leg — that leg installs no BLAS and
           # is the configuration the manylinux/Windows wheels ship.
-          apt_install ninja-build ${{ matrix.apt }} || {
-            echo "::warning::apt-get failed or hung; trying once more"
-            sleep 15
-            apt_install ninja-build ${{ matrix.apt }}
-          }
+          bash ci/apt_install.sh ninja-build ${{ matrix.apt }}
 
       - name: Configure (tests ON; KLU / NFsim / RuleMonkey OFF)
         run: |

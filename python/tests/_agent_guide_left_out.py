@@ -391,6 +391,7 @@ LEFT_OUT = (
     "bngsim:validate_for_ssa",
     "extra:benchmarks",
     "extra:dev",
+    "extra:docs",
     "extra:jax",
     "extra:roadrunner",
     "extra:test",

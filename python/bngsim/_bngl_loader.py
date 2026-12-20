@@ -235,7 +235,7 @@ def generation_source(text: str) -> str:
             kept.extend(pending)
         pending, buf = [], ""
 
-    # Lines end where BNG2.pl ends them (issue #2318): text after a U+2028 in a
+    # Lines end where BNG2.pl ends them: text after a U+2028 in a
     # comment is still the comment, not a line of the model.
     for physical in bngl_lines(text):
         code = physical.split("#", 1)[0].strip()
@@ -732,7 +732,7 @@ def _generate_in(
             )
         except ModelError as refused:
             # A file with a bare carriage return is one line to BNG2.pl where
-            # the CR stands for a newline; its refusal says so (issue #2318).
+            # the CR stands for a newline; its refusal says so.
             said = refused.args[0] if refused.args else None
             if hint and isinstance(said, str) and said.startswith(_BNG2_REFUSALS):
                 refused.args = (said + hint, *refused.args[1:])

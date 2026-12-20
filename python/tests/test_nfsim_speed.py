@@ -24,6 +24,7 @@ refresh and propensity update, although no two K can share a complex.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -50,8 +51,13 @@ with bngsim.NfsimSession(sys.argv[1]) as s:
 # to reach t = 50. The CPU bound is more than ten times what the fast path takes
 # and a sixth of the slow path; the wall-clock limit only keeps a slow run from
 # holding up the suite.
-_CPU_LIMIT_SECONDS = 15
-_WALL_LIMIT_SECONDS = 60
+# The sanitizer job's build runs this code several times slower (17 s of CPU for
+# the kinase model there), and it sets BNGSIM_TEST_TIMEOUT_SCALE for such
+# bounds. Scaled, they still sit far below the slow path, which that build
+# slows as much.
+_SCALE = float(os.environ.get("BNGSIM_TEST_TIMEOUT_SCALE", "").strip() or 1)
+_CPU_LIMIT_SECONDS = 15 * _SCALE
+_WALL_LIMIT_SECONDS = 60 * _SCALE
 
 
 def _final_counts(xml: Path, t_end: float, *observables: str) -> list[int]:

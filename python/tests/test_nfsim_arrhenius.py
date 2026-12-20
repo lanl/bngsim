@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import re
 from pathlib import Path
 
@@ -55,7 +56,13 @@ from bngsim import SimulationError
 ARR = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim" / "arrhenius"
 
 T = [0.1, 0.3, 1.0, 3.0, 10.0]
-N_NF, N_SSA = 100, 400
+# Under ASan + UBSan (sanitizers.yml preloads libasan) NFsim runs many times
+# slower, and at full size this file alone ran that job's shard past its 80
+# minutes. A memory checker catches a bad access in 25 runs as in 100, so the
+# file draws a quarter of the samples there; the z-test stays valid, with less
+# power, and python-tests.yml runs every comparison at full size.
+_UNDER_ASAN = "libasan" in os.environ.get("LD_PRELOAD", "")
+N_NF, N_SSA = (25, 100) if _UNDER_ASAN else (100, 400)
 Z_MAX = 4.5
 
 # Every model that runs: the folder, its misread/ cases, and the probes added
@@ -299,7 +306,10 @@ def test_a_write_reaches_the_energy_rules(
     ssa = _ssa(ARR / f"{name}.net", N_SSA, times, write=write)
     _assert_same_mean(nf, ssa, f"{name} {param}={value} at t={t_write}")
     unwritten = _ssa(ARR / f"{name}.net", N_SSA, times)
-    assert _largest_z(ssa, unwritten) > 10, "the write hardly moved the network"
+    # z grows as the square root of the samples: the same effect at a quarter of
+    # them reads half as large.
+    moved = 10 * math.sqrt(N_SSA / 400)
+    assert _largest_z(ssa, unwritten) > moved, "the write hardly moved the network"
 
 
 def _largest_z(a: dict, b: dict) -> float:

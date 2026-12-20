@@ -555,3 +555,31 @@ def test_without_a_compiler_the_check_compile_is_the_only_one(no_compiler):
     sim.run_batch(T_SPAN, N_POINTS, params=_points(6))
     sim.steady_state()
     assert _compiles() - before == 1
+
+
+def test_the_public_calls_report_and_free_what_the_core_does(mir):
+    """``bngsim.cache.mir_cache_info`` and ``clear_mir_cache`` over the core's
+    count: a build a simulator holds is in use and stays; once the simulator is
+    gone it is unused, and the clear frees it."""
+    from bngsim.cache import clear_mir_cache, mir_cache_info
+
+    start = mir_cache_info()
+    sim = bngsim.Simulator(_chain(71), method="ode", codegen=True)
+    sim.run(T_SPAN, N_POINTS, start="initial")
+    held = mir_cache_info()
+    assert (held.builds - start.builds, held.in_use - start.in_use) == (1, 1)
+    assert held.compiles - start.compiles == 1
+    assert held.budget_bytes == 256 * 2**20
+    assert clear_mir_cache() == 0
+    del sim
+    gc.collect()
+    freed = mir_cache_info()
+    assert (freed.in_use, freed.unused) == (start.in_use, 1)
+    assert freed.unused_bytes > 0
+    assert clear_mir_cache() == 1
+    assert mir_cache_info().to_dict() == {
+        **freed.to_dict(),
+        "builds": freed.builds - 1,
+        "unused": 0,
+        "unused_bytes": 0,
+    }

@@ -58,6 +58,25 @@ def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
         )
 
 
+def warn_unblocked_same_complex_binding(block_same_complex_binding: bool) -> None:
+    """Warn, with a :class:`FutureWarning`, where ``block_same_complex_binding``
+    is ``False`` on a RuleMonkey run. RuleMonkey 3.13.0 deprecates the mode and
+    says so only on stderr, which ``warnings`` filters and pytest do not see;
+    RuleMonkey 4.0 removes it. NFsim's option of the same name is not affected."""
+    if block_same_complex_binding:
+        return
+    _notices.warn(
+        'block_same_complex_binding=False with method="rm" is deprecated: RuleMonkey '
+        "4.0 removes the mode, and once bngsim takes RuleMonkey 4.0 it is refused with "
+        "an error. With it, a rule can bind two molecules of one complex, and a rule "
+        "that breaks a bond can break one inside a ring, which gives wrong counts with "
+        'no error. Leave the option at its default, True; method="nf" keeps it.',
+        FutureWarning,
+        code="rulemonkey.deprecated_option",
+        stacklevel=_notices.OUTSIDE,
+    )
+
+
 #: The warning RuleMonkey gives for a function that reads one observable both
 #: through its tag and bare, as in ``k*(Aon + Aon(x))``
 #: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp). RuleMonkey reads both
@@ -179,8 +198,9 @@ class RuleMonkeySession:
     ``bngsim/_rulemonkey_clock.py``).
 
     ``block_same_complex_binding`` is as for ``Simulator``. RuleMonkey 3.13.0
-    deprecates ``False``: it prints a warning to stderr the first time in a
-    process, and RuleMonkey 4.0 removes the mode.
+    deprecates ``False``, and bngsim warns of it with a ``FutureWarning``.
+    RuleMonkey 4.0 removes the mode, and once bngsim takes it, ``False`` is
+    refused with an error.
     """
 
     __slots__ = (
@@ -255,6 +275,7 @@ class RuleMonkeySession:
         warn_rulemonkey_diagnostics(self._core, stacklevel=2)
         if molecule_limit is not None:
             self._core.set_molecule_limit(int_argument("molecule_limit", molecule_limit))
+        warn_unblocked_same_complex_binding(bool(block_same_complex_binding))
         self._core.set_block_same_complex_binding(bool(block_same_complex_binding))
 
         self._core.set_reads_clock(bool(self._clock_readers) and not self._offset)
