@@ -123,10 +123,10 @@
    "source": "reference-archive",
    "origin": {
     "kind": "url",
-    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v11/reference-rr_ssa.tar.gz",
-    "retrieved": "2026-12-20"
+    "url": "https://github.com/lanl/bngsim/releases/download/reference-data-v10/reference-rr_ssa.tar.gz",
+    "retrieved": "2026-12-19"
    },
-   "sha256": "f2d65816587072a4da6bd22149f3017ce7423316842c55ada562ca2057c5c20c",
+   "sha256": "dad5cd851f18b8990d83df202d07aaf41700c7a60d8e89d9770190cd26fc0daa",
    "vendored": null,
    "license": {
     "spdx": "CC0-1.0",
@@ -136,9 +136,9 @@
    "reference_versions": [
     "2.11.0"
    ],
-   "n_entries": 217,
+   "n_entries": 220,
    "n_excluded": 0,
-   "bytes": 3636456
+   "bytes": 3640554
   }
  ]
 }
