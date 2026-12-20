@@ -1,33 +1,48 @@
 version: 2
 updates:
-  # uv.lock: dev, test and tooling packages, one grouped PR a month.
+  # No version-update PRs: open-pull-requests-limit 0 turns them off.
+  # Dependency refreshes in this repo are targeted by hand, one alert list at
+  # a time (uv lock --upgrade-package for each flagged package). A grouped
+  # update moves numpy, scipy, libsbml and the rest of what bngsim's side of
+  # the nightly parity runs depends on, and tools the repo holds on purpose,
+  # such as pybind11-stubgen, which a new major release would rewrite the
+  # committed stub with. Security alerts still appear on the Security tab.
   #
-  # lockfile-only: the PR may touch uv.lock and nothing else. The default
-  # strategy can raise the >= floors in pyproject.toml, and those floors are
-  # what a pip install of bngsim resolves against.
-  #
-  # The reference engines are ignored: their versions define the nightly
-  # parity references, so moving one forces a reference re-record. Move them
-  # by hand, in a PR of their own. swig is held at the version
-  # build-constraint-dependencies names in pyproject.toml. GitHub may apply
-  # the ignore list to security updates too, so a security alert on one of
-  # these can come with no PR: handle it by hand, like any engine move.
-  #
-  # docs/requirements-ci.txt has no entry here: it is compiled from
-  # docs/requirements.txt, whose floors must match the pyproject docs extra.
-  # Refresh it with the uv pip compile command at its top.
+  # The ignore list is kept in case security-update PRs are turned on, since
+  # GitHub may apply it to them: the reference engines'
+  # versions define the nightly parity references, so moving one forces a
+  # reference re-record. Move them by hand, in a PR of their own. swig is
+  # held at the version build-constraint-dependencies names in pyproject.toml.
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "monthly"
     versioning-strategy: "lockfile-only"
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 0
     ignore:
       - dependency-name: "libroadrunner"
       - dependency-name: "amici"
       - dependency-name: "bionetgen"
       - dependency-name: "swig"
-    groups:
-      lock:
-        patterns:
-          - "*"
+
+  # The requirements files, also with no version-update PRs. This entry is
+  # what keeps their alerts current: once this file exists, GitHub refreshes
+  # its dependency graph only for the ecosystems and directories listed here,
+  # so a requirements file left out keeps the versions it had when the file
+  # was added, and its alerts go stale. Add a directory here when one gains
+  # a requirements file.
+  - package-ecosystem: "pip"
+    directories:
+      - "/docs"
+      - "/parity_checks"
+      - "/harness"
+      - "/benchmarks/biomodels_ssa"
+      - "/benchmarks/suites/showcase"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "libroadrunner"
+      - dependency-name: "amici"
+      - dependency-name: "bionetgen"
+      - dependency-name: "swig"
