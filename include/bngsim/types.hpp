@@ -1352,6 +1352,11 @@ struct SteadyStateOptions {
     // the rounding of its rates.
     std::vector<double> start_state;
     bool accept_at_rounding = false;
+    // Set by find_steady_state for the solve it takes again: under "scaled",
+    // a stop waits for the masked species the kept ones read to be within
+    // their tolerances by the Newton step, where the first solve stopped
+    // beside one still moving at a state the run test then refused.
+    bool wait_for_moving_inputs = false;
     double max_time = 1e6; // max integration time for the integration path
     double rtol = 1e-8;    // CVODE relative tolerance
     double atol = 1e-8;    // CVODE absolute tolerance

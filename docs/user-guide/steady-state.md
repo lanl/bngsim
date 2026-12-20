@@ -355,6 +355,14 @@ What the mask changes:
   `tol` are at rest as well, a counter included, as the kept species are by
   that test. The same holds under the default criterion above 512 unknowns,
   where a counter is still asked for a rate of 0.
+  Under the default criterion a stop does not wait for an input the step
+  moves, because the run test integrates the inputs too and gives the
+  verdict: a kept species at rest beside an input that grows without end
+  converges. Where the run test refuses such a stop, the solve is taken again
+  with its stops waiting for those inputs. That is the case of a kept species
+  that reads an input through a law that is flat at the start (a Hill law of
+  order 3 or more at 0), which the step cannot see. If `max_time` runs out
+  first, the solve returns the state it reached, with `converged=False`.
   A `$`-fixed species is no input, and neither is anything a kept species
   reads only through one. Nothing is added to `ss.excluded_species` or taken
   from it.

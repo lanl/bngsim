@@ -843,6 +843,43 @@ static bool ss_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
     return ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs);
 }
 
+// Whether the solve taken again (ss_stopped_beside_a_moving_input) may stop
+// at y: no input is one the step moves by more than its tolerance, where the
+// step is had. True of any other solve. The test factors a Jacobian, so it is
+// asked where the criterion's step is (stops_at, and a burst's end), and not
+// at every step a march passes.
+static bool ss_waited_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
+                                        const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                        const double *y) {
+    if (!opts.wait_for_moving_inputs || !opts.criterion_by_distance || sub.inputs.empty())
+        return true;
+    const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
+    return !std::isfinite(distance) || distance <= 1.0;
+}
+
+// Whether a solve under "scaled" that stopped by its criterion at y, a state
+// the run test then refused, stopped beside a masked input that was still
+// moving: the step that said where to stop moves an input by more than its
+// tolerance. The step puts the kept species at the root for the inputs' values
+// now, and where a kept species reads an input through a law that is flat
+// there, it sees none of what the input's move will do. With M' = 1 - M and
+// X' = M^4/(1 + M^4) - 0.5 X from 0 and only X kept, dX'/dM is 1.4e-23 at the
+// first step's M = 1.5e-8: the step moved M by 1 and X by nothing, the march
+// stopped at its 2nd step, and the solve came back unconverged at X = 9.9e-32
+// at any max_time, where X is 1 at rest. Such a solve is taken again with
+// its stops waiting for those inputs (wait_for_moving_inputs). Not where the
+// run test passes the state: a kept species at rest beside an input that
+// grows without end is a steady state of what is kept.
+static bool ss_stopped_beside_a_moving_input(NetworkModel &model, SteadyStateRhs &rhs,
+                                             const SteadyStateOptions &opts,
+                                             const ResidualSubspace &sub, const double *y) {
+    if (opts.criterion != "scaled" || !opts.criterion_by_distance || sub.inputs.empty() ||
+        opts.wait_for_moving_inputs)
+        return false;
+    const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
+    return std::isfinite(distance) && distance > 1.0;
+}
+
 // A steady state must be finite and (up to a small scale-relative slack)
 // non-negative. Newton can walk a species negative, where Hill/power rate laws
 // return NaN — compute_residual then returns NaN, and `NaN >= tol` is false, so
@@ -1762,9 +1799,9 @@ class SteadyStateMarcher {
             // inputs too, by the tolerance this march is taken to. Both norms
             // come from the one evaluation of f.
             double inputs_resid = 0.0;
-            double resid = waits_for_inputs_ ? ss_residual_and(rhs_, y_data, ns_, sub_, sub_.inputs,
-                                                               &inputs_resid)
-                                             : compute_residual(rhs_, y_data, ns_, sub_);
+            double resid = reads_inputs_resid_ ? ss_residual_and(rhs_, y_data, ns_, sub_,
+                                                                 sub_.inputs, &inputs_resid)
+                                               : compute_residual(rhs_, y_data, ns_, sub_);
             if (step_budget_ < 0 && std::isfinite(resid)) {
                 if (resid < 0.5 * nearest.resid) {
                     nearest.y.assign(y_data, y_data + ns_);
@@ -1863,7 +1900,18 @@ class SteadyStateMarcher {
             // that changes sign is under tol for one step and over it again
             // at the next.
             bool falling = false;
-            if (waits_for_inputs_ && resid < tol) {
+            if (waits_by_step_) {
+                // The solve taken again (wait_for_moving_inputs): the kept
+                // species and the inputs together, as a march with no mask
+                // reads every species. hawse_reduced_boolean with only its
+                // 16th species kept, read at a step the kept species pass
+                // only, marched 1,520,864 steps on its kept residual before
+                // it was given up on, where the solve before it took 1.
+                const double both = resid + inputs_resid;
+                falling = both < best_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_resid = both;
+            } else if (waits_for_inputs_ && resid < tol) {
                 falling = inputs_resid < best_inputs_resid * (1.0 - STAGNATION_RTOL);
                 if (falling)
                     best_inputs_resid = inputs_resid;
@@ -2116,7 +2164,8 @@ class SteadyStateMarcher {
     // such a stop waits for at rest (issue #1526).
     bool stops_at(const double *y, double resid) {
         return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
-               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol);
+               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol) &&
+               ss_waited_inputs_let_a_stop(model_, rhs_, opts_, sub_, y);
     }
 
     // Whether the masked species the kept ones read (the inputs, issue #1526)
@@ -2365,6 +2414,10 @@ class SteadyStateMarcher {
     // which the run test then refused, where the run taken on first had
     // carried both to rest.
     const bool waits_for_inputs_ = opts_.criterion != "scaled" && !sub_.inputs.empty();
+    // The solve taken again (wait_for_moving_inputs) waits for its inputs by
+    // the step, and its march reads the inputs' residual for its stall test.
+    const bool waits_by_step_ = opts_.wait_for_moving_inputs && !sub_.inputs.empty();
+    const bool reads_inputs_resid_ = waits_for_inputs_ || waits_by_step_;
     // accept_by_distance (issue #1001): on, and the step the next check is at.
     bool by_distance_ = false;
     long distance_steps_ = 0;
@@ -3612,7 +3665,8 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
         seed = burst.concentrations;
 
         if (ss_accepts(model, rhs, opts, sub, burst.concentrations.data(), burst.residual) &&
-            ss_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data(), opts.tol)) {
+            ss_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data(), opts.tol) &&
+            ss_waited_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data())) {
             // Integration itself reached the parity tolerance — done. (Under
             // "scaled", a burst out of time may stop at a state that is; the
             // residual test leaves the burst's own verdict as it was.)
@@ -7933,6 +7987,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // solve still returns it after the polish below.
     const std::vector<double> ran_from =
         march_departed > 1.0 ? result.concentrations : std::vector<double>{};
+    // The state a solve stopped at by its criterion, to ask of where the run
+    // test refuses it (ss_stopped_beside_a_moving_input).
+    const std::vector<double> stopped_at =
+        result.converged && !integrator_failed ? result.concentrations : std::vector<double>{};
 
     // ── "scaled": the residual test and the runs (issue #1001) ───────────────
     // `converged` is decided here, at the state returned: the parity test,
@@ -8176,6 +8234,41 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             }
         } else {
             result.converged = false;
+        }
+        // A stop beside a masked input that was still moving, refused: the
+        // solve is taken again with its stops waiting for those inputs, and
+        // that solve is the answer where it converges, or where it ends at a
+        // state of finite numbers, which is where the dynamics went.
+        if (!result.converged && static_cast<int>(stopped_at.size()) == ns &&
+            ss_stopped_beside_a_moving_input(model, rhs, *effective, sub, stopped_at.data())) {
+            SteadyStateOptions waiting = opts_in;
+            waiting.wait_for_moving_inputs = true;
+            // On the Jacobian the answer came from: a closed form that failed
+            // the first solve is not marched on again.
+            waiting.jacobian = effective->jacobian;
+            try {
+                SteadyStateResult again = find_steady_state(model, waiting);
+                const bool finite =
+                    std::all_of(again.concentrations.begin(), again.concentrations.end(),
+                                [](double v) { return std::isfinite(v); });
+                // The work of both solves is counted, whichever is returned.
+                const int steps = result.n_steps + again.n_steps;
+                const int rhs_evals = result.n_rhs_evals + again.n_rhs_evals;
+                if (again.converged || finite) {
+                    // Either solve's retry on difference quotients is reported.
+                    again.solver_jacobian_retried =
+                        again.solver_jacobian_retried || result.solver_jacobian_retried;
+                    result = std::move(again);
+                    result.n_steps = steps;
+                    result.n_rhs_evals = rhs_evals;
+                    return result;
+                }
+                result.n_steps = steps;
+                result.n_rhs_evals = rhs_evals;
+            } catch (const std::exception &) {
+                // The first answer was a result before there was a second
+                // solve.
+            }
         }
     }
 
