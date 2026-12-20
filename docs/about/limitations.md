@@ -13,6 +13,11 @@ are three kinds, and they differ in what you see:
 - **An open defect** can give a wrong answer with no error. Check whether your
   model uses the feature it names.
 
+What BNGsim leaves out on purpose, such as adjoint sensitivities and delay
+equations, is not on this page. It is a choice of scope, made from
+measurements, and is under
+[What BNGsim leaves out on purpose](../features.md#what-bngsim-leaves-out-on-purpose).
+
 ## Open defects
 
 The list changes as defects are found and fixed, so it is kept on the issue
@@ -43,7 +48,8 @@ BNGsim refuses what it cannot simulate faithfully, with an error that names
 the construct, rather than simulate a different system. The main cases:
 
 - **SBML** algebraic rules, delays and fast reactions, which need a solver
-  BNGsim does not have, and required SBML packages it cannot read. The list,
+  BNGsim does not have, and required SBML packages it cannot read. Few curated
+  models use them ([how few](../features.md#what-bngsim-leaves-out-on-purpose)). The list,
   and the trivial forms that still load, is under
   [SBML: what BNGsim refuses, and why](benchmarks.md#sbml-what-bngsim-refuses-and-why).
 - **Sensitivities** a model's math does not allow, refused with a

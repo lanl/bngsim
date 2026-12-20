@@ -2,8 +2,8 @@
 
 BNGsim simulates biochemical reaction networks in Python. It loads BioNetGen
 (`.net`, `.bngl`), SBML and Antimony models, runs them as ODEs or
-stochastically, in process, and returns NumPy arrays. This page is for an AI
-agent, or anyone, new to BNGsim: rules and recipes, not a tutorial.
+stochastically, in process, and returns NumPy arrays. This page holds rules
+and recipes, not a tutorial.
 
 This guide is the installed version's. `bngsim.agent_guide()` returns it
 and `python -m bngsim guide` prints it, with no network. Every call has a full
@@ -17,7 +17,7 @@ after `pip install bngsim`.
 ## The calls
 
 A model is a `Model`, a `Simulator` runs it, and a run returns a `Result`.
-This block writes a small network, `A <-> B`, for the rest of the page to use.
+This block writes a network, `A <-> B`, that the rest of the page uses.
 
 ```python
 from pathlib import Path
@@ -194,13 +194,15 @@ or construct it does not support (`bngsim.ModelError`). All derive from
 method's status and reasons, from the checks the runs make.
 
 Report that **BNGsim cannot simulate the model as written**, and name the
-construct the error names. A refusal that mentions an environment variable
+construct the error names. A refusal that names an environment variable
 (`BNGSIM_ALLOW_UNSET_PARAMS` and others) is not fixed by setting it: that
-brings back the approximation the refusal prevents, and its numbers are not
-the model's. Change the model, or report the refusal.
+brings back the approximation the refusal prevents. Change the model or
+report the refusal. Delays, algebraic rules, fast reactions and adjoint
+sensitivities are left out on purpose, as few models need them;
+`sim.compute_all_sensitivities(n_workers=8)` splits a gradient across cores.
 
-Every BNGsim error carries a `code`, such as `param.not_found`, which stays the
-same across releases where the message may not: branch on it. `details` says what it
+Every BNGsim error carries a `code`, such as `param.not_found`, which stays
+across releases: branch on it. `details` says what it
 is about, `remedies` lists fixes a program can act on, and `to_dict()`
 gives all of it as plain data. The codes are at
 <https://bngsim.readthedocs.io/en/latest/reference/error-codes.html>. Every bngsim error is
@@ -389,9 +391,8 @@ error says the same, or a call on the tool's own objects.
 
 ## Example models, and models built in Python
 
-`bngsim.examples` holds small models, each with its exact solution, to try
-BNGsim or check that it works here; `bngsim.examples.formats(name)` lists each
-one's formats. `bngsim.ModelBuilder` builds a model in Python.
+`bngsim.examples` holds small models with exact solutions;
+`bngsim.examples.formats(name)` lists each one's formats. `bngsim.ModelBuilder` builds a model in Python.
 
 ```python
 print(bngsim.examples.names())  # ['binding', 'decay', 'chain', 'birth_death', 'bolus', 'schlogl']
@@ -468,7 +469,7 @@ Report it at <https://github.com/lanl/bngsim/issues>, with what it takes to
 run it again:
 
 - the output of `python -m bngsim doctor` (version, build, Python, OS);
-- the model file, or the smallest that shows the problem;
+- the smallest model file that shows the problem;
 - the calls, as code that runs, with every `seed`, and `result.record`;
 - what came back, and what was expected and why: a closed form, another
   simulator (with its version), or a conservation law.

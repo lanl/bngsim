@@ -13,6 +13,43 @@ summary: "What BNGsim does: formats, methods, analyses, results and interchange;
 | **Results** | NumPy arrays, with access by observable name; pandas, xarray and HDF5 through extras |
 | **Interchange** | `.net` to and from SBML; SBML to compartmental BNGL; SED-ML protocols; COMBINE (`.omex`) archives. A conversion can be validated by a round-trip ladder, which is a check and not a proof ([interchange](https://bngsim.readthedocs.io/en/latest/user-guide/interchange.html)) |
 
+## What BNGsim leaves out on purpose
+
+BNGsim covers what models in practice need, and leaves out what few of them
+need. Each choice below was measured. None of them is a defect; the
+[known limitations](about/limitations.md) are a separate list.
+
+**Adjoint sensitivity analysis.** For a gradient over many parameters, BNGsim
+splits the forward sensitivities by parameter across cores. An adjoint
+gradient cannot be split that way. On a published fitting problem with 4,088
+parameters and 10 experimental conditions (Fröhlich et al., 2018), BNGsim's
+forward gradient on 1,024 cores took 12.8 s, 13 times less wall-clock time than
+the 168.5 s of AMICI's adjoint gradient on one core, and the two gradients
+agreed to about 1e-8. The speed is bought with hardware and electricity. The
+split gradient used about 10,700 core-seconds and the adjoint about 170, and
+on a single core the adjoint is the cheaper method from about 75 parameters
+up. With the ten conditions also run in parallel, BNGsim took 17.1 s on 800
+cores, against 19.8 s for the adjoint on 10 cores. With an institutional
+cluster, the trade is an easy one. The measurements are in the
+[gradient study](https://github.com/lanl/bngsim-benchmarks/pull/204) of
+bngsim-benchmarks. On one machine, `compute_all_sensitivities(n_workers=...)`
+splits the parameters among threads; across machines, give each process its
+share of the parameters with `params=`.
+
+**Delays, algebraic rules, fast reactions and qualitative models.** BNGsim
+integrates ordinary differential equations or runs stochastic simulations, and
+these four need something else. A `delay()` term makes a delay-differential
+equation. An algebraic rule adds a constraint that the state must satisfy at
+every instant, which makes the system differential-algebraic. A reaction marked
+fast is assumed to be always at equilibrium, which is the same kind of
+constraint. SBML's qual package describes logical models, such as Boolean gene
+networks, with no rates to integrate. BNGsim refuses a model that uses one of
+these rather than simulate a different system. Few curated models use them. Of
+the 1,096 manually curated models in BioModels on 20 December 2026, we read
+the SBML files of 1,083 (12 have no SBML file and one did not download): 7 of these use `delay()`, none has an algebraic rule, 5 have a
+fast reaction and 3 require the qual package, 15 models (1.4%) in all. Delayed
+events, which 47 of them use, are supported.
+
 ## Engines
 
 BNGsim's engines are written in C++. ODE integration and steady-state solving

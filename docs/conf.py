@@ -147,6 +147,9 @@ from other simulators. llms-full.txt holds every page below but the optional
 ones in one file. Inside Python, bngsim.agent_guide() returns the agent guide
 of the installed version, and help() on any class or method gives its full
 reference.
+What BNGsim leaves out on purpose (adjoint sensitivities, delay and
+differential-algebraic equations), and the measurements behind each choice,
+are on the features page.
 """
 llms_txt_optional_captions = ["About & development"]
 
