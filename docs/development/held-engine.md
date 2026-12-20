@@ -286,6 +286,56 @@ their expressions changes, since the schedule is then made again.
 `test_held_warm_runs.py` checks each warm run to the bit against the same run
 on a Simulator built for it alone.
 
+Within a run, an event that moves the schedule has the plan worked out again
+where it fires (G7 step 7). The run keeps its plan between such fires, and a
+fire works out again only what it changes (`bngsim._held_replan`, #2409).
+Worked out over the whole rest of the run at each fire, a run whose events
+fire F times did planning work that grew as F², and BIOMD0000000408 ran 50
+times slower held than on today's engine. A fire works out again:
+
+- from the fire to the run's end, the crossings of each switch it moves
+  (`CrossingSchedule.event_moves`), and of each switch on a counter clock with
+  a rate other than 0, which the replan starts again from where the run has
+  integrated it (#2383);
+- near the fire, the crossings of each slot and event line with a crossing
+  within one instant of it, or of the last replan's start (a slow counter
+  clock makes that instant long, and the clocks moving at this fire can make
+  this one short): from the fire up to the first crossing whose next stretch
+  has a point `_READ_AT` reads inside it. Past that crossing, nothing a
+  stretch reads depends on where the plan started;
+- the first crossing after the fire of the line of each event that stands
+  true after this batch or the last one's: a stop held at it depends on which
+  events stand, and a delayed event's next crossing is not near the fire;
+- each slot with a crossing where an event line's crossing moved to or from,
+  where a row reads the slot as the event does (#2388);
+- at each instant any of these changed, what joins slots and lines there: an
+  event held at its crossing (#2386), the τ of a fire moved past its crossing,
+  and each moving clock's value at an instant the right-hand side flips on.
+
+The rest of the plan is kept as it was. Where a fire moves every slot and
+line, keeping the plan saves nothing, and on a small plan it costs more than
+working the plan out again: that replan works out all of it, as without a kept
+plan, and keeps nothing, and the next fire that moves only some keeps it anew.
+
+The result is the plan a full replan gives, to the double. With
+`BNGSIM_HELD_CHECK_REPLANS=1` set, each replan is worked out both ways and the
+two compared field by field, as is what the run keeps of its plan after the
+fire with what a full replan would keep; a difference is raised as an error.
+Checking, the run keeps its plan even where a fire moves every track, so each
+replan after its first is one checked. `test_held_kept_plan.py` runs models
+that cover each rule that way, the issue's two models included, and a model
+whose fires take each way as shipped; and it counts the planning work, which
+grows with the fires and not with their square.
+
+Two parts of a replan still take time in proportion to the rest of the plan.
+Each instant where the right-hand side changes carries each moving counter
+clock's value there, counted from the replan's start (`HeldInstant.clocks`),
+and a new start rounds every one of them differently, so each fire rewrites
+every later such instant where a clock moves. And each fire hands `held::run`
+the whole rest of the plan. Both grow with the square of the fires over a
+run, at a smaller cost than the planning did; #2435 moves them into
+`held::run`, after the cleanup (#2428).
+
 ## The run loop
 
 `held::run` (`src/held_engine.cpp`) runs the plan on an integrator. In the

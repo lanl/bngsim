@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from . import _held_replan
 from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
 
 if TYPE_CHECKING:
@@ -531,13 +532,21 @@ class HeldEngine:
         held_now=None,
         unwritten=frozenset(),
         standing=frozenset(),
+        focus=None,
+        moving=None,
     ):
         """The plan of a run, worked out (:meth:`plan`). ``held_now``: the
         value each trigger slot holds where a replan or a continued leg starts,
         and ``unwritten`` the trigger slots nothing has written a value of
         since (:func:`_keeps_its_side`). ``standing``: the events whose
         triggers stand true where a replan starts, as the crossing they have
-        just taken left them (:meth:`_standing_after`, :meth:`_standing_at`)."""
+        just taken left them (:meth:`_standing_after`, :meth:`_standing_at`).
+
+        ``focus``: a replan of a plan the run keeps (``_held_replan``, issue
+        #2409), which works out only the slots and lines it names, joins them
+        with the kept ones at the instants they change, and hands the run's
+        instants back in ``focus.result`` rather than in the plan. ``moving``:
+        :meth:`_moving_clocks` at the start, where the caller has it."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -575,6 +584,7 @@ class HeldEngine:
             include_non_rhs=True,
             include_triggers=bool(self._n_events),
             include_touches=True,
+            switch_ids=focus.switch_ids if focus is not None else None,
         )
         check()
         self._refuse_over_budget(ev, t_start, t_end)
@@ -639,9 +649,23 @@ class HeldEngine:
                     touch[k][t] = bool(c.touch)
                 else:
                     touch[k][t] = touch[k][t] and bool(c.touch)
+        if focus is not None:
+            focus.collected(
+                times,
+                touch,
+                taus,
+                moves,
+                own,
+                ev_times,
+                ev_touch,
+                ev_strict,
+                ev_taus,
+                ev_time_only,
+            )
         beyond = self._next_after_end(live, y, t_start, t_end, times) if n > 0 else []
 
-        moving = self._moving_clocks(live, t_start, y)
+        if moving is None:
+            moving = self._moving_clocks(live, t_start, y)
         at = self._state_at(t_start, y, moving)
         probe = _probe_reader(live, at)
 
@@ -667,15 +691,25 @@ class HeldEngine:
         # on too, and at every crossing where a delay can put a fire on one.
         rows = None if self._delays else self._rows
         no_rows = self._no_rows = []
-        at_triggers = (
-            np.asarray(sorted({t for ts in ev_times for t in ts}), dtype=np.float64)
-            if ne and rows is not None
-            else None
-        )
+        on_lines: Callable[[np.ndarray], np.ndarray] | None = None
+        if ne and rows is not None:
+            if focus is None or focus.full:
+                at_triggers = np.asarray(
+                    sorted({t for ts in ev_times for t in ts}), dtype=np.float64
+                )
+
+                def on_lines(ts_k: np.ndarray) -> np.ndarray:
+                    return np.isin(ts_k, at_triggers)
+
+            else:
+                on_lines = focus.on_lines
         # What a row at a crossing reads, where it is the value before it.
         row_reads: dict[float, list[tuple[int, float]]] = {}
         start_reads: list[tuple[int, float]] = []
         for k in range(n):
+            if focus is not None and focus.slots is not None and k not in focus.slots:
+                start_branches.append(math.nan)
+                continue
             if k in rooted:
                 # Rooted and dependent slots start at today's comparison at
                 # (t_start, y); C++ settle_roots classifies exact-surface starts
@@ -690,12 +724,15 @@ class HeldEngine:
             ts = times[k]
             # (a, b, b_is_crossing) for each piece the slot is constant on.
             bounds = [t_start, *ts]
+            bound = focus.bound.get(k) if focus is not None else None
             values: list[float] = []
             for j, a in enumerate(bounds):
                 if j % _CHECK_EVERY == 0:
                     check()
                 if j + 1 < len(bounds):
                     b, crossing = bounds[j + 1], True
+                elif bound is not None:
+                    b, crossing = bound, True
                 elif ts and ts[-1] == t_end:
                     b, crossing = beyond[k], beyond[k] > t_end
                 else:
@@ -716,8 +753,8 @@ class HeldEngine:
             else:
                 ts_k = np.asarray(ts, dtype=np.float64)
                 on = rows.at(ts_k)
-                if at_triggers is not None:
-                    on |= np.isin(ts_k, at_triggers)
+                if on_lines is not None:
+                    on |= on_lines(ts_k)
                 no_rows.append(ts_k[~on])
                 on_rows = np.flatnonzero(on).tolist()
             for j in on_rows:
@@ -772,7 +809,10 @@ class HeldEngine:
             if (columns or n_ic) and at_run_start:
                 self._refuse_start_crossings(live, y, t_start, columns, n_ic, start, probe)
             for ei in range(n_lines):
+                if focus is not None and focus.lines is not None and ei not in focus.lines:
+                    continue
                 ts = ev_times[ei]
+                bound = focus.bound_ev.get(ei) if focus is not None else None
                 is_sched = sched[ei]
                 p_idx = ev_probes[ei] if ei < len(ev_probes) else -1
                 if is_sched and p_idx >= 0 and t_end > t_start:
@@ -840,6 +880,9 @@ class HeldEngine:
                         else:
                             if j + 1 < len(ts):
                                 b = ts[j + 1]
+                                b_cross = True
+                            elif bound is not None:
+                                b = bound
                                 b_cross = True
                             elif t == t_end:
                                 b = beyond_ev.get(ei, math.nextafter(t_end, math.inf))
@@ -954,6 +997,20 @@ class HeldEngine:
                             if columns or n_ic:
                                 moved_fires.append((t, after_stop))
 
+        if focus is not None:
+            # A kept plan's replan: what it worked out, in place of the kept;
+            # from here on, the instants that changed (``_held_replan``).
+            changes, event_changes, row_reads, held_at_crossing, moved_fires = focus.seam(
+                t_start,
+                changes,
+                event_changes,
+                row_reads,
+                held_at_crossing,
+                moved_fires,
+                taus,
+                moves,
+                moving,
+            )
         for t in list(event_changes):
             stops = event_changes[t]
             for st in stops:
@@ -1048,7 +1105,10 @@ class HeldEngine:
                 instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops, row_flips))
             else:
                 instants.append(HeldInstant(t, flips, [], [], ev_stops, row_flips))
-        out.instants = instants
+        if focus is not None:
+            focus.done(all_times, instants)
+        else:
+            out.instants = instants
         return out
 
     def _first_values(
@@ -1641,9 +1701,11 @@ class HeldEngine:
         check: Callable[[], None],
         columns: Sequence[str],
         n_ic: int,
+        keep: _held_replan.KeptPlan | None = None,
     ):
         """Re-evaluate the crossing schedule on ``(t_now, t_end]`` after events
-        in ``fired_events`` moved clocks, switches, or smooth pulses (#2056)."""
+        in ``fired_events`` moved clocks, switches, or smooth pulses (#2056).
+        ``keep``: the run's plan, kept from its last replan (issue #2409)."""
         from ._bngsim_core import HeldFlip, HeldRescheduleResult
 
         res = HeldRescheduleResult()
@@ -1678,31 +1740,61 @@ class HeldEngine:
                     start_clocks[ci] = tuple(
                         float(sens_flat[j * n_sp + ci]) for j in range(n_cols)
                     )
+        how: dict[str, Any] = {
+            "at_run_start": False,
+            "from_replan": True,
+            "held_now": self._trigger_values() if self._trigger_slots else None,
+            "unwritten": unwritten,
+            "standing": self._standing_after(fired_events),
+        }
+        # A run keeps its plan between fires and works out again only what
+        # they change (issue #2409).
+        focus = None
+        if keep is not None:
+            how["moving"] = moving = self._moving_clocks(self.held._live, t_now, y)
+            focus = keep.focus(
+                self, t_now, t_end, y, fired_events, columns, n_ic, moving, how["standing"]
+            )
         plan_new = self._work_out(
-            t_now,
-            t_end,
-            y,
-            check,
-            columns,
-            n_ic,
-            start_clocks,
-            at_run_start=False,
-            from_replan=True,
-            held_now=self._trigger_values() if self._trigger_slots else None,
-            unwritten=unwritten,
-            standing=self._standing_after(fired_events),
+            t_now, t_end, y, check, columns, n_ic, start_clocks, focus=focus, **how
         )
-        if plan_new.branches:
+        self._replanned(
+            res, plan_new, moved_slots, focus.result if focus is not None else plan_new.instants
+        )
+        if focus is not None and not focus.full and keep is not None and keep.checking:
+            # BNGSIM_HELD_CHECK_REPLANS: the plan the whole rest of the run
+            # worked out again gives, field by field.
+            want = HeldRescheduleResult()
+            full = _WORK_OUT(self, t_now, t_end, y, check, columns, n_ic, start_clocks, **how)
+            self._replanned(want, full, moved_slots, full.instants)
+            _held_replan.compare(t_now, res, want)
+            # And what the run keeps of its plan, as that full replan keeps it.
+            fresh = _held_replan.KeptPlan()
+            again = fresh.capture(self, t_now, t_end, columns, n_ic)
+            _WORK_OUT(
+                self, t_now, t_end, y, check, columns, n_ic, start_clocks, focus=again, **how
+            )
+            _held_replan.compare_kept(t_now, keep, fresh)
+            keep.checked += 1
+        return res
+
+    def _replanned(self, res, plan_new, moved_slots, instants) -> None:
+        """``res``, the run's replan, from ``plan_new`` and its instants: the
+        moved slots' sides at the start, what a row there reads of them, and
+        what follows."""
+        from ._bngsim_core import HeldFlip
+
+        branches = plan_new.branches
+        if branches:
             res.immediate_flips = [
-                HeldFlip(k, float(plan_new.branches[k]), bool(self._in_rhs[k]))
+                HeldFlip(k, float(branches[k]), bool(self._in_rhs[k]))
                 for k in moved_slots
-                if 0 <= k < len(plan_new.branches)
+                if 0 <= k < len(branches)
             ]
             moved = set(moved_slots)
             res.row_flips = [fl for fl in plan_new.start_row_flips if fl.slot in moved]
-        res.instants = list(plan_new.instants)
+        res.instants = list(instants)
         res.stops = list(plan_new.stops)
-        return res
 
     def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
@@ -2011,6 +2103,8 @@ class HeldEngine:
         reschedule_cb = None
         if self._any_event_moves_schedule:
             n_ic_len = len(ic)
+            # The run's plan, kept between the fires that move it (#2409).
+            keep = _held_replan.KeptPlan() if _held_replan.KEEP else None
 
             def reschedule_cb(t_now, t_end, st, sens_flat, fired_events, with_future):
                 return self._reschedule(
@@ -2023,6 +2117,7 @@ class HeldEngine:
                     check,
                     columns,
                     n_ic_len,
+                    keep=keep,
                 )
 
         try:
@@ -2117,6 +2212,11 @@ class HeldEngine:
                 listed += f", and {len(start) - _NAMED} more"
             out = out.replace("the run starts on", f"the run starts on ({listed})", 1)
         return out
+
+
+#: The plan worked out in full, which ``BNGSIM_HELD_CHECK_REPLANS`` checks a
+#: kept plan's replan against: the method itself, past any wrapper on it.
+_WORK_OUT = HeldEngine._work_out
 
 
 def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
