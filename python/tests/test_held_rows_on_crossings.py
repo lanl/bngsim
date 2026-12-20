@@ -442,7 +442,7 @@ def test_an_event_on_a_clock_crossing_reads_the_branch_it_has_there_2388(
     assert got == owed
 
 
-_READERS = {
+_EVENT_READERS = {
     "priority": (
         "E1: at (time >= 2), priority=S: Y = Y + 1\nE2: at (time >= 2), priority=2: Y = Y*10\n",
         1.0,
@@ -461,11 +461,15 @@ _READERS = {
         "E1: at 1 after (time >= 1), fromTrigger=false: Y = Y + S\n",
         1.0,
     ),
+    "fire delayed by a parameter on the crossing": (
+        "d = 1\nE1: at d after (time >= 1), fromTrigger=false: Y = Y + S\n",
+        1.0,
+    ),
 }
 
 
 @pytest.mark.parametrize("rows", list(_ROWS))
-@pytest.mark.parametrize("reader", list(_READERS))
+@pytest.mark.parametrize("reader", list(_EVENT_READERS))
 def test_what_else_an_event_reads_on_a_crossing_reads_the_branch_it_has_there_2388(reader, rows):
     """With ``S := piecewise(3, time > 2, 1)``, S is 1 at 2 for all an event
     there reads. Its priority: E2 (priority 2) goes before E1 (priority S =
@@ -474,8 +478,9 @@ def test_what_else_an_event_reads_on_a_crossing_reads_the_branch_it_has_there_23
     switch on S (``S > 2``) is 0. A rate law that reads S does not change
     what the event reads. A fire a delay puts on the crossing reads S there
     when it executes (``fromTrigger=false``): the live engine and SBML read
-    1, libRoadRunner 2.11.0 the side past it."""
-    events, owed = _READERS[reader]
+    1, libRoadRunner 2.11.0 the side past it. So does one a delay written
+    as an expression puts there."""
+    events, owed = _EVENT_READERS[reader]
     text = "species Y; Y = 0\nS := piecewise(3, time > 2, 1)\n" + events
     got, _ = _y_end(text, _ROWS[rows])
     assert got == owed
@@ -496,18 +501,28 @@ def test_the_jump_of_an_event_on_a_crossing_reads_the_branch_it_has_there_2388(r
     _assert_same(out, sens=True)
 
 
+@pytest.mark.parametrize("first_row", ["row at 0", "no row at 0"])
 @pytest.mark.parametrize("op, owed", [(">", 1.0), ("<=", 3.0)])
 @pytest.mark.parametrize("sens", [False, True], ids=["plain", "sens"])
-def test_an_event_at_the_start_reads_the_branch_a_switch_has_there_2388(op, owed, sens):
+def test_an_event_at_the_start_reads_the_branch_a_switch_has_there_2388(op, owed, sens, first_row):
     """``at (time >= 0), t0=false: Y = Y + k*S`` fires at the start, where
-    ``time > 0`` is false and ``time <= 0`` true: S is 1 and 3 there."""
+    ``time > 0`` is false and ``time <= 0`` true: S is 1 and 3 there. A run
+    over (0, 2] with its rows at 1 and 2 only reads the same."""
     text = (
         f"species Y; Y = 0; k = 1\nS := piecewise(3, time {op} 0, 1)\n"
         "E1: at (time >= 0), t0=false: Y = Y + k*S\n"
     )
-    got, res = _y_end(text, [0.0, 1.0, 2.0], ["k"] if sens else None)
-    assert got == owed
-    out = {sw: _run(text, sw, [0.0, 1.0, 2.0], ["k"] if sens else None) for sw in ("held", "live")}
+
+    def run(switches):
+        model = bngsim.Model.from_antimony_string(text)
+        params = ["k"] if sens else None
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=params)
+        if first_row == "row at 0":
+            return sim.run(sample_times=[0.0, 1.0, 2.0], rtol=RTOL, atol=ATOL)
+        return sim.run(t_span=(0.0, 2.0), sample_times=[1.0, 2.0], rtol=RTOL, atol=ATOL)
+
+    out = {sw: run(sw) for sw in ("held", "live")}
+    assert float(out["held"].species["Y"][-1]) == owed
     _assert_same(out, sens)
 
 
