@@ -11,7 +11,7 @@ summary: "When to use BNGsim and when to use another tool, and tips on compilers
 | Run many simulations (scans, batches, replicates) | Yes, on parallel threads | COPASI, AMICI |
 | Forward sensitivity analysis | Yes | AMICI, libRoadRunner |
 | Gradients over thousands of parameters | Yes, by splitting the forward sensitivities across cores; no adjoint method, [on purpose](features.md#what-bngsim-leaves-out-on-purpose) | AMICI (adjoint) |
-| Parameterization, uncertainty quantification, model checking | Yes, through PyBNF | COPASI, AMICI with pyPESTO |
+| Parameterization, uncertainty quantification, model checking | Yes, through PyBNF, which reads and writes PEtab problems | COPASI, AMICI with pyPESTO |
 | Models with delays, algebraic rules, or fast reactions | No, [on purpose](features.md#what-bngsim-leaves-out-on-purpose): 12 of the 1,083 curated BioModels with an SBML file use one. BNGsim refuses them rather than simulate a different system | Other tools |
 | Graphical user interface | No | COPASI |
 | ODEs written as a Python function | No | SciPy (`solve_ivp`), Diffrax |
