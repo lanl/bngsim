@@ -788,6 +788,77 @@ struct RootSettleInfo {
     std::vector<int> changed_surface;    // parallel surface index (-1 if direct/dependent)
 };
 
+// Issue #2407: a state crossing can restart a few ulps past its surface
+// rather than on it (an event earlier in the run moves the steps, and X -
+// Xth lands at 2 ulps). Where the columns' right-hand side is not finite on
+// the surface, as d/dXth of (X - Xth)^p for p < 1 on X = Xth, it is finite
+// there but too large to resolve: CVODES takes steps too small to move the
+// state, which pass its error test because the state does not move, and the
+// columns drift over them with no warning.
+// For each surface crossed at (t, x), on it or left behind by less than
+// 2^-20 of its species' scale, reads the columns' right-hand side at the
+// point of the surface a step along its gradient reaches (to the bit, or
+// none is read), and where it is not finite there while the flows are,
+// hands the integrator the refusal D8 makes there, as columns_inside does on
+// the surface: the run that cannot leave this start is refused as one whose
+// crossing lands on the surface is. Whether the run has left a start, on
+// the surface or past it, is read on the species of the surfaces crossed.
+void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
+                                 const double *x, const double *s,
+                                 const std::vector<SettledSurface> &surfaces) {
+    const int n = integ.size();
+    const int nc = integ.columns();
+    if (nc <= 0 || s == nullptr)
+        return;
+    const auto un = static_cast<std::size_t>(n);
+    for (const SettledSurface &ss : surfaces) {
+        if (!ss.from_hit || !ss.flipped || ss.surface < 0 ||
+            ss.surface >= static_cast<int>(plan.roots.size()) ||
+            plan.roots[static_cast<std::size_t>(ss.surface)].surface_kind != HeldSurfaceKind::Zero)
+            continue;
+        std::vector<int> sp;
+        std::vector<double> gx;
+        double gt = 0.0;
+        host.eval_root_grad(ss.surface, t, x, sp, gx, gt);
+        double norm2 = 0.0;
+        for (const double v : gx)
+            norm2 += v * v;
+        if (sp.empty() || !(norm2 > 0.0) || !std::isfinite(norm2))
+            continue;
+        std::vector<double> xs(x, x + n);
+        double g = host.eval_root(ss.surface, t, x);
+        for (int step = 0; step < 2 && g != 0.0 && std::isfinite(g); ++step) {
+            for (std::size_t k = 0; k < sp.size(); ++k)
+                xs[static_cast<std::size_t>(sp[k])] -= g * gx[k] / norm2;
+            g = host.eval_root(ss.surface, t, xs.data());
+        }
+        if (g != 0.0)
+            continue;
+        double scale = 1.0;
+        double moved = 0.0;
+        for (const int i : sp) {
+            const auto u = static_cast<std::size_t>(i);
+            scale = std::max(scale, std::fabs(x[i]));
+            moved = std::max(moved, std::fabs(xs[u] - x[i]));
+        }
+        if (!(moved < std::ldexp(scale, -20)))
+            continue;
+        std::vector<double> f_on(un);
+        std::vector<double> fs_on(un * static_cast<std::size_t>(nc));
+        if (!integ.flows(t, xs.data(), f_on.data(), s, fs_on.data()) || !all_finite(f_on) ||
+            all_finite(fs_on))
+            continue;
+        std::exception_ptr refusal;
+        try {
+            host.require_finite(t, xs.data(), f_on.data(), fs_on.data());
+        } catch (...) {
+            refusal = std::current_exception();
+        }
+        if (refusal)
+            integ.watch_columns_start(t, x, sp, refusal);
+    }
+}
+
 // Runs G9 classification (contract G9, D13, D16) for the surfaces in `tasks`
 // at `(t, x)`. Flips the slots on `host` and notifies `integ`. If a one-sided
 // surface limit differed from f(t, x), writes it to `limit_f` and sets
@@ -3926,6 +3997,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
         if (steps_on && (any_rhs || root_ch || any_ev_fired)) {
             check_flows(t_evt, s_after.data(), has_lim ? &lim : nullptr);
+            watch_columns_past_surfaces(integ, host, plan, t_evt, integ.state(), s_after.data(),
+                                        settle_info.surfaces);
             restart = true;
         }
         // The columns reach the row only through a restart: one that jumped,
@@ -4483,8 +4556,10 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             s_after = jump.after(t_evt, integ.state(), f, extra_at_a_tie, extra_no_tau);
         }
         if (steps_on && (any_rhs || root_ch)) {
-            check_flows(t_evt, jumps ? s_after.data() : integ.sensitivities(),
-                        has_lim ? &lim : nullptr);
+            const double *s_at = jumps ? s_after.data() : integ.sensitivities();
+            check_flows(t_evt, s_at, has_lim ? &lim : nullptr);
+            watch_columns_past_surfaces(integ, host, plan, t_evt, integ.state(), s_at,
+                                        settle_info.surfaces);
         }
         if (restart) {
             if (s_after.empty())

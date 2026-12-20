@@ -197,7 +197,7 @@ VALUES: dict[str, list] = {
     "kHeldSlideCheckSteps": [0, 1, 4, 16, 32, 128, 256, 1000, 4000, 1e6],
     "kHeldSlideFailShare": [0, 0.01, 0.1, 0.5, 0.75, 1, 1.01, 10],
     "kHeldSlideCrawl": [0, 1e-5, 1e-4, 2.5e-4, 5e-4, 7e-4, 2e-3, 1e-2, 0.1, 1],
-    "kColumnStartSteps": [0, 1, 100, 250, 1000, 1e6, 1e8],
+    "kColumnStartSteps": [0, 1, 100, 250, 600, 1000, 1e6, 1e8],
     "kMostSlides": [0, 1, 2, 3, 8, 100],
     "kSlidesApart": [0, 1e-12, 1e-9, 1e-4, 1e-2, 1, 1e6],
     "kGolden_1": [0, 0.25, 0.5, 0.55, 0.7, 0.9, 0.99, 1],

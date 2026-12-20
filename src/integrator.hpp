@@ -155,6 +155,23 @@ class Integrator {
         return false;
     }
 
+    // Issue #2407: a restart at `(t, x)` that a state crossing left on or just
+    // past a surface where the columns' right-hand side is not finite, which
+    // reads `species`. The integrator raises `refusal`, D8's on the surface,
+    // as set_columns_start's, until those species leave that start, and
+    // reads the columns' right-hand side as it is. Where a start is set at
+    // that point already, it keeps it, and only `species` count for leaving
+    // it. Kept across a restart at that point and dropped by one anywhere
+    // else. False where the integrator cannot take it.
+    virtual bool watch_columns_start(double t, const double *x, const std::vector<int> &species,
+                                     std::exception_ptr refusal) {
+        (void)t;
+        (void)x;
+        (void)species;
+        (void)refusal;
+        return false;
+    }
+
     // Whether the integrator carries column `column`, as it stands, in a
     // frame of its own whose edge moves at `rate` in it (CVODES' comoving
     // frames, which carry a column across the edge of a singular power).
