@@ -155,6 +155,10 @@ class KeptPlan:
     # out again from its own. (That replan worked out again each crossing
     # within one instant of the start before, so no earlier start matters.)
     reach_end: float
+    # The events that stood true after the last replan's batch (``standing``):
+    # the first crossing of each one's line after the start keeps no stop held
+    # at it, so the next replan works it out again.
+    standing: frozenset[int]
     crossing_slots: frozenset[int]
     n_lines: int
 
@@ -165,7 +169,7 @@ class KeptPlan:
         self.checked = 0
         self.learned = False
 
-    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, moving):
+    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, moving, standing):
         """What the replan at ``t_now`` after ``fired_events`` works out: what
         those fires change, or all of it, kept, where nothing is kept yet.
         ``None`` where they change every track: the replan works out all of
@@ -184,8 +188,9 @@ class KeptPlan:
         if self.key != key:
             plan: _Focus = _Capture(self, eng, key, t_now)
         else:
-            plan = _Update(self, eng, t_now, moved, delta)
+            plan = _Update(self, eng, t_now, moved, delta, standing)
         self.reach_end = t_now + delta
+        self.standing = standing
         return plan
 
     def capture(self, eng, t_now, t_end, columns, n_ic):
@@ -506,7 +511,9 @@ class _Capture(_Focus):
 class _Update(_Focus):
     """A replan of the kept plan: what the fires at ``t_now`` change."""
 
-    def __init__(self, kept: KeptPlan, eng, t_now, moved: _Moved, delta: float) -> None:
+    def __init__(
+        self, kept: KeptPlan, eng, t_now, moved: _Moved, delta: float, standing: frozenset[int]
+    ) -> None:
         super().__init__(kept, eng, t_now)
         kp = kept
         t_now = self.t_now
@@ -518,6 +525,11 @@ class _Update(_Focus):
         near = kp._near(t_now - delta, hi)
         p_slots = {k for k in near if k >= 0} - r_slots
         p_lines = {-1 - k for k in near if k < 0} - r_lines
+        # The first crossing after the start of the line of an event that
+        # stands true after the batch, here or at the last replan: it keeps no
+        # stop held at it from one and may from the other. (A delayed event's
+        # is not near the fire it stands after.)
+        p_lines |= (standing | kp.standing) - r_lines
         #: Each track's crossings worked out near the fire: a slice of the
         #: kept ones, and the last entry time it replaces.
         self.pre: dict[int, tuple[int, int, float]] = {}

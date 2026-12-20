@@ -375,6 +375,61 @@ def test_crossing_kept_within_an_earlier_fires_clock_rounding(monkeypatch, name)
     assert _same(kept.species, full.species)
 
 
+#: A delayed event stands true after the batch its assignment fires in, and
+#: its trigger's next crossing is not near that fire.
+_DELAYED_STANDS = {
+    "alone": (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var a = 0.25; var b = 4; kd = 0.3\n"
+        "J0: X -> ; kd*X\n"
+        "J1: -> Y; piecewise(2, time >= a && time < b, 0) + piecewise(2, time <= a, 0)"
+        " + piecewise(2, a > 5.0, 0)\n"
+        "J2: -> Z; piecewise(2, time == a, 0)\n"
+        "E1: at 0.5 after (sin(time*7) > 0): a = time + 0\n",
+        3.0,
+        13,
+    ),
+    # A fire between the delayed event's and its trigger's next crossing,
+    # where the delayed event does not stand.
+    "a fire between": (
+        "species X, Y, Z, W; X = 1; Y = 0; Z = 0; W = 0; var a = 0.25; var b = 4; var tn = 0.7\n"
+        "kd = 0.3\n"
+        "J0: X -> ; kd*X\n"
+        "J1: -> Y; piecewise(2, time >= a && time < b, 0) + piecewise(2, time <= a, 0)"
+        " + piecewise(2, a > 5.0, 0)\n"
+        "J2: -> Z; piecewise(2, time == a, 0)\n"
+        "J3: -> W; piecewise(1, time >= tn, 0)\n"
+        "E1: at 0.5 after (sin(time*7) > 0): a = time + 0\n"
+        "E2: at (time >= tn): tn = tn + 0.9\n",
+        3.0,
+        13,
+    ),
+    "with an event on the same trigger": (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var a = 2; var b = 2; var tn = 0.75\n"
+        "var q = 0.25; kd = 0.3\n"
+        "J0: X -> ; kd*X\n"
+        "J1: -> Y; piecewise(2, time >= a && time < b, 0) + piecewise(1, time > b, 0)"
+        " + piecewise(2, time <= tn, 0)\n"
+        "J2: -> Z; piecewise(1, time == tn, 0)\n"
+        "E1: at 0.5 after (sin(time*7) > 0): tn = tn + 0.25\n"
+        "E2: at (sin(time*7) > 0): q = time + 1\n",
+        4.0,
+        9,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_DELAYED_STANDS))
+def test_delayed_event_that_stands_after_its_fire(monkeypatch, name):
+    """A replan keeps no stop held at the first crossing after its start of
+    the line of an event that stands true after the batch: the first crossing
+    is worked out again where the event stands, and where it stood at the
+    replan before."""
+    text, t_end, n_points = _DELAYED_STANDS[name]
+    n, kept, full = _checked_both_ways(monkeypatch, _model(text), t_end, n_points=n_points)
+    assert n >= 2
+    assert _same(kept.species, full.species)
+
+
 def test_clock_that_an_event_stops(monkeypatch):
     """A clock moves where one replan starts and stands still at the next:
     the instants after it are rebuilt there without its value."""

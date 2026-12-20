@@ -1752,7 +1752,9 @@ class HeldEngine:
         focus = None
         if keep is not None:
             how["moving"] = moving = self._moving_clocks(self.held._live, t_now, y)
-            focus = keep.focus(self, t_now, t_end, y, fired_events, columns, n_ic, moving)
+            focus = keep.focus(
+                self, t_now, t_end, y, fired_events, columns, n_ic, moving, how["standing"]
+            )
         plan_new = self._work_out(
             t_now, t_end, y, check, columns, n_ic, start_clocks, focus=focus, **how
         )

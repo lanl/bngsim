@@ -298,9 +298,14 @@ times slower held than on today's engine. A fire works out again:
   a rate other than 0, which the replan starts again from where the run has
   integrated it (#2383);
 - near the fire, the crossings of each slot and event line with a crossing
-  within one instant of it: from the fire up to the first crossing whose next
-  stretch has a point `_READ_AT` reads inside it. Past that crossing, nothing a
+  within one instant of it, or of the last replan's start (a slow counter
+  clock makes that instant long, and the clocks moving at this fire can make
+  this one short): from the fire up to the first crossing whose next stretch
+  has a point `_READ_AT` reads inside it. Past that crossing, nothing a
   stretch reads depends on where the plan started;
+- the first crossing after the fire of the line of each event that stands
+  true after this batch or the last one's: a stop held at it depends on which
+  events stand, and a delayed event's next crossing is not near the fire;
 - each slot with a crossing where an event line's crossing moved to or from,
   where a row reads the slot as the event does (#2388);
 - at each instant any of these changed, what joins slots and lines there: an
