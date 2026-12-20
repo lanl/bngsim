@@ -1072,17 +1072,9 @@ def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_sweep_2386(
         "E3: at 1 after (time >= 3), priority=3: k = 2*k\n",
         "E3: at (time >= 4), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
         "E3: at 1 after (time >= 3), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
-        "E3: at (time >= 4), priority=3: X = 100\nE4: at (X > 50), priority=4: k = 2*k\n",
         "E3: at 1 after (time >= 3), priority=3: X = 100\nE4: at (X > 50), priority=4: k = 2*k\n",
     ],
-    ids=[
-        "at_the_crossing",
-        "delayed",
-        "cascade",
-        "delayed_cascade",
-        "rooted_cascade",
-        "delayed_rooted_cascade",
-    ],
+    ids=["at_the_crossing", "delayed", "cascade", "delayed_cascade", "delayed_rooted_cascade"],
 )
 @_TWIN_ORDERS
 def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
@@ -1093,6 +1085,24 @@ def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
     still fires once, and both in one batch."""
     model = _twin("c > 5", "rate_law", 1.0, 1.0, p1, p2, "species Z1; Z1 = 0\n" + extra)
     res = _held(model).run(sample_times=_twin_times(4.0), rtol=1e-10, atol=1e-12)
+    assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("cmp", "c0", "rate", "rtol"), [("c > 2.5", 0.0, 0.1, 1e-10), ("c > 10.0", 1.0, 3.0, 1e-6)]
+)
+@pytest.mark.parametrize("reader", ["rate_law", "output"])
+@_TWIN_ORDERS
+def test_gated_clock_trigger_and_its_twin_where_a_rooted_event_moves_their_clock_2386(
+    cmp, c0, rate, rtol, reader, p1, p2, want
+):
+    """Another event at the crossing sets X, and an event the engine roots on
+    X doubles the clock's rate in that batch's cascade."""
+    tc = (float(_threshold(cmp)) - c0) / rate
+    extra = f"E3: at (time >= {tc!r}), priority=3: X = 100\nE4: at (X > 50), priority=4: k = 2*k\n"
+    res = _held(_twin(cmp, reader, c0, rate, p1, p2, extra)).run(
+        sample_times=_twin_times(tc), rtol=rtol, atol=1e-12
+    )
     assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
 
 
