@@ -314,6 +314,67 @@ def test_crossings_within_a_slow_clock_rounding_of_the_fire(monkeypatch, off):
     assert _same(kept.species, full.species)
 
 
+#: A strict event a little after a fire, with a counter clock so slow, or
+#: standing so far from 0, that its rounding reaches past the event at that
+#: fire; and a second fire before the event, at which the clocks move so that
+#: one instant reaches no further than that second fire.
+_CLOCK_WINDOW_SHRINKS = {
+    # A second clock starts at the second fire.
+    "a clock starts": (
+        "species c1, c2, X, Y, Z; c1 = 0; c2 = 0; X = 0; Y = 0; Z = 0\n"
+        "var k2 = 0; var q = 3; a = 1; b = 1\n"
+        "Jc1: -> c1; 1e-12\n"
+        "Jc2: -> c2; k2\n"
+        "J1: -> Y; piecewise(1, c1 >= 5, 0) + piecewise(1, time >= q, 0)\n"
+        "J2: -> Z; piecewise(1, c2 >= 2, 0)\n"
+        "E1: at (time >= 1): q = 5\n"
+        "E2: at (time >= a): k2 = 1\n"
+        "E3: at (time > b): X = X + 1\n",
+        1.005,
+        1.01,
+    ),
+    # The clock speeds up at the second fire.
+    "the clock speeds up": (
+        "species c1, X, Y; c1 = 0; X = 0; Y = 0; var k = 1e-12; var q = 3; a = 1; b = 1\n"
+        "Jc1: -> c1; k\n"
+        "J1: -> Y; piecewise(1, c1 >= 5, 0) + piecewise(1, time >= q, 0)\n"
+        "E1: at (time >= 1): q = 5\n"
+        "E2: at (time >= a): k = 1\n"
+        "E3: at (time > b): X = X + 1\n",
+        1.005,
+        1.01,
+    ),
+    # A clock that stands at 1000 stops at the second fire.
+    "a far clock stops": (
+        "species c1, X, Y; c1 = 1000; X = 0; Y = 0; var k = 1; var q = 3; a = 1; b = 1\n"
+        "Jc1: -> c1; k\n"
+        "J1: -> Y; piecewise(1, c1 >= 5000, 0) + piecewise(1, time >= q, 0)\n"
+        "E1: at (time >= 1): q = 5\n"
+        "E2: at (time >= a): k = 0\n"
+        "E3: at (time > b): X = X + 1\n",
+        1.0 + 5e-12,
+        1.00000000001,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_CLOCK_WINDOW_SHRINKS))
+def test_crossing_kept_within_an_earlier_fires_clock_rounding(monkeypatch, name):
+    """The plan worked out at the first fire reads the strict event's
+    crossing as on its start, and fires it there. From the second, a full
+    replan reads it as past its start, and fires it a double after: the
+    crossing is worked out again there, though one instant of the second fire
+    does not reach it."""
+    text, a, b = _CLOCK_WINDOW_SHRINKS[name]
+    times = [0.0, 0.5, 1.0, a, b, 1.5, 4.0]
+    n, kept, full = _checked_both_ways(
+        monkeypatch, _model(text, a=a, b=b), 4.0, sample_times=times
+    )
+    assert n >= 1
+    assert kept.species["X"][4] == 0.0  # the row at b is before the fire
+    assert _same(kept.species, full.species)
+
+
 def test_clock_that_an_event_stops(monkeypatch):
     """A clock moves where one replan starts and stands still at the next:
     the instants after it are rebuilt there without its value."""

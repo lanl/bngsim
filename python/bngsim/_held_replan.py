@@ -76,6 +76,16 @@ def _reach(v: float) -> float:
     return (_INSTANT_ULPS + 4.0) * _EPS * max(abs(v), 1.0)
 
 
+def _window(t_now: float, moving, y) -> float:
+    """How far a crossing can lie from ``t_now`` and still be within one
+    instant of it, by the time or by each counter clock of ``moving``: where a
+    replan that starts at ``t_now`` reads the crossing as on its start."""
+    delta = 2.0 * _reach(t_now)
+    if moving:
+        delta = max(delta, 2.0 * min(_reach(y[i]) / abs(r) for i, r in moving))
+    return delta
+
+
 def _wide(a: float, b: float) -> bool:
     """Whether the piece ``(a, b)`` has a point the plan reads a side at
     inside it (``_held_engine._READ_AT``): its side is read there, and not
@@ -140,6 +150,11 @@ class KeptPlan:
     clock_switches: dict[int, set[int]]
     # The counter clocks that moved where the plan was last worked out.
     moving_ids: frozenset[int]
+    # Where one instant of the last replan's start reaches to (:func:`_window`):
+    # a kept crossing up to there read that start, so the next replan works it
+    # out again from its own. (That replan worked out again each crossing
+    # within one instant of the start before, so no earlier start matters.)
+    reach_end: float
     crossing_slots: frozenset[int]
     n_lines: int
 
@@ -159,14 +174,19 @@ class KeptPlan:
         (Checking, it keeps the plan all the same, so each replan after the
         run's first is one checked.)"""
         self._learn(eng)
-        moved = _Moved(self, eng, y, fired_events, moving)
+        moved = _Moved(self, eng, fired_events, moving)
         if moved.everything and not self.checking:
             self.key = None
             return None
         key = (float(t_end), tuple(columns), int(n_ic))
+        t_now = float(t_now)
+        delta = _window(t_now, moving, y)
         if self.key != key:
-            return _Capture(self, eng, key, t_now)
-        return _Update(self, eng, t_now, moved)
+            plan: _Focus = _Capture(self, eng, key, t_now)
+        else:
+            plan = _Update(self, eng, t_now, moved, delta)
+        self.reach_end = t_now + delta
+        return plan
 
     def capture(self, eng, t_now, t_end, columns, n_ic):
         """A replan at ``t_now`` worked out in full, and kept."""
@@ -375,8 +395,7 @@ class _Moved:
     (``CrossingSchedule.event_moves``), and each that reads a counter clock
     with a rate other than 0 (``moving``, ``HeldEngine._moving_clocks``)."""
 
-    def __init__(self, kp: KeptPlan, eng, y, fired_events, moving) -> None:
-        self.y = y
+    def __init__(self, kp: KeptPlan, eng, fired_events, moving) -> None:
         self.moving = moving
         moved_sw: set[int] = set()
         moves = eng.schedule.event_moves
@@ -487,26 +506,26 @@ class _Capture(_Focus):
 class _Update(_Focus):
     """A replan of the kept plan: what the fires at ``t_now`` change."""
 
-    def __init__(self, kept: KeptPlan, eng, t_now, moved: _Moved) -> None:
+    def __init__(self, kept: KeptPlan, eng, t_now, moved: _Moved, delta: float) -> None:
         super().__init__(kept, eng, t_now)
         kp = kept
         t_now = self.t_now
-        moving, r_slots, r_lines, y = moved.moving, moved.slots, moved.lines, moved.y
-        # Within one instant of the fire, by the time or by each moving clock.
-        delta = 2.0 * _reach(t_now)
-        if moving:
-            delta = max(delta, 2.0 * min(_reach(y[i]) / abs(r) for i, r in moving))
-        near = kp._near(t_now - delta, t_now + delta)
+        moving, r_slots, r_lines = moved.moving, moved.slots, moved.lines
+        # Within one instant of the fire (``delta``, :func:`_window`), and of
+        # the last replan's start: a clock that moved slowly there may move
+        # fast here, or not at all.
+        hi = max(t_now + delta, kp.reach_end)
+        near = kp._near(t_now - delta, hi)
         p_slots = {k for k in near if k >= 0} - r_slots
         p_lines = {-1 - k for k in near if k < 0} - r_lines
         #: Each track's crossings worked out near the fire: a slice of the
         #: kept ones, and the last entry time it replaces.
         self.pre: dict[int, tuple[int, int, float]] = {}
         for k in p_slots:
-            self._prefix(k, kp.s_times[k], None, delta)
+            self._prefix(k, kp.s_times[k], None, hi)
         for ei in p_lines:
             touch = kp.e_touch[ei] if kp.sched[ei] else None
-            self._prefix(_line(ei), kp.e_times[ei], touch, delta)
+            self._prefix(_line(ei), kp.e_times[ei], touch, hi)
         sids: set[int] = set()
         for k in r_slots:
             sids.update(kp.slot_switches.get(k, ()))
@@ -520,13 +539,13 @@ class _Update(_Focus):
         self.slots = self.worked
         self.lines = r_lines | p_lines
 
-    def _prefix(self, track: int, ts: Sequence[float], touch, delta: float) -> None:
+    def _prefix(self, track: int, ts: Sequence[float], touch, hi: float) -> None:
         """The track's crossings from the fire to the first whose next piece
         is wide (:func:`_wide`), not a touch on a scheduled line (a touch
-        carries the side before it), and past one instant of the fire."""
+        carries the side before it), and past ``hi``."""
         t_now = self.t_now
         i0 = bisect_right(ts, t_now)
-        m = max(i0, bisect_right(ts, t_now + delta) - 1)
+        m = max(i0, bisect_right(ts, hi) - 1)
         while m + 1 < len(ts) and not (
             _wide(ts[m], ts[m + 1]) and (touch is None or not touch[ts[m]])
         ):
