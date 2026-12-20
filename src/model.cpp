@@ -1555,11 +1555,13 @@ void NetworkModel::set_pole_guards(std::vector<PoleGuard> guards) {
                            const char *part) {
         long depth = 0;
         for (const PoleGuardOp &op : program) {
-            const bool push = op.kind >= PoleGuardOp::Const && op.kind <= PoleGuardOp::Param;
+            const bool push = (op.kind >= PoleGuardOp::Const && op.kind <= PoleGuardOp::Param) ||
+                              op.kind == PoleGuardOp::Time;
             const bool binary = (op.kind >= PoleGuardOp::Add && op.kind <= PoleGuardOp::Pow) ||
                                 op.kind == PoleGuardOp::Min || op.kind == PoleGuardOp::Max;
             const bool unary = op.kind == PoleGuardOp::Neg ||
-                               (op.kind >= PoleGuardOp::Exp && op.kind <= PoleGuardOp::Abs);
+                               (op.kind >= PoleGuardOp::Exp && op.kind <= PoleGuardOp::Abs) ||
+                               op.kind == PoleGuardOp::Sin || op.kind == PoleGuardOp::Cos;
             const bool ok_index =
                 (op.kind != PoleGuardOp::Observable || (op.index >= 0 && op.index < n_obs)) &&
                 (op.kind != PoleGuardOp::Species || (op.index >= 0 && op.index < n_state)) &&

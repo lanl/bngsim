@@ -36,24 +36,31 @@ branches, a comparison or a logical operator is not listed: whether it feeds
 the rate turns on a condition the engine would have to watch too.
 
 **What the engine reads.** Each ``N`` and ``D`` is a program for a stack
-machine over the state, the observables and the parameters (their values at
-each evaluation, so a ``set_param`` between runs moves them), and the
-operations ``+ - * / ^``, negation, ``exp``, ``ln``/``log``, ``sqrt``, ``abs``,
-``min`` and ``max``. A quotient whose ``N`` or ``D`` reads anything else (the
-time, a table function, a rate ``rate_of__X``, a function with arguments) is
-not listed, nor is one whose ``D`` reads no state. Neither is a
+machine over the state, the observables, the parameters (their values at
+each evaluation, so a ``set_param`` between runs moves them) and the time,
+and the operations ``+ - * / ^``, negation, ``exp``, ``ln``/``log``, ``sqrt``,
+``abs``, ``sin``, ``cos``, ``min`` and ``max``. The time is read where the
+state is: at the end of each step, and at each point on a step where the
+engine looks for a denominator's zero, as far along the step's time as along
+its state. ``1/(2 - time*X)`` is watched as ``1/(2 - T*X)`` over a clock
+species ``T`` with ``T' = 1`` is. A quotient whose ``N`` or ``D`` reads
+anything else (a table function, a rate ``rate_of__X``, a function with
+arguments) is not listed, nor is one whose ``D`` reads no state: a pole in
+the time alone, ``1/(time - 5)``, is not watched. Neither is a
 Michaelis-Menten rate law's own quotient: its free substrate is no
-expression a model writes. A rate law is read the same way; one that reads the
-time or a piecewise (a stimulus, a time course) is read without each term and
-factor that reads no listed quotient, which is finite where a denominator is
-0 (``_Model.rate_program``).
+expression a model writes. A rate law is read the same way; one that reads a
+piecewise or a function that is no operation above (a stimulus, a time course
+by ``tanh``) is read without each term and factor that reads no listed
+quotient, which is finite where a denominator is 0 (``_Model.rate_program``).
 
 **What it costs.** A quotient the engine can show keeps its sign wherever
 every species it reads is at or above 0 (``Km + S``, ``1 + X``, with ``Km > 0``)
 is not evaluated while they are; only a species a step takes below 0 arms it.
 Others (``K - S``) are evaluated at a step that leaves a box about an earlier
 state that they are shown to keep their sign in, and at each step where none
-is shown. The engine decides which is which at the start of each run, from the
+is shown. A denominator that reads the time has the time in its box, which a
+run leaves as it goes on: it is read more often than one over the state alone.
+The engine decides which is which at the start of each run, from the
 parameters' values then (cvode_simulator.cpp, ``pole_watch_prime``).
 """
 
@@ -78,6 +85,7 @@ from bngsim._expr_tree import (
     Num,
     Sym,
     TableFunction,
+    Time,
     fold,
     parse,
     to_exprtk,
@@ -102,10 +110,21 @@ from bngsim._expr_tree import (
     _ABS,
     _MIN,
     _MAX,
-) = range(16)
+    _TIME,
+    _SIN,
+    _COS,
+) = range(19)
 
 _BINARY = {"+": _ADD, "-": _SUB, "*": _MUL, "/": _DIV, "^": _POW}
-_UNARY = {"exp": _EXP, "ln": _LOG, "log": _LOG, "sqrt": _SQRT, "abs": _ABS}
+_UNARY = {
+    "exp": _EXP,
+    "ln": _LOG,
+    "log": _LOG,
+    "sqrt": _SQRT,
+    "abs": _ABS,
+    "sin": _SIN,
+    "cos": _COS,
+}
 _FOLDED = {"min": _MIN, "max": _MAX}
 
 # A program longer than this is not listed: a chain of functions each reading
@@ -202,9 +221,9 @@ class _Model:
         return program
 
     def program(self, node: Node) -> tuple | None:
-        """``node`` as a program over the state, the observables and the
-        parameters, functions written out; None where it reads anything else
-        or writes out past _MAX_PROGRAM."""
+        """``node`` as a program over the state, the observables, the
+        parameters and the time, functions written out; None where it reads
+        anything else or writes out past _MAX_PROGRAM."""
 
         def combine(n: Node, kids: list) -> tuple | None:
             if any(k is None for k in kids):
@@ -216,6 +235,10 @@ class _Model:
                 return ((_CONST, 0, n.value),)
             if isinstance(n, Const):
                 return ((_CONST, 0, n.value),)
+            if isinstance(n, Time) or (
+                isinstance(n, Sym) and n.name == "time" and n.name not in self.scalars
+            ):
+                return ((_TIME, 0, 0.0),)
             if isinstance(n, Sym):
                 if n.name in self.observables:
                     return ((_OBSERVABLE, self.observables[n.name], 0.0),)
@@ -247,19 +270,24 @@ class _Model:
     def watches(self, node: Node) -> bool:
         """Whether ``node`` reads, anywhere in it (an ``if``'s branches
         included, functions written out), a quotient whose denominator is a
-        program that reads the state: one the engine may watch."""
-        stack = [node]
-        seen: set[str] = set()
+        program that reads the state. One whose denominator also reads the
+        time, ``sin`` or ``cos`` counts where it is read unconditionally, as
+        the listing takes it (_quotients). In a branch of an ``if`` it does
+        not: no guard is listed for it, and counted, it kept the rest of the
+        rate from being read, where the branch is otherwise dropped as a
+        stimulus is."""
+        stack: list[tuple[Node, bool]] = [(node, False)]
+        seen: set[tuple[str, bool]] = set()
         while stack:
-            n = stack.pop()
+            n, conditional = stack.pop()
             fn = self.function_named(n)
             if fn is not None:
-                if fn not in seen:
-                    seen.add(fn)
+                if (fn, conditional) not in seen:
+                    seen.add((fn, conditional))
                     tree = self.tree(fn)
                     if tree is None:
                         return True  # unread: count it as one
-                    stack.append(tree)
+                    stack.append((tree, conditional))
                 continue
             denominator = None
             if isinstance(n, Arith) and n.op == "/":
@@ -272,16 +300,21 @@ class _Model:
                     denominator = base
             if denominator is not None:
                 d = self.program(denominator)
-                if d is not None and _reads_state(d):
+                if d is not None and _reads_state(d) and not (conditional and _reads_clock(d)):
                     return True
-            stack.extend(n.children)
+            inside = (
+                conditional
+                or isinstance(n, (If, Compare, Logic, TableFunction, Delay))
+                or (isinstance(n, Func) and n.name in _TRUTH_FUNCTIONS)
+            )
+            stack.extend((child, inside) for child in n.children)
         return False
 
     def rate_program(self, node: Node) -> tuple | None:
         """A rate ``node`` as the engine reads it for a pole: its program, or,
         where it is no program, the program of what is left of it once each
         term and factor that reads no watched quotient is dropped (a stimulus
-        ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*sin(time)``).
+        ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*tanh(time)``).
         Those are finite where a quotient's denominator is 0, so the rest grows
         without bound there where the rate does. None where a watched quotient
         is read in some other way that is no program."""
@@ -406,6 +439,11 @@ def _quotients(tree: Node, model: _Model) -> tuple[list[tuple[Node, Node]], list
 
 def _reads_state(program: tuple) -> bool:
     return any(op[0] in (_OBSERVABLE, _SPECIES) for op in program)
+
+
+def _reads_clock(program: tuple) -> bool:
+    """Whether a program reads the time, or ``sin`` or ``cos``."""
+    return any(op[0] in (_TIME, _SIN, _COS) for op in program)
 
 
 def _owner(name: str) -> str:

@@ -1984,6 +1984,9 @@ struct PoleGuardOp {
         Abs = 13,
         Min = 14,
         Max = 15,
+        Time = 16, // the run's time, where the state is read
+        Sin = 17,
+        Cos = 18,
     };
     int kind = Const;
     int index = 0;
