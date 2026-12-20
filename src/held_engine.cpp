@@ -795,13 +795,14 @@ struct RootSettleInfo {
 // there but too large to resolve: CVODES takes steps too small to move the
 // state, which pass its error test because the state does not move, and the
 // columns drift over them with no warning.
-// For each surface crossed at (t, x) and left behind by less than 2^-20 of
-// its species' scale, reads the columns' right-hand side at the point of the
-// surface a step along its gradient reaches (to the bit, or none is read),
-// and where it is not finite there while the flows are, hands the
-// integrator the refusal D8 makes there, as columns_inside does on the
-// surface: the run that cannot leave this start is refused as one whose
-// crossing lands on the surface is.
+// For each surface crossed at (t, x), on it or left behind by less than
+// 2^-20 of its species' scale, reads the columns' right-hand side at the
+// point of the surface a step along its gradient reaches (to the bit, or
+// none is read), and where it is not finite there while the flows are,
+// hands the integrator the refusal D8 makes there, as columns_inside does on
+// the surface: the run that cannot leave this start is refused as one whose
+// crossing lands on the surface is. Whether the run has left a start, on
+// the surface or past it, is read on the species of the surfaces crossed.
 void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                                  const double *x, const double *s,
                                  const std::vector<SettledSurface> &surfaces) {
@@ -811,7 +812,7 @@ void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &
         return;
     const auto un = static_cast<std::size_t>(n);
     for (const SettledSurface &ss : surfaces) {
-        if (!ss.from_hit || !ss.flipped || ss.exact_on || ss.surface < 0 ||
+        if (!ss.from_hit || !ss.flipped || ss.surface < 0 ||
             ss.surface >= static_cast<int>(plan.roots.size()) ||
             plan.roots[static_cast<std::size_t>(ss.surface)].surface_kind != HeldSurfaceKind::Zero)
             continue;
@@ -853,8 +854,8 @@ void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &
         } catch (...) {
             refusal = std::current_exception();
         }
-        if (refusal && integ.watch_columns_start(t, x, refusal))
-            return;
+        if (refusal)
+            integ.watch_columns_start(t, x, sp, refusal);
     }
 }
 

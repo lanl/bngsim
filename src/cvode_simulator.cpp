@@ -2478,7 +2478,9 @@ struct HeldRestartLimit {
     // `cols_refusal` is kept, and `cols_steps` counts the steps taken, until
     // the run leaves that start; both integrator-side. Issue #2407: a start
     // just past such a surface keeps the refusal and counts the steps with
-    // no right-hand side of its own (Integrator::watch_columns_start).
+    // no right-hand side of its own (Integrator::watch_columns_start), and
+    // `cols_species`, where not empty, names the species whose leaving the
+    // start counts: those of the surface the run crossed there.
     bool cols_active = false;
     double cols_t = 0.0;
     std::vector<double> cols_x;
@@ -2486,6 +2488,7 @@ struct HeldRestartLimit {
     std::vector<double> cols_fs;
     std::exception_ptr cols_refusal;
     long cols_steps = 0;
+    std::vector<int> cols_species;
 
     // Column `iS`'s start where CVODES evaluates it at (cols_t, cols_x) with
     // that column as cols_s has it, to the bit; null anywhere else.
@@ -24633,6 +24636,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             (restart_limit_.cols_t != t || !std::equal(y, y + n_, restart_limit_.cols_x.begin()))) {
             restart_limit_.cols_active = false;
             restart_limit_.cols_refusal = nullptr;
+            restart_limit_.cols_species.clear();
         }
         data_.nonfinite_witness = {};
         if (s != nullptr && s != cols_.data())
@@ -24766,22 +24770,30 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         restart_limit_.cols_fs.assign(fs, fs + m);
         restart_limit_.cols_refusal = std::move(refusal);
         restart_limit_.cols_steps = 0;
+        restart_limit_.cols_species.clear();
         return true;
     }
 
-    bool watch_columns_start(double t, const double *x, std::exception_ptr refusal) override {
+    bool watch_columns_start(double t, const double *x, const std::vector<int> &species,
+                             std::exception_ptr refusal) override {
         if (data_.held_restart_limit != &restart_limit_)
             return false;
         HeldRestartLimit &r = restart_limit_;
-        // A start set for this point (set_columns_start) keeps its own.
-        if ((r.cols_active || r.cols_refusal) && r.cols_t == t &&
-            std::equal(x, x + n_, r.cols_x.begin()))
-            return false;
-        r.cols_active = false;
-        r.cols_t = t;
-        r.cols_x.assign(x, x + n_);
-        r.cols_refusal = std::move(refusal);
-        r.cols_steps = 0;
+        // A start set for this point (set_columns_start, or a watch for
+        // another surface) keeps its own right-hand side and refusal.
+        if (!((r.cols_active || r.cols_refusal) && r.cols_t == t &&
+              std::equal(x, x + n_, r.cols_x.begin()))) {
+            r.cols_active = false;
+            r.cols_t = t;
+            r.cols_x.assign(x, x + n_);
+            r.cols_refusal = std::move(refusal);
+            r.cols_steps = 0;
+            r.cols_species.clear();
+        }
+        for (const int i : species)
+            if (i >= 0 && i < n_ &&
+                std::find(r.cols_species.begin(), r.cols_species.end(), i) == r.cols_species.end())
+                r.cols_species.push_back(i);
         return true;
     }
 
@@ -24801,7 +24813,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
     // it, and the start's refusal is dropped. One still short of that after
     // kColumnStartSteps steps is held at the start by the columns' singularity,
     // in steps that move the clock but not the state, and is refused as before
-    // such a start. (Runs that leave take a few hundred steps at most.)
+    // such a start. (Runs that leave take a few hundred steps at most.) Where
+    // the start names the species of its surface (issue #2407), only they
+    // count, at their own scale: a large species the surface does not read
+    // would otherwise set a scale the run never moves by.
     static constexpr long kColumnStartSteps = 10000;
     void watch_the_column_start(const double *y) {
         HeldRestartLimit &r = restart_limit_;
@@ -24809,11 +24824,17 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             return;
         double scale = 1.0;
         double moved = 0.0;
-        for (int i = 0; i < n_; ++i) {
+        const auto look = [&](int i) {
             const auto u = static_cast<std::size_t>(i);
             scale = std::max(scale, std::fabs(r.cols_x[u]));
             moved = std::max(moved, std::fabs(y[i] - r.cols_x[u]));
-        }
+        };
+        if (r.cols_species.empty())
+            for (int i = 0; i < n_; ++i)
+                look(i);
+        else
+            for (const int i : r.cols_species)
+                look(i);
         if (moved >= std::ldexp(scale, -20))
             r.cols_refusal = nullptr;
         else if (++r.cols_steps > kColumnStartSteps)
