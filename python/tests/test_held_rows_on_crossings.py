@@ -541,3 +541,23 @@ def test_an_event_reads_a_clock_another_event_of_its_instant_set_on_its_crossing
     )
     got, _ = _y_end(text, _ROWS[rows])
     assert got == 1.0
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[0.0, 1.0, 2.0, 3.0, 4.0, 4.5], [0.0, 0.7, 1.7, 2.7, 3.7, 4.5]],
+    ids=["rows on the crossings", "rows between them"],
+)
+def test_a_periodic_dose_on_a_clock_reads_the_switch_at_each_crossing_2388(rows):
+    """``at (c >= 1): c = 0, Y = Y + S`` beside ``S := piecewise(3, c > 1,
+    1)`` on a clock c' = 1: c = 1 at each crossing, so S = 1 and Y rises by 1
+    a period, wherever the rows are. The held engine added 3 a period. The
+    live engine and libRoadRunner 2.11.0 find each crossing by root finding,
+    a rounding past it or not: 1, 4, 5, 8 with rows on the crossings and 3,
+    6, 9, 12 without."""
+    text = (
+        "species Y, c; Y = 0; c = 0\nJ0: -> c; 1\nS := piecewise(3, c > 1, 1)\n"
+        "E1: at (c >= 1): c = 0, Y = Y + S\n"
+    )
+    res = _run(text, "held", rows)
+    assert [float(v) for v in res.species["Y"]] == [float(int(t)) for t in rows]
