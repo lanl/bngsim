@@ -104,8 +104,8 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 - **branches**: the value of every slot on the run's first stretch, the side
   that holds just after the start (contract D1 (a)); a slot whose condition
   at the start itself gives another value is listed in **start_row_flips**
-  with that value, which the run's first row alone reads (D1, as revised for
-  #2056: `time > 0` at 0);
+  with that value, which the run's first row and the events at the start
+  alone read (D1, as revised for #2056: `time > 0` at 0; #2388);
 - **instants**: each time a slot's value changes, with the values the slots take
   just after it (G7 step 2); the flips of one instant are one batch. Each
   instant's **row_flips** list the slots whose condition at the instant itself
