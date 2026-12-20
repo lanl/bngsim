@@ -1089,7 +1089,7 @@ def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
 
 
 @pytest.mark.parametrize(
-    ("cmp", "c0", "rate", "rtol"), [("c > 2.5", 0.0, 0.1, 1e-10), ("c > 10.0", 1.0, 3.0, 1e-6)]
+    ("cmp", "c0", "rate", "rtol"), [("c > 5", 1.0, 1.0, 1e-10), ("c > 10.0", 1.0, 3.0, 1e-8)]
 )
 @pytest.mark.parametrize("reader", ["rate_law", "output"])
 @_TWIN_ORDERS
