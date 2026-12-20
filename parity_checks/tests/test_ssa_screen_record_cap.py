@@ -116,7 +116,9 @@ def _run_named(tmp_path, monkeypatch, names, *, record=False):
     arch.mkdir(parents=True, exist_ok=True)
     args = argparse.Namespace(
         jobs=len(names),
-        timeout=2.0,
+        # Room for a spawned child's cold ``import ssa_screen`` (which imports
+        # bngsim) on a loaded runner before the stand-in reaches its marker.
+        timeout=6.0,
         n=4,
         seed_base=1,
         mean_z_tol=9.0,
@@ -150,9 +152,9 @@ def test_a_cap_inside_a_roadrunner_call_is_the_reference_running_out(
     )
     slow = rows["rr_past_cap"]
     assert slow["status"] == "reference_too_slow"
-    assert slow["error"].startswith("roadrunner: still running at the 2.0s wall cap")
-    began = float(slow["error"].split("began ", 1)[1].split("s in", 1)[0])
-    assert 0.4 <= began < 2.0
+    assert slow["error"].startswith("roadrunner: still running at the 6.0s wall cap")
+    assert 0.5 <= slow["reference_began_sec"] <= 6.0
+    assert f"began {slow['reference_began_sec']:.1f}s in" in slow["error"]
     assert rows["rr_then_bngsim"]["status"] == "too_slow"
     assert rows["hang"]["status"] == "too_slow"
 

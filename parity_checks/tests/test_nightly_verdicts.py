@@ -134,17 +134,52 @@ def test_timeout_flips_are_reported_not_alerted_between_two_nights():
     assert V.diff(BASE, fresh_with(A_ode=rec("TIMEOUT")))["alerts"]["regressed"] == 1
 
 
+def too_slow_ref(began):
+    r = rec("REFERENCE_FAILED", V.REFERENCE_TOO_SLOW)
+    if began is not None:
+        r["reference_began_sec"] = began
+    return r
+
+
 @pytest.mark.parametrize("timeout_flips_info", [False, True])
 def test_a_reference_that_ran_out_the_cap_is_reported_not_alerted(timeout_flips_info):
-    # A live night: bngsim's ensemble finished, RoadRunner's was still running at
-    # the per-model cap. Against the committed baseline and between two nights.
-    slow = rec("REFERENCE_FAILED", V.REFERENCE_TOO_SLOW)
-    r = V.diff(BASE, fresh_with(A_ode=slow), timeout_flips_info=timeout_flips_info)
+    # A live night: RoadRunner was still running at the per-model cap, in a call
+    # that began about when bngsim's recorded second (BASE's A|ode) says it would.
+    r = V.diff(BASE, fresh_with(A_ode=too_slow_ref(9.0)), timeout_flips_info=timeout_flips_info)
     assert r["n_alerts"] == 0
     (item,) = r["changed"]
     assert item["case"] == "A|ode"
     assert item["after"] == "REFERENCE_FAILED (reference_too_slow)"
-    assert "the reference engine, not bngsim" in item["note"]
+    assert "began 9s in, against bngsim's 1s before" in item["note"]
+
+
+@pytest.mark.parametrize("began", [None, 17.5, 90.0])
+def test_a_reference_call_that_began_late_or_unknown_still_alerts(began):
+    # 2 x 1 s + 15 s = 17 s: a later start means bngsim took the cap's time (a
+    # slowdown a live night's TIMEOUT used to catch), and no start proves nothing.
+    r = V.diff(BASE, fresh_with(A_ode=too_slow_ref(began)))
+    assert r["alerts"]["regressed"] == 1
+
+
+def test_a_reference_too_slow_row_against_a_row_with_no_seconds_alerts():
+    base = fresh_with(A_ode=rec("PASS"))  # no bngsim_sec recorded
+    assert V.diff(base, fresh_with(A_ode=too_slow_ref(1.0)))["alerts"]["regressed"] == 1
+
+
+def test_extract_core_keeps_when_the_reference_call_began():
+    report = {
+        "results": [
+            {
+                "model_id": "M",
+                "method": "ssa",
+                "outcome": "REFERENCE_FAILED",
+                "subclass": V.REFERENCE_TOO_SLOW,
+                "exception": "roadrunner: still running at the 120.0s wall cap",
+                "extra": {"reference_began_sec": 7.5},
+            }
+        ]
+    }
+    assert V.extract_core(report)["M|ssa"]["reference_began_sec"] == 7.5
 
 
 def test_bngsim_running_out_the_cap_still_alerts_against_the_baseline():

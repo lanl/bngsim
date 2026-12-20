@@ -107,12 +107,12 @@ row as the same verdict: the weekly live run is the previous night for the repla
 after it, and the archive cannot stand in for every row a live run judges (#1599).
 Each night's `verdicts.json` says which side it ran (`reference_source`). The row
 stays in the report, with its reason; a gap between two replays still alerts.
-A row whose per-model cap fell inside a live run of the reference engine, after
-bngsim's side finished (rr_ssa's `REFERENCE_FAILED (reference_too_slow)`), is reported,
-not alerted, in both comparisons: the reference ran out the clock, not bngsim. Its
-note says how far into the run the reference call began, which is bngsim's share of
-the cap. A replay night runs no reference engine, so a bngsim that slows down still
-meets the cap there as a TIMEOUT.
+A row whose per-model cap fell inside a live run of the reference engine (rr_ssa's
+`REFERENCE_FAILED (reference_too_slow)`) is reported, not alerted, in both comparisons,
+when the reference call began within twice bngsim's seconds for the row in the
+earlier file plus 15 s (`reference_ran_out_the_cap` in `verdicts.py`): the reference
+ran out the clock, not bngsim. A call that began later than that means bngsim took
+the time, and the row alerts as the TIMEOUT it was before.
 
 `flaky.json` lists cases whose verdict or solver work measurably changes on
 identical code (with the runs that show it); their changes are reported and never

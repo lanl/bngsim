@@ -213,8 +213,9 @@ def _in_reference(name: str):
     The per-model cap times the whole worker: bngsim's ensemble, then
     RoadRunner's on a live night. A worker the parent kills there leaves the
     marker behind (``terminate`` runs no ``finally``), so ``_row_at_cap`` can
-    tell a reference that ran out the clock from a bngsim that did. A replay
-    reads RoadRunner's side from the archive and never marks.
+    tell a cap that fell inside RoadRunner from one that fell in bngsim's work,
+    and say when the RoadRunner call began. A replay reads RoadRunner's side
+    from the archive and never marks.
     """
     marker = _reference_marker(name)
     with contextlib.suppress(Exception):
@@ -1897,9 +1898,10 @@ def _row_at_cap(r: dict, args) -> dict:
 
     The cap times the whole worker, and on a live night that includes
     RoadRunner's ensemble, which can take far longer than bngsim's (BIOMD0000000873:
-    bngsim's about 7 s, RoadRunner's about 144 s). Where the cap fell inside a
-    RoadRunner call, bngsim was not what ran out the clock, so the row is the
-    reference's failure, not a bngsim TIMEOUT."""
+    bngsim's about 7 s, RoadRunner's about 125-144 s). Where the cap fell inside
+    a RoadRunner call, the row is ``reference_too_slow`` with the call's start
+    (``reference_began_sec``); verdicts.py treats it as the reference's failure
+    only where that start fits bngsim's recorded seconds for the model."""
     spec = r["spec"]
     vf = PROBE_DIR / f"{spec['name']}.verdict.json"
     if r["latest"] is not None:
@@ -1924,17 +1926,20 @@ def _row_at_cap(r: dict, args) -> dict:
         entry = _spec_row(spec)
         marker = _reference_marker(spec["name"])
         if marker.exists():
-            # When the RoadRunner call began, so the row says how much of the cap
-            # was bngsim's: a bngsim that slowed down leaves RoadRunner less of it.
+            # When the RoadRunner call began. verdicts.py weighs it against
+            # bngsim's recorded seconds for the model: a bngsim that slowed down
+            # to fill the cap starts RoadRunner late, and still alerts.
             try:
-                began = f" {float(marker.read_text()) - r['start']:.1f}s in"
+                began_sec = round(float(marker.read_text()) - r["start"], 1)
             except Exception:
-                began = ""
+                began_sec = None
             entry["status"] = "reference_too_slow"
+            if began_sec is not None:
+                entry["reference_began_sec"] = began_sec
+            began = f" {began_sec:.1f}s in" if began_sec is not None else ""
             entry["error"] = (
                 f"roadrunner: still running at the {args.timeout}s wall cap, in a "
-                f"call that began{began} (the cap fell in RoadRunner's side, not in "
-                "bngsim's ensemble)"
+                f"call that began{began} (the cap fell inside a RoadRunner call)"
             )
         else:
             entry["status"] = "too_slow"

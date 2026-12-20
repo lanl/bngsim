@@ -11,8 +11,7 @@ divergence against a third oracle (each engine's own ODE — GH #107 follow-up):
     diff_not_bngsim oracle-attributed RR-gillespie-side divergence
     rr_known        a specifically-filed RoadRunner issue (KNOWN_RR_ISSUES)
     too_slow        killed at the per-model wall cap (exact-SSA-intractable)
-    reference_too_slow  killed at the cap inside a live RoadRunner call, after
-                    bngsim's ensemble finished (the reference's gap, not bngsim's)
+    reference_too_slow  killed at the cap inside a live RoadRunner call
     error           an engine raised / failed to load
     skip            the SBML file was missing
 
@@ -77,9 +76,9 @@ STATUS_TO_OUTCOME: dict[str, Outcome] = {
     "extended": Outcome.DIFF,
     "attribution_incomplete": Outcome.DIFF,
     "too_slow": Outcome.TIMEOUT,
-    # The per-model cap fell inside a live RoadRunner call: bngsim's ensemble had
-    # finished, and the reference had not. Never compared, and not bngsim's
-    # TIMEOUT, which is the slowdown the committed baseline exists to catch.
+    # The per-model cap fell inside a live RoadRunner call. Never compared;
+    # verdicts.py weighs when that call began against bngsim's recorded seconds
+    # before it treats the row as the reference's failure rather than bngsim's.
     "reference_too_slow": Outcome.REFERENCE_FAILED,
     # A replay from a reference archive (issue #805) that could not stand in for
     # RoadRunner: the entry no longer matches the model, or the model needs an
@@ -247,10 +246,7 @@ def _comment(case: dict, status: str) -> str:
             f"this model and is not used as the reference; {body}"
         )
     elif status == "reference_too_slow":
-        parts.append(
-            "not compared: RoadRunner was still running at the per-model wall cap "
-            "(bngsim's ensemble had finished)"
-        )
+        parts.append("not compared: the per-model wall cap fell inside a RoadRunner call")
     elif status in ("archive_stale", "archive_unreplayable"):
         why = str(case.get("error") or "").split(f"{status}: ", 1)[-1]
         parts.append(f"not compared: the reference archive cannot stand in for RoadRunner ({why})")
@@ -411,6 +407,13 @@ def case_to_job_result(
         # differs from ODE (no Jacobian/codegen; per-replicate ensemble integration
         # instead of a cold/warm-reuse split) — the renderer keys off the shape.
         timing=case.get("timing"),
+        # When the RoadRunner call the cap fell in began, from the worker's start:
+        # what verdicts.py weighs against bngsim's recorded seconds for the model.
+        extra=(
+            {"reference_began_sec": case["reference_began_sec"]}
+            if case.get("reference_began_sec") is not None
+            else None
+        ),
     )
 
 
