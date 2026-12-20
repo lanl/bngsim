@@ -1747,7 +1747,7 @@ class HeldEngine:
         # A run keeps its plan between fires and works out again only what
         # they change (issue #2409).
         focus = (
-            keep.focus(self, t_now, t_end, y, fired_events, columns, n_ic, how["standing"])
+            keep.focus(self, t_now, t_end, y, fired_events, columns, n_ic)
             if keep is not None
             else None
         )

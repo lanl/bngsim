@@ -13,11 +13,14 @@ trigger, or a trigger slot's line):
   clock with a rate other than 0, which a full replan starts again from where
   the run has integrated it, so its crossings move by a rounding (#2383);
 - near the fire, each track with a crossing or a stop within one instant of
-  it (the start of the plan reads them), the lines of events that stand true
-  after it, and those first worked out so: from the fire to the first crossing
+  it (the start of the plan reads them): from the fire to the first crossing
   whose next piece has a double inside it. Past that crossing a track's sides
   and stops read nothing of where the plan started: a piece's side is read
-  inside it, and only a piece a double wide reads the one before;
+  inside it, and only a piece a double wide reads the one before. (An event
+  that stands true after it fires has no stop held at its first crossing
+  after the fire, #2386; that crossing can only be the one it fired at, seen
+  again from a clock the integrator moved, and its line reads that clock, so
+  it is worked out in full, above.)
 - each slot with a crossing on an instant an event line moved to or from,
   where a row reads the slot as the event does (#2388);
 - the parts of the plan that join tracks at an instant: an event held at its
@@ -130,8 +133,6 @@ class KeptPlan:
     slot_switches: dict[int, set[int]]
     line_switches: dict[int, set[int]]
     clock_switches: dict[int, set[int]]
-    # The first crossing after a replan of each event standing true there.
-    standing_first: dict[int, float]
     # The counter clocks that moved where the plan was last worked out.
     moving_ids: frozenset[int]
 
@@ -141,13 +142,13 @@ class KeptPlan:
         #: How many replans were checked against a full one.
         self.checked = 0
 
-    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, standing):
+    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic):
         """What the replan at ``t_now`` after ``fired_events`` works out: all
         of it, the run's first, or what those fires change."""
         key = (float(t_end), tuple(columns), int(n_ic))
         if self.key != key:
-            return _Capture(self, eng, key, t_now, standing)
-        return _Update(self, eng, t_now, y, fired_events, standing)
+            return _Capture(self, eng, key, t_now)
+        return _Update(self, eng, t_now, y, fired_events)
 
     # ── The index of the times each track has a crossing or an entry at ───
 
@@ -323,11 +324,10 @@ class _Focus:
     slots: set[int] | None = None
     lines: set[int] | None = None
 
-    def __init__(self, kept: KeptPlan, eng, t_now: float, standing) -> None:
+    def __init__(self, kept: KeptPlan, eng, t_now: float) -> None:
         self.kept = kept
         self.eng = eng
         self.t_now = float(t_now)
-        self.standing = frozenset(standing)
         #: Where the last piece of a slot or line worked out near the fire
         #: ends: at the kept crossing after it.
         self.bound: dict[int, float] = {}
@@ -341,8 +341,8 @@ class _Capture(_Focus):
 
     full = True
 
-    def __init__(self, kept: KeptPlan, eng, key, t_now, standing) -> None:
-        super().__init__(kept, eng, t_now, standing)
+    def __init__(self, kept: KeptPlan, eng, key, t_now) -> None:
+        super().__init__(kept, eng, t_now)
         self.key = key
 
     def collected(
@@ -383,10 +383,7 @@ class _Capture(_Focus):
             trig
         )
         kp.slot_switches = {}
-        table = eng.held.table
         for sid, ks in eng._slots_of.items():
-            if table[sid].where == "event trigger":
-                continue
             for k in ks:
                 kp.slot_switches.setdefault(k, set()).add(sid)
         kp.line_switches = {}
@@ -397,9 +394,6 @@ class _Capture(_Focus):
         for sid, sw in enumerate(eng.held.table):
             for c in sw.clocks:
                 kp.clock_switches.setdefault(int(c), set()).add(sid)
-        kp.standing_first = {
-            ei: ev_times[ei][0] for ei in self.standing if ei < n_lines and ev_times[ei]
-        }
 
     def seam(
         self,
@@ -432,22 +426,19 @@ class _Capture(_Focus):
 class _Update(_Focus):
     """A replan of the kept plan: what the fires at ``t_now`` change."""
 
-    def __init__(self, kept: KeptPlan, eng, t_now, y, fired_events, standing) -> None:
-        super().__init__(kept, eng, t_now, standing)
+    def __init__(self, kept: KeptPlan, eng, t_now, y, fired_events) -> None:
+        super().__init__(kept, eng, t_now)
         kp = kept
         t_now = self.t_now
         moving = eng._moving_clocks(eng.held._live, t_now, y)
         moved_sw: set[int] = set()
-        r_slots: set[int] = set()
         moves = eng.schedule.event_moves
-        meta = eng._event_meta
         for f in fired_events:
             if 0 <= f < len(moves):
                 moved_sw.update(moves[f].switches)
-            if 0 <= f < len(meta):
-                r_slots.update(meta[f].moved_slots)
         for i, _ in moving:
             moved_sw.update(kp.clock_switches.get(i, ()))
+        r_slots: set[int] = set()
         r_lines: set[int] = set()
         for sid in moved_sw:
             r_slots.update(kp.slots_of.get(sid, ()))
@@ -458,10 +449,7 @@ class _Update(_Focus):
             delta = max(delta, 2.0 * min(_reach(y[i]) / abs(r) for i, r in moving))
         near = kp._near(t_now - delta, t_now + delta)
         p_slots = {k for k in near if k >= 0} - r_slots
-        p_lines = {-1 - k for k in near if k < 0}
-        p_lines.update(ei for ei in self.standing if ei < len(kp.e_times))
-        p_lines.update(ei for ei, t in kp.standing_first.items() if t > t_now)
-        p_lines -= r_lines
+        p_lines = {-1 - k for k in near if k < 0} - r_lines
         #: Each track's crossings worked out near the fire: a slice of the
         #: kept ones, and the last entry time it replaces.
         self.pre: dict[int, tuple[int, int, float]] = {}
@@ -595,14 +583,6 @@ class _Update(_Focus):
         touched |= kp._add_entries(
             changes, row_reads, event_changes, held_at_crossing, moved_fires
         )
-        for ei in self.r_lines | self.p_lines:
-            if ei in self.standing and kp.e_times[ei]:
-                ts = kp.e_times[ei]
-                i = bisect_right(ts, t_now)
-                if i < len(ts):
-                    kp.standing_first[ei] = ts[i]
-                    continue
-            kp.standing_first.pop(ei, None)
         # The trigger slots' sides at the start are set a double after it.
         touched.add(math.nextafter(t_start, _INF))
         # Each moving clock's value at an instant the right-hand side flips on
@@ -629,16 +609,13 @@ class _Update(_Focus):
         chg = {t: list(kp.changes[t]) for t in tset if t in kp.changes}
         evs = {t: list(kp.stops[t]) for t in tset if t in kp.stops}
         rws = {t: list(kp.row_reads[t]) for t in tset if t in kp.row_reads}
-        hac = sorted(
-            ((t, st) for t in tset for st in kp.held.get(t, ())),
-            key=lambda e: (e[1].event_idx, e[0]),
-        )
+        # Each instant's held and moved stops, in the order of their events.
+        hac = [(t, st) for t in tset for st in kp.held.get(t, ())]
         mf = []
         for t in tset:
             for st, raw in kp.moved.get(t, ()):
                 st.tau = raw
                 mf.append((t, st))
-        mf.sort(key=lambda e: (e[1].event_idx, e[0]))
         return chg, evs, rws, hac, mf
 
     def done(self, all_times, instants) -> None:

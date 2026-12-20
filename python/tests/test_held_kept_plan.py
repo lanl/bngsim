@@ -210,13 +210,146 @@ def test_kept_plan_equals_a_full_replan_on_the_issue_models(monkeypatch, name, t
     assert _same(kept.species, full.species)
 
 
+# ── What a fire changes near it ───────────────────────────────────────────────
+
+
+def _ulps(t: float, k: int) -> float:
+    """``t`` moved ``k`` doubles up."""
+    for _ in range(k):
+        t = math.nextafter(t, math.inf)
+    return t
+
+
+def _model(text: str, **params: float):
+    """A model from ``text``, its parameters set to the doubles given (the
+    Antimony reader rounds a literal a few doubles off 2 to 2)."""
+
+    def make():
+        model = bngsim.Model.from_antimony_string(text)
+        for name, value in params.items():
+            model.set_param(name, value)
+        return model
+
+    return make
+
+
+#: A time event that fires at each whole time and moves a rate law's switch.
+_EACH_WHOLE_TIME = (
+    "species X, W; X = 0; W = 0; var tn = 1; var u = 0\n"
+    "J0: -> X; piecewise(1, u > 0.5, 0)\n"
+    "E1: at (time >= tn): tn = tn + 1, u = 1 - u\n"
+)
+
+
+@pytest.mark.parametrize("k", [0, 1])
+@pytest.mark.parametrize("op", [">", ">="])
+def test_event_crossing_at_the_fire(monkeypatch, op, k):
+    """An event that crosses where, or a double after, another fires: its
+    crossing is near the fire, where the plan's start reads it."""
+    text = _EACH_WHOLE_TIME + f"a = 2\nE2: at (time {op} a): W = W + 1\n"
+    n, kept, full = _checked_both_ways(monkeypatch, _model(text, a=_ulps(2.0, k)), 5.0)
+    assert n >= 3
+    assert _same(kept.species, full.species)
+
+
+def test_slot_read_by_rows_where_a_line_moved(monkeypatch):
+    """A fire moves an event line off an instant a slot crosses at, so a row
+    there reads the slot as no event does any more (#2388)."""
+    text = (
+        "species X, Y; X = 0; Y = 0; var tn = 0.5; var u = 0\n"
+        "J0: -> X; piecewise(1, u > 0.5, 0)\n"
+        "J1: -> Y; piecewise(1, time > 3, 0) + piecewise(2, time <= 3.5, 0)\n"
+        "E1: at (time >= tn): tn = tn + 0.5, u = 1 - u\n"
+    )
+    n, kept, full = _checked_both_ways(
+        monkeypatch, _model(text), 5.0, sample_times=list(np.linspace(0.0, 5.0, 37))
+    )
+    assert n >= 3
+    assert _same(kept.species, full.species)
+
+
+@pytest.mark.parametrize("off", [1e-13, 1e-12])
+def test_crossings_within_a_slow_clock_rounding_of_the_fire(monkeypatch, off):
+    """A clock that moves slowly reaches its rounding far from the fire in
+    time: each crossing in that reach reads the plan's start, the second of
+    a line's two too."""
+    a1, a2 = 2.0 + off, 2.0 + 3 * off
+    text = (
+        "species c, Y, W; c = 0; Y = 0; W = 0; k = 0.01; a1 = 2; a2 = 2\n"
+        "J0: -> c; k\n"
+        "J1: -> Y; piecewise(1, time > a1, 0)\n"
+        "E1: at (c >= 0.01): c = 0\n"
+        "E2: at (time > a1): W = W + 1\n"
+        "E3: at (time > a1 && time < a2): W = W + 10\n"
+        "E4: at (time >= a1 && time <= a2): W = W + 100\n"
+    )
+    n, kept, full = _checked_both_ways(
+        monkeypatch,
+        _model(text, a1=a1, a2=a2),
+        4.0,
+        sample_times=sorted({0.0, 1.0, 2.0, a1, a2, 3.0, 4.0}),
+    )
+    assert n >= 3
+    assert _same(kept.species, full.species)
+
+
+def test_clock_that_an_event_stops(monkeypatch):
+    """A clock moves where one replan starts and stands still at the next:
+    the instants after it are rebuilt there without its value."""
+    text = (
+        "species c, Y, Z; c = 0; Y = 0; Z = 0; var k = 1; var v = 0\n"
+        "J0: -> c; k\n"
+        "J1: -> Y; piecewise(1, time >= 3, 0) + piecewise(1, time >= 4, 0)\n"
+        "J2: -> Z; piecewise(1, v > 0.5, 0)\n"
+        "E0: at (time >= 0.5): v = 1\n"
+        "E1: at (time >= 2): k = 0\n"
+    )
+    n, kept, full = _checked_both_ways(monkeypatch, _model(text), 5.0)
+    assert n >= 1
+    assert _same(kept.species, full.species)
+
+
+def test_strict_twin_moved_off_its_crossing_with_columns(monkeypatch):
+    """A fire moves an event off the crossing a strict trigger fires a double
+    after: the two instants are worked out together, and the strict fire's τ
+    starts again from its own."""
+    text = (
+        "species W, V; W = 0; V = 0; var f = 1; th = 3; var u = 0\n"
+        "J0: -> W; piecewise(1, u > 0.5, 0)\n"
+        "E1: at (time >= 1): u = 1\n"
+        "E2: at (time >= 2): f = 1.2, u = 0\n"
+        "E3: at (time >= th*f): V = V + 1\n"
+        "E4: at (time > 3): W = W + 1\n"
+    )
+    n, kept, full = _checked_both_ways(monkeypatch, _model(text), 5.0, sensitivity_params=["th"])
+    assert n >= 1
+    assert _same(kept.species, full.species)
+    assert _same(kept.sensitivities, full.sensitivities)
+
+
+def test_slot_crossing_often_beside_a_trigger_that_does(monkeypatch):
+    """A slot that crosses between the fires is worked out near each up to
+    the kept crossing after it, and read there as the kept plan reads it."""
+    text = (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0\n"
+        "J0: -> X; 1 - 0.2*X\n"
+        "J1: -> Y; piecewise(1, p > 3, 0)\n"
+        "J2: -> Z; piecewise(1, sin(time*20) > 0, 0) + piecewise(1, sin(time*7) > 0.5, 0)\n"
+        "E1: at (sin(time*20) > 0): p = piecewise(X, p < X, p)\n"
+    )
+    n, kept, full = _checked_both_ways(monkeypatch, _model(text), 4.0)
+    assert n >= 3
+    assert _same(kept.species, full.species)
+
+
 # ── The planning work grows with the fires ────────────────────────────────────
 
 
 def _planning_work(monkeypatch, periods: int) -> int:
     """The crossings the schedule works out, and the times the plan reads the
     probes at, over a held run whose event fires once each period. A time
-    switch per period is crossed on the way, and no fire moves one."""
+    switch per period is crossed on the way, and no fire moves one; nor the
+    trigger slot of a second event, whose clock crosses about as often."""
     from bngsim import _held_engine
     from bngsim._crossing_schedule import CrossingSchedule
 
@@ -227,13 +360,15 @@ def _planning_work(monkeypatch, periods: int) -> int:
         f"piecewise(1, time >= {(i + 0.37) * period!r}, 0)" for i in range(periods)
     )
     text = (
-        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0\n"
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; var p = 0; var q = 0\n"
         "J0: -> X; 1 - 0.2*X\n"
         "J1: -> Y; piecewise(1, p > 3, 0)\n"
         f"J2: -> Z; {switches}\n"
         f"E1: at (sin(time*{w!r}) > 0): p = piecewise(X, p < X, p)\n"
+        "E2: at (sin(time*7) > 0.5 && X > 0): q = q + 1\n"
     )
     work = {"n": 0}
+    monkeypatch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
     evaluate = CrossingSchedule.evaluate
     probe_reader = _held_engine._probe_reader
 
