@@ -35,14 +35,21 @@ bought with hardware and electricity: the split gradient used about 10,700
 core-seconds and the adjoint about 170, and on a single core the adjoint is the
 cheaper method from about 75 parameters up
 ([the single-core sweep](https://github.com/lanl/bngsim-benchmarks/issues/67)).
-An adjoint gradient does run in parallel over conditions, one core each, and
-a fit sums over conditions. Since the split gradient takes about 64 times the
-adjoint's core-seconds, it is the faster one in wall-clock time only with more
-than about 64 cores for each condition. At the per-condition times above, all 9,169 conditions on 1,024 cores would
-take the adjoint about 3 minutes and BNGsim's split gradient about 3 hours. A
-fit of the whole problem has not been timed. For a fit with few conditions,
-on an institutional cluster, the trade is an easy one. On one
-machine, `compute_all_sensitivities(n_workers=...)` splits the parameters among
+Both methods also run a fit's conditions in parallel. A condition is a
+separate simulation, such as one cell line under one drug; the measurement
+times within one simulation are not separate, and an adjoint handles all of
+them in one backward solve. So what decides wall-clock time is whether there
+are cores to spare after one for each condition. The adjoint cannot use them;
+the split forward gradient turns them into speed, at a cost in core-seconds
+that grows with the number of parameters. With few conditions and many cores,
+as in the study, the split gradient is faster. With more conditions than
+cores, every core is busy either way and the method with less total work is
+faster, which over many parameters is the adjoint. Where the line falls
+depends on the model, the number of parameters, and whether the conditions are
+time courses or steady states; the study measured one case, and a fit of the
+whole Fröhlich problem, whose 9,169 conditions are steady states, has not been
+timed. For a fit with few conditions, on an institutional cluster, the trade
+is an easy one. On one machine, `compute_all_sensitivities(n_workers=...)` splits the parameters among
 threads; across machines, give each process its share of the parameters with
 `params=`.
 
