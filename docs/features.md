@@ -21,20 +21,25 @@ need. Each choice below was measured. None of them is a defect; the
 
 **Adjoint sensitivity analysis.** For a gradient over many parameters, BNGsim
 splits the forward sensitivities by parameter across cores. An adjoint
-gradient cannot be split that way. On a published fitting problem with 4,088
-parameters and 10 experimental conditions (Fröhlich et al., 2018), BNGsim's
-forward gradient on 1,024 cores took 12.8 s, 13 times less wall-clock time than
-the 168.5 s of AMICI's adjoint gradient on one core, and the two gradients
-agreed to about 1e-8. The speed is bought with hardware and electricity. The
-split gradient used about 10,700 core-seconds and the adjoint about 170, and
-on a single core the adjoint is the cheaper method from about 75 parameters
-up. With the ten conditions also run in parallel, BNGsim took 17.1 s on 800
-cores, against 19.8 s for the adjoint on 10 cores. With an institutional
-cluster, the trade is an easy one. The measurements are in the
-[gradient study](https://github.com/lanl/bngsim-benchmarks/pull/204) of
-bngsim-benchmarks. On one machine, `compute_all_sensitivities(n_workers=...)`
-splits the parameters among threads; across machines, give each process its
-share of the parameters with `params=`.
+gradient cannot be split that way. The
+[gradient study](https://github.com/lanl/bngsim-benchmarks/pull/204) in
+bngsim-benchmarks measured the trade on the model of a published fitting
+problem (Fröhlich et al., 2018, Cell Systems; 1,396 species): a gradient over
+4,088 of its parameters, at 10 of its conditions, of a synthetic time-course
+objective. Split over 1,024 cores (38 nodes, timed as separate jobs), BNGsim's
+forward gradient came to 12.8 s, 13 times less wall-clock time than the
+168.5 s of AMICI's adjoint gradient on one core, and the two gradients agreed
+to about 1e-8. With the ten conditions run in parallel as well, it came to
+1.5 s on 10,240 cores, against 20 s for the adjoint on 10 cores. The speed is
+bought with hardware and electricity: the split gradient used about 10,700
+core-seconds and the adjoint about 170, and on a single core the adjoint is the
+cheaper method from about 75 parameters up
+([the single-core sweep](https://github.com/lanl/bngsim-benchmarks/issues/67)).
+A fit of the whole problem, at all of its parameters and conditions, has not
+been timed. With an institutional cluster, the trade is an easy one. On one
+machine, `compute_all_sensitivities(n_workers=...)` splits the parameters among
+threads; across machines, give each process its share of the parameters with
+`params=`.
 
 **Delays, algebraic rules, fast reactions and qualitative models.** BNGsim
 integrates ordinary differential equations or runs stochastic simulations, and
@@ -46,9 +51,10 @@ constraint. SBML's qual package describes logical models, such as Boolean gene
 networks, with no rates to integrate. BNGsim refuses a model that uses one of
 these rather than simulate a different system. Few curated models use them. Of
 the 1,096 manually curated models in BioModels on 20 December 2026, we read
-the SBML files of 1,083 (12 have no SBML file and one did not download): 7 of these use `delay()`, none has an algebraic rule, 5 have a
-fast reaction and 3 require the qual package, 15 models (1.4%) in all. Delayed
-events, which 47 of them use, are supported.
+the SBML files of 1,083 (12 have no SBML file and one did not download). Of
+these, 7 use `delay()`, none has an algebraic rule, 5 have a fast reaction and
+3 require the qual package: 15 models (1.4%) in all. Delayed events, which 47
+of them use, are supported.
 
 ## Engines
 
