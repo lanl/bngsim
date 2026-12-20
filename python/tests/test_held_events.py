@@ -1128,6 +1128,32 @@ def test_gated_clock_trigger_fires_with_its_twin_where_another_event_fires_there
     assert res.species["W"][-1] == pytest.approx(want, rel=1e-5)
 
 
+@pytest.mark.parametrize("reader", ["rate_law", "output"])
+@pytest.mark.parametrize(("p1", "p2", "e2_first"), [(1, 2, True), (2, 1, False)])
+def test_gated_clock_trigger_fires_with_its_twin_where_an_event_there_moves_their_clock_2386(
+    reader, p1, p2, e2_first
+):
+    """As above, with a switch on the triggers' comparison, but the event at
+    the crossing doubles the clock's rate, so the run works its plan out
+    again there, from an integrated clock past the threshold. The clock
+    trigger is not held at the crossing there: held, it would have no
+    crossing left to fire at."""
+    reads = _TWIN_READERS[reader].format(cmp="c > 5")
+    text = (
+        "species X, W, c, Y; X = 20; W = 3; c = 1; Y = 0\nk = 1\n"
+        f"J0: X -> ; 0.1*X\nJ1: -> c; k\n{reads}J3: W -> ; 0.01*W\n"
+        "E3: at (time >= 4), priority=3: k = 2*k\n"
+        f"E1: at (c > 5 && X > 1), priority={p1}: W = W*2\n"
+        f"E2: at (c > 5), priority={p2}: W = W + 1\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, 4.0, 5.0], rtol=1e-10, atol=1e-12
+    )
+    w4 = 3.0 * math.exp(-0.04)
+    want = (2.0 * w4 if e2_first else w4 + 1.0) * math.exp(-0.01)
+    assert res.species["W"][-1] == pytest.approx(want, rel=1e-6)
+
+
 @pytest.mark.parametrize("split", ["at", "after"])
 @_TWIN_ORDERS
 def test_gated_clock_trigger_fires_with_its_twin_across_legs_2386(split, p1, p2, want):
@@ -1137,6 +1163,40 @@ def test_gated_clock_trigger_fires_with_its_twin_across_legs_2386(split, p1, p2,
     sim.run(sample_times=[0.0, t1], rtol=1e-10, atol=1e-12)
     res = sim.run(sample_times=[t1, 5.0], rtol=1e-10, atol=1e-12, start="live")
     assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("text", "t_end", "rtol"),
+    [
+        (
+            "species X, N, c, d, Y; X = 20; N = 0; c = 0.3; d = 4.3; Y = 0\nk = 0.7\n"
+            "J0: X -> ; 0.1*X\nJ1: -> c; k\nJ1b: -> d; k\n"
+            "f := piecewise(2, c > 5, 1)\nJ2: -> Y; f\n"
+            "E: at (c < 2 || c > 5): N = N + 1\n",
+            4.7 / 0.7 + 4.0,
+            1e-9,
+        ),
+        (
+            "species X, N, c, d, Y; X = 20; N = 0; c = 2.569; d = 6.569; Y = 0\nk = 2.811\n"
+            "J0: X -> ; 1000.0*X\nJ0b: -> X; 1000.0\nJ1: -> c; k\n"
+            "f := piecewise(2, c > 6.28, 1)\nZ := f\nJ2: -> Y; 1\n"
+            "E: at (6.28 < c): N = N + 1\n",
+            1.3201707577374602 + 1.0,
+            1e-8,
+        ),
+    ],
+    ids=["rate_law", "output"],
+)
+def test_clock_trigger_fires_once_where_its_replan_sees_the_crossing_again_2386(text, t_end, rtol):
+    """The event sets a counter, so the run works its plan out again after it
+    fires, from an integrated clock a rounding short of the crossing. The new
+    plan has the crossing still to come, beside the switch's flip; the
+    trigger, true since it fired, stays true there and does not fire again.
+    Live and libRoadRunner fire it once."""
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=[0.0, t_end], rtol=rtol, atol=1e-12
+    )
+    assert res.species["N"][-1] == 1.0
 
 
 def test_same_instant_cascade_and_step4_switch_reread():

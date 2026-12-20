@@ -522,11 +522,14 @@ class HeldEngine:
         from_replan=False,
         held_now=None,
         unwritten=frozenset(),
+        standing=frozenset(),
     ):
         """The plan of a run, worked out (:meth:`plan`). ``held_now``: the
         value each trigger slot holds where a replan or a continued leg starts,
         and ``unwritten`` the trigger slots nothing has written a value of
-        since (:func:`_keeps_its_side`)."""
+        since (:func:`_keeps_its_side`). ``standing``: the events whose
+        triggers stand true where a replan starts, as the crossing they have
+        just taken left them (:meth:`_standing_after`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -730,7 +733,11 @@ class HeldEngine:
         # the crossing: their order against what else happens at the crossing.
         moved_fires: list[tuple[float, HeldEventStop]] = []
         # Stops that hold such a trigger at its crossing, where the run stops
-        # there for something else (below).
+        # there for something else (below). Not on the first crossing of a
+        # trigger that stands true where a replan starts (`standing`): that
+        # crossing is the one it has just taken, seen again from a clock a
+        # rounding short of it, where the run keeps it true; held false there,
+        # it would rise again a double later and fire twice.
         held_at_crossing: list[tuple[float, HeldEventStop]] = []
         if ne > 0:
             # A trigger slot's line is a scheduled trigger's on its comparison
@@ -864,7 +871,7 @@ class HeldEngine:
                                 at_stop = HeldEventStop(ei, False, is_strict, False, at_val, tau)
                                 if at_val != before:
                                     event_changes.setdefault(t, []).append(at_stop)
-                                elif ei < ne:
+                                elif ei < ne and not at_val and not (j == 0 and ei in standing):
                                     held_at_crossing.append((t, at_stop))
                                 t_after = math.nextafter(t, math.inf)
                                 if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
@@ -981,17 +988,17 @@ class HeldEngine:
             if any(math.isnan(v) for v in own):
                 stop.tau = own
 
-        # A strict trigger that fires a double after its crossing holds the
-        # value it has at the crossing itself (`c > 5` is false where c is 5)
-        # where the run stops there for something else: a switch that flips
-        # there, another event, a row. Without a stop of its own there, the
-        # runtime reads it off the integrated clock, which can stand a
-        # rounding past the threshold, and it would fire a double early, in a
-        # batch of its own (issue #2386). No stop is added where the run does
-        # not stop already, nor where the run may work its plan out again
-        # there (:meth:`_may_replan_at`): the new plan starts from the
-        # integrated clock, which has no crossing still to come, and the
-        # trigger held there would not fire.
+        # A strict trigger that turns true a double after its crossing holds
+        # the value it has at the crossing itself (`c > 5` is false where c is
+        # 5) where the run stops there for something else: a switch that
+        # flips there, a row, or another event. Without a stop of its own
+        # there, the runtime reads it off the integrated clock, which can
+        # stand a rounding past the threshold, and it would fire a double
+        # early, in a batch of its own (issue #2386). No stop is added where
+        # the run does not stop already, nor where the run may work its plan
+        # out again there (:meth:`_may_replan_at`): the new plan starts from
+        # the integrated clock, which can stand past the crossing, and the
+        # trigger held false there would have no crossing left to fire at.
         if held_at_crossing:
             stopped = set(changes) | set(event_changes) | set(row_reads)
             replans = self._may_replan_at(event_changes)
@@ -1489,6 +1496,19 @@ class HeldEngine:
                 full[j] = math.nan
         return full if any(v != 0.0 for v in full) else []
 
+    def _standing_after(self, fired_events: Sequence[int]) -> frozenset[int]:
+        """The events of ``fired_events`` whose triggers stand true after
+        their batch: those whose trigger switches no event of the batch
+        moves (an event that sets the clock a trigger reads back moves it)."""
+        moves = self.schedule.event_moves
+        moved = {sid for f in fired_events if 0 <= f < len(moves) for sid in moves[f].switches}
+        lines = self._switch_to_events
+        return frozenset(
+            f
+            for f in fired_events
+            if 0 <= f < self._n_events and not any(f in lines.get(sid, ()) for sid in moved)
+        )
+
     def _may_replan_at(self, event_changes) -> Callable[[float], bool]:
         """Whether a batch at an instant of ``event_changes`` (the plan's
         event stops, by time) may move the schedule, so that the run works
@@ -1639,6 +1659,7 @@ class HeldEngine:
             from_replan=True,
             held_now=self._trigger_values() if self._trigger_slots else None,
             unwritten=unwritten,
+            standing=self._standing_after(fired_events),
         )
         if plan_new.branches:
             res.immediate_flips = [
