@@ -532,8 +532,8 @@ CARRY_QUEUE = (
             "compartments ran 200 times as long as at v2.0.1 (BNG 2.9.6's NFsim too). The walk "
             "can change the answer only when the system has a 2-D compartment, or when the "
             "molecule has none and a partner may; otherwise the molecule's own compartment is "
-            "returned at once. Keep the carry until upstream does the same or keeps the answer "
-            "per complex."
+            "returned at once. Reported upstream as RuleWorld/nfsim#213. Keep the carry until "
+            "upstream does the same or keeps the answer per complex."
         ),
         "commits": [
             {

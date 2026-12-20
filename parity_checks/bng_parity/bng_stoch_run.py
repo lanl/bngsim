@@ -330,7 +330,8 @@ NF_OVER_BUDGET = {
         "the gel on each try to fire a two-reactant rule. The v11 record night timed "
         "the job out at its 1,800 s cap. bngsim-NF, whose NFsim carries the fix, runs "
         "a replicate in about 1 s, and on the v10 record night its 10-replicate "
-        "ensemble was 0 sigma from NFsim 2.0.1's at every point.",
+        "ensemble was 0 sigma from NFsim 2.0.1's at every point. Reported upstream as "
+        "RuleWorld/nfsim#213; the entry comes out once the reference NFsim has the fix.",
     },
     "Model_ZAP": {
         "issue": "#2135",
@@ -341,7 +342,8 @@ NF_OVER_BUDGET = {
         "1,800 s cap. The cause is the complex walk that slows nfsim_aggregation_gelation. "
         "bngsim-NF, whose NFsim carries the fix, runs a replicate in about 4.4 s, and "
         "on the v10 record night its 10-replicate ensemble was 0 sigma from NFsim "
-        "2.0.1's at every point.",
+        "2.0.1's at every point. Reported upstream as RuleWorld/nfsim#213; the entry "
+        "comes out once the reference NFsim has the fix.",
     },
 }
 

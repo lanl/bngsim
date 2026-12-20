@@ -530,8 +530,8 @@ Current carry topics:
   no compartment and a partner may; otherwise the molecule's own compartment is
   returned at once. `python/tests/test_nfsim_speed.py` runs a gel of 500
   monomers in a model without compartments (`gel_without_compartments.bngl`)
-  under a time limit. Keep it until upstream does the same or keeps the answer
-  per complex
+  under a time limit. Reported upstream as RuleWorld/nfsim#213. Keep it until
+  upstream does the same or keeps the answer per complex
 - an observable's pattern split into its components once
   (bngsim/carry-observable-pattern-split-once). v2.0.2's
   `TemplateMolecule::countMatches()` walks the pattern into a fresh vector on
