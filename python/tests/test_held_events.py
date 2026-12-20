@@ -993,13 +993,16 @@ _TWIN = (
     "E1: at ({cmp} && X > 1), priority={p1}: A = A*2, N1 = N1 + 1\n"
     "E2: at ({cmp}), priority={p2}: A = A + 1, N2 = N2 + 1\n"
 )
-# What reads the switch on the triggers' comparison: a rate law, an output
-# alone, a rate law on the comparison of the other strictness (`c >= 5`), or
-# nothing, where there is no switch.
+# What reads a switch on the triggers' clock at their crossing: a rate law or
+# an output alone, on their comparison, on the comparison of the other
+# strictness (`c >= 5`), or on the clock touching the threshold (`c == 5`);
+# or nothing, where there is no switch.
 _TWIN_READERS = {
     "rate_law": "f := piecewise(2, {cmp}, 1)\nJ2: -> Y; f\n",
     "output": "f := piecewise(2, {cmp}, 1)\nZ := f\nJ2: -> Y; 1\n",
     "other_strictness": "f := piecewise(2, {loose}, 1)\nJ2: -> Y; f\n",
+    "touch_rate_law": "f := piecewise(2, c == {th}, 1)\nJ2: -> Y; f\n",
+    "touch_output": "f := piecewise(2, c == {th}, 1)\nZ := f\nJ2: -> Y; 1\n",
     "nothing": "J2: -> Y; 1\n",
 }
 _TWIN_ORDERS = pytest.mark.parametrize(
@@ -1007,9 +1010,13 @@ _TWIN_ORDERS = pytest.mark.parametrize(
 )
 
 
+def _threshold(cmp):
+    return cmp.replace("c", "").strip("<>= ")
+
+
 def _twin(cmp, reader, c0, rate, p1, p2, extra=""):
     loose = cmp if "=" in cmp else cmp.replace(">", ">=").replace("<", "<=")
-    reads = _TWIN_READERS[reader].format(cmp=cmp, loose=loose)
+    reads = _TWIN_READERS[reader].format(cmp=cmp, loose=loose, th=_threshold(cmp))
     text = _TWIN.format(c0=c0, rate=rate, reader=reads, cmp=cmp, p1=p1, p2=p2) + extra
     return bngsim.Model.from_antimony_string(text)
 
@@ -1051,8 +1058,7 @@ def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_2386(reader, p1
 def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_sweep_2386(
     cmp, c0, rate, rtol, reader, p1, p2, want
 ):
-    threshold = float(cmp.replace("c", "").strip("<>= "))
-    tc = (threshold - c0) / rate
+    tc = (float(_threshold(cmp)) - c0) / rate
     res = _held(_twin(cmp, reader, c0, rate, p1, p2)).run(
         sample_times=_twin_times(tc), rtol=rtol, atol=1e-12
     )
@@ -1066,8 +1072,17 @@ def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_sweep_2386(
         "E3: at 1 after (time >= 3), priority=3: k = 2*k\n",
         "E3: at (time >= 4), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
         "E3: at 1 after (time >= 3), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
+        "E3: at (time >= 4), priority=3: X = 100\nE4: at (X > 50), priority=4: k = 2*k\n",
+        "E3: at 1 after (time >= 3), priority=3: X = 100\nE4: at (X > 50), priority=4: k = 2*k\n",
     ],
-    ids=["at_the_crossing", "delayed", "cascade", "delayed_cascade"],
+    ids=[
+        "at_the_crossing",
+        "delayed",
+        "cascade",
+        "delayed_cascade",
+        "rooted_cascade",
+        "delayed_rooted_cascade",
+    ],
 )
 @_TWIN_ORDERS
 def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
@@ -1079,6 +1094,28 @@ def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
     model = _twin("c > 5", "rate_law", 1.0, 1.0, p1, p2, "species Z1; Z1 = 0\n" + extra)
     res = _held(model).run(sample_times=_twin_times(4.0), rtol=1e-10, atol=1e-12)
     assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(("p1", "p2", "e2_first"), [(1, 2, True), (2, 1, False)])
+def test_gated_clock_trigger_fires_with_its_twin_where_another_event_fires_there_2386(
+    p1, p2, e2_first
+):
+    """No switch, but another event at the crossing stops the run there. W
+    decays, so it is no clock, and no event moves the schedule: both fire in
+    one batch a double after the crossing, from W at 4."""
+    text = (
+        "species X, W, c, Y; X = 20; W = 3; c = 1; Y = 0\nk = 1\n"
+        "J0: X -> ; 0.1*X\nJ1: -> c; k\nJ2: -> Y; 1\nJ3: W -> ; 0.01*W\n"
+        "E3: at (time >= 4), priority=3: X = X/2\n"
+        f"E1: at (c > 5 && X > 1), priority={p1}: W = W*2\n"
+        f"E2: at (c > 5), priority={p2}: W = W + 1\n"
+    )
+    res = _held(bngsim.Model.from_antimony_string(text)).run(
+        sample_times=_twin_times(4.0), rtol=1e-6, atol=1e-12
+    )
+    w4 = 3.0 * math.exp(-0.04)
+    want = (2.0 * w4 if e2_first else w4 + 1.0) * math.exp(-0.01)
+    assert res.species["W"][-1] == pytest.approx(want, rel=1e-5)
 
 
 @pytest.mark.parametrize("split", ["at", "after"])
