@@ -1532,11 +1532,11 @@ def test_rateof_state_switch_columns_match_fd(tmp_path):
 # right-hand side read a small step inside the branch (contract D8).
 
 
-def _power_on_surface(x0, xth, k, p, event):
+def _power_on_surface(x0, xth, k, p, event, event_at=1):
     return bngsim.Model.from_antimony_string(
         f"species X; X = {x0!r}; Xth = {xth!r}; k = {k!r}; p = {p!r}; q = 0\n"
         "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
-        + ("E1: at (time > 1): q = 1\n" if event else "")
+        + (f"E1: at (time > {event_at!r}): q = 1\n" if event else "")
     )
 
 
@@ -1675,3 +1675,122 @@ def test_a_later_failure_is_not_blamed_on_the_column_start_2377():
         )
     assert err.value.code != "solver.branch_not_finite"
     assert "t = 9.99" in str(err.value)
+
+
+# ── #2407: a column left just past a surface where it is infinite ─────────────
+#
+# #2377's model again, past X = Xth = 4 from X0 = 1.3 at k = 0.7, with an event
+# at t = 0.1 that writes q, which nothing reads. The event moves the steps, and
+# the crossing restarts two ulps past the surface rather than on it. There the
+# columns' right-hand side, p*(X - Xth)^(p - 1), is finite but too large for
+# CVODES at small exponents: it takes steps too small to move X, which pass its
+# error test because X does not move, and the column for Xth drifts through
+# over a million of them with no warning. The held engine now refuses such a
+# run as it refuses one whose crossing lands on the surface (contract D8),
+# unless the run leaves the start.
+
+
+def _past_surface_sim(x0, p, extra="", event=True):
+    model = bngsim.Model.from_antimony_string(
+        f"species X; X = {x0!r}; Xth = 4; k = 0.7; p = {p!r}; q = 0\n"
+        "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
+        + ("E1: at (time > 0.1): q = 1\n" if event else "")
+        + extra
+    )
+    return _sim(model, sensitivity_params=["Xth"])
+
+
+def _past_surface_times(x0):
+    t_star = (4.0 - x0) / 0.7
+    return [0.0, t_star + 0.01, t_star + 0.5, t_star + 2.0]
+
+
+def test_the_issues_model_is_refused_by_name_2407():
+    """The issue's model at p = 0.45. The held run gave dX/dXth = -0.2465 at
+    t* + 0.01, where the closed form gives -0.1605, with no warning. It is now
+    refused, naming the column for Xth on the surface, as the same model
+    without the event is."""
+    messages = {}
+    for event in (False, True):
+        sim = _sim(
+            _power_on_surface(1.3, 4, 0.7, 0.45, event, event_at=0.1),
+            sensitivity_params=["Xth"],
+        )
+        with pytest.raises(
+            SimulationError, match="sensitivity column for Xth is not finite"
+        ) as err:
+            sim.run(sample_times=_past_surface_times(1.3), rtol=1e-7, atol=1e-9, timeout=60)
+        assert err.value.code == "solver.branch_not_finite"
+        messages[event] = str(err.value)
+    assert "its row for X is -inf at X = 4." in messages[True]
+    assert messages[True] == messages[False]
+
+
+@pytest.mark.parametrize(
+    ("p", "x0", "rtol"),
+    [
+        (0.45, 1.3, 1e-8),
+        (0.55, 1.3, 1e-8),
+        (0.55, 2.1, 1e-8),
+        (0.66, 1.3, 1e-9),
+        (0.62, 1.3, 1e-9),
+    ],
+)
+def test_a_column_that_cannot_leave_a_start_past_the_surface_is_refused_2407(p, x0, rtol):
+    """Other runs whose crossing restarts past the surface and cannot leave it.
+    At t* + 0.01 the held run gave dX/dXth 19.5 times the closed form at
+    p = 0.45, and 24% and 10% off at p = 0.55 (from 1.3 and 2.1; the second
+    warned only of steps that did not move the clock before the crossing), 4%
+    off at p = 0.66 and 30% off at p = 0.62, taking up to 57 s. Each is now
+    refused by name in well under a second."""
+    with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
+        _past_surface_sim(x0, p).run(
+            sample_times=_past_surface_times(x0), rtol=rtol, atol=rtol / 100, timeout=60
+        )
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_start_past_the_surface_without_an_event_is_refused_2407():
+    """Without the event, at p = 0.45 from 1.3 and rtol = 1e-9, the crossing
+    restarts past the surface too, through the state crossing's own restart
+    rather than the event's. The held run gave dX/dXth 10% off the closed form
+    at t* + 0.01, warning only of steps that did not move the clock. It is now
+    refused by name."""
+    with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
+        _past_surface_sim(1.3, 0.45, event=False).run(
+            sample_times=_past_surface_times(1.3), rtol=1e-9, atol=1e-11, timeout=60
+        )
+    assert err.value.code == "solver.branch_not_finite"
+
+
+def test_a_fast_species_does_not_let_the_start_go_2407():
+    """Z grows by 10^6 a unit of time, so the state as a whole leaves the
+    crossing's start at its first step, while X, the one species the surface
+    reads, does not. Only X counts: the run is refused by name, where it gave
+    dX/dXth 11 times the closed form."""
+    sim = _past_surface_sim(1.3, 0.45, "species Z; Z = 0\nJ1: -> Z; 1e6\n")
+    with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
+        sim.run(sample_times=_past_surface_times(1.3)[:3], rtol=1e-8, atol=1e-10, timeout=60)
+    assert err.value.code == "solver.branch_not_finite"
+
+
+@pytest.mark.parametrize(
+    ("p", "x0", "rtol"),
+    [
+        (0.3, 1.3, 1e-6),
+        (0.45, 2.1, 1e-9),
+        (0.55, 1.3, 1e-10),
+        (0.62, 1.3, 1e-10),
+    ],
+)
+def test_a_column_that_leaves_a_start_past_the_surface_runs_2407(p, x0, rtol):
+    """These crossings restart past the surface too, but the run leaves the
+    start within 600 steps. It runs as before, and the column matches the
+    closed form, dX/dXth = -(X - Xth)^p/k."""
+    res = _past_surface_sim(x0, p).run(
+        sample_times=_past_surface_times(x0), rtol=rtol, atol=rtol / 100, timeout=60
+    )
+    x = np.asarray(res.species)[1:, 0]
+    exact = -((x - 4.0) ** p) / 0.7
+    got = np.asarray(res.sensitivities)[1:, 0, 0]
+    np.testing.assert_allclose(got, exact, rtol=1e3 * rtol)

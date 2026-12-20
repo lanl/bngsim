@@ -2476,7 +2476,9 @@ struct HeldRestartLimit {
     // Issue #2377: the columns' right-hand side to start from at a restart
     // where, on the surface, it is not finite (Integrator::set_columns_start).
     // `cols_refusal` is kept, and `cols_steps` counts the steps taken, until
-    // the run leaves that start; both integrator-side.
+    // the run leaves that start; both integrator-side. Issue #2407: a start
+    // just past such a surface keeps the refusal and counts the steps with
+    // no right-hand side of its own (Integrator::watch_columns_start).
     bool cols_active = false;
     double cols_t = 0.0;
     std::vector<double> cols_x;
@@ -24625,8 +24627,9 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         std::copy(y, y + n_, y_internal_.begin());
         pending_root_.active = false;
         restart_limit_.active = false;
-        // A columns' start set for this point stays for it (issue #2377).
-        if (restart_limit_.cols_active &&
+        // A columns' start set for this point stays for it (issue #2377), and
+        // so does a watch on one (issue #2407).
+        if ((restart_limit_.cols_active || restart_limit_.cols_refusal) &&
             (restart_limit_.cols_t != t || !std::equal(y, y + n_, restart_limit_.cols_x.begin()))) {
             restart_limit_.cols_active = false;
             restart_limit_.cols_refusal = nullptr;
@@ -24763,6 +24766,22 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         restart_limit_.cols_fs.assign(fs, fs + m);
         restart_limit_.cols_refusal = std::move(refusal);
         restart_limit_.cols_steps = 0;
+        return true;
+    }
+
+    bool watch_columns_start(double t, const double *x, std::exception_ptr refusal) override {
+        if (data_.held_restart_limit != &restart_limit_)
+            return false;
+        HeldRestartLimit &r = restart_limit_;
+        // A start set for this point (set_columns_start) keeps its own.
+        if ((r.cols_active || r.cols_refusal) && r.cols_t == t &&
+            std::equal(x, x + n_, r.cols_x.begin()))
+            return false;
+        r.cols_active = false;
+        r.cols_t = t;
+        r.cols_x.assign(x, x + n_);
+        r.cols_refusal = std::move(refusal);
+        r.cols_steps = 0;
         return true;
     }
 
