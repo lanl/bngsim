@@ -309,6 +309,7 @@ class HeldEngine:
         self.held = held
         self._n_events = int(core.n_events)
         self._event_ids: list[str] | None = None
+        self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
@@ -430,7 +431,8 @@ class HeldEngine:
 
         A run that goes on where the last left off, its events carried on
         (``event_carry``), starts its trigger slots where that run left them
-        (:meth:`_leg_end`).
+        (:meth:`_leg_end`), and its triggers where that run left them true
+        stand true (:meth:`_standing_at`).
 
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
@@ -441,11 +443,14 @@ class HeldEngine:
         carried = bool(carried) and bool(columns or n_ic)
         leg_end = self._leg_end(float(t_start), y) if self._trigger_slots else None
         held_now, unwritten = leg_end if leg_end is not None else (None, frozenset())
+        standing = self._standing_at(float(t_start)) if self._n_events else frozenset()
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         if key is not None:
             key = (key, carried)
             if held_now:
                 key += (tuple(sorted(held_now.items())), tuple(sorted(unwritten)))
+            if standing:
+                key += (tuple(sorted(standing)),)
         kept = self._plans.get(key) if key is not None else None
         # A plan kept reads what a row reads at each crossing it was told a
         # row is on (HeldInstant.row_flips); it is given to a run that has no
@@ -462,6 +467,8 @@ class HeldEngine:
         if held_now:
             how["held_now"] = held_now
             how["unwritten"] = unwritten
+        if standing:
+            how["standing"] = standing
         out = self._work_out(t_start, t_end, y, check, columns, n_ic, start, **how)
         if key is not None:
             self._plans.pop(key, None)
@@ -521,11 +528,14 @@ class HeldEngine:
         from_replan=False,
         held_now=None,
         unwritten=frozenset(),
+        standing=frozenset(),
     ):
         """The plan of a run, worked out (:meth:`plan`). ``held_now``: the
         value each trigger slot holds where a replan or a continued leg starts,
         and ``unwritten`` the trigger slots nothing has written a value of
-        since (:func:`_keeps_its_side`)."""
+        since (:func:`_keeps_its_side`). ``standing``: the events whose
+        triggers stand true where a replan starts, as the crossing they have
+        just taken left them (:meth:`_standing_after`, :meth:`_standing_at`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -728,6 +738,13 @@ class HeldEngine:
         # Fires a strict trigger moved to a double after its crossing, with
         # the crossing: their order against what else happens at the crossing.
         moved_fires: list[tuple[float, HeldEventStop]] = []
+        # Stops that hold such a trigger at its crossing, where the run stops
+        # there for something else (below). Not on the first crossing of a
+        # trigger that stands true where a replan starts (`standing`): that
+        # crossing is the one it has just taken, seen again from a clock a
+        # rounding short of it, where the run keeps it true; held false there,
+        # it would rise again a double later and fire twice.
+        held_at_crossing: list[tuple[float, HeldEventStop]] = []
         if ne > 0:
             # A trigger slot's line is a scheduled trigger's on its comparison
             # alone, read off the slot's probe: the slot takes the value that
@@ -857,10 +874,11 @@ class HeldEngine:
                             at_val = probe(t, p_idx) > 0.5
                             echo = clocks and _within_clock_rounding(at(t), at(t_start))
                             if at_val != fires_after and not echo:
+                                at_stop = HeldEventStop(ei, False, is_strict, False, at_val, tau)
                                 if at_val != before:
-                                    event_changes.setdefault(t, []).append(
-                                        HeldEventStop(ei, False, is_strict, False, at_val, tau)
-                                    )
+                                    event_changes.setdefault(t, []).append(at_stop)
+                                elif ei < ne and not at_val and not (j == 0 and ei in standing):
+                                    held_at_crossing.append((t, at_stop))
                                 t_after = math.nextafter(t, math.inf)
                                 if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
                                     after_stop = HeldEventStop(
@@ -975,6 +993,24 @@ class HeldEngine:
                     own[c] = math.nan
             if any(math.isnan(v) for v in own):
                 stop.tau = own
+
+        # A strict trigger that turns true a double after its crossing holds
+        # the value it has at the crossing itself (`c > 5` is false where c is
+        # 5) where the run stops there for something else: a switch that
+        # flips there, a row, or another event. Without a stop of its own
+        # there, the runtime reads it off the integrated clock, which can
+        # stand a rounding past the threshold, and it would fire a double
+        # early, in a batch of its own (issue #2386). No stop is added where
+        # the run does not stop already, nor where the run may work its plan
+        # out again there (:meth:`_may_replan_at`): the new plan starts from
+        # the integrated clock, which can stand past the crossing, and the
+        # trigger held false there would have no crossing left to fire at.
+        if held_at_crossing:
+            stopped = set(changes) | set(event_changes) | set(row_reads)
+            replans = self._may_replan_at(event_changes)
+            for t, at_stop in held_at_crossing:
+                if t in stopped and not replans(t):
+                    event_changes.setdefault(t, []).append(at_stop)
 
         instants = []
         check()
@@ -1466,6 +1502,62 @@ class HeldEngine:
                 full[j] = math.nan
         return full if any(v != 0.0 for v in full) else []
 
+    def _standing_at(self, t_start: float) -> frozenset[int]:
+        """The events whose triggers the run this one goes on from left true
+        (``event_carry``), as a replan's are after their batch
+        (:meth:`_standing_after`): where that run ended just past a crossing,
+        this one starts from a clock that can stand a rounding short of it.
+        None where this run does not go on from one."""
+        carry = self.model._core.event_carry()
+        if carry is None or float(carry[0]) != t_start:
+            return frozenset()
+        return frozenset(i for i, v in enumerate(carry[1]) if v and i < self._n_events)
+
+    def _standing_after(self, fired_events: Sequence[int]) -> frozenset[int]:
+        """The events of ``fired_events`` whose triggers stand true after
+        their batch: those whose trigger switches no event of the batch
+        moves (an event that sets the clock a trigger reads back moves it)."""
+        moves = self.schedule.event_moves
+        moved = {sid for f in fired_events if 0 <= f < len(moves) for sid in moves[f].switches}
+        lines = self._switch_to_events
+        return frozenset(
+            f
+            for f in fired_events
+            if 0 <= f < self._n_events and not any(f in lines.get(sid, ()) for sid in moved)
+        )
+
+    def _may_replan_at(self, event_changes) -> Callable[[float], bool]:
+        """Whether a batch at an instant of ``event_changes`` (the plan's
+        event stops, by time) may move the schedule, so that the run works
+        its plan out again there (issue #2386): where a stop there is an
+        event's that moves it; where an event may fire there and one the
+        engine roots moves it, as it can fire in that batch's cascade; and
+        anywhere where a delayed event moves it, or where one the engine
+        roots does and any event is delayed, as a delayed assignment is
+        applied at a time the plan does not list."""
+        meta = self._event_meta
+        movers = frozenset(ei for ei in range(self._n_events) if meta[ei].moves_schedule)
+        if not movers:
+            return lambda t: False
+        if self._delayed is None:
+            events = self.source._core.events_as_written()
+            self._delayed = frozenset(
+                i for i, e in enumerate(events) if e.get("delay") or e.get("delay_expr")
+            )
+        rooted = any(not meta[ei].is_scheduled for ei in movers)
+        if movers & self._delayed or (rooted and self._delayed):
+            return lambda t: True
+        at = {
+            t
+            for t, stops in event_changes.items()
+            if any(
+                st.event_idx in movers
+                or (rooted and (st.fires_after or st.touch or st.reads_state))
+                for st in stops
+            )
+        }
+        return at.__contains__
+
     def _event_label(self, ei: int) -> str:
         if self._event_ids is None:
             from ._switch_table import ModelText
@@ -1584,6 +1676,7 @@ class HeldEngine:
             from_replan=True,
             held_now=self._trigger_values() if self._trigger_slots else None,
             unwritten=unwritten,
+            standing=self._standing_after(fired_events),
         )
         if plan_new.branches:
             res.immediate_flips = [
