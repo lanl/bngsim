@@ -327,6 +327,15 @@ that cover each rule that way, the issue's two models included, and a model
 whose fires take each way as shipped; and it counts the planning work, which
 grows with the fires and not with their square.
 
+Two parts of a replan still take time in proportion to the rest of the plan.
+Each instant where the right-hand side changes carries each moving counter
+clock's value there, counted from the replan's start (`HeldInstant.clocks`),
+and a new start rounds every one of them differently, so each fire rewrites
+every later such instant where a clock moves. And each fire hands `held::run`
+the whole rest of the plan. Both grow with the square of the fires over a
+run, at a smaller cost than the planning did; #2435 moves them into
+`held::run`, after the cleanup (#2428).
+
 ## The run loop
 
 `held::run` (`src/held_engine.cpp`) runs the plan on an integrator. In the
