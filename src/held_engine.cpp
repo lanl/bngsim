@@ -2103,16 +2103,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
         }
     };
-    auto row = [&](int i, double t) {
-        const double *x = integ.state();
+    // Sets the slots as a row at `t` reads them, keeping in row_back what
+    // they held: false, with nothing set, where it reads them as they are.
+    auto read_as_written = [&](double t, const double *x) -> bool {
         const bool flips = row_flips_t == t && !row_flips.empty();
         if (!flips) {
             if (row_flips_t == t && n_rooted > 0)
                 rooted_at(t, x);
-            if (row_flips_t != t || n_rooted == 0 || row_rooted.empty()) {
-                host.row(i, t, x, integ.sensitivities());
-                return;
-            }
+            if (row_flips_t != t || n_rooted == 0 || row_rooted.empty())
+                return false;
         }
         row_back.clear();
         for (const HeldFlip &fl : row_flips)
@@ -2139,9 +2138,42 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 break;
         }
         integ.parameters_changed();
-        host.row(i, t, x, integ.sensitivities());
+        return true;
+    };
+    auto put_back = [&]() {
         host.row_branches(row_back);
         integ.parameters_changed();
+    };
+    auto row = [&](int i, double t) {
+        const double *x = integ.state();
+        const bool read = read_as_written(t, x);
+        host.row(i, t, x, integ.sensitivities());
+        if (read)
+            put_back();
+    };
+    // The events of an instant read each switch as a row there reads it
+    // (#2388): SBML reads an event at the time it fires, where `time > 2`
+    // at 2 is false though the run has taken the side past it (G7 step 2).
+    // What runs after each fire (G7 step 4) sees the slots as the run holds
+    // them, and the run goes on from those.
+    auto fire_as_written = [&](double t, const std::vector<HeldEventStop> &stops,
+                               const std::vector<RootHit> &hits, const std::vector<int> &seeds,
+                               double root_tol, bool on_crossing,
+                               const std::function<void(int)> &after_fire, std::vector<int> &fired,
+                               std::vector<HeldEventFireInfo> *records = nullptr) -> bool {
+        bool read = read_as_written(t, integ.state());
+        const std::function<void(int)> hook = [&](int ei) {
+            if (read)
+                put_back();
+            if (after_fire)
+                after_fire(ei);
+            read = read_as_written(t, integ.state());
+        };
+        const bool any = host.fire_events(t, integ.state(), stops, hits, seeds, root_tol,
+                                          on_crossing, hook, fired, records);
+        if (read)
+            put_back();
+        return any;
     };
     const int nc = integ.columns();
     const bool has_roots = host.n_roots() > 0;
@@ -2275,9 +2307,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             };
             std::vector<int> fired;
             std::vector<HeldEventFireInfo> t0_records;
-            t0_ev_fired = host.fire_events(t0, integ.state(), {}, {}, t0_firing, 0.0,
-                                           /*on_crossing=*/false, on_after_fire_t0, fired,
-                                           nc > 0 ? &t0_records : nullptr);
+            t0_ev_fired = fire_as_written(t0, {}, {}, t0_firing, 0.0,
+                                          /*on_crossing=*/false, on_after_fire_t0, fired,
+                                          nc > 0 ? &t0_records : nullptr);
             if (nc > 0 && t0_ev_fired && !t0_records.empty()) {
                 std::vector<char> assigned_before(static_cast<std::size_t>(n), 0);
                 std::vector<char> species_moves(static_cast<std::size_t>(n), 0);
@@ -2712,8 +2744,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         std::vector<int> fired_events;
         std::vector<HeldEventFireInfo> fire_records;
         const bool any_ev_fired =
-            host.fire_events(t_evt, integ.state(), sched_ev_stops, event_hits, {}, root_tol,
-                             /*on_crossing=*/true, on_after_fire, fired_events, &fire_records);
+            fire_as_written(t_evt, sched_ev_stops, event_hits, {}, root_tol,
+                            /*on_crossing=*/true, on_after_fire, fired_events, &fire_records);
 
         const bool any_rhs = sched_rhs || root_rhs || ev_step4_rhs;
         if (!has_sched_flips && !has_real_sw_hit && settle_info.changed_flips.empty() &&
@@ -4146,9 +4178,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
         };
         std::vector<int> fired_events;
-        bool any_ev_fired =
-            host.fire_events(t_evt, integ.state(), sched_ev_stops, event_hits, {}, root_tol,
-                             /*on_crossing=*/true, on_after_fire, fired_events);
+        bool any_ev_fired = fire_as_written(t_evt, sched_ev_stops, event_hits, {}, root_tol,
+                                            /*on_crossing=*/true, on_after_fire, fired_events);
 
         // G7 step 7: reschedule moved future stops, sync event root directions,
         // and restart CVODES once if state, branches, or pulse changed.
