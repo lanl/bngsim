@@ -1763,11 +1763,12 @@ def test_a_start_past_the_surface_without_an_event_is_refused_2407():
     assert err.value.code == "solver.branch_not_finite"
 
 
-def test_a_fast_species_does_not_let_the_start_go_2407():
-    """Z grows by 10^6 a unit of time, so the state as a whole leaves the
-    crossing's start at its first step, while X, the one species the surface
-    reads, does not. Only X counts: the run is refused by name, where it gave
-    dX/dXth 11 times the closed form."""
+def test_a_second_species_growing_fast_is_refused_the_same_2407():
+    """With a second species Z that grows by 10^6 a unit of time, the held
+    run gave dX/dXth 11 times the closed form at t* + 0.01. Z moves through
+    the steps that leave X where it is, but by far less than 2^-20 of its own
+    size, so the run is still held at the start, and it is now refused by
+    name."""
     sim = _past_surface_sim(1.3, 0.45, "species Z; Z = 0\nJ1: -> Z; 1e6\n")
     with pytest.raises(SimulationError, match="sensitivity column for Xth is not finite") as err:
         sim.run(sample_times=_past_surface_times(1.3)[:3], rtol=1e-8, atol=1e-10, timeout=60)
