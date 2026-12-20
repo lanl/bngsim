@@ -89,5 +89,5 @@ typing-extensions==4.16.0
     # via
     #   beautifulsoup4
     #   sphinx-autodoc-typehints
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
