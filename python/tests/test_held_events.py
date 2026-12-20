@@ -974,6 +974,124 @@ def test_clock_trigger_fires_once_where_another_event_fires_after_it_with_column
     assert res.species["A"][-1] == 6.0
 
 
+# ── A gated clock trigger and its clock twin beside a switch on their
+#    comparison (#2386) ─────────────────────────────────────────────────────
+#
+# A strict trigger on a clock (`c > 5`) is false where the clock reaches the
+# threshold, and fires a double later with its gated twin (`c > 5 && X > 1`,
+# #2375), whose slot turns there. A switch on the same comparison flips at the
+# crossing itself, so the run stops there, where the integrated clock can
+# stand a rounding past the threshold. The clock trigger, read off it, fired
+# there, a double early, and its twin a double later in a batch of its own,
+# each assignment compounding the other: A = 8 for both orders, not 6 or 4.
+# N1 and N2 count the fires.
+
+_TWIN = (
+    "species X, A, N1, N2, c, Y; X = 20; A = 3; N1 = 0; N2 = 0; c = {c0!r}; Y = 0\n"
+    "k = {rate!r}\n"
+    "J0: X -> ; 0.1*X\nJ1: -> c; k\n{reader}"
+    "E1: at ({cmp} && X > 1), priority={p1}: A = A*2, N1 = N1 + 1\n"
+    "E2: at ({cmp}), priority={p2}: A = A + 1, N2 = N2 + 1\n"
+)
+# What reads the switch on the triggers' comparison: a rate law, an output
+# alone, a rate law on the comparison of the other strictness (`c >= 5`), or
+# nothing, where there is no switch.
+_TWIN_READERS = {
+    "rate_law": "f := piecewise(2, {cmp}, 1)\nJ2: -> Y; f\n",
+    "output": "f := piecewise(2, {cmp}, 1)\nZ := f\nJ2: -> Y; 1\n",
+    "other_strictness": "f := piecewise(2, {loose}, 1)\nJ2: -> Y; f\n",
+    "nothing": "J2: -> Y; 1\n",
+}
+_TWIN_ORDERS = pytest.mark.parametrize(
+    ("p1", "p2", "want"), [(1, 2, 6.0), (2, 1, 4.0)], ids=["E2_first", "E1_first"]
+)
+
+
+def _twin(cmp, reader, c0, rate, p1, p2, extra=""):
+    loose = cmp if "=" in cmp else cmp.replace(">", ">=").replace("<", "<=")
+    reads = _TWIN_READERS[reader].format(cmp=cmp, loose=loose)
+    text = _TWIN.format(c0=c0, rate=rate, reader=reads, cmp=cmp, p1=p1, p2=p2) + extra
+    return bngsim.Model.from_antimony_string(text)
+
+
+def _twin_times(tc):
+    return [0.0, tc, math.nextafter(tc, math.inf), tc + 1.0]
+
+
+def _fires(res):
+    return (res.species["N1"][-1], res.species["N2"][-1])
+
+
+@pytest.mark.parametrize("reader", list(_TWIN_READERS))
+@_TWIN_ORDERS
+def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_2386(reader, p1, p2, want):
+    """The issue's model: c reaches 5 at t = 4, and both fire in one batch a
+    double later. The row at 4 is before them, as in libRoadRunner."""
+    res = _held(_twin("c > 5", reader, 1.0, 1.0, p1, p2)).run(
+        sample_times=_twin_times(4.0), rtol=1e-10, atol=1e-12
+    )
+    assert res.species["A"].tolist() == [3.0, 3.0, want, want]
+    assert _fires(res) == (1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("cmp", "c0", "rate", "rtol"),
+    [
+        ("c > 1.7", 1.0, 0.1, 1e-10),
+        ("c > 1.7", 1.0, 0.1, 1e-6),
+        ("5 < c", 1.0, 1.0, 1e-10),
+        ("c < 5", 10.0, -1.0, 1e-10),
+        ("c < 2.5", 6.0, -3.0, 1e-6),
+        ("c >= 5", 1.0, 1.0, 1e-10),
+    ],
+    ids=["slow", "slow_loose_tol", "reversed", "falling", "falling_loose_tol", "non_strict"],
+)
+@pytest.mark.parametrize("reader", ["rate_law", "output", "other_strictness"])
+@_TWIN_ORDERS
+def test_gated_clock_trigger_fires_with_its_twin_beside_a_switch_sweep_2386(
+    cmp, c0, rate, rtol, reader, p1, p2, want
+):
+    threshold = float(cmp.replace("c", "").strip("<>= "))
+    tc = (threshold - c0) / rate
+    res = _held(_twin(cmp, reader, c0, rate, p1, p2)).run(
+        sample_times=_twin_times(tc), rtol=rtol, atol=1e-12
+    )
+    assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "E3: at (time >= 4), priority=3: k = 2*k\n",
+        "E3: at 1 after (time >= 3), priority=3: k = 2*k\n",
+        "E3: at (time >= 4), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
+        "E3: at 1 after (time >= 3), priority=3: Z1 = 1\nE4: at (Z1 > 0.5), priority=4: k = 2*k\n",
+    ],
+    ids=["at_the_crossing", "delayed", "cascade", "delayed_cascade"],
+)
+@_TWIN_ORDERS
+def test_gated_clock_trigger_and_its_twin_where_an_event_moves_their_clock_2386(
+    extra, p1, p2, want
+):
+    """An event that doubles the clock's rate fires at the crossing: the run
+    works its plan out again there, from the integrated clock. Each trigger
+    still fires once, and both in one batch."""
+    model = _twin("c > 5", "rate_law", 1.0, 1.0, p1, p2, "species Z1; Z1 = 0\n" + extra)
+    res = _held(model).run(sample_times=_twin_times(4.0), rtol=1e-10, atol=1e-12)
+    assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
+@pytest.mark.parametrize("split", ["at", "after"])
+@_TWIN_ORDERS
+def test_gated_clock_trigger_fires_with_its_twin_across_legs_2386(split, p1, p2, want):
+    """A first leg that ends at the crossing, or a double after it."""
+    t1 = 4.0 if split == "at" else math.nextafter(4.0, math.inf)
+    sim = _held(_twin("c > 5", "rate_law", 1.0, 1.0, p1, p2))
+    sim.run(sample_times=[0.0, t1], rtol=1e-10, atol=1e-12)
+    res = sim.run(sample_times=[t1, 5.0], rtol=1e-10, atol=1e-12, start="live")
+    assert (res.species["A"][-1], *_fires(res)) == (want, 1.0, 1.0)
+
+
 def test_same_instant_cascade_and_step4_switch_reread():
     """G7 steps 3 & 4: E1 triggers E2 at the same instant and flips a state switch."""
     text = (

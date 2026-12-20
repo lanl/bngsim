@@ -309,6 +309,7 @@ class HeldEngine:
         self.held = held
         self._n_events = int(core.n_events)
         self._event_ids: list[str] | None = None
+        self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
         # Which derived parameters follow their expressions on the model the
         # schedule was worked out from: its dT/dp trees chain through those.
@@ -728,6 +729,9 @@ class HeldEngine:
         # Fires a strict trigger moved to a double after its crossing, with
         # the crossing: their order against what else happens at the crossing.
         moved_fires: list[tuple[float, HeldEventStop]] = []
+        # Stops that hold such a trigger at its crossing, where the run stops
+        # there for something else (below).
+        held_at_crossing: list[tuple[float, HeldEventStop]] = []
         if ne > 0:
             # A trigger slot's line is a scheduled trigger's on its comparison
             # alone, read off the slot's probe: the slot takes the value that
@@ -857,10 +861,11 @@ class HeldEngine:
                             at_val = probe(t, p_idx) > 0.5
                             echo = clocks and _within_clock_rounding(at(t), at(t_start))
                             if at_val != fires_after and not echo:
+                                at_stop = HeldEventStop(ei, False, is_strict, False, at_val, tau)
                                 if at_val != before:
-                                    event_changes.setdefault(t, []).append(
-                                        HeldEventStop(ei, False, is_strict, False, at_val, tau)
-                                    )
+                                    event_changes.setdefault(t, []).append(at_stop)
+                                elif ei < ne:
+                                    held_at_crossing.append((t, at_stop))
                                 t_after = math.nextafter(t, math.inf)
                                 if t_after <= t_end and (j + 1 >= len(ts) or t_after < ts[j + 1]):
                                     after_stop = HeldEventStop(
@@ -975,6 +980,24 @@ class HeldEngine:
                     own[c] = math.nan
             if any(math.isnan(v) for v in own):
                 stop.tau = own
+
+        # A strict trigger that fires a double after its crossing holds the
+        # value it has at the crossing itself (`c > 5` is false where c is 5)
+        # where the run stops there for something else: a switch that flips
+        # there, another event, a row. Without a stop of its own there, the
+        # runtime reads it off the integrated clock, which can stand a
+        # rounding past the threshold, and it would fire a double early, in a
+        # batch of its own (issue #2386). No stop is added where the run does
+        # not stop already, nor where the run may work its plan out again
+        # there (:meth:`_may_replan_at`): the new plan starts from the
+        # integrated clock, which has no crossing still to come, and the
+        # trigger held there would not fire.
+        if held_at_crossing:
+            stopped = set(changes) | set(event_changes) | set(row_reads)
+            replans = self._may_replan_at(event_changes)
+            for t, at_stop in held_at_crossing:
+                if t in stopped and not replans(t):
+                    event_changes.setdefault(t, []).append(at_stop)
 
         instants = []
         check()
@@ -1465,6 +1488,38 @@ class HeldEngine:
             if any(not _same(o[j], full[j]) for o in others):
                 full[j] = math.nan
         return full if any(v != 0.0 for v in full) else []
+
+    def _may_replan_at(self, event_changes) -> Callable[[float], bool]:
+        """Whether a batch at an instant of ``event_changes`` (the plan's
+        event stops, by time) may move the schedule, so that the run works
+        its plan out again there (issue #2386): where a stop there is an
+        event's that moves it; where an event may fire there and one the
+        engine roots moves it, as it can fire in that batch's cascade; and
+        anywhere where a delayed event moves it, or where one the engine
+        roots does and any event is delayed, as a delayed assignment is
+        applied at a time the plan does not list."""
+        meta = self._event_meta
+        movers = frozenset(ei for ei in range(self._n_events) if meta[ei].moves_schedule)
+        if not movers:
+            return lambda t: False
+        if self._delayed is None:
+            events = self.source._core.events_as_written()
+            self._delayed = frozenset(
+                i for i, e in enumerate(events) if e.get("delay") or e.get("delay_expr")
+            )
+        rooted = any(not meta[ei].is_scheduled for ei in movers)
+        if movers & self._delayed or (rooted and self._delayed):
+            return lambda t: True
+        at = {
+            t
+            for t, stops in event_changes.items()
+            if any(
+                st.event_idx in movers
+                or (rooted and (st.fires_after or st.touch or st.reads_state))
+                for st in stops
+            )
+        }
+        return at.__contains__
 
     def _event_label(self, ei: int) -> str:
         if self._event_ids is None:
