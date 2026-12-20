@@ -44,9 +44,19 @@ def _entry(d: Path, model_id: str, method: str | None = "ode", tag: str = "0") -
     return d / name
 
 
-def _report(path: Path, *rows: tuple[str, str, str]) -> Path:
+def _report(path: Path, *rows: tuple) -> Path:
+    """Rows of ``(model, method, outcome)`` or ``(model, method, outcome, subclass)``."""
     path.write_text(
-        json.dumps({"results": [{"model_id": m, "method": k, "outcome": o} for m, k, o in rows]})
+        json.dumps(
+            {
+                "results": [
+                    {"model_id": r[0], "method": r[1], "outcome": r[2], "subclass": r[3]}
+                    if len(r) > 3
+                    else {"model_id": r[0], "method": r[1], "outcome": r[2]}
+                    for r in rows
+                ]
+            }
+        )
     )
     return path
 
@@ -336,3 +346,18 @@ def test_the_workflow_prepares_every_suite_and_plans_from_its_own_schedules():
     assert norm(prepared) == set(ra.SUITES) == norm(packed)
     planned = re.search(r'if \[ "\$SCHEDULE" = "([^"]+)" \]', text).group(1)
     assert f'- cron: "{planned}"' in text
+
+
+def test_pack_lists_a_row_killed_inside_the_reference_as_timed_out(tmp_path):
+    """ssa_screen records a job the cap kills inside a live RoadRunner call as
+    REFERENCE_FAILED (reference_too_slow), not TIMEOUT. For the recording it is
+    the same loss: the job ran out of time before its entry was saved."""
+    src = _recorded(tmp_path)
+    report = _report(
+        tmp_path / "report.json",
+        (_CC0, "ode", "PASS"),
+        ("BIOMD0000000873", "ode", "REFERENCE_FAILED", "reference_too_slow"),
+        ("BIOMD0000000005", "ode", "REFERENCE_FAILED", "feature_gap"),  # needs no entry
+    )
+    side = ra.pack("rr_ode", src, tmp_path / "out", [report])
+    assert side["timed_out_unrecorded"] == ["BIOMD0000000873|ode"]

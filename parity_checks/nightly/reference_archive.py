@@ -252,13 +252,19 @@ def _unrecorded(
 ) -> list[tuple[str, str]]:
     """``(case, outcome)`` for each row of ``reports`` with no recorded entry. An
     entry that names no method (bng_stoch's, ssa_screen's) covers every row of its
-    model."""
+    model. A row killed at the cap inside the reference engine's own run
+    (ssa_screen's ``reference_too_slow``, a REFERENCE_FAILED) reads as the
+    TIMEOUT it is for the recording: the job ran out of time before its entry
+    was saved."""
     missing = []
     for path in reports:
         for row in json.loads(path.read_text())["results"]:
             mid, method = row["model_id"], row.get("method")
             if (mid, method) not in recorded and (mid, None) not in recorded:
-                missing.append((f"{mid}|{method}", row["outcome"]))
+                outcome = row["outcome"]
+                if row.get("subclass") == "reference_too_slow":
+                    outcome = "TIMEOUT"
+                missing.append((f"{mid}|{method}", outcome))
     return sorted(missing)
 
 

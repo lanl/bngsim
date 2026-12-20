@@ -53,6 +53,7 @@ collapses into `PASS` — and records the attribution in `JobResult.subclass`:
 | `rr_time_event` | `DIFF` | `rr_time_event` | green (RR capability gap) |
 | `rr_time_event_unverified` | `DIFF` | `rr_time_event_unverified` | green (RR capability gap) |
 | `too_slow` | `TIMEOUT` | — | green (coverage gap) |
+| `reference_too_slow` | `REFERENCE_FAILED` | `reference_too_slow` (`reference_refusal: reference_too_slow`) | green (not compared) |
 | `error` | `EXCEPTION` | — | **red** |
 | `nonfinite_rate` | `BAD_TEST` | — | green (not compared) |
 | `skip` | `SKIP` | — | green |

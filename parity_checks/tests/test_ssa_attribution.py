@@ -38,6 +38,7 @@ from _core import Outcome
         ("rr_time_event_unverified", Outcome.DIFF, "rr_time_event_unverified"),
         ("attribution_incomplete", Outcome.DIFF, "attribution_incomplete"),
         ("too_slow", Outcome.TIMEOUT, None),
+        ("reference_too_slow", Outcome.REFERENCE_FAILED, "reference_too_slow"),
         ("error", Outcome.EXCEPTION, None),
         ("skip", Outcome.SKIP, None),
     ],
@@ -235,6 +236,25 @@ def test_too_slow_maps_to_timeout_with_wall_and_no_metric():
     assert r.metric is None and r.value is None
     assert r.wall_sec == pytest.approx(40.1)
     assert "wall cap" in r.exception
+    assert sa.is_expected(r.outcome, r.subclass) is True
+
+
+def test_a_cap_inside_roadrunner_is_the_reference_failing_not_a_timeout():
+    case = {
+        "name": "BIOMD0000000873",
+        "status": "reference_too_slow",
+        "source": "biomodels",
+        "error": "roadrunner: still running at the 120.0s wall cap, in a call that began 7.5s in",
+        "elapsed_sec_wall": 120.1,
+        "reference_began_sec": 7.5,
+    }
+    r = sa.case_to_job_result(case)
+    assert r.extra == {"reference_began_sec": 7.5}
+    assert r.outcome == "REFERENCE_FAILED"
+    assert r.subclass == "reference_too_slow"
+    assert r.reference_refusal == "reference_too_slow"
+    assert r.metric is None and r.value is None
+    assert "cap fell inside a RoadRunner call" in r.comment
     assert sa.is_expected(r.outcome, r.subclass) is True
 
 

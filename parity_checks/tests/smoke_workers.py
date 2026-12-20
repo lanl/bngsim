@@ -51,7 +51,12 @@ def screen_worker(
     - ``prelim``: a red row at once (as ``_worker`` puts before judging a refused
       propensity), then, at 3 s, a different final row;
     - ``late``: a red row at 2.5 s, past the cap, then never finishes;
-    - ``hang``: never finishes.
+    - ``hang``: never finishes;
+    - ``rr_past_cap``: bngsim for 0.5 s, then a RoadRunner call (inside the real
+      ``ssa_screen._in_reference``, with ``PROBE_DIR`` at ``spec["probe_dir"]``)
+      that never finishes;
+    - ``rr_then_bngsim``: a RoadRunner call that returns at 0.3 s, then a bngsim
+      step that never finishes.
     """
     from pathlib import Path
 
@@ -73,5 +78,17 @@ def screen_worker(
         time.sleep(2.5 - (time.monotonic() - t0))
         q.put({"name": name, "status": "error", "error": "a red row past the cap"})
         time.sleep(30)
+    elif name in ("rr_past_cap", "rr_then_bngsim"):
+        import ssa_screen
+
+        ssa_screen.PROBE_DIR = Path(spec["probe_dir"])
+        if name == "rr_past_cap":
+            time.sleep(0.5)
+            with ssa_screen._in_reference(name):
+                time.sleep(30)
+        else:
+            with ssa_screen._in_reference(name):
+                time.sleep(0.3)
+            time.sleep(30)
     else:
         time.sleep(30)

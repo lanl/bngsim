@@ -204,6 +204,9 @@ def extract_core(report: dict) -> dict[str, dict]:
         backend = _core_backend(row)
         if backend:
             rec["backend"] = backend
+        began = (row.get("extra") or {}).get("reference_began_sec")
+        if began is not None:
+            rec["reference_began_sec"] = began
         cases[key] = rec
     return cases
 
@@ -391,6 +394,34 @@ def load_verdicts(path: Path) -> dict:
 _ARCHIVE_GAP = re.compile(r"\(archive\): (archive_stale|archive_unreplayable):")
 ARCHIVE_PREFIX = "archive:"
 
+#: The subclass of a row whose per-model cap fell inside a live run of the
+#: reference engine (``ssa_screen``'s ``reference_too_slow``). Its
+#: ``reference_began_sec`` is when that call began, from the worker's start.
+REFERENCE_TOO_SLOW = "reference_too_slow"
+#: How late the reference call may begin, against bngsim's seconds for the same
+#: row in the earlier file, for the row to be the reference's failure and not
+#: bngsim's: ``REFERENCE_BEGAN_FACTOR * bngsim_sec + REFERENCE_BEGAN_SLACK_SEC``.
+#: The slack covers what runs before bngsim's ensemble and is not in its
+#: seconds (both engines' warm-up, the activity probe); the factor covers runner
+#: speed. Later than that, bngsim took the cap's time, and the row alerts as the
+#: TIMEOUT it was before.
+REFERENCE_BEGAN_FACTOR = 2.0
+REFERENCE_BEGAN_SLACK_SEC = 15.0
+
+
+def reference_ran_out_the_cap(before: dict, after: dict) -> bool:
+    """Whether ``after`` is a reference that ran past the per-model cap while
+    bngsim kept to ``before``'s pace: its subclass is ``REFERENCE_TOO_SLOW``, and
+    its reference call began within ``REFERENCE_BEGAN_FACTOR`` times ``before``'s
+    bngsim seconds plus ``REFERENCE_BEGAN_SLACK_SEC``. Without either number it
+    is not, so a bngsim that slowed down to fill the cap still alerts."""
+    if after.get("subclass") != REFERENCE_TOO_SLOW:
+        return False
+    began, sec = after.get("reference_began_sec"), before.get("bngsim_sec")
+    if began is None or sec is None:
+        return False
+    return began <= REFERENCE_BEGAN_FACTOR * sec + REFERENCE_BEGAN_SLACK_SEC
+
 
 def reference_source(obj: dict) -> str | None:
     """Where a verdict file's reference side came from (issue #805): ``archive:DIR``
@@ -516,6 +547,14 @@ def diff(
     one of them can move on its own: ``n_jac_rhs_evals`` totalled 12,661 over
     rr_ode's good cases, and BIOMD0000000385 alone took it x1.27 between runner
     CPUs (its Jacobian's derivation straddles the budget).
+    A row whose per-model cap fell inside a live run of the reference engine
+    (subclass ``REFERENCE_TOO_SLOW``) is reported the same way, in both
+    comparisons, where :func:`reference_ran_out_the_cap` finds that the
+    reference call began about when bngsim's seconds in ``base`` say it would:
+    the reference, not bngsim, ran out the clock (rr_ssa on the weekly live
+    night, where RoadRunner's gillespie ensemble takes about 130 s of
+    MODEL1102210001's run and bngsim's about 20 s). A call that began later
+    means bngsim took the time, and the row alerts.
     ``timeout_flips_info`` does the same for every transition into or out of
     TIMEOUT: right for comparing two single nights, which may land on runner CPUs
     of different speed, and wrong for the committed baseline, where PASS ->
@@ -621,6 +660,11 @@ def diff(
             and _verdict(committed[cid]) == _verdict(fr)
         ):
             soft = "archive gap after a live night, as the committed baseline records"
+        elif reference_ran_out_the_cap(br, fr):
+            soft = (
+                f"the reference engine ran past the per-model cap; its call began "
+                f"{fr['reference_began_sec']:g}s in, against bngsim's {br['bngsim_sec']:g}s before"
+            )
         elif timeout_flips_info and "TIMEOUT" in (bo, fo) and bo != fo:
             soft = "timeout flip between two nights (runner speed)"
         if soft and (bo, br.get("subclass")) != (fo, fr.get("subclass")):

@@ -201,6 +201,33 @@ DEFAULT_CORE_OUT = HERE / "runs" / "ssa_report.json"
 PROBE_DIR = HERE / "runs" / "_probe"
 
 
+def _reference_marker(name: str) -> Path:
+    """The sidecar that says a worker is inside a live RoadRunner call."""
+    return PROBE_DIR / f"{name}.in_reference"
+
+
+@contextlib.contextmanager
+def _in_reference(name: str):
+    """Mark the worker as running RoadRunner for the length of one call.
+
+    The per-model cap times the whole worker: bngsim's ensemble, then
+    RoadRunner's on a live night. A worker the parent kills there leaves the
+    marker behind (``terminate`` runs no ``finally``), so ``_row_at_cap`` can
+    tell a cap that fell inside RoadRunner from one that fell in bngsim's work,
+    and say when the RoadRunner call began. A replay reads RoadRunner's side
+    from the archive and never marks.
+    """
+    marker = _reference_marker(name)
+    with contextlib.suppress(Exception):
+        PROBE_DIR.mkdir(parents=True, exist_ok=True)
+        marker.write_text(repr(time.time()))
+    try:
+        yield
+    finally:
+        with contextlib.suppress(Exception):
+            marker.unlink()
+
+
 def _activity_probe(
     xml: str,
     t_end: float,
@@ -1248,7 +1275,8 @@ class Reference:
             )
         t0 = time.perf_counter()
         try:
-            times, arr, names, timing = rc.rr_ssa(xml, t_start, t_end, n_points, n, seed_base)
+            with _in_reference(self.spec["name"]):
+                times, arr, names, timing = rc.rr_ssa(xml, t_start, t_end, n_points, n, seed_base)
         except Exception as exc:
             self.runs[key] = {"error": str(exc), "error_type": type(exc).__name__}
             self._save()
@@ -1274,7 +1302,8 @@ class Reference:
                 )
             return self.nonfinite["result"]
         try:
-            result = rc.rr_ssa_nonfinite_rate(xml, t_start, t_end, n_points, n, seed_base)
+            with _in_reference(self.spec["name"]):
+                result = rc.rr_ssa_nonfinite_rate(xml, t_start, t_end, n_points, n, seed_base)
         except Exception as exc:
             self.nonfinite = {"error": str(exc), "error_type": type(exc).__name__}
             self._save()
@@ -1291,7 +1320,8 @@ class Reference:
                     "archive holds none for this model"
                 )
             return self.rr_ode
-        self.rr_ode = _rr_ode(xml, t_end, n_steps)
+        with _in_reference(self.spec["name"]):
+            self.rr_ode = _rr_ode(xml, t_end, n_steps)
         self._save()
         return self.rr_ode
 
@@ -1862,8 +1892,16 @@ def _build_corpus(args) -> list[dict]:
 
 def _row_at_cap(r: dict, args) -> dict:
     """The row of a model that ran past the per-model cap: what it put on its queue
-    last, the SSA verdict it saved before a hang-prone ODE attribution, or
-    ``too_slow``. The caller has drained the queue."""
+    last, the SSA verdict it saved before a hang-prone ODE attribution,
+    ``reference_too_slow`` where the cap fell inside a live RoadRunner call, or
+    ``too_slow``. The caller has drained the queue.
+
+    The cap times the whole worker, and on a live night that includes
+    RoadRunner's ensemble, which can take far longer than bngsim's (BIOMD0000000873:
+    bngsim's about 7 s, RoadRunner's about 125-144 s). Where the cap fell inside
+    a RoadRunner call, the row is ``reference_too_slow`` with the call's start
+    (``reference_began_sec``); verdicts.py treats it as the reference's failure
+    only where that start fits bngsim's recorded seconds for the model."""
     spec = r["spec"]
     vf = PROBE_DIR / f"{spec['name']}.verdict.json"
     if r["latest"] is not None:
@@ -1886,8 +1924,26 @@ def _row_at_cap(r: dict, args) -> dict:
         entry = None
     if entry is None:
         entry = _spec_row(spec)
-        entry["status"] = "too_slow"
-        entry["error"] = f"exceeded {args.timeout}s wall cap"
+        marker = _reference_marker(spec["name"])
+        if marker.exists():
+            # When the RoadRunner call began. verdicts.py weighs it against
+            # bngsim's recorded seconds for the model: a bngsim that slowed down
+            # to fill the cap starts RoadRunner late, and still alerts.
+            try:
+                began_sec = round(float(marker.read_text()) - r["start"], 1)
+            except Exception:
+                began_sec = None
+            entry["status"] = "reference_too_slow"
+            if began_sec is not None:
+                entry["reference_began_sec"] = began_sec
+            began = f" {began_sec:.1f}s in" if began_sec is not None else ""
+            entry["error"] = (
+                f"roadrunner: still running at the {args.timeout}s wall cap, in a "
+                f"call that began{began} (the cap fell inside a RoadRunner call)"
+            )
+        else:
+            entry["status"] = "too_slow"
+            entry["error"] = f"exceeded {args.timeout}s wall cap"
         entry["elapsed_sec_wall"] = round(time.time() - r["start"], 1)
         # Recover the activity probe the killed worker wrote before its
         # ensemble, so a timed-out (= most-active) model still reports its
@@ -2039,6 +2095,7 @@ def _print_progress(finished: int, total: int, res: dict) -> None:
         "fail": "FAIL",
         "error": "ERR ",
         "too_slow": "SLOW",
+        "reference_too_slow": "RSLOW",
         "skip": "SKIP",
         "diff_not_bngsim": "DIFF~",
         "diff_ode_level": "DIFFo",
@@ -2069,6 +2126,7 @@ def _print_progress(finished: int, total: int, res: dict) -> None:
     elif st in (
         "error",
         "too_slow",
+        "reference_too_slow",
         "skip",
         "archive_stale",
         "archive_unreplayable",
@@ -2202,6 +2260,7 @@ def main() -> int:
     nonfinite_models = sorted(c["name"] for c in cases if c["status"] == "nonfinite_rate")
     not_compared = (
         "too_slow",
+        "reference_too_slow",
         "error",
         "skip",
         "archive_stale",
