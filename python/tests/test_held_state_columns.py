@@ -1795,3 +1795,36 @@ def test_a_column_that_leaves_a_start_past_the_surface_runs_2407(p, x0, rtol):
     exact = -((x - 4.0) ** p) / 0.7
     got = np.asarray(res.sensitivities)[1:, 0, 0]
     np.testing.assert_allclose(got, exact, rtol=1e3 * rtol)
+
+
+@pytest.mark.parametrize(
+    ("event", "end"),
+    [(True, 3.0), (False, 3.0), (True, 6.0)],
+    ids=["event", "no_event", "event_longer"],
+)
+def test_a_large_species_the_surface_does_not_read_does_not_hold_the_start_2407(event, end):
+    """#2377's model at p = 0.75, which leaves its column start, with two more
+    parts that never touch X: a species B = 1e7 that does not move, and an
+    oscillator C, D at 500 radians a unit of time. Whether the run has left
+    the start is read on X, the species of the surface crossed there: read
+    over the whole state at B's scale, X would have to move 9.5, and the
+    oscillator's steps ran out the step limit, refusing a run whose column
+    matches the closed form without B. With and without the event, the run
+    now gives dX/dXth = -(X - Xth)^p/k."""
+    t_star = (4.0 - 1.3) / 0.7
+    times = [0.0, t_star + 0.01, t_star + 0.5, t_star + 2.0, t_star + end]
+    model = bngsim.Model.from_antimony_string(
+        "species X; X = 1.3; Xth = 4; k = 0.7; p = 0.75; q = 0\n"
+        "J0: -> X; k + piecewise((X - Xth)^p, X >= Xth, 0)\n"
+        + ("E1: at (time > 0.1): q = 1\n" if event else "")
+        + "species B; B = 1e7\n"
+        "species C, D; C = 1; D = 0\n"
+        "J2: -> C; -500*D\n"
+        "J3: -> D; 500*C\n"
+    )
+    res = _sim(model, sensitivity_params=["Xth"]).run(
+        sample_times=times, rtol=1e-8, atol=1e-10, timeout=60
+    )
+    x = np.asarray(res.species)[1:, 0]
+    exact = -((x - 4.0) ** 0.75) / 0.7
+    np.testing.assert_allclose(np.asarray(res.sensitivities)[1:, 0, 0], exact, rtol=1e-5)
