@@ -8,7 +8,7 @@ babel==2.18.0
     # via sphinx
 beautifulsoup4==4.15.0
     # via furo
-certifi==2026.7.22
+certifi==2026.11.20
     # via requests
 charset-normalizer==3.5.2
     # via requests
@@ -57,7 +57,7 @@ roman-numerals==4.1.0
     # via sphinx
 snowballstemmer==3.1.1
     # via sphinx
-soupsieve==3.0.3
+soupsieve==4.1.6
     # via beautifulsoup4
 sphinx==9.1.0
     # via

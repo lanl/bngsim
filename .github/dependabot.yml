@@ -1,0 +1,32 @@
+version: 2
+updates:
+  # uv.lock: dev, test and tooling packages, one grouped PR a month.
+  # The reference engines are held still: their versions define the nightly
+  # parity references, so moving one forces a reference re-record. Move them
+  # by hand, in a PR of their own. swig is held at the version
+  # build-constraint-dependencies names in pyproject.toml.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: "libroadrunner"
+      - dependency-name: "amici"
+      - dependency-name: "bionetgen"
+      - dependency-name: "swig"
+    groups:
+      lock:
+        patterns:
+          - "*"
+
+  # docs/requirements-ci.txt, compiled from docs/requirements.txt.
+  - package-ecosystem: "pip"
+    directory: "/docs"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      docs:
+        patterns:
+          - "*"
