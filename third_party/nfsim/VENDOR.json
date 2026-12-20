@@ -294,7 +294,7 @@
     {
       "topic": "bngsim/carry-species-compartment-without-a-walk",
       "kind": "local",
-      "status": "v2.0.2's Molecule::getSpeciesCompartment() walks the molecule's whole complex whenever the molecule has a bond and is not on a surface, and checkMolecularity() asks it for each reactant on every attempt to fire a rule with two reactant patterns, compartments or not: a gel of 500 molecules in a model without compartments ran 200 times as long as at v2.0.1 (BNG 2.9.6's NFsim too). The walk can change the answer only when the system has a 2-D compartment, or when the molecule has none and a partner may; otherwise the molecule's own compartment is returned at once. Keep the carry until upstream does the same or keeps the answer per complex.",
+      "status": "v2.0.2's Molecule::getSpeciesCompartment() walks the molecule's whole complex whenever the molecule has a bond and is not on a surface, and checkMolecularity() asks it for each reactant on every attempt to fire a rule with two reactant patterns, compartments or not: a gel of 500 molecules in a model without compartments ran 200 times as long as at v2.0.1 (BNG 2.9.6's NFsim too). The walk can change the answer only when the system has a 2-D compartment, or when the molecule has none and a partner may; otherwise the molecule's own compartment is returned at once. Reported upstream as RuleWorld/nfsim#213. Keep the carry until upstream does the same or keeps the answer per complex.",
       "commits": [
         {
           "commit": "e0ad89d9b534443449e7ced74d49ee260c15b6dc",
