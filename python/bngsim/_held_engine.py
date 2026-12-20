@@ -431,7 +431,8 @@ class HeldEngine:
 
         A run that goes on where the last left off, its events carried on
         (``event_carry``), starts its trigger slots where that run left them
-        (:meth:`_leg_end`).
+        (:meth:`_leg_end`), and its triggers where that run left them true
+        stand true (:meth:`_standing_at`).
 
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
@@ -442,11 +443,14 @@ class HeldEngine:
         carried = bool(carried) and bool(columns or n_ic)
         leg_end = self._leg_end(float(t_start), y) if self._trigger_slots else None
         held_now, unwritten = leg_end if leg_end is not None else (None, frozenset())
+        standing = self._standing_at(float(t_start)) if self._n_events else frozenset()
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         if key is not None:
             key = (key, carried)
             if held_now:
                 key += (tuple(sorted(held_now.items())), tuple(sorted(unwritten)))
+            if standing:
+                key += (tuple(sorted(standing)),)
         kept = self._plans.get(key) if key is not None else None
         # A plan kept reads what a row reads at each crossing it was told a
         # row is on (HeldInstant.row_flips); it is given to a run that has no
@@ -463,6 +467,8 @@ class HeldEngine:
         if held_now:
             how["held_now"] = held_now
             how["unwritten"] = unwritten
+        if standing:
+            how["standing"] = standing
         out = self._work_out(t_start, t_end, y, check, columns, n_ic, start, **how)
         if key is not None:
             self._plans.pop(key, None)
@@ -529,7 +535,7 @@ class HeldEngine:
         and ``unwritten`` the trigger slots nothing has written a value of
         since (:func:`_keeps_its_side`). ``standing``: the events whose
         triggers stand true where a replan starts, as the crossing they have
-        just taken left them (:meth:`_standing_after`)."""
+        just taken left them (:meth:`_standing_after`, :meth:`_standing_at`)."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -1495,6 +1501,17 @@ class HeldEngine:
             if any(not _same(o[j], full[j]) for o in others):
                 full[j] = math.nan
         return full if any(v != 0.0 for v in full) else []
+
+    def _standing_at(self, t_start: float) -> frozenset[int]:
+        """The events whose triggers the run this one goes on from left true
+        (``event_carry``), as a replan's are after their batch
+        (:meth:`_standing_after`): where that run ended just past a crossing,
+        this one starts from a clock that can stand a rounding short of it.
+        None where this run does not go on from one."""
+        carry = self.model._core.event_carry()
+        if carry is None or float(carry[0]) != t_start:
+            return frozenset()
+        return frozenset(i for i, v in enumerate(carry[1]) if v and i < self._n_events)
 
     def _standing_after(self, fired_events: Sequence[int]) -> frozenset[int]:
         """The events of ``fired_events`` whose triggers stand true after

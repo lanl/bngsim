@@ -1188,15 +1188,19 @@ def test_gated_clock_trigger_fires_with_its_twin_each_period_of_a_reset_clock_23
     assert (res.species["A"][-1], *_fires(res)) == (want, 2.0, 2.0)
 
 
-@pytest.mark.parametrize(
-    ("text", "t_end", "rtol"),
+# A counter event at a clock's crossing, beside a switch on its clock, with
+# a species beside the clock that has the solver put it a few hundred doubles
+# off its schedule: the clock stands short of the threshold just after the
+# crossing. (Model text, crossing time, rtol.)
+_ECHO_MODELS = pytest.mark.parametrize(
+    ("text", "tc", "rtol"),
     [
         (
             "species X, N, c, d, Y; X = 20; N = 0; c = 0.3; d = 4.3; Y = 0\nk = 0.7\n"
             "J0: X -> ; 0.1*X\nJ1: -> c; k\nJ1b: -> d; k\n"
             "f := piecewise(2, c > 5, 1)\nJ2: -> Y; f\n"
             "E: at (c < 2 || c > 5): N = N + 1\n",
-            4.7 / 0.7 + 4.0,
+            4.7 / 0.7,
             1e-9,
         ),
         (
@@ -1204,21 +1208,39 @@ def test_gated_clock_trigger_fires_with_its_twin_each_period_of_a_reset_clock_23
             "J0: X -> ; 1000.0*X\nJ0b: -> X; 1000.0\nJ1: -> c; k\n"
             "f := piecewise(2, c > 6.28, 1)\nZ := f\nJ2: -> Y; 1\n"
             "E: at (6.28 < c): N = N + 1\n",
-            1.3201707577374602 + 1.0,
+            1.3201707577374602,
             1e-8,
         ),
     ],
     ids=["rate_law", "output"],
 )
-def test_clock_trigger_fires_once_where_its_replan_sees_the_crossing_again_2386(text, t_end, rtol):
+
+
+@_ECHO_MODELS
+def test_clock_trigger_fires_once_where_its_replan_sees_the_crossing_again_2386(text, tc, rtol):
     """The event sets a counter, so the run works its plan out again after it
-    fires, from an integrated clock a rounding short of the crossing. The new
-    plan has the crossing still to come, beside the switch's flip; the
+    fires, from the integrated clock a rounding short of the crossing. The
+    new plan has the crossing still to come, beside the switch's flip; the
     trigger, true since it fired, stays true there and does not fire again.
     Live and libRoadRunner fire it once."""
     res = _held(bngsim.Model.from_antimony_string(text)).run(
-        sample_times=[0.0, t_end], rtol=rtol, atol=1e-12
+        sample_times=[0.0, tc + 4.0], rtol=rtol, atol=1e-12
     )
+    assert res.species["N"][-1] == 1.0
+
+
+@pytest.mark.parametrize("after", [None, 1e-14], ids=["a_double", "1e-14"])
+@_ECHO_MODELS
+def test_clock_trigger_fires_once_where_a_leg_goes_on_from_just_past_the_crossing_2386(
+    text, tc, rtol, after
+):
+    """As above, with a first leg that ends just past the crossing, where the
+    event has fired. The second leg starts from the clock a rounding short of
+    it, and its trigger, carried on true, does not fire again."""
+    t1 = math.nextafter(tc, math.inf) if after is None else tc + after
+    sim = _held(bngsim.Model.from_antimony_string(text))
+    sim.run(sample_times=[0.0, t1], rtol=rtol, atol=1e-12)
+    res = sim.run(sample_times=[t1, tc + 1.0], rtol=rtol, atol=1e-12, start="live")
     assert res.species["N"][-1] == 1.0
 
 
