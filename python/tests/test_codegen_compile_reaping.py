@@ -37,10 +37,18 @@ def _spawn_grandchild_script(tmp_path, pidfile, sleep_s: float = 300.0, start_s:
     """A 'driver' that launches a long-lived grandchild (records its PID) and
     then blocks — mirroring ``cc`` waiting on its ``clang -cc1`` backend. With
     ``start_s``, it waits that long first, as a driver started on a busy
-    machine does."""
+    machine does.
+
+    The grandchild writes to /dev/null, not to the compile's pipe. If it held
+    the pipe, a group kill that missed it would leave the compile's final read
+    waiting out its sleep, and the test would pass five minutes late, finding
+    the grandchild dead of old age. With the pipe closed, the call returns and
+    the check that it died fails at once."""
     script = tmp_path / "fake_cc.sh"
     start = f"sleep {start_s}\n" if start_s else ""
-    script.write_text(f'#!/bin/sh\n{start}sleep {sleep_s} &\necho $! > "{pidfile}"\nwait\n')
+    script.write_text(
+        f'#!/bin/sh\n{start}sleep {sleep_s} >/dev/null 2>&1 &\necho $! > "{pidfile}"\nwait\n'
+    )
     script.chmod(0o755)
     return ["/bin/sh", str(script)]
 
