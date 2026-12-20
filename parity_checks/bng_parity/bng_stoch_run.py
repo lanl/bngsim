@@ -63,7 +63,7 @@ neither engine runs either, and the row's ``reference_refusal`` is ``"over_budge
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.5   # BNG2.pl + bin/run_network + bin/NFsim
+    export BNGPATH=/path/to/BioNetGen-2.9.6   # BNG2.pl + bin/run_network + bin/NFsim
     python bng_stoch_run.py --track ssa --workers 4 --limit 20
     python bng_stoch_run.py --track nf  --workers 4 --limit 20
     python generate_bng_matrix.py runs/report_ssa.json
@@ -289,7 +289,7 @@ NF_INVALID_REF: dict[str, dict] = {}
 
 
 # NF models whose legacy NFsim reference is valid, but whose replicates take longer
-# in both engines than the nightly's per-replicate cap (``--rep-timeout``, by default
+# in one engine or both than the nightly's per-replicate cap (``--rep-timeout``, by default
 # (``--timeout`` - 30 s) / 2 n_rep, 88.5 s at the nightly's 1,800 s) and per-job cap
 # (``--timeout``) allow, so a run could only time out, after taking a worker for the
 # whole cap on every live night. So neither engine runs: the row is REFERENCE_FAILED
@@ -314,6 +314,34 @@ NF_OVER_BUDGET = {
         "(RuleWorld/nfsim#115; AMPK_boost_factor() = 1+9*TSC2_S1387_P/TSC2tot is such a "
         "rate). bngsim-NF froze the same way until #1821 carried the upstream change, so "
         "the row's old PASS compared two frozen ensembles.",
+    },
+    # Both below are over budget in the legacy NFsim only. NFsim 2.0.2, which BioNetGen
+    # 2.9.6 bundles, walks a molecule's whole complex in getSpeciesCompartment() each
+    # time checkMolecularity() tries a rule with two reactant patterns, so a run slows
+    # as its largest complex grows. bngsim's vendored NFsim carries the fix
+    # (bngsim/carry-species-compartment-without-a-walk) and runs both in seconds.
+    "nfsim_aggregation_gelation": {
+        "issue": "#2135",
+        "reason": "A gelling aggregation model. NFsim 2.0.1 (BioNetGen 2.9.5) ran a "
+        "replicate to t = 50 in 0.74 s on the v10 record night. NFsim 2.0.2 (BioNetGen "
+        "2.9.6) took 1.4 s to t = 0.05, 5.4 s to t = 0.2 and 13.5 s to t = 0.5, slowing "
+        "as the gel grows, and no replicate reached t = 50 within 270 s (macOS x86_64). "
+        "Nearly all of its time is in Molecule::getSpeciesCompartment(), which walks "
+        "the gel on each try to fire a two-reactant rule. The v11 record night timed "
+        "the job out at its 1,800 s cap. bngsim-NF, whose NFsim carries the fix, runs "
+        "a replicate in about 1 s, and on the v10 record night its 10-replicate "
+        "ensemble was 0 sigma from NFsim 2.0.1's at every point.",
+    },
+    "Model_ZAP": {
+        "issue": "#2135",
+        "reason": "NFsim 2.0.1 (BioNetGen 2.9.5) ran a replicate to t = 241 in 4.5 s on "
+        "the v10 record night. NFsim 2.0.2 (BioNetGen 2.9.6) took 61 s to reach "
+        "t = 24.1, a tenth of the horizon, where NFsim 2.0.1 took 3.5 s on the same "
+        "machine (macOS x86_64), and the v11 record night timed the job out at its "
+        "1,800 s cap. The cause is the complex walk that slows nfsim_aggregation_gelation. "
+        "bngsim-NF, whose NFsim carries the fix, runs a replicate in about 4.4 s, and "
+        "on the v10 record night its 10-replicate ensemble was 0 sigma from NFsim "
+        "2.0.1's at every point.",
     },
 }
 

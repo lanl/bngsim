@@ -102,7 +102,7 @@ DEFAULT_N_STEPS = 50
 # names in its identity the BioNetGen that recorded it, and a replay asks for this
 # one, so an entry recorded with another BioNetGen, or kept across a move of the
 # pin, is archive_stale rather than this release's reference (#2173).
-REFERENCE_BNG_VERSION = "2.9.5"
+REFERENCE_BNG_VERSION = "2.9.6"
 
 
 def archive_reference_version(bng2_pl: str | None, *, replay: bool) -> str | None:

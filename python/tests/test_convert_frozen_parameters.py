@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+import re
 import shutil
 import subprocess
 import warnings
@@ -51,6 +52,21 @@ _FOUND = find_bng2()
 BNG2 = Path(_FOUND).resolve() if _FOUND else None
 HAS_BNG2 = BNG2 is not None and BNG2.is_file() and bool(shutil.which("perl"))
 needs_bng2 = pytest.mark.skipif(not HAS_BNG2, reason="BNG2.pl not found")
+
+
+def _bng2_version() -> tuple[int, ...]:
+    """The found BNG2.pl's version, or () where it cannot be told."""
+    if not HAS_BNG2:
+        return ()
+    out = subprocess.run(
+        [shutil.which("perl") or "perl", str(BNG2), "-v"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    m = re.search(r"BioNetGen version (\d+(?:\.\d+)+)", out.stdout + out.stderr)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
 
 K, KD = 1.0, 0.25
 REPO = Path(__file__).resolve().parents[2]
@@ -1065,17 +1081,24 @@ def test_a_comment_written_by_hand_freezes_the_parameter(tmp_path):
 
 @needs_sbml
 @needs_bng2
-def test_a_bngl_comment_is_read_though_bng2pl_drops_it(tmp_path):
+def test_a_bngl_comment_is_read_whether_or_not_bng2pl_keeps_it(tmp_path):
     _, out, _ = _convert(tmp_path, sbml_to_bngl, ".bngl", 2, read=True)
     net = tmp_path / "generated.net"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model = bngsim.Model.from_bngl(str(out), cache=False, net_out=str(net))
-    # BNG2.pl's network has the parameter and not the comment.
-    generated = net.read_text(encoding="utf-8")
-    assert "folded_at_load" not in generated and " f " in generated
     assert model.frozen_params == ["f"]
-    assert bngsim.Model.from_net(str(net)).frozen_params == []
+    generated = net.read_text(encoding="utf-8")
+    assert " f " in generated
+    if _bng2_version() >= (2, 9, 6):
+        # BioNetGen 2.9.6 copies a parameter's comment into the network, so
+        # the network read alone freezes f too.
+        assert "folded_at_load=the stoichiometry" in generated
+        assert bngsim.Model.from_net(str(net)).frozen_params == ["f"]
+    else:
+        # Earlier BNG2.pl writes the parameter and not the comment.
+        assert "folded_at_load" not in generated
+        assert bngsim.Model.from_net(str(net)).frozen_params == []
 
 
 # --- the text, folded ------------------------------------------------------------

@@ -204,8 +204,8 @@ wheels = [
 
 [[package]]
 name = "bionetgen"
-version = "0.8.6"
-source = { git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=43b09a5#43b09a5346402986d48b1defba5eaec0ae2f7802" }
+version = "0.8.8"
+source = { git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=83ba291#83ba291bdd2926c03ef080bbaf3069750c57eb33" }
 dependencies = [
     { name = "cement" },
     { name = "colorlog" },
@@ -361,7 +361,7 @@ parity = [
 requires-dist = [
     { name = "antimony", marker = "extra == 'antimony'", specifier = ">=3.1.3" },
     { name = "antimony", marker = "extra == 'test'", specifier = ">=3.1.3" },
-    { name = "bionetgen", marker = "extra == 'bngl'", specifier = ">=0.8.6" },
+    { name = "bionetgen", marker = "extra == 'bngl'", specifier = ">=0.8.8" },
     { name = "bioservices", marker = "extra == 'benchmarks'", specifier = ">=1.11" },
     { name = "bngsim", extras = ["antimony", "pandas", "hdf5", "xarray", "test", "jax", "vivarium", "benchmarks", "roadrunner"], marker = "extra == 'dev'" },
     { name = "diffrax", marker = "extra == 'jax'", specifier = ">=0.6" },
@@ -395,7 +395,7 @@ provides-extras = ["antimony", "pandas", "hdf5", "xarray", "bngl", "test", "jax"
 
 [package.metadata.requires-dev]
 amici = [{ name = "amici", git = "https://github.com/AMICI-dev/AMICI.git?subdirectory=python%2Fsdist&rev=7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc" }]
-parity = [{ name = "bionetgen", git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=43b09a5" }]
+parity = [{ name = "bionetgen", git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=83ba291" }]
 
 [[package]]
 name = "cattrs"
