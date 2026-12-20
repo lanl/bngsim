@@ -533,6 +533,7 @@ class HeldEngine:
         unwritten=frozenset(),
         standing=frozenset(),
         focus=None,
+        moving=None,
     ):
         """The plan of a run, worked out (:meth:`plan`). ``held_now``: the
         value each trigger slot holds where a replan or a continued leg starts,
@@ -544,7 +545,8 @@ class HeldEngine:
         ``focus``: a replan of a plan the run keeps (``_held_replan``, issue
         #2409), which works out only the slots and lines it names, joins them
         with the kept ones at the instants they change, and hands the run's
-        instants back in ``focus.result`` rather than in the plan."""
+        instants back in ``focus.result`` rather than in the plan. ``moving``:
+        :meth:`_moving_clocks` at the start, where the caller has it."""
         from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
         from ._switch_sensitivity import _same_instant
 
@@ -662,7 +664,8 @@ class HeldEngine:
             )
         beyond = self._next_after_end(live, y, t_start, t_end, times) if n > 0 else []
 
-        moving = self._moving_clocks(live, t_start, y)
+        if moving is None:
+            moving = self._moving_clocks(live, t_start, y)
         at = self._state_at(t_start, y, moving)
         probe = _probe_reader(live, at)
 
@@ -1746,11 +1749,10 @@ class HeldEngine:
         }
         # A run keeps its plan between fires and works out again only what
         # they change (issue #2409).
-        focus = (
-            keep.focus(self, t_now, t_end, y, fired_events, columns, n_ic)
-            if keep is not None
-            else None
-        )
+        focus = None
+        if keep is not None:
+            how["moving"] = moving = self._moving_clocks(self.held._live, t_now, y)
+            focus = keep.focus(self, t_now, t_end, y, fired_events, columns, n_ic, moving)
         plan_new = self._work_out(
             t_now, t_end, y, check, columns, n_ic, start_clocks, focus=focus, **how
         )
@@ -1766,7 +1768,7 @@ class HeldEngine:
             _held_replan.compare(t_now, res, want)
             # And what the run keeps of its plan, as that full replan keeps it.
             fresh = _held_replan.KeptPlan()
-            again = fresh.focus(self, t_now, t_end, y, fired_events, columns, n_ic)
+            again = fresh.capture(self, t_now, t_end, columns, n_ic)
             _WORK_OUT(
                 self, t_now, t_end, y, check, columns, n_ic, start_clocks, focus=again, **how
             )

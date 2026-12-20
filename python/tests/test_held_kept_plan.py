@@ -14,6 +14,9 @@ Two things are checked here:
   two compared field by field, and what the run keeps of its plan with what a
   full replan would keep; each model below runs that way, and its rows must
   match a run that plans in full at each fire, bit for bit;
+- where a fire moves every track, the run works its plan out in full and
+  keeps nothing, and keeps it anew at the next fire that moves only some; run
+  as shipped, it gives the rows a full replan at each fire gives;
 - the planning work grows with the fires, not with their square. It is
   counted (the crossings the schedule works out, and the times the plan reads
   the probes at), not timed.
@@ -357,6 +360,37 @@ def test_slot_crossing_often_beside_a_trigger_that_does(monkeypatch):
     )
     n, kept, full = _checked_both_ways(monkeypatch, _model(text), 4.0)
     assert n >= 3
+    assert _same(kept.species, full.species)
+
+
+def test_fire_that_moves_every_track_has_the_plan_worked_out_in_full(monkeypatch):
+    """E1 moves both tracks (it assigns ``tn`` too, unchanged), so after it
+    the run works out its whole plan and keeps nothing; E2 moves only its own
+    line, so after it the run keeps the plan anew, or updates the one it
+    keeps. Run as shipped (no check mode), each way is taken, and the rows are
+    those of a full replan at each fire, bit for bit."""
+    from bngsim import _held_replan
+
+    text = (
+        "species X; X = 0; var last = 0; var tn = 0.2; var u = 0\n"
+        "J0: -> X; piecewise(1, time - last > 0.25, 0) + piecewise(2, time > tn - 0.1, 0) - X\n"
+        "E1: at (time - last >= 0.5): last = time, tn = tn\n"
+        "E2: at (time >= tn): tn = tn + 0.2, u = 1 - u\n"
+    )
+    monkeypatch.delenv(_held_replan.CHECK_ENV, raising=False)
+    ways = {"in full": 0, "kept anew": 0, "updated": 0}
+    focus = _held_replan.KeptPlan.focus
+
+    def counted(self, *args):
+        f = focus(self, *args)
+        ways["in full" if f is None else "kept anew" if f.full else "updated"] += 1
+        return f
+
+    monkeypatch.setattr(_held_replan.KeptPlan, "focus", counted)
+    kept = _run(_model(text)(), 3.0, n_points=61)
+    monkeypatch.setattr(_held_replan, "KEEP", False)
+    full = _run(_model(text)(), 3.0, n_points=61)
+    assert ways["in full"] >= 3 and ways["kept anew"] >= 3 and ways["updated"] >= 3, ways
     assert _same(kept.species, full.species)
 
 

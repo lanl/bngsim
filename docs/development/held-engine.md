@@ -307,12 +307,19 @@ times slower held than on today's engine. A fire works out again:
   event held at its crossing (#2386), the τ of a fire moved past its crossing,
   and each moving clock's value at an instant the right-hand side flips on.
 
-The rest of the plan is kept as it was. The result is the plan a full replan
-gives, to the double. With `BNGSIM_HELD_CHECK_REPLANS=1` set, each replan is
-worked out both ways and the two compared field by field, as is what the run
-keeps of its plan after the fire with what a full replan would keep; a
-difference is raised as an error. `test_held_kept_plan.py` runs models that cover each rule
-that way, the issue's two models included, and counts the planning work, which
+The rest of the plan is kept as it was. Where a fire moves every slot and
+line, keeping the plan saves nothing, and on a small plan it costs more than
+working the plan out again: that replan works out all of it, as without a kept
+plan, and keeps nothing, and the next fire that moves only some keeps it anew.
+
+The result is the plan a full replan gives, to the double. With
+`BNGSIM_HELD_CHECK_REPLANS=1` set, each replan is worked out both ways and the
+two compared field by field, as is what the run keeps of its plan after the
+fire with what a full replan would keep; a difference is raised as an error.
+Checking, the run keeps its plan even where a fire moves every track, so each
+replan after its first is one checked. `test_held_kept_plan.py` runs models
+that cover each rule that way, the issue's two models included, and a model
+whose fires take each way as shipped; and it counts the planning work, which
 grows with the fires and not with their square.
 
 ## The run loop

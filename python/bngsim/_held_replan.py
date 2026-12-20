@@ -30,6 +30,10 @@ trigger, or a trigger slot's line):
   the plan's own code (``HeldEngine._work_out``), over the instants anything
   above changed.
 
+Where the fires move every track, keeping the plan saves nothing, and on a
+small plan costs more than working it out again: that replan works out all of
+it and keeps nothing, and the next one keeps it anew.
+
 The result is the plan a full replan gives, the same doubles. With
 ``BNGSIM_HELD_CHECK_REPLANS=1`` each replan is worked out both ways and the
 two compared, field by field (:func:`compare`), and what the run keeps of its
@@ -136,20 +140,71 @@ class KeptPlan:
     clock_switches: dict[int, set[int]]
     # The counter clocks that moved where the plan was last worked out.
     moving_ids: frozenset[int]
+    crossing_slots: frozenset[int]
+    n_lines: int
 
     def __init__(self) -> None:
         self.key: tuple | None = None
         self.checking = checking()
         #: How many replans were checked against a full one.
         self.checked = 0
+        self.learned = False
 
-    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic):
-        """What the replan at ``t_now`` after ``fired_events`` works out: all
-        of it, the run's first, or what those fires change."""
+    def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, moving):
+        """What the replan at ``t_now`` after ``fired_events`` works out: what
+        those fires change, or all of it, kept, where nothing is kept yet.
+        ``None`` where they change every track: the replan works out all of
+        it, as without a kept plan, and keeps nothing, for a small plan pays
+        more to keep than to work out again; the next replan keeps it anew.
+        (Checking, it keeps the plan all the same, so each replan after the
+        run's first is one checked.)"""
+        self._learn(eng)
+        moved = _Moved(self, eng, y, fired_events, moving)
+        if moved.everything and not self.checking:
+            self.key = None
+            return None
         key = (float(t_end), tuple(columns), int(n_ic))
         if self.key != key:
             return _Capture(self, eng, key, t_now)
-        return _Update(self, eng, t_now, y, fired_events)
+        return _Update(self, eng, t_now, moved)
+
+    def capture(self, eng, t_now, t_end, columns, n_ic):
+        """A replan at ``t_now`` worked out in full, and kept."""
+        self._learn(eng)
+        return _Capture(self, eng, (float(t_end), tuple(columns), int(n_ic)), t_now)
+
+    def _learn(self, eng) -> None:
+        """What the model gives, once per run: its lines, which switches each
+        slot, line and clock is read by, and which lines are scheduled."""
+        if self.learned:
+            return
+        trig, line_of = eng._trigger_lines()
+        self.n_events = eng._n_events
+        self.trig = trig
+        self.line_of = line_of
+        self.slots_of = eng._slots_of
+        self.sched = [eng._event_meta[ei].is_scheduled for ei in range(self.n_events)] + [
+            True
+        ] * len(trig)
+        self.slot_switches = {}
+        for sid, ks in eng._slots_of.items():
+            for k in ks:
+                self.slot_switches.setdefault(k, set()).add(sid)
+        self.line_switches = {}
+        for sid, eis in line_of.items():
+            for ei in eis:
+                self.line_switches.setdefault(ei, set()).add(sid)
+        self.clock_switches = {}
+        for sid, sw in enumerate(eng.held.table):
+            for c in sw.clocks:
+                self.clock_switches.setdefault(int(c), set()).add(sid)
+        #: The slots a replan works out crossings of, less those it always
+        #: works out (the trigger slots); and how many lines it has.
+        self.crossing_slots = (
+            frozenset(range(len(eng.slots))) - eng._rooted_slots - eng._trigger_slots
+        )
+        self.n_lines = self.n_events + len(trig)
+        self.learned = True
 
     # ── The index of the times each track has a crossing or an entry at ───
 
@@ -314,6 +369,31 @@ class KeptPlan:
         return inst
 
 
+class _Moved:
+    """The tracks the fires at ``t_now`` move, which a replan works out again
+    in full: each one of whose switches a fire moves
+    (``CrossingSchedule.event_moves``), and each that reads a counter clock
+    with a rate other than 0 (``moving``, ``HeldEngine._moving_clocks``)."""
+
+    def __init__(self, kp: KeptPlan, eng, y, fired_events, moving) -> None:
+        self.y = y
+        self.moving = moving
+        moved_sw: set[int] = set()
+        moves = eng.schedule.event_moves
+        for f in fired_events:
+            if 0 <= f < len(moves):
+                moved_sw.update(moves[f].switches)
+        for i, _ in self.moving:
+            moved_sw.update(kp.clock_switches.get(i, ()))
+        self.slots: set[int] = set()
+        self.lines: set[int] = set()
+        for sid in moved_sw:
+            self.slots.update(kp.slots_of.get(sid, ()))
+            self.lines.update(kp.line_of.get(sid, ()))
+        #: Whether they are all of the tracks.
+        self.everything = len(self.lines) == kp.n_lines and kp.crossing_slots <= self.slots
+
+
 class _Focus:
     """What a replan works out (``HeldEngine._work_out``'s ``focus``)."""
 
@@ -349,7 +429,7 @@ class _Capture(_Focus):
     def collected(
         self, times, touch, taus, moves, own, ev_times, ev_touch, ev_strict, ev_taus, ev_time_only
     ) -> None:
-        kp, eng = self.kept, self.eng
+        kp = self.kept
         n, n_lines = len(times), len(ev_times)
         kp.s_times = [list() for _ in range(n)]
         kp.s_touch, kp.s_taus, kp.s_moves, kp.s_own = touch, taus, moves, own
@@ -375,26 +455,6 @@ class _Capture(_Focus):
                 ev_time_only[ei],
                 changed,
             )
-        trig, line_of = eng._trigger_lines()
-        kp.n_events = eng._n_events
-        kp.trig = trig
-        kp.line_of = line_of
-        kp.slots_of = eng._slots_of
-        kp.sched = [eng._event_meta[ei].is_scheduled for ei in range(kp.n_events)] + [True] * len(
-            trig
-        )
-        kp.slot_switches = {}
-        for sid, ks in eng._slots_of.items():
-            for k in ks:
-                kp.slot_switches.setdefault(k, set()).add(sid)
-        kp.line_switches = {}
-        for sid, eis in line_of.items():
-            for ei in eis:
-                kp.line_switches.setdefault(ei, set()).add(sid)
-        kp.clock_switches = {}
-        for sid, sw in enumerate(eng.held.table):
-            for c in sw.clocks:
-                kp.clock_switches.setdefault(int(c), set()).add(sid)
 
     def seam(
         self,
@@ -427,23 +487,11 @@ class _Capture(_Focus):
 class _Update(_Focus):
     """A replan of the kept plan: what the fires at ``t_now`` change."""
 
-    def __init__(self, kept: KeptPlan, eng, t_now, y, fired_events) -> None:
+    def __init__(self, kept: KeptPlan, eng, t_now, moved: _Moved) -> None:
         super().__init__(kept, eng, t_now)
         kp = kept
         t_now = self.t_now
-        moving = eng._moving_clocks(eng.held._live, t_now, y)
-        moved_sw: set[int] = set()
-        moves = eng.schedule.event_moves
-        for f in fired_events:
-            if 0 <= f < len(moves):
-                moved_sw.update(moves[f].switches)
-        for i, _ in moving:
-            moved_sw.update(kp.clock_switches.get(i, ()))
-        r_slots: set[int] = set()
-        r_lines: set[int] = set()
-        for sid in moved_sw:
-            r_slots.update(kp.slots_of.get(sid, ()))
-            r_lines.update(kp.line_of.get(sid, ()))
+        moving, r_slots, r_lines, y = moved.moving, moved.slots, moved.lines, moved.y
         # Within one instant of the fire, by the time or by each moving clock.
         delta = 2.0 * _reach(t_now)
         if moving:
