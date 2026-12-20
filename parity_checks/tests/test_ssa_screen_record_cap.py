@@ -106,3 +106,62 @@ def test_a_recording_gives_every_row_a_live_run_gives(tmp_path, monkeypatch):
 )
 def test_the_later_kill_is_twice_the_cap_up_to_a_ceiling(cap, kill_at):
     assert rc.recording_kill_after(cap) == kill_at
+
+
+def _run_named(tmp_path, monkeypatch, names, *, record=False):
+    probe = tmp_path / "probe"
+    monkeypatch.setattr(SS, "PROBE_DIR", probe)
+    monkeypatch.setattr(SS, "_print_progress", lambda *a: None)
+    arch = tmp_path / "arch"
+    arch.mkdir(parents=True, exist_ok=True)
+    args = argparse.Namespace(
+        jobs=len(names),
+        timeout=2.0,
+        n=4,
+        seed_base=1,
+        mean_z_tol=9.0,
+        min_mean_count=2.0,
+        self_z_tol=4.5,
+        write_reference_archive=str(arch) if record else "",
+    )
+    specs = [
+        {
+            "name": name,
+            "t_end": 1.0,
+            "sbml_path": "unused",
+            "write_reference_archive": args.write_reference_archive or None,
+            "probe_dir": str(probe),
+        }
+        for name in names
+    ]
+    return {r["name"]: r for r in SS._schedule(specs, args, worker=sw.screen_worker)}
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_a_cap_inside_a_roadrunner_call_is_the_reference_running_out(
+    tmp_path, monkeypatch, record
+):
+    """On a live night the cap times RoadRunner's ensemble too. Where it falls
+    inside a RoadRunner call, the row is ``reference_too_slow`` and says when the
+    call began; where it falls in bngsim's work, even after a RoadRunner call
+    returned, the row is ``too_slow`` as before."""
+    rows = _run_named(
+        tmp_path, monkeypatch, ("rr_past_cap", "rr_then_bngsim", "hang"), record=record
+    )
+    slow = rows["rr_past_cap"]
+    assert slow["status"] == "reference_too_slow"
+    assert slow["error"].startswith("roadrunner: still running at the 2.0s wall cap")
+    began = float(slow["error"].split("began ", 1)[1].split("s in", 1)[0])
+    assert 0.4 <= began < 2.0
+    assert rows["rr_then_bngsim"]["status"] == "too_slow"
+    assert rows["hang"]["status"] == "too_slow"
+
+
+def test_the_reference_marker_is_gone_after_a_call_that_returns(tmp_path, monkeypatch):
+    monkeypatch.setattr(SS, "PROBE_DIR", tmp_path / "probe")
+    with SS._in_reference("m"):
+        assert SS._reference_marker("m").is_file()
+    assert not SS._reference_marker("m").exists()
+    with pytest.raises(RuntimeError), SS._in_reference("m"):
+        raise RuntimeError("roadrunner refused")
+    assert not SS._reference_marker("m").exists()

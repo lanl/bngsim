@@ -11,6 +11,8 @@ divergence against a third oracle (each engine's own ODE — GH #107 follow-up):
     diff_not_bngsim oracle-attributed RR-gillespie-side divergence
     rr_known        a specifically-filed RoadRunner issue (KNOWN_RR_ISSUES)
     too_slow        killed at the per-model wall cap (exact-SSA-intractable)
+    reference_too_slow  killed at the cap inside a live RoadRunner call, after
+                    bngsim's ensemble finished (the reference's gap, not bngsim's)
     error           an engine raised / failed to load
     skip            the SBML file was missing
 
@@ -75,6 +77,10 @@ STATUS_TO_OUTCOME: dict[str, Outcome] = {
     "extended": Outcome.DIFF,
     "attribution_incomplete": Outcome.DIFF,
     "too_slow": Outcome.TIMEOUT,
+    # The per-model cap fell inside a live RoadRunner call: bngsim's ensemble had
+    # finished, and the reference had not. Never compared, and not bngsim's
+    # TIMEOUT, which is the slowdown the committed baseline exists to catch.
+    "reference_too_slow": Outcome.REFERENCE_FAILED,
     # A replay from a reference archive (issue #805) that could not stand in for
     # RoadRunner: the entry no longer matches the model, or the model needs an
     # adjudication that runs RoadRunner live. Never compared; the refusal names it.
@@ -101,6 +107,7 @@ STATUS_TO_SUBCLASS: dict[str, str] = {
     "partial": "partial_horizon",
     "extended": "extended_horizon",
     "attribution_incomplete": "attribution_incomplete",
+    "reference_too_slow": "reference_too_slow",
 }
 
 # Subclasses that make a DIFF EXPECTED (attributed away from bngsim by the oracle /
@@ -239,6 +246,11 @@ def _comment(case: dict, status: str) -> str:
             "'time is not treated continuously in a gillespie simulation') — RR cannot anchor "
             f"this model and is not used as the reference; {body}"
         )
+    elif status == "reference_too_slow":
+        parts.append(
+            "not compared: RoadRunner was still running at the per-model wall cap "
+            "(bngsim's ensemble had finished)"
+        )
     elif status in ("archive_stale", "archive_unreplayable"):
         why = str(case.get("error") or "").split(f"{status}: ", 1)[-1]
         parts.append(f"not compared: the reference archive cannot stand in for RoadRunner ({why})")
@@ -369,11 +381,15 @@ def case_to_job_result(
     ):
         subclass = "vacuous_lowcount"
     reference_refusal = None
-    if status in ("archive_stale", "archive_unreplayable"):
+    if status in ("archive_stale", "archive_unreplayable", "reference_too_slow"):
         reference_refusal = status
     if status == "error":
         outcome, reference_refusal = _classify_error(str(case.get("error") or ""))
-    compared = "max_mean_z" in case and status not in ("archive_stale", "archive_unreplayable")
+    compared = "max_mean_z" in case and status not in (
+        "archive_stale",
+        "archive_unreplayable",
+        "reference_too_slow",
+    )
     return JobResult(
         model_id=case["name"],
         method=METHOD,

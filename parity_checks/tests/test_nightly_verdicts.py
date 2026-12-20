@@ -134,6 +134,28 @@ def test_timeout_flips_are_reported_not_alerted_between_two_nights():
     assert V.diff(BASE, fresh_with(A_ode=rec("TIMEOUT")))["alerts"]["regressed"] == 1
 
 
+@pytest.mark.parametrize("timeout_flips_info", [False, True])
+def test_a_reference_that_ran_out_the_cap_is_reported_not_alerted(timeout_flips_info):
+    # A live night: bngsim's ensemble finished, RoadRunner's was still running at
+    # the per-model cap. Against the committed baseline and between two nights.
+    slow = rec("REFERENCE_FAILED", V.REFERENCE_TOO_SLOW)
+    r = V.diff(BASE, fresh_with(A_ode=slow), timeout_flips_info=timeout_flips_info)
+    assert r["n_alerts"] == 0
+    (item,) = r["changed"]
+    assert item["case"] == "A|ode"
+    assert item["after"] == "REFERENCE_FAILED (reference_too_slow)"
+    assert "the reference engine, not bngsim" in item["note"]
+
+
+def test_bngsim_running_out_the_cap_still_alerts_against_the_baseline():
+    # The same row as a TIMEOUT (the cap fell in bngsim's ensemble) is the
+    # slowdown the committed baseline exists to catch; another reference
+    # refusal is lost coverage, as before.
+    assert V.diff(BASE, fresh_with(A_ode=rec("TIMEOUT")))["alerts"]["regressed"] == 1
+    other = rec("REFERENCE_FAILED", "feature_gap")
+    assert V.diff(BASE, fresh_with(A_ode=other))["alerts"]["regressed"] == 1
+
+
 def test_timeout_flips_info_does_not_hide_other_regressions():
     r = V.diff(BASE, fresh_with(A_ode=rec("DIFF")), timeout_flips_info=True)
     assert r["alerts"]["regressed"] == 1

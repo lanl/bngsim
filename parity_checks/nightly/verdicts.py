@@ -391,6 +391,13 @@ def load_verdicts(path: Path) -> dict:
 _ARCHIVE_GAP = re.compile(r"\(archive\): (archive_stale|archive_unreplayable):")
 ARCHIVE_PREFIX = "archive:"
 
+#: The subclass of a row whose per-model cap fell inside a live run of the
+#: reference engine, after bngsim's side finished (``ssa_screen``'s
+#: ``reference_too_slow``). Reported, never alerted: the reference ran out the
+#: clock, not bngsim. A replay night runs no reference engine, so a bngsim that
+#: slowed down still meets the cap there, as a TIMEOUT.
+REFERENCE_TOO_SLOW = "reference_too_slow"
+
 
 def reference_source(obj: dict) -> str | None:
     """Where a verdict file's reference side came from (issue #805): ``archive:DIR``
@@ -516,6 +523,12 @@ def diff(
     one of them can move on its own: ``n_jac_rhs_evals`` totalled 12,661 over
     rr_ode's good cases, and BIOMD0000000385 alone took it x1.27 between runner
     CPUs (its Jacobian's derivation straddles the budget).
+    A row whose subclass is ``REFERENCE_TOO_SLOW`` is reported the same way,
+    in both comparisons: the per-model cap fell inside a live run of the
+    reference engine after bngsim's side had finished, so the reference, not
+    bngsim, ran out the clock (rr_ssa on the weekly live night, where
+    RoadRunner's gillespie ensemble takes about 130 s of MODEL1102210001's run
+    and bngsim's about 20 s).
     ``timeout_flips_info`` does the same for every transition into or out of
     TIMEOUT: right for comparing two single nights, which may land on runner CPUs
     of different speed, and wrong for the committed baseline, where PASS ->
@@ -621,6 +634,8 @@ def diff(
             and _verdict(committed[cid]) == _verdict(fr)
         ):
             soft = "archive gap after a live night, as the committed baseline records"
+        elif fr.get("subclass") == REFERENCE_TOO_SLOW:
+            soft = "the reference engine, not bngsim, ran past the per-model cap"
         elif timeout_flips_info and "TIMEOUT" in (bo, fo) and bo != fo:
             soft = "timeout flip between two nights (runner speed)"
         if soft and (bo, br.get("subclass")) != (fo, fr.get("subclass")):
