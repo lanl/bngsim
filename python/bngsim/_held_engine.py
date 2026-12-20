@@ -695,7 +695,7 @@ class HeldEngine:
                     self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
                 )
             start_branches.append(values[0])
-            at_start = probe(t_start, k) if rows is None or ne or rows(t_start) else values[0]
+            at_start = probe(t_start, k) if rows is None or rows(t_start) else values[0]
             if not _same(at_start, values[0]):
                 # The first row reads the value at the start, where the run
                 # starts on the side after it (`time > 0` at 0).
