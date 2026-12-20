@@ -17,7 +17,7 @@ after `pip install bngsim`.
 ## The calls
 
 A model is a `Model`, a `Simulator` runs it, and a run returns a `Result`.
-This block writes a network, `A <-> B`, that the rest of the page uses.
+This block writes a network, `A <-> B`, used below.
 
 ```python
 from pathlib import Path
@@ -197,8 +197,8 @@ Report that **BNGsim cannot simulate the model as written**, and name the
 construct the error names. A refusal that names an environment variable
 (`BNGSIM_ALLOW_UNSET_PARAMS` and others) is not fixed by setting it: that
 brings back the approximation the refusal prevents. Change the model or
-report the refusal. Delays, algebraic rules, fast reactions and adjoint
-sensitivities are left out on purpose, as few models need them;
+report the refusal. Delays, algebraic rules and fast reactions are left out
+on purpose: few models use them. In place of an adjoint method,
 `sim.compute_all_sensitivities(n_workers=8)` splits a gradient across cores.
 
 Every BNGsim error carries a `code`, such as `param.not_found`, which stays
