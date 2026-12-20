@@ -35,8 +35,13 @@ bought with hardware and electricity: the split gradient used about 10,700
 core-seconds and the adjoint about 170, and on a single core the adjoint is the
 cheaper method from about 75 parameters up
 ([the single-core sweep](https://github.com/lanl/bngsim-benchmarks/issues/67)).
-A fit of the whole problem, at all of its parameters and conditions, has not
-been timed. With an institutional cluster, the trade is an easy one. On one
+An adjoint gradient does run in parallel over conditions, one core each, and
+a fit sums over conditions. Since the split gradient takes about 64 times the
+adjoint's core-seconds, it is the faster one in wall-clock time only with more
+than about 64 cores for each condition. At the per-condition times above, all 9,169 conditions on 1,024 cores would
+take the adjoint about 3 minutes and BNGsim's split gradient about 3 hours. A
+fit of the whole problem has not been timed. For a fit with few conditions,
+on an institutional cluster, the trade is an easy one. On one
 machine, `compute_all_sensitivities(n_workers=...)` splits the parameters among
 threads; across machines, give each process its share of the parameters with
 `params=`.

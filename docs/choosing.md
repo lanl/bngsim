@@ -38,8 +38,10 @@ that can give a wrong answer with no error. Before you rely on a result,
   divides the parameters among threads. On a cluster, give each process its
   own share of the parameters (`params=`) and put the columns back together.
   The forward sensitivities split by parameter, and an adjoint gradient does
-  not, so with enough cores the forward gradient is the faster one in
-  wall-clock time. You pay for it in core-hours.
+  not, so with enough cores for each condition the forward gradient is the
+  faster one in wall-clock time. You pay for it in core-hours, and an adjoint
+  gradient can still run the conditions in parallel: on a problem with 4,088
+  parameters, BNGsim needed more than about 64 cores a condition to be faster.
   [What BNGsim leaves out on purpose](features.md#what-bngsim-leaves-out-on-purpose)
   has the measurement.
 - **Steady states.** Use `sim.steady_state()` instead of a long simulation. It
