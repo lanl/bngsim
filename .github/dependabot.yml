@@ -24,3 +24,25 @@ updates:
       - dependency-name: "amici"
       - dependency-name: "bionetgen"
       - dependency-name: "swig"
+
+  # The requirements files, also with no version-update PRs. This entry is
+  # what keeps their alerts current: once this file exists, GitHub refreshes
+  # its dependency graph only for the ecosystems and directories listed here,
+  # so a requirements file left out keeps the versions it had when the file
+  # was added, and its alerts go stale. Add a directory here when one gains
+  # a requirements file.
+  - package-ecosystem: "pip"
+    directories:
+      - "/docs"
+      - "/parity_checks"
+      - "/harness"
+      - "/benchmarks/biomodels_ssa"
+      - "/benchmarks/suites/showcase"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "libroadrunner"
+      - dependency-name: "amici"
+      - dependency-name: "bionetgen"
+      - dependency-name: "swig"
