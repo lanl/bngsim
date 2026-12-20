@@ -14,12 +14,15 @@ issue: after the compile call returns/raises, no descendant survives.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
+import unittest.mock as mock
 
 import pytest
 from bngsim import _codegen as cg
@@ -31,13 +34,71 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _spawn_grandchild_script(tmp_path, pidfile, sleep_s: float = 300.0):
+def _spawn_grandchild_script(tmp_path, pidfile, sleep_s: float = 300.0, start_s: float = 0.0):
     """A 'driver' that launches a long-lived grandchild (records its PID) and
-    then blocks — mirroring ``cc`` waiting on its ``clang -cc1`` backend."""
+    then blocks — mirroring ``cc`` waiting on its ``clang -cc1`` backend. With
+    ``start_s``, it waits that long first, as a driver started on a busy
+    machine does.
+
+    The grandchild writes to /dev/null, not to the compile's pipe. If it held
+    the pipe, a group kill that missed it would leave the compile's final read
+    waiting out its sleep, and the test would pass five minutes late, finding
+    the grandchild dead of old age. With the pipe closed, the call returns once
+    the driver is gone, and the check that the grandchild died fails at once. A
+    kill that misses the driver too is left to ``_backstop_kill``."""
     script = tmp_path / "fake_cc.sh"
-    script.write_text(f'#!/bin/sh\nsleep {sleep_s} &\necho $! > "{pidfile}"\nwait\n')
+    start = f"sleep {start_s}\n" if start_s else ""
+    script.write_text(
+        f'#!/bin/sh\n{start}sleep {sleep_s} >/dev/null 2>&1 &\necho $! > "{pidfile}"\nwait\n'
+    )
     script.chmod(0o755)
     return ["/bin/sh", str(script)]
+
+
+@contextlib.contextmanager
+def _timed_once_the_grandchild_is_up(cmd, pidfile):
+    """Start the compile's timed wait only once its grandchild has recorded its
+    PID. The compile has to start a Python interpreter for the supervisor and a
+    shell for the driver before the grandchild exists. On a busy CI runner that
+    took longer than the 0.5 s timeout, the driver was killed before it started
+    the grandchild, and the test failed with no PID to check. The timeout
+    still runs out for real, on a group that has its grandchild."""
+    real = subprocess.Popen.communicate
+    script = cmd[-1]
+
+    def communicate(self, *args, **kwargs):
+        if kwargs.get("timeout") is not None and script in map(str, self.args):
+            _read_pid(pidfile, timeout=60.0)
+        return real(self, *args, **kwargs)
+
+    with mock.patch.object(subprocess.Popen, "communicate", communicate):
+        yield
+
+
+@contextlib.contextmanager
+def _backstop_kill(pidfile, after_s: float = 30.0):
+    """Kill the grandchild if it is still alive ``after_s`` into the compile,
+    and yield a list that then holds its PID. A kill that misses the driver as
+    well as the grandchild leaves the driver waiting on the grandchild, and the
+    compile's final read waiting on the driver. Without this, the test would
+    wait out the grandchild's sleep and pass, finding it dead of old age. A
+    compile that kills its group returns in about a second, or in about 11 s
+    if the supervisor needs its grace period, well within ``after_s``."""
+    killed = []
+
+    def kill():
+        with contextlib.suppress(FileNotFoundError, ValueError, ProcessLookupError):
+            pid = int(pidfile.read_text())
+            os.kill(pid, signal.SIGKILL)
+            killed.append(pid)
+
+    timer = threading.Timer(after_s, kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield killed
+    finally:
+        timer.cancel()
 
 
 def _pid_alive(pid: int) -> bool:
@@ -78,16 +139,30 @@ def _read_pid(pidfile, timeout: float = 5.0) -> int:
 # ─── Timeout reaps the backend grandchild ─────────────────────────────
 
 
-def test_run_compile_timeout_reaps_grandchild(tmp_path):
+# A driver that starts late stands in for a busy runner: the timeout must not
+# depend on how fast the compile gets going.
+_STARTS = pytest.mark.parametrize("start_s", [0.0, 0.6], ids=["quick start", "slow start"])
+
+
+@_STARTS
+def test_run_compile_timeout_reaps_grandchild(tmp_path, start_s):
     """On timeout, _run_compile kills the whole process group — the grandchild
     (the stand-in for ``clang -cc1``) must not survive the call."""
     pidfile = tmp_path / "grandchild.pid"
-    cmd = _spawn_grandchild_script(tmp_path, pidfile)
+    cmd = _spawn_grandchild_script(tmp_path, pidfile, start_s=start_s)
 
-    with pytest.raises(subprocess.TimeoutExpired):
+    with (
+        _backstop_kill(pidfile) as backstop,
+        _timed_once_the_grandchild_is_up(cmd, pidfile),
+        pytest.raises(subprocess.TimeoutExpired),
+    ):
         cg._run_compile(cmd, timeout=0.5)
 
     grandchild = _read_pid(pidfile)
+    assert not backstop, (
+        f"a timed-out compile left its driver and grandchild running until the "
+        f"test killed the grandchild, PID {grandchild} (GH #166)"
+    )
     assert _wait_dead(grandchild), (
         f"grandchild PID {grandchild} survived a timed-out compile "
         "(orphaned backend leak, GH #166)"
@@ -112,19 +187,22 @@ def test_run_compile_abort_reaps_grandchild(tmp_path):
         # First call (the timed wait) → simulate an abort; later reap call runs.
         if not state["raised"]:
             state["raised"] = True
-            _read_pid(pidfile)  # ensure the grandchild exists before we bail
+            _read_pid(pidfile, timeout=60.0)  # ensure the grandchild exists before we bail
             raise KeyboardInterrupt
         return real_communicate(self, *args, **kwargs)
 
-    import unittest.mock as mock
-
     with (
+        _backstop_kill(pidfile) as backstop,
         mock.patch.object(subprocess.Popen, "communicate", fake_communicate),
         pytest.raises(KeyboardInterrupt),
     ):
         cg._run_compile(cmd, timeout=30.0)
 
     grandchild = _read_pid(pidfile)
+    assert not backstop, (
+        f"an aborted compile left its driver and grandchild running until the "
+        f"test killed the grandchild, PID {grandchild} (GH #166)"
+    )
     assert _wait_dead(grandchild), (
         f"grandchild PID {grandchild} survived an aborted compile (GH #166)"
     )
@@ -268,13 +346,22 @@ def test_a_compiler_killed_by_a_signal_reports_it(tmp_path):
     assert result.returncode == -signal.SIGTERM
 
 
-def test_without_an_interpreter_to_supervise_it_still_reaps_on_timeout(tmp_path, monkeypatch):
+@_STARTS
+def test_without_an_interpreter_to_supervise_it_still_reaps_on_timeout(
+    tmp_path, monkeypatch, start_s
+):
     """A frozen or embedded Python has no interpreter to run the supervisor
     with, and compiles as before."""
     monkeypatch.setattr(cg, "_compile_supervisor_python", lambda: None)
     pidfile = tmp_path / "grandchild.pid"
-    with pytest.raises(subprocess.TimeoutExpired):
-        cg._run_compile(_spawn_grandchild_script(tmp_path, pidfile), timeout=0.5)
+    cmd = _spawn_grandchild_script(tmp_path, pidfile, start_s=start_s)
+    with (
+        _backstop_kill(pidfile) as backstop,
+        _timed_once_the_grandchild_is_up(cmd, pidfile),
+        pytest.raises(subprocess.TimeoutExpired),
+    ):
+        cg._run_compile(cmd, timeout=0.5)
+    assert not backstop, "the compile's timeout killed nothing; the test killed the grandchild"
     assert _wait_dead(_read_pid(pidfile))
     assert cg._run_compile(["/bin/sh", "-c", "printf ok"], timeout=10.0).stdout == "ok"
 
