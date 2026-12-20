@@ -211,6 +211,10 @@ give the gradient of an objective function at a cost nearly independent of the
 number of parameters (Fröhlich et al., 2017b); AMICI does (Fröhlich et al., 2021). It does not solve
 differential-algebraic equations (Brenan et al., 1995) or delay differential
 equations (Bellen and Zennaro, 2003), and it refuses models that require them.
+These are choices of scope. Few curated models need these solvers, and a
+gradient over many parameters can be split across cores instead; when each
+choice costs something, and the measurements behind it, are under
+[What BNGsim leaves out on purpose](../features.md#what-bngsim-leaves-out-on-purpose).
 It has no graphical user interface; COPASI does (Hoops et al., 2006). For a
 comparison of tools by task, see [When to use BNGsim](../choosing.md).
 

@@ -10,9 +10,9 @@ summary: "When to use BNGsim and when to use another tool, and tips on compilers
 | Simulate a BNGL model, network-based or network-free | Yes (needs `bngsim[bngl]` and Perl) | BioNetGen |
 | Run many simulations (scans, batches, replicates) | Yes, on parallel threads | COPASI, AMICI |
 | Forward sensitivity analysis | Yes | AMICI, libRoadRunner |
-| Adjoint sensitivity analysis | No | AMICI |
-| Parameterization, uncertainty quantification, model checking | Yes, through PyBNF | COPASI, AMICI with pyPESTO |
-| Models with delays, algebraic rules, or fast reactions | No (BNGsim refuses these models) | Other tools |
+| Gradients over thousands of parameters | Yes, by splitting the forward sensitivities across cores; no adjoint method, [on purpose](features.md#what-bngsim-leaves-out-on-purpose) | AMICI (adjoint) |
+| Parameterization, uncertainty quantification, model checking | Yes, through PyBNF, which reads and writes PEtab problems | COPASI, AMICI with pyPESTO |
+| Models with delays, algebraic rules, or fast reactions | No, [on purpose](features.md#what-bngsim-leaves-out-on-purpose): 12 of the 1,083 curated BioModels with an SBML file use one. BNGsim refuses them rather than simulate a different system | Other tools |
 | Graphical user interface | No | COPASI |
 | ODEs written as a Python function | No | SciPy (`solve_ivp`), Diffrax |
 
@@ -35,9 +35,15 @@ that can give a wrong answer with no error. Before you rely on a result,
   model. To override, pass `force_dense_linear_solver=True` or
   `force_sparse_linear_solver=True` to `Simulator`.
 - **Many parameters.** `sim.compute_all_sensitivities(..., n_workers=8)`
-  divides the parameters among threads. BNGsim does not do adjoint sensitivity
-  analysis, which gives only the gradient of an objective function and has
-  numerical stability problems.
+  divides the parameters among threads. On a cluster, give each process its
+  own share of the parameters (`params=`) and put the columns back together.
+  The forward sensitivities split by parameter, and an adjoint gradient does
+  not, so with cores to spare after one for each condition (each separate
+  simulation of a fit), the forward gradient is the faster one in wall-clock
+  time. You pay for it in core-hours. An adjoint gradient also runs the
+  conditions in parallel, so with more conditions than cores it is faster.
+  [What BNGsim leaves out on purpose](features.md#what-bngsim-leaves-out-on-purpose)
+  has the measurement.
 - **Steady states.** Use `sim.steady_state()` instead of a long simulation. It
   tells you whether a steady state was reached (`ss.converged`). With
   `method="newton"`, BNGsim simulates first and then refines the result with
