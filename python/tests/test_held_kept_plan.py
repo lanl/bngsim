@@ -253,6 +253,23 @@ def test_event_crossing_at_the_fire(monkeypatch, op, k):
     assert _same(kept.species, full.species)
 
 
+@pytest.mark.parametrize("k", [0, 1])
+def test_strict_event_by_the_fire_with_columns(monkeypatch, k):
+    """A strict event that crosses where, or a double after, another fires,
+    in a run with columns: its fire a double past its crossing, kept with the
+    crossing, is worked out again with it and kept once."""
+    text = (
+        _EACH_WHOLE_TIME
+        + "a = 2; p = 1\nJ1: -> W; p*piecewise(1, time > a, 0)\nE2: at (time > a): W = W + p\n"
+    )
+    n, kept, full = _checked_both_ways(
+        monkeypatch, _model(text, a=_ulps(2.0, k)), 5.0, sensitivity_params=["p"]
+    )
+    assert n >= 3
+    assert _same(kept.species, full.species)
+    assert _same(kept.sensitivities, full.sensitivities)
+
+
 def test_slot_read_by_rows_where_a_line_moved(monkeypatch):
     """A fire moves an event line off an instant a slot crosses at, so a row
     there reads the slot as no event does any more (#2388)."""
