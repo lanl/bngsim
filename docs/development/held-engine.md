@@ -104,19 +104,21 @@ Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
 - **branches**: the value of every slot on the run's first stretch, the side
   that holds just after the start (contract D1 (a)); a slot whose condition
   at the start itself gives another value is listed in **start_row_flips**
-  with that value, which the run's first row alone reads (D1, as revised for
-  #2056: `time > 0` at 0);
+  with that value, which the run's first row and the events at the start
+  alone read (D1, as revised for #2056: `time > 0` at 0; #2388);
 - **instants**: each time a slot's value changes, with the values the slots take
   just after it (G7 step 2); the flips of one instant are one batch. Each
   instant's **row_flips** list the slots whose condition at the instant itself
   gives another value than past it (`time <= c`, `time > c` at c), or a value
   of its own (`time == c`, an instant of its own), with that value: a row on
-  the instant reads them, and nothing else does (D1). They are worked out only
-  at crossings the run has a row on (`HeldEngine._rows`, which finds a row
-  without making the run's grid), so a crossing no row is on costs the plan
-  nothing more. A plan kept records the crossings it asked about and is given
-  to a later run that adds no row at one it was told had none. In a run with
-  columns, each flip the right-hand side reads carries its τ, below;
+  the instant reads them, and so do the events that fire there (#2388), and
+  nothing else does (D1). They are worked out only at crossings the run has a
+  row on (`HeldEngine._rows`, which finds a row without making the run's grid)
+  or an event's trigger is on, and at every crossing in a model with a delayed
+  event, whose fire can land on any crossing; so a crossing neither is on costs
+  the plan nothing more. A plan kept records the crossings it asked about and
+  is given to a later run that adds no row at one it was told had none. In a
+  run with columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
   restarts at each, as today's engine does, so the fall after the peak is taken
@@ -315,6 +317,15 @@ contract's terms:
   an instant, as at an instant with no event, not only after one the
   right-hand side reads: `X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`
   read only by outputs turns at 2 in a model with events too.
+- **G7 step 3**: the events of an instant read each switch as a row there
+  reads it (#2388). SBML reads an event at the time it fires, where `time > 2`
+  at 2 is false though the run has taken the side past it (step 2). The
+  instant's `row_flips` are set, with the dependent and rooted slots read
+  again as for a row, before the batch fires and again after each fire's
+  re-reads (step 4), and set back after the batch: what an event assigns,
+  its priority, its delay and the column jump read the switch at the crossing,
+  and the run goes on from the slots as it holds them. An event at the start
+  reads `start_row_flips` so.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never

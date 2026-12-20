@@ -365,3 +365,199 @@ def test_the_rows_a_run_has_are_found_as_the_core_makes_them():
                 for u in (math.nextafter(t, -math.inf), math.nextafter(t, math.inf)):
                     assert rows(u) == (u in on)
             assert not rows(t0 - 1.0) and not rows(t1 + 1.0)
+
+
+# ── An event on a switch's crossing (#2388) ─────────────────────────────────
+#
+# An event that fires on a switch's crossing reads the switch as a row there
+# reads it: SBML reads an event at the time it fires, where ``time > 2`` at 2
+# is false. The held engine took the side past the crossing before it fired
+# the instant's events (G7 step 2), so ``at (time >= 2): Y = Y + S`` beside
+# ``S := piecewise(3, time > 2, 1)`` added 3 where 1 is owed, and the same for
+# what else an event reads there: its priority, its delay, a switch that
+# reads the switch, and its sensitivity jump. Each case runs with a row on
+# the crossing and without one, and the held engine gives the same either
+# way. The values owed are the closed forms; live and libRoadRunner 2.11.0
+# give them with a row on the crossing.
+
+_ROWS = {"row on 2": [0.0, 2.0, 4.0], "no row on 2": [0.0, 1.5, 4.0]}
+
+
+def _y_end(text, sample_times, params=None):
+    res = _run(text, "held", sample_times, params)
+    return float(res.species["Y"][-1]), res
+
+
+@pytest.mark.parametrize("rows", list(_ROWS))
+@pytest.mark.parametrize(
+    "trigger, op, owed",
+    [
+        ("time >= 2", ">", 1.0),
+        ("time >= 2", "<=", 3.0),
+        ("time >= 2", "==", 3.0),
+        ("time >= 2", ">=", 3.0),
+        ("time >= 2", "<", 1.0),
+        ("time > 2", ">", 3.0),
+        ("time > 2", "<=", 1.0),
+        ("time > 2", "==", 1.0),
+        ("time > 2", ">=", 3.0),
+        ("time > 2", "<", 1.0),
+    ],
+)
+def test_an_event_on_a_time_switch_reads_the_branch_it_has_there_2388(trigger, op, owed, rows):
+    """``at (time >= 2): Y = Y + S`` beside ``S := piecewise(3, time op 2,
+    1)`` adds what S is at 2: 1 for ``>``, 3 for ``<=`` and ``==``, where the
+    switch is on another side at 2 than past it. ``at (time > 2)`` fires a
+    double past 2 and adds the side past it, for every op."""
+    text = f"species Y; Y = 0\nS := piecewise(3, time {op} 2, 1)\nE1: at ({trigger}): Y = Y + S\n"
+    got, _ = _y_end(text, _ROWS[rows])
+    assert got == owed
+    out = _both(text, _ROWS[rows])
+    _assert_same(out)
+
+
+@pytest.mark.parametrize("rows", list(_ROWS))
+@pytest.mark.parametrize(
+    "switch, trigger, owed",
+    [
+        ("c > 2", "time >= 2", 1.0),
+        ("c <= 2", "time >= 2", 3.0),
+        ("time > 2", "c >= 2", 1.0),
+        ("time <= 2", "c >= 2", 3.0),
+    ],
+)
+def test_an_event_on_a_clock_crossing_reads_the_branch_it_has_there_2388(
+    switch, trigger, owed, rows
+):
+    """The same where the switch or the trigger is on a clock, c' = 1 from 0,
+    which reaches 2 at t = 2. Without a row on 2, the live engine and
+    libRoadRunner locate c's crossing a rounding past 2 and read the side
+    past it; the held engine places it on 2 and reads it there, as they do
+    with the row."""
+    text = (
+        "species Y, c; Y = 0; c = 0\nJ0: -> c; 1\n"
+        f"S := piecewise(3, {switch}, 1)\nE1: at ({trigger}): Y = Y + S\n"
+    )
+    got, _ = _y_end(text, _ROWS[rows])
+    assert got == owed
+
+
+_EVENT_READERS = {
+    "priority": (
+        "E1: at (time >= 2), priority=S: Y = Y + 1\nE2: at (time >= 2), priority=2: Y = Y*10\n",
+        1.0,
+    ),
+    "delay": (
+        "E1: at S after (time >= 2), fromTrigger=false: Y = Y + 1\n"
+        "E2: at (time >= 3.5): Y = Y*10\n",
+        10.0,
+    ),
+    "switch on the switch": ("T := piecewise(5, S > 2, 0)\nE1: at (time >= 2): Y = Y + T\n", 0.0),
+    "rate law on the switch": (
+        "species Z; Z = 1\nJ1: Z -> ; S*0.1*Z\nE1: at (time >= 2): Y = Y + S\n",
+        1.0,
+    ),
+    "delayed fire on the crossing": (
+        "E1: at 1 after (time >= 1), fromTrigger=false: Y = Y + S\n",
+        1.0,
+    ),
+    "fire delayed by a parameter on the crossing": (
+        "d = 1\nE1: at d after (time >= 1), fromTrigger=false: Y = Y + S\n",
+        1.0,
+    ),
+}
+
+
+@pytest.mark.parametrize("rows", list(_ROWS))
+@pytest.mark.parametrize("reader", list(_EVENT_READERS))
+def test_what_else_an_event_reads_on_a_crossing_reads_the_branch_it_has_there_2388(reader, rows):
+    """With ``S := piecewise(3, time > 2, 1)``, S is 1 at 2 for all an event
+    there reads. Its priority: E2 (priority 2) goes before E1 (priority S =
+    1), and with values from the trigger time, E1's Y = 1 is applied last.
+    Its delay: S = 1 puts E1 at 3, before E2 multiplies by 10 at 3.5. A
+    switch on S (``S > 2``) is 0. A rate law that reads S does not change
+    what the event reads. A fire a delay puts on the crossing reads S there
+    when it executes (``fromTrigger=false``): the live engine and SBML read
+    1, libRoadRunner 2.11.0 the side past it. So does one a delay written
+    as an expression puts there."""
+    events, owed = _EVENT_READERS[reader]
+    text = "species Y; Y = 0\nS := piecewise(3, time > 2, 1)\n" + events
+    got, _ = _y_end(text, _ROWS[rows])
+    assert got == owed
+
+
+@pytest.mark.parametrize("rows", list(_ROWS))
+def test_the_jump_of_an_event_on_a_crossing_reads_the_branch_it_has_there_2388(rows):
+    """``at (time >= 2): Y = Y + k*S``: Y = 1 and dY/dk = S(2) = 1, where the
+    held engine gave 3 for both."""
+    text = (
+        "species Y; Y = 0; k = 1\nS := piecewise(3, time > 2, 1)\n"
+        "E1: at (time >= 2): Y = Y + k*S\n"
+    )
+    got, res = _y_end(text, _ROWS[rows], ["k"])
+    assert got == 1.0
+    assert np.asarray(res.sensitivities)[-1, 0, 0] == pytest.approx(1.0, rel=1e-9)
+    out = {sw: _run(text, sw, _ROWS[rows], ["k"]) for sw in ("held", "live")}
+    _assert_same(out, sens=True)
+
+
+@pytest.mark.parametrize("first_row", ["row at 0", "no row at 0"])
+@pytest.mark.parametrize("op, owed", [(">", 1.0), ("<=", 3.0)])
+@pytest.mark.parametrize("sens", [False, True], ids=["plain", "sens"])
+def test_an_event_at_the_start_reads_the_branch_a_switch_has_there_2388(op, owed, sens, first_row):
+    """``at (time >= 0), t0=false: Y = Y + k*S`` fires at the start, where
+    ``time > 0`` is false and ``time <= 0`` true: S is 1 and 3 there. A run
+    over (0, 2] with its rows at 1 and 2 only reads the same."""
+    text = (
+        f"species Y; Y = 0; k = 1\nS := piecewise(3, time {op} 0, 1)\n"
+        "E1: at (time >= 0), t0=false: Y = Y + k*S\n"
+    )
+
+    def run(switches):
+        model = bngsim.Model.from_antimony_string(text)
+        params = ["k"] if sens else None
+        sim = bngsim.Simulator(model, method="ode", switches=switches, sensitivity_params=params)
+        if first_row == "row at 0":
+            return sim.run(sample_times=[0.0, 1.0, 2.0], rtol=RTOL, atol=ATOL)
+        return sim.run(t_span=(0.0, 2.0), sample_times=[1.0, 2.0], rtol=RTOL, atol=ATOL)
+
+    out = {sw: run(sw) for sw in ("held", "live")}
+    assert float(out["held"].species["Y"][-1]) == owed
+    _assert_same(out, sens)
+
+
+@pytest.mark.parametrize("rows", list(_ROWS))
+@pytest.mark.parametrize("from_trigger", ["true", "false"])
+def test_an_event_reads_a_clock_another_event_of_its_instant_set_on_its_crossing_2388(
+    from_trigger, rows
+):
+    """E1 (priority 2) sets the clock c to 2 at t = 2, on ``c > 2``'s
+    crossing, and E2 then reads S: ``c > 2`` is false there, so S = 1. The
+    held engine read the side past the crossing it had just planned."""
+    text = (
+        "species Y, c; Y = 0; c = 0\nJ0: -> c; 1\nS := piecewise(3, c > 2, 1)\n"
+        "E1: at (time >= 2), priority=2: c = 2\n"
+        f"E2: at (time >= 2), priority=1, fromTrigger={from_trigger}: Y = Y + S\n"
+    )
+    got, _ = _y_end(text, _ROWS[rows])
+    assert got == 1.0
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[0.0, 1.0, 2.0, 3.0, 4.0, 4.5], [0.0, 0.7, 1.7, 2.7, 3.7, 4.5]],
+    ids=["rows on the crossings", "rows between them"],
+)
+def test_a_periodic_dose_on_a_clock_reads_the_switch_at_each_crossing_2388(rows):
+    """``at (c >= 1): c = 0, Y = Y + S`` beside ``S := piecewise(3, c > 1,
+    1)`` on a clock c' = 1: c = 1 at each crossing, so S = 1 and Y rises by 1
+    a period, wherever the rows are. The held engine added 3 a period. The
+    live engine and libRoadRunner 2.11.0 find each crossing by root finding,
+    a rounding past it or not: 1, 4, 5, 8 with rows on the crossings and 3,
+    6, 9, 12 without."""
+    text = (
+        "species Y, c; Y = 0; c = 0\nJ0: -> c; 1\nS := piecewise(3, c > 1, 1)\n"
+        "E1: at (c >= 1): c = 0, Y = Y + S\n"
+    )
+    res = _run(text, "held", rows)
+    assert [float(v) for v in res.species["Y"]] == [float(int(t)) for t in rows]

@@ -308,6 +308,8 @@ class HeldEngine:
         self.source = model
         self.held = held
         self._n_events = int(core.n_events)
+        #: Whether an event has a delay, which can put a fire on any crossing.
+        self._delays = any(e["delay"] != 0.0 or e["delay_expr"] for e in core.events_as_written())
         self._event_ids: list[str] | None = None
         self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
@@ -660,8 +662,16 @@ class HeldEngine:
 
         start_branches: list[float] = []
         changes: dict[float, list[tuple[int, float]]] = {}
-        rows = self._rows
+        # An event at a crossing reads the switch as a row there reads it
+        # (#2388), so the read is worked out at each crossing a trigger is
+        # on too, and at every crossing where a delay can put a fire on one.
+        rows = None if self._delays else self._rows
         no_rows = self._no_rows = []
+        at_triggers = (
+            np.asarray(sorted({t for ts in ev_times for t in ts}), dtype=np.float64)
+            if ne and rows is not None
+            else None
+        )
         # What a row at a crossing reads, where it is the value before it.
         row_reads: dict[float, list[tuple[int, float]]] = {}
         start_reads: list[tuple[int, float]] = []
@@ -706,6 +716,8 @@ class HeldEngine:
             else:
                 ts_k = np.asarray(ts, dtype=np.float64)
                 on = rows.at(ts_k)
+                if at_triggers is not None:
+                    on |= np.isin(ts_k, at_triggers)
                 no_rows.append(ts_k[~on])
                 on_rows = np.flatnonzero(on).tolist()
             for j in on_rows:
@@ -1125,7 +1137,9 @@ class HeldEngine:
             out[k] = self._value_on(
                 k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
             )
-            if row_reads is not None and (self._rows is None or self._rows(t_start)):
+            if row_reads is not None and (
+                self._n_events or self._rows is None or self._rows(t_start)
+            ):
                 at_start = probe(t_start, k)
                 if not _same(at_start, out[k]):
                     row_reads[k] = at_start
