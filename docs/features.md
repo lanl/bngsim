@@ -63,10 +63,13 @@ constraint. SBML's qual package describes logical models, such as Boolean gene
 networks, with no rates to integrate. BNGsim refuses a model that uses one of
 these rather than simulate a different system. Few curated models use them. Of
 the 1,096 manually curated models in BioModels on 20 December 2026, we read
-the SBML files of 1,083 (12 have no SBML file and one did not download). Of
+the SBML files of 1,083 (12 have no SBML file, and BioModels' server timed out
+on every request for one). Of
 these, 7 use `delay()`, none has an algebraic rule, 5 have a fast reaction and
 3 require the qual package: 15 models (1.4%) in all. Delayed events, which 47
-of them use, are supported.
+of them use, are supported. The
+[census](https://github.com/lanl/bngsim-benchmarks/tree/main/census/biomodels/2026-12-20)
+lists every model and what was found in it.
 
 ## Engines
 
