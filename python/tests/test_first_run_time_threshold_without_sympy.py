@@ -100,6 +100,9 @@ LEFT_TO_SYMPY = [
     ("(a)*(tiny)", "a result below the normal range"),
     ("(huge)*(huge)", "a result past the largest double"),
     ("(a)-(bad)", "a value that is not a number"),
+    ("(whole)*(3)", "a value that is a Python int"),
+    ("(1e4300)-(a)", "a literal longer than Python prints"),
+    ("(long)-(_BNG_KW_long)", "two names on one alias"),
 ]
 
 
@@ -113,10 +116,38 @@ def test_what_is_left_to_sympy(expr, why):
         "tiny": 1e-320,
         "huge": 1e300,
         "bad": float("nan"),
+        "whole": 2**53 + 1,
+        "long": 27.0,
+        "_BNG_KW_long": 7.0,
     }
     idx = {name: i for i, name in enumerate(values)}
     got = CG._plain_arithmetic_value(expr, set(values), set(), idx, list(values.values()))
     assert got is None, why
+
+
+def test_two_names_on_one_alias_have_no_value_as_they_have_no_partials(monkeypatch):
+    # The preparation declines the pair. Answered here, the threshold had a
+    # value and no partials, and an event on it came back with columns of 0
+    # where the run had been refused.
+    values = {"long": 27.0, "_BNG_KW_long": 7.0}
+    plain, slow = _same_as_sympy("(long)-(_BNG_KW_long)", values, monkeypatch)
+    assert plain is None and slow is None
+    # One of the two alone is an ordinary name.
+    plain, slow = _same_as_sympy("(long)-(3.0)", {"long": 27.0}, monkeypatch)
+    assert plain == slow == 24.0
+
+
+def test_an_event_on_two_names_of_one_alias_is_still_refused():
+    pytest.importorskip("antimony")
+    import bngsim
+
+    model = bngsim.Model.from_antimony_string(
+        "S1 -> S2; k*S1; S1 = 10; S2 = 0; k = 0.05; long = 27; _BNG_KW_long = 7\n"
+        "at (time > long - _BNG_KW_long): k = 0.5\n"
+    )
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["long", "_BNG_KW_long"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        sim.run(t_span=(0, 30), n_points=3)
 
 
 def test_the_two_paths_agree_on_what_sympy_still_answers(monkeypatch):
@@ -286,3 +317,6 @@ def test_a_call_free_atom_has_no_step_edges_and_a_floor_has_them():
     assert SW._resolve_step_edge_stop_times("time() - tau", scope, 0.0, 100.0) is None
     edges = SW._resolve_step_edge_stop_times("floor(time()/10) > 2", scope, 0.0, 100.0)
     assert edges is not None and 30.0 in edges
+    # The parser's white space counts a backspace: still a call.
+    spaced = SW._resolve_step_edge_stop_times("floor\x08(time()/10) > 2", scope, 0.0, 100.0)
+    assert spaced == edges

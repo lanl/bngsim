@@ -3848,13 +3848,14 @@ def _bits_sympy_reads(text: str) -> tuple[Fraction, int] | None:
         return None
     if not dec.is_finite():
         return None
-    q = Fraction(dec)
     digits = len(dec.as_tuple().digits)
-    if "." not in text and q.denominator == 1:
-        digits = max(digits, len(str(abs(q.numerator))))
-    if digits > 400:
+    if "." not in text and dec == dec.to_integral_value():
+        # The digits of the whole number it expands to, counted without
+        # writing them out: 1e4300 has more than Python will print.
+        digits = max(digits, dec.adjusted() + 1)
+    if digits > 400 or abs(dec.adjusted()) > 400:
         return None
-    return q, max(1, int(round((max(15, digits) + 1) * 3.3219280948873626)))
+    return Fraction(dec), max(1, int(round((max(15, digits) + 1) * 3.3219280948873626)))
 
 
 def _plain_arithmetic_value(
@@ -3882,6 +3883,7 @@ def _plain_arithmetic_value(
     three terms in an order of its own, so the last bit can differ from the
     text's order), a division (SymPy multiplies by a rounded reciprocal), a
     power, a call, the time, a name with no value here, a name SymPy reserves,
+    two names the preparation cannot tell apart, a value that is not a float,
     a whole number of more than 15 digits, a whole-number result of 2**52 or
     more (SymPy rounds an integer by another rule there), and a result that is
     not zero or a normal finite double.
@@ -3896,6 +3898,8 @@ def _plain_arithmetic_value(
         tree = parse_for_sympy(expr, symbols=_UnionSymbols(primary_names, derived_set))
     except Exception:
         return None  # SymPy's path words the failure
+
+    names: set[str] = set()
 
     def atom(node) -> tuple[Fraction, int] | None:
         """(value, bits); bits 0 for a whole number, which SymPy keeps exact."""
@@ -3919,11 +3923,12 @@ def _plain_arithmetic_value(
             if name not in primary_names and name not in derived_set:
                 return None
             value = param_values[param_idx[name]]
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            # A float only: SymPy keeps a Python int whole, past 2**53 too.
+            if not isinstance(value, float):
                 return None
-            value = float(value)
             if value != value or value in (float("inf"), float("-inf")):
                 return None
+            names.add(name)
             read = (Fraction(value), _DOUBLE_BITS)
         else:
             return None
@@ -3948,6 +3953,12 @@ def _plain_arithmetic_value(
         if single is None:
             return None
         exact, bits = single
+    if _sympy_symbol_alias_map(sorted(names)) is None:
+        # `long` beside `_BNG_KW_long`: the preparation declines the pair, for
+        # the value and for its partials alike. A value given here would stand
+        # beside partials that are not there, and read as a threshold no
+        # parameter moves.
+        return None
     if bits == 0:
         # Whole numbers only: exact, and a double as long as it is small.
         return float(exact) if abs(exact) < _EXACT_INTEGERS_BELOW else None

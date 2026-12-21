@@ -3164,7 +3164,9 @@ def _step_edge_stop_times(
 
 # What a step function can be written with: a call of any name, or `%` and
 # `//`, which a parser may read as one. Text with none of them has no step.
-_MAY_HOLD_A_STEP = re.compile(r"[A-Za-z_]\w*\s*\(|%|//")
+# The gap before the bracket is the expression parser's white space, which
+# counts a backspace.
+_MAY_HOLD_A_STEP = re.compile(r"[A-Za-z_]\w*[ \t\r\n\f\v\x08]*\(|%|//")
 
 
 def _resolve_step_edge_stop_times(
