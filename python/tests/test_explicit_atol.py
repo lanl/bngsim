@@ -222,10 +222,21 @@ def test_every_ode_call_takes_exact_atol(tmp_path):
 
 
 def test_steady_state_takes_exact_atol(tmp_path):
-    """steady_state holds a scalar as given either way; ExactAtol says so."""
-    exact = _sim(tmp_path).steady_state(atol=bngsim.ExactAtol(1e-20))
-    given = _sim(tmp_path).steady_state(atol=1e-20)
-    assert np.array_equal(np.asarray(exact.concentrations), np.asarray(given.concentrations))
+    """steady_state reads a scalar as a ceiling, as run() does, and holds an
+    ExactAtol as given. At 1e-8, coarser than every species, the ceiling
+    reaches the closed-form root: with A0 = 1e-9, B0 = 2e-9, A solves
+    kf·A·(A + 1e-9) = kr·(1e-9 - A), so A = (sqrt(2) - 1)·1e-9. Held exactly
+    to 1e-8, the march controls no species' error, runs C below zero and is
+    not converged."""
+    given = _sim(tmp_path).steady_state(atol=1e-8)
+    a, b, c = np.asarray(given.concentrations, dtype=float)
+    root = (np.sqrt(2.0) - 1.0) * 1e-9
+    assert given.converged
+    assert a == pytest.approx(root, rel=1e-6)
+    assert (b - a, a + c) == pytest.approx((1e-9, 1e-9), rel=1e-6)
+    exact = _sim(tmp_path).steady_state(atol=bngsim.ExactAtol(1e-8))
+    assert not exact.converged
+    assert np.asarray(exact.concentrations, dtype=float)[2] < 0.0
 
 
 def test_an_evaluation_spec_round_trips_exact_atol():

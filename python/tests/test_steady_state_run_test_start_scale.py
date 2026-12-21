@@ -2,21 +2,22 @@
 
 ``criterion="scaled"`` calls a state converged when the residual test passes
 and a run taken on from the state moves no species past its tolerance. The run
-was integrated at the march's own atol, which ``steady_state(atol=...)`` takes
-as given (issue #1420 kept it so). BIOMD0000000609, a paracetamol model whose
-species are all below 1.4e-13, asked at its SED-ML file's ``rtol=1e-6`` and
-``atol=1e-9`` with its adduct accumulator masked, marched with error control
-off, stopped on a root of f with four species below zero, two near -1.5e-14
-(the steady state has them at 1.3e-14 and 0), and the accumulator at 3.9e-9,
-and came back
+was integrated at the march's own atol, which an :class:`bngsim.ExactAtol` or a
+vector holds as given (a plain scalar is a ceiling, as :meth:`Simulator.run`
+reads one, so these tests reach a coarse march through those two).
+BIOMD0000000609, a paracetamol model whose species are all below 1.4e-13, asked
+at its SED-ML file's ``rtol=1e-6`` and ``atol=1e-9`` with its adduct
+accumulator masked, marched with error control off, stopped on a root of f with
+four species below zero, two near -1.5e-14 (the steady state has them at
+1.3e-14 and 0), and the accumulator at 3.9e-9, and came back
 ``converged=True``: a run at an atol of 1e-9 does not see a state at 1e-14
-move. A run from it, as :meth:`Simulator.run` integrates one, fails at
-t = 2.1 with the RHS non-finite. The run test now holds each species to an
-atol no coarser than :meth:`Simulator.run` would hold it, given the same
-scalar, from the solve's start: ``rtol`` of its own scale there (issue #1420's
-rule). One cap for all, ``rtol`` times the start's largest species, was
-blinded again by an accumulator that had already run, or by a species at the
-atol beside the rest.
+move. A run from it, as :meth:`Simulator.run` integrates one, fails at t = 2.1
+with the RHS non-finite. The run test now holds each species to an atol no
+coarser than :meth:`Simulator.run` would hold it, given the same scalar, from
+the solve's start: ``rtol`` of its own scale there (issue #1420's rule). One
+cap for all, ``rtol`` times the start's largest species, was blinded again by
+an accumulator that had already run, or by a species at the atol beside the
+rest.
 
 The models below are the issue's, transcribed to ``.net``, the same with a
 larger species at the start, and a three-species reduction of it. Their steady
@@ -294,7 +295,7 @@ def test_converged_is_a_rest_at_the_steady_state(tmp_path, name, method, atol):
 LEFT_BY_A_RUN = [1.584893192461114, 6.309573444801936, 100.0]
 
 
-@pytest.mark.parametrize("atol", [ATOL, "vector"], ids=["scalar", "vector"])
+@pytest.mark.parametrize("atol", [ATOL, "exact", "vector"], ids=["scalar", "exact", "vector"])
 @pytest.mark.parametrize("method", ["integration", "newton"])
 @pytest.mark.parametrize("kp", LEFT_BY_A_RUN)
 def test_a_state_below_zero_that_a_run_leaves_is_refused(tmp_path, kp, method, atol):
@@ -308,7 +309,9 @@ def test_a_state_below_zero_that_a_run_leaves_is_refused(tmp_path, kp, method, a
     model = bngsim.Model.from_net(str(p))
     start = np.asarray(model.get_state(), dtype=float).copy()
     sink = np.asarray(model.is_pure_sink(), dtype=bool)
-    if isinstance(atol, str):
+    if atol == "exact":
+        atol = bngsim.ExactAtol(ATOL)
+    elif atol == "vector":
         atol = [ATOL] * len(model.species_names)
     ss = bngsim.Simulator(model, method="ode").steady_state(
         method=method, rtol=RTOL, atol=atol, max_time=HORIZON, mask=~sink
@@ -333,15 +336,17 @@ def test_the_default_atol_finds_the_steady_state(tmp_path, name, method):
     assert ss.continued_run_distance <= 1.0
 
 
+@pytest.mark.parametrize("atol", ["exact", "vector"])
 @pytest.mark.parametrize("method", ["integration", "newton"])
 @pytest.mark.parametrize("name", ["apap", "spa"])
-def test_the_steady_state_at_a_coarse_atol_stays_converged(tmp_path, name, method):
-    """A start at the steady state, at the issue's atol: the run that holds
-    each species to its own scale does not refuse a state the system rests
-    at."""
+def test_the_steady_state_at_a_coarse_atol_stays_converged(tmp_path, name, method, atol):
+    """A start at the steady state, the march held exactly to the issue's
+    atol: the run that holds each species to its own scale does not refuse a
+    state the system rests at."""
     model = _model(tmp_path, name)
     at = {s: ROOTS[name].get(s, 0.0) for s in model.species_names}
-    ss, start = _solve(tmp_path, name, method, state=[at[s] for s in model.species_names])
+    state = [at[s] for s in model.species_names]
+    ss, start = _solve(tmp_path, name, method, atol=atol, state=state)
     assert ss.converged
     assert _off_the_root(name, ss, start, atol=0) == []
     assert ss.continued_run_distance <= 1.0
@@ -351,16 +356,17 @@ def test_steady_state_batch_takes_the_same_test(tmp_path):
     """Each entry of a batch is solved by the same core call and judged by
     the same run test: its first entry, at the model's own parameters, is
     steady_state()'s solve to the bit, and no entry is converged off its
-    closed form. Main returned the first converged on the spurious root."""
+    closed form. Main returned the first converged on the spurious root.
+    Held exactly to the issue's atol, so the march is the coarse one."""
     model = _model(tmp_path, "apap")
     start = np.asarray(model.get_state(), dtype=float).copy()
     sink = np.asarray(model.is_pure_sink(), dtype=bool)
     sim = bngsim.Simulator(model, method="ode")
     points = [{}, {"bS": 5.3e-14}]
     results = sim.steady_state_batch(
-        params=points, rtol=RTOL, atol=ATOL, max_time=HORIZON, mask=~sink
+        params=points, rtol=RTOL, atol=bngsim.ExactAtol(ATOL), max_time=HORIZON, mask=~sink
     )
-    single, _ = _solve(tmp_path, "apap", "integration")
+    single, _ = _solve(tmp_path, "apap", "integration", atol="exact")
     assert results[0].converged == single.converged
     assert np.array_equal(results[0].concentrations, single.concentrations)
     assert results[0].continued_run_distance == single.continued_run_distance
@@ -382,7 +388,12 @@ def test_a_burst_free_newton_solve_reports_the_roots_stability(tmp_path):
     sink = np.asarray(model.is_pure_sink(), dtype=bool)
     sim = bngsim.Simulator(model, method="ode")
     (ss,) = sim.steady_state_batch(
-        params=[{}], method="newton", newton_burst=False, rtol=RTOL, atol=ATOL, mask=~sink
+        params=[{}],
+        method="newton",
+        newton_burst=False,
+        rtol=RTOL,
+        atol=bngsim.ExactAtol(ATOL),
+        mask=~sink,
     )
     assert np.isnan(ss.continued_run_distance)
     if ss.converged and _off_the_root("src", ss, start):

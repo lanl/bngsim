@@ -988,10 +988,12 @@ def _settled_run(base: Base):
                 ) from e
             # steady_state() solves to rtol·|y| + min(atol_i, rtol·largest)
             # (steady_state.cpp's ss_scaled_tolerance, rtol at least 1e-10),
-            # its atol_i at most the atol given, not to the per-species atols
-            # a run applies (#1420): a species under that ceiling is resolved
-            # by the run and maybe not by the solve, and each is held to the
-            # coarser of the two. BIOMD0000000609's
+            # its atol_i the scalar read as a ceiling from the solve's start,
+            # with a floor finer than a run's (machine epsilon of the largest
+            # species, not a millionth), so not the per-species atols a run
+            # applies: a species may be resolved by one and not the other, and
+            # each is held to the coarser of the two. Held exactly to the
+            # scalar, as steady_state() once held it, BIOMD0000000609's
             # Sulphate_PAPS at 1.3e-14, which the run holds to 1.3e-20, came
             # back -1.5e-14 from a solve whose floor was 1e-9.
             # ss_largest_species: the start's and the state's, fixed species

@@ -159,3 +159,21 @@ def test_each_batch_entry_reads_the_ceiling_from_its_own_start(tmp_path):
         assert entry.converged
         assert abs(at["S()"] - 2.65e-14 / 2.0) <= RTOL * (2.65e-14 / 2.0 + p0)
         assert at["A()"] <= SPA["a_share"] * p0 * (1.0 + RTOL)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0])
+@pytest.mark.parametrize("criterion", ["scaled", "residual"])
+@pytest.mark.parametrize("where", ["steady_state", "steady_state_batch", "set_tolerances"])
+def test_a_scalar_atol_that_is_no_tolerance_is_refused(tmp_path, where, criterion, value):
+    """A scalar that is not finite and >= 0 is refused by name, as an
+    ExactAtol's value is. A NaN came back from ``criterion="residual"`` as
+    a plain ``converged=False``, and from ``"scaled"`` as the core's error
+    about a per-species vector the caller never passed."""
+    sim = bngsim.Simulator(_model(tmp_path, "spa"), method="ode")
+    with pytest.raises(bngsim.UsageError, match=rf"{where}\(atol=\.\.\.\): atol must be finite"):
+        if where == "set_tolerances":
+            sim.set_tolerances(atol=value)
+        elif where == "steady_state":
+            sim.steady_state(atol=value, criterion=criterion)
+        else:
+            sim.steady_state_batch(params=[{}], atol=value, criterion=criterion)
