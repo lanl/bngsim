@@ -6169,34 +6169,61 @@ class Simulator:
             )
         return vec
 
+    @staticmethod
+    def _checked_scalar_atol(value: float, where: str) -> float:
+        """A scalar ``atol`` as a float, refused where it is not finite and
+        >= 0, as an :class:`ExactAtol`'s value is: a NaN held every species
+        to nothing a solver can use, and reached the core as a bare
+        ``ValueError`` from ``run()``, or a silent ``converged=False`` from
+        ``steady_state(criterion="residual")``."""
+        value = float(value)
+        if not (np.isfinite(value) and value >= 0.0):
+            raise UsageError(f"{where}: atol must be finite and >= 0, got {value!r}.")
+        return value
+
     def _steady_state_atol(
         self, atol: AtolLike | None, criterion: str, state=None, rtol: float | None = None
-    ) -> AtolLike | None:
+    ) -> AtolLike | _Ceiling | None:
         """The march's ``atol`` for a steady-state solve, which under
-        ``criterion="scaled"`` is also the run test's (issue #1001), no
-        species' there coarser than :meth:`run`'s ceiling from the same start
-        (issue #1895), which this default never is.
+        ``criterion="scaled"`` is also the run test's.
 
-        Where neither the call nor :meth:`set_tolerances` gave an ``atol``, each
-        species takes the smaller of what ``atol="auto"`` derives from ``state``
-        and the scalar default. The scalar is no tolerance for a model in small
-        units (the issue's cubic at a scale of 1e-9 ran through zero), and
-        ``"auto"`` alone none for a species that starts large and settles
-        small: one decaying from 1e7 to 7e-4 was held to 0.1. ``"auto"``'s floor
-        here is the smallest species the state holds that is not ``$``-fixed,
-        but not under double precision's resolution beside the largest: a
-        species a run left at 1e-22, or one declared at -1.6e-34
-        (MODEL2307110001), held every other at 0 to that, and its march
-        failed. Where every species not ``$``-fixed starts at 0, ``"auto"``
-        takes its own floor from every species, a ``$``-fixed one too (a
-        ``$Src`` at 1e-12 holds the rest to 1e-20). Where every species takes
-        the scalar it is passed as the scalar, whose march is the residual
-        criterion's: as a vector of equal entries, BIOMD0000000252's stalled.
+        Under ``criterion="scaled"`` a scalar, the call's, the one
+        :meth:`set_tolerances` gave, or the default ``1e-8``, is a ceiling, as
+        :meth:`run` reads one: each species takes the smaller of
+        the scalar and what ``atol="auto"`` derives from ``state``. A vector,
+        ``"auto"``, a tracking tolerance and an :class:`ExactAtol` are used as
+        given, and under ``criterion="residual"``, BNG2.pl's test, a scalar is
+        too. Taken as given, a scalar coarser than the model held no species'
+        error: BIOMD0000000609, every species under 1.4e-13, marched at its
+        SED-ML file's ``atol=1e-9``, stopped on a root of ``f`` with species
+        below zero, which the default's march does not reach. The scalar is no
+        tolerance for a model in small units (the cubic at a scale of 1e-9 ran
+        through zero), and ``"auto"`` alone none for a species that starts
+        large and settles small: one decaying from 1e7 to 7e-4 was held to 0.1.
+
+        ``"auto"``'s floor here is the smallest species the state holds that is
+        not ``$``-fixed, but not under double precision's resolution beside the
+        largest. That is finer than :meth:`run`'s floor, a millionth of the
+        largest, which the run test is held to: a species a run left at
+        1e-22, or one declared at -1.6e-34 (MODEL2307110001), held every
+        other at 0 to that, and its march failed. Where every species not
+        ``$``-fixed starts at 0, ``"auto"`` takes its own floor from every
+        species, a ``$``-fixed one too (a ``$Src`` at 1e-12 holds the rest to
+        1e-20). Where every species takes the scalar it is passed as the
+        scalar, whose march is the residual criterion's: as a vector of equal
+        entries, BIOMD0000000252's stalled. Otherwise it comes back as a
+        :class:`_Ceiling`, so the scalar still reaches what reads a scalar.
         """
-        if atol is None and criterion == "scaled" and not self._atol_set:
-            eff_rtol = self._rtol if rtol is None else rtol
-            return self._atol_from_scale(state, eff_rtol, float(np.finfo(float).eps), self._atol)
-        return atol
+        if is_scalar_atol(atol):
+            self._checked_scalar_atol(atol, "steady_state(atol=...)")  # type: ignore[arg-type]
+        if criterion != "scaled":
+            return atol
+        scalar = self._scalar_atol_of(atol)
+        if scalar is None:
+            return atol
+        eff_rtol = self._rtol if rtol is None else rtol
+        own = self._atol_from_scale(state, eff_rtol, float(np.finfo(float).eps), scalar)
+        return atol if own is None else _Ceiling(scalar, own)
 
     def _run_atol(
         self,
@@ -6448,7 +6475,7 @@ class Simulator:
         if isinstance(requested, ExactAtol):
             return _ResolvedAtol(requested.value, None, 0.0)
         if is_scalar_atol(requested):
-            return _ResolvedAtol(float(requested), None, 0.0)  # type: ignore[arg-type]
+            return _ResolvedAtol(self._checked_scalar_atol(requested, where), None, 0.0)  # type: ignore[arg-type]
         return _ResolvedAtol(self._atol, self._atol_vector_from(requested, rtol, where=where), 0.0)
 
     def _freeze_atol(
@@ -11202,15 +11229,15 @@ class Simulator:
               reaches. The run is integrated at the march's ``atol`` too, but
               no species held coarser than :meth:`run` would hold it from the
               same start, given the same scalar, and none the state holds
-              below zero coarser than :meth:`run` would from that state
-              (issue #1895), which can hold the default's tighter: a scalar
-              ``atol`` is taken as given, and where it is coarser than the
-              model the march resolves nothing and stops where its error
-              leaves it, which a run at that ``atol`` does not see move.
-              BIOMD0000000609, every species under 1.4e-13, asked at
-              ``atol=1e-9`` with its adduct accumulator left out by ``mask``,
-              came back converged on a root of ``f`` with four species below
-              zero that a run from it leaves at once. Where every species
+              below zero coarser than :meth:`run` would from that state,
+              which can hold the march's tighter: an
+              :class:`ExactAtol` or a vector coarser than the model resolves
+              nothing, and the march stops where its error leaves it, which a
+              run at that ``atol`` does not see move. BIOMD0000000609, every
+              species under 1.4e-13, held exactly to ``atol=1e-9`` with its
+              adduct accumulator left out by ``mask``, stops on a root of
+              ``f`` with species below zero that a run from it leaves at
+              once. Where every species
               not ``$``-fixed starts at 0, the scale is :meth:`run`'s there
               too: the smallest species above 0, a ``$``-fixed one included,
               but not above 1, and 1 where every species is at 0. The Newton
@@ -11230,11 +11257,14 @@ class Simulator:
               ``$``-fixed one and a masked one that nothing reads or that
               reads nothing (a counter), which is held; the run moves every
               species but a
-              ``$``-fixed one. Where neither ``atol``
-              nor :meth:`set_tolerances` gives one, each species is marched at
-              the smaller of what ``atol="auto"`` gives it and the scalar
-              1e-8: the scalar is no tolerance for a model in small units, nor
-              ``"auto"`` for a species that starts large and settles small.
+              ``$``-fixed one. A scalar ``atol``, the call's, the one
+              :meth:`set_tolerances` gives, or the default 1e-8, is a
+              ceiling, as :meth:`run` reads one: each species is marched at
+              the smaller of what ``atol="auto"`` gives it and the scalar, so
+              ``atol=1e-8`` is the same solve as none. The scalar alone is no
+              tolerance for a model in small units, nor ``"auto"`` for a
+              species that starts large and settles small.
+              :class:`ExactAtol` holds every species to the number itself.
             - ``"residual"``: ``||f(y)||_2 / n_species < tol``, BNG2.pl's test
               alone, kept for comparisons with ``run_network``. (With a
               ``mask`` that leaves out a species a kept one reads, the left-out
@@ -11261,8 +11291,11 @@ class Simulator:
             ``criterion="scaled"`` for the run test. Default ``1e-8``.
         atol : float or array_like or ``"auto"``, optional
             Absolute tolerance for the CVODE march — scalar, or one value per
-            species ordered like :attr:`Model.species_names` (issue #196). See
-            :meth:`run` for the contract. This is the accuracy the march is
+            species ordered like :attr:`Model.species_names`. See
+            :meth:`run` for the contract. Under ``criterion="scaled"`` a
+            scalar is a ceiling per species (see ``criterion``); under
+            ``"residual"`` it is used as given, as is an
+            :class:`ExactAtol` under either. This is the accuracy the march is
             held to on the way to the root, and under ``criterion="scaled"``
             the run test's; ``tol`` above is the separate test for having
             arrived, a single norm over all species.
@@ -12894,11 +12927,14 @@ class Simulator:
             ``"scaled"`` (default) or ``"residual"``, as in
             :meth:`steady_state` (issue #1001).
         rtol, atol, max_steps : optional
-            Solver options for each march, as in :meth:`steady_state`. ``atol``
-            may be a per-species vector or ``"auto"`` (issue #196), resolved
-            once and applied identically to every entry. The ``"auto"``
-            ``criterion="scaled"`` takes when no ``atol`` is given is each
-            entry's own, from its starting state.
+            Solver options for each march, as in :meth:`steady_state`. Under
+            ``criterion="scaled"`` a scalar ``atol`` (the call's, the one
+            :meth:`set_tolerances` gave, or the default) is a ceiling per
+            species read from each entry's own starting state, as
+            :meth:`steady_state` reads it from its own. A per-species vector,
+            ``"auto"``, a tracking tolerance or an :class:`ExactAtol` is
+            resolved once and applied identically to every entry, as is a
+            scalar under ``criterion="residual"``.
         n_workers : int, optional
             Number of parallel threads.
         mask : array-like of bool, or sequence of str, optional
@@ -12972,18 +13008,20 @@ class Simulator:
         )
 
         eff_rtol = rtol if rtol is not None else self._rtol
-        # Issue #196 / #213 — resolved once, applied to every entry (see
-        # run_batch). Issue #1001: except the "auto" that criterion="scaled"
-        # takes when no atol is given, which is each entry's own. Taken from
-        # this model, an entry whose parameters put it at 1e-9 of this one
-        # marched at this one's tolerance and ran through zero (x = -3.7).
-        own_auto = atol is None and criterion == "scaled" and not self._atol_set
+        # Resolved once, applied to every entry (see run_batch), except a
+        # scalar under criterion="scaled" (the call's, set_tolerances' or the
+        # default), which is read as a ceiling from each entry's own start, as
+        # steady_state() reads it from its own. Taken from this model, an entry
+        # whose parameters put it at 1e-9 of this one marched at this one's
+        # tolerance and ran through zero (x = -3.7).
+        if is_scalar_atol(atol):
+            self._checked_scalar_atol(atol, "steady_state_batch(atol=...)")  # type: ignore[arg-type]
+        own_auto = criterion == "scaled" and self._scalar_atol_of(atol) is not None
 
         # Issue #1660 — an "auto" asked for (and a tracking ceiling it gives) is
         # read from the entries' starts, as run_batch reads it from its rows',
         # not from this model's live state: from the cubic at s = 1, the entry
-        # at s = 1e-9 ended unconverged at -3.7 of its root by Newton. A scalar
-        # stays as given, as steady_state() takes it.
+        # at s = 1e-9 ended unconverged at -3.7 of its root by Newton.
         def entry_starts() -> list[np.ndarray]:
             if states is not None:
                 return [np.asarray(state, dtype=float) for state in states]
@@ -13042,8 +13080,10 @@ class Simulator:
             opts.certify_start = certify == "start"
             opts.rtol = eff_rtol
             if own_auto:
-                own = self._steady_state_atol(None, criterion, clone.get_state(), eff_rtol)
-                _ResolvedAtol(self._atol, own, 0.0).apply_to(opts)
+                own = self._steady_state_atol(atol, criterion, clone.get_state(), eff_rtol)
+                self._resolve_atol(own, eff_rtol, where="steady_state_batch(atol=...)").apply_to(
+                    opts
+                )
             else:
                 eff_atol_spec.apply_to(opts)
             opts.max_steps = eff_max_steps
@@ -14264,7 +14304,9 @@ class Simulator:
             never looser than ``1e-8`` (see :meth:`run`), and a
             ``steady_state(criterion="scaled")`` march its own (see
             :meth:`steady_state`). A float is read by every run as a ceiling,
-            per species, the same way (see :meth:`run`); a
+            per species, the same way (see :meth:`run`), and so is it by a
+            ``steady_state(criterion="scaled")`` march, with that march's own
+            floor (see :meth:`steady_state`); a
             :class:`bngsim.ExactAtol` is held exactly (``CVodeSStolerances``).
             A sequence of ``n_species`` values,
             ordered like :attr:`Model.species_names`, is a per-species
@@ -14283,9 +14325,9 @@ class Simulator:
         Raises
         ------
         ValueError
-            If a per-species vector is not ``n_species`` long, or holds an
-            entry that is not finite and ``>= 0`` (strictly ``> 0`` when it is
-            a tracking ceiling).
+            If a float is not finite and ``>= 0``, or a per-species vector is
+            not ``n_species`` long, or holds an entry that is not finite and
+            ``>= 0`` (strictly ``> 0`` when it is a tracking ceiling).
         """
         self._rtol = rtol
         # Issue #1001: an atol this call was given, and not the default it
@@ -14313,7 +14355,7 @@ class Simulator:
             self._atol_vec = None
             self._atol_track = None
         elif is_scalar_atol(atol):
-            self._atol = float(atol)  # type: ignore[arg-type]
+            self._atol = self._checked_scalar_atol(atol, "set_tolerances(atol=...)")  # type: ignore[arg-type]
             self._atol_vec = None
             self._atol_track = None
         else:
