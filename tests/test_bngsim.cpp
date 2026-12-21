@@ -3239,13 +3239,16 @@ int test_statement_forms_refused() {
     // the next text takes.
     {
         bngsim::ExprTkEvaluator drawing;
-        bool threw = false;
+        const int drawn = drawing.compile_event_assignment("distrib_uniform(0, 1)");
+        CHECK(drawing.draws(drawn), "a draw compiles in an event assignment");
+        std::string said;
         try {
             drawing.compile_event_assignment("distrib_uniform(0, 1);");
-        } catch (const std::exception &) {
-            threw = true;
+        } catch (const std::exception &e) {
+            said = e.what();
         }
-        CHECK(threw, "a draw with a separator after it is refused");
+        CHECK(said.find("a statement separator ';'") != std::string::npos,
+              "a draw with a separator after it is refused for the separator: " + said);
         CHECK(!drawing.draws(drawing.compile("1 + 1")), "the next text is no draw");
     }
 
@@ -3288,6 +3291,21 @@ int test_statement_forms_refused() {
         }
         CHECK(said.find("stack depth") != std::string::npos,
               "one level deeper is ExprTk's own refusal: " + said);
+
+        // A second statement after one nested to the limit is still one: the
+        // depth runs out in brackets before ExprTk reaches it.
+        for (const std::string &second : {std::string(" true"), std::string(" if(k>0,8,9)"),
+                                          " " + nested(2046), "\n" + nested(3)}) {
+            said.clear();
+            try {
+                ev.compile(nested(2046) + second);
+            } catch (const std::exception &e) {
+                said = e.what();
+            }
+            CHECK(said.find("is more than one statement to ExprTk") != std::string::npos,
+                  "a second statement after 2046 nested if() is refused: " + said.substr(0, 60) +
+                      " ... " + (said.size() > 200 ? said.substr(said.size() - 200) : said));
+        }
     }
 
     // What BNGL does write, and what ExprTk reads as one expression, compiles

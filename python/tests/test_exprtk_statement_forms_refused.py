@@ -311,10 +311,11 @@ def test_no_reserved_word_compiles_where_the_printer_refuses_it(engine):
             text = place.replace("W", word)
             _bngsim_core._print_through_tree(False)
             try:
-                _value(engine, text)
+                own = _value(engine, text)
             except Exception:  # noqa: BLE001 - refused is the usual answer
                 continue
             compiled += 1
             _bngsim_core._print_through_tree(True)
-            _value(engine, text)  # raises where the printer refuses it
+            # Raises where the printer refuses the text.
+            assert _value(engine, text) == pytest.approx(own, nan_ok=True), text
     assert compiled > 10  # true, if(), min(1, 2), not(1), 1 and 2, ...

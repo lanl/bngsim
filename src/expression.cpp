@@ -2370,10 +2370,11 @@ struct ExprTkEvaluator::Impl {
     // They did not: the collector was ExprTk's own collect_variables(), which
     // builds a default parser, and an expression deeper than that parser's
     // limit compiled here and came back as reading no variables (issue #779).
+    static constexpr std::size_t kMaxStackDepth = 4096;
     static void configure_parser(Parser &p) {
         // Increase max stack depth for deeply nested if() expressions.
         // ExprTk default is 400 (~200 nested if()), muParser handled 2000.
-        p.settings().set_max_stack_depth(4096);
+        p.settings().set_max_stack_depth(kMaxStackDepth);
         // `round` resolves to RoundFunction in the symbol table (issue #684).
         p.settings().disable_base_function(Parser::settings_t::e_bf_round);
         // No loops, switch or return: not BNG, and a loop is where ExprTk
@@ -2780,8 +2781,9 @@ int ExprTkEvaluator::compile_preprocessed(const std::string &preprocessed_expr, 
 // the reach of a comment at the end of the text. Only when that does not
 // compile is the text compiled as written, to tell what ExprTk refuses from a
 // second statement, and from a text nested to the parser's depth limit, which
-// the bracket alone took past it. A text that closes a bracket it did not open
-// is compiled as written first: `1) + (2` in brackets is another expression.
+// the bracket alone took past it and which is read once more with room for it. A text that closes a
+// bracket it did not open is compiled as written first: `1) + (2` in brackets is another
+// expression.
 int ExprTkEvaluator::Impl::compile_text(const std::string &text, bool allow_draws,
                                         const std::string *written) {
     // The draws' table only for an event assignment that calls one: anywhere
@@ -2819,6 +2821,8 @@ int ExprTkEvaluator::Impl::compile_text(const std::string &text, bool allow_draw
         // What ExprTk says refusing the text in brackets; empty where it compiles.
         std::string refused;
         if (!reading.closes_only_its_own) {
+            // ExprTk refuses such a text, and this throws; were it ever to
+            // compile, it is still read in brackets below.
             as_written();
             Expression whole = fresh();
             if (!parser.compile(in_brackets, whole)) {
@@ -2831,7 +2835,17 @@ int ExprTkEvaluator::Impl::compile_text(const std::string &text, bool allow_draw
         if (!reading.form.empty()) {
             throw std::runtime_error(expr_compat::statement_form_error(*written, reading.form));
         }
-        if (!refused.empty() && refused.find("stack depth") == std::string::npos) {
+        if (refused.find("stack depth") != std::string::npos) {
+            // The text compiles as written, and in brackets ran out of depth:
+            // it is nested to the limit, and the bracket took it past. Whether
+            // a second statement follows is not yet read (the depth ran out
+            // before it), so the brackets are read again with room for them.
+            parser.settings().set_max_stack_depth(kMaxStackDepth + 2);
+            Expression whole = fresh();
+            refused = parser.compile(in_brackets, whole) ? std::string() : parser.error();
+            parser.settings().set_max_stack_depth(kMaxStackDepth);
+        }
+        if (!refused.empty()) {
             throw std::runtime_error(
                 "Expression '" + *written +
                 "' is more than one statement to ExprTk: some part of it follows a complete "
