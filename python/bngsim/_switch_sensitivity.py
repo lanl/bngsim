@@ -13598,19 +13598,30 @@ def _threshold_scope(scope: SwitchConditionScope, ctx) -> ThresholdScope:
     # `f(` anywhere means a call — a rule over floor()/if() is not arithmetic
     # over parameters, and its derivative is not a constant.
     call = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_]\w*\s*\(")
+    # What each rule still waits on, read once: the names in its body that are
+    # neither a derived expression nor a parameter no rule binds. A name that
+    # is a *parameter* is fine only when it is not itself an unresolved rule:
+    # otherwise the flattening would stop on it. None of this changes from
+    # pass to pass; only `resolvable` does. (Rebuilt on every pass for every
+    # rule, the sets were 45 ms of a 128 ms sensitivity run on a model with
+    # 442 rules.) A rule that waits on anything but another rule, a species
+    # or the time, is never admitted, and is not asked again.
     resolvable: dict[str, str] = {}
+    waits_on: dict[str, set[str]] = {}
+    if rule_bound:
+        settled = set(exprs) | (set(scope.param_idx) - set(rule_bound))
+        for name, body in rule_bound.items():
+            if call.search(body):
+                continue
+            waiting = {m.group(0) for m in _IDENTIFIER.finditer(body)} - settled
+            if waiting <= rule_bound.keys():
+                waits_on[name] = waiting
     for _ in range(len(rule_bound) + 1):
         grew = False
-        for name, body in rule_bound.items():
-            if name in resolvable or call.search(body):
+        for name, waiting in waits_on.items():
+            if name in resolvable or not waiting <= resolvable.keys():
                 continue
-            idents = {m.group(0) for m in _IDENTIFIER.finditer(body)}
-            unknown = idents - set(exprs) - set(resolvable)
-            # A name that is a *parameter* is fine only when it is not itself an
-            # unresolved rule: otherwise the flattening would stop on it.
-            if unknown - (set(scope.param_idx) - set(rule_bound)):
-                continue
-            resolvable[name] = body
+            resolvable[name] = rule_bound[name]
             grew = True
         if not grew:
             break
