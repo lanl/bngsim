@@ -268,6 +268,20 @@ A forward-sensitivity run refuses, by name, an event that fires at the start
 this way without first-order motion, since its fire time has no derivative
 there.
 
+A trigger on the clock whose threshold is the start itself, `time > tau` or
+`time >= tau` run from `t_start = tau`, is refused in the same way for each
+requested column that moves the crossing (`sens.refused_for_parameters`,
+naming the event and the columns): a parameter in the threshold, and, for a
+trigger on a counter clock, the parameter that sets the counter's starting
+value and the counter's own initial-value column. Raised, such a parameter makes the event
+fire later; lowered, it puts the trigger past its threshold at the start, where
+the event fires at once or not at all, so the result jumps and has no
+derivative. A column that does not move the crossing is kept. A run that
+continues, with `carry_sensitivities=True`, one that ended on the threshold is
+not refused: the two runs together cross it, and the column has its value. A
+carried run that starts elsewhere than the run before it ended is refused as
+a first run is.
+
 ### An event beside a rate-law switch
 
 A forward-sensitivity run stops at a state-dependent switch in a rate law,
