@@ -135,14 +135,26 @@ def test_scaled_with_a_conservation_law(data_dir, method):
         assert got == pytest.approx(want, rel=1e-6, abs=1e-12)
 
 
-def test_a_given_atol_is_the_one_the_march_takes(tmp_path):
-    # At the scalar 1e-8 the march runs a species of 1e-9 through zero; the
+def test_an_exact_atol_is_the_one_the_march_takes(tmp_path):
+    # Held exactly to 1e-8, the march runs a species of 1e-9 through zero; the
     # criterion then does not call where it stops converged.
     ss = bngsim.Simulator(_cubic(tmp_path, 1e-9, 0.5), method="ode").steady_state(
-        criterion="scaled", atol=1e-8
+        criterion="scaled", atol=bngsim.ExactAtol(1e-8)
     )
     assert not ss.converged
     assert ss.newton_distance > 1.0
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_given_scalar_atol_is_a_ceiling(tmp_path, method):
+    # The same 1e-8 as a plain scalar is a ceiling, as run() reads one: the
+    # species is marched at rtol of its own scale and the solve reaches the
+    # cubic's stable root at 1e-9.
+    ss = bngsim.Simulator(_cubic(tmp_path, 1e-9, 0.5), method="ode").steady_state(
+        method=method, criterion="scaled", atol=1e-8
+    )
+    assert ss.converged
+    assert ss.concentrations[0] / 1e-9 == pytest.approx(1.0, rel=1e-6)
 
 
 def test_batch_passes_the_criterion_on(tmp_path):
@@ -1640,7 +1652,7 @@ def test_a_species_at_roundoff_does_not_set_the_march_tolerance():
         pytest.skip("benchmark net SHP2_base_model not present")
     state = np.asarray(sim._model.get_state(), float)
     state[0] = -1.6e-34
-    atol = np.asarray(sim._steady_state_atol(None, "scaled", state, 1e-8))
+    atol = np.asarray(sim._steady_state_atol(None, "scaled", state, 1e-8).vector)
     assert atol.min() > 1e-30
     assert atol.max() <= 1e-8
 

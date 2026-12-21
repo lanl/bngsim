@@ -183,12 +183,16 @@ changed it. For the run test it is at least 1e-10, because a run
 of 1e6 cannot tell a smaller move from its own error.
 
 `atol_i` is the march's absolute tolerance. It is never more than `rtol` times
-the largest species the solve starts with or reaches. If neither `atol=` nor
-`set_tolerances` gives one, each species takes the smaller of what
-`atol="auto"` gives it and 1e-8. `"auto"` is based on the smallest species in
-the starting state that is not `$`-fixed, but no finer than double precision
-allows beside the largest. If every such species starts at 0, a `$`-fixed
-species sets it.
+the largest species the solve starts with or reaches. A scalar `atol`, given to
+`steady_state`, given to `set_tolerances`, or the default 1e-8, is a ceiling,
+as `run()` reads one: each species takes the smaller of the scalar and what
+`atol="auto"` gives it. `"auto"` is based on the smallest species in the
+starting state that is not `$`-fixed, but no finer than double precision allows
+beside the largest. If every such species starts at 0, a `$`-fixed species sets
+it. So `atol=1e-8` is the same solve as no `atol` at all. To hold every species
+to the number itself, pass `bngsim.ExactAtol(...)`. A per-species vector,
+`"auto"` and a tracking `atol` are used as given. Under `criterion="residual"`
+a scalar is used as given too.
 
 The run test's run is integrated at the march's `atol`, but no species is held
 coarser than `run()` would hold it from the solve's start, given the same
@@ -211,17 +215,16 @@ or, for a species that starts below a floor, `rtol` times the floor.
   it started, and the start's scale then does not resolve it. A species
   above zero is held by the start's scale alone.
 
-The default `atol` is finer than the start's ceiling, so with no `atol` given
-the run is unchanged unless the state holds a species below zero, where that
-species may be held tighter. A scalar `atol=` is taken as given, so it can be
-coarser than the whole model. Then the march controls no species' error and
-stops where that error leaves it, and a run at the same `atol` does not see the
-state move. BIOMD0000000609's species are all below 1.4e-13. At its SED-ML
-file's `atol=1e-9`, with its adduct accumulator left out by `mask=`, the march
-stopped on a root of `f` with four species below zero, two of them near
--1.5e-14, which a run from it leaves at once, and the solve said
-`converged=True`. The run that resolves each species
-refuses it. To solve such a model, leave `atol` unset or pass one at its scale.
+A scalar `atol` read as a ceiling is finer than the start's ceiling, so the
+run is unchanged unless the state holds a species below zero, where that
+species may be held tighter. An `ExactAtol`, or a vector, can be coarser than
+the whole model. Then the march controls no species' error and stops where
+that error leaves it, and a run at the same `atol` does not see the state
+move. BIOMD0000000609's species are all below 1.4e-13. Held exactly to its
+SED-ML file's `atol=1e-9`, with its adduct accumulator left out by `mask=`,
+the march stops on a root of `f` with species below zero, which a run from it
+leaves at once. The run that resolves each species refuses it. Read as a
+ceiling, the same `atol=1e-9` reaches the steady state by either method.
 
 If a run moves the state, it is taken again at a tenth of the tolerances, a
 hundredth, and (up to 512 unknowns) a thousandth. A move of more than 10
@@ -238,8 +241,8 @@ state is refused.
 - **An unstable root that a run from it does not leave** passes, as it passes
   the residual test. A state exactly on the middle root of a switch is one.
   A march started near such a root, or near the boundary between two basins,
-  can stop at it or go to either side. A march at an `atol` coarser than the
-  model can stop on one too, with species below zero. Whether a run leaves it
+  can stop at it or go to either side. A march at an `ExactAtol` or a vector
+  coarser than the model can stop on one too, with species below zero. Whether a run leaves it
   then depends on that run's own tolerance. The Newton path labels an unstable
   root (`root_stability="unstable"`). Above 512 unknowns it labels none
   (`"undetermined"`), and Newton goes wherever KINSOL goes.

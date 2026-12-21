@@ -392,23 +392,28 @@ def test_a_burst_free_newton_solve_reports_the_roots_stability(tmp_path):
 _CORPUS = Path(__file__).resolve().parents[2] / "parity_checks" / "rr_parity" / "models"
 
 
-def test_the_issues_corpus_model(tmp_path):
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_the_issues_corpus_model(tmp_path, method):
     """BIOMD0000000609 itself, as the issue calls it, where the corpus is in
-    the checkout (it is fetched, not committed)."""
+    the checkout (it is fetched, not committed). The scalar atol is read as a
+    ceiling on the march too, so the solve reaches the steady state by either
+    method: before, it ended unconverged with species below zero, and
+    Newton's ladder at -3.6e3, falling back to integration's state."""
     hits = sorted(_CORPUS.glob("BIOMD0000000609/*.xml"))
     if not hits:
         pytest.skip("rr_parity corpus model BIOMD0000000609 not present")
     model = bngsim.Model.load(str(hits[0]))
     sink = np.asarray(model.is_pure_sink(), dtype=bool)
     ss = bngsim.Simulator(model, method="ode").steady_state(
-        method="integration", rtol=RTOL, atol=ATOL, max_time=HORIZON, mask=~sink
+        method=method, rtol=RTOL, atol=ATOL, max_time=HORIZON, mask=~sink
     )
     at = dict(zip(ss.species_names, np.asarray(ss.concentrations, dtype=float), strict=True))
-    if ss.converged:
-        assert at["Sulphate__PAPS"] == pytest.approx(1.325e-14, rel=1e-3)
-        assert abs(at["Paracetamol_APAP"]) < 1e-18
-    else:
-        assert ss.continued_run_distance > 1.0 or not ss.residual < 1e-9
+    assert ss.converged, (ss.concentrations, ss.continued_run_distance)
+    assert ss.method_used == method
+    assert at["Sulphate__PAPS"] == pytest.approx(1.325e-14, rel=1e-3)
+    assert abs(at["Paracetamol_APAP"]) < 1e-18
+    measured = np.asarray(ss.concentrations, dtype=float)[~sink]
+    assert measured.min() >= -RTOL * 1.4e-13, measured.min()
 
 
 def test_the_run_tests_share_is_runs():

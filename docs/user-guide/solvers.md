@@ -175,10 +175,14 @@ spec = bngsim.convert.read_sedml("simulation.sedml", exact_atol=True)
 - One exception, for an `ExactAtol` and a vector alike: the run that
   `steady_state()`'s convergence test takes holds no species coarser than
   `run()` would hold it, given a scalar, from the solve's start.
-- `steady_state(atol=...)` uses a scalar as given. Under `criterion="scaled"`
-  it is also the steady-state convergence test's tolerance. The run that test
-  takes reads it as `run()` does, a ceiling per species from the solve's start
-  (and, for a species the state holds below zero, from the state).
+- `steady_state(atol=...)` reads a scalar as a ceiling too, under its default
+  `criterion="scaled"`, where it is also the convergence test's tolerance. Its
+  floor is finer than `run()`'s (double precision's resolution beside the
+  largest species, not a millionth of it), so it matches the default `atol`:
+  `atol=1e-8` is the same solve as none. Under `criterion="residual"`,
+  BNG2.pl's test, a scalar is used as given. The run the convergence test
+  takes holds each species no coarser than `run()` would from the solve's
+  start (and, for a species the state holds below zero, from the state).
 
 Use `ExactAtol` to compare with a tool that holds one absolute tolerance for
 every species.
