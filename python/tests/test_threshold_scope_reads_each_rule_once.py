@@ -92,6 +92,19 @@ def test_what_is_admitted_and_what_is_not():
     assert {"t1", "len", "k"} <= got.primaries
 
 
+def test_a_call_by_a_settled_name_is_still_a_call(monkeypatch):
+    # A body that calls through a name the scope has settled, `k(t1)`, reads
+    # nothing it waits on: only the call itself keeps it out.
+    scope, ctx = _scope_of(HEAD + MODELS["a rule over a later rule"] + TAIL)
+    bodies = dict(SW._scan_function_map(ctx))
+    bodies["t2"] = "(k(t1)+len)"
+    monkeypatch.setattr(SW, "_scan_function_map", lambda _ctx: bodies)
+    got = SW._threshold_scope(scope, ctx)
+    assert "t2" not in got.exprs and "t3" not in got.exprs
+    exprs, primaries = _as_it_was_written(scope, ctx)
+    assert list(got.exprs.items()) == exprs and got.primaries == primaries
+
+
 def test_a_chain_is_admitted_whole():
     scope, ctx = _scope_of(HEAD + MODELS["a chain of five, last first"] + TAIL)
     got = SW._threshold_scope(scope, ctx)
