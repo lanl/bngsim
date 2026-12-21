@@ -34,6 +34,8 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -3806,6 +3808,161 @@ def _direct_derived_partials_numeric(
     return (out or None), None
 
 
+_DOUBLE_BITS = 53
+_SMALLEST_NORMAL = 2.2250738585072014e-308
+_EXACT_INTEGERS_BELOW = 2**52
+
+
+def _rounded_to_bits(q: Fraction, bits: int) -> Fraction:
+    """*q* rounded to *bits* significant binary digits, ties to even, with no
+    bound on the exponent: one arithmetic step of SymPy's floats."""
+    if q == 0:
+        return q
+    n, d = abs(q.numerator), q.denominator
+    shift = bits - (n.bit_length() - d.bit_length())
+    while True:
+        top, bottom = (n << shift, d) if shift >= 0 else (n, d << -shift)
+        m, r = divmod(top, bottom)
+        if m >= 1 << bits:
+            shift -= 1
+        elif m < 1 << (bits - 1):
+            shift += 1
+        else:
+            break
+    if 2 * r > bottom or (2 * r == bottom and m & 1):
+        m += 1
+    out = Fraction(m << -shift, 1) if shift < 0 else Fraction(m, 1 << shift)
+    return -out if q < 0 else out
+
+
+def _bits_sympy_reads(text: str) -> tuple[Fraction, int] | None:
+    """A decimal literal as SymPy's ``Float(text)`` holds it: the exact
+    decimal, and the bits it is rounded to. Fifteen digits or fewer are a
+    double's 53; each digit past that adds bits, and a whole number written
+    with an exponent counts the digits it expands to (``2e+175`` is 588 bits),
+    so a probe of 17 digits, ``599.9999999999999``, is not the double of that
+    text."""
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    q = Fraction(dec)
+    digits = len(dec.as_tuple().digits)
+    if "." not in text and q.denominator == 1:
+        digits = max(digits, len(str(abs(q.numerator))))
+    if digits > 400:
+        return None
+    return q, max(1, int(round((max(15, digits) + 1) * 3.3219280948873626)))
+
+
+def _plain_arithmetic_value(
+    expr: str,
+    primary_names,
+    derived_names,
+    param_idx: dict,
+    param_values,
+) -> float | None:
+    """The value of *expr* where exact arithmetic of a few lines gives the very
+    number :func:`_derived_expr_value_numeric` gets from SymPy, and ``None``
+    anywhere else, which sends the caller on to SymPy.
+
+    The first ``run()`` of a model with a time threshold asked SymPy for
+    ``(20.0) - (tau)``: 0.4 to 0.8 s of import for one subtraction.
+
+    Taken here: a number, a parameter, either negated, and one ``+``, ``-`` or
+    ``*`` of two of those. SymPy holds a parameter's value as a 53-bit float
+    and a literal as :func:`_bits_sympy_reads` says, works one operation out at
+    the wider of the two and rounds it, then rounds to 53 bits. Both operands
+    at 53 bits, that is the machine's own operation; the two roundings are
+    done here in exact fractions so that a longer literal agrees as well.
+
+    Not taken: anything with a second operation (SymPy sums ``a - (b + c)`` as
+    three terms in an order of its own, so the last bit can differ from the
+    text's order), a division (SymPy multiplies by a rounded reciprocal), a
+    power, a call, the time, a name with no value here, a name SymPy reserves,
+    a whole number of more than 15 digits, a whole-number result of 2**52 or
+    more (SymPy rounds an integer by another rule there), and a result that is
+    not zero or a normal finite double.
+    """
+    from bngsim._expr_sympy import _UnionSymbols, parse_for_sympy
+    from bngsim._expr_tree import Arith, Neg, Num, Sym
+
+    derived_set = (
+        derived_names if isinstance(derived_names, (set, frozenset)) else set(derived_names)
+    )
+    try:
+        tree = parse_for_sympy(expr, symbols=_UnionSymbols(primary_names, derived_set))
+    except Exception:
+        return None  # SymPy's path words the failure
+
+    def atom(node) -> tuple[Fraction, int] | None:
+        """(value, bits); bits 0 for a whole number, which SymPy keeps exact."""
+        negated = isinstance(node, Neg)
+        if negated:
+            node = node.operand
+        if isinstance(node, Num):
+            text = node.text
+            if text.isdigit():
+                if len(text) > 15:
+                    return None
+                read: tuple[Fraction, int] | None = (Fraction(int(text)), 0)
+            else:
+                read = _bits_sympy_reads(text)
+                if read is not None:
+                    read = (_rounded_to_bits(*read), read[1])
+        elif isinstance(node, Sym):
+            name = node.name
+            if name in _DERIVED_RESERVED_NAMES or name not in param_idx:
+                return None
+            if name not in primary_names and name not in derived_set:
+                return None
+            value = param_values[param_idx[name]]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            value = float(value)
+            if value != value or value in (float("inf"), float("-inf")):
+                return None
+            read = (Fraction(value), _DOUBLE_BITS)
+        else:
+            return None
+        if read is None:
+            return None
+        return (-read[0], read[1]) if negated else read
+
+    if isinstance(tree, Arith) and tree.op in ("+", "-", "*"):
+        left, right = atom(tree.left), atom(tree.right)
+        if left is None or right is None:
+            return None
+        exact = (
+            left[0] + right[0]
+            if tree.op == "+"
+            else left[0] - right[0]
+            if tree.op == "-"
+            else left[0] * right[0]
+        )
+        bits = max(left[1], right[1])
+    else:
+        single = atom(tree)
+        if single is None:
+            return None
+        exact, bits = single
+    if bits == 0:
+        # Whole numbers only: exact, and a double as long as it is small.
+        return float(exact) if abs(exact) < _EXACT_INTEGERS_BELOW else None
+    rounded = _rounded_to_bits(_rounded_to_bits(exact, bits), _DOUBLE_BITS)
+    if rounded == 0:
+        return 0.0  # SymPy's zero has no sign
+    try:
+        value = float(rounded)
+    except OverflowError:
+        return None
+    if not (_SMALLEST_NORMAL <= abs(value) < float("inf")):
+        return None
+    return value
+
+
 def _derived_expr_value_numeric(
     expr: str,
     primary_names: set[str],
@@ -3848,6 +4005,10 @@ def _derived_expr_value_numeric(
     :func:`bngsim._switch_sensitivity._threshold_is_non_real`). Off by default,
     so the ``float | None`` contract the other callers read is unchanged.
     """
+    plain = _plain_arithmetic_value(expr, primary_names, derived_names, param_idx, param_values)
+    if plain is not None:
+        return plain
+
     try:
         import sympy  # noqa: F401
     except ImportError:  # pragma: no cover - sympy is a hard dep of codegen
