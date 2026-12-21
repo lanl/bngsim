@@ -13603,14 +13603,19 @@ def _threshold_scope(scope: SwitchConditionScope, ctx) -> ThresholdScope:
     # is a *parameter* is fine only when it is not itself an unresolved rule:
     # otherwise the flattening would stop on it. None of this changes from
     # pass to pass; only `resolvable` does. (Rebuilt on every pass for every
-    # rule, the sets were most of a sensitivity run on a model with 442 rules.)
-    settled = set(exprs) | (set(scope.param_idx) - set(rule_bound))
-    waits_on = {
-        name: {m.group(0) for m in _IDENTIFIER.finditer(body)} - settled
-        for name, body in rule_bound.items()
-        if not call.search(body)
-    }
+    # rule, the sets were 45 ms of a 128 ms sensitivity run on a model with
+    # 442 rules.) A rule that waits on anything but another rule, a species
+    # or the time, is never admitted, and is not asked again.
     resolvable: dict[str, str] = {}
+    waits_on: dict[str, set[str]] = {}
+    if rule_bound:
+        settled = set(exprs) | (set(scope.param_idx) - set(rule_bound))
+        for name, body in rule_bound.items():
+            if call.search(body):
+                continue
+            waiting = {m.group(0) for m in _IDENTIFIER.finditer(body)} - settled
+            if waiting <= rule_bound.keys():
+                waits_on[name] = waiting
     for _ in range(len(rule_bound) + 1):
         grew = False
         for name, waiting in waits_on.items():

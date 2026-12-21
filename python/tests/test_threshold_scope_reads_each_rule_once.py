@@ -127,6 +127,29 @@ def test_each_body_is_scanned_once_whatever_the_passes(monkeypatch):
     assert counting.scans == n
 
 
+class _CountingNames(dict):
+    """``scope.param_idx`` with its walks counted."""
+
+    walks = 0
+
+    def __iter__(self):
+        type(self).walks += 1
+        return super().__iter__()
+
+
+def test_the_parameter_names_are_walked_once_whatever_the_rules(monkeypatch):
+    # The sets rebuilt for every rule on every pass were nearly all the cost:
+    # set(scope.param_idx) was built 820 times for this chain.
+    n = 40
+    rules = "; ".join(f"r{i} := r{i + 1} + 1" for i in range(n - 1)) + f"; r{n - 1} := t1 + len\n"
+    scope, ctx = _scope_of(HEAD + rules + "J0: -> A; k*A\nE1: at (time > r0): A = A/2\n")
+    counted = scope._replace(param_idx=_CountingNames(scope.param_idx))
+    _CountingNames.walks = 0
+    got = SW._threshold_scope(counted, ctx)
+    assert {f"r{i}" for i in range(n)} <= set(got.exprs)
+    assert _CountingNames.walks <= 2
+
+
 def test_the_event_time_column_of_a_rule_over_a_rule_is_unchanged():
     # at (time > t3): A = A/2 + 1, with t3 = t2 + len, t2 = t1 + len: the fire,
     # at 8, moves one for one with t1 and twice with len. With A' = kA,
