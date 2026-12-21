@@ -3098,7 +3098,15 @@ class Simulator:
         )
 
     def _apply_event_time_sens(
-        self, opts, core, t_start, t_end, param_names=None, *, carried: bool = False
+        self,
+        opts,
+        core,
+        t_start,
+        t_end,
+        param_names=None,
+        *,
+        carried: bool = False,
+        engine_refuses: bool = False,
     ) -> None:
         """Inject each event's ``∂t*/∂p`` (issue #49).
 
@@ -3116,7 +3124,8 @@ class Simulator:
         at ``t*``) and ``∂f/∂T0`` is genuinely zero without help.
         """
         names = list(param_names) if param_names is not None else list(self._sensitivity_params)
-        if not names or core.n_events <= 0:
+        ic_names = list(self._sensitivity_ic or ())
+        if not (names or ic_names) or core.n_events <= 0:
             return
         from bngsim._switch_sensitivity import compute_event_time_sens
 
@@ -3136,32 +3145,86 @@ class Simulator:
                 e,
             )
             return
-        if res.at_start:
+        # Where the engine is about to refuse the run for its carried state,
+        # that refusal stands: its remedy, carry_sensitivities=True, is the one
+        # under which a run continued onto the crossing has its columns.
+        refused = (
+            {}
+            if engine_refuses
+            else self._columns_on_a_start_crossing(core, res.at_start, names, ic_names)
+        )
+        if refused:
             from ._switch_table import ModelText
 
             ids = [ev.id for ev in ModelText.of(core).events]
-            params = sorted({p for ps in res.at_start.values() for p in ps})
+            params = sorted({p for ps, _ics in refused.values() for p in ps})
+            ics = sorted({s for _ps, ss in refused.values() for s in ss})
+            columns = params + [f"the initial value of {s}" for s in ics]
             events = ", ".join(
-                repr((ids[ei] if ei < len(ids) else "") or f"event {ei}")
-                for ei in sorted(res.at_start)
+                repr((ids[ei] if ei < len(ids) else "") or f"event {ei}") for ei in sorted(refused)
             )
+            details: dict[str, Any] = {"parameters": params, "t": float(t_start)}
+            if ics:
+                details["initial_values"] = ics
             raise SensitivityRefusedForParametersError(
-                f"Forward sensitivity is refused for {', '.join(params)}: the trigger of event "
+                f"Forward sensitivity is refused for {', '.join(columns)}: the trigger of event "
                 f"{events} crosses its threshold at the run's start, t={float(t_start)!r}, and "
-                f"{'these parameters move' if len(params) > 1 else 'this parameter moves'} "
+                f"{'these columns move' if len(columns) > 1 else 'this column moves'} "
                 "that crossing. Moved later, the event fires later; moved earlier, the "
                 "trigger starts past its threshold, where the event fires at the start or "
                 "not at all. The time it fires has no derivative there. Start the run "
-                "before or after the crossing, or drop these parameters.",
+                "before or after the crossing, or drop these columns.",
                 code="sens.refused_for_parameters",
-                details={"parameters": params, "t": float(t_start)},
+                details=details,
             )
+        if not names:
+            return
         if res.records:
             logger.info(
                 "Event-time forward sensitivity: %d event(s) with a moving crossing",
                 len(res.records),
             )
             opts.set_event_time_sens(res.records)
+
+    def _continues_a_run_that_ended_at(self, t_start: float, carry_sensitivities: bool) -> bool:
+        """Whether this run carries the columns of one that ended at
+        *t_start*: then a crossing on the start is inside the two runs
+        together. A carried run started elsewhere (equilibrate to 400, then
+        measure from 0) has the crossing on its own start, as a first run
+        has."""
+        end = self._model._last_run_end
+        return bool(carry_sensitivities) and end is not None and float(end[0]) == float(t_start)
+
+    def _columns_on_a_start_crossing(
+        self, core, at_start: dict, names: list[str], ic_names: list[str]
+    ) -> dict[int, tuple[list[str], list[str]]]:
+        """Per event whose trigger's rising edge is the run's start
+        (``EventTimeSensResult.at_start``), the requested columns that move
+        it: the parameters its threshold moves with, the parameters that set
+        the starting value of a counter clock it is read on, and that clock's
+        own initial-value column. Empty where none does."""
+        if not at_start:
+            return {}
+        seeded: dict[int, set[str]] = {}
+        if names and any(clocks for _movers, clocks in at_start.values()):
+            from bngsim._codegen import compute_ic_param_sens_seed
+
+            pnames = list(core.param_names)
+            for sp, p, coeff in compute_ic_param_sens_seed(core):
+                if coeff != 0.0 and 0 <= p < len(pnames):
+                    seeded.setdefault(sp, set()).add(pnames[p])
+        species = list(core.species_names)
+        out: dict[int, tuple[list[str], list[str]]] = {}
+        for ei, (movers, clocks) in at_start.items():
+            params = set(movers)
+            ics = []
+            for c in clocks:
+                params |= seeded.get(c, set()) & set(names)
+                if species[c] in ic_names:
+                    ics.append(species[c])
+            if params or ics:
+                out[ei] = (sorted(params), ics)
+        return out
 
     def _apply_ic_param_sens_seed(
         self, opts, model: Model, param_names: Sequence[str] | None = None
@@ -7459,7 +7522,17 @@ class Simulator:
                         self._model._core,
                         t_start,
                         t_end,
-                        carried=bool(carry_sensitivities),
+                        carried=self._continues_a_run_that_ended_at(t_start, carry_sensitivities),
+                        engine_refuses=refused_for_the_carry and not carry_sensitivities,
+                    )
+                elif self._sensitivity_ic:
+                    # An initial-value column moves a counter clock's crossing.
+                    self._apply_event_time_sens(
+                        opts,
+                        self._model._core,
+                        t_start,
+                        t_end,
+                        engine_refuses=refused_for_the_carry and not carry_sensitivities,
                     )
                 if self._sensitivity_ic:
                     opts.set_sensitivity_ic(self._sensitivity_ic)
