@@ -134,7 +134,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8475fbb5a306c95fd3877fff5d49327e44b6994f",
+                "commit": "313600e31d6d0a5c2a47871843572c777af4af06",
                 "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source",
             },
         ],

@@ -349,7 +349,10 @@ private:
         // Then a statement of ExprTk's own that it compiles as one expression,
         // and BNGL has no form for: a `~` block, a `[*]` multi-switch, a `var`
         // declaration, an assignment, `null`, `assert`, the statement form of
-        // if. The host names it, reading the text with ExprTk's lexer, and
+        // if, a `$f00` special function. An assignment wrote the observable or
+        // parameter it named at every evaluation, and a vector declared in a
+        // block was read outside its bounds. The host names the form, reading
+        // the text with ExprTk's lexer, and
         // refuses it in its own parsers with the same message (bngsim issue
         // #2338). What ExprTk refuses, it has reported above, as before.
         const std::string form = bngsim::expr_compat::statement_form(expr_string_);

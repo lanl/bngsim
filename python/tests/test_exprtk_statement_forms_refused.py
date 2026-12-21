@@ -52,13 +52,18 @@ STATEMENTS = [
     ("ExprTk's null statement", "null"),
     ("ExprTk's null statement", "1 + null"),
     ("ExprTk's assert statement", "assert(1 > 0)"),
+    ("ExprTk's special function '$f00'", "$f00(1, 2, 3)"),
+    ("ExprTk's shift operator 'shl'", "shl(1, 2)"),
+    ("ExprTk's shift operator 'shr'", "shr(1, 2)"),
     ("a statement separator ';'", "1;"),
     ("a statement separator ';'", "true ? 2 : 3;"),
 ]
 
-# What the host's path compiled besides, and NFsim's shim already refused as
-# more than one statement or as a write to a name it holds constant.
+# What the host's path compiled besides. NFsim's shim refused these as more
+# than one statement, or because its one-function file has no k to write: it
+# did compile an assignment to a name the function references (WRITES below).
 HOST_ONLY = [
+    ("ExprTk's const declaration", "const var x := 2; x"),
     ("ExprTk's if statement", "if (1 > 0) 2"),
     ("ExprTk's variable declaration", "var x := 2; x"),
     ("ExprTk's assignment ':='", "k := 5"),
@@ -153,6 +158,27 @@ def test_nfsim_reads_no_vector_out_of_bounds(tmp_path, data_dir, monkeypatch, in
     out = harness._run(tmp_path, data_dir, "nf", f"~{{var v[4] := {{1, 2, 3, 4}}; v[{index}]}}")
     assert out.startswith("REFUSED"), out
     assert "ExprTk's multi-statement block '~' is not part of a BNGL expression" in out, out
+
+
+@NF
+@pytest.mark.parametrize(
+    ("form", "expr"),
+    [("ExprTk's assignment '+='", "Atot += 1"), ("ExprTk's assignment ':='", "Atot := 5")],
+)
+def test_nfsim_refuses_a_write_to_what_the_function_reads(
+    tmp_path, data_dir, monkeypatch, form, expr
+):
+    """The shim registers what a function references as plain variables, so an
+    assignment to one compiled: ``Atot += 1`` read 12 with Atot at 10, having
+    written the observable's count at each evaluation."""
+    reading_atot = harness.XML.replace(
+        "<ListOfReferences>\n",
+        '<ListOfReferences>\n          <Reference name="Atot" type="Observable"/>\n',
+    )
+    monkeypatch.setattr(harness, "XML", reading_atot)
+    out = harness._run(tmp_path, data_dir, "nf", expr)
+    assert out.startswith("REFUSED"), out
+    assert f"{form} is not part of a BNGL expression" in out, out
 
 
 # ─── The host's evaluator, as it reads a text without Python ─────────────────
@@ -252,3 +278,43 @@ def test_exprtk_still_names_what_it_refuses(engine):
     that is turned off is named, not the declaration inside it."""
     with pytest.raises(Exception, match="reserved symbol 'for'"):
         _value(engine, "for (var i := 0; i < 1; i += 1) { 1 }")
+
+
+# ExprTk's reserved words, as the printer lists them from exprtk.hpp, each in
+# the places a keyword compiles: alone, called, before an operand, between
+# two, and opening a declaration.
+_PLACES = (
+    "W",
+    "W(1)",
+    "W(1, 2)",
+    "W(1, 2, 3)",
+    "W(k, j)",
+    "W 1",
+    "1 W 2",
+    "W x := 1; x",
+    "W (1) 2",
+    "W[1, 2]",
+)
+
+
+def test_no_reserved_word_compiles_where_the_printer_refuses_it(engine):
+    """A keyword an ExprTk refresh adds is on the printer's list (it is read
+    off the vendored header) before anyone names it in statement_form(): a
+    text built on one that the host's own reading compiles, the printer must
+    read too."""
+    from bngsim._expr_tree import _RESERVED_WORDS
+
+    assert {"var", "null", "assert", "const", "swap", "if"} <= set(_RESERVED_WORDS)
+    compiled = 0
+    for word in sorted(_RESERVED_WORDS):
+        for place in _PLACES:
+            text = place.replace("W", word)
+            _bngsim_core._print_through_tree(False)
+            try:
+                _value(engine, text)
+            except Exception:  # noqa: BLE001 - refused is the usual answer
+                continue
+            compiled += 1
+            _bngsim_core._print_through_tree(True)
+            _value(engine, text)  # raises where the printer refuses it
+    assert compiled > 10  # true, if(), min(1, 2), not(1), 1 and 2, ...

@@ -203,7 +203,7 @@ vendored header:
   path without the Python printer and in the vendored NFsim shim, through
   `bngsim::expr_compat::statement_form()`: a `~` block, a `[*]` multi-switch,
   a `var` or `const` declaration, an assignment or swap, `null`, `assert`, a
-  `;`, and the statement form of `if`. It reads the text with ExprTk's own
+  `;`, the statement form of `if`, and a `$f00` special function. It reads the text with ExprTk's own
   lexer and operator joiners, so a refresh that changes either changes it
   with them. The host also refuses more than one statement, as the shim does
   (GH #2338)

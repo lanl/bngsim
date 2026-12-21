@@ -145,7 +145,10 @@ template <class Parser> void disable_non_bngl_control_structures(Parser &parser)
 //   - a `var` or `const` declaration: `~{var v[4] := {1, 2, 3, 4}; v[n - 6]}`
 //     read outside the vector, since no parser here registers a vector access
 //     check;
-//   - `null` and `assert`, which read NaN, and an `else`;
+//   - `null` and `assert`, which read NaN;
+//   - a special function, `$f00(x, y, z)` and its like, and a shift called as
+//     a function, `shl(x, n)` or `shr(x, n)`: no statements, but ExprTk's
+//     alone, and named here with them;
 //   - the statement form of if, `if (c) x; else y;` or `if (c) x`. BNGL's if()
 //     is the call with three arguments, which is not named here.
 //

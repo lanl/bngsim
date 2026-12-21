@@ -705,12 +705,11 @@ std::string expr_compat::bracket_after_call_error(const std::string &expr,
            call + "*(...)'.";
 }
 
-std::string expr_compat::statement_form(const std::string &expr) {
+namespace {
+
+// expr_compat::statement_form() on a text ExprTk's lexer has read.
+std::string statement_form_in(exprtk::lexer::generator &lexer) {
     using token = exprtk::lexer::token;
-    exprtk::lexer::generator lexer;
-    if (!lexer.process(expr)) {
-        return ""; // ExprTk reports what its lexer refuses
-    }
     // As the parser's run_assemblies joins them, the two-token joins first.
     exprtk::lexer::helper::operator_joiner two(2);
     exprtk::lexer::helper::operator_joiner three(3);
@@ -758,8 +757,11 @@ std::string expr_compat::statement_form(const std::string &expr) {
         if (word == "swap") {
             return "ExprTk's swap, an assignment";
         }
-        if (word == "else") {
-            return "ExprTk's if-else statement";
+        if (word == "shl" || word == "shr") {
+            return "ExprTk's shift operator '" + word + "'";
+        }
+        if (word[0] == '$') {
+            return "ExprTk's special function '" + word + "'";
         }
         if (word != "if" || i + 1 >= n || lexer[i + 1].type != token::e_lbracket) {
             continue;
@@ -787,6 +789,103 @@ std::string expr_compat::statement_form(const std::string &expr) {
         }
     }
     return "";
+}
+
+} // namespace
+
+namespace {
+
+// What expr_compat::statement_form() reads in a text, and whether every bracket
+// the text closes is one it opened: `1) + (2` closes one it did not, and
+// written in brackets is the product (1) + (2), which the text is not.
+struct StatementReading {
+    std::string form;
+    bool closes_only_its_own = false;
+};
+
+// Whether `expr` holds no character and no word that a form statement_form()
+// names is spelled with, nor one that opens a comment or a string, so that its
+// brackets can be counted as written and nothing in it is such a form. Most
+// rate laws are so, and need no second pass of ExprTk's lexer; any other text
+// is read with it. Sets `closes_only_its_own` from the count.
+bool plainly_no_statement(const std::string &expr, bool &closes_only_its_own) {
+    std::size_t open = 0;
+    closes_only_its_own = true;
+    for (std::size_t i = 0; i < expr.size(); ++i) {
+        switch (expr[i]) {
+        case '~':
+        case ';':
+        case '$':
+        case '=':
+        case '[':
+        case '#':
+        case '\'':
+            return false;
+        case '/':
+            if (i + 1 < expr.size() && (expr[i + 1] == '/' || expr[i + 1] == '*')) {
+                return false;
+            }
+            break;
+        case '(':
+        case '{':
+            ++open;
+            break;
+        case ')':
+        case '}':
+        case ']':
+            if (open == 0) {
+                closes_only_its_own = false;
+            } else {
+                --open;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    for (const char *word : {"if", "var", "null", "assert", "const", "swap", "shl", "shr"}) {
+        if (expr.find(word) != std::string::npos) {
+            return false;
+        }
+    }
+    return true;
+}
+
+StatementReading read_statements(const std::string &expr) {
+    using token = exprtk::lexer::token;
+    StatementReading reading;
+    if (plainly_no_statement(expr, reading.closes_only_its_own)) {
+        return reading;
+    }
+    reading.closes_only_its_own = false;
+    exprtk::lexer::generator lexer;
+    if (!lexer.process(expr)) {
+        return reading; // ExprTk reports what its lexer refuses
+    }
+    std::size_t open = 0;
+    reading.closes_only_its_own = true;
+    for (std::size_t i = 0; i < lexer.size(); ++i) {
+        const token::token_type type = lexer[i].type;
+        if (type == token::e_lbracket || type == token::e_lsqrbracket ||
+            type == token::e_lcrlbracket) {
+            ++open;
+        } else if (type == token::e_rbracket || type == token::e_rsqrbracket ||
+                   type == token::e_rcrlbracket) {
+            if (open == 0) {
+                reading.closes_only_its_own = false;
+                break;
+            }
+            --open;
+        }
+    }
+    reading.form = statement_form_in(lexer);
+    return reading;
+}
+
+} // namespace
+
+std::string expr_compat::statement_form(const std::string &expr) {
+    return read_statements(expr).form;
 }
 
 std::string expr_compat::statement_form_error(const std::string &expr, const std::string &form) {
@@ -2284,20 +2383,7 @@ struct ExprTkEvaluator::Impl {
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
 
-    // Whether ExprTk reads `text`, which it compiles, as one statement. In
-    // brackets it refuses a second one: text after a complete expression that
-    // no operator joins to it, such as `(1)(2) true` or `1 if(c, 2, 3)`, which
-    // read `true` and the if() alone. The closing bracket goes on a new line,
-    // out of the reach of a comment at the end of the text. The vendored NFsim
-    // shim's compileText() makes the same check.
-    bool is_one_statement(const std::string &text, bool with_draws) {
-        Expression whole;
-        whole.register_symbol_table(symbol_table);
-        if (with_draws) {
-            whole.register_symbol_table(draws());
-        }
-        return acquire_parser().compile("(" + text + "\n)", whole);
-    }
+    int compile_text(const std::string &text, bool allow_draws, const std::string *written);
 
     // The names the printer reads, as this evaluator holds them now: a text
     // compiled before a name is registered reads it as no scalar, as it did
@@ -2652,31 +2738,10 @@ int ExprTkEvaluator::compile(const std::string &expr) {
         throw std::runtime_error(expr_compat::bracket_after_call_error(expr, call));
     }
 
-    // Delegate to compile_preprocessed (which also caches the string). What
-    // ExprTk itself refuses, it reports there, as it did.
-    const int id = compile_preprocessed(preprocessed);
-
-    // Then what ExprTk compiles and BNGL has no form for, which the printer
-    // refuses where there is one: a statement of ExprTk's own, and more than
-    // one statement, of which ExprTk keeps the last one's value.
-    std::string refusal;
-    const std::string form = expr_compat::statement_form(preprocessed);
-    if (!form.empty()) {
-        refusal = expr_compat::statement_form_error(expr, form);
-    } else if (!impl_->is_one_statement(preprocessed, draws(id))) {
-        refusal = "Expression '" + expr +
-                  "' is more than one statement to ExprTk: some part of it follows a complete "
-                  "expression with no operator between them. ExprTk would keep only the last "
-                  "statement's value; BioNetGen rejects it as a syntax error. Write the "
-                  "missing operator.";
-    }
-    if (!refusal.empty()) {
-        impl_->expressions.pop_back();
-        impl_->preprocessed_strings.pop_back();
-        impl_->drawing_expressions.erase(id);
-        throw std::runtime_error(refusal);
-    }
-    return id;
+    // Kept as compile_preprocessed() keeps a text (which also caches the
+    // string), and refused there where it is a statement of ExprTk's own or
+    // more than one statement.
+    return impl_->compile_text(preprocessed, false, &expr);
 }
 
 int ExprTkEvaluator::compile_event_assignment(const std::string &expr) {
@@ -2697,33 +2762,90 @@ bool ExprTkEvaluator::draws(int expr_id) const {
 void ExprTkEvaluator::set_event_rng(std::mt19937_64 *rng) { impl_->event_rng = rng; }
 
 int ExprTkEvaluator::compile_preprocessed(const std::string &preprocessed_expr, bool allow_draws) {
-    Impl::Expression expression;
-    expression.register_symbol_table(impl_->symbol_table);
+    return impl_->compile_text(preprocessed_expr, allow_draws, nullptr);
+}
+
+// Compiles `text` and keeps it under the next id. With `written`, the
+// expression as its author wrote it, `text` is one the Python printer has not
+// read, and is refused where ExprTk compiles it and BNGL has no form for it:
+// a statement of ExprTk's own (expr_compat::statement_form), or more than one
+// statement, of which ExprTk keeps the last one's value. What ExprTk itself
+// refuses, it reports first, as it did.
+//
+// ExprTk refuses a second statement inside brackets: text after a complete
+// expression that no operator joins to it, such as `(1)(2) true` or
+// `1 if(c, 2, 3)`, which read `true` and the if() alone. So the text is
+// compiled in brackets, and that expression kept: one compile for a text that
+// is one expression, as before. The closing bracket goes on a new line, out of
+// the reach of a comment at the end of the text. Only when that does not
+// compile is the text compiled as written, to tell what ExprTk refuses from a
+// second statement, and from a text nested to the parser's depth limit, which
+// the bracket alone took past it. A text that closes a bracket it did not open
+// is compiled as written first: `1) + (2` in brackets is another expression.
+int ExprTkEvaluator::Impl::compile_text(const std::string &text, bool allow_draws,
+                                        const std::string *written) {
     // The draws' table only for an event assignment that calls one: anywhere
     // else a draw is then an undefined symbol, so a call the refusal in
     // compile() did not see still cannot compile.
-    const bool draws_allowed = allow_draws || impl_->draws_allowed;
     const bool calls_draw =
-        draws_allowed && drawn_function_in(preprocessed_expr, impl_->own_symbol()) != nullptr;
-    if (calls_draw) {
-        expression.register_symbol_table(impl_->draws());
-    }
+        (allow_draws || draws_allowed) && drawn_function_in(text, own_symbol()) != nullptr;
+    const auto fresh = [&]() {
+        Expression e;
+        e.register_symbol_table(symbol_table);
+        if (calls_draw) {
+            e.register_symbol_table(draws());
+        }
+        return e;
+    };
+    Expression expression = fresh();
 
     // No lock: the parser belongs to this evaluator alone (issue #257), so the
     // error() read below can only be reporting this compile()'s own failure.
     // With the parser shared, the two had to be one critical section, because
     // error() reads state the next compile() on that parser overwrites (#201).
-    Impl::Parser &parser = impl_->acquire_parser();
-    if (!parser.compile(preprocessed_expr, expression)) {
-        throw std::runtime_error("ExprTk compilation failed for expression: '" + preprocessed_expr +
-                                 "' — " + parser.error());
+    Parser &parser = acquire_parser();
+    const auto as_written = [&]() {
+        expression = fresh();
+        if (!parser.compile(text, expression)) {
+            throw std::runtime_error("ExprTk compilation failed for expression: '" + text + "' — " +
+                                     parser.error());
+        }
+    };
+    if (written == nullptr) {
+        as_written();
+    } else {
+        const StatementReading reading = read_statements(text);
+        const std::string in_brackets = "(" + text + "\n)";
+        // What ExprTk says refusing the text in brackets; empty where it compiles.
+        std::string refused;
+        if (!reading.closes_only_its_own) {
+            as_written();
+            Expression whole = fresh();
+            if (!parser.compile(in_brackets, whole)) {
+                refused = parser.error();
+            }
+        } else if (!parser.compile(in_brackets, expression)) {
+            refused = parser.error();
+            as_written();
+        }
+        if (!reading.form.empty()) {
+            throw std::runtime_error(expr_compat::statement_form_error(*written, reading.form));
+        }
+        if (!refused.empty() && refused.find("stack depth") == std::string::npos) {
+            throw std::runtime_error(
+                "Expression '" + *written +
+                "' is more than one statement to ExprTk: some part of it follows a complete "
+                "expression with no operator between them. ExprTk would keep only the last "
+                "statement's value; BioNetGen rejects it as a syntax error. Write the "
+                "missing operator.");
+        }
     }
 
-    int id = static_cast<int>(impl_->expressions.size());
-    impl_->expressions.push_back(std::move(expression));
-    impl_->preprocessed_strings.push_back(preprocessed_expr);
+    const int id = static_cast<int>(expressions.size());
+    expressions.push_back(std::move(expression));
+    preprocessed_strings.push_back(text);
     if (calls_draw) {
-        impl_->drawing_expressions.insert(id);
+        drawing_expressions.insert(id);
     }
     return id;
 }

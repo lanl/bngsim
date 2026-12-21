@@ -3183,6 +3183,11 @@ int test_statement_forms_refused() {
         {"ExprTk's null statement", "1 + null"},
         {"ExprTk's variable declaration", "var x := 2; x"},
         {"ExprTk's assert statement", "assert(1 > 0)"},
+        {"ExprTk's const declaration", "const var x := 2; x"},
+        {"ExprTk's special function '$f00'", "$f00(1, 2, 3)"},
+        {"ExprTk's special function '$f00'", "1 + $f00(k, j, 2)"},
+        {"ExprTk's shift operator 'shl'", "shl(1, 2)"},
+        {"ExprTk's shift operator 'shr'", "shr(k, j)"},
         {"ExprTk's assignment ':='", "k := 5"},
         {"ExprTk's assignment ':='", "k : = 5"},
         {"ExprTk's assignment '+='", "k += 1"},
@@ -3229,6 +3234,61 @@ int test_statement_forms_refused() {
     CHECK(ev.preprocessed_expr(after) == "k * j", "the text kept under the id is its own");
     CHECK_CLOSE(ev.evaluate(after), 12.0, 0.0, "k * j");
     CHECK_CLOSE(ev.evaluate(before), 7.0, 0.0, "k + j");
+
+    // A refused event assignment that calls a draw leaves no mark on the id
+    // the next text takes.
+    {
+        bngsim::ExprTkEvaluator drawing;
+        bool threw = false;
+        try {
+            drawing.compile_event_assignment("distrib_uniform(0, 1);");
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        CHECK(threw, "a draw with a separator after it is refused");
+        CHECK(!drawing.draws(drawing.compile("1 + 1")), "the next text is no draw");
+    }
+
+    // A text that closes a bracket it did not open is not read in brackets,
+    // where `1) + (2` would be the sum (1) + (2): ExprTk refuses it as written.
+    // A bracket in a comment is none, so the count is ExprTk's lexer's.
+    for (const char *text : {"1) + (2", "1 /* ( */ ) + (2", "1 # (\n ) + (2", "1 // (\n ) + (2"}) {
+        std::string said;
+        try {
+            ev.compile(text);
+        } catch (const std::exception &e) {
+            said = e.what();
+        }
+        CHECK(said.find("ExprTk compilation failed") != std::string::npos,
+              std::string("ExprTk refuses a bracket closed and never opened, ") + text + ": " + said);
+    }
+
+    // One expression nested to the parser's depth limit is one statement: the
+    // bracket it is read in takes it a level past the limit, which is not a
+    // second statement. One level deeper ExprTk refuses it, as it did.
+    {
+        const auto nested = [](int depth) {
+            std::string text;
+            for (int i = 0; i < depth; ++i) {
+                text += "if(k>0,";
+            }
+            text += "1";
+            for (int i = 0; i < depth; ++i) {
+                text += ",0)";
+            }
+            return text;
+        };
+        const int deepest = ev.compile(nested(2046));
+        CHECK_CLOSE(ev.evaluate(deepest), 1.0, 0.0, "2046 nested if() read 1");
+        std::string said;
+        try {
+            ev.compile(nested(2047));
+        } catch (const std::exception &e) {
+            said = e.what();
+        }
+        CHECK(said.find("stack depth") != std::string::npos,
+              "one level deeper is ExprTk's own refusal: " + said);
+    }
 
     // What BNGL does write, and what ExprTk reads as one expression, compiles
     // as it did: brackets of each kind, the ternary, if() with its three
