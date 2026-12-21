@@ -3161,6 +3161,124 @@ int test_control_structures_refused() {
     return 0;
 }
 
+// Issue #2338: the statements of ExprTk's own language that no parser setting
+// turns off are refused by name, and so is more than one statement. Without
+// Python there is no printer to refuse them first, and ExprTk compiled every
+// one: `k := 5` wrote 5 into the model's k each time it was evaluated, and
+// `~{var v[4] := {1, 2, 3, 4}; v[n]}` read outside the vector.
+int test_statement_forms_refused() {
+    const char *const refused[][2] = {
+        {"ExprTk's multi-statement block '~'", "~{1; 2}"},
+        {"ExprTk's multi-statement block '~'", "~(1, 2)"},
+        {"ExprTk's multi-statement block '~'", "~{var x := 2; x}"},
+        {"ExprTk's multi-statement block '~'", "~{var v[4] := {1, 2, 3, 4}; v[k + 2]}"},
+        {"ExprTk's multi-switch '[*]'", "[*] { case 1 > 0 : 2; }"},
+        {"ExprTk's multi-switch '[*]'", "[ * ] { case 1 > 0 : 2; }"},
+        {"ExprTk's if statement", "if (1 > 0) 2; else 3;"},
+        {"ExprTk's if statement", "if (1 > 0) 2"},
+        {"ExprTk's if statement", "if ((1 > 0)) 2"},
+        {"ExprTk's if statement", "if (min(1, 2) > 0) 2"},
+        {"ExprTk's if statement", "2 + if (k > 0) 2"},
+        {"ExprTk's null statement", "null"},
+        {"ExprTk's null statement", "1 + null"},
+        {"ExprTk's variable declaration", "var x := 2; x"},
+        {"ExprTk's assert statement", "assert(1 > 0)"},
+        {"ExprTk's assignment ':='", "k := 5"},
+        {"ExprTk's assignment ':='", "k : = 5"},
+        {"ExprTk's assignment '+='", "k += 1"},
+        {"ExprTk's assignment '-='", "k -= 1"},
+        {"ExprTk's assignment '*='", "k *= 2"},
+        {"ExprTk's assignment '/='", "k /= 2"},
+        {"ExprTk's assignment '%='", "k %= 2"},
+        {"ExprTk's swap '<=>', an assignment", "k <=> j"},
+        {"ExprTk's swap, an assignment", "swap(k, j)"},
+        {"a statement separator ';'", "1; 2"},
+        {"a statement separator ';'", "1;"},
+        {"a statement separator ';'", "true ? 2 : 3;"},
+        {"is more than one statement to ExprTk", "(1)(2) true"},
+        {"is more than one statement to ExprTk", "1 if(1 > 0, 2, 3)"},
+    };
+    double k = 3.0;
+    double j = 4.0;
+    bngsim::ExprTkEvaluator ev;
+    ev.define_variable("k", &k);
+    ev.define_variable("j", &j);
+    const int before = ev.compile("k + j");
+    for (const auto &entry : refused) {
+        const std::string reason = entry[0];
+        const std::string text = entry[1];
+        bool threw = false;
+        std::string msg;
+        try {
+            ev.compile(text);
+        } catch (const std::exception &e) {
+            threw = true;
+            msg = e.what();
+        }
+        CHECK(threw, "refused: " + text);
+        CHECK(msg.find(reason) != std::string::npos, "the refusal of " + text + " names " + reason + ": " + msg);
+        CHECK(msg.find("'" + text + "'") != std::string::npos, "the refusal quotes the text as written: " + msg);
+    }
+    CHECK_CLOSE(k, 3.0, 0.0, "no refused text wrote k");
+    CHECK_CLOSE(j, 4.0, 0.0, "no refused text wrote j");
+
+    // A refused text leaves nothing behind: the next one takes the next id,
+    // and the text kept for it is its own.
+    const int after = ev.compile("k * j");
+    CHECK(after == before + 1, "a refused text takes no id");
+    CHECK(ev.preprocessed_expr(after) == "k * j", "the text kept under the id is its own");
+    CHECK_CLOSE(ev.evaluate(after), 12.0, 0.0, "k * j");
+    CHECK_CLOSE(ev.evaluate(before), 7.0, 0.0, "k + j");
+
+    // What BNGL does write, and what ExprTk reads as one expression, compiles
+    // as it did: brackets of each kind, the ternary, if() with its three
+    // arguments, the implicit products, a comment (whose text is not read).
+    const std::pair<const char *, double> accepted[] = {
+        {"{1}", 1.0},
+        {"[1]", 1.0},
+        {"1 > 0 ? 2 : 3", 2.0},
+        {"if(1 > 0, 2, 3)", 2.0},
+        {"if (1 > 0, 2, 3)", 2.0},
+        {"if((1 > 0), 2, 3)", 2.0},
+        {"if(min(1, 2) > 0, 2, 3)", 2.0},
+        {"if (1 > 0, 2, 3) 5", 10.0},
+        {"2 (3)", 6.0},
+        {"2 k", 6.0},
+        {"(k)(j)", 12.0},
+        {"1 <= 2", 1.0},
+        {"1 < = 2", 1.0},
+        {"k == 3", 1.0},
+        {"2 /* ; ~ null := */ + 1", 3.0},
+        {"2 # var x := 1;", 2.0},
+        {"2 // if (1) 2", 2.0},
+    };
+    for (const auto &entry : accepted) {
+        const int id = ev.compile(entry.first);
+        CHECK_CLOSE(ev.evaluate(id), entry.second, 0.0, std::string("still reads its value: ") + entry.first);
+    }
+
+    // A model's own name that is one of ExprTk's words is registered under
+    // another key, and reads as the name it is.
+    double var_value = 2.0;
+    double null_value = 5.0;
+    bngsim::ExprTkEvaluator named;
+    named.define_variable("var", &var_value);
+    named.define_variable("null", &null_value);
+    const int id = named.compile("var + null");
+    CHECK_CLOSE(named.evaluate(id), 7.0, 0.0, "a parameter named var and one named null");
+
+    // What ExprTk itself refuses, it still reports: the loop is named, not
+    // the declaration inside it.
+    std::string msg;
+    try {
+        ev.compile("for (var i := 0; i < 1; i += 1) { 1 }");
+    } catch (const std::exception &e) {
+        msg = e.what();
+    }
+    CHECK(msg.find("'for'") != std::string::npos, "ExprTk's own refusal comes first: " + msg);
+    return 0;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Issue #42 follow-up: surface a one-time warning when any custom function
 // registered with the expression evaluator returns nan/inf. The symptom in
@@ -3589,6 +3707,7 @@ int main() {
     RUN_TEST(test_u_constant_key_collision);
     RUN_TEST(test_word_against_empty_call_refused);
     RUN_TEST(test_control_structures_refused);
+    RUN_TEST(test_statement_forms_refused);
     RUN_TEST(test_distrib_draws_in_event_assignments);
 
     // Issue #42 follow-up: nan/inf return diagnostic for custom functions

@@ -705,6 +705,96 @@ std::string expr_compat::bracket_after_call_error(const std::string &expr,
            call + "*(...)'.";
 }
 
+std::string expr_compat::statement_form(const std::string &expr) {
+    using token = exprtk::lexer::token;
+    exprtk::lexer::generator lexer;
+    if (!lexer.process(expr)) {
+        return ""; // ExprTk reports what its lexer refuses
+    }
+    // As the parser's run_assemblies joins them, the two-token joins first.
+    exprtk::lexer::helper::operator_joiner two(2);
+    exprtk::lexer::helper::operator_joiner three(3);
+    two.process(lexer);
+    three.process(lexer);
+    const std::size_t n = lexer.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const token &t = lexer[i];
+        switch (t.type) {
+        case token::e_assign:
+        case token::e_addass:
+        case token::e_subass:
+        case token::e_mulass:
+        case token::e_divass:
+        case token::e_modass:
+            return "ExprTk's assignment '" + t.value + "'";
+        case token::e_swap:
+            return "ExprTk's swap '<=>', an assignment";
+        case token::e_eof:
+            return "a statement separator ';'";
+        case token::e_symbol:
+            break;
+        default:
+            continue;
+        }
+        const std::string &word = t.value;
+        if (word == "~") {
+            return "ExprTk's multi-statement block '~'";
+        }
+        if (word == "[*]") {
+            return "ExprTk's multi-switch '[*]'";
+        }
+        if (word == "null") {
+            return "ExprTk's null statement";
+        }
+        if (word == "var") {
+            return "ExprTk's variable declaration";
+        }
+        if (word == "const") {
+            return "ExprTk's const declaration";
+        }
+        if (word == "assert") {
+            return "ExprTk's assert statement";
+        }
+        if (word == "swap") {
+            return "ExprTk's swap, an assignment";
+        }
+        if (word == "else") {
+            return "ExprTk's if-else statement";
+        }
+        if (word != "if" || i + 1 >= n || lexer[i + 1].type != token::e_lbracket) {
+            continue;
+        }
+        // ExprTk's parse_conditional_statement: after `if (` and the condition,
+        // a ',' makes it the call and a ')' the statement. The condition ends
+        // at the first ',' or ')' outside any bracket it opens.
+        std::size_t depth = 0;
+        for (std::size_t j = i + 2; j < n; ++j) {
+            const token::token_type type = lexer[j].type;
+            if (type == token::e_lbracket || type == token::e_lsqrbracket ||
+                type == token::e_lcrlbracket) {
+                ++depth;
+            } else if (depth == 0 && type == token::e_comma) {
+                break;
+            } else if (depth == 0 && type == token::e_rbracket) {
+                return "ExprTk's if statement";
+            } else if (type == token::e_rbracket || type == token::e_rsqrbracket ||
+                       type == token::e_rcrlbracket) {
+                if (depth == 0) {
+                    break; // mismatched: ExprTk reports it
+                }
+                --depth;
+            }
+        }
+    }
+    return "";
+}
+
+std::string expr_compat::statement_form_error(const std::string &expr, const std::string &form) {
+    return "Expression '" + expr + "': " + form +
+           " is not part of a BNGL expression. ExprTk would run it as a statement of its own "
+           "language; BioNetGen rejects it as a syntax error.";
+}
+
 bool expr_compat::starts_a_word_at(const std::string &expr, std::size_t at) {
     if (at >= expr.size()) {
         return false;
@@ -2194,6 +2284,21 @@ struct ExprTkEvaluator::Impl {
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
 
+    // Whether ExprTk reads `text`, which it compiles, as one statement. In
+    // brackets it refuses a second one: text after a complete expression that
+    // no operator joins to it, such as `(1)(2) true` or `1 if(c, 2, 3)`, which
+    // read `true` and the if() alone. The closing bracket goes on a new line,
+    // out of the reach of a comment at the end of the text. The vendored NFsim
+    // shim's compileText() makes the same check.
+    bool is_one_statement(const std::string &text, bool with_draws) {
+        Expression whole;
+        whole.register_symbol_table(symbol_table);
+        if (with_draws) {
+            whole.register_symbol_table(draws());
+        }
+        return acquire_parser().compile("(" + text + "\n)", whole);
+    }
+
     // The names the printer reads, as this evaluator holds them now: a text
     // compiled before a name is registered reads it as no scalar, as it did
     // when the engine read the text itself.
@@ -2547,8 +2652,31 @@ int ExprTkEvaluator::compile(const std::string &expr) {
         throw std::runtime_error(expr_compat::bracket_after_call_error(expr, call));
     }
 
-    // Delegate to compile_preprocessed (which also caches the string)
-    return compile_preprocessed(preprocessed);
+    // Delegate to compile_preprocessed (which also caches the string). What
+    // ExprTk itself refuses, it reports there, as it did.
+    const int id = compile_preprocessed(preprocessed);
+
+    // Then what ExprTk compiles and BNGL has no form for, which the printer
+    // refuses where there is one: a statement of ExprTk's own, and more than
+    // one statement, of which ExprTk keeps the last one's value.
+    std::string refusal;
+    const std::string form = expr_compat::statement_form(preprocessed);
+    if (!form.empty()) {
+        refusal = expr_compat::statement_form_error(expr, form);
+    } else if (!impl_->is_one_statement(preprocessed, draws(id))) {
+        refusal = "Expression '" + expr +
+                  "' is more than one statement to ExprTk: some part of it follows a complete "
+                  "expression with no operator between them. ExprTk would keep only the last "
+                  "statement's value; BioNetGen rejects it as a syntax error. Write the "
+                  "missing operator.";
+    }
+    if (!refusal.empty()) {
+        impl_->expressions.pop_back();
+        impl_->preprocessed_strings.pop_back();
+        impl_->drawing_expressions.erase(id);
+        throw std::runtime_error(refusal);
+    }
+    return id;
 }
 
 int ExprTkEvaluator::compile_event_assignment(const std::string &expr) {

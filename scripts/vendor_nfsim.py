@@ -119,9 +119,12 @@ CARRY_QUEUE = (
             "registers through them too), mratio() (which upstream's shim lacks), rint() (GH "
             "#771), literals read with the locale-independent strtod and a subnormal literal "
             "respelled (GH #1013, #1235), a bracket after a call refused with the host's "
-            "message (GH #1415), and ExprTk's loops, switch and return turned off through the "
+            "message (GH #1415), ExprTk's loops, switch and return turned off through the "
             "host's disable_non_bngl_control_structures() (GH #1489: ExprTk 1e4a80b frees a "
-            "break or continue in a loop body twice). Upstream's copies (6347f13, 5a84aa3, "
+            "break or continue in a loop body twice), and the statements ExprTk has no setting "
+            "for (a ~ block, a [*] multi-switch, var, an assignment, null, assert, the "
+            "statement form of if) refused where the host's statement_form() names one (GH "
+            "#2338). Upstream's copies (6347f13, 5a84aa3, "
             "1a40608) go; its "
             "one-statement check (9e41755, RuleWorld/nfsim#155) is kept after the host's. On the "
             "9b00d42 base this was six carries (reserved-symbol-remap, mratio-builtin, "
@@ -131,7 +134,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "a96e7a21f67e8be043c41f7b54b2681c621f0636",
+                "commit": "8475fbb5a306c95fd3877fff5d49327e44b6994f",
                 "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source",
             },
         ],

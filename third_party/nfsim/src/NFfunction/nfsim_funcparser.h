@@ -345,6 +345,18 @@ private:
                 "or a ';'). ExprTk would keep only the last statement's value; "
                 "muParser refuses the expression. Write the missing operator.");
         }
+
+        // Then a statement of ExprTk's own that it compiles as one expression,
+        // and BNGL has no form for: a `~` block, a `[*]` multi-switch, a `var`
+        // declaration, an assignment, `null`, `assert`, the statement form of
+        // if. The host names it, reading the text with ExprTk's lexer, and
+        // refuses it in its own parsers with the same message (bngsim issue
+        // #2338). What ExprTk refuses, it has reported above, as before.
+        const std::string form = bngsim::expr_compat::statement_form(expr_string_);
+        if (!form.empty()) {
+            throw exception_type(
+                bngsim::expr_compat::statement_form_error(original_expr_string_, form));
+        }
     }
 
     void compile() {
