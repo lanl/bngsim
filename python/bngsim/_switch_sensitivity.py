@@ -3162,13 +3162,17 @@ def _step_edge_stop_times(
     return _memoized_stops(("step-edges", *_stop_memo_key(atom, scope, t_start, t_end)), resolve)
 
 
+# What a step function can be written with: a call of any name, or `%` and
+# `//`, which a parser may read as one. Text with none of them has no step.
+# The gap before the bracket is the expression parser's white space, which
+# counts a backspace.
+_MAY_HOLD_A_STEP = re.compile(r"[A-Za-z_]\w*[ \t\r\n\f\v\x08]*\(|%|//")
+
+
 def _resolve_step_edge_stop_times(
     atom: str, scope: SwitchConditionScope, t_start: float, t_end: float
 ) -> list[float] | None:
     """:func:`_step_edge_stop_times` without the memo, on an unwrapped atom."""
-    import sympy as sp
-    from sympy.core.function import AppliedUndef
-
     split = _relational_split_op(atom)
     if split is not None:
         lhs, op, rhs = split
@@ -3185,6 +3189,15 @@ def _resolve_step_edge_stop_times(
         text = _clock_symbol_sub(text, sym, _CLOCK_SOLVE_SYMBOL)
     if not _clock_free(text, scope.clock_symbols):
         return None  # a counter clock the caller did not rewrite
+    if not _MAY_HOLD_A_STEP.search(text):
+        # No call and no operator a step could come from: `time() - tau` has
+        # no edges to list, which is the answer below as well, `None`, reached
+        # there by parsing it with sympy. Every time threshold of a model is
+        # asked here on its first run, and the import was 0.4 s of that run.
+        return None
+
+    import sympy as sp
+    from sympy.core.function import AppliedUndef
 
     expr, dealias = _parse_clock_expr(_CEIL_CALL.sub("ceiling(", text))
     t = sp.Symbol(_CLOCK_SOLVE_SYMBOL)

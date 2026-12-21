@@ -34,6 +34,8 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -44,6 +46,8 @@ from bngsim._expr_c import NoCForm, to_c
 from bngsim._expr_tree import Call, ExpressionSyntaxError, Sym, parse, walk
 
 if TYPE_CHECKING:
+    from bngsim._expr_tree import Node
+
     # Import-time cycle: _switch_sensitivity imports this module. Only the
     # annotation needs the name, and `from __future__ import annotations` keeps
     # it a string at runtime, so the real import stays function-local (GH #68).
@@ -2931,6 +2935,79 @@ def _names_referenced_in_split(
 _DERIVED_BARE_NAME = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(\s*\()?")
 
 
+def _read_derived_expr(
+    expr: str,
+    primary_names: AbstractSet[str],
+    derived_names,
+    allow_no_reference: bool = False,
+) -> tuple[tuple[Node, list[str], dict[str, str]] | None, str | None]:
+    """The part of :func:`_prepare_derived_expr` that needs no SymPy: the
+    expression's tree, the parameters it names, and the name each goes by in
+    SymPy, or why it is declined.
+
+    Apart so that :func:`_plain_arithmetic_value`, which works a threshold's
+    value out without SymPy, reads an expression through the very steps the
+    preparation does, and declines what it declines: a name the preparation
+    reserves, two names on one alias. A second reading of its own would be the
+    twin that drifts (GH #108).
+
+    Returns ``((tree, referenced, sym_name_of), None)``, or ``(None, reason)``
+    with the reasons, and the ``(None, None)`` of an expression that names no
+    parameter, that :func:`_prepare_derived_expr` documents.
+    """
+    from bngsim._expr_sympy import _UnionSymbols, parse_for_sympy
+
+    # Parse through the one expression tree (issue #2047): handles implicit
+    # products, operator spellings, `%` as fmod, nested `if()`, and boolean
+    # coercions without string preprocessors or `parse_expr`. Avoid copying
+    # ``primary_names`` on every call (issue #2099).
+    derived_set = (
+        derived_names if isinstance(derived_names, (set, frozenset)) else set(derived_names)
+    )
+    diff_names = _UnionSymbols(primary_names, derived_set)
+    try:
+        tree = parse_for_sympy(expr, symbols=diff_names)
+    except ExpressionSyntaxError as exc:
+        if not allow_no_reference:
+            primary_set = (
+                primary_names
+                if isinstance(primary_names, (set, frozenset))
+                else frozenset(primary_names)
+            )
+            if not _names_referenced_in(expr, primary_set | derived_set):
+                return None, None
+        return None, f"{type(exc).__name__}: {exc}"
+
+    referenced = sorted(
+        {
+            n.name
+            for n in walk(tree)
+            if (isinstance(n, Sym) or (isinstance(n, Call) and not n.args))
+            and n.name in diff_names
+        }
+    )
+    if not referenced and not allow_no_reference:
+        return None, None  # names no parameter — a genuine zero, not a failure
+
+    # A parameter named like one of the reserved sympy names is refused so
+    # primary/derived role errors stay explicit.
+    if not _DERIVED_RESERVED_NAMES.isdisjoint(referenced):
+        kind = (
+            "a derived"
+            if any(
+                name not in primary_names for name in referenced if name in _DERIVED_RESERVED_NAMES
+            )
+            else "a primary"
+        )
+        return None, f"{kind} parameter shadows a sympy name"
+
+    sym_name_of = _sympy_symbol_alias_map(referenced)
+    if sym_name_of is None:
+        return None, "two parameters collide on the same sympy alias"
+
+    return (tree, referenced, sym_name_of), None
+
+
 def _prepare_derived_expr(
     expr: str,
     primary_names: AbstractSet[str],
@@ -2985,55 +3062,12 @@ def _prepare_derived_expr(
     """
     import sympy as sp
 
-    from bngsim._expr_sympy import _UnionSymbols, parse_for_sympy, to_sympy
+    from bngsim._expr_sympy import to_sympy
 
-    # Parse through the one expression tree (issue #2047): handles implicit
-    # products, operator spellings, `%` as fmod, nested `if()`, and boolean
-    # coercions without string preprocessors or `parse_expr`. Avoid copying
-    # ``primary_names`` on every call (issue #2099).
-    derived_set = (
-        derived_names if isinstance(derived_names, (set, frozenset)) else set(derived_names)
-    )
-    diff_names = _UnionSymbols(primary_names, derived_set)
-    try:
-        tree = parse_for_sympy(expr, symbols=diff_names)
-    except ExpressionSyntaxError as exc:
-        if not allow_no_reference:
-            primary_set = (
-                primary_names
-                if isinstance(primary_names, (set, frozenset))
-                else frozenset(primary_names)
-            )
-            if not _names_referenced_in(expr, primary_set | derived_set):
-                return None, None
-        return None, f"{type(exc).__name__}: {exc}"
-
-    referenced = sorted(
-        {
-            n.name
-            for n in walk(tree)
-            if (isinstance(n, Sym) or (isinstance(n, Call) and not n.args))
-            and n.name in diff_names
-        }
-    )
-    if not referenced and not allow_no_reference:
-        return None, None  # names no parameter — a genuine zero, not a failure
-
-    # A parameter named like one of the reserved sympy names is refused so
-    # primary/derived role errors stay explicit.
-    if not _DERIVED_RESERVED_NAMES.isdisjoint(referenced):
-        kind = (
-            "a derived"
-            if any(
-                name not in primary_names for name in referenced if name in _DERIVED_RESERVED_NAMES
-            )
-            else "a primary"
-        )
-        return None, f"{kind} parameter shadows a sympy name"
-
-    sym_name_of = _sympy_symbol_alias_map(referenced)
-    if sym_name_of is None:
-        return None, "two parameters collide on the same sympy alias"
+    read, reason = _read_derived_expr(expr, primary_names, derived_names, allow_no_reference)
+    if read is None:
+        return None, reason
+    tree, referenced, sym_name_of = read
 
     sym_map: dict[str, sp.Symbol] = {sym_name_of[p]: sp.Symbol(sym_name_of[p]) for p in referenced}
     try:
@@ -3806,6 +3840,169 @@ def _direct_derived_partials_numeric(
     return (out or None), None
 
 
+_DOUBLE_BITS = 53
+_SMALLEST_NORMAL = 2.2250738585072014e-308
+_EXACT_INTEGERS_BELOW = 2**52
+
+
+def _rounded_to_bits(q: Fraction, bits: int) -> Fraction:
+    """*q* rounded to *bits* significant binary digits, ties to even, with no
+    bound on the exponent: one arithmetic step of SymPy's floats."""
+    if q == 0:
+        return q
+    n, d = abs(q.numerator), q.denominator
+    shift = bits - (n.bit_length() - d.bit_length())
+    while True:
+        top, bottom = (n << shift, d) if shift >= 0 else (n, d << -shift)
+        m, r = divmod(top, bottom)
+        if m >= 1 << bits:
+            shift -= 1
+        elif m < 1 << (bits - 1):
+            shift += 1
+        else:
+            break
+    if 2 * r > bottom or (2 * r == bottom and m & 1):
+        m += 1
+    out = Fraction(m << -shift, 1) if shift < 0 else Fraction(m, 1 << shift)
+    return -out if q < 0 else out
+
+
+def _bits_sympy_reads(text: str) -> tuple[Fraction, int] | None:
+    """A decimal literal as SymPy's ``Float(text)`` holds it: the exact
+    decimal, and the bits it is rounded to. Fifteen digits or fewer are a
+    double's 53; each digit past that adds bits, and a whole number written
+    with an exponent counts the digits it expands to (``2e+175`` is 588 bits),
+    so a probe of 17 digits, ``599.9999999999999``, is not the double of that
+    text."""
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    digits = len(dec.as_tuple().digits)
+    if "." not in text and dec == dec.to_integral_value():
+        # The digits of the whole number it expands to, counted without
+        # writing them out: 1e4300 has more than Python will print.
+        digits = max(digits, dec.adjusted() + 1)
+    if digits > 400 or abs(dec.adjusted()) > 400:
+        return None
+    return Fraction(dec), max(1, int(round((max(15, digits) + 1) * 3.3219280948873626)))
+
+
+def _plain_arithmetic_value(
+    expr: str,
+    primary_names,
+    derived_names,
+    param_idx: dict,
+    param_values,
+) -> float | None:
+    """The value of *expr* where exact arithmetic of a few lines gives the very
+    number :func:`_derived_expr_value_numeric` gets from SymPy, and ``None``
+    anywhere else, which sends the caller on to SymPy.
+
+    The first ``run()`` of a model with a time threshold asked SymPy for
+    ``(20.0) - (tau)``: 0.4 to 0.8 s of import for one subtraction.
+
+    Taken here: a number, a parameter, either negated, and one ``+``, ``-`` or
+    ``*`` of two of those. SymPy holds a parameter's value as a 53-bit float
+    and a literal as :func:`_bits_sympy_reads` says, works one operation out at
+    the wider of the two and rounds it, then rounds to 53 bits. Both operands
+    at 53 bits, that is the machine's own operation; the two roundings are
+    done here in exact fractions so that a longer literal agrees as well.
+
+    Not taken: anything with a second operation (SymPy sums ``a - (b + c)`` as
+    three terms in an order of its own, so the last bit can differ from the
+    text's order), a division (SymPy multiplies by a rounded reciprocal), a
+    power, a call, the time, a name with no value here, whatever
+    :func:`_read_derived_expr` declines, a value that is not a float,
+    a whole number of more than 15 digits, a whole-number result of 2**52 or
+    more (SymPy rounds an integer by another rule there), and a result that is
+    not zero or a normal finite double.
+    """
+    from bngsim._expr_tree import Arith, Neg, Num
+
+    try:
+        read, _reason = _read_derived_expr(
+            expr, primary_names, derived_names, allow_no_reference=True
+        )
+    except Exception:
+        return None  # SymPy's path words the failure
+    if read is None:
+        # Declined before SymPy is asked: a name the preparation reserves, or
+        # `long` beside `_BNG_KW_long`, two names on one alias. A value given
+        # here would stand beside partials that are not there, and read as a
+        # threshold no parameter moves.
+        return None
+    tree, referenced, _aliases = read
+    known = set(referenced)
+
+    def atom(node) -> tuple[Fraction, int] | None:
+        """(value, bits); bits 0 for a whole number, which SymPy keeps exact."""
+        negated = isinstance(node, Neg)
+        if negated:
+            node = node.operand
+        if isinstance(node, Num):
+            text = node.text
+            if text.isdigit():
+                if len(text) > 15:
+                    return None
+                read: tuple[Fraction, int] | None = (Fraction(int(text)), 0)
+            else:
+                read = _bits_sympy_reads(text)
+                if read is not None:
+                    read = (_rounded_to_bits(*read), read[1])
+        elif isinstance(node, Sym):
+            name = node.name
+            # Not among the names the preparation found: SymPy's path words
+            # the unresolved symbol.
+            if name not in known or name not in param_idx:
+                return None
+            value = param_values[param_idx[name]]
+            # A float only: SymPy keeps a Python int whole, past 2**53 too.
+            if not isinstance(value, float):
+                return None
+            if value != value or value in (float("inf"), float("-inf")):
+                return None
+            read = (Fraction(value), _DOUBLE_BITS)
+        else:
+            return None
+        if read is None:
+            return None
+        return (-read[0], read[1]) if negated else read
+
+    if isinstance(tree, Arith) and tree.op in ("+", "-", "*"):
+        left, right = atom(tree.left), atom(tree.right)
+        if left is None or right is None:
+            return None
+        exact = (
+            left[0] + right[0]
+            if tree.op == "+"
+            else left[0] - right[0]
+            if tree.op == "-"
+            else left[0] * right[0]
+        )
+        bits = max(left[1], right[1])
+    else:
+        single = atom(tree)
+        if single is None:
+            return None
+        exact, bits = single
+    if bits == 0:
+        # Whole numbers only: exact, and a double as long as it is small.
+        return float(exact) if abs(exact) < _EXACT_INTEGERS_BELOW else None
+    rounded = _rounded_to_bits(_rounded_to_bits(exact, bits), _DOUBLE_BITS)
+    if rounded == 0:
+        return 0.0  # SymPy's zero has no sign
+    try:
+        value = float(rounded)
+    except OverflowError:
+        return None
+    if not (_SMALLEST_NORMAL <= abs(value) < float("inf")):
+        return None
+    return value
+
+
 def _derived_expr_value_numeric(
     expr: str,
     primary_names: set[str],
@@ -3848,6 +4045,10 @@ def _derived_expr_value_numeric(
     :func:`bngsim._switch_sensitivity._threshold_is_non_real`). Off by default,
     so the ``float | None`` contract the other callers read is unchanged.
     """
+    plain = _plain_arithmetic_value(expr, primary_names, derived_names, param_idx, param_values)
+    if plain is not None:
+        return plain
+
     try:
         import sympy  # noqa: F401
     except ImportError:  # pragma: no cover - sympy is a hard dep of codegen

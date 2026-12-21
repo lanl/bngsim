@@ -194,10 +194,18 @@ class TestIssue108TheAliasingRule:
         one preparation sequence, so a fix to it cannot land on one twin and miss
         the others (that is #53/#56, #69, PR #71 and #105, four times over)."""
         wide_sites = _call_sites({"_sympy_symbol_alias_map"})
-        assert wide_sites == {("_codegen", "_prepare_derived_expr")}, (
+        # The map is built in the preparation's reading step, which the
+        # preparation and the SymPy-free threshold value both go through
+        # (issue #2228): still one place.
+        assert wide_sites == {("_codegen", "_read_derived_expr")}, (
             "the keyword+C-reserved alias map is reached from more than one place "
             f"({sorted(wide_sites)}); route the new site through _prepare_derived_expr instead"
         )
+        readers = _call_sites({"_read_derived_expr"})
+        assert readers == {
+            ("_codegen", "_prepare_derived_expr"),
+            ("_codegen", "_plain_arithmetic_value"),
+        }, f"the reading step has a caller this rule does not know: {sorted(readers)}"
 
     def test_the_narrow_sites_never_print_through_ccode(self):
         """The other half of the rule: keyword-only aliasing is safe exactly
