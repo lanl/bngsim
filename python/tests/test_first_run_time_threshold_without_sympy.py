@@ -293,6 +293,32 @@ def test_the_first_run_of_the_issues_model_does_not_import_sympy():
     assert float(s2) == pytest.approx(10.0 - 10.0 * math.exp(-0.05 * 20 - 0.5 * 80), rel=1e-5)
 
 
+def test_a_call_free_atom_is_known_to_hold_no_step_without_sympy():
+    # `time() > tau` is also asked for its floor steps, of which it has none:
+    # known without parsing it. (The corpus's models reach this from run();
+    # here it is called directly, in a process that has not imported SymPy.)
+    pytest.importorskip("antimony")
+    body = """
+        import sys, warnings
+        warnings.simplefilter("ignore")
+        import bngsim, bngsim._switch_sensitivity as SW
+        core = bngsim.Model.from_antimony_string(sys.argv[1])._core
+        scope = SW.switch_condition_scope(core, core.functional_jacobian_context())
+        before = "sympy" in sys.modules
+        got = SW._resolve_step_edge_stop_times("time() > tau", scope, 0.0, 100.0)
+        print(before, got, "sympy" in sys.modules)
+    """
+    out = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(body), textwrap.dedent(MODEL)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-3:] == ["False", "None", "False"]
+
+
 def test_a_threshold_sympy_must_read_still_gets_it():
     pytest.importorskip("antimony")
     # tau/2 + shift is a division and a second operation: left to SymPy, and
