@@ -13598,19 +13598,25 @@ def _threshold_scope(scope: SwitchConditionScope, ctx) -> ThresholdScope:
     # `f(` anywhere means a call — a rule over floor()/if() is not arithmetic
     # over parameters, and its derivative is not a constant.
     call = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_]\w*\s*\(")
+    # What each rule still waits on, read once: the names in its body that are
+    # neither a derived expression nor a parameter no rule binds. A name that
+    # is a *parameter* is fine only when it is not itself an unresolved rule:
+    # otherwise the flattening would stop on it. None of this changes from
+    # pass to pass; only `resolvable` does. (Rebuilt on every pass for every
+    # rule, the sets were most of a sensitivity run on a model with 442 rules.)
+    settled = set(exprs) | (set(scope.param_idx) - set(rule_bound))
+    waits_on = {
+        name: {m.group(0) for m in _IDENTIFIER.finditer(body)} - settled
+        for name, body in rule_bound.items()
+        if not call.search(body)
+    }
     resolvable: dict[str, str] = {}
     for _ in range(len(rule_bound) + 1):
         grew = False
-        for name, body in rule_bound.items():
-            if name in resolvable or call.search(body):
+        for name, waiting in waits_on.items():
+            if name in resolvable or not waiting <= resolvable.keys():
                 continue
-            idents = {m.group(0) for m in _IDENTIFIER.finditer(body)}
-            unknown = idents - set(exprs) - set(resolvable)
-            # A name that is a *parameter* is fine only when it is not itself an
-            # unresolved rule: otherwise the flattening would stop on it.
-            if unknown - (set(scope.param_idx) - set(rule_bound)):
-                continue
-            resolvable[name] = body
+            resolvable[name] = rule_bound[name]
             grew = True
         if not grew:
             break
