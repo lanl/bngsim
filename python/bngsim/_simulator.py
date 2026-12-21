@@ -3097,7 +3097,9 @@ class Simulator:
             "plain runs."
         )
 
-    def _apply_event_time_sens(self, opts, core, t_start, t_end, param_names=None) -> None:
+    def _apply_event_time_sens(
+        self, opts, core, t_start, t_end, param_names=None, *, carried: bool = False
+    ) -> None:
         """Inject each event's ``∂t*/∂p`` (issue #49).
 
         An event whose trigger thresholds a fitted constant — ``time >= T0``
@@ -3119,7 +3121,9 @@ class Simulator:
         from bngsim._switch_sensitivity import compute_event_time_sens
 
         try:
-            res = compute_event_time_sens(core, names, float(t_start), float(t_end))
+            res = compute_event_time_sens(
+                core, names, float(t_start), float(t_end), carried=carried
+            )
         except Exception as e:  # pragma: no cover - defensive
             # The guard above already refused anything whose ∂t*/∂p is needed
             # but unavailable, so reaching here means detection worked once and
@@ -3132,6 +3136,26 @@ class Simulator:
                 e,
             )
             return
+        if res.at_start:
+            from ._switch_table import ModelText
+
+            ids = [ev.id for ev in ModelText.of(core).events]
+            params = sorted({p for ps in res.at_start.values() for p in ps})
+            events = ", ".join(
+                repr((ids[ei] if ei < len(ids) else "") or f"event {ei}")
+                for ei in sorted(res.at_start)
+            )
+            raise SensitivityRefusedForParametersError(
+                f"Forward sensitivity is refused for {', '.join(params)}: the trigger of event "
+                f"{events} crosses its threshold at the run's start, t={float(t_start)!r}, and "
+                f"{'these parameters move' if len(params) > 1 else 'this parameter moves'} "
+                "that crossing. Moved later, the event fires later; moved earlier, the "
+                "trigger starts past its threshold, where the event fires at the start or "
+                "not at all. The time it fires has no derivative there. Start the run "
+                "before or after the crossing, or drop these parameters.",
+                code="sens.refused_for_parameters",
+                details={"parameters": params, "t": float(t_start)},
+            )
         if res.records:
             logger.info(
                 "Event-time forward sensitivity: %d event(s) with a moving crossing",
@@ -7430,7 +7454,13 @@ class Simulator:
                         # double-count to guard against here either: an `ic`
                         # axis across a carry boundary is refused outright.
                         ic_seed = None
-                    self._apply_event_time_sens(opts, self._model._core, t_start, t_end)
+                    self._apply_event_time_sens(
+                        opts,
+                        self._model._core,
+                        t_start,
+                        t_end,
+                        carried=bool(carry_sensitivities),
+                    )
                 if self._sensitivity_ic:
                     opts.set_sensitivity_ic(self._sensitivity_ic)
                 if self._sensitivity_params or self._sensitivity_ic:

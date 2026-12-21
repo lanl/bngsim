@@ -13648,6 +13648,12 @@ class EventTimeSensResult(NamedTuple):
     # to ``t_rule``'s address, never to ``t_first``'s) — so this closes the same
     # hole for the wider notion of "threshold" issue #49 introduced.
     blocked: dict[int, str]
+    # event_idx0 → the requested parameters that move a rising edge that is
+    # the run's start itself. Moved later, the event fires later; moved
+    # earlier, the trigger starts past its threshold, where the event fires at
+    # the start or not at all: the fire has no derivative in them there, and
+    # the run refuses them.
+    at_start: dict[int, list[str]] = {}
 
 
 def compute_event_time_sens(
@@ -13655,8 +13661,13 @@ def compute_event_time_sens(
     sens_param_names,
     t_start: float,
     t_end: float,
+    *,
+    carried: bool = False,
 ) -> EventTimeSensResult:
     """Event-time sensitivities ``∂t*/∂p`` for time-triggered events (issue #49).
+
+    *carried* says the run continues an earlier one with its columns
+    (``run(carry_sensitivities=True)``): see ``at_start``.
 
     A switch time encoded as an SBML **event** — ``time >= T0`` firing
     ``on := 1``, with the rate laws reading ``on`` — is the same modelling
@@ -13715,6 +13726,7 @@ def compute_event_time_sens(
     compensated: list[int] = []
     reasons: dict[int, str] = {}
     blocked: dict[int, str] = {}
+    at_start: dict[int, list[str]] = {}
 
     for ei in range(min(n_events, len(triggers))):
         trigger = triggers[ei] or ""
@@ -13742,17 +13754,32 @@ def compute_event_time_sens(
         if analysis is None:
             continue  # no rising edge at all (or none inside the window)
         t_star, partials = analysis
-        if not (t_start < t_star <= t_end):
-            # The event either already fired at (or before) t_start — where its
-            # firing time is pinned to the run's own start and does not move —
-            # or never fires in this run. Either way there is no jump to make,
-            # and ∂t*/∂p is correctly absent rather than merely unknown.
-            continue
         dtstar, moved = _dtstar_columns(partials, col_of, len(names))
+        if t_star == t_start and moved:
+            # The rising edge is the run's start itself, and a requested
+            # parameter moves it. (Read as an event that had fired before the
+            # run, its columns came back without the fire's shift: +8.15 for
+            # the -8.15 of an edge just after the start, beside a jump.)
+            if carried:
+                # The run before this one ended on the edge and carries its
+                # columns, so the edge is inside the two runs together and the
+                # fire has its derivative: the shift, for a fire just after
+                # the start (`time > tau`). One that fired at the end of the
+                # run before (`time >= tau`) does not fire again, and reads
+                # no record.
+                records.append((ei, dtstar))
+            else:
+                at_start[ei] = [n for n, d in zip(names, dtstar, strict=True) if d != 0.0]
+            continue
+        if not (t_start < t_star <= t_end):
+            # The event either fired before t_start or never fires in this
+            # run. Either way there is no jump to make, and ∂t*/∂p is
+            # correctly absent rather than merely unknown.
+            continue
         if moved:
             records.append((ei, dtstar))
 
-    return EventTimeSensResult(records, compensated, reasons, blocked)
+    return EventTimeSensResult(records, compensated, reasons, blocked, at_start)
 
 
 def _analyze_event_trigger(
