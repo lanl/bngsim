@@ -101,6 +101,7 @@ _CARRIED_SHARED = (
     "_loaded_attachment",
     "_maybe_pinned",
     "_last_run_end",
+    "_last_run_reached",
     "_source_text",
     "_edits",
     "_sbml_record",
@@ -1948,6 +1949,7 @@ class HeldEngine:
         self._carry_params()
         dst.copy_run_state_from(src)
         self.model._last_run_end = self.source._last_run_end
+        self.model._last_run_reached = self.source._last_run_reached
         self.model._conc_set = _copied(self.source._conc_set)
         self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
         # Where the event stream of a model that draws goes on from (issue
@@ -2044,6 +2046,7 @@ class HeldEngine:
         """Leave the model given where the run left the held copy."""
         self.source._core.copy_run_state_from(self.model._core)
         self.source._last_run_end = self.model._last_run_end
+        self.source._last_run_reached = self.model._last_run_reached
         self.source._conc_set = _copied(self.model._conc_set)
         self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
         self.source._event_seed_next = self.model._event_seed_next

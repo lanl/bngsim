@@ -206,6 +206,7 @@ class Model:
         "_loaded_params",
         "_loaded_state",
         "_last_run_end",
+        "_last_run_reached",
         "_source",
         "_source_text",
         "_edits",
@@ -254,6 +255,12 @@ class Model:
         # set back, which run() warns of (LiveStartWarning). None until a run
         # writes back.
         self._last_run_end: tuple[float, np.ndarray, object] | None = None
+        # The time the last run integrated to, with the state it left there
+        # (`_last_run_end`'s): not moved by Simulator.set_time, which says
+        # where the state is from here on, not where the run reached it. A
+        # sensitivity run that carries that run's columns crosses a trigger on
+        # its own start only where this is that start.
+        self._last_run_reached: tuple[float, np.ndarray] | None = None
         # Issue #1705: where the model came from, ``{"format", "path",
         # "sha256", ...}`` as the loader recorded it (_record_source), or None
         # for a model built in Python (ModelBuilder, build_model_from_parsed, a
@@ -1944,6 +1951,7 @@ class Model:
         # from another time continues that run as the original's would. Shared,
         # not copied: the vector is read-only, and the record is only replaced.
         m._last_run_end = self._last_run_end
+        m._last_run_reached = self._last_run_reached
         # A clone continues the original's event stream (issue #2351).
         m._event_seed_next = getattr(self, "_event_seed_next", None)
         # A copy all the way down: a BioModels listing is a list of dicts.

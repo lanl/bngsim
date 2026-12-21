@@ -13649,13 +13649,15 @@ class EventTimeSensResult(NamedTuple):
     # hole for the wider notion of "threshold" issue #49 introduced.
     blocked: dict[int, str]
     # event_idx0 → what moves a rising edge that is the run's start itself:
-    # the requested parameters its threshold moves with, and the counter
-    # clocks (species, 0-based) it is read on, whose starting value moves it
-    # as much. Moved later, the event fires later; moved earlier, the trigger
-    # starts past its threshold, where the event fires at the start or not at
-    # all: the fire has no derivative in a column that moves the edge, and the
-    # run refuses each (``Simulator._apply_event_time_sens``).
-    at_start: dict[int, tuple[list[str], list[int]]]
+    # ∂t*/∂p of its threshold in each requested parameter that has one, the
+    # counter clocks (species, 0-based) it is read on, whose starting value
+    # moves it as much the other way, and whether the trigger is true at that
+    # one instant and no other (`T >= tau && T <= 10` at tau = 10). Moved
+    # later, the event fires later; moved earlier, the trigger starts past its
+    # threshold, where the event fires at the start or not at all: the fire
+    # has no derivative in a column that moves the edge, and the run refuses
+    # each (``Simulator._columns_on_a_start_crossing``).
+    at_start: dict[int, tuple[dict[str, float], list[int], bool]]
 
 
 def compute_event_time_sens(
@@ -13728,7 +13730,7 @@ def compute_event_time_sens(
     compensated: list[int] = []
     reasons: dict[int, str] = {}
     blocked: dict[int, str] = {}
-    at_start: dict[int, tuple[list[str], list[int]]] = {}
+    at_start: dict[int, tuple[dict[str, float], list[int], bool]] = {}
 
     for ei in range(min(n_events, len(triggers))):
         trigger = triggers[ei] or ""
@@ -13759,18 +13761,29 @@ def compute_event_time_sens(
         t_star, partials = analysis
         dtstar, moved = _dtstar_columns(partials, col_of, len(names))
         edge_clocks = sorted(edge.get("clocks", ()))
-        if t_star == t_start and not edge.get("closes_on_it") and (moved or edge_clocks):
+        closes = bool(edge.get("closes_on_it"))
+        instant = bool(edge.get("instant"))
+        if t_star == t_start and (moved or edge_clocks) and (not closes or instant):
             # The rising edge is the run's start itself, and a requested
             # parameter moves it, or a counter's starting value can. (Read as
             # an event that had fired before the run, its columns came back
             # without the fire's shift: +8.15 for the -8.15 of an edge just
             # after the start, beside a jump.) Not an edge the trigger's upper
             # bound closes on the same instant, `time > tau && time < 10` at
-            # tau = 10: that event fires on neither side, and its 0 is right.
+            # tau = 10: that event fires on neither side of tau, and its 0 is
+            # right. Where the trigger is true at that instant alone, the
+            # threshold's column is still a right 0 (lowered, the trigger
+            # starts true; raised, it is never true), but a counter's start
+            # moves both bounds together, and the event fires on one side.
             if not carried:
-                movers = [n for n, d in zip(names, dtstar, strict=True) if d != 0.0]
-                at_start[ei] = (movers, edge_clocks)
-            elif moved:
+                movers = (
+                    {}
+                    if closes
+                    else {n: d for n, d in zip(names, dtstar, strict=True) if d != 0.0}
+                )
+                if movers or edge_clocks:
+                    at_start[ei] = (movers, edge_clocks, closes)
+            elif moved and not closes:
                 # The run before this one ended on the edge and carries its
                 # columns, so the edge is inside the two runs together and the
                 # fire has its derivative: the shift, for a fire just after
@@ -13805,9 +13818,10 @@ def _analyze_event_trigger(
 
     Where *edge* is given and an edge is returned, it is told two more things
     of it: ``clocks``, the counter clocks (species, 0-based) the atoms that
-    set the edge are read on, and ``closes_on_it``, whether an upper bound of
-    the trigger is that same instant (the trigger is true at one instant at
-    most, and at none once either moves).
+    set the edge are read on; ``closes_on_it``, whether an upper bound of the
+    trigger is that same instant (the trigger is true at one instant at most);
+    and ``instant``, whether it is true at that instant, each bound there
+    written with ``>=`` or ``<=``.
 
     Returns ``(t_star, {name: ∂threshold/∂name})`` when the trigger is a
     conjunction of clock thresholds with a well-defined false→true edge,
@@ -13863,7 +13877,9 @@ def _analyze_event_trigger(
     # compare two atoms on the primaries alone (issue #475).
     lower: list[tuple[float, dict[str, float], dict[str, float]]] = []
     lower_clocks: list[int] = []  # each lower atom's counter clock, -1 for the time
+    lower_closed: list[bool] = []  # whether each lower atom holds on its threshold
     upper: list[float] = []
+    upper_closed: list[bool] = []
     for atom in _split_logical_atoms(expr):
         split = _clock_threshold_split_oriented(atom, clock_symbols)
         if split is None:
@@ -13914,6 +13930,7 @@ def _analyze_event_trigger(
             t_atom = t_start + (value - clock_now)
         if kind == "upper":
             upper.append(t_atom)
+            upper_closed.append("=" in atom)
             continue
         wanted = {n for n in own_names if n in thresholds.exprs}
         walked = _derived_expr_partials_numeric(
@@ -13929,6 +13946,7 @@ def _analyze_event_trigger(
         own = {n: v for n, v in walked.items() if n in wanted}
         lower.append((t_atom, partials, own))
         lower_clocks.append(clock_idx0)
+        lower_closed.append("=" in atom)
 
     if not lower:
         # `time <= toff` alone: true from t_start, so the event fires at the
@@ -13952,6 +13970,11 @@ def _analyze_event_trigger(
             c for (t, _p, _o), c in zip(lower, lower_clocks, strict=True) if t == t_star and c >= 0
         }
         edge["closes_on_it"] = bool(upper) and t_star == min(upper)
+        edge["instant"] = (
+            edge["closes_on_it"]
+            and all(c for (t, _p, _o), c in zip(lower, lower_closed, strict=True) if t == t_star)
+            and all(c for t, c in zip(upper, upper_closed, strict=True) if t == t_star)
+        )
     return t_star, {**winners[0][0], **winners[0][1]}
 
 

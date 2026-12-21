@@ -3107,6 +3107,8 @@ class Simulator:
         *,
         carried: bool = False,
         engine_refuses: bool = False,
+        model: Model | None = None,
+        ic_names: Sequence[str] | None = None,
     ) -> None:
         """Inject each event's ``∂t*/∂p`` (issue #49).
 
@@ -3124,7 +3126,7 @@ class Simulator:
         at ``t*``) and ``∂f/∂T0`` is genuinely zero without help.
         """
         names = list(param_names) if param_names is not None else list(self._sensitivity_params)
-        ic_names = list(self._sensitivity_ic or ())
+        ic_names = list(self._sensitivity_ic or ()) if ic_names is None else list(ic_names)
         if not (names or ic_names) or core.n_events <= 0:
             return
         from bngsim._switch_sensitivity import compute_event_time_sens
@@ -3151,7 +3153,9 @@ class Simulator:
         refused = (
             {}
             if engine_refuses
-            else self._columns_on_a_start_crossing(core, res.at_start, names, ic_names)
+            else self._columns_on_a_start_crossing(
+                self._model if model is None else model, res.at_start, names, ic_names
+            )
         )
         if refused:
             from ._switch_table import ModelText
@@ -3192,36 +3196,56 @@ class Simulator:
         together. A carried run started elsewhere (equilibrate to 400, then
         measure from 0) has the crossing on its own start, as a first run
         has."""
+        reached = self._model._last_run_reached
         end = self._model._last_run_end
-        return bool(carry_sensitivities) and end is not None and float(end[0]) == float(t_start)
+        # The state that run left, where it left it: set_time moves the first
+        # record's time and not the second's, and a run of another Simulator,
+        # or a scan's restore, replaces the first's state.
+        return (
+            bool(carry_sensitivities)
+            and reached is not None
+            and end is not None
+            and reached[1] is end[1]
+            and float(reached[0]) == float(t_start)
+        )
 
     def _columns_on_a_start_crossing(
-        self, core, at_start: dict, names: list[str], ic_names: list[str]
+        self, model: Model, at_start: dict, names: list[str], ic_names: list[str]
     ) -> dict[int, tuple[list[str], list[str]]]:
         """Per event whose trigger's rising edge is the run's start
         (``EventTimeSensResult.at_start``), the requested columns that move
         it: the parameters its threshold moves with, the parameters that set
         the starting value of a counter clock it is read on, and that clock's
-        own initial-value column. Empty where none does."""
+        own initial-value column. Empty where none does.
+
+        A crossing on a counter is at ``t_start + threshold - start``, so a
+        parameter moves it by its threshold's partial less the one the run
+        seeds the counter's start with (``Model._ic_sensitivity_triples``, the
+        seed in force: a counter set with ``set_concentration`` no longer
+        follows the parameter it was written with, and a declared row does).
+        One that moves both alike, ``T = tau`` under ``at (T > tau)``, moves
+        nothing."""
         if not at_start:
             return {}
-        seeded: dict[int, set[str]] = {}
-        if names and any(clocks for _movers, clocks in at_start.values()):
-            from bngsim._codegen import compute_ic_param_sens_seed
-
-            pnames = list(core.param_names)
-            for sp, p, coeff in compute_ic_param_sens_seed(core):
-                if coeff != 0.0 and 0 <= p < len(pnames):
-                    seeded.setdefault(sp, set()).add(pnames[p])
-        species = list(core.species_names)
+        seeded: dict[int, dict[str, float]] = {}
+        if names and any(entry[1] for entry in at_start.values()):
+            pnames = list(model.param_names)
+            for sp, p, coeff in model._ic_sensitivity_triples()[0]:
+                if coeff != 0.0 and 0 <= p < len(pnames) and pnames[p] in names:
+                    row = seeded.setdefault(sp, {})
+                    row[pnames[p]] = row.get(pnames[p], 0.0) + float(coeff)
+        species = list(model.species_names)
         out: dict[int, tuple[list[str], list[str]]] = {}
-        for ei, (movers, clocks) in at_start.items():
-            params = set(movers)
-            ics = []
-            for c in clocks:
-                params |= seeded.get(c, set()) & set(names)
-                if species[c] in ic_names:
-                    ics.append(species[c])
+        for ei, (movers, clocks, closes) in at_start.items():
+            ics = [species[c] for c in clocks if species[c] in ic_names]
+            if len(clocks) == 1 and not closes:
+                start = seeded.get(clocks[0], {})
+                net = {n: movers.get(n, 0.0) - start.get(n, 0.0) for n in {*movers, *start}}
+                params = {n for n, d in net.items() if d != 0.0}
+            else:
+                params = set(movers)
+                for c in clocks:
+                    params |= set(seeded.get(c, {}))
             if params or ics:
                 out[ei] = (sorted(params), ics)
         return out
@@ -7776,6 +7800,7 @@ class Simulator:
                 end_state = np.ascontiguousarray(self._model._core.get_state(), dtype="<f8")
                 end_state.setflags(write=False)  # shared by clones, never written
                 self._model._last_run_end = (self._current_time, end_state, self._clock_token)
+                self._model._last_run_reached = (self._current_time, end_state)
                 if self._ode_jacobian_fell_back:
                     # This run fell back, or continued one that did: a run_until
                     # step from exactly here keeps FD (issue #1722).
@@ -9544,6 +9569,7 @@ class Simulator:
         # ...and so is the record of the run that left the state (issue #1701),
         # so a run after the scan is compared with the run before it.
         invocation_run_end = self._model._last_run_end
+        invocation_run_reached = self._model._last_run_reached
         invocation_event_seed = getattr(self._model, "_event_seed_next", None)
 
         # Issue #196 — freeze the absolute tolerance at the invocation state,
@@ -9801,6 +9827,7 @@ class Simulator:
             self._model._conc_set = None if invocation_held is None else dict(invocation_held)
             self._current_time = invocation_time
             self._model._last_run_end = invocation_run_end
+            self._model._last_run_reached = invocation_run_reached
             self._model._event_seed_next = invocation_event_seed
             self._restore_carryover_state(invocation_sens)
             self._recreate_interactive_sim()
@@ -10017,7 +10044,14 @@ class Simulator:
                     # param-dependent coefficient, so it must track set_params.
                     # That is also why each row's Result carries its OWN matrix.
                     row_ic_seed = self._apply_ic_param_sens_seed(opts, clone)
-                    self._apply_event_time_sens(opts, clone._core, t_span[0], t_span[1])
+                    self._apply_event_time_sens(
+                        opts, clone._core, t_span[0], t_span[1], model=clone
+                    )
+                elif self._sensitivity_ic:
+                    # An initial-value column moves a counter clock's crossing.
+                    self._apply_event_time_sens(
+                        opts, clone._core, t_span[0], t_span[1], model=clone
+                    )
                 if self._sensitivity_ic:
                     opts.set_sensitivity_ic(self._sensitivity_ic)
                 if self._sensitivity_params or self._sensitivity_ic:
@@ -10998,7 +11032,10 @@ class Simulator:
         self._apply_switch_time_sens(
             opts, clone._core, t_span[0], t_span[1], sens_params, model=clone
         )
-        self._apply_event_time_sens(opts, clone._core, t_span[0], t_span[1], sens_params)
+        # A chunk has parameter columns only.
+        self._apply_event_time_sens(
+            opts, clone._core, t_span[0], t_span[1], sens_params, model=clone, ic_names=()
+        )
         self._apply_state_switch_sens(opts, clone._core, clone, covered, t_span[0])
         opts.set_sensitivity_method(self._sensitivity_method)
 

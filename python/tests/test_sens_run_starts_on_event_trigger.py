@@ -285,6 +285,107 @@ def test_a_continued_run_without_the_carry_keeps_the_engines_refusal():
     assert not isinstance(info.value, SensitivityRefusedForParametersError)
 
 
+def test_set_time_does_not_make_a_run_a_continuation():
+    # 0 -> 50, the clock set to 10, then 10 -> 15 with the columns carried:
+    # set_time says where the state is from here on, not that the run reached
+    # the crossing. It returned -12163 beside the jump.
+    sim = bngsim.Simulator(_model(), method="ode", sensitivity_params=["tau"])
+    sim.run(t_span=(0.0, 50.0), n_points=2, **TOL)
+    sim.set_time(10.0)
+    with pytest.raises(SensitivityRefusedForParametersError):
+        sim.run(t_span=(10.0, 15.0), n_points=2, carry_sensitivities=True, **TOL)
+
+
+def test_another_simulator_of_the_model_continues_the_run():
+    model = _model()
+    first = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
+    first.run(t_span=(0.0, 10.0), n_points=2, **TOL)
+    second = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
+    r = second.run(t_span=(10.0, 15.0), n_points=2, carry_sensitivities=True, **TOL)
+    assert r.sensitivities[-1, 0, 0] == pytest.approx(G * math.e * (1.0 - K * TAU), rel=1e-7)
+
+
+def test_a_batch_row_refuses_a_counter_clocks_initial_value_column():
+    sim = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(CLOCK), method="ode", sensitivity_ic=["T"]
+    )
+    with pytest.raises(SensitivityRefusedForParametersError, match="the initial value of T"):
+        sim.run_batch(t_span=(10.0, 15.0), n_points=2, params=[{"g": 3.0}], **TOL)
+
+
+def _clock_model(trigger: str) -> bngsim.Model:
+    return bngsim.Model.from_antimony_string(CLOCK.replace("T > tau", trigger))
+
+
+def test_a_counter_clock_true_at_one_instant_is_moved_by_its_start():
+    # T >= tau && T <= 10 with T0 = tau = 10 is true where the run starts and
+    # at no other time. T0 lowered by 1e-6 puts that instant just after the
+    # start, and the event fires; raised, T is past it. tau's column is a
+    # right 0: lowered, the trigger starts true; raised, it is never true.
+    trigger = "T >= tau && T <= 10"
+
+    def end(t0_value):
+        model = _clock_model(trigger)
+        model.set_param("T0", t0_value)
+        model.reset()
+        r = bngsim.Simulator(model, method="ode").run(sample_times=[10.0, 15.0], **TOL)
+        return float(r.species[-1, 0])
+
+    assert end(10.0 - 1e-6) == pytest.approx((0.5 + G * TAU) * math.e, rel=1e-5)
+    assert end(10.0 + 1e-6) == pytest.approx(math.e, rel=1e-7)
+    with pytest.raises(SensitivityRefusedForParametersError) as info:
+        _run(_clock_model(trigger), ["T0"])
+    assert info.value.details["parameters"] == ["T0"]
+    assert _run(_clock_model(trigger), ["tau"]).sensitivities[-1, 0, 0] == 0.0
+    # With a strict bound it is true at no time on either side of either.
+    for param in ("T0", "tau"):
+        r = _run(_clock_model("T > tau && T < 10"), [param])
+        assert r.species[-1, 0] == pytest.approx(math.e, rel=1e-7)
+        assert r.sensitivities[-1, 0, 0] == 0.0
+
+
+def test_a_counter_set_since_no_longer_follows_its_parameter():
+    # T written as T0, then set to 10 with T0 = 5: T0 moves nothing now, and
+    # its column is the 0 the run seeds it with.
+    model = bngsim.Model.from_antimony_string(CLOCK)
+    model.set_param("T0", 5.0)
+    model.reset()
+    model.set_concentration("T", 10.0)
+    r = _run(model, ["T0", "g"])
+    assert r.sensitivities[-1, 0, 0] == 0.0
+    assert r.sensitivities[-1, 0, 1] == pytest.approx(TAU * math.e, rel=1e-7)
+
+
+def test_a_declared_row_for_the_counter_is_refused():
+    model = bngsim.Model.from_antimony_string(
+        "species A; species T; A = 1; T = 10; p = 1; tau = 10; k = 0.2; g = 3\n"
+        "J0: -> A; k*A\nJ1: -> T; 1\nE1: at (T > tau): A = A/2 + g*tau\n"
+    )
+    model.declare_ic_sensitivity({"T": {"p": 1.0}})
+    with pytest.raises(SensitivityRefusedForParametersError) as info:
+        _run(model, ["p"])
+    assert info.value.details["parameters"] == ["p"]
+
+
+def test_a_parameter_that_moves_the_threshold_and_the_start_alike_moves_nothing():
+    # T = tau under at (T > tau): the crossing stays on the start whatever tau
+    # is. A(15) = (1/2 + g·tau)·e^{5k}, and its derivative in tau is g·e^{5k}.
+    text = (
+        "species A; species T; A = 1; tau = 10; T = tau; k = 0.2; g = 3\n"
+        "J0: -> A; k*A\nJ1: -> T; 1\nE1: at (T > tau): A = A/2 + g*tau\n"
+    )
+    r = _run(bngsim.Model.from_antimony_string(text), ["tau"])
+    assert r.sensitivities[-1, 0, 0] == pytest.approx(G * math.e, rel=1e-7)
+
+
+def test_a_chunk_is_not_refused_for_an_initial_value_column_it_does_not_have():
+    sim = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(CLOCK), method="ode", sensitivity_ic=["T"]
+    )
+    out = sim.compute_all_sensitivities(params=["g"], sample_times=[10.0, 15.0], **TOL)
+    assert np.asarray(out.sensitivities)[-1, 0, 0] == pytest.approx(TAU * math.e, rel=1e-7)
+
+
 def test_an_event_at_a_fixed_time_on_the_start_is_untouched():
     # Nothing asked for moves `time > 10`: the columns are the ones the run
     # had, to the bit, with the detector's refusal list empty.
