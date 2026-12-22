@@ -226,3 +226,52 @@ def test_a_run_that_goes_on_from_the_switch_carries_its_columns(switch, cut):
     np.testing.assert_allclose(
         rest.sensitivities[-1], whole.sensitivities[-1], rtol=1e-7, atol=1e-9
     )
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["time >= T", "time > T"])
+def test_a_switch_that_an_event_of_its_instant_moves_off_stays_as_the_event_left_it(strict):
+    """``F`` sets ``T2`` to 10 at the switch's own time, so ``u`` keeps the value it had. The
+    search for what fired ``E`` sets the switches this way and that, and puts them back."""
+    text = (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; T2 = 3; k = 0.2\n"
+        f"u := piecewise(0, time {'>' if strict else '>='} T2, 1)\n"
+        "J: -> X; k - 0.05*X\nJY: -> Y; u\n"
+        "F: at (time >= 3): T2 = 10\nE: at (time > 3): Z = Z + X\n"
+    )
+    plain = _run(text).species[-1]
+    assert plain[1] == pytest.approx(3.7)
+    np.testing.assert_allclose(_run(text, ["k"]).species[-1], plain, rtol=1e-9)
+
+
+@pytest.mark.parametrize(("other", "name"), [("3", "T"), ("3", "T2"), ("2.5", "T"), ("2.5", "T2")])
+def test_an_event_that_reads_a_switch_on_the_state_whose_threshold_a_switch_moves(other, name):
+    """``s`` turns as ``v`` flips, at ``T2``, and ``E`` with it: ``T`` does not move the event,
+    though a switch crosses there at the same time."""
+    text = (
+        f"species X, Y, Z; X = 1; Y = 0; Z = 0; T = 3; T2 = {other}\n"
+        "w := piecewise(0, time >= T, 1)\nv := piecewise(0, time >= T2, 1)\n"
+        "J: -> X; 0.2 - 0.05*X\nJY: -> Y; w\n"
+        "s := piecewise(1, X > 1.1 + 0.8*v, 0)\nE: at (s > 0.5): Z = Z + X\n"
+    )
+    value, h = (3.0 if name == "T" else float(other)), 1e-5
+    given = f"{name} = {other if name == 'T2' else '3'}"
+    up, down = (
+        _run(text.replace(given, f"{name} = {value + by!r}")).species[-1] for by in (h, -h)
+    )
+    got = np.asarray(_run(text, [name]).sensitivities)[-1, :, 0]
+    np.testing.assert_allclose(got, (up - down) / (2 * h), atol=1e-4)
+
+
+@pytest.mark.parametrize("params", [None, ["T"]], ids=["plain", "with sensitivities"])
+@pytest.mark.parametrize("switch", ["time > T", "time >= T"])
+@pytest.mark.parametrize("rate", ["1e8", "1e10"])
+def test_a_fast_state_beside_a_strict_switch_runs(rate, switch, params):
+    """The state moves by more than the tolerance in one double of the time. The run reads its
+    events once more a double past the switch, at the state it stands at, and does not refuse."""
+    text = (
+        f"species X, Y, Z; X = 1; Y = 0; Z = 0; T = 100; k = {rate}\n"
+        f"tgt := piecewise(2, {switch}, 1)\n"
+        "J: -> X; k*(tgt - X)\nJY: -> Y; 1\nE: at (Y > 150): Z = Z + X\n"
+    )
+    end = _run(text, params, 200.0, rtol=1e-8, atol=1e-8).species[-1]
+    np.testing.assert_allclose(end, [2.0, 200.0, 2.0], rtol=1e-5)

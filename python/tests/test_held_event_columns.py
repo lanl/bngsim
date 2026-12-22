@@ -453,3 +453,22 @@ def test_a_strict_event_held_behind_its_twin_reads_what_the_twin_wrote(strict_fi
     assert np.asarray(r.sensitivities)[-1, 0, 0] == pytest.approx(
         (d_jumped - k * jumped * dt_da) * grow, rel=1e-6
     )
+
+
+@pytest.mark.parametrize("priorities", [(1, 2), (2, 1)])
+def test_a_strict_event_and_its_twin_with_priorities(priorities):
+    """The strict one is held back until the other has fired, whichever comes first by priority.
+    With the higher priority it ended the run in an untyped ``ValueError``."""
+    text = (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; k = 0.2\n"
+        "J: -> X; k*X\n"
+        f"E: at (X >= 1.3), priority = {priorities[0]}: Y = Y + X\n"
+        f"F: at (X > 1.3), priority = {priorities[1]}: Z = Z + X*X + time\n"
+    )
+    r = _run_sens(text, ["k"], [0.0, 2.0])
+    at = math.log(1.3) / 0.2
+    end = math.exp(0.4)
+    assert np.asarray(r.species)[-1] == pytest.approx([end, 1.3, 1.69 + at], rel=1e-8)
+    # Both fire where X is 1.3, at log(1.3)/k.
+    want = [2.0 * end, 0.0, -at / 0.2]
+    assert np.asarray(r.sensitivities)[-1, :, 0] == pytest.approx(want, rel=1e-6, abs=1e-7)

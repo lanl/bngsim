@@ -82,6 +82,7 @@
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace bngsim {
@@ -10961,6 +10962,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                      std::vector<held::HeldEventFireInfo> *fire_records = nullptr) {
         if (fire_records != nullptr)
             fire_records->clear();
+        const bool reads_again = just_after_last_read(t_now);
         auto &model = impl_.model;
         const auto &events = model.events();
         auto &eval = model.evaluator();
@@ -11132,7 +11134,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
                 } else if (st == nullptr && event_is_scheduled_[ui]) {
-                    now_true = read_scheduled_trigger(ei, t_now, x, trigger_was_true[ui]);
+                    now_true =
+                        read_scheduled_trigger(ei, t_now, x, trigger_was_true[ui], reads_again);
                 } else if (crossing_override[ui] != 0) {
                     now_true = (crossing_override[ui] > 0);
                 } else {
@@ -11608,7 +11611,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                 "for this run.");
                         }
                     }
-                    queue.push_back(make_instance(ei));
+                    // Its jump follows those of the events that have executed.
+                    std::optional<std::size_t> after;
+                    if (fire_records != nullptr && !fire_records->empty())
+                        after = fire_records->size() - 1;
+                    queue.push_back(make_instance(ei, after, /*is_cascade=*/after.has_value()));
                     queued_held = true;
                 }
                 held_strict.clear();
@@ -11771,6 +11778,22 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 impl_.sync_model_at(t_now, x, ns_);
             }
 
+            // Queues an event this fire released: it reads what this one wrote, so its jump
+            // follows this one's.
+            const auto arm = [&](int ei, bool awaits_jumps) {
+                if (awaits_jumps) {
+                    ExecInstance inst;
+                    inst.event_idx = ei;
+                    inst.delay = 0.0;
+                    inst.awaits_jumps = true;
+                    inst.armed_by = cur_fire_place;
+                    inst.is_cascade = true;
+                    queue.push_back(std::move(inst));
+                } else {
+                    queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
+                }
+            };
+
             // Re-check every trigger against `prev` for same-instant cascades
             // and non-persistent cancellations.
             for (int ei = 0; ei < n_events_; ++ei) {
@@ -11806,18 +11829,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                       !events[ui].size_jump_compartment.empty() &&
                                       follows_into(fired_ei, ei);
                 if (now_true && !was && event_dormant[ui] == 0 && !followed) {
-                    if (!ev.size_jump_compartment.empty() &&
-                        events[ui].size_jump_compartment.empty()) {
-                        ExecInstance inst;
-                        inst.event_idx = ei;
-                        inst.delay = 0.0;
-                        inst.awaits_jumps = true;
-                        inst.armed_by = cur_fire_place;
-                        inst.is_cascade = true;
-                        queue.push_back(std::move(inst));
-                    } else {
-                        queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
-                    }
+                    arm(ei, !ev.size_jump_compartment.empty() &&
+                                events[ui].size_jump_compartment.empty());
                 } else if (!now_true && was) {
                     for (auto &inst : queue) {
                         if (!inst.done && inst.awaits_jumps && inst.event_idx == ei)
@@ -11836,18 +11849,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         held[ui] = 0;
                     } else if (now_true && residual_now(ei) != held_at[ui]) {
                         held[ui] = 0;
-                        if (!ev.size_jump_compartment.empty()) {
-                            ExecInstance inst;
-                            inst.event_idx = ei;
-                            inst.delay = 0.0;
-                            inst.awaits_jumps = true;
-                            inst.armed_by = cur_fire_place;
-                            inst.is_cascade = true;
-                            queue.push_back(std::move(inst));
-                        } else {
-                            // It reads what this fire wrote, so its jump follows this one's.
-                            queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
-                        }
+                        arm(ei, !ev.size_jump_compartment.empty());
                     }
                 }
                 prev[ui] = now_true;
@@ -12008,11 +12010,21 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // such a trigger rises again within one instant (SBML 01798): the trigger
     // holds there, and a delayed execution it armed is kept. A clock set
     // further off is read as set.
-    bool read_scheduled_trigger(int ei, double t, const double *x, bool held) {
+    // Read `again` just past a bend of a clock, as `max(0, S - 2) > 0` is at
+    // S = 2, it turns true as the clock moves on: S has not, though the time has.
+    bool read_scheduled_trigger(int ei, double t, const double *x, bool held, bool again = false) {
         const bool raw = read_trigger_raw(ei, t);
+        if (again && !held && !raw)
+            return short_of_taken_crossing(ei, t, x, /*held=*/true);
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
             return raw;
         return held;
+    }
+
+    // Whether `t` is the double after the time the triggers were last read at.
+    bool just_after_last_read(double t) {
+        const double last = std::exchange(last_read_at_, t);
+        return t == std::nextafter(last, std::numeric_limits<double>::infinity());
     }
 
     // The steps taken since the chain of runs this one goes on from began:
@@ -12203,6 +12215,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::vector<double> event_last_fire_time;
     std::vector<int> event_chatter_count;
     long same_instant_batches_ = 0;
+    double last_read_at_ = -std::numeric_limits<double>::infinity();
     double last_batch_time_ = -std::numeric_limits<double>::infinity();
     std::vector<char> same_instant_fired;
     std::vector<char> scheduled_touch_active;
@@ -26677,6 +26690,14 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         }
     }
 
+    // Which of the plan's located events this one is, or -1.
+    int event_root_of(int event_idx) const {
+        const auto &all = roots_->event_roots;
+        const auto at = std::find_if(all.begin(), all.end(),
+                                     [&](const auto &root) { return root.event_idx == event_idx; });
+        return at == all.end() ? -1 : static_cast<int>(at - all.begin());
+    }
+
     held::HeldEventRootTau eval_event_root_tau(int event_idx, double t, double t_span,
                                                const double *x, const double *s,
                                                const std::vector<double> &f_before,
@@ -26687,13 +26708,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         out.tau.assign(static_cast<std::size_t>(nc), 0.0);
         if (roots_ == nullptr || nc <= 0)
             return out;
-        int eri = -1;
-        for (std::size_t k = 0; k < roots_->event_roots.size(); ++k) {
-            if (roots_->event_roots[k].event_idx == event_idx) {
-                eri = static_cast<int>(k);
-                break;
-            }
-        }
+        const int eri = event_root_of(event_idx);
         if (eri < 0)
             return out;
         restore_nominal();
