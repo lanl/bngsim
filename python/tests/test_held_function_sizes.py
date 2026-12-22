@@ -171,14 +171,14 @@ def test_an_entry_covers_its_own_file_only():
 
 
 def test_a_new_held_file_has_to_be_listed(tmp_path):
-    for name in ("src/held/batch.cpp", "src/held_batch.cpp", "python/bngsim/_held_batch.py"):
+    for name in ("src/held/batch.cpp", "src/held_not_listed.cpp", "python/bngsim/_held_batch.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
     (tmp_path / "include").mkdir()
     assert sizes.unlisted_files(tmp_path) == [
         "python/bngsim/_held_batch.py",
         "src/held/batch.cpp",
-        "src/held_batch.cpp",
+        "src/held_not_listed.cpp",
     ]
 
 
