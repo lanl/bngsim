@@ -142,7 +142,7 @@ _ON_TIME_ALONE = {"negated", "two conditions", "a short window", "one instant"}
 def test_every_dose_is_given_in_a_run_with_columns(shape, clock, rows, t_end):
     """On literal time and on a counter species, with few rows and many. With
     2 rows to t = 62 and with 5 to t = 105 every shape lost doses, or came back
-    as the undosed 0; with many rows all were given."""
+    as the undosed 0; with many rows all but "one instant" were right."""
     trigger, doses = _TRIGGERS[shape]
     r = _sim(trigger.format(t=clock)).run(t_span=(0.0, t_end), n_points=rows, **_TIGHT)
     _assert_exact(r, doses)
@@ -284,7 +284,7 @@ def test_the_stops_are_a_little_past_each_change():
     """In a plain run they are the changes themselves, as they were. In a run
     with columns they are past them by more than CVODE's root search leaves out
     at a stop, 100 ulps of the time and the step together, and by no more than
-    a rounding of the run; and the run does not restart on them."""
+    a rounding of the run; and the run restarts on them."""
     plain = _handed(_sim(_FLOOR, None), 60.0)
     assert plain.stops == [12.0, 24.0, 36.0, 48.0, 60.0][: len(plain.stops)]
     assert len(plain.stops) >= 4
@@ -292,7 +292,23 @@ def test_the_stops_are_a_little_past_each_change():
     past = np.subtract(opts.stops[:4], [12.0, 24.0, 36.0, 48.0])
     assert (past > 100 * np.finfo(float).eps * 120.0).all()
     assert (past < 1e-10).all()
-    assert opts.restarts == [False] * len(opts.stops)
+    assert opts.restarts == [True] * len(opts.stops)
+
+
+@pytest.mark.parametrize("rtol", [3e-2, 1e-2, 1e-4])
+def test_as_accurate_as_a_trigger_with_a_closed_form(rtol):
+    """`(time % 24) >= 12` gives the same doses, on stops of its own. Going on
+    from the 1e-11 step to the stop, with no restart there, was 4.2% out
+    for 0.2% at rtol 1e-2, and took twice the steps."""
+    tol = {"rtol": rtol, "atol": 0.1 * rtol}
+    ours, theirs = (
+        _sim(trigger).run(t_span=(0.0, 105.0), n_points=2, **tol)
+        for trigger in (_FLOOR, "(time % 24) >= 12")
+    )
+    np.testing.assert_allclose(_state(ours), _state(theirs), rtol=0.1 * rtol)
+    np.testing.assert_allclose(_columns(ours), _columns(theirs), rtol=0.1 * rtol)
+    # Two more steps at each of the 8 changes: one to the stop, one after it.
+    assert ours.solver_stats["n_steps"] <= theirs.solver_stats["n_steps"] + 20
 
 
 def test_the_stops_of_two_events_whose_changes_alternate():

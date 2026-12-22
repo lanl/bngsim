@@ -3576,7 +3576,8 @@ class CrossingStop(NamedTuple):
     # A stop a little past a change of an event trigger's condition, in a run
     # with sensitivity columns (:func:`_past_the_change`). Nothing crosses on
     # it: it ends a step where the trigger already reads its new value, so that
-    # the root search finds the change behind it.
+    # the root search finds the change behind it. The run restarts there, as on
+    # the stops of a trigger with a closed form.
     past_a_change: bool = False
 
 
@@ -5571,7 +5572,6 @@ def _resolve_flat(
                 _past_the_change(at, changes, t_start, t_end),
                 -1,
                 0.0,
-                restart=False,
                 past_a_change=True,
             )
             for at in changes
@@ -7690,6 +7690,12 @@ def _past_the_change(at: float, changes: Sequence[float], t_start: float, t_end:
     row lies within the stop's roundoff before it (issue #950), and the run
     was then refused. A little past the change, every row before it leaves a
     stretch to search.
+
+    The run restarts on the stop. Where an event has fired on the change, the
+    step to the stop is 1e-11 long or so, and a run that went on from it built
+    its step size up from there: at rtol 1e-2, four doses came out 2.9% low in
+    159 steps, for 0.7% in 94 with a restart, which is what a trigger with a
+    closed form for the same doses gives.
 
     No further than half way to the next of *changes* (the sorted times the
     conditions of the run's triggers change at) or to the run's end: a trigger
