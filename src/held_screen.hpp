@@ -52,6 +52,9 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // The functions' values at the start of the stretch to be screened, and at its end.
     void start_at(double t, const double *x) { eval(t, x, g_start_); }
     void end_at(double t, const double *x) { eval(t, x, g_end_); }
+    // Whether the stretch carried a switch surface further across, to the side the branch
+    // held does not have.
+    bool went_further_across() const { return roots_.goes_on_across(g_start_, g_end_); }
     // The end of the stretch screened becomes the start of the next.
     void move_on() { g_start_ = g_end_; }
 
@@ -94,11 +97,11 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void sample();
     void screen_slot(int j, bool with_end);
     void parked_exit(int j);
-    void event_from_the_wrong_side(int j);
+    void from_the_wrong_side(int j, bool with_end);
     bool sign_change(int j, double side, bool with_end, int &lowest);
     void go_down_a_dip(int j, double side, int lowest);
     void near_miss(int j, double t_min, double g_min);
-    void add(int j, double t, int direction);
+    void add(int j, double t, int direction, bool parked_exit = false);
     double width_of_root(int j) const;
     double bisect_sign(int j, double lo, double hi, double g_lo);
     double bisect_parked_exit(int j, double lo, double hi);

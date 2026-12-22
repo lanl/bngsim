@@ -408,3 +408,67 @@ def test_carry_sensitivities_across_legs_and_codegen_parity():
 
     comp = _run_sens(text, ["te1", "D", "k"], [0.0, 2.0, 4.0], codegen=True)
     np.testing.assert_allclose(comp.sensitivities, full.sensitivities, rtol=1e-6, atol=1e-8)
+
+
+def test_a_priority_that_an_event_of_the_instant_raises():
+    """``E0`` writes X, which puts ``E1``'s priority past the one ``E0`` fired with: SBML reads a
+    priority again after each fire, and the run ended in an untyped ``ValueError``."""
+    text = (
+        "species X, Y; X = 0.5; Y = 0; T = 2; D = 1.5\n"
+        "J: X -> ; 0.1*X\n"
+        "E0: at (time >= T), priority = 1: X = X + 10*D\n"
+        "E1: at (time >= T), priority = X: Y = X\n"
+    )
+    r = _run_sens(text, ["D", "T"], [0.0, 3.0])
+    x, decay = 0.5 * math.exp(-0.2), math.exp(-0.1)
+    assert np.asarray(r.species)[-1] == pytest.approx([(x + 15) * decay, x], rel=1e-8)
+    cols = np.asarray(r.sensitivities)[-1]
+    # X(3) = (X(T) + 10*D)*exp(-0.1*(3 - T)), and Y = X(T).
+    assert cols[:, 0] == pytest.approx([10 * decay, 0.0], rel=1e-7, abs=1e-9)
+    assert cols[:, 1] == pytest.approx([0.1 * 15 * decay, -0.1 * x], rel=1e-6)
+
+
+@pytest.mark.parametrize("strict_first", [True, False])
+def test_a_strict_event_held_behind_its_twin_reads_what_the_twin_wrote(strict_first):
+    """``X >= a`` fires first and ``X > a`` second, on the state the first one left. The jump of
+    the second was composed as if it read the state before both, so the column came out as -1.78
+    for 7.98."""
+    signs = (">", ">=") if strict_first else (">=", ">")
+    text = (
+        "species X; X = 1; k = 0.2; a = 1.2\n"
+        "JX: -> X; k*X\n"
+        f"E0: at (X {signs[0]} a): X = X*2\n"
+        f"E1: at (X {signs[1]} a): X = X + time\n"
+    )
+    r = _run_sens(text, ["a"], [0.0, 1.7])
+    k, a = 0.2, 1.2
+    at = math.log(a) / k
+    dt_da = 1.0 / (k * a)
+    if strict_first:
+        jumped, d_jumped = 2 * (a + at), 2 * (1 + dt_da)
+    else:
+        jumped, d_jumped = 2 * a + at, 2 + dt_da
+    grow = math.exp(k * (1.7 - at))
+    assert np.asarray(r.species)[-1, 0] == pytest.approx(jumped * grow, rel=1e-8)
+    assert np.asarray(r.sensitivities)[-1, 0, 0] == pytest.approx(
+        (d_jumped - k * jumped * dt_da) * grow, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("priorities", [(1, 2), (2, 1)])
+def test_a_strict_event_and_its_twin_with_priorities(priorities):
+    """The strict one is held back until the other has fired, whichever comes first by priority.
+    With the higher priority it ended the run in an untyped ``ValueError``."""
+    text = (
+        "species X, Y, Z; X = 1; Y = 0; Z = 0; k = 0.2\n"
+        "J: -> X; k*X\n"
+        f"E: at (X >= 1.3), priority = {priorities[0]}: Y = Y + X\n"
+        f"F: at (X > 1.3), priority = {priorities[1]}: Z = Z + X*X + time\n"
+    )
+    r = _run_sens(text, ["k"], [0.0, 2.0])
+    at = math.log(1.3) / 0.2
+    end = math.exp(0.4)
+    assert np.asarray(r.species)[-1] == pytest.approx([end, 1.3, 1.69 + at], rel=1e-8)
+    # Both fire where X is 1.3, at log(1.3)/k.
+    want = [2.0 * end, 0.0, -at / 0.2]
+    assert np.asarray(r.sensitivities)[-1, :, 0] == pytest.approx(want, rel=1e-6, abs=1e-7)

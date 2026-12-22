@@ -602,7 +602,7 @@ class _Update(_Focus):
         # A row on a crossing an event line has moved to or from reads the
         # slot there as the event does (#2388): such a slot is worked out
         # again from the kept crossings.
-        if eng._n_events and not eng._delays and eng._rows is not None:
+        if eng._n_events and not eng._fires_anywhere and eng._rows is not None:
             t_now = self.t_now
             for t in changed:
                 if t > t_now:
