@@ -40,6 +40,7 @@
 
 #include "held_engine.hpp"
 
+#include "held_columns_batch.hpp"
 #include "held_loop.hpp"
 
 #include <algorithm>
@@ -85,7 +86,7 @@ void Loop::go_by_stops(double tout) {
             host.in_band(integ.time(), s.t, integ.state());
         else
             integ.advance(s.t, s.t);
-        apply_stop(s, {});
+        apply_at(s.t, &s, {}, 0.0);
     }
     if (tout == integ.time())
         return;
@@ -149,17 +150,14 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
         }
         sched.advance();
     }
-    const Stop *at = stop ? &*stop : nullptr;
-    if (has_events && nc > 0)
-        apply_event_columns_batch(t, at, hits, root_tol, sched.peek());
-    else if (has_events)
-        apply_plain_event_batch(t, at, hits, root_tol);
-    else if (has_roots && nc > 0)
-        apply_rooted_columns_batch(t, at, hits, root_tol, sched.peek());
-    else if (at != nullptr)
-        apply_stop(*at, hits);
+    apply_at(t, stop ? &*stop : nullptr, hits, root_tol);
+}
+
+void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
+    if (nc > 0)
+        ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
     else
-        apply_roots(t, hits);
+        apply_plain(t, stop, hits, root_tol);
 }
 
 } // namespace bngsim::held

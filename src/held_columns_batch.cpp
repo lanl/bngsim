@@ -1,0 +1,365 @@
+// One instant of a run with sensitivity columns: its switches. See held_columns_batch.hpp; what
+// its events add is in held_event_columns.cpp.
+
+#include "held_columns_batch.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace bngsim::held {
+
+ColumnsBatch::ColumnsBatch(Loop &loop, double t, const Stop *stop, const std::vector<RootHit> &hits,
+                           double root_tol, const Stop *next)
+    : loop(loop), integ(loop.integ), host(loop.host), cols(loop.host.columns()), plan(loop.plan),
+      n(loop.n), nc(loop.nc), stop(stop), instant(stop != nullptr ? stop->instant : nullptr),
+      scheduled(instant != nullptr && !instant->flips.empty()), root_tol(root_tol), next(next),
+      steps_on(t < loop.t_last), restart(stop != nullptr && stop->pulse) {
+    at.t = t;
+    at.t_span = loop.t_span;
+    for (const RootHit &h : hits) {
+        if (h.surface >= 0)
+            switch_hits.push_back(h);
+        if (h.event_idx >= 0)
+            event_hits.push_back(h);
+    }
+}
+
+void ColumnsBatch::apply() {
+    arrive();
+    if (loop.has_events) {
+        find_event_crossing_speeds();
+    } else if (loop.has_roots && !scheduled && !crossed) {
+        // The state came near a surface and turned back, and the run goes on as it was: only the
+        // columns that would have it touch have no derivative.
+        if (!no_tau.empty())
+            cols.refuse_columns(at.t, {}, no_tau);
+        return;
+    }
+    if (!scheduled && crossed)
+        host.check_rest(at.t, loop.t_prev_row, loop.t_last, integ.state(), true);
+    flip_scheduled();
+    settle();
+    check_coupled_crossings();
+    check_moved_surfaces(
+        integ, host, plan, at, settled, crossings,
+        [this](int j, bool &ambiguous) { return driving_tau(j, ambiguous); }, at_a_tie);
+    list_flips();
+    if (loop.has_events) {
+        apply_with_events();
+        return;
+    }
+    check_order_here();
+    check_order_nearby();
+    jump_over_flips();
+    finish(sched_rhs || root_rhs || cells);
+    remember();
+}
+
+void ColumnsBatch::arrive() {
+    const auto un = static_cast<std::size_t>(n);
+    const double *x = integ.state();
+    at.x.assign(x, x + n);
+    at.s.assign(integ.sensitivities(), integ.sensitivities() + un * static_cast<std::size_t>(nc));
+    at.f.assign(un, 0.0);
+    if (loop.has_roots || loop.has_events) {
+        at.f_scale.assign(un, 0.0);
+        at.f_terms.assign(un, 0);
+        integ.flows_with_scale(at.t, x, at.f.data(), at.f_scale.data(), at.f_terms.data());
+    } else if (scheduled && moves_columns(integ, at.t, instant->flips)) {
+        integ.flows(at.t, x, at.f.data());
+    }
+    if (scheduled) {
+        host.check_departing_instant_refusals(at.t, x, *instant);
+        if (loop.has_roots)
+            host.eval_roots(at.t, x, u_arrived);
+    }
+    if (!switch_hits.empty()) {
+        host.check_departing_refusals(at.t, x, switch_hits);
+        find_crossing_speeds();
+    }
+}
+
+void ColumnsBatch::find_crossing_speeds() {
+    for (const RootHit &h : switch_hits) {
+        if (h.surface >= host.n_roots() || crossings.count(h.surface) > 0)
+            continue;
+        RootTauInfo speed = compute_root_tau(integ, host, plan, h.surface, h.grazing_near_miss, at);
+        if (!h.grazing_near_miss) {
+            crossed = true;
+            if (speed.reads_state)
+                sigma_t = std::max(sigma_t, speed.sigma_t);
+        }
+        // A column that moves a graze of a jump is refused though the state turns back off the
+        // surface without flipping (`graze_exact`).
+        if (speed.has_rhs_jump && speed.grazing)
+            for (int j = 0; j < nc; ++j)
+                if (!std::isfinite(speed.tau[static_cast<std::size_t>(j)]))
+                    add_unique(no_tau, j);
+        crossings.emplace(h.surface, std::move(speed));
+    }
+}
+
+void ColumnsBatch::flip_scheduled() {
+    if (!scheduled)
+        return;
+    for (const HeldFlip &fl : instant->flips) {
+        sched.add(fl, host.branch(fl.slot));
+        sched_rhs = sched_rhs || fl.in_rhs;
+    }
+    host.flip(instant->flips);
+    bool dep_rhs = false;
+    if (host.update_dependents(at.t, integ.state(), dep_rhs))
+        sched_rhs = sched_rhs || dep_rhs;
+    integ.parameters_changed();
+}
+
+void ColumnsBatch::settle() {
+    if (loop.has_roots && (scheduled || !switch_hits.empty()))
+        settle_roots(integ, host, plan, at.t, integ.state(), switch_hits, root_rhs, cells, lim,
+                     has_lim, /*allow_second_order_cascade=*/true, &settled,
+                     u_arrived.empty() ? nullptr : &u_arrived);
+}
+
+void ColumnsBatch::check_coupled_crossings() {
+    for (const SettledSurface &ss : settled.surfaces) {
+        const auto a = crossings.find(ss.surface);
+        if (!ss.was_coupled || a == crossings.end())
+            continue;
+        for (const int peer : ss.scc_surfaces) {
+            const auto b = crossings.find(peer);
+            if (peer <= ss.surface || b == crossings.end() ||
+                (!a->second.has_rhs_jump && !b->second.has_rhs_jump))
+                continue;
+            for (int j = 0; j < nc; ++j) {
+                const double ta = a->second.tau[static_cast<std::size_t>(j)];
+                const double tb = b->second.tau[static_cast<std::size_t>(j)];
+                if (!std::isfinite(ta) || !std::isfinite(tb))
+                    add_unique(no_tau, j);
+                else if (!taus_agree(ta, tb))
+                    add_unique(at_a_tie, j);
+            }
+        }
+    }
+}
+
+double ColumnsBatch::driving_tau(int j, bool &ambiguous) const {
+    ambiguous = false;
+    bool have = false;
+    double tau = 0.0;
+    const auto note = [&](double rate) {
+        if (!have)
+            tau = rate;
+        else if (!taus_agree(tau, rate))
+            ambiguous = true;
+        have = true;
+    };
+    for (const HeldFlip &fl : sched.after)
+        if (fl.in_rhs)
+            note(rate_of(fl, j));
+    for (const auto &[surface, speed] : crossings)
+        if (!speed.grazing_near_miss)
+            note(speed.tau[static_cast<std::size_t>(j)]);
+    return tau;
+}
+
+bool ColumnsBatch::is_jump(int surface, int slot) const {
+    const auto in = [&](const HeldRoot &r) {
+        return std::find_if(r.slots.begin(), r.slots.end(),
+                            [&](const HeldRootSlot &sl) { return sl.slot == slot; });
+    };
+    if (surface >= 0) {
+        const HeldRoot &r = plan.roots[static_cast<std::size_t>(surface)];
+        const auto sl = in(r);
+        return sl == r.slots.end() || sl->is_jump;
+    }
+    for (const HeldRoot &r : plan.roots)
+        if (const auto sl = in(r); sl != r.slots.end())
+            return sl->is_jump;
+    return true;
+}
+
+// Whether the switch on `surface` flipped because another did, not because the state crossed it:
+// one read off its surface (`mod_state`'s inner comparison), or parked on it
+// (`parked_on_surface`).
+bool ColumnsBatch::follows_another(int surface) const {
+    if (surface < 0 || crossings.count(surface) == 0)
+        return true;
+    const auto last = std::find_if(settled.surfaces.rbegin(), settled.surfaces.rend(),
+                                   [&](const SettledSurface &ss) { return ss.surface == surface; });
+    return last != settled.surfaces.rend() && last->from_parked_cascade;
+}
+
+std::vector<double> ColumnsBatch::tau_of_root_flip(const HeldFlip &fl, int surface, bool is_jump) {
+    if (!follows_another(surface))
+        return crossings.at(surface).tau;
+    std::vector<double> tau(static_cast<std::size_t>(nc), 0.0);
+    for (int j = 0; j < nc; ++j) {
+        bool ambiguous = false;
+        tau[static_cast<std::size_t>(j)] = driving_tau(j, ambiguous);
+        if (ambiguous && fl.in_rhs && is_jump)
+            add_unique(at_a_tie, j);
+    }
+    return tau;
+}
+
+void ColumnsBatch::list_flips() {
+    for (const auto &[surface, speed] : crossings)
+        if (!speed.grazing_near_miss)
+            root.surfaces.push_back(surface);
+    for (std::size_t k = 0; k < settled.changed_flips.size(); ++k) {
+        HeldFlip fl = settled.changed_flips[k];
+        const int surface = settled.changed_surface[k];
+        if (fl.in_rhs) {
+            const bool jumps = is_jump(surface, fl.slot);
+            fl.moves = tau_of_root_flip(fl, surface, jumps);
+            if (jumps) // a bend leaves the columns as they are (G5)
+                fl.tau = fl.moves;
+        }
+        root.add(std::move(fl), settled.changed_old[k]);
+    }
+    all = sched;
+    all.before.insert(all.before.end(), root.before.begin(), root.before.end());
+    all.after.insert(all.after.end(), root.after.begin(), root.after.end());
+    // A jump or bend that moves with a parameter may need the columns in its moving frame (issues
+    // #1003, #958).
+    for (const HeldFlip &fl : root.after)
+        if (fl.in_rhs)
+            cols.check_root_comoving(at.t, fl.moves);
+}
+
+double ColumnsBatch::band(double sigma) const { return std::max(root_tol, kHeldOrderBand * sigma); }
+
+void ColumnsBatch::check_order(const double *x, const Flips &cur, const Flips &nbr) {
+    held::check_order(integ, host, at.t, x, cur, nbr, at_a_tie);
+    if (loop.has_events)
+        set_back();
+}
+
+void ColumnsBatch::check_order_here() {
+    if (!crossed || !root_rhs)
+        return;
+    // One may couple into the other alone: a scheduled flip that changes how fast the state meets
+    // a surface, though the flows of the two commute.
+    if (scheduled && sched_rhs && !root.empty())
+        check_order(at.x.data(), root, sched);
+    if (root.surfaces.size() < 2)
+        return;
+    std::map<int, Flips> by_surface;
+    for (std::size_t k = 0; k < root.after.size(); ++k) {
+        const int surface = settled.changed_surface[k];
+        if (surface < 0 || crossings.count(surface) == 0)
+            continue;
+        Flips &of = by_surface[surface];
+        of.surfaces = {surface};
+        of.add(root.after[k], root.before[k].value);
+    }
+    for (auto a = by_surface.begin(); a != by_surface.end(); ++a)
+        for (auto b = std::next(a); b != by_surface.end(); ++b)
+            check_order(at.x.data(), a->second, b->second);
+}
+
+void ColumnsBatch::check_order_nearby() {
+    const double *x = integ.state();
+    const RecentFlips &last_sched = loop.last_sched;
+    const RecentFlips &last_root = loop.last_root;
+    const double here = band(sigma_t);
+    const auto within = [&](double t_recent, double reach) {
+        return at.t > t_recent && at.t - t_recent <= reach;
+    };
+    if (roots_flipped()) {
+        if (last_sched.valid && within(last_sched.t, here))
+            check_order(x, root, last_sched.flips);
+        const std::vector<int> &crossed_last = last_root.flips.surfaces;
+        if (last_root.valid && within(last_root.t, std::max(here, last_root.band)) &&
+            std::none_of(root.surfaces.begin(), root.surfaces.end(),
+                         [&](int r) { return contains(crossed_last, r); }))
+            check_order(x, root, last_root.flips);
+        if (loop.has_events)
+            check_events_nearby();
+        if (next != nullptr && next->instant != nullptr && next->t > at.t &&
+            next->t - at.t <= here) {
+            Flips ahead;
+            for (const HeldFlip &fl : next->instant->flips)
+                ahead.add(fl, host.branch(fl.slot));
+            check_order(x, root, ahead);
+            if (loop.has_events)
+                check_scheduled_events_ahead();
+        }
+    }
+    if (!records.empty() && last_root.valid &&
+        within(last_root.t, std::max(band(event_sigma_t), last_root.band)))
+        check_event_order(last_root.flips, {true, at.t, 0.0, at.x, x_after, first_tau, fires});
+    // A stop that flips nothing, or a smooth pulse's, may have stood between that crossing and
+    // this instant, so that the crossing's own look ahead did not see this one.
+    if (scheduled && sched_rhs && last_root.valid && within(last_root.t, last_root.band))
+        check_order(at.x.data(), sched, last_root.flips);
+}
+
+void ColumnsBatch::read_flows_after() {
+    if (has_lim)
+        f_after = lim;
+    else
+        land_flows_after();
+}
+
+void ColumnsBatch::land_flows_after() {
+    f_after.assign(static_cast<std::size_t>(n), 0.0);
+    integ.flows(at.t, integ.state(), f_after.data());
+    if (scheduled)
+        loop.land_clocks(*instant, at.t, f_after);
+}
+
+void ColumnsBatch::jump_over_flips() {
+    const bool jumps =
+        moves_columns(integ, at.t, all.after) || !at_a_tie.empty() || !no_tau.empty();
+    s_after = at.s;
+    if (jumps && !all.empty())
+        host.require_finite_before(at.t, integ.state(), at.f.data(), all.before);
+    if (jumps || (steps_on && (sched_rhs || root_rhs || cells))) {
+        read_flows_after();
+        host.require_finite(at.t, integ.state(), f_after.data(), nullptr);
+        restart = true;
+    } else if (scheduled && sched_rhs && !instant->clocks.empty()) {
+        land_flows_after(); // for the clocks alone: a row here reads them
+    }
+    if (!jumps)
+        return;
+    if (all.empty())
+        cols.refuse_columns(at.t, at_a_tie, no_tau);
+    s_after =
+        Jump(integ, host, all, at.s, at.f).after(at.t, integ.state(), f_after, at_a_tie, no_tau);
+}
+
+void ColumnsBatch::finish(bool changed) {
+    if (steps_on && changed) {
+        loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
+        watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),
+                                    settled.surfaces);
+        restart = true;
+    }
+    if (!restart)
+        return;
+    integ.restart(at.t, integ.state(), s_after.data());
+    if (has_lim)
+        integ.set_restart_limit(at.t, integ.state(), lim.data());
+}
+
+void ColumnsBatch::remember() {
+    if (!records.empty())
+        loop.last_event = {true,    at.t,      band(event_sigma_t), std::move(at.x),
+                           x_after, first_tau, std::move(fires)};
+    if (!loop.has_roots && !loop.has_events)
+        return;
+    if (roots_flipped())
+        loop.last_root = {true, at.t, band(sigma_t), std::move(root)};
+    if (scheduled && loop.has_events)
+        loop.last_flips = {true, at.t, 0.0, sched};
+    if (scheduled && sched_rhs)
+        loop.last_sched = {true, at.t, 0.0, std::move(sched)};
+}
+
+} // namespace bngsim::held

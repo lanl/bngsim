@@ -789,11 +789,16 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, from one row to the next, its types, and the interface it asks the model through |
 | `src/held_loop.hpp` | what `held::run` keeps during a run, and the list of its steps |
 | `src/held_start.cpp` | the start of the run: the side each switch is on, and the events there |
-| `src/held_batch.cpp` | all that changes at one instant: switches, events and columns |
+| `src/held_batch.cpp` | all that changes at one instant of a run without sensitivity columns |
+| `src/held_columns_batch.hpp`, `held_columns_batch.cpp` | the same for a run with them: its switches, and the columns' jump over them |
+| `src/held_event_columns.cpp` | what the events of an instant add to that |
+| `src/held_event_jump.hpp`, `held_event_jump.cpp` | the columns' jump over the events and switches of an instant |
+| `src/held_moved_fires.hpp`, `held_moved_fires.cpp` | the check on a strict event fired just after switches on its own crossing |
+| `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
 | `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
-| `src/held_column_jump.hpp`, `held_column_jump.cpp` | the columns' jump at an instant, and whether the order of two crossings matters to it |
+| `src/held_column_jump.hpp`, `held_column_jump.cpp` | how fast a crossing moves in each column, and the columns' jump where no event fires |
 | `src/integrator.hpp` | the interface it steps the solver through |
 | `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
 | `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |

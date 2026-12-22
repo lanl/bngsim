@@ -893,7 +893,7 @@ def test_replan_at_crossing_with_commuting_and_non_commuting_switches():
 
 def test_carried_leg_cut_at_non_commuting_crossing_still_refuses():
     """Issue #2376 v2 review (1): a carried leg starting at a crossing starts
-    a fresh run with no prior ``last_sched_any``, so non-commuting RHS and
+    a fresh run with no prior ``last_flips``, so non-commuting RHS and
     non-RHS switches at the leg cut remain refused."""
     rhs_tie = (
         "species A, B; A = 1; B = 0; T = 5; T2 = 5; k = 0.2\n"

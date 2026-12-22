@@ -1,0 +1,247 @@
+// One instant of a run with sensitivity columns: what its events add. See held_columns_batch.hpp.
+
+#include "held_columns_batch.hpp"
+#include "held_event_jump.hpp"
+#include "held_moved_fires.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace bngsim::held {
+
+void ColumnsBatch::find_event_crossing_speeds() {
+    for (const RootHit &h : event_hits) {
+        if (event_crossings.count(h.event_idx) > 0)
+            continue;
+        HeldEventRootTau speed = cols.eval_event_root_tau(
+            h.event_idx, at.t, at.t_span, at.x.data(), at.s.data(), at.f, at.f_scale, at.f_terms);
+        if (speed.reads_state)
+            event_sigma_t = std::max(event_sigma_t, speed.sigma_t);
+        event_crossings.emplace(h.event_idx, std::move(speed));
+    }
+}
+
+void ColumnsBatch::apply_with_events() {
+    fire();
+    if (!scheduled && !crossed && root.empty() && !any_fired && no_tau.empty() &&
+        at_a_tie.empty()) {
+        // Nothing happened: a trigger touched, or a surface nearly so.
+        host.sync_event_roots();
+        s_after = at.s;
+        finish(false);
+        return;
+    }
+    differentiate_fires();
+    read_flows_after_fires();
+    list_slots_moved();
+    check_order_here();
+    check_order_nearby();
+    MovedFires(*this).check();
+    EventJump(*this).apply();
+    loop.columns_off_surfaces(at.t, after.settled, s_after.data(), &f_after, &first_tau, at_a_tie,
+                              no_tau);
+    if (!at_a_tie.empty() || !no_tau.empty())
+        cols.refuse_columns(at.t, at_a_tie, no_tau);
+
+    loop.replan_after(at.t, after.moved_events, s_after.data());
+    host.sync_event_roots();
+    // The columns reach the row only through a restart, at the last output too.
+    restart = restart || any_fired || s_after != at.s;
+    finish(sched_rhs || root_rhs || after.rhs || cells || any_fired);
+    remember();
+}
+
+void ColumnsBatch::fire() {
+    static const std::vector<HeldEventStop> none;
+    any_fired = loop.as_written.fire(
+        at.t, instant != nullptr ? instant->event_stops : none, event_hits, {}, root_tol,
+        /*on_crossing=*/true, [this](int ei) { loop.after_fire(at.t, ei, after); }, fired,
+        &records);
+    cells = cells || after.cells;
+    if (after.has_lim) {
+        lim = std::move(after.lim);
+        has_lim = true;
+    }
+    for (std::size_t fi = 0; fi < records.size(); ++fi) {
+        const HeldEventFireInfo &fire = records[fi];
+        primary.push_back(fire.is_cascade && fire.armed_by ? primary[*fire.armed_by] : fi);
+    }
+}
+
+const std::vector<double> &ColumnsBatch::tau_of_event(int ei) {
+    const auto known = event_tau.find(ei);
+    if (known != event_tau.end())
+        return known->second;
+    const auto unc = static_cast<std::size_t>(nc);
+    const auto planned = [&](const HeldInstant *in) -> const std::vector<double> * {
+        if (in != nullptr)
+            for (const HeldEventStop &st : in->event_stops)
+                if (st.event_idx == ei && !st.tau.empty())
+                    return &st.tau;
+        return nullptr;
+    };
+    const auto crossing = event_crossings.find(ei);
+    const std::vector<double> *tau = planned(instant);
+    if (tau == nullptr && crossing != event_crossings.end())
+        tau = &crossing->second.tau;
+    // One the root search found just before its own scheduled instant.
+    if (tau == nullptr && next != nullptr && host.one_instant(at.t, next->t))
+        tau = planned(next->instant);
+    const bool given = tau != nullptr && tau->size() == unc;
+    return event_tau.emplace(ei, given ? *tau : std::vector<double>(unc, 0.0)).first->second;
+}
+
+void ColumnsBatch::differentiate_fires() {
+    const auto un = static_cast<std::size_t>(n);
+    bool any_tau_moves = false;
+    first_tau.assign(static_cast<std::size_t>(nc), 0.0);
+    bool first = true;
+    for (const HeldEventFireInfo &fire : records) {
+        if (fire.is_cascade)
+            continue;
+        const std::vector<double> &tau = tau_of_event(fire.event_idx);
+        any_tau_moves =
+            any_tau_moves || std::any_of(tau.begin(), tau.end(), [](double v) { return v != 0.0; });
+        if (first)
+            first_tau = tau;
+        first = false;
+    }
+    std::vector<char> species_moves(un, 0);
+    for (std::size_t i = 0; i < un; ++i) {
+        bool moves = any_tau_moves && at.f[i] != 0.0;
+        for (std::size_t k = i; !moves && k < at.s.size(); k += un)
+            moves = at.s[k] != 0.0;
+        species_moves[i] = moves ? 1 : 0;
+    }
+    fires = differentiate(cols, at.t, records, std::move(species_moves), any_tau_moves, &inputs);
+}
+
+void ColumnsBatch::read_flows_after_fires() {
+    read_flows_after();
+    x_after.assign(integ.state(), integ.state() + n);
+    // At the run's last output nothing steps on the flows, and only a column whose crossing moves
+    // reads them: the others have their row though a branch is not finite past it.
+    const auto moves = [](double tau) { return tau != 0.0; };
+    const auto any_moves = [&](const std::vector<double> &tau) {
+        return std::any_of(tau.begin(), tau.end(), moves);
+    };
+    const bool read = std::any_of(event_tau.begin(), event_tau.end(),
+                                  [&](const auto &of) { return any_moves(of.second); }) ||
+                      std::any_of(all.after.begin(), all.after.end(), [&](const HeldFlip &fl) {
+                          return fl.in_rhs && any_moves(fl.tau);
+                      });
+    if (read || (steps_on && (sched_rhs || root_rhs || after.rhs || cells || any_fired)))
+        host.require_finite(at.t, x_after.data(), f_after.data(), nullptr);
+    else if (!all_finite(f_after))
+        std::fill(f_after.begin(), f_after.end(), 0.0);
+}
+
+void ColumnsBatch::list_slots_moved() {
+    std::map<int, double> before;
+    for (const HeldFlip &fl : all.before)
+        before.emplace(fl.slot, fl.value);
+    for (const HeldFlip &fl : after.flips.before)
+        before.emplace(fl.slot, fl.value);
+    for (const auto &[slot, value] : before)
+        slots_moved.add(HeldFlip{slot, host.branch(slot), true, {}, {}}, value);
+}
+
+void ColumnsBatch::set_slots(const std::vector<HeldFlip> &flips, const std::vector<double> &x) {
+    host.flip(flips);
+    bool dep_rhs = false;
+    host.update_dependents(at.t, x.data(), dep_rhs);
+    integ.parameters_changed();
+}
+
+void ColumnsBatch::set_back() {
+    if (!slots_moved.empty())
+        set_slots(slots_moved.after, x_after);
+}
+
+bool ColumnsBatch::moved_by(const std::vector<int> &surfaces, const std::vector<double> &x0,
+                            const std::vector<double> &x1) const {
+    for (const int r : surfaces) {
+        if (r < 0 || r >= host.n_roots())
+            continue;
+        for (const HeldPartial &gp : plan.roots[static_cast<std::size_t>(r)].gx) {
+            const auto i = static_cast<std::size_t>(gp.species);
+            if (x0[i] != x1[i])
+                return true;
+        }
+    }
+    return false;
+}
+
+void ColumnsBatch::check_events_nearby() {
+    const RecentEvents &last = loop.last_event;
+    if (last.valid && at.t > last.t && at.t - last.t <= std::max(band(sigma_t), last.band))
+        check_event_order(root, last);
+}
+
+void ColumnsBatch::check_scheduled_events_ahead() {
+    for (const HeldEventStop &st : next->instant->event_stops) {
+        RecentEvents ahead;
+        ahead.x_before = x_after;
+        cols.eval_events_map(next->t, x_after, {st.event_idx}, ahead.x_after);
+        ahead.tau = st.tau;
+        ahead.tau.resize(static_cast<std::size_t>(nc), 0.0);
+        check_event_order(root, ahead);
+    }
+}
+
+void ColumnsBatch::check_event_order(const Flips &switches, const RecentEvents &events) {
+    std::vector<int> apart;
+    for (int j = 0; j < nc; ++j)
+        if (std::any_of(switches.after.begin(), switches.after.end(), [&](const HeldFlip &fl) {
+                return fl.in_rhs &&
+                       !taus_agree(rate_of(fl, j), events.tau[static_cast<std::size_t>(j)]);
+            }))
+            apart.push_back(j);
+    if (apart.empty())
+        return;
+    bool commute = !moved_by(switches.surfaces, events.x_before, events.x_after);
+    if (commute) {
+        const auto flows_on = [&](const std::vector<HeldFlip> &flips,
+                                  const std::vector<double> &x) {
+            set_slots(flips, x);
+            std::vector<double> f(static_cast<std::size_t>(n), 0.0);
+            integ.flows(at.t, x.data(), f.data());
+            return f;
+        };
+        CornerFlows corners;
+        corners.f00 = flows_on(switches.before, events.x_before);
+        corners.f10 = flows_on(switches.after, events.x_before);
+        corners.f01 = flows_on(switches.before, events.x_after);
+        corners.f11 = flows_on(switches.after, events.x_after);
+        set_back();
+        commute = corners.commute() && fires_carry_the_change(corners, events.fires);
+    }
+    if (!commute)
+        for (const int j : apart)
+            add_unique(at_a_tie, j);
+}
+
+// Whether the change the switches make in the flow, carried through each fire's assignments, is
+// the change they make in it after the events.
+bool ColumnsBatch::fires_carry_the_change(const CornerFlows &at_corners,
+                                          const std::vector<crossing::Fire> &of) const {
+    const auto un = static_cast<std::size_t>(n);
+    const double rel_tol = cols.event_jump_rel_tol();
+    for (const crossing::Fire &fire : of) {
+        for (std::size_t r = 0; r < fire.rows.size(); ++r) {
+            const std::size_t row = fire.rows[r];
+            double carried = 0.0;
+            for (std::size_t i = 0; i < un; ++i)
+                carried += fire.h_x[r * un + i] * (at_corners.f00[i] - at_corners.f10[i]);
+            if (!same_to_rounding(carried, at_corners.f01[row] - at_corners.f11[row], rel_tol))
+                return false;
+        }
+    }
+    return true;
+}
+
+} // namespace bngsim::held
