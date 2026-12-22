@@ -3573,6 +3573,12 @@ class CrossingStop(NamedTuple):
     # they did not list); see :func:`merge_crossing_stops`.
     on_flip: bool = False
     placed: float | None = None
+    # A stop a little past a change of an event trigger's condition, in a run
+    # with sensitivity columns (:func:`_past_the_change`). Nothing crosses on
+    # it: it ends a step where the trigger already reads its new value, so that
+    # the root search finds the change behind it. The run restarts there, as on
+    # the stops of a trigger with a closed form.
+    past_a_change: bool = False
 
 
 def _rewrite_counter_clock(
@@ -3731,7 +3737,10 @@ def crossings_with_periodic(
     switch. So there the evaluator is asked only about a condition on literal
     time that reads none of those parameters: its changes are fixed times of
     the run, with no jump to make, and without the stop the columns were those
-    of the stepped-over trajectory.
+    of the stepped-over trajectory. And about a condition an event trigger
+    reads, whatever it reads: its stop is put a little past the change, not on
+    it (`past_a_change` in :class:`CrossingStop`), and the event is located
+    behind it as a root.
 
     *on_the_flip* moves each periodic stop onto the double the evaluator
     changes on (issue #891, :func:`_stops_on_the_flip`); the ODE path asks for
@@ -5101,6 +5110,10 @@ def _resolve_flat(
         else []
     )
 
+    # In a run with sensitivity columns, the changes of the conditions event
+    # triggers read, each way. Their stops go a little past them.
+    changed: list[float] = []
+
     reads_here: list[list[tuple[str, bool]] | None] = []
 
     def changes_between_its_stops(cond: str) -> bool:
@@ -5194,9 +5207,12 @@ def _resolve_flat(
             # requested parameter moves was refused above.
             return True
         # An event's trigger is located as a root, where the event's jump in
-        # the columns is made; a stop on its rise would hand the run a fire
-        # with no located crossing (issue #910).
-        return clock_idx < 0 and not trigger and not requested_in(asked)
+        # the columns is made, and a stop ON its rise can hand the run a fire
+        # with no located crossing (issues #910, #950). Its stops go a little
+        # past each change (:func:`_past_the_change`), where they only end a
+        # step: on a counter as on the clock, and where a requested parameter
+        # sets the counter's starting value and so moves the change.
+        return trigger or (clock_idx < 0 and not requested_in(asked))
 
     for cond in conditions:
         rewrite = _rewrite_counter_clock(core, cond, scope, t_start)
@@ -5443,6 +5459,11 @@ def _resolve_flat(
             and bool(scanned or inside)
             and not changes_between_its_stops(cond)
         )
+        if scanned and sensitivity_params is not None and cond in touches:
+            # (A touch keeps its stop on it: the trigger is true at that
+            # instant alone, and past it there is nothing left to find.)
+            changed += [t for t, _, touch in scanned if not touch]
+            scanned = [one for one in scanned if one[2]]
         for t_cross, value, touch in scanned or ():
             if before and not touch and t_start < math.nextafter(t_cross, -math.inf):
                 t_cross = math.nextafter(t_cross, -math.inf)
@@ -5543,6 +5564,18 @@ def _resolve_flat(
             )
         if scanned.coarse is not None:
             _say_beyond_2_48(cond, scanned.coarse)
+    if changed:
+        # (The changes a resolver lists are stops of their own.)
+        changes = sorted(set(changed))
+        stops += [
+            CrossingStop(
+                _past_the_change(at, changes, t_start, t_end),
+                -1,
+                0.0,
+                past_a_change=True,
+            )
+            for at in changes
+        ]
     # The sort is stable, so among equal times the conditions keep their order.
     found.sort(key=lambda stop: stop.time)
     stops.sort(key=lambda stop: stop.time)
@@ -7636,6 +7669,46 @@ def _trig_stop_times(
     return [
         (float(a), float(b)) for a, b in zip(times, np.minimum(times + nudge, hi), strict=False)
     ]
+
+
+# How far past a change of a trigger's condition its stop is placed, in ulps of
+# the time and the run's length together. CVODE returns a stop within 100 of
+# these from where it stands without searching the stretch for roots, and
+# reports a root up to 100 of them late (`kEventRootSlack` in
+# cvode_simulator.cpp allows 256 of the time). The stop is clear of both.
+_PAST_A_CHANGE_ULPS = 1024.0
+
+
+def _past_the_change(at: float, changes: Sequence[float], t_start: float, t_end: float) -> float:
+    """Where to end a step so that an event trigger's change at *at* is found.
+
+    A run with sensitivity columns has to locate an event's rise as a root,
+    which is where the event's jump in the columns is made, and CVODE sees a
+    root only where a step ends with the trigger's sign changed. With no stop
+    near it a step spanned a whole window, and the event was skipped with
+    nothing said. A stop on the change itself is not searched where an output
+    row lies within the stop's roundoff before it (issue #950), and the run
+    was then refused. A little past the change, every row before it leaves a
+    stretch to search.
+
+    The run restarts on the stop. Where an event has fired on the change, the
+    step to the stop is 1e-11 long or so, and a run that went on from it built
+    its step size up from there: at rtol 1e-2, four doses came out 4.2% low in
+    153 steps, for 0.2% in 92 with a restart. A trigger with a closed form for
+    the same doses gives the same 0.2%.
+
+    No further than half way to the next of *changes* (the sorted times the
+    conditions of the run's triggers change at) or to the run's end: a trigger
+    made of two conditions can be true between a change of one and the next
+    change of the other alone.
+    """
+    reach = _PAST_A_CHANGE_ULPS * _EPS * (abs(at) + abs(t_end - t_start))
+    i = bisect.bisect_right(changes, at)
+    # (A change on the instant of this one is this one, rounded differently.)
+    while i < len(changes) and _same_instant(at, changes[i]):
+        i += 1
+    ends = min(changes[i], t_end) if i < len(changes) else t_end
+    return min(at + reach, at + 0.5 * (ends - at))
 
 
 def merge_crossing_stops(found: Sequence[CrossingStop], floor: float = 1.0) -> list[CrossingStop]:
