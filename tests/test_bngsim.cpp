@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -22,6 +24,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <pthread.h>
 
 // Test data directory (set by CMake)
 #ifndef TEST_DATA_DIR
@@ -3161,6 +3165,101 @@ int test_control_structures_refused() {
     return 0;
 }
 
+// The parser recurses once for each level of nesting, so a text nested to its
+// depth limit needs more stack than a thread may have. Measured on macOS arm64
+// with clang, 2046 nested if() take between 2 and 4 MB in a release build (a
+// 2 MB thread overflowed at 1,200 levels), and between 24 and 32 MB under
+// AddressSanitizer, whose frames are larger: the nightly sanitizer job ran out
+// of the main thread's 8 MB there (#2453). So that test runs on a thread whose
+// stack is set here. The size is address space reserved, not memory used.
+constexpr std::size_t kDeepStackBytes = std::size_t{256} << 20;
+
+// Run `body` on a thread with a stack of `bytes`, and return what it returned;
+// what it throws is thrown here. The C++ suite is built on Linux and macOS only
+// (BNGSIM_BUILD_TESTS is OFF on the Windows legs), so this is POSIX threads.
+template <class Body> int on_a_stack_of(std::size_t bytes, Body body) {
+    struct Call {
+        Body *body;
+        int rc;
+        std::exception_ptr thrown;
+    } call{&body, 1, nullptr};
+    pthread_attr_t attr;
+    int failed = pthread_attr_init(&attr);
+    if (failed == 0) {
+        failed = pthread_attr_setstacksize(&attr, bytes);
+        pthread_t thread;
+        if (failed == 0) {
+            failed = pthread_create(
+                &thread, &attr,
+                [](void *p) -> void * {
+                    auto *c = static_cast<Call *>(p);
+                    try {
+                        c->rc = (*c->body)();
+                    } catch (...) {
+                        c->thrown = std::current_exception();
+                    }
+                    return nullptr;
+                },
+                &call);
+        }
+        pthread_attr_destroy(&attr);
+        if (failed == 0) {
+            failed = pthread_join(thread, nullptr);
+        }
+    }
+    if (failed != 0) {
+        throw std::runtime_error("no thread with a " + std::to_string(bytes >> 20) +
+                                 " MB stack: " + std::strerror(failed));
+    }
+    if (call.thrown) {
+        std::rethrow_exception(call.thrown);
+    }
+    return call.rc;
+}
+
+// One expression nested to the parser's depth limit is one statement: the
+// bracket it is read in takes it a level past the limit, which is not a
+// second statement. One level deeper ExprTk refuses it, as it did.
+static int nested_to_the_parsers_limit(bngsim::ExprTkEvaluator &ev) {
+    const auto nested = [](int depth) {
+        std::string text;
+        for (int i = 0; i < depth; ++i) {
+            text += "if(k>0,";
+        }
+        text += "1";
+        for (int i = 0; i < depth; ++i) {
+            text += ",0)";
+        }
+        return text;
+    };
+    const int deepest = ev.compile(nested(2046));
+    CHECK_CLOSE(ev.evaluate(deepest), 1.0, 0.0, "2046 nested if() read 1");
+    std::string said;
+    try {
+        ev.compile(nested(2047));
+    } catch (const std::exception &e) {
+        said = e.what();
+    }
+    CHECK(said.find("stack depth") != std::string::npos,
+          "one level deeper is ExprTk's own refusal: " + said);
+
+    // A second statement after one nested to the limit is still one: the
+    // depth runs out in brackets before ExprTk reaches it.
+    for (const std::string &second : {std::string(" true"), std::string(" if(k>0,8,9)"),
+                                      " " + nested(2046), "\n" + nested(3)}) {
+        said.clear();
+        try {
+            ev.compile(nested(2046) + second);
+        } catch (const std::exception &e) {
+            said = e.what();
+        }
+        CHECK(said.find("is more than one statement to ExprTk") != std::string::npos,
+              "a second statement after 2046 nested if() is refused: " + said.substr(0, 60) +
+                  " ... " + (said.size() > 200 ? said.substr(said.size() - 200) : said));
+    }
+    return 0;
+}
+
 // Issue #2338: the statements of ExprTk's own language that no parser setting
 // turns off are refused by name, and so is more than one statement. Without
 // Python there is no printer to refuse them first, and ExprTk compiled every
@@ -3269,46 +3368,9 @@ int statement_forms_refused() {
                   said);
     }
 
-    // One expression nested to the parser's depth limit is one statement: the
-    // bracket it is read in takes it a level past the limit, which is not a
-    // second statement. One level deeper ExprTk refuses it, as it did.
-    {
-        const auto nested = [](int depth) {
-            std::string text;
-            for (int i = 0; i < depth; ++i) {
-                text += "if(k>0,";
-            }
-            text += "1";
-            for (int i = 0; i < depth; ++i) {
-                text += ",0)";
-            }
-            return text;
-        };
-        const int deepest = ev.compile(nested(2046));
-        CHECK_CLOSE(ev.evaluate(deepest), 1.0, 0.0, "2046 nested if() read 1");
-        std::string said;
-        try {
-            ev.compile(nested(2047));
-        } catch (const std::exception &e) {
-            said = e.what();
-        }
-        CHECK(said.find("stack depth") != std::string::npos,
-              "one level deeper is ExprTk's own refusal: " + said);
-
-        // A second statement after one nested to the limit is still one: the
-        // depth runs out in brackets before ExprTk reaches it.
-        for (const std::string &second : {std::string(" true"), std::string(" if(k>0,8,9)"),
-                                          " " + nested(2046), "\n" + nested(3)}) {
-            said.clear();
-            try {
-                ev.compile(nested(2046) + second);
-            } catch (const std::exception &e) {
-                said = e.what();
-            }
-            CHECK(said.find("is more than one statement to ExprTk") != std::string::npos,
-                  "a second statement after 2046 nested if() is refused: " + said.substr(0, 60) +
-                      " ... " + (said.size() > 200 ? said.substr(said.size() - 200) : said));
-        }
+    // One expression nested to the parser's depth limit, on a stack it fits.
+    if (on_a_stack_of(kDeepStackBytes, [&ev] { return nested_to_the_parsers_limit(ev); }) != 0) {
+        return 1;
     }
 
     // What BNGL does write, and what ExprTk reads as one expression, compiles

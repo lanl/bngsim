@@ -2486,6 +2486,10 @@ def test_nothing_is_paused_once_the_process_is_ending(monkeypatch):
 def test_the_end_kills_what_the_sweep_paused_when_its_wait_gives_up(tmp_path):
     # The end's wait for the stop gave up with the sweep between its pause and
     # its kill, and os._exit left the child stopped (round 15).
+    #
+    # The child is started by the load, the command's first step, and not by
+    # the run: on a loaded machine the load and the build took the command
+    # past its 2 s before the run began, so no child was ever started (#2419).
     pidfile = tmp_path / "pid"
     script = f"""
 import subprocess, time, bngsim
@@ -2501,13 +2505,14 @@ def listing(inherited, timeout=5.0):
     time.sleep(30)  # a listing that stalls past the end's wait
     return None
 _phases._started_since = listing
-def slow(self, *a, **k):
+def slow(*a, **k):
     child = subprocess.Popen(["sleep", "60"])
     open({str(pidfile)!r}, "w").write(str(child.pid))
     time.sleep(60)
-bngsim.Simulator.steady_state = slow
+bngsim.Model.load = slow
 """
     run, elapsed = _bngsim("steady-state", DECAY, "--deadline", "2", "--json", script=script)
+    assert pidfile.exists(), (run.returncode, run.stderr)
     pid = int(pidfile.read_text())
     try:
         assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
