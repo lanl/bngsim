@@ -67,6 +67,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_event_jump.cpp",
     "src/held_event_jump.hpp",
     "src/held_events.hpp",
+    "src/held_followers.cpp",
+    "src/held_followers.hpp",
     "src/held_host.cpp",
     "src/held_host.hpp",
     "src/held_integrator.cpp",
@@ -74,8 +76,6 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_loop.hpp",
     "src/held_tied_fires.cpp",
     "src/held_tied_fires.hpp",
-    "src/held_switched_event.cpp",
-    "src/held_switched_event.hpp",
     "src/held_order.cpp",
     "src/held_order.hpp",
     "src/held_roots.cpp",
@@ -124,7 +124,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
         "settle_roots": 202,
     },
     "src/held_events.hpp": {
-        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 922,
+        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 916,
     },
     "src/held_roots.cpp": {
         "held_check_rest": 180,
@@ -136,7 +136,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     },
     "python/bngsim/_held_engine.py": {
         "_build_roots": 873,
-        "HeldEngine._work_out": 462,
+        "HeldEngine._work_out": 455,
         "HeldEngine.__init__": 116,
     },
 }

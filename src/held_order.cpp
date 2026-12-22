@@ -51,7 +51,7 @@ std::vector<RateGroup> grouped(const std::vector<std::size_t> &members,
     return groups;
 }
 
-bool same_value(double a, double b, double before) {
+bool orders_agree(double a, double b, double before) {
     crossing::Sum diff;
     diff.value = a - b;
     diff.scale = std::fabs(a) + std::fabs(b) + std::fabs(before);

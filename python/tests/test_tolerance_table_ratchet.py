@@ -99,8 +99,6 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "src/held_event_jump.cpp",
     "src/held_tied_fires.hpp",
     "src/held_tied_fires.cpp",
-    "src/held_switched_event.hpp",
-    "src/held_switched_event.cpp",
     "src/held_order.hpp",
     "src/held_order.cpp",
     "src/held_as_written.hpp",
@@ -111,6 +109,8 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "src/held_settle.cpp",
     "src/held_column_jump.hpp",
     "src/held_column_jump.cpp",
+    "src/held_followers.hpp",
+    "src/held_followers.cpp",
     "src/integrator.hpp",
     "include/bngsim/held.hpp",
 )

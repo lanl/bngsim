@@ -887,12 +887,12 @@ set(BNGSIM_SOURCES
     src/held_event_columns.cpp
     src/held_event_jump.cpp
     src/held_tied_fires.cpp
-    src/held_switched_event.cpp
     src/held_order.cpp
     src/held_as_written.cpp
     src/held_schedule.cpp
     src/held_settle.cpp
     src/held_column_jump.cpp
+    src/held_followers.cpp
     src/held_roots.cpp
     src/held_run.cpp
     src/held_integrator.cpp

@@ -275,7 +275,7 @@ bool TiedFires::events_do_the_same(const Tied &tied, const Flips &switches) {
     for (std::size_t i = 0; i < n_; ++i) {
         if (!std::isfinite(before.x[i]) || !std::isfinite(after.x[i]))
             return false;
-        if (!same_value(before.x[i], after.x[i], tied.x_before[i]))
+        if (!orders_agree(before.x[i], after.x[i], tied.x_before[i]))
             return false;
     }
     if (before.rose != after.rose)

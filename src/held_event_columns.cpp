@@ -2,7 +2,6 @@
 
 #include "held_columns_batch.hpp"
 #include "held_event_jump.hpp"
-#include "held_switched_event.hpp"
 #include "held_tied_fires.hpp"
 
 #include <algorithm>
@@ -37,6 +36,7 @@ void ColumnsBatch::apply_with_events() {
         return;
     }
     list_slots_moved();
+    find_followers();
     differentiate_fires();
     read_flows_after_fires();
     check_order_here();
@@ -73,32 +73,67 @@ void ColumnsBatch::fire() {
     }
 }
 
+void ColumnsBatch::find_followers() {
+    if (!any_fired)
+        return;
+    sources = sched;
+    std::vector<std::size_t> followed; // of all, those that follow one, and only events read
+    for (std::size_t k = 0; k < root.after.size(); ++k) {
+        if (!follows_another(settled.changed_surface[k]))
+            sources.add(root.after[k], root.before[k].value);
+        else if (!root.after[k].in_rhs)
+            followed.push_back(sched.after.size() + k);
+    }
+    add_flips_just_before(sources, loop.last_flips, plan, loop.t0, at.t, root_tol);
+    if (sources.empty())
+        return;
+    followers.emplace(integ, host, plan, at.t, at.x, slots_moved.before, sources);
+    for (const std::size_t k : followed) {
+        HeldFlip &fl = all.after[k];
+        if (auto speed = followers->speed_of(
+                [&] { return same_value(host.branch(fl.slot), fl.value); }, at_a_tie))
+            fl.tau = std::move(*speed);
+    }
+}
+
 const std::vector<double> &ColumnsBatch::tau_of_event(int ei) {
     const auto known = event_tau.find(ei);
     if (known != event_tau.end())
         return known->second;
-    const auto unc = static_cast<std::size_t>(nc);
-    const auto planned = [&](const HeldInstant *in) -> const std::vector<double> * {
+    return event_tau.emplace(ei, find_tau_of_event(ei)).first->second;
+}
+
+std::vector<double> ColumnsBatch::find_tau_of_event(int ei) {
+    const auto stop_of = [ei](const HeldInstant *in) -> const HeldEventStop * {
         if (in != nullptr)
             for (const HeldEventStop &st : in->event_stops)
-                if (st.event_idx == ei && !st.tau.empty())
-                    return &st.tau;
+                if (st.event_idx == ei)
+                    return &st;
         return nullptr;
     };
-    const auto crossing = event_crossings.find(ei);
-    const std::vector<double> *tau = planned(instant);
+    const HeldEventStop *here = stop_of(instant);
+    if (here != nullptr && !here->tau.empty())
+        return here->tau;
     // First, for a switch that moves a threshold past the state looks like a crossing to a root
     // search.
-    if (tau == nullptr)
-        if (auto speed = SwitchedEvent(*this, ei).speed())
-            return event_tau.emplace(ei, std::move(*speed)).first->second;
-    if (tau == nullptr && crossing != event_crossings.end())
-        tau = &crossing->second.tau;
+    if (followers.has_value()) {
+        const auto own_crossing = [&] {
+            return cols.eval_event_root_tau(ei, at.t, at.t_span, at.x.data(), at.s.data(), at.f,
+                                            at.f_scale, at.f_terms);
+        };
+        if (auto speed = followers->speed_of_event(ei, root_tol, own_crossing, at_a_tie))
+            return std::move(*speed);
+    }
+    if (const auto found = event_crossings.find(ei); found != event_crossings.end())
+        return found->second.tau;
     // One the root search found just before its own scheduled instant.
-    if (tau == nullptr && next != nullptr && host.one_instant(at.t, next->t))
-        tau = planned(next->instant);
-    const bool given = tau != nullptr && tau->size() == unc;
-    return event_tau.emplace(ei, given ? *tau : std::vector<double>(unc, 0.0)).first->second;
+    if (next != nullptr && host.one_instant(at.t, next->t))
+        if (const HeldEventStop *st = stop_of(next->instant); st != nullptr && !st->tau.empty())
+            return st->tau;
+    std::vector<double> tau(static_cast<std::size_t>(nc), 0.0);
+    if (here == nullptr)
+        speed_just_past(sources, loop.last_event, at.t, tau);
+    return tau;
 }
 
 void ColumnsBatch::differentiate_fires() {
@@ -116,6 +151,8 @@ void ColumnsBatch::differentiate_fires() {
             first_tau = tau;
         first = false;
     }
+    if (followers.has_value())
+        followers->put_back(x_after);
     std::vector<char> species_moves(un, 0);
     for (std::size_t i = 0; i < un; ++i) {
         bool moves = any_tau_moves && at.f[i] != 0.0;

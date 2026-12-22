@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <vector>
 
 namespace bngsim::held {
@@ -19,6 +18,8 @@ void AsWritten::took(const HeldInstant *in) {
         return;
     flips_ = in->row_flips;
     t_ = in->t;
+    if (!in->flips.empty())
+        flipped_at_ = in->t;
 }
 
 void AsWritten::replanned(double t, const HeldRescheduleResult &rr) {
@@ -26,6 +27,7 @@ void AsWritten::replanned(double t, const HeldRescheduleResult &rr) {
         flips_.clear();
         t_ = t;
     }
+    flipped_at_ = t;
     const std::vector<HeldFlip> &moved = rr.immediate_flips;
     flips_.erase(std::remove_if(flips_.begin(), flips_.end(),
                                 [&](const HeldFlip &fl) {
@@ -48,7 +50,7 @@ void AsWritten::rooted_at(double t, const double *x) {
             const double scale = host_.eval_roundn_scale(r, static_cast<int>(j), t, x);
             const double want = slot_value_at(sl, u, scale);
             const double cur = host_.branch(sl.slot);
-            if (!(want == cur || (std::isnan(want) && std::isnan(cur))))
+            if (!same_value(want, cur))
                 rooted_.push_back(HeldFlip{sl.slot, want, sl.in_rhs, {}, {}});
         }
     }
@@ -112,30 +114,30 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
                      double root_tol, bool on_crossing, const std::function<void(int)> &after_fire,
                      std::vector<int> &fired, std::vector<HeldEventFireInfo> *records) {
     bool is_set = set(t, integ_.state());
-    bool was_set = is_set;
+    bool set_any = is_set;
     const std::function<void(int)> hook = [&](int ei) {
         if (is_set)
             set_back();
         if (after_fire)
             after_fire(ei);
         is_set = set(t, integ_.state());
-        was_set = was_set || is_set;
+        set_any = set_any || is_set;
     };
     const bool any = host_.fire_events(t, integ_.state(), stops, hits, seeds, root_tol, on_crossing,
                                        hook, fired, records);
     if (is_set)
         set_back();
-    read_again_at_ = was_set ? std::nextafter(t, std::numeric_limits<double>::infinity())
-                             : std::numeric_limits<double>::infinity();
+    read_again_at_ = set_any || flipped_at_ == t ? just_after(t) : never_again;
     return any;
 }
 
-bool AsWritten::at_start(double t, const std::function<bool()> &read) {
-    if (plan_.start_row_flips.empty() || !set(t, integ_.state()))
-        return read();
+bool AsWritten::read_at_start(const std::function<bool()> &read) {
+    const bool is_set = !plan_.start_row_flips.empty() && set(t0_, integ_.state());
     const bool any = read();
-    set_back();
-    read_again_at_ = std::nextafter(t, std::numeric_limits<double>::infinity());
+    if (is_set)
+        set_back();
+    if (flipped_at_ == t0_)
+        read_again_at_ = just_after(t0_);
     return any;
 }
 

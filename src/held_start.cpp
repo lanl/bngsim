@@ -53,8 +53,9 @@ void Loop::fire_at_start() {
     bool any_fired = false;
     std::vector<double> s_after;
     const auto columns = [&]() { return s_after.empty() ? integ.sensitivities() : s_after.data(); };
-    if (as_written.at_start(t0,
-                            [&] { return host.init_events_at_start(t0, integ.state(), firing); })) {
+    // Each trigger is read as written at the start too, and once more past it.
+    if (as_written.read_at_start(
+            [&] { return host.init_events_at_start(t0, integ.state(), firing); })) {
         std::vector<double> s_before;
         if (nc > 0)
             s_before.assign(integ.sensitivities(),
@@ -77,16 +78,15 @@ void Loop::fire_at_start() {
         if (!after.moved_events.empty())
             replan_after(t0, after.moved_events, columns());
     }
-    const auto finish = [&] {
-        host.finish_events_at_start(t0, integ.state(), any_fired);
-        return any_fired;
-    };
-    if (any_fired)
-        as_written.at_start(t0, finish);
-    else
-        finish();
-    if (any_fired)
-        restart_at_start(columns());
+    if (!any_fired) {
+        host.finish_events_at_start(t0, integ.state(), false);
+        return;
+    }
+    as_written.read_at_start([&] {
+        host.finish_events_at_start(t0, integ.state(), true);
+        return true;
+    });
+    restart_at_start(columns());
 }
 
 std::vector<double> Loop::columns_after_start(const std::vector<HeldEventFireInfo> &fires,

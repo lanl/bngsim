@@ -159,7 +159,7 @@ bool EventJump::as_fired(const std::vector<Group> &groups, const std::vector<dou
         return true;
     for (const crossing::Fire &fire : b_.fires)
         for (const std::size_t row : fire.rows)
-            if (!same_value(x[row], b_.x_after[row], b_.at.x[row]))
+            if (!orders_agree(x[row], b_.x_after[row], b_.at.x[row]))
                 return false;
     return true;
 }
@@ -251,7 +251,7 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
 bool EventJump::same_end(int j, const End &a, const End &b, const Terms &terms) const {
     const double *s = b_.at.s.data() + static_cast<std::size_t>(j) * n_;
     for (std::size_t i = 0; i < n_; ++i)
-        if (!same_value(a.x[i], b.x[i], b_.at.x[i]))
+        if (!orders_agree(a.x[i], b.x[i], b_.at.x[i]))
             return false;
     const double rel_tol = b_.fires.empty() ? 0.0 : b_.cols.event_jump_rel_tol();
     for (std::size_t i = 0; i < n_; ++i) {

@@ -107,6 +107,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 }
             }
         }
+        read_trigger_support();
+    }
+
+    // The species each event's trigger reads.
+    void read_trigger_support() {
+        const auto &events = impl_.model.events();
         // Precompute species support of each event trigger (used to detect
         // whether a scheduled pure-clock event's inputs were mutated in-batch).
         trigger_species_support_.resize(static_cast<std::size_t>(n_events_));
@@ -127,6 +133,14 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             for (int sp : trigger_species_support_[ui])
                 if (sp >= 0 && sp < ns_ && moves[static_cast<std::size_t>(sp)] != 0)
                     reads_a_moving_species_[ui] = 1;
+        }
+        // The support leaves out a clock the trigger reads through a flag (`w > 0.5`, with w
+        // the switch `X > a`), as the run holds the flag's switch. The plan names it.
+        trigger_reads_ = trigger_species_support_;
+        for (std::size_t ei = 0; ei < std::min(trigger_reads_.size(), plan_.event_meta.size());
+             ++ei) {
+            const auto &clocks = plan_.event_meta[ei].clocks;
+            trigger_reads_[ei].insert(trigger_reads_[ei].end(), clocks.begin(), clocks.end());
         }
     }
 
@@ -303,30 +317,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         auto &model = impl_.model;
         const auto &events = model.events();
 
-        // Re-arm scheduled touch triggers once t_now moves past their plateau.
-        // Kind 1 (exact scheduled touch, e.g. `time == 2 || time == 3`): true
-        // only on its plateau and false in the open interval after it, so
-        // unconditionally fall even if `t_now` lands directly on the next touch.
-        // Kind 2 (off-stop plateau read, e.g. `event_touch_tie` #1618): check
-        // live trigger once past the plateau so non-touch triggers stay true.
-        bool any_kind2 = false;
-        for (int ei = 0; ei < n_events_; ++ei) {
-            const auto ui = static_cast<std::size_t>(ei);
-            if (scheduled_touch_active[ui] == 2 &&
-                !one_switch_instant(t_now, scheduled_touch_t[ui])) {
-                any_kind2 = true;
-                break;
-            }
-        }
-        if (any_kind2)
-            impl_.sync_model_at(t_now, x, ns_);
+        // Re-arm scheduled touch triggers once t_now moves past their plateau. One is true only
+        // there (`time == 2 || time == 3`), and falls even where `t_now` is on the next touch.
         bool lapsed = false;
         for (int ei = 0; ei < n_events_; ++ei) {
             const auto ui = static_cast<std::size_t>(ei);
-            const char kind = scheduled_touch_active[ui];
-            if (kind == 0 || one_switch_instant(t_now, scheduled_touch_t[ui]))
-                continue;
-            if (kind == 2 && read_trigger_raw(ei, t_now))
+            if (scheduled_touch_active[ui] == 0 || one_switch_instant(t_now, scheduled_touch_t[ui]))
                 continue;
             scheduled_touch_active[ui] = 0;
             if (trigger_was_true[ui]) {
@@ -377,6 +373,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                      std::vector<held::HeldEventFireInfo> *fire_records = nullptr) {
         if (fire_records != nullptr)
             fire_records->clear();
+        const bool reads_again = just_after_last_read(t_now);
         auto &model = impl_.model;
         const auto &events = model.events();
         auto &eval = model.evaluator();
@@ -407,12 +404,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         model.evaluate_deferred_functions();
 
         // Map scheduled stops and root hits at this instant by event index.
-        std::vector<const HeldEventStop *> sched_by_ev(static_cast<std::size_t>(n_events_),
-                                                       nullptr);
-        for (const HeldEventStop &st : scheduled_stops) {
-            if (st.event_idx >= 0 && st.event_idx < n_events_)
-                sched_by_ev[static_cast<std::size_t>(st.event_idx)] = &st;
-        }
+        const std::vector<const HeldEventStop *> sched_by_ev =
+            stops_by_event(scheduled_stops, n_events_);
         std::vector<int> root_dir_by_ev(static_cast<std::size_t>(n_events_), 0);
         for (const RootHit &h : root_hits) {
             if (h.event_idx >= 0 && h.event_idx < n_events_)
@@ -421,9 +414,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
 
         // For rooted continuous-residual events that landed right on g == 0
         // (e.g. strict `>` or `>=` crossing), determine post-crossing truth via
-        // directional derivative along f(t_now, x).
-        std::vector<signed char> crossing_override(static_cast<std::size_t>(n_events_), 0);
-        std::vector<double> crossing_g0(static_cast<std::size_t>(n_events_), 0.0);
+        // directional derivative along f(t_now, x), into crossing_override_. Read again a double
+        // later, a trigger keeps the side it took there.
         std::vector<double> f_probe;
         auto ensure_f_probe = [&]() {
             if (f_probe.empty()) {
@@ -473,6 +465,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             return gdot;
         };
 
+        keep_sides_taken(reads_again, t_now, x, eval_er_residual);
         for (int ei = 0; ei < n_events_; ++ei) {
             const auto ui = static_cast<std::size_t>(ei);
             if (root_dir_by_ev[ui] == 0)
@@ -487,13 +480,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const bool now_raw = read_trigger_raw(ei, t_now);
             if (root_dir_by_ev[ui] > 0 && !trigger_was_true[ui] && !now_raw) {
                 if (eval_er_gdot(ei) > 0.0) {
-                    crossing_override[ui] = +1;
-                    crossing_g0[ui] = eval_er_residual(ei);
+                    crossing_override_[ui] = +1;
+                    crossing_g0_[ui] = eval_er_residual(ei);
                 }
             } else if (root_dir_by_ev[ui] < 0 && trigger_was_true[ui] && now_raw) {
                 if (eval_er_gdot(ei) < 0.0) {
-                    crossing_override[ui] = -1;
-                    crossing_g0[ui] = eval_er_residual(ei);
+                    crossing_override_[ui] = -1;
+                    crossing_g0_[ui] = eval_er_residual(ei);
                 }
             }
         }
@@ -548,9 +541,10 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
                 } else if (st == nullptr && event_is_scheduled_[ui]) {
-                    now_true = read_scheduled_trigger(ei, t_now, x, trigger_was_true[ui]);
-                } else if (crossing_override[ui] != 0) {
-                    now_true = (crossing_override[ui] > 0);
+                    // The schedule has each of its crossings.
+                    now_true = trigger_was_true[ui] != 0;
+                } else if (crossing_override_[ui] != 0) {
+                    now_true = (crossing_override_[ui] > 0);
                 } else {
                     const int eri = event_to_root_idx_[ui];
                     const bool is_eq =
@@ -565,14 +559,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 }
 
                 // Track plateau touch activations (e.g. event_touch_tie #1618).
-                if (now_true && !trigger_was_true[ui]) {
-                    if (st != nullptr && st->touch) {
-                        scheduled_touch_active[ui] = 1;
-                        scheduled_touch_t[ui] = t_now;
-                    } else if (st == nullptr && event_is_scheduled_[ui]) {
-                        scheduled_touch_active[ui] = 2;
-                        scheduled_touch_t[ui] = t_now;
-                    }
+                if (now_true && !trigger_was_true[ui] && st != nullptr && st->touch) {
+                    scheduled_touch_active[ui] = 1;
+                    scheduled_touch_t[ui] = t_now;
                 }
 
                 if (now_true && !trigger_was_true[ui] && event_dormant[ui] == 0) {
@@ -895,7 +884,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         int fires = 0;
         std::vector<char> written_species(static_cast<std::size_t>(ns_), 0);
         auto event_reads_written = [&](int ei) -> bool {
-            for (int sp : trigger_species_support_[static_cast<std::size_t>(ei)]) {
+            for (int sp : trigger_reads_[static_cast<std::size_t>(ei)]) {
                 if (sp >= 0 && sp < ns_ && written_species[static_cast<std::size_t>(sp)] != 0)
                     return true;
             }
@@ -1024,7 +1013,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                 "for this run.");
                         }
                     }
-                    queue.push_back(make_instance(ei));
+                    // Its jump follows those of the events that have executed.
+                    std::optional<std::size_t> after;
+                    if (fire_records != nullptr && !fire_records->empty())
+                        after = fire_records->size() - 1;
+                    queue.push_back(make_instance(ei, after, /*is_cascade=*/after.has_value()));
                     queued_held = true;
                 }
                 held_strict.clear();
@@ -1189,9 +1182,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
 
             // Queues an event this fire released: it reads what this one wrote, so its jump
             // follows this one's.
-            const auto arm = [&](int ei) {
-                if (!ev.size_jump_compartment.empty() &&
-                    events[static_cast<std::size_t>(ei)].size_jump_compartment.empty()) {
+            const auto arm = [&](int ei, bool awaits_jumps) {
+                if (awaits_jumps) {
                     ExecInstance inst;
                     inst.event_idx = ei;
                     inst.delay = 0.0;
@@ -1215,8 +1207,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     start_hold[ui] = 0;
                     flat_start[ui] = 0;
                 }
-                if (crossing_override[ui] != 0 && eval_er_residual(ei) != crossing_g0[ui])
-                    crossing_override[ui] = 0;
+                if (crossing_override_[ui] != 0 && eval_er_residual(ei) != crossing_g0_[ui])
+                    crossing_override_[ui] = 0;
 
                 const HeldEventStop *st = sched_by_ev[ui];
                 bool now_true = false;
@@ -1229,8 +1221,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
-                } else if (crossing_override[ui] != 0) {
-                    now_true = (crossing_override[ui] > 0);
+                } else if (crossing_override_[ui] != 0) {
+                    now_true = (crossing_override_[ui] > 0);
                 } else {
                     now_true = read_trigger_raw(ei, t_now);
                 }
@@ -1239,7 +1231,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                       !events[ui].size_jump_compartment.empty() &&
                                       follows_into(fired_ei, ei);
                 if (now_true && !was && event_dormant[ui] == 0 && !followed) {
-                    arm(ei);
+                    arm(ei, !ev.size_jump_compartment.empty() &&
+                                events[ui].size_jump_compartment.empty());
                 } else if (!now_true && was) {
                     for (auto &inst : queue) {
                         if (!inst.done && inst.awaits_jumps && inst.event_idx == ei)
@@ -1258,7 +1251,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         held[ui] = 0;
                     } else if (now_true && residual_now(ei) != held_at[ui]) {
                         held[ui] = 0;
-                        arm(ei);
+                        arm(ei, !ev.size_jump_compartment.empty());
                     }
                 }
                 prev[ui] = now_true;
@@ -1405,25 +1398,60 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     }
 
     // A trigger the schedule places (contract D7) read off the integrated
-    // state at an instant with no stop of its own, at a continued leg's
-    // start, after a batch, and where a delayed, non-persistent execution
-    // is applied (issue #2383). It takes the value read, as any trigger does,
-    // unless that value is the one before a crossing the schedule has taken:
-    // its clocks stand short of the threshold by no more than the rounding of
-    // the steps taken (`clock_reach`). Read as it stands, it would fall
-    // there, and rise again where a replan from the integrated clock has it
-    // cross a little later, and fire twice. A clock past a crossing still to
-    // come reads the value after it, and the trigger takes it there, as it
-    // did before. A batch that sets a clock that close short of a threshold
-    // it has crossed sets it at the threshold, as the run loop takes it where
-    // such a trigger rises again within one instant (SBML 01798): the trigger
-    // holds there, and a delayed execution it armed is kept. A clock set
+    // state at a continued leg's start, after a batch wrote what it reads,
+    // and where a delayed, non-persistent execution is applied (issue #2383). It takes the value
+    // read, as any trigger does, unless that value is the one before a crossing the schedule has
+    // taken: its clocks stand short of the threshold by no more than the rounding of the steps
+    // taken (`clock_reach`). Read as it stands, it would fall there, and rise again where a replan
+    // from the integrated clock has it cross a little later, and fire twice. A clock past a
+    // crossing still to come reads the value after it, and the trigger takes it there, as it did
+    // before. A batch that sets a clock that close short of a threshold it has crossed sets it at
+    // the threshold, as the run loop takes it where such a trigger rises again within one instant
+    // (SBML 01798): the trigger holds there, and a delayed execution it armed is kept. A clock set
     // further off is read as set.
     bool read_scheduled_trigger(int ei, double t, const double *x, bool held) {
         const bool raw = read_trigger_raw(ei, t);
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
             return raw;
         return held;
+    }
+
+    static std::vector<const HeldEventStop *>
+    stops_by_event(const std::vector<HeldEventStop> &stops, int n_events) {
+        std::vector<const HeldEventStop *> here(static_cast<std::size_t>(n_events), nullptr);
+        for (const HeldEventStop &st : stops)
+            if (st.event_idx >= 0 && st.event_idx < n_events)
+                here[static_cast<std::size_t>(st.event_idx)] = &st;
+        return here;
+    }
+
+    // Whether `t` is the double after the time the triggers were last read at.
+    bool just_after_last_read(double t) {
+        before_last_read_at_ = std::exchange(last_read_at_, t);
+        return t == std::nextafter(before_last_read_at_, std::numeric_limits<double>::infinity());
+    }
+
+    // An event found on its threshold takes the side past it, though the state may stand a
+    // rounding error short. Read again a double later, where the time alone has moved on, it is
+    // still on that side: read as it stands, it would fall there, and rise and fire once more.
+    // A switch that has moved the threshold since has it read as it stands.
+    template <class Residual>
+    void keep_sides_taken(bool reads_again, double t, const double *x, const Residual &residual) {
+        crossing_override_.resize(static_cast<std::size_t>(n_events_), 0);
+        crossing_g0_.resize(static_cast<std::size_t>(n_events_), 0.0);
+        for (int ei = 0; ei < n_events_; ++ei) {
+            auto &side = crossing_override_[static_cast<std::size_t>(ei)];
+            double &g0 = crossing_g0_[static_cast<std::size_t>(ei)];
+            if (side != 0 && reads_again) {
+                impl_.sync_model_at(before_last_read_at_, x, ns_);
+                const bool unmoved = residual(ei) == g0;
+                impl_.sync_model_at(t, x, ns_);
+                g0 = residual(ei);
+                if (unmoved)
+                    continue;
+            }
+            side = 0;
+        }
     }
 
     // The steps taken since the chain of runs this one goes on from began:
@@ -1614,6 +1642,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::vector<double> event_last_fire_time;
     std::vector<int> event_chatter_count;
     long same_instant_batches_ = 0;
+    double last_read_at_ = -std::numeric_limits<double>::infinity();
+    double before_last_read_at_ = -std::numeric_limits<double>::infinity();
+    // Per event, the side of its threshold the last read took for it (0: as read), and what its
+    // residual was there.
+    std::vector<signed char> crossing_override_;
+    std::vector<double> crossing_g0_;
     double last_batch_time_ = -std::numeric_limits<double>::infinity();
     std::vector<char> same_instant_fired;
     std::vector<char> scheduled_touch_active;
@@ -1625,6 +1659,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     bool jumps_have_followers_ = false;
     std::vector<std::vector<int>> jump_follows_;
     std::vector<std::vector<int>> trigger_species_support_;
+    // Per event, every species its trigger reads, through a held switch too.
+    std::vector<std::vector<int>> trigger_reads_;
     // Per event, the rates of the clocks it reads (trigger_species_support_'s
     // order) where the schedule last took its trigger's crossing; empty
     // until it has (issue #2383).

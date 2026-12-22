@@ -8,6 +8,7 @@
 #include "held_column_jump.hpp"
 #include "held_engine.hpp"
 #include "held_event_jump.hpp"
+#include "held_followers.hpp"
 #include "held_loop.hpp"
 #include "held_order.hpp"
 #include "held_schedule.hpp"
@@ -16,6 +17,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace bngsim::held {
@@ -35,7 +37,6 @@ class ColumnsBatch {
 
   private:
     friend class EventJump;
-    friend class SwitchedEvent;
     friend class TiedFires;
 
     // ── The switches (src/held_columns_batch.cpp) ───────────────────────────
@@ -82,8 +83,11 @@ class ColumnsBatch {
     void find_event_crossing_speeds();
     void apply_with_events();
     void fire();
+    // Finds what fires or turns because a switch does, here or just before (Followers).
+    void find_followers();
     // The τ of event `ei`, fired here.
     const std::vector<double> &tau_of_event(int ei);
+    std::vector<double> find_tau_of_event(int ei);
     void differentiate_fires();
     void read_flows_after_fires();
     void list_slots_moved();
@@ -141,6 +145,8 @@ class ColumnsBatch {
     std::vector<HeldEventFireInfo> records;
     bool any_fired = false;
     Changes after;
+    Flips sources; // the switches whose own crossings are here or just before
+    std::optional<Followers> followers;
     std::map<int, std::vector<double>> event_tau;
     std::vector<crossing::Fire> fires; // each record's, differentiated
     std::vector<FireInputs> inputs;    // and what they were differentiated with

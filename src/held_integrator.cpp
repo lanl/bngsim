@@ -344,6 +344,20 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
                                 (std::fabs(t_internal_) + std::fabs(static_cast<double>(h)));
         if (std::optional<Root> root = root_on_the_rest(root_tol))
             return deliver(std::move(*root), target);
+        // The branch was kept at that root, so the flow there leads back to its own side,
+        // and yet the rest of the step ends across: the step went over by its own error. It
+        // is taken again from the root, or the run would stay on the wrong side, where no
+        // step looks for a crossing.
+        if (!screen_->went_further_across()) {
+            screened_to_the_end();
+        } else if (target - t_now_ < near_output(t_now_, target)) {
+            t_now_ = target;
+            if (columns_)
+                columns_->unread();
+            return AdvanceResult{};
+        } else {
+            restart(t_now_, state(), sensitivities());
+        }
     }
     if (stepped_ && t_internal_ >= target)
         return row_at(target);
@@ -367,6 +381,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
             // CVODES stopped at a root that leaves no branch.
             if (std::optional<Root> root = root_on_the_rest(step.root_tol))
                 return deliver(std::move(*root), target);
+            screened_to_the_end();
             if (step.end >= target)
                 return row_at(target);
             if (reached_where_it_stands(target, horizon))
@@ -468,9 +483,12 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on_the_rest(double root_tol) {
         screen_->screen(t_scanned_, t_internal_, root_tol, /*with_end=*/true);
     if (found.any())
         return root_at(found.t, std::move(found.hits), root_tol, nullptr);
+    return std::nullopt;
+}
+
+void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() {
     screen_->move_on();
     t_scanned_ = t_internal_;
-    return std::nullopt;
 }
 
 // The root at `t` on the last step, where the state is `x` (null: read it there).

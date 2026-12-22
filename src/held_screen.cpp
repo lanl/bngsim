@@ -100,14 +100,14 @@ double CvodeSimulator::Impl::HeldStepScreen::bisect_parked_exit(int j, double lo
 
 // Function `j` crosses at `t`, or just after the start of the stretch where the bracket
 // closed on that.
-void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction) {
+void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, bool parked_exit) {
     if (t <= t_a_ && t_b_ > t_a_)
         t = std::nextafter(t_a_, t_b_);
     RootHit hit;
     roots_.decode_cvode_slot(j, hit.surface, hit.boundary);
     hit.event_idx = roots_.decode_event_idx(j);
     hit.direction = direction;
-    hit.parked_exit = hit.surface >= 0 && hit.boundary == 0 && g_at(0, j) == 0.0;
+    hit.parked_exit = hit.surface >= 0 && hit.boundary == 0 && (parked_exit || g_at(0, j) == 0.0);
     if (hit.surface >= 0 || hit.event_idx >= 0)
         found_.push_back({t, hit});
 }
@@ -163,8 +163,8 @@ void CvodeSimulator::Impl::HeldStepScreen::screen_slot(int j, bool with_end) {
         parked_exit(j);
         return;
     }
-    if (roots_.decode_event_idx(j) >= 0 && roots_.is_wrong_side(j, g0)) {
-        event_from_the_wrong_side(j);
+    if (roots_.is_wrong_side(j, g0)) {
+        from_the_wrong_side(j, with_end);
         return;
     }
     const double side = g0 > 0.0 ? 1.0 : -1.0;
@@ -192,19 +192,28 @@ void CvodeSimulator::Impl::HeldStepScreen::parked_exit(int j) {
     }
 }
 
-// An event's function that starts the stretch on the wrong side of its baseline, one double
-// past it (a strict `>` fires at g = -1e-16): where, once it has been on the right side, it
-// goes back to the wrong one.
-void CvodeSimulator::Impl::HeldStepScreen::event_from_the_wrong_side(int j) {
+// Function `j` starts the stretch on the wrong side of its branch, a rounding error past the
+// surface: an event's strict `>` that fired at g = -1e-16, or a switch that kept its branch
+// at a root. Where, once it has been on the right side, it goes back to the wrong one.
+//
+// A switch that only goes further across on a new step is judged again at the first point
+// that shows it. On the rest of the step that found the root (`with_end`), the step is
+// taken again instead (went_further_across).
+void CvodeSimulator::Impl::HeldStepScreen::from_the_wrong_side(int j, bool with_end) {
+    const bool judge_again = !with_end && roots_.decode_event_idx(j) < 0;
     bool was_right = false;
     for (int p = 1; p <= last_; ++p) {
         const double g = g_at(p, j);
         if (!std::isfinite(g))
             continue;
-        const bool wrong = roots_.is_wrong_side(j, g) || g == 0.0;
+        const bool wrong = roots_.is_wrong_side(j, g);
         if (!was_right) {
-            was_right = !wrong;
-        } else if (wrong) {
+            was_right = !wrong && g != 0.0;
+            if (wrong && judge_again && std::fabs(g) > std::fabs(g_at(p - 1, j))) {
+                add(j, t_at(p), g > 0.0 ? +1 : -1, /*parked_exit=*/true);
+                return;
+            }
+        } else if (wrong || g == 0.0) {
             const double g_lo = g_at(p - 1, j);
             add(j, bisect_sign(j, t_at(p - 1), t_at(p), g_lo), g_lo > 0.0 ? -1 : +1);
             return;

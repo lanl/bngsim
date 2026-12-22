@@ -118,8 +118,7 @@ void CvodeSimulator::Impl::HeldColumnsHost::eval_root_gp(int r, double t, const 
     if (!root.gp_complete) {
         // A residual whose ∂g/∂p could not be differentiated symbolically (SBML `rateOf(S)`,
         // `tgamma`, or the volume of a compartment of several species given as amounts).
-        difference_in_parameters(
-            t, x, [&] { return held_eval_root(model, roots_, r, t, x); }, gp);
+        difference_in_parameters(t, x, [&] { return held_eval_root(model, roots_, r, t, x); }, gp);
         return;
     }
     if (root.gp.empty())
@@ -261,8 +260,7 @@ CvodeSimulator::Impl::HeldColumnsHost::trigger_partials(std::size_t event_root, 
                 out.gp[static_cast<std::size_t>(col)] = eval.evaluate(compiled.gp_ids[k]);
         }
     } else {
-        difference_in_parameters(
-            t, x, [&] { return eval.evaluate(compiled.residual_id); }, out.gp);
+        difference_in_parameters(t, x, [&] { return eval.evaluate(compiled.residual_id); }, out.gp);
     }
     return out;
 }

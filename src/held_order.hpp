@@ -86,7 +86,7 @@ std::vector<RateGroup> grouped(const std::vector<std::size_t> &members,
                                const std::function<double(std::size_t)> &rate);
 
 // Whether two orders of the same changes took a species from `before` to one value.
-bool same_value(double a, double b, double before);
+bool orders_agree(double a, double b, double before);
 
 // Whether two finite values agree to within rounding, or to `rel_tol` of the larger.
 bool same_to_rounding(double a, double b, double rel_tol);

@@ -111,6 +111,7 @@ on:
       # engine's files, most of which came out of it.
       - "src/cvode_impl.hpp"
       - "src/held_*"
+      - "src/value_difference.cpp"
       - "src/cvode_simulator.cpp"
       # Issue #75 — steady_state.cpp now resolves bngsim_codegen_output_sens off
       # the JIT too, so it is a second place a #85-class prelude bug can surface.

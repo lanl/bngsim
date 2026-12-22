@@ -40,7 +40,6 @@ class Loop {
   private:
     friend class ColumnsBatch;
     friend class EventJump;
-    friend class SwitchedEvent;
     friend class TiedFires;
 
     // ── The start (src/held_start.cpp) ──────────────────────────────────────
@@ -79,7 +78,7 @@ class Loop {
     // events due.
     void apply(double t, const std::vector<RootHit> &hits, double root_tol);
     void apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol);
-    // A delayed event's, or where the events are to be read again.
+    // A delayed event's, or where the events are to be read once more.
     double next_event_time() const;
 
     // ── What an instant does (src/held_batch.cpp) ───────────────────────────
