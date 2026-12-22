@@ -72,6 +72,12 @@ class HeldEventMeta:
     @moved_slots.setter
     def moved_slots(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
+    @property
+    def moved_triggers(self) -> list[int]:
+        ...
+    @moved_triggers.setter
+    def moved_triggers(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
 class HeldEventRoot:
     gp_complete: bool
     grad_complete: bool
@@ -131,13 +137,19 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], rounding: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     @property
     def moves(self) -> list[float]:
         ...
     @moves.setter
     def moves(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def rounding(self) -> int:
+        ...
+    @rounding.setter
+    def rounding(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def slot(self) -> int:

@@ -45,6 +45,11 @@ struct HeldFlip {
     bool in_rhs = true;
     std::vector<double> tau;
     std::vector<double> moves;
+    // How far to trust when this switch turns against another that turns within a rounding error of
+    // it: 2 where arithmetic may have rounded its time (a wave's, a period of 0.1), 1 where a
+    // counter clock times it, 0 where its time is exact. Given only to a run with an event that
+    // reads the state.
+    int rounding = 0;
 };
 
 // One scheduled crossing of an event trigger at an instant (issue #2056).
@@ -57,6 +62,7 @@ struct HeldEventStop {
     std::vector<double> tau; // ∂t*/∂θ per sensitivity column (empty if none / all 0; NaN at kink)
     bool moved_from_crossing =
         false; // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
+    bool to_come = false; // set by the run, where it reads the trigger a rounding error before
 };
 
 // Everything that happens at one instant (contract G7): its time, its switch
@@ -202,6 +208,7 @@ struct HeldEventMeta {
     bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
+    std::vector<int> moved_triggers; // events whose triggers' scheduled crossings its firing moves
 };
 
 // Result of re-evaluating the crossing schedule after an event moves clocks,

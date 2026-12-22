@@ -717,6 +717,7 @@ def _flip(f) -> tuple:
         bool(f.in_rhs),
         tuple(map(_bits, f.tau)),
         tuple(map(_bits, f.moves)),
+        int(f.rounding),
     )
 
 
