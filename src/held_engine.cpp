@@ -135,6 +135,26 @@ struct StopSchedule {
         stops = build_stops(dyn_instants, new_stops, t_now, /*strict_ascending=*/false);
         idx = 0;
     }
+
+    // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
+    // rounding error later, at the next stop. An event whose trigger holds already fires with the
+    // others, as one tied with them.
+    const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
+                                                  const Host &host) {
+        const Stop *next = peek();
+        if (next == nullptr || next->instant == nullptr || next->instant->event_stops.empty() ||
+            !host.one_instant(t, next->t))
+            return at_t;
+        read_ = at_t;
+        for (const HeldEventStop &st : next->instant->event_stops) {
+            read_.push_back(st);
+            read_.back().to_come = true;
+        }
+        return read_;
+    }
+
+  private:
+    std::vector<HeldEventStop> read_;
 };
 
 // Whether every value of `v` is finite.
@@ -2713,8 +2733,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             read = read_as_written(t, integ.state());
             read_any = read_any || read;
         };
-        const bool any = host.fire_events(t, integ.state(), stops, hits, seeds, root_tol,
-                                          on_crossing, hook, fired, records);
+        const bool any = host.fire_events(t, integ.state(), sched.event_stops(stops, t, host), hits,
+                                          seeds, root_tol, on_crossing, hook, fired, records);
         if (read)
             put_back();
         read_again_at = read_any || flips_t == t ? just_after(t) : never_again;

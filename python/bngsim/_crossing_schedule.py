@@ -5366,7 +5366,8 @@ def _turns_within(
     """How near each of ``times`` ``condition`` changes: the least of four distances, from
     one double to a billionth of the time, within which it reads both ways, or infinity. A
     clock is read as its line from ``t_ref``, whose rounding is a few doubles of the larger
-    of the two times, or more where the clock's own value is large."""
+    of the two times, or more where the clock's own value is large. Nothing is read before
+    ``t_ref``: a turn there is one an earlier leg of the run has taken."""
     nears = [
         (math.ulp(t), 1e-15 * size, 1e-12 * size, 1e-9 * size)
         for t in times
@@ -5375,7 +5376,7 @@ def _turns_within(
     points = [
         p
         for t, near in zip(times, nears, strict=True)
-        for p in (t, *(q for d in near for q in (t - d, t + d)))
+        for p in (t, *(q for d in near for q in (max(t - d, t_ref), t + d)))
     ]
     holds = [math.isfinite(v) and v != 0.0 for v in ev.vector(condition, points, shift=t_ref)]
     out: list[float] = []
