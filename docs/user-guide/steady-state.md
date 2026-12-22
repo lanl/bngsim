@@ -293,6 +293,14 @@ test either way.
   Simulator uses difference quotients on its later steady-state solves too.
   `jacobian="analytical"` does not retry, so the solve comes back with
   `converged=False`.
+- **The second solve.** A scalar `atol`, the default too, is a ceiling: a
+  species that starts at 0 is held to `rtol` of machine epsilon of the largest
+  species. A species that decays to 0 beside a large one can be held under the
+  rounding of its own rate, and the march then does not arrive. Where the
+  solve does not converge it is made once more, with no species held finer
+  than machine epsilon of the largest, and `ss.atol_retried` is `True` where
+  that solve's answer is the one returned. A vector, `"auto"`, a tracking
+  tolerance and an `ExactAtol` are solved once, as given.
 - **The linear solver.** The march picks sparse KLU or a dense LU by the same
   rule as `run()` (see [Linear solver](solvers.md#linear-solver)).
   `force_sparse_linear_solver` and `force_dense_linear_solver` on the

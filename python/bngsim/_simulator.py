@@ -6336,6 +6336,59 @@ class Simulator:
         own = self._atol_from_scale(state, eff_rtol, float(np.finfo(float).eps), scalar)
         return atol if own is None else _Ceiling(scalar, own)
 
+    def _steady_state_retry_atol(
+        self, first: AtolLike | _Ceiling | None, state
+    ) -> _Ceiling | None:
+        """The march's ``atol`` for a second solve, where the one at ``first``
+        (:meth:`_steady_state_atol`'s) did not converge; ``None`` where there
+        is no second solve to make.
+
+        ``first`` holds a species that starts at 0 to ``rtol`` of machine
+        epsilon of the largest, a millionth of what a double resolves beside
+        that species. A species that rises and then decays to 0 is held to
+        that all the way down, past where its rate is rounding: BIOMD0000000696,
+        its largest species at 6.6e5, held six species to 6.3e-18, and its
+        march took 36,569 steps to a state 2.9e-7 off, where it converges in
+        2,048 with none of them held under 6.3e-12. The second solve holds no
+        species finer than machine epsilon of the largest in ``state``. It is
+        a second solve and not the first: BIOMD0000001065 converges at the
+        finer floor and not at this one. Only a scalar read as a ceiling has
+        one; a vector, ``"auto"``, a tracking tolerance and an
+        :class:`ExactAtol` are the caller's own, and are not second-guessed.
+        """
+        if not isinstance(first, _Ceiling):
+            return None
+        values = np.abs(np.asarray(state, dtype=float))
+        values[~np.isfinite(values)] = 0.0
+        integrated = ~np.asarray(self._model._core.species_is_fixed, dtype=bool)
+        resolved = float(np.finfo(float).eps) * float(values[integrated].max(initial=0.0))
+        vector = np.asarray(first.vector, dtype=float)
+        raised = np.minimum(first.scalar, np.maximum(vector, resolved))
+        if np.array_equal(raised, vector):
+            return None
+        return _Ceiling(first.scalar, [float(v) for v in raised])
+
+    def _find_steady_state(
+        self, model: Model, opts: Any, first: AtolLike | _Ceiling | None, state, where: str
+    ) -> tuple[Any, bool]:
+        """``find_steady_state`` at ``opts``, whose ``atol`` is ``first``, and
+        where that does not converge, once more at
+        :meth:`_steady_state_retry_atol`'s. The second solve's result where it
+        converges, the first's otherwise, and whether it is the second's. A
+        solve leaves the model's state as it found it, so both start from
+        ``state``."""
+        from bngsim._bngsim_core import find_steady_state
+
+        result = find_steady_state(model._core, opts)
+        if result.converged:
+            return result, False
+        retry = self._steady_state_retry_atol(first, state)
+        if retry is None:
+            return result, False
+        self._resolve_atol(retry, opts.rtol, where=where).apply_to(opts)
+        again = find_steady_state(model._core, opts)
+        return (again, True) if again.converged else (result, False)
+
     def _run_atol(
         self,
         atol: AtolLike | None,
@@ -11403,7 +11456,13 @@ class Simulator:
               the smaller of what ``atol="auto"`` gives it and the scalar, so
               ``atol=1e-8`` is the same solve as none. The scalar alone is no
               tolerance for a model in small units, nor ``"auto"`` for a
-              species that starts large and settles small.
+              species that starts large and settles small. Where the solve
+              at that ceiling does not converge, it is made once more with
+              no species held finer than machine epsilon of the largest
+              species, and :attr:`SteadyStateResult.atol_retried` says
+              that the answer is the second solve's: a species that decays
+              to 0 beside one at 6.6e5 was held to 6.3e-18, under the
+              rounding of its own rate, and its march did not arrive.
               :class:`ExactAtol` holds every species to the number itself.
             - ``"residual"``: ``||f(y)||_2 / n_species < tol``, BNG2.pl's test
               alone, kept for comparisons with ``run_network``. (With a
@@ -11620,10 +11679,7 @@ class Simulator:
             # J·(dY/dp) = −∂f/∂p from a gradient flagged wrong at the crossing.
             self._raise_if_uncompensated_crossing_sensitivities(time_course=False)
 
-        from bngsim._bngsim_core import (
-            SteadyStateOptions,
-            find_steady_state,
-        )
+        from bngsim._bngsim_core import SteadyStateOptions
 
         opts = SteadyStateOptions()
         opts.tol = tol
@@ -11632,11 +11688,9 @@ class Simulator:
         opts.method = method
         opts.rtol = rtol if rtol is not None else self._rtol
         # Issue #196 / #213 — scalar, per-species, or tracking for the march.
-        self._resolve_atol(
-            self._steady_state_atol(atol, criterion, self._model.get_state(), opts.rtol),
-            opts.rtol,
-            where="steady_state(atol=...)",
-        ).apply_to(opts)
+        start = np.array(self._model.get_state(), dtype=float)
+        own_atol = self._steady_state_atol(atol, criterion, start, opts.rtol)
+        self._resolve_atol(own_atol, opts.rtol, where="steady_state(atol=...)").apply_to(opts)
         opts.max_steps = max_steps if max_steps is not None else self._max_steps
         # Each solve places its own bet on the closed-form Jacobian, and the
         # march retries on the difference quotient where CVODE gives up (issue
@@ -11687,11 +11741,14 @@ class Simulator:
         )
 
         try:
-            core_result = find_steady_state(self._model._core, opts)
+            core_result, retried = self._find_steady_state(
+                self._model, opts, own_atol, start, "steady_state(atol=...)"
+            )
         except RuntimeError as e:
             raise SimulationError(f"Steady-state computation failed: {e}") from e
 
         result = SteadyStateResult(core_result)
+        result.atol_retried = retried
         result._expressions_reading_clock = frozenset(self._model._core.functions_reading_clock)
         self._note_ss_unsupported(result)
         self._apply_ss_ar_report_map(result)
@@ -13142,10 +13199,7 @@ class Simulator:
                 base = mask_selector if mask_selector is not None else [1] * fixed.size
                 mask_selector = [0 if f else v for v, f in zip(base, fixed, strict=True)]
 
-        from bngsim._bngsim_core import (
-            SteadyStateOptions,
-            find_steady_state,
-        )
+        from bngsim._bngsim_core import SteadyStateOptions
 
         eff_rtol = rtol if rtol is not None else self._rtol
         # Resolved once, applied to every entry (see run_batch), except a
@@ -13219,8 +13273,10 @@ class Simulator:
             opts.certify_root = certify is not False
             opts.certify_start = certify == "start"
             opts.rtol = eff_rtol
+            own, start = None, None
             if own_auto:
-                own = self._steady_state_atol(atol, criterion, clone.get_state(), eff_rtol)
+                start = np.array(clone.get_state(), dtype=float)
+                own = self._steady_state_atol(atol, criterion, start, eff_rtol)
                 self._resolve_atol(own, eff_rtol, where="steady_state_batch(atol=...)").apply_to(
                     opts
                 )
@@ -13244,10 +13300,13 @@ class Simulator:
             if entry_mask is not None:
                 opts.steady_state_mask = entry_mask
             try:
-                core_result = find_steady_state(clone._core, opts)
+                core_result, retried = self._find_steady_state(
+                    clone, opts, own, start, "steady_state_batch(atol=...)"
+                )
             except RuntimeError as e:
                 raise SimulationError(f"Batch {i} failed: {e}") from e
             result = SteadyStateResult(core_result)
+            result.atol_retried = retried
             result._expressions_reading_clock = frozenset(clone._core.functions_reading_clock)
             # GH #247 — the same two passes steady_state() runs, against the
             # CLONE: a scan that moves a compartment volume moves the divisor with
@@ -16097,6 +16156,13 @@ class SteadyStateResult:
         derivative omits the jump. The returned answer is the retry's, so
         ``solver_jacobian_source`` reads ``"finite-difference"`` alongside this.
         Only ``jacobian="auto"`` retries; ``"analytical"`` surfaces the failure.
+    atol_retried : bool
+        Whether this is a second solve's answer: the solve at the default
+        absolute tolerances, a scalar ``atol`` read as a ceiling per species,
+        did not converge, and one that holds no species finer than machine
+        epsilon of the largest species did. That floor is then the run test's
+        too. A vector, ``"auto"``, a tracking tolerance or an
+        :class:`ExactAtol` is solved at once, as given.
     linear_solver : str
         Which direct linear solver the CVODE **march** factored its Newton matrix
         with (issue #128): ``"klu"`` (sparse CSC), ``"dense"`` (the built-in dense
@@ -16347,6 +16413,7 @@ class SteadyStateResult:
         "rhs_backend",
         "solver_jacobian_source",
         "solver_jacobian_retried",
+        "atol_retried",
         "linear_solver",
         "sens_jacobian_source",
         "sens_dfdp_source",
@@ -16455,6 +16522,8 @@ class SteadyStateResult:
         # older core installed neither callback, hence the default.
         self.solver_jacobian_source = getattr(core, "solver_jacobian_source", "finite-difference")
         self.solver_jacobian_retried = bool(getattr(core, "solver_jacobian_retried", False))
+        # Set by the Simulator: whether a second solve's tolerances gave this.
+        self.atol_retried = False
         # Issue #128 — which direct linear solver the march factored with. An
         # older core had no sparse route at all, hence the default.
         self.linear_solver = getattr(core, "linear_solver", "dense")
