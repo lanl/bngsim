@@ -89,6 +89,17 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     # written against, and its plan.
     "src/held_engine.cpp",
     "src/held_engine.hpp",
+    "src/held_loop.hpp",
+    "src/held_start.cpp",
+    "src/held_batch.cpp",
+    "src/held_as_written.hpp",
+    "src/held_as_written.cpp",
+    "src/held_schedule.hpp",
+    "src/held_schedule.cpp",
+    "src/held_settle.hpp",
+    "src/held_settle.cpp",
+    "src/held_column_jump.hpp",
+    "src/held_column_jump.cpp",
     "src/integrator.hpp",
     "include/bngsim/held.hpp",
 )

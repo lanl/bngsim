@@ -525,7 +525,7 @@ What the rule does not catch:
   located a hair past the surface reads as transversal with a large `τ` where
   the crossing time has no derivative): `test_a_cubic_touch_located_past_it_is_read_as_transversal`
   exercises the bare record 64 ulps past the touch. In #2055 Part 2 (comment 2
-  items 1 & 3), `compute_root_tau` in `src/held_engine.cpp` guards jumping
+  items 1 & 3), `compute_root_tau` in `src/held_column_jump.cpp` guards jumping
   surfaces on sensitivity runs by probing `ġ` across `±kHeldRestBand·σ_t`
   around the located crossing: when `|ġ|` vanishes or drops across the
   tolerance bracket (near-grazing or cubic touch), columns whose numerator

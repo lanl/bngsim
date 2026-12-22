@@ -1,0 +1,152 @@
+// The start of a held run: the side each switch is on, and the events at it. See held_loop.hpp.
+
+#include "held_loop.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <utility>
+#include <vector>
+
+namespace bngsim::held {
+
+void Loop::start() {
+    for (const HeldInstant &in : plan.instants)
+        check_clocks(in, n);
+    settle_at_start();
+    if (has_events)
+        fire_at_start();
+    // The branches the run starts on are the side after the start (D1 (a));
+    // a model with none is today's, whose start the solver reads first.
+    if (!plan.branches.empty())
+        check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr);
+    if (has_roots)
+        host.check_rest(t0, t0, t_last, integ.state(), false);
+}
+
+void Loop::settle_at_start() {
+    // A slot that reads others takes the value they give it past the start,
+    // where one of them may leave a surface (`floor(ceil(t))` at 0).
+    bool dep_rhs = false;
+    if (host.update_dependents(t0, integ.state(), dep_rhs)) {
+        integ.parameters_changed();
+        if (dep_rhs && !has_roots)
+            integ.restart(t0, integ.state(), integ.sensitivities());
+    }
+    if (!has_roots)
+        return;
+    bool rhs_ch = false;
+    bool root_ch = false;
+    RootSettleInfo info;
+    settle_roots(integ, host, plan, t0, integ.state(), {}, rhs_ch, root_ch, start_lim,
+                 has_start_lim, /*allow_second_order_cascade=*/false, nc > 0 ? &info : nullptr);
+    if (nc > 0)
+        refuse_columns_off_surfaces(t0, info.surfaces, integ.sensitivities());
+    if (rhs_ch || root_ch || dep_rhs)
+        restart_at_start(integ.sensitivities());
+    else if (has_start_lim)
+        integ.set_restart_limit(t0, integ.state(), start_lim.data());
+}
+
+void Loop::fire_at_start() {
+    std::vector<int> firing;
+    bool any_fired = false;
+    std::vector<double> s_after;
+    const auto columns = [&]() { return s_after.empty() ? integ.sensitivities() : s_after.data(); };
+    if (host.init_events_at_start(t0, integ.state(), firing)) {
+        std::vector<double> s_before;
+        if (nc > 0)
+            s_before.assign(integ.sensitivities(),
+                            integ.sensitivities() +
+                                static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+        AfterFires after;
+        std::vector<int> fired;
+        std::vector<HeldEventFireInfo> fires;
+        any_fired = as_written.fire(
+            t0, {}, {}, firing, 0.0, /*on_crossing=*/false,
+            [&](int ei) { after_fire(t0, ei, after); }, fired, nc > 0 ? &fires : nullptr);
+        if (after.has_lim) {
+            start_lim = std::move(after.lim);
+            has_start_lim = true;
+        }
+        if (nc > 0 && any_fired && !fires.empty()) {
+            s_after = columns_after_start(fires, s_before);
+            refuse_columns_off_surfaces(t0, after.settled, s_after.data());
+        }
+        if (!after.moved_events.empty())
+            replan_after(t0, after.moved_events, columns());
+    }
+    host.finish_events_at_start(t0, integ.state(), any_fired);
+    if (any_fired)
+        restart_at_start(columns());
+}
+
+std::vector<double> Loop::columns_after_start(const std::vector<HeldEventFireInfo> &fires,
+                                              const std::vector<double> &s_before) {
+    const auto un = static_cast<std::size_t>(n);
+    const auto unc = static_cast<std::size_t>(nc);
+    std::vector<char> assigned_before(un, 0);
+    std::vector<char> species_moves(un, 0);
+    for (std::size_t j = 0; j < unc; ++j)
+        for (std::size_t i = 0; i < un; ++i)
+            if (s_before[j * un + i] != 0.0)
+                species_moves[i] = 1;
+    crossing::Batch batch;
+    batch.n = un;
+    batch.np = unc;
+    batch.s_before = s_before;
+    batch.f_before.assign(un, 0.0);
+    batch.f_after.assign(un, 0.0);
+    batch.tau.assign(unc, 0.0);
+    batch.fires.resize(fires.size());
+    for (std::size_t k = 0; k < fires.size(); ++k) {
+        host.columns().build_event_fire_jacobian(t0, fires[k], assigned_before, species_moves,
+                                                 /*any_tau_moves=*/false, batch.fires[k]);
+        batch.fires[k].place = k;
+        for (const std::size_t row : batch.fires[k].rows) {
+            assigned_before[row] = 1;
+            species_moves[row] = 1;
+        }
+    }
+    return crossing::batch_jump(batch);
+}
+
+void Loop::restart_at_start(const double *s) {
+    if (has_start_lim)
+        integ.set_restart_limit(t0, integ.state(), start_lim.data());
+    integ.restart(t0, integ.state(), s);
+    if (has_start_lim)
+        integ.set_restart_limit(t0, integ.state(), start_lim.data());
+}
+
+void Loop::refuse_columns_off_surfaces(double t, const std::vector<SettledSurface> &surfaces,
+                                       const double *s) {
+    std::vector<int> no_tau;
+    const auto refuse = [&](int j) {
+        if (std::find(no_tau.begin(), no_tau.end(), j) == no_tau.end())
+            no_tau.push_back(j);
+    };
+    for (const SettledSurface &ss : surfaces) {
+        if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
+            continue;
+        std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+        host.columns().eval_root_gp(ss.surface, t, integ.state(), gp);
+        gp.resize(static_cast<std::size_t>(nc), 0.0);
+        for (int j = 0; j < nc; ++j) {
+            const double *sj = s + static_cast<std::size_t>(j) * static_cast<std::size_t>(n);
+            const crossing::Sum moves =
+                crossing::sparse_dot_plus(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
+            if (moves.terms > 0 && !crossing::zero_to_within_rounding(moves))
+                refuse(j);
+        }
+        if (ss.parked) {
+            std::vector<int> on_a_border;
+            host.columns().eval_gdot_column_moves(ss.surface, t, integ.state(), s, on_a_border);
+            for (const int j : on_a_border)
+                refuse(j);
+        }
+    }
+    if (!no_tau.empty())
+        host.columns().refuse_columns(t, {}, no_tau);
+}
+
+} // namespace bngsim::held

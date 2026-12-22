@@ -50,6 +50,11 @@ LIMIT = 100
 HELD_FILES: tuple[str, ...] = (
     "include/bngsim/held.hpp",
     "src/crossing_record.hpp",
+    "src/held_as_written.cpp",
+    "src/held_as_written.hpp",
+    "src/held_batch.cpp",
+    "src/held_column_jump.cpp",
+    "src/held_column_jump.hpp",
     "src/held_columns.cpp",
     "src/held_columns.hpp",
     "src/held_columns_host.cpp",
@@ -61,11 +66,17 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_host.hpp",
     "src/held_integrator.cpp",
     "src/held_integrator.hpp",
+    "src/held_loop.hpp",
     "src/held_roots.cpp",
     "src/held_roots.hpp",
     "src/held_run.cpp",
+    "src/held_schedule.cpp",
+    "src/held_schedule.hpp",
     "src/held_screen.cpp",
     "src/held_screen.hpp",
+    "src/held_settle.cpp",
+    "src/held_settle.hpp",
+    "src/held_start.cpp",
     "src/integrator.hpp",
     "python/bngsim/_held.py",
     "python/bngsim/_held_engine.py",
@@ -97,15 +108,17 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: Numbers only go down, and a name leaves once it is under the limit. Nothing is
 #: added.
 OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
-    "src/held_engine.cpp": {
-        "run": 2589,
-        "run::apply_event_columns_batch": 1519,
-        "classify_surfaces": 593,
-        "run::apply_rooted_columns_batch": 355,
-        "settle_roots": 203,
+    "src/held_batch.cpp": {
+        "Loop::apply_event_columns_batch": 1500,
+        "Loop::apply_rooted_columns_batch": 353,
+        "Loop::apply_event_columns_batch::check_d15_sw_ev": 106,
+    },
+    "src/held_column_jump.cpp": {
         "check_d15_pair": 139,
-        "run::apply_plain_event_batch": 118,
-        "run::apply_event_columns_batch::check_d15_sw_ev": 106,
+    },
+    "src/held_settle.cpp": {
+        "classify_surfaces": 593,
+        "settle_roots": 202,
     },
     "src/held_events.hpp": {
         "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 927,
