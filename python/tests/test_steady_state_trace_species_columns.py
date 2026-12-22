@@ -299,6 +299,16 @@ def test_a_column_no_pass_can_correct_is_refused(tmp_path, kr3, order):
         sim.steady_state(sensitivity_params=["T0", "kf0", "kr0"], tol=1e-13)
 
 
+@pytest.mark.parametrize("h", [1e-7, 1e-6])
+def test_a_column_the_run_does_not_reach_is_refused_however_wrong_it_was(tmp_path, h):
+    """P settles at h, which leaves e^(-h·max_time) of dP/ds unestablished: most
+    of it. The solver's column is a thousand times what it is and more, and as a
+    share of that one what is left is nothing."""
+    values = (*CASES["returned wrong"][:5], h)
+    with pytest.raises(bngsim.SimulationError, match="does not reach in the time"):
+        _simulator(tmp_path, _net(values)).steady_state(sensitivity_params=["s"], tol=1e-13)
+
+
 def test_a_column_of_zeros_stays_one(tmp_path):
     """No column but P's reads h, and one that had no error is not touched."""
     values = CASES["returned wrong"]

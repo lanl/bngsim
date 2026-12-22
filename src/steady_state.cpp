@@ -4815,12 +4815,13 @@ static void ss_residual(const SsNonzeros &a, int n, const std::vector<double> &b
 // included, for the caller to read. A later one that moves x by over twice what
 // the one before did is not: the factors then correct nothing. (One that moves
 // it as far is: a pass whose own rounding is most of its move is undone by the
-// next.) `d` is what the last pass moved x by, and the passes are counted.
+// next.)
 static constexpr double kRefinedShare = 1e-3;
 static constexpr int kRefinePasses = 4;
-static int ss_lu_refine(const SsNonzeros &a, const SsFactors &lu, int n,
-                        const std::vector<double> &b, const std::vector<double> &scale,
-                        std::vector<double> &x, std::vector<double> &d) {
+static void ss_lu_refine(const SsNonzeros &a, const SsFactors &lu, int n,
+                         const std::vector<double> &b, const std::vector<double> &scale,
+                         std::vector<double> &x) {
+    std::vector<double> d;
     double before = std::numeric_limits<double>::infinity();
     for (int pass = 0; pass < kRefinePasses; ++pass) {
         ss_residual(a, n, b, x, d);
@@ -4836,17 +4837,16 @@ static int ss_lu_refine(const SsNonzeros &a, const SsFactors &lu, int n,
             top = std::max(top, std::abs(x[k] + d[k]) / scale[k]);
         }
         if (pass > 0 && !(moved < 2.0 * before)) {
-            return pass;
+            return;
         }
         for (int i = 0; i < n; ++i) {
             x[static_cast<size_t>(i)] += d[static_cast<size_t>(i)];
         }
         if (!(moved > kRefinedShare * top)) {
-            return pass + 1;
+            return;
         }
         before = moved;
     }
-    return kRefinePasses;
 }
 
 // How far x is from a·x = b, by the equation it meets worst: what is left of
@@ -5980,10 +5980,11 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
     // How far a column moved under the last step, of itself (kZeroColumn): what
     // the steps go by. What is reported is that against kSmallColumn.
     double moved_of_itself = 0.0;
-    // The same for each column, and what the last pass of its refinement moved
-    // it by, against kSmallColumn and of itself.
+    // Of each column: how far it moved, what the one it moved to leaves of its
+    // equations (ss_unmet), and what the two are read against, kSmallColumn's
+    // scale and kZeroColumn's.
     struct ColumnMove {
-        double reported, of_itself, reported_left, left;
+        double by, unmet, scale, scale_of_itself;
     };
     std::vector<ColumnMove> column_moves;
     std::vector<double> at(returned);
@@ -6024,6 +6025,128 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
             x[static_cast<size_t>(r)] = std::isfinite(v) ? v : 0.0;
         }
     };
+    // The largest entry of what a vector over the unknowns is on every species,
+    // each over its scale: the unknowns directly, a law's dependent through its
+    // law.
+    std::vector<double> over(static_cast<size_t>(ns));
+    const auto largest = [&](const std::vector<double> &on_unknowns, double times) {
+        std::fill(over.begin(), over.end(), 0.0);
+        for (int r = 0; r < n; ++r) {
+            over[static_cast<size_t>(unknown(r))] = on_unknowns[static_cast<size_t>(r)] * times;
+        }
+        ss_follow_laws(laws, ns, over);
+        double top = 0.0;
+        for (const int i : sub.included) {
+            const double c = std::abs(over[static_cast<size_t>(i)]) / scale_of(i);
+            top = std::isfinite(c) ? std::max(top, c) : inf;
+        }
+        return top;
+    };
+    const auto over_scale = [&](double entry, double scale) {
+        return scale > 0.0 ? entry / scale : (entry > 0.0 ? inf : 0.0);
+    };
+    // The largest entry of the column of p, each over its species' scale.
+    const auto top_of = [&](const std::vector<double> &columns, int p) {
+        double top = 0.0;
+        for (const int i : sub.included) {
+            const double v = columns[static_cast<size_t>(i) * np + p];
+            if (std::isfinite(v)) {
+                top = std::max(top, std::abs(v) / scale_of(i));
+            }
+        }
+        return top;
+    };
+    // The least that a move of the column of p is read against is `share` of
+    // what p is.
+    const auto least_of = [&](double share, int p) {
+        const double pv = std::abs(sys.param_values[static_cast<size_t>(p)]);
+        return share * (1.0 / (pv > 0.0 ? pv : 1.0));
+    };
+    const auto set_scales = [&](ColumnMove &move, double size, int p) {
+        move.scale = std::max(size, least_of(kSmallColumn, p));
+        move.scale_of_itself = std::max(size, least_of(kZeroColumn, p));
+    };
+    // The most that a column moved by, or leaves of its equations.
+    const auto read_moves = [&]() {
+        result.sens_root_column_shift = moved_of_itself = 0.0;
+        result.sens_root_column_param = -1;
+        for (int p = 0; p < np; ++p) {
+            const ColumnMove &move = column_moves[static_cast<size_t>(p)];
+            const double by = move.by >= move.unmet ? move.by : move.unmet;
+            const double reported = over_scale(by, move.scale);
+            if (!(reported <= result.sens_root_column_shift)) {
+                result.sens_root_column_shift = std::isfinite(reported) ? reported : inf;
+                result.sens_root_column_param = p;
+            }
+            const double of_itself = over_scale(by, move.scale_of_itself);
+            if (!(of_itself <= moved_of_itself)) {
+                moved_of_itself = std::isfinite(of_itself) ? of_itself : inf;
+            }
+        }
+    };
+    // The solver's columns `columns`, corrected where the first step moved them
+    // and hardly the state. A move that the limit allows is the solve's error,
+    // and the column it moved to is the corrected one. A larger one may be the
+    // state's, which moves a column far more than itself beside a root that is
+    // nearly not isolated: the column is refined at the solver's own state, by
+    // the factors `A` has, and what is left between that one and the one at the
+    // stepped state is the state's. True where a column was corrected.
+    const auto correct_returned = [&](std::vector<double> &columns,
+                                      const std::vector<double> &stepped_to) {
+        std::vector<int> refined;
+        bool corrected = false;
+        for (int p = 0; p < np; ++p) {
+            const ColumnMove &move = column_moves[static_cast<size_t>(p)];
+            const double by =
+                over_scale(move.by >= move.unmet ? move.by : move.unmet, move.scale_of_itself);
+            if (!(by <= kColumnsSettled)) {
+                refined.push_back(p);
+            } else if (by > kRefinedShare * kRefinedShare &&
+                       result.sens_root_state_shift <= kRefinedShare * by) {
+                for (int i = 0; i < ns; ++i) {
+                    const size_t e = static_cast<size_t>(i) * np + p;
+                    columns[e] = stepped_to[e];
+                }
+                corrected = true;
+            }
+        }
+        if (refined.empty()) {
+            return corrected;
+        }
+        std::vector<double> matrix, dfdp_at;
+        ss_reduce_jacobian(J, ns, laws, unknowns, matrix);
+        const SsNonzeros nonzeros(matrix, n);
+        const SsFactors factors(A, n, row);
+        const std::vector<double> scales = unknown_scales(species_scale);
+        sys.fill_dfdp(returned.data(), J, dfdp_at);
+        std::vector<double> b(static_cast<size_t>(n)), x(static_cast<size_t>(n)),
+            moved(static_cast<size_t>(ns));
+        for (const int p : refined) {
+            column_rhs(dfdp_at, J, p, b);
+            column_of(columns, p, x);
+            ss_lu_refine(nonzeros, factors, n, b, scales, x);
+            // The totals' own share of a law's dependent is in its entry already.
+            std::fill(moved.begin(), moved.end(), 0.0);
+            for (int r = 0; r < n; ++r) {
+                const size_t e = static_cast<size_t>(unknown(r)) * np + p;
+                moved[static_cast<size_t>(unknown(r))] = x[static_cast<size_t>(r)] - columns[e];
+                b[static_cast<size_t>(r)] = stepped_to[e] - x[static_cast<size_t>(r)];
+            }
+            ColumnMove &move = column_moves[static_cast<size_t>(p)];
+            move.by = largest(b, 1.0);
+            ss_follow_laws(laws, ns, moved);
+            for (int i = 0; i < ns; ++i) {
+                columns[static_cast<size_t>(i) * np + p] += moved[static_cast<size_t>(i)];
+            }
+            for (int r = 0; r < n; ++r) {
+                columns[static_cast<size_t>(unknown(r)) * np + p] = x[static_cast<size_t>(r)];
+            }
+            set_scales(move, std::max(top_of(columns, p), top_of(stepped_to, p)), p);
+        }
+        read_moves();
+        return true;
+    };
+
     // 3 and 4, at the state a step from `at` led to. False where the rates have
     // no value there. `first`: the step is the one from the returned state,
     // which is the one the determinant is asked of.
@@ -6101,17 +6224,15 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
         //    one, and the run is taken in kRelaxationSteps implicit steps of
         //    T/k, x ← (I − A·T/k)⁻¹·x, which leaves each share its own
         //    fraction.
-        double column_shift = factored ? 0.0 : inf;
-        double relaxation = column_shift;
-        moved_of_itself = column_shift;
+        double relaxation = factored ? 0.0 : inf;
+        result.sens_root_column_shift = moved_of_itself = relaxation;
         result.sens_root_column_param = -1;
         result.sens_root_relaxation_param = -1;
         if (factored) {
             std::vector<double> dfdp_c;
             sys.fill_dfdp(state.data(), J_c.data(), dfdp_c);
             evaluated = evaluated && all_finite(dfdp_c);
-            std::vector<double> x(static_cast<size_t>(n)), b(static_cast<size_t>(n)),
-                over(static_cast<size_t>(ns)), last_pass;
+            std::vector<double> x(static_cast<size_t>(n)), b(static_cast<size_t>(n)), unmet;
             column_moves.assign(static_cast<size_t>(np), {});
             const SsFactors factors(A_c, n, row);
             const std::vector<double> entry_scales = unknown_scales(species_scale);
@@ -6120,40 +6241,10 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
             std::vector<double> bounds(static_cast<size_t>(np), 0.0);
             std::vector<double> columns; // the re-solved columns, kept for the slow ones
             std::vector<int> slow;
-            // The largest entry of what a vector over the unknowns is on every
-            // species, each over its scale: the unknowns directly, a law's
-            // dependent through its law.
-            const auto largest = [&](const std::vector<double> &on_unknowns, double times) {
-                std::fill(over.begin(), over.end(), 0.0);
-                for (int r = 0; r < n; ++r) {
-                    over[static_cast<size_t>(unknown(r))] =
-                        on_unknowns[static_cast<size_t>(r)] * times;
-                }
-                ss_follow_laws(laws, ns, over);
-                double top = 0.0;
-                for (const int i : sub.included) {
-                    const double c = std::abs(over[static_cast<size_t>(i)]) / scale_of(i);
-                    top = std::isfinite(c) ? std::max(top, c) : inf;
-                }
-                return top;
-            };
-            const auto over_scale = [&](double entry, double scale) {
-                return scale > 0.0 ? entry / scale : (entry > 0.0 ? inf : 0.0);
-            };
             for (int p = 0; p < np; ++p) {
                 column_rhs(dfdp_c, J_c.data(), p, b);
                 column_of(in_hand, p, x);
-                const int passes =
-                    ss_lu_refine(nonzeros, factors, n, b, entry_scales, x, last_pass);
-                double top = 0.0;
-                for (const int i : sub.included) {
-                    const double v = in_hand[static_cast<size_t>(i) * np + p];
-                    if (std::isfinite(v)) {
-                        top = std::max(top, std::abs(v) / scale_of(i));
-                    }
-                }
-                const double pv = std::abs(sys.param_values[static_cast<size_t>(p)]);
-                const double per_p = 1.0 / (pv > 0.0 ? pv : 1.0);
+                ss_lu_refine(nonzeros, factors, n, b, entry_scales, x);
                 // How far the column moved (the total's own share is the same
                 // at both states and drops out of a dependent's entry).
                 std::vector<double> change(x);
@@ -6164,35 +6255,19 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
                 const double change_size = largest(change, 1.0);
                 // The column at this state: the one in hand and its move, on
                 // every species (`over` is what `largest` left).
-                double top_stepped = 0.0;
                 for (int i = 0; i < ns; ++i) {
-                    double &entry = stepped_columns[static_cast<size_t>(i) * np + p];
-                    entry += over[static_cast<size_t>(i)];
-                    if (sub.includes(i) && std::isfinite(entry)) {
-                        top_stepped = std::max(top_stepped, std::abs(entry) / scale_of(i));
-                    }
+                    stepped_columns[static_cast<size_t>(i) * np + p] +=
+                        over[static_cast<size_t>(i)];
                 }
-                const double size = std::max(top, top_stepped);
-                const double scale = std::max(size, kSmallColumn * per_p);
+                const double top = top_of(stepped_columns, p);
+                ColumnMove &move = column_moves[static_cast<size_t>(p)];
+                move.by = change_size;
+                move.unmet = ss_unmet(nonzeros, n, b, x, terms, unmet);
+                set_scales(move, std::max(top_of(in_hand, p), top), p);
+                // What a run leaves of a column is a share of the one at this
+                // state, not of one in hand that may be far more than it is.
+                const double scale = std::max(top, least_of(kSmallColumn, p));
                 scales[static_cast<size_t>(p)] = scale;
-                const double scale_of_itself = std::max(size, kZeroColumn * per_p);
-                // What the last pass moved it by, for a column that took more
-                // than one; and for either, what its equations are off by.
-                const double last = passes > 1 ? largest(last_pass, 1.0) : change_size;
-                const double unmet = ss_unmet(nonzeros, n, b, x, terms, last_pass);
-                const auto at_least_unmet = [&](double by) { return by >= unmet ? by : unmet; };
-                const ColumnMove move{over_scale(at_least_unmet(change_size), scale),
-                                      over_scale(at_least_unmet(change_size), scale_of_itself),
-                                      over_scale(at_least_unmet(last), scale),
-                                      over_scale(at_least_unmet(last), scale_of_itself)};
-                column_moves[static_cast<size_t>(p)] = move;
-                if (!(move.reported <= column_shift)) {
-                    column_shift = std::isfinite(move.reported) ? move.reported : inf;
-                    result.sens_root_column_param = p;
-                }
-                if (!(move.of_itself <= moved_of_itself)) {
-                    moved_of_itself = std::isfinite(move.of_itself) ? move.of_itself : inf;
-                }
                 if (!(sys.horizon > 0.0)) {
                     continue; // no horizon, no question
                 }
@@ -6206,6 +6281,7 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
                     columns.insert(columns.end(), x.begin(), x.end());
                 }
             }
+            read_moves();
             if (!slow.empty()) {
                 // (A − k/T·I), factored once for every slow column.
                 const double rate = kRelaxationSteps / sys.horizon;
@@ -6242,7 +6318,6 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
                 }
             }
         }
-        result.sens_root_column_shift = column_shift;
         result.sens_root_relaxation = relaxation;
         A_at = std::move(A_c);
         return evaluated;
@@ -6263,12 +6338,11 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
     //    step moves nothing, nothing is changed, and the result is the
     //    solver's own to the last bit.
     //
-    //    Where the first step moves a column and next to nothing of the state,
-    //    the error is the solve's and not the state's, and the column it moved
-    //    to is the refined one (ss_lu_refine), had already: that one is
-    //    returned, at the solver's state, and what is asked of it is what its
-    //    last pass moved it by, and that it meets its equations. (Moves of
-    //    under a millionth are left: a column of zeros stays one.)
+    //    Where the first step moves a column and not the state, the error may be
+    //    the solve's and not the state's (ss_lu_refine): it is corrected, and
+    //    the column returned at the solver's state if what is left is within the
+    //    limit. (Moves of under a millionth are left: a column of zeros stays
+    //    one.)
     int steps = 0;
     bool returned_refined = false; // some of `in_hand` are refined, at the solver's state
     const bool singular_whatever_the_state = !(result.sens_root_pivot_share >= kPivotShareLeast) ||
@@ -6285,31 +6359,7 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
                                      !(kept <= 1.0 / kDeterminantKept);
         const bool state_settled = result.sens_root_state_shift <= kColumnsSettled;
         if (k == 1 && state_settled && evaluated && factored_at && !refused_already) {
-            result.sens_root_column_shift = 0.0;
-            result.sens_root_column_param = -1;
-            moved_of_itself = 0.0;
-            for (int p = 0; p < np; ++p) {
-                const ColumnMove &move = column_moves[static_cast<size_t>(p)];
-                const bool refined = std::isfinite(move.of_itself) &&
-                                     move.of_itself > kRefinedShare * kRefinedShare &&
-                                     result.sens_root_state_shift <= kRefinedShare * move.of_itself;
-                if (refined) {
-                    for (size_t e = static_cast<size_t>(p); e < in_hand.size();
-                         e += static_cast<size_t>(np)) {
-                        in_hand[e] = stepped_columns[e];
-                    }
-                    returned_refined = true;
-                }
-                const double reported = refined ? move.reported_left : move.reported;
-                const double of_itself = refined ? move.left : move.of_itself;
-                if (!(reported <= result.sens_root_column_shift)) {
-                    result.sens_root_column_shift = std::isfinite(reported) ? reported : inf;
-                    result.sens_root_column_param = p;
-                }
-                if (!(of_itself <= moved_of_itself)) {
-                    moved_of_itself = std::isfinite(of_itself) ? of_itself : inf;
-                }
-            }
+            returned_refined = correct_returned(in_hand, stepped_columns);
         }
         const bool settled = moved_of_itself <= kColumnsSettled && state_settled;
         const bool usable = evaluated && factored_at && all_finite(stepped_columns);
@@ -6492,12 +6542,11 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
             sys.fill_dfdp(y_h.data(), J_h.data(), dfdp_h);
             const SsFactors factors(A_h, n, row_h);
             const std::vector<double> entry_scales = unknown_scales(held_scale);
-            std::vector<double> x(static_cast<size_t>(n)), b(static_cast<size_t>(n)),
-                over(static_cast<size_t>(ns)), last_pass;
+            std::vector<double> x(static_cast<size_t>(n)), b(static_cast<size_t>(n));
             for (int p = 0; p < np; ++p) {
                 column_rhs(dfdp_h, J_h.data(), p, b);
                 column_of(result.sensitivity, p, x);
-                ss_lu_refine(nonzeros, factors, n, b, entry_scales, x, last_pass);
+                ss_lu_refine(nonzeros, factors, n, b, entry_scales, x);
                 std::fill(over.begin(), over.end(), 0.0);
                 for (int r = 0; r < n; ++r) {
                     over[static_cast<size_t>(unknown(r))] =

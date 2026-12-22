@@ -16176,9 +16176,8 @@ class SteadyStateResult:
         the solve steps the state on, up to ten times, and this is the move at
         the last step; ``steady_state`` raises where it is still above 0.01.
         Where the state stays and a column moves, what moved it is the
-        rounding of its solve, and the column is refined where it is, until
-        the last pass moves it by less (issue #2434). ``0.0`` when no
-        sensitivity was requested.
+        rounding of its solve, and the column is refined where it is (issue
+        #2434). ``0.0`` when no sensitivity was requested.
     sens_root_state_shift : float
     sens_root_state_species : str or None
         The largest move of a species under that Newton step, over its scale,
