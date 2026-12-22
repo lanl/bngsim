@@ -9883,11 +9883,18 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             return AdvanceResult{};
         }
 
+        // Pass the next scheduled stop (or the run horizon t_end_), never an
+        // intermediate output row, as CV_ONE_STEP's tout so CVODES's initial
+        // step estimate cvHin is independent of output sampling (contract G6).
+        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
+
         // If CVODES paused mid-step at a CV_ROOT_RETURN that we screened past
         // without restarting, reinit cleanly at (t_internal_, y_internal_) so
         // CVODES steps forward from t_b without triggering cvRcheck2 CLOSERT.
         if (cvode_mid_step_) {
             std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
+            if (reached_where_it_stands(target, cv_tout))
+                return AdvanceResult{};
             const int rflag = impl_.reinit_cvode(mem, t_internal_, w_.y);
             if (rflag != CV_SUCCESS)
                 throw std::runtime_error(
@@ -9904,10 +9911,6 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                      std::to_string(stop) + ": flag " + std::to_string(flag));
 
-        // Pass the next scheduled stop (or the run horizon t_end_), never an
-        // intermediate output row, as CV_ONE_STEP's tout so CVODES's initial
-        // step estimate cvHin is independent of output sampling (contract G6).
-        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         int stagnant_steps = 0;
         double t_prev_step = t_internal_;
         while (true) {
@@ -10128,6 +10131,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                     return AdvanceResult{};
                 }
                 std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
+                if (reached_where_it_stands(target, cv_tout))
+                    return AdvanceResult{};
                 const int rflag = impl_.reinit_cvode(mem, t_b, w_.y);
                 if (rflag != CV_SUCCESS)
                     throw std::runtime_error(
@@ -10242,6 +10247,20 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     }
 
   private:
+    // Whether `horizon`, the next stop or the end of the run, is too close to
+    // the end of the step just taken for CVODE to step there from a restart at
+    // that end. `target`, no later, is then taken as reached with the state
+    // there, which w_.y holds (contract D2 (a), as too_close() after a restart).
+    // CVODE is left as it is: the next advance() restarts it.
+    bool reached_where_it_stands(double target, double horizon) {
+        if (!(horizon - t_internal_ < near_output(t_internal_, horizon)))
+            return false;
+        refuse_an_output_inside_the_roundoff(impl_.model, t_internal_, w_.y, target, w_.rtol,
+                                             w_.atol, w_.atol_vec);
+        t_now_ = target;
+        return true;
+    }
+
     bool has_roots() const { return roots_ != nullptr && roots_->n_cvode_roots > 0; }
 
     // Evaluates all CVODES roots at time `t` on CVODES's interpolant into `out`.
@@ -25309,6 +25328,19 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         }
     }
 
+    // As CvodesIntegrator::reached_where_it_stands, with the columns there.
+    bool reached_where_it_stands(double target, double horizon) {
+        if (!(horizon - t_internal_ < near_output(t_internal_, horizon)))
+            return false;
+        std::copy(y_internal_.begin(), y_internal_.end(), N_VGetArrayPointer(y_));
+        refuse_an_output_inside_the_roundoff(impl_.model, t_internal_, y_, target, rtol_, atol_,
+                                             atol_v_);
+        read_cols_at(t_internal_, y_internal_.data(), cols_);
+        t_now_ = target;
+        read_at_ = target;
+        return true;
+    }
+
     // Reinitializes CVODES cleanly at (t_internal_, y_internal_) when resuming
     // past a filtered or non-restarting CV_ROOT_RETURN, preserving comoving frames.
     void reinit_mid_step(double t_at) {
@@ -25757,7 +25789,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             return AdvanceResult{};
         }
 
+        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         if (cvode_mid_step_) {
+            if (reached_where_it_stands(target, cv_tout))
+                return AdvanceResult{};
             reinit_mid_step(t_internal_);
         }
 
@@ -25766,7 +25801,6 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                      std::to_string(stop) + ": flag " + std::to_string(flag));
 
-        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         const bool ladder = !(t_now_ < last_moving_instant_);
         int stagnant_steps = 0;
         double t_prev_step = t_internal_;
@@ -25963,6 +25997,8 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                     read_at_ = std::numeric_limits<double>::quiet_NaN();
                     return AdvanceResult{};
                 }
+                if (reached_where_it_stands(target, cv_tout))
+                    return AdvanceResult{};
                 reinit_mid_step(t_b);
                 if (std::isfinite(stop)) {
                     const int sflag = CVodeSetStopTime(mem_, stop);
