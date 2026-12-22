@@ -1102,7 +1102,9 @@ def test_an_event_that_puts_a_state_on_a_latch_is_answered(condition, end, x0, s
     assert np.asarray(got.species)[-1, 0] == pytest.approx(end, rel=1e-8)
 
 
-def _moving_threshold(tmp_path, *, rest: float, amp: float, fall: float) -> bngsim.Model:
+def _moving_threshold(
+    tmp_path, *, rest: float, amp: float, fall: float, k: float = 0.5
+) -> bngsim.Model:
     """X comes to rest at ``rest`` under a threshold that starts at 50, swings by
     ``amp`` and falls at ``fall``. Past it X is pushed up, and Y's rate goes from
     1 to 5."""
@@ -1110,7 +1112,7 @@ def _moving_threshold(tmp_path, *, rest: float, amp: float, fall: float) -> bngs
         tmp_path,
         f"""\
 begin parameters
-    1 k 0.5
+    1 k {k!r}
     2 rest {rest!r}
     3 amp {amp!r}
     4 fall {fall!r}
@@ -1152,6 +1154,66 @@ def test_a_threshold_that_falls_past_a_resting_state_is_crossed(tmp_path, n_poin
     assert np.asarray(got.species)[-1, 1] == pytest.approx(100 + 5 * 5900, rel=1e-2)
     if params is not None:
         assert np.asarray(got.sensitivities)[-1, 1, 0] == pytest.approx(5900, rel=1e-2)
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+def test_a_step_from_a_false_crossing_does_not_hide_the_real_one(tmp_path, params):
+    """Issue #1451. As above, but the step after the false crossing goes over the
+    threshold again, and further, from a start just past it. The screen looked for a
+    return first and saw none, so the run stayed past the threshold on the rate law from
+    before it, and Y came out near a fifth of what it is. Which runs meet this hangs on
+    rounding, so many are tried: each is right or refused."""
+    cases = [  # k, distance of the rest from the threshold at t = 0, its speed, tolerance, end
+        (0.6878, 0.002541, 3.404e-07, 1.571e-05, 81981),
+        (0.2814, 0.004062, 1.412e-05, 3.195e-05, 3481.9),
+        (0.1457, 0.007271, 3.223e-05, 2.492e-06, 4127.9),
+        (9.658, 0.0001847, 9.027e-07, 3.099e-07, 3208.6),
+        (6.21, 0.0001336, 8e-06, 7.995e-07, 122.75),
+        (0.2164, 0.001342, 5.769e-07, 2.097e-05, 15760),
+        (3.582, 0.0007439, 1.952e-06, 4.809e-06, 2310.3),
+        (0.6461, 0.002236, 2.24e-06, 5.8e-05, 9888.1),
+        (0.3702, 0.0022, 2.993e-06, 5.03e-05, 8898.2),
+        (0.4979, 0.00344, 3.813e-05, 6.07e-06, 685.29),
+        (0.3331, 0.004235, 1.689e-05, 7.806e-06, 2429.5),
+        (4.551, 0.000104, 4.66e-06, 5.548e-07, 98.842),
+        (7.68, 0.001947, 7.892e-05, 2.874e-05, 291.77),
+        (1.281, 0.0005339, 1.502e-07, 1.59e-06, 32987),
+        (0.1431, 0.0008233, 5.471e-06, 6.414e-07, 2786.3),
+        (1.697, 0.001057, 1.932e-06, 1.263e-05, 4641.4),
+        (4.064, 0.004744, 1.675e-05, 2.642e-05, 5130.2),
+        (1.619, 0.001125, 6.992e-07, 3.747e-06, 13797),
+        (5.78, 0.008193, 9.427e-06, 5.511e-06, 9093.1),
+        (0.5385, 0.0007429, 9.081e-07, 1.242e-05, 7787),
+        (0.02568, 0.004109, 5.708e-06, 5.671e-06, 6723.8),
+        (0.5352, 0.001205, 3.63e-07, 1.845e-05, 29366),
+        (2.525, 0.0001771, 5.795e-06, 1.835e-06, 179.83),
+        (4.904, 0.003437, 5.062e-06, 2.175e-05, 12988),
+        (1.112, 0.009408, 0.0002102, 3.483e-05, 193.28),
+        (1.759, 0.009079, 0.0003049, 9.558e-06, 332.78),
+    ]
+    kw = {} if params is None else {"sensitivity_params": params}
+    for k, gap, fall, tol, t_end in cases:
+        model = _moving_threshold(tmp_path, rest=50 - gap, amp=0.0, fall=fall, k=k)
+        try:
+            got = _sim(model, **kw).run(t_span=(0.0, t_end), n_points=2, rtol=tol, atol=tol)
+        except SimulationError as refused:
+            assert "come to rest on the surface" in str(refused)
+            continue
+        # X nears its rest as 50*exp(-k*t) and the threshold falls to it.
+        lo, hi = 0.0, t_end
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            if gap + (50 - gap) * math.exp(-k * mid) > fall * mid:
+                lo = mid
+            else:
+                hi = mid
+        exact = hi + 5 * (t_end - hi)
+        assert np.asarray(got.species)[-1, 1] == pytest.approx(exact, rel=0.05), (
+            k,
+            gap,
+            fall,
+            tol,
+        )
 
 
 def test_a_rest_under_a_swinging_threshold_is_refused(tmp_path):

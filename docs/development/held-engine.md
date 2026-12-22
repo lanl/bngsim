@@ -656,8 +656,10 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      nothing (#1451);
    - its own side still carries the state towards the surface, by more than one
      tolerance over the rest of the run. That is a slow crossing, not a rest
-     (#1991). This counts only where the surface stands still in time: one that
-     moves may be on its way back.
+     (#1991). This counts only where the surface does not depend on time: one that
+     moves may be on its way back. A threshold that is itself a species counts as
+     standing still, so one that swings by less than the tolerance can still give
+     a wrong answer here (left to #1451).
 
    A crossing can also be located where the state's own side carries it away from
    the surface. Rounding put the state there, so it is judged as a rest.
@@ -668,6 +670,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    back, so the step went over by its own error. It is dropped and taken again
    from the crossing. Kept, it left the run on the wrong side, where the screen
    looks for no crossing, for the rest of the run.
+   A new step that starts just across a surface and only goes further across is
+   judged again at the first point of the screen that shows it.
 5. **Forward-sensitivity columns (#2055 Part 2)**:
    - **Exact `∂g/∂p` without SymPy**: for each requested sensitivity parameter,
      `_held_engine._root_gp_for` symbolically differentiates the root residual

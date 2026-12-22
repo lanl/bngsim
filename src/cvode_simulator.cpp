@@ -9527,7 +9527,8 @@ static int held_branch_side(const HeldRoot &root, const std::vector<double> &bra
 //     more than one tolerance over the horizon: a slow crossing, not a rest
 //     (issue #1991). Only where the surface stands still in time: one that
 //     moves, as `x > 50 + sin(t)`, may come near the state now and be back
-//     before it gets there.
+//     before it gets there. A threshold that is itself a species is not seen to
+//     move: one that swings by less than the tolerance can still mislead this.
 //
 // An equality has one branch on both sides of its surface, so there any speed on
 // the far branch settles it.
@@ -10419,8 +10420,20 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                     if (!std::isfinite(gp))
                         continue;
                     if (!saw_right) {
-                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
-                            saw_right = true;
+                        if (!roots_->is_wrong_side(j, gp)) {
+                            saw_right = gp != 0.0;
+                        } else if (!include_right_endpoint && roots_->decode_event_idx(j) < 0 &&
+                                   std::fabs(gp) > std::fabs(g_at(p - 1, uj))) {
+                            // A new step from a root that kept the branch, and it only
+                            // goes further across: the switch is judged again there.
+                            // (On the rest of the step that found that root, the step
+                            // is taken again instead: see goes_on_across.)
+                            int surf = -1, bnd = 0;
+                            roots_->decode_cvode_slot(j, surf, bnd);
+                            cands.push_back(Cand{t_pts_buf_[static_cast<std::size_t>(p)], surf, bnd,
+                                                 gp > 0.0 ? +1 : -1, bnd == 0, -1});
+                            break;
+                        }
                     } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
                         const double g_lo = g_at(p - 1, uj);
                         double t_loc =
@@ -25559,8 +25572,20 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                     if (!std::isfinite(gp))
                         continue;
                     if (!saw_right) {
-                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
-                            saw_right = true;
+                        if (!roots_->is_wrong_side(j, gp)) {
+                            saw_right = gp != 0.0;
+                        } else if (!include_right_endpoint && roots_->decode_event_idx(j) < 0 &&
+                                   std::fabs(gp) > std::fabs(g_at(p - 1, uj))) {
+                            // A new step from a root that kept the branch, and it only
+                            // goes further across: the switch is judged again there.
+                            // (On the rest of the step that found that root, the step
+                            // is taken again instead: see goes_on_across.)
+                            int surf = -1, bnd = 0;
+                            roots_->decode_cvode_slot(j, surf, bnd);
+                            cands.push_back(Cand{t_pts_buf_[static_cast<std::size_t>(p)], surf, bnd,
+                                                 gp > 0.0 ? +1 : -1, bnd == 0, false, -1});
+                            break;
+                        }
                     } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
                         const double g_lo = g_at(p - 1, uj);
                         double t_loc =
