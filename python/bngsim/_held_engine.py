@@ -2599,17 +2599,15 @@ def _build_roots(core, held, schedule, slots_of):
 
     def _dependent_probe(s, g_node: Node) -> Node:
         c = s.construct
-        if c == "truth" and s.id in held.held_probes:
+        if s.id in held.held_probes:
             return held.held_probes[s.id]
         if c in ("compare", "max", "min", "abs", "clamp", "inrange", "iclamp"):
             return If(Compare(s.holds, g_node, _ZERO), _ONE, _ZERO)
-        if c == "equal":
-            return If(Compare("==", g_node, _ZERO), _ONE, _ZERO)
-        if c in ("not_equal", "truth"):
+        if c == "truth":
             return If(Compare("!=", g_node, _ZERO), _ONE, _ZERO)
         if c in ("floor", "ceil", "trunc", "round", "rint", "sgn", "sign"):
             return Func(c, (g_node,))
-        if c in ("frac", "mod"):
+        if c == "frac":
             return Func("trunc", (g_node,))
         if c == "roundn":
             scale = g_node.right if isinstance(g_node, Arith) else _ONE
