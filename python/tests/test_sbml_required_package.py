@@ -279,7 +279,10 @@ def test_the_raw_scan_reads_only_the_root_element() -> None:
 
     padding = b"<!-- " + b"x" * (20 * 1024 * 1024) + b" -->"
     stream = _Counting(_with_package("zzz", _ZZZ_URI, "true").encode() + padding)
-    assert _raw_required_attributes(stream) == ({_ZZZ_URI: True}, [_CORE_L3V1, _ZZZ_URI])
+    assert _raw_required_attributes(stream) == (
+        {_ZZZ_URI: "true"},
+        {_CORE_L3V1: "", _ZZZ_URI: "zzz"},
+    )
     assert _Counting.consumed < 1024 * 1024
 
 
@@ -1186,8 +1189,9 @@ def test_a_zip_python_cannot_open_loads_as_libsbml_reads_it(
 #
 # libSBML answers getPackageRequired (and isSetPackageRequired) with True for
 # a package it has an extension for whose attribute is missing, empty or not a
-# boolean, and drops one it has no extension for. Neither is the document's
-# declaration.
+# boolean. One it has no extension for it drops where the attribute is missing
+# or empty, and records as not required where the value is not a boolean. None
+# of these is the document's declaration.
 
 _GROUPS_URI = "http://www.sbml.org/sbml/level3/version1/groups/version1"
 _FBC_URI = "http://www.sbml.org/sbml/level3/version1/fbc/version2"
@@ -1200,8 +1204,9 @@ _FIXED_FALSE = [
     ("layout", _LAYOUT_URI),
     ("render", _RENDER_URI),
 ]
-#: No attribute, an empty one, one that is not an xs:boolean.
-_NOT_STATED = [None, "", "maybe"]
+#: No attribute, an empty one, and values that are not an xs:boolean as
+#: libSBML reads one: it is case-sensitive, and trims only XML's whitespace.
+_NOT_STATED = [None, "", "maybe", "False", "FALSE", "\u00a0false"]
 
 
 def _declaring(prefix: str, uri: str, required: str | None, more: str = "") -> str:
@@ -1380,3 +1385,203 @@ def test_a_flux_balance_model_is_refused_for_its_reactions_not_for_groups() -> N
     with pytest.raises(ModelError, match="has no kineticLaw") as excinfo:
         bngsim.Model.from_sbml_string(text.replace(law, ""))
     assert "groups" not in str(excinfo.value)
+
+
+# ─── What the review of the above found ─────────────────────────────────────
+
+
+def _two_submodels(first: str, second: str) -> str:
+    return _comp(
+        external=[("e1", first, "m"), ("e2", second, "m")],
+        submodels=[("s1", "e1"), ("s2", "e2")],
+    )
+
+
+@pytest.mark.parametrize("order", [("ext1.xml", "ext2.xml"), ("ext2.xml", "ext1.xml")])
+def test_a_file_that_says_true_is_refused_beside_one_that_says_nothing(tmp_path, order) -> None:
+    """A package one file was only warned of is still refused in a file that
+    declares it required, whichever is read first."""
+    (tmp_path / "ext1.xml").write_text(_declaring("groups", _GROUPS_URI, None))
+    (tmp_path / "ext2.xml").write_text(_declaring("groups", _GROUPS_URI, "true"))
+    (tmp_path / "top.xml").write_text(_two_submodels(*order))
+    with pytest.raises(ModelError, match='with required="true"') as excinfo:
+        bngsim.Model.from_sbml(tmp_path / "top.xml")
+    assert str(tmp_path / "ext2.xml") in str(excinfo.value)
+
+
+def test_two_files_that_say_nothing_load_with_one_warning(tmp_path, caplog) -> None:
+    """A package is warned of once in a load, as under the opt-out."""
+    for name in ("ext1.xml", "ext2.xml"):
+        (tmp_path / name).write_text(_declaring("groups", _GROUPS_URI, None))
+    (tmp_path / "top.xml").write_text(_two_submodels("ext1.xml", "ext2.xml"))
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        model = bngsim.Model.from_sbml(tmp_path / "top.xml")
+    assert model.species_names == ["s1__A", "s2__A"]
+    (warned,) = _warnings(caplog)
+    assert str(tmp_path / "ext1.xml") in warned and 'required="true"' not in warned
+
+
+def test_the_opt_out_does_not_call_a_package_only_warned_of_required(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """groups with no attribute beside a multi that says true, in a submodel's
+    file: the flattened document, which carries groups as libSBML read it, is
+    not warned of as ``required="true"``."""
+    text = _declaring("multi", _MULTI_URI, "true", f' xmlns:groups="{_GROUPS_URI}"')
+    (tmp_path / "ext.xml").write_text(text)
+    (tmp_path / "top.xml").write_text(_submodel_of("ext.xml"))
+    monkeypatch.setenv(_ALLOW_UNSUPPORTED_ENV, "1")
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Model.from_sbml(tmp_path / "top.xml")
+    about_groups = [w for w in _warnings(caplog) if _GROUPS_URI in w]
+    assert len(about_groups) == 1 and "groups:required" in about_groups[0]
+    assert 'required="true"' not in about_groups[0]
+    assert len([w for w in _warnings(caplog) if _MULTI_URI in w]) == 1
+
+
+@pytest.mark.parametrize("required", ["true", "1", " true ", "\n1\t"])
+def test_a_boolean_true_as_libsbml_reads_it_is_a_declaration(required) -> None:
+    with pytest.raises(ModelError, match='with required="true"'):
+        bngsim.Model.from_sbml_string(_declaring("groups", _GROUPS_URI, required))
+
+
+@pytest.mark.parametrize("required", ["TRUE", "True"])
+def test_a_true_in_the_wrong_case_is_not_a_declaration(required, caplog) -> None:
+    """libSBML reads neither as a boolean. groups cannot be required, and
+    loads; multi is refused for the attribute, and an arrays that means to say
+    true, which libSBML records as not required, is refused as saying it."""
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Model.from_sbml_string(_declaring("groups", _GROUPS_URI, required))
+    assert len(_warnings(caplog)) == 1
+    with pytest.raises(ModelError, match="does not say whether") as excinfo:
+        bngsim.Model.from_sbml_string(_declaring("multi", _MULTI_URI, required))
+    assert 'with required="true"' not in str(excinfo.value)
+    with pytest.raises(ModelError, match='with required="true"'):
+        bngsim.Model.from_sbml_string(_declaring("arrays", _ARRAYS_URI, required))
+
+
+@pytest.mark.parametrize(("prefix", "uri"), [("groups", _GROUPS_URI), ("multi", _MULTI_URI)])
+def test_false_under_a_second_prefix_of_the_namespace_is_what_the_document_says(
+    prefix, uri, caplog
+) -> None:
+    """libSBML looks for the attribute under one prefix and answers True."""
+    import libsbml
+
+    text = _declaring(prefix, uri, None, f' xmlns:zz="{uri}" zz:required="false"')
+    assert libsbml.readSBMLFromString(text).getPackageRequired(uri)
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        assert bngsim.Model.from_sbml_string(text).species_names == ["A"]
+    assert not _warnings(caplog)
+
+
+def test_true_under_a_second_prefix_is_refused_as_declared() -> None:
+    text = _declaring("groups", _GROUPS_URI, None, f' xmlns:zz="{_GROUPS_URI}" zz:required="true"')
+    with pytest.raises(ModelError, match='with required="true"'):
+        bngsim.Model.from_sbml_string(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "uri"),
+    [
+        ("fbc", "http://www.sbml.org/sbml/level3/version1/fbc/version9"),
+        ("groups", "http://www.sbml.org/sbml/level3/version1/groups/version2"),
+        ("layout", "http://www.sbml.org/sbml/level3/version2/layout/version2"),
+        ("render", "http://www.sbml.org/sbml/level3/version1/render/version2"),
+    ],
+)
+@pytest.mark.parametrize("required", [None, "maybe"])
+def test_a_version_libsbml_does_not_know_of_a_package_fixed_to_false_loads(
+    name, uri, required, caplog
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        assert bngsim.Model.from_sbml_string(_declaring(name, uri, required)).species_names == [
+            "A"
+        ]
+    (warned,) = _warnings(caplog)
+    assert uri in warned and f"{name}:required" in warned
+
+
+def test_a_version_libsbml_does_not_know_of_a_handled_package_is_refused() -> None:
+    """comp is handled as the namespace libSBML flattens, and no other."""
+    uri = "http://www.sbml.org/sbml/level3/version1/comp/version2"
+    with pytest.raises(ModelError, match="does not say whether"):
+        bngsim.Model.from_sbml_string(_declaring("comp", uri, None))
+
+
+def test_the_attribute_is_named_with_the_document_s_prefix(monkeypatch, caplog) -> None:
+    """``xmlns:mm`` for multi: the attribute to add is ``mm:required``."""
+    multi = _declaring("mm", _MULTI_URI, None)
+    with pytest.raises(ModelError) as excinfo:
+        bngsim.Model.from_sbml_string(multi)
+    assert f"- multi [{_MULTI_URI}]: no valid mm:required" in str(excinfo.value)
+    both = _declaring("q", _QUAL_URI, "true", f' xmlns:mm="{_MULTI_URI}"')
+    with pytest.raises(ModelError) as excinfo:
+        bngsim.Model.from_sbml_string(both)
+    assert "(no valid mm:required attribute)" in str(excinfo.value)
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Model.from_sbml_string(_declaring("g", _GROUPS_URI, None))
+    assert "g:required" in _warnings(caplog)[-1]
+    monkeypatch.setenv(_ALLOW_UNSUPPORTED_ENV, "1")
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Model.from_sbml_string(multi)
+    assert "mm:required" in _warnings(caplog)[-1]
+
+
+def test_the_attribute_is_named_with_the_first_prefix_of_two() -> None:
+    """libSBML reads the attribute under the prefix declared first."""
+    text = _declaring("mm", _MULTI_URI, None, f' xmlns:zz="{_MULTI_URI}"')
+    assert text.index("xmlns:mm") < text.index("xmlns:zz")
+    with pytest.raises(ModelError) as excinfo:
+        bngsim.Model.from_sbml_string(text)
+    assert "no valid mm:required" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "uri"),
+    [
+        ("comp", _COMP_URI),
+        ("distrib", "http://www.sbml.org/sbml/level3/version1/distrib/version1"),
+    ],
+)
+@pytest.mark.parametrize("required", [None, "maybe"])
+def test_a_package_bngsim_accounts_for_is_not_asked_for_its_attribute(
+    prefix, uri, required, caplog
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        assert bngsim.Model.from_sbml_string(_declaring(prefix, uri, required)).species_names == [
+            "A"
+        ]
+    assert not [w for w in _warnings(caplog) if "required" in w]
+
+
+@pytest.mark.parametrize("required", ["True", "TRUE"])
+def test_an_unknown_version_of_a_fixed_false_package_cannot_mean_true(required, caplog) -> None:
+    """As the version libSBML knows: not a boolean, so not stated."""
+    uri = "http://www.sbml.org/sbml/level3/version1/groups/version9"
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        assert bngsim.Model.from_sbml_string(
+            _declaring("groups", uri, required)
+        ).species_names == ["A"]
+    assert len(_warnings(caplog)) == 1
+    with pytest.raises(ModelError, match='with required="true"'):
+        bngsim.Model.from_sbml_string(_declaring("groups", uri, "true"))
+
+
+def test_the_opt_out_warns_of_a_missing_attribute_once(tmp_path, monkeypatch, caplog) -> None:
+    for name in ("ext1.xml", "ext2.xml"):
+        (tmp_path / name).write_text(_declaring("multi", _MULTI_URI, None))
+    (tmp_path / "top.xml").write_text(_two_submodels("ext1.xml", "ext2.xml"))
+    monkeypatch.setenv(_ALLOW_UNSUPPORTED_ENV, "1")
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        bngsim.Model.from_sbml(tmp_path / "top.xml")
+    assert len([w for w in _warnings(caplog) if _MULTI_URI in w]) == 1
+
+
+@pytest.mark.parametrize("required", ["true", "TRUE"])
+def test_a_longer_namespace_that_says_true_is_refused_whatever_its_segments(required) -> None:
+    """``…/groups/version1/more`` is not groups, and is not fixed to false.
+    libSBML records it as not required where the value is ``TRUE``."""
+    uri = _GROUPS_URI + "/more"
+    with pytest.raises(ModelError, match='with required="true"') as excinfo:
+        bngsim.Model.from_sbml_string(_declaring("odd", uri, required))
+    assert uri in str(excinfo.value)
