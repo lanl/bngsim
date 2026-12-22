@@ -51,10 +51,12 @@ What to watch out for:
 - **A function MathML does not have.** `rint(x)` is written as `floor(x + 0.5)`,
   which is what it computes. A derived parameter (BNG2.pl's
   `# ConstantExpression`) that calls a function with no MathML form, such as
-  `mratio`, is written as the value it has, without the `initialAssignment`
-  that would carry its expression; the report lists it under `dropped`, since
-  a reader of that SBML no longer sees which parameters the value came from. A
-  function of the state that makes such a call is refused.
+  `mratio`, cannot be written with its expression. That is refused by
+  default; with `strict=False` it is written as the value it has, without the
+  `initialAssignment` that would recompute it, and listed under `lossy`: the
+  document runs as the network does, but a reader who changes a parameter the
+  expression read keeps the old value. A function of the state that makes
+  such a call is refused either way.
 - **Some species only BNGsim reads correctly.** An SBML species set by an
   assignment rule is written to `.net` as a `$`-fixed species, next to an
   observable or function with the rule under the species' name. BNGsim reads

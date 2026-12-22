@@ -551,24 +551,30 @@ def _unsupported_calls(normalized: str) -> list[str]:
 def _value_only_parameters(
     params: list[dict[str, Any]], scalar_names: frozenset[str]
 ) -> dict[str, list[str]]:
-    """The derived parameters written as a value with no expression, each with
-    the calls that have no MathML form.
+    """The derived parameters a lenient conversion writes as a value with no
+    expression, each with the calls that have no MathML form.
 
     A derived parameter (BNG2.pl's ``# ConstantExpression``) is evaluated once,
     when the model is built, from other parameters, so its value is a number
     whatever its expression calls: ``mratio(a, b, z)``, a ratio of confluent
     hypergeometric functions, has no MathML, and the number it gave is still the
-    parameter. Such a parameter is written as that number. What the document
-    then lacks is the ``<initialAssignment>`` that says which parameters the
-    value came from, which :func:`sbml_capability_report` lists as dropped. A
-    function or a rate law that makes such a call is not a number, and is
-    refused as before."""
+    parameter. What a document holding only that number lacks is the
+    ``<initialAssignment>`` that recomputes it: a reader who changes a
+    parameter the expression reads keeps the old value, while a dependent that
+    kept its own expression moves. :func:`sbml_capability_report` therefore
+    lists such a parameter as lossy: refused under ``strict=True``, written as
+    its value under ``strict=False``.
+
+    Only a call of a function counts. A model symbol before a bracket
+    (``a(b+1)``, which the engine reads as a product) is not one, and is refused
+    where it stands, as is a function or a rate law that makes such a call."""
     out: dict[str, list[str]] = {}
     for p in params:
-        if p.get("is_const", True) or not (p.get("expression") or "").strip():
+        text = p.get("expression") or ""
+        if p.get("is_const", True) or not _CALL_TOKEN.search(text):
             continue
-        bad = _unsupported_calls(_normalize_exprtk(p["expression"], scalar_names))
-        if bad:
+        bad = _unsupported_calls(_normalize_exprtk(text, scalar_names))
+        if bad and not any(name in scalar_names for name in bad):
             out[p["name"]] = bad
     return out
 
@@ -775,8 +781,10 @@ def sbml_capability_report(model: Model) -> dict[str, list[str]]:
     ``dropped`` is non-fatal (events — they belong to a SED-ML protocol
     sidecar); ``lossy`` is fatal under ``strict=True``: a compartment volume that
     moves in time (rate-rule-driven, event-resized, or a *time-varying*
-    assignment-rule expression), ``tfun`` table-function calls, and the rare
-    cross-compartment uniform-propensity reaction. *Static* non-unit volumes are
+    assignment-rule expression), ``tfun`` table-function calls, a derived
+    parameter whose expression calls a function with no MathML form (written as
+    its value alone when lenient), and the rare cross-compartment
+    uniform-propensity reaction. *Static* non-unit volumes are
     **not** lossy — including constant assignment-rule compartment volumes (the
     PBPK ``bodyweight · fraction`` case): the writer scales each kinetic law by
     its reaction's compartment volume so both the dynamics and the static
@@ -805,11 +813,11 @@ def sbml_capability_report(model: Model) -> dict[str, list[str]]:
     value_only = _value_only_parameters(data["parameters"], _scalar_names(data))
     if value_only:
         calls = sorted({c for bad in value_only.values() for c in bad})
-        dropped.append(
-            f"the expression of {len(value_only)} derived parameter(s) "
-            f"(e.g. {_eg(sorted(value_only))}) that call {_eg(calls)}, which has no "
-            "MathML form — each is written as the value it has, so the document "
-            "does not say which parameters that value was computed from"
+        lossy.append(
+            f"{len(value_only)} derived parameter(s) (e.g. {_eg(sorted(value_only))}) "
+            f"call {_eg(calls)}, which has no MathML form; each can only be written "
+            "as the value it has, without its expression, and then no longer follows "
+            "a parameter that expression reads when a reader of the SBML changes one"
         )
 
     # Time-varying / rule-driven compartment volumes. Static non-unit volumes
@@ -1084,7 +1092,8 @@ def write_sbml(
     # RHS-identity gates cannot see that loss: they evaluate at the nominal point,
     # where the frozen constant and the expression agree exactly.
     # One that calls a function with no MathML form is written as its value
-    # alone (:func:`_value_only_parameters`; the capability report says so).
+    # alone (:func:`_value_only_parameters`); the capability policy above has
+    # refused it under strict and warned otherwise.
     value_only = _value_only_parameters(params, scalar_names)
     for p, sid in param_emit:
         pp = m.createParameter()
