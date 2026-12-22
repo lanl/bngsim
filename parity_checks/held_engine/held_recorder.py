@@ -29,7 +29,8 @@ The only things this file knows of the engine are the three calls it wraps, the 
 ``_LEFT_ON_THE_MODEL``. Neither the planner nor the C++ engine can change its inside in a way this file would need to follow.
 
 It is also a pytest plugin: ``pytest -p held_recorder`` records each test's held runs
-under the test's name, into the folder ``$HELD_RECORD_DIR``.
+under the test's name, into the folder ``$HELD_RECORD_DIR``. With ``$HELD_RECORD_FORCE``
+set, a test's ``Simulator(model)`` is on the held engine where the test did not choose.
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import tempfile
 import threading
 from collections import Counter
 from collections.abc import Iterator
@@ -51,6 +54,9 @@ import numpy as np
 #: This checkout. Its path is cut from messages, so that a file's name reads the same in
 #: a record of another checkout.
 ROOT = Path(__file__).resolve().parents[2]
+
+#: A file in the folder for temporary files, whose name is new each time.
+_TEMPORARY = re.compile(rf"(/private)?{re.escape(tempfile.gettempdir())}[^\s'\"]*")
 
 _LOCK = threading.Lock()
 _label = "?"
@@ -99,10 +105,10 @@ def _feed(h, v) -> None:
     elif isinstance(v, np.ndarray):
         h.update(f"array{v.dtype.str}{v.shape}".encode() + np.ascontiguousarray(v).tobytes())
     elif isinstance(v, dict):
+        # In no order: some are filled from a set of names, whose order is new each time.
         h.update(b"{%d" % len(v))
-        for key, value in v.items():
-            _feed(h, key)
-            _feed(h, value)
+        for d in sorted(digest(item) for item in v.items()):
+            h.update(d.encode())
     elif isinstance(v, (set, frozenset)):
         h.update(b"<%d" % len(v))
         for d in sorted(digest(x) for x in v):
@@ -163,12 +169,17 @@ def _read_result(r) -> tuple[dict, dict[str, np.ndarray]]:
     return out, arrays
 
 
+def _same_everywhere(text: str) -> str:
+    """``text`` as every checkout and every recording has it."""
+    return _TEMPORARY.sub("<temporary>", text.replace(str(ROOT), "<checkout>"))
+
+
 def _read_error(e: BaseException) -> dict:
     code = getattr(e, "code", None)
     row = {"type": type(e).__name__, "code": code}
     if code != "run.timeout":  # whose text holds the seconds it took
-        row["message"] = str(e).replace(str(ROOT), "<checkout>")
-        row["details"] = repr(getattr(e, "details", None)).replace(str(ROOT), "<checkout>")
+        row["message"] = _same_everywhere(str(e))
+        row["details"] = _same_everywhere(repr(getattr(e, "details", None)))
     return row
 
 
@@ -201,16 +212,17 @@ _NOT_OF_THE_RUN = ("_core", "_model_info")
 
 
 def _read_returned(result) -> dict[str, str]:
-    """Each part of what ``run()`` returned, but for the time it took."""
+    """Each part of what ``run()`` returned, but for the time it took and the time it was
+    allowed, which can be what is left of a longer one."""
     out = {}
     for name in sorted({name for kind in type(result).__mro__ for name in _slots(kind)}):
         value = getattr(result, name, "not set")
         if name in _NOT_OF_THE_RUN or name.startswith("__"):
             continue
         if name == "_run_info" and value is not None:
-            value = value._replace(wall_time_s=0.0)
+            value = value._replace(wall_time_s=0.0, timeout=value.timeout is not None)
         if name == "_notices":
-            value = [repr(notice).replace(str(ROOT), "<checkout>") for notice in value]
+            value = [_same_everywhere(repr(notice)) for notice in value]
         out[name.lstrip("_")] = digest(value)
     return out
 
@@ -379,8 +391,27 @@ def install(folder: str | os.PathLike, arrays: bool = False) -> Recorder:
 # ── The pytest plugin ────────────────────────────────────────────────────────
 
 
+def force_held() -> None:
+    """From now on ``Simulator(model)`` runs an ODE model on the held engine, unless the
+    caller says ``switches=``."""
+    from bngsim._simulator import HeldSimulator, Simulator, normalize_method
+
+    new = Simulator.__new__
+
+    def held_unless_chosen(cls, model=None, method="ode", *args, switches=None, **kwargs):
+        if cls is Simulator and switches is None:
+            with contextlib.suppress(Exception):  # a bad method is the constructor's to refuse
+                if normalize_method(method)[1] == "ode":
+                    return object.__new__(HeldSimulator)
+        return new(cls, model, method, *args, switches=switches or "live", **kwargs)
+
+    Simulator.__new__ = held_unless_chosen
+
+
 def pytest_configure(config) -> None:
     folder = os.environ["HELD_RECORD_DIR"]
+    if os.environ.get("HELD_RECORD_FORCE"):
+        force_held()
     install(folder, arrays=bool(os.environ.get("HELD_RECORD_ARRAYS")))
 
 

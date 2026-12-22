@@ -1,10 +1,14 @@
 """Did a change to the held engine change any run? Two records, compared bit by bit (#2428).
 
-``record FOLDER`` runs the held engine on three sets of runs and writes down what each
+``record FOLDER`` runs the held engine on these sets of runs and writes down what each
 one gave, to the last bit (``held_recorder.py``):
 
 * ``--tests``: every test file that uses the held engine, but for the few runs a test
   starts in a process of its own;
+* ``--others``: the other test files that have an event or a switch, with the default
+  engine's runs put on the held engine. Many of their checks fail there, as the two
+  engines refuse different things and say so in other words, but each run counts here.
+  They reach parts of the engine that its own tests do not;
 * ``--suite``: the discontinuity suite (``parity_checks/discontinuity``), 21,000 runs
   against closed forms, with ``switches="held"``;
 * ``--net DIR`` and ``--sbml DIR``: every model under a directory, plain and with six
@@ -46,23 +50,60 @@ sys.path.insert(0, str(HERE))
 # ── Recording ────────────────────────────────────────────────────────────────
 
 
+#: Tests that take many minutes on the held engine, which they are not written for. The
+#: first fires 38,000 events that each change a parameter, and the engine works out the
+#: rest of its plan again at each (#2435). The planner writes out in full the rules nested
+#: 18 to 40 deep of the second, and the derived parameters nested 12 deep of the third.
+OTHERS_LEFT_OUT = (
+    "python/tests/test_delayed_event_priority.py"
+    "::test_many_waiting_executions_are_not_passed_over_at_every_stop",
+    "python/tests/test_jacobian_written_out_decline.py",
+    "python/tests/test_sensitivity_derived_parameter_kink.py"
+    "::test_a_bend_deep_in_a_derived_chain_is_judged_where_it_is_written",
+)
+
+
+def _test_files() -> dict[str, str]:
+    return {
+        file.relative_to(ROOT).as_posix(): file.read_text(encoding="utf-8")
+        for file in sorted((ROOT / "python" / "tests").glob("test_*.py"))
+    }
+
+
+def other_test_files() -> list[str]:
+    """The test files that have an event or a switch and do not run the held engine."""
+    held = held_test_files()
+    speaks = re.compile(r"at \(|<event|add_event|trigger|piecewise|\bif\(")
+    return [
+        file
+        for file, text in _test_files().items()
+        if file not in held
+        and not file.endswith("test_held_bit_identity.py")
+        and speaks.search(text)
+    ]
+
+
 def held_test_files() -> list[str]:
     """The test files that run the held engine, but for the one that tests this tool, whose
     records of its own would mix with the one being made. A file can hand ``switches`` on
     from a list or a default, so one that has the word ``"held"`` and speaks of switches is
     taken. One too many costs its time alone."""
-    out = []
-    for file in sorted((ROOT / "python" / "tests").glob("test_*.py")):
-        text = file.read_text(encoding="utf-8")
-        runs_it = "switches" in text and re.search(r"""["']held["']""", text)
-        if runs_it and file.name != "test_held_bit_identity.py":
-            out.append(file.relative_to(ROOT).as_posix())
-    return out
+    return [
+        file
+        for file, text in _test_files().items()
+        if "switches" in text
+        and re.search(r"""["']held["']""", text)
+        and not file.endswith("test_held_bit_identity.py")
+    ]
 
 
-def _record_tests(folder: Path, workers: int, arrays: bool) -> bool:
+def _record_tests(
+    files: list[str], folder: Path, workers: int, arrays: bool, force: bool = False
+) -> bool:
+    """Runs the test files with the recorder in, and gives whether every test passed."""
     env = {**os.environ, "HELD_RECORD_DIR": str(folder.resolve())}
     env["HELD_RECORD_ARRAYS"] = "1" if arrays else ""
+    env["HELD_RECORD_FORCE"] = "1" if force else ""
     env["PYTHONPATH"] = os.pathsep.join([str(HERE), *filter(None, [env.get("PYTHONPATH")])])
     cmd = [
         sys.executable,
@@ -73,8 +114,14 @@ def _record_tests(folder: Path, workers: int, arrays: bool) -> bool:
         "-p",
         "held_recorder",
     ]
-    cmd += ["-q", "-n", str(workers), *held_test_files()]
-    return subprocess.run(cmd, cwd=ROOT, env=env).returncode == 0
+    cmd += ["-q", "-n", str(workers), *files]
+    if force:
+        # What fails is no news, so not a word of it.
+        cmd += ["--tb=no", "-r", "N", *(f"--deselect={test}" for test in OTHERS_LEFT_OUT)]
+    ended = subprocess.run(cmd, cwd=ROOT, env=env).returncode
+    if ended not in (0, 1):  # 1 is a test that failed
+        raise SystemExit(f"pytest did not run the tests: it ended with {ended}")
+    return ended == 0
 
 
 #: The suite's rows that take minutes each, left out unless ``--slow`` is given. This one
@@ -300,17 +347,24 @@ def record(args: argparse.Namespace) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     jobs = _suite_jobs(args.slow) if args.suite else []
     jobs += _corpus_jobs(args.net, args.sbml, args.every)
-    if not (jobs or args.tests):
-        raise SystemExit("nothing to record: give --tests, --suite, --net DIR or --sbml DIR")
+    if not (jobs or args.tests or args.others):
+        raise SystemExit(
+            "nothing to record: give --tests, --others, --suite, --net DIR or --sbml DIR"
+        )
     build = _build()
-    passed = _record_tests(folder, args.workers, args.arrays) if args.tests else True
+    passed = True
+    if args.tests:
+        passed = _record_tests(held_test_files(), folder, args.workers, args.arrays)
+    if args.others:
+        _record_tests(other_test_files(), folder, args.workers, args.arrays, force=True)
     lost = _run_jobs(jobs, folder, args.workers, args.limit, args.arrays) if jobs else []
     now = _build()
     if any(now[code] != build[code] for code in ("core", "python")):
         raise SystemExit("the code changed while it was recorded: record it again")
     runs = read_record(folder)
     # Last, so that a recording that was cut short has none and is not compared.
-    asked = {name: getattr(args, name) for name in ("tests", "suite", "slow", "net", "sbml")}
+    sets = ("tests", "others", "suite", "slow", "net", "sbml")
+    asked = {name: getattr(args, name) for name in sets}
     about = {**build, "asked": {**asked, "every": args.every}, "passed": passed}
     (folder / "about.json").write_text(json.dumps(about, indent=1) + "\n", encoding="utf-8")
     returned = sum("result" in r for r in runs.values())
@@ -544,6 +598,11 @@ def main(argv: list[str] | None = None) -> int:
     rec = sub.add_parser("record", help="run the held engine and write down what each run gives")
     rec.add_argument("folder", help="where the record goes: a new folder")
     rec.add_argument("--tests", action="store_true", help="the test files of the held engine")
+    rec.add_argument(
+        "--others",
+        action="store_true",
+        help="the default engine's test files that have an event or a switch, on the held one",
+    )
     rec.add_argument("--suite", action="store_true", help="the discontinuity suite")
     rec.add_argument("--slow", action="store_true", help="the suite's rows that take minutes too")
     rec.add_argument("--net", action="append", default=[], help="a directory of .net files")

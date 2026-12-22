@@ -13,6 +13,8 @@ import json
 import math
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -285,6 +287,26 @@ def test_a_refusal_is_recorded_with_its_words(record, monkeypatch):
     assert _differ(b, record(lambda: refused("it slid"))) == ["raised.message"]
     # A run that returned and now refuses, and the other way round.
     assert "raised.code" in _differ(a, b) and "raised.code" in _differ(b, a)
+
+
+def test_what_is_new_in_every_recording_is_left_out():
+    """The names of temporary files, the order of a dict and the time a run took."""
+    where = Path(tempfile.gettempdir())
+    errors = [
+        OSError(f"{folder}/pytest-{n}/a.c:3: no")
+        for n, folder in enumerate((where, where, where.resolve()))
+    ]
+    assert {R._read_error(e)["message"] for e in errors} == {"<temporary> no"}
+    assert R.digest({"a": 1, "b": 2.0}) == R.digest({"b": 2.0, "a": 1})
+
+    model = bngsim.Model.from_antimony_string("species A; A = 1; J: A -> ; 0.1*A")
+    sim = bngsim.Simulator(model, switches="held")
+
+    def returned(**how):
+        model.reset()
+        return R._read_returned(sim.run(t_span=(0, 1), n_points=3, **how))
+
+    assert returned(timeout=60) == returned(timeout=50) != returned()
 
 
 def _no_species(text="species A; A = 1; J: A -> ; 0.1*A"):
@@ -571,3 +593,29 @@ def test_the_command_records_the_files_that_use_the_held_engine():
         assert f"python/tests/test_held_{name}.py" in files
     assert all((_ROOT / f).is_file() for f in files)
     assert "python/tests/test_held_bit_identity.py" not in files
+
+
+def test_the_default_engines_files_are_those_with_an_event_or_a_switch():
+    others = B.other_test_files()
+    assert not set(others) & set(B.held_test_files())
+    assert "python/tests/test_events.py" in others and len(others) > 300
+    assert "python/tests/test_held_bit_identity.py" not in others
+    # What is left out is there to be left out.
+    for test in B.OTHERS_LEFT_OUT:
+        file, _, name = test.partition("::")
+        assert file in others and f"def {name}" in (_ROOT / file).read_text(encoding="utf-8")
+
+
+def test_a_simulator_whose_caller_did_not_choose_is_put_on_the_held_engine(monkeypatch):
+    from bngsim._simulator import HeldSimulator, Simulator
+
+    monkeypatch.setattr(Simulator, "__new__", Simulator.__new__)  # and back afterwards
+    R.force_held()
+    model = bngsim.Model.from_antimony_string(SWITCHES)
+    assert type(bngsim.Simulator(model)) is HeldSimulator
+    assert type(bngsim.Simulator(model, "ode", sensitivity_params=["k"])) is HeldSimulator
+    assert type(bngsim.Simulator(model, method="ode", switches="live")) is Simulator
+    assert type(bngsim.Simulator(model, switches="held")) is HeldSimulator
+    assert type(bngsim.Simulator(model, method="ssa")) is Simulator
+    with pytest.raises(bngsim.BngsimError, match="nonsense"):
+        bngsim.Simulator(model, method="nonsense")

@@ -216,20 +216,25 @@ uv run --no-sync python parity_checks/held_engine/bit_identity.py compare ../mai
 
 `--tests` runs the tests of the held engine and `--suite` the discontinuity suite. The
 two give about 23,000 runs and take under a minute with `--workers 6` once their code is
-compiled. `--net DIR` and `--sbml DIR` add the models under a directory, plain and with
-columns. With the directories above that is 9,000 more runs in six or seven minutes. The
-first time it compiles every model, so do not start two at once. A directory with no
-model in it is an error. The few runs that a test starts in another process are not
-recorded.
+compiled. `--others` runs the test files of the default engine that have an event or a
+switch, with their models on the held engine instead. That is 370 files and takes five
+or six minutes. Many of their checks fail there, since the two engines refuse different
+things, and that does not matter: only what the runs give is compared. They reach parts
+of the engine that its own tests do not, among them much of the code that fires events.
+
+`--net DIR` and `--sbml DIR` add the models under a directory, plain and with columns.
+With the directories above that is 9,000 more runs in six or seven minutes. The first
+time it compiles every model, so do not start two at once. A directory with no model in
+it is an error. The few runs that a test starts in another process are not recorded.
 
 Each run is matched by the test, case or model it belongs to. What is compared: every
 array, name and solver counter of the result, or the error with its message; what the
 model carries to its next run, waiting events and sensitivities included; what the caller
-gets, the `Result` with its notices or the error, and the caller's own model; each part of the plan; and, for each replan, what the
-engine asked and what it was told. A simulator that the held engine refuses to build is
-recorded with its message. A run that is gone or extra counts as a difference. A test or model
-that only the second checkout has does not, and neither does a run that hit its time
-limit in both.
+gets, the `Result` with its notices or the error, and the caller's own model; each part
+of the plan; and, for each replan, what the engine asked and what it was told. A
+simulator that the held engine refuses to build is recorded with its message. A run that
+is gone or extra counts as a difference. A test or model that only the second checkout
+has does not, and neither does a run that hit its time limit in both.
 
 Two records of different sets of runs are refused, and so is one whose recording did
 not end. A test that failed in one of the two is reported as a problem, since its later
@@ -241,6 +246,6 @@ a change that is meant to move some runs, give `--arrays` to both `record` comma
 `compare` then lists the runs that moved, the largest gap first.
 
 The recorder (`held_recorder.py`) hooks `HeldSimulator`, `HeldEngine.run_core` and the
-call it makes into C++, `run_held`. If one of them changes its name or its arguments, change it there too.
-`python/tests/test_held_bit_identity.py` checks that a difference of one bit in each part
-of a run is seen.
+call it makes into C++, `run_held`. If one of them changes its name or its arguments,
+change it there too. `python/tests/test_held_bit_identity.py` checks that a difference of
+one bit in each part of a run is seen.
