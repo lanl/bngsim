@@ -10747,6 +10747,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return ei >= 0 && ei < n_events_ && event_moves_sched_[static_cast<std::size_t>(ei)];
     }
 
+    // Whether event `fired` may move a counter clock the trigger of event `ei` reads, or the rate
+    // it counts at.
+    bool moves_clocks(int fired, int ei) const {
+        return moves_schedule(fired) &&
+               !plan_.event_meta[static_cast<std::size_t>(ei)].clocks.empty();
+    }
+
     double earliest_pending() const {
         if (pending_changed_) {
             double best = std::numeric_limits<double>::infinity();
@@ -11813,13 +11820,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 const HeldEventStop *st = sched_by_ev[ui];
                 bool now_true = false;
                 if (event_is_scheduled_[ui]) {
-                    // Where the batch wrote its clocks, a clock a rounding
-                    // short of a crossing taken, as integrated or as set,
-                    // holds it (issue #2383). Its crossings are the
-                    // schedule's elsewhere.
-                    now_true = event_reads_written(ei)
-                                   ? read_scheduled_trigger(ei, t_now, x, prev[ui])
-                                   : bool(prev[ui]);
+                    // Where the batch wrote its clocks, or off its stops how
+                    // fast they run, a clock a rounding short of a crossing
+                    // taken, as integrated or as set, holds it (issue #2383).
+                    // Its crossings are the schedule's elsewhere.
+                    now_true = prev[ui];
+                    if (event_reads_written(ei) || (st == nullptr && moves_clocks(fired_ei, ei)))
+                        now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = kept(ei, read_trigger_at_t_plus(ei, t_now, x), prev[ui]);
                 } else if (crossing_override_[ui] != 0) {
