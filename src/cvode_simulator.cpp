@@ -10424,8 +10424,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                             saw_right = gp != 0.0;
                         } else if (!include_right_endpoint && roots_->decode_event_idx(j) < 0 &&
                                    std::fabs(gp) > std::fabs(g_at(p - 1, uj))) {
-                            // A new step from a root that kept the branch, and it only
-                            // goes further across: the switch is judged again there.
+                            // A new step that starts across the threshold, as one from a
+                            // root that kept the branch does, and only goes further: the
+                            // switch is judged again there.
                             // (On the rest of the step that found that root, the step
                             // is taken again instead: see goes_on_across.)
                             int surf = -1, bnd = 0;
@@ -25576,8 +25577,9 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                             saw_right = gp != 0.0;
                         } else if (!include_right_endpoint && roots_->decode_event_idx(j) < 0 &&
                                    std::fabs(gp) > std::fabs(g_at(p - 1, uj))) {
-                            // A new step from a root that kept the branch, and it only
-                            // goes further across: the switch is judged again there.
+                            // A new step that starts across the threshold, as one from a
+                            // root that kept the branch does, and only goes further: the
+                            // switch is judged again there.
                             // (On the rest of the step that found that root, the step
                             // is taken again instead: see goes_on_across.)
                             int surf = -1, bnd = 0;
