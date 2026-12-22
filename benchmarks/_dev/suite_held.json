@@ -1,0 +1,105 @@
+{
+  "description": "The held engine's timing set (perf_ab.py --workloads held,held_sens, #2428)",
+  "notes": "Models with switches or events, picked for what the held engine does in them. BioModels files are the ones in benchmarks/sbml_events. \"sens\": false marks a model whose forward sensitivities bngsim refuses, so it has no held_sens run.",
+  "models": [
+    {
+      "name": "time_switches",
+      "model_file": "models/net/held/time_switches.net",
+      "species": 12,
+      "t_end": 201,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "200 dose windows: 400 time switches the planner places before the run"
+    },
+    {
+      "name": "state_switches",
+      "model_file": "models/net/held/state_switches.net",
+      "species": 20,
+      "t_end": 500,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "a ring with 10 state switches, each crossing found as a root in the run"
+    },
+    {
+      "name": "BIOMD0000000241",
+      "model_file": "sbml_events/BIOMD0000000241.xml",
+      "species": 6,
+      "t_end": 1000,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "a dose repeated by an event that moves its own clock: 1,000 replans"
+    },
+    {
+      "name": "BIOMD0000000408",
+      "model_file": "sbml_events/BIOMD0000000408.xml",
+      "species": 15,
+      "t_end": 1,
+      "n_steps": 200,
+      "sens": false,
+      "ref": "events that move time switches in short bursts: 1,998 replans"
+    },
+    {
+      "name": "BIOMD0000000829",
+      "model_file": "sbml_events/BIOMD0000000829.xml",
+      "species": 15,
+      "t_end": 500,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "events that move a clock, 110 replans among 29,000 steps"
+    },
+    {
+      "name": "BIOMD0000000265",
+      "model_file": "sbml_events/BIOMD0000000265.xml",
+      "species": 25,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": false,
+      "ref": "a cell cycle divided by a state event"
+    },
+    {
+      "name": "MODEL1108260014",
+      "model_file": "sbml_events/MODEL1108260014.xml",
+      "species": 84,
+      "t_end": 25,
+      "n_steps": 200,
+      "sens": false,
+      "ref": "events that replan the run 798 times"
+    },
+    {
+      "name": "BIOMD0000000474",
+      "model_file": "models/sbml/Smith2013_BIOMD0000000474_petab.xml",
+      "species": 133,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "insulin signalling with time switches and scheduled events"
+    },
+    {
+      "name": "BIOMD0000000628",
+      "model_file": "sbml_events/BIOMD0000000628.xml",
+      "species": 139,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": false,
+      "ref": "calmodulin with switches and state events"
+    },
+    {
+      "name": "BIOMD0000000497",
+      "model_file": "sbml_events/BIOMD0000000497.xml",
+      "species": 295,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "ageing model with 3 switches and an event"
+    },
+    {
+      "name": "BIOMD0000000235",
+      "model_file": "sbml_events/BIOMD0000000235.xml",
+      "species": 686,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "14 events on 686 species: the linear algebra outweighs the engine"
+    }
+  ]
+}
