@@ -63,7 +63,7 @@ def record(tmp_path):
         finally:
             recorder.close()
             R.label("?")
-        build = {"checkout": "here", "commit": str(len(made)), "core": ""}
+        build = {"checkout": "here", "commit": str(len(made)), "core": "", "asked": {}}
         (folder / "about.json").write_text(json.dumps(build))
         make.folder = folder
         return B.read_record(folder)
@@ -119,7 +119,12 @@ def test_a_run_and_its_repeat_are_the_same(record):
     # The parts a plan and a result are made of, each with a digest of its own.
     assert {"stops", "branches", "roots.gx", "instants.t"} <= set(a["switches", 0]["plan"])
     result = set(a["switches", 0]["result"])
-    assert {"time", "species_data", "sensitivity_data", "solver_stats.n_steps"} <= result
+    assert {
+        "time",
+        "species_data",
+        "sensitivity_data",
+        "solver_stats.n_steps",
+    } <= result
 
 
 def test_a_rate_one_bit_larger_is_seen_in_what_the_run_gave(record):
@@ -272,6 +277,18 @@ def test_a_run_out_of_time_on_one_side_only_is_a_difference():
     assert not B.compare(_record(m=[late, _gave()]), _record(m=[_gave(), _gave()])).ok
 
 
+def test_a_run_that_one_record_lacks_as_its_job_ran_out_of_time_in_both_is_no_difference():
+    late = {("m", "job"): {"who": "m", "n": "job", "ended": {"lost": "took over 3 s"}}}
+    more = _record(p=[_gave(job="m"), _gave(job="m")], q=[_gave(job="n")])
+    less = _record(p=[_gave(job="m")], q=[_gave(job="n")])
+    for a, b in ((more, less), (less, more)):
+        c = B.compare(a | late, b | late)
+        assert c.ok and sorted(c.timed_out) == [("m", "job"), ("p", 1)]
+        assert not B.compare(a | late, b).ok and not B.compare(a, b).ok
+    other = _record(p=[_gave(job="m")], q=[])
+    assert B.compare(more | late, other | late).missing == [("q", 0)]
+
+
 def test_not_a_number_is_equal_to_itself_in_a_record(tmp_path):
     line = json.dumps({"who": "m", "n": 0, "result": {"spacing": math.nan}})
     (tmp_path / "a.jsonl").write_text(line + "\n")
@@ -286,6 +303,9 @@ def test_a_run_that_is_there_twice_and_an_empty_record_are_errors(tmp_path):
     (tmp_path / "a.jsonl").write_text(line)
     (tmp_path / "b.jsonl").write_text(line)
     with pytest.raises(SystemExit, match="is there twice"):
+        B.read_record(tmp_path)
+    (tmp_path / "b.jsonl").write_text(line[:9])
+    with pytest.raises(SystemExit, match=r"b\.jsonl:1 is damaged"):
         B.read_record(tmp_path)
 
 
@@ -322,6 +342,21 @@ def test_the_report_says_what_moved_and_by_how_much(record, capsys):
     assert 1e-8 < gap < 1e-4
 
 
+def test_records_that_cannot_be_compared_are_refused(record):
+    """One whose recording did not end, and two that are not of the same runs."""
+    record(_switches())
+    one = record.folder
+    record(_switches())
+    two = record.folder
+    about = json.loads((two / "about.json").read_text())
+    (two / "about.json").write_text(json.dumps(about | {"asked": {"suite": True}}))
+    with pytest.raises(SystemExit, match="not records of the same runs"):
+        B.main(["compare", str(one), str(two)])
+    (two / "about.json").unlink()
+    with pytest.raises(SystemExit, match="did not end"):
+        B.main(["compare", str(one), str(two)])
+
+
 def test_a_folder_of_models_is_recorded_model_by_model(tmp_path, capsys):
     """Through the command and its worker processes, plain and with columns. A model that
     kills its process costs itself alone."""
@@ -336,7 +371,13 @@ def test_a_folder_of_models_is_recorded_model_by_model(tmp_path, capsys):
     runs = B.read_record(out)
     assert runs[f"corpus::{models}/a.net|plain", 0]["columns"] == 0
     assert runs[f"corpus::{models}/a.net|columns", 0]["columns"] == 6
-    assert runs[f"corpus::{models}/a.net", "job"]["ended"] == {"plain": "ran", "columns": "ran"}
+    assert runs[f"corpus::{models}/a.net|columns", 0]["job"] == f"corpus::{models}/a.net"
+    asked = json.loads((out / "about.json").read_text())["asked"]
+    assert asked["net"] == [str(models)] and not asked["suite"]
+    assert runs[f"corpus::{models}/a.net", "job"]["ended"] == {
+        "plain": "ran",
+        "columns": "ran",
+    }
     assert "ModelError" in runs[f"corpus::{models}/bad.net", "job"]["ended"]["plain"]
     with pytest.raises(SystemExit, match="not empty"):
         B.main(["record", str(out), "--net", str(models)])
@@ -348,7 +389,10 @@ def test_a_lost_job_costs_itself_alone(tmp_path):
     jobs = [("1 + 1",), (died,), (slow,), ("2 + 2",), ("3 + 3",), ("1 / 0",)]
     lost = B._run_jobs(jobs, tmp_path, workers=2, limit=3.0, run=eval)
     ended = {r["who"]: r["ended"] for r in lost}
-    assert ended == {died: {"lost": "its process died"}, slow: {"lost": "took over 3 s"}}
+    assert ended == {
+        died: {"lost": "its process died"},
+        slow: {"lost": "took over 3 s"},
+    }
     runs = B.read_record(tmp_path)
     assert len(runs) == len(jobs)
     assert [runs[f"{k} + {k}", "job"]["ended"] for k in (1, 2, 3)] == [2, 4, 6]
@@ -370,10 +414,13 @@ def test_code_that_changes_while_it_is_recorded_is_refused(tmp_path, monkeypatch
     monkeypatch.setattr(B, "_run_jobs", lambda *a: [])
     with pytest.raises(SystemExit, match="changed while it was recorded"):
         B.main(["record", str(tmp_path / "r"), "--suite"])
+    assert not (tmp_path / "r" / "about.json").exists()
 
 
 def test_the_command_records_the_files_that_use_the_held_engine():
     files = B.held_test_files()
-    assert "python/tests/test_held_events.py" in files and len(files) > 10
+    # The second names the engine in a default argument alone.
+    for name in ("events", "clock_switches", "engine", "state_columns", "warm_runs"):
+        assert f"python/tests/test_held_{name}.py" in files
     assert all((_ROOT / f).is_file() for f in files)
     assert "python/tests/test_held_bit_identity.py" not in files

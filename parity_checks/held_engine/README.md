@@ -204,7 +204,7 @@ pinned to the value carried over it. Fixed in this pull request with tests; all 
 every held run gives, to the last bit, and compares two such records. It is for a change
 that moves code and may not move a number. Make one record in a checkout of `main` and
 one in the checkout with the change, each with its own build of bngsim, on the same
-machine and with the same directories:
+machine and with the same options:
 
 ```bash
 uv run --no-sync python parity_checks/held_engine/bit_identity.py record runs/before --tests --suite
@@ -217,8 +217,8 @@ uv run --no-sync python parity_checks/held_engine/bit_identity.py compare ../mai
 `--tests` runs the tests of the held engine and `--suite` the discontinuity suite. The
 two give about 23,000 runs and take under a minute with `--workers 6` once their code is
 compiled. `--net DIR` and `--sbml DIR` add the models under a directory, plain and with
-columns. With the directories above that is 9,000 more runs and about ten minutes, and
-the first time it compiles every model, so do not start two at once.
+columns. With the directories above that is 9,000 more runs in six or seven minutes. The
+first time it compiles every model, so do not start two at once.
 
 Each run is matched by the test, case or model it belongs to. What is compared: every
 array, name and solver counter of the result, or the error with its message; the model's
@@ -226,6 +226,9 @@ state afterwards; each part of the plan; and, for each replan, what the engine a
 what it was told. A run that is gone or extra counts as a difference. A test or model
 that only the second checkout has does not, and neither does a run that hit its time
 limit in both.
+
+Two records of different sets of runs are refused, and so is one whose recording did
+not end.
 
 A change that adds a field to the plan, or renames one, shows up as a difference in that
 field alone. `--ignore plan.roots.reads_slots` leaves it out, and the report says so. For

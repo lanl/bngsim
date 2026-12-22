@@ -47,18 +47,31 @@ sys.path.insert(0, str(HERE))
 
 def held_test_files() -> list[str]:
     """The test files that run the held engine, but for the one that tests this tool, whose
-    records of its own would mix with the one being made."""
-    uses = re.compile(r"""switches=["']held["']|["']switches["']: ["']held["']""")
-    files = sorted((ROOT / "python" / "tests").glob("test_*.py"))
-    files = [f for f in files if f.name != "test_held_bit_identity.py"]
-    return [str(f.relative_to(ROOT)) for f in files if uses.search(f.read_text(encoding="utf-8"))]
+    records of its own would mix with the one being made. A file can hand ``switches`` on
+    from a list or a default, so one that has the word ``"held"`` and speaks of switches is
+    taken. One too many costs its time alone."""
+    out = []
+    for file in sorted((ROOT / "python" / "tests").glob("test_*.py")):
+        text = file.read_text(encoding="utf-8")
+        runs_it = "switches" in text and re.search(r"""["']held["']""", text)
+        if runs_it and file.name != "test_held_bit_identity.py":
+            out.append(str(file.relative_to(ROOT)))
+    return out
 
 
 def _record_tests(folder: Path, workers: int, arrays: bool) -> bool:
     env = {**os.environ, "HELD_RECORD_DIR": str(folder.resolve())}
     env["HELD_RECORD_ARRAYS"] = "1" if arrays else ""
     env["PYTHONPATH"] = os.pathsep.join([str(HERE), *filter(None, [env.get("PYTHONPATH")])])
-    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "held_recorder"]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "held_recorder",
+    ]
     cmd += ["-q", "-n", str(workers), *held_test_files()]
     return subprocess.run(cmd, cwd=ROOT, env=env).returncode == 0
 
@@ -147,12 +160,13 @@ def _worker(pipe, folder: str, arrays: bool, run: Callable[..., object]) -> None
     recorder = held_recorder.install(folder, arrays)
     pipe.send("ready")
     while (job := pipe.recv()) is not None:
+        recorder.job = _job_name(job)
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 ended = run(*job)
         except Exception:  # noqa: BLE001 - reported, and compared
             ended = {"error": traceback.format_exc()}
-        recorder.write({"who": _job_name(job), "n": "job", "ended": ended})
+        recorder.write({"who": recorder.job, "n": "job", "ended": ended})
         pipe.send(None)
 
 
@@ -174,8 +188,8 @@ def _run_jobs(
 ) -> list[dict]:
     """Runs ``run(*job)`` for each of ``jobs``, in ``workers`` processes that outlive a job.
     A job that kills its process, or takes over ``limit`` seconds, costs that job alone:
-    these are given back, and are lines of the record too. A process that does not start
-    ends it all."""
+    these are given back, and are lines of the record too. A process that does not start,
+    or dies between two jobs, ends it all."""
     context = multiprocessing.get_context("spawn")
     todo = collections.deque(enumerate(jobs, 1))
     lost: list[dict] = []
@@ -217,7 +231,10 @@ def _run_jobs(
                 process.kill()
                 process, left = None, 0
             if k % 500 == 0:
-                print(f"{k} of {len(jobs)} jobs, {time.monotonic() - began:.0f} s", flush=True)
+                print(
+                    f"{k} of {len(jobs)} jobs, {time.monotonic() - began:.0f} s",
+                    flush=True,
+                )
         if process is not None:
             pipe.send(None)
             process.join()
@@ -234,7 +251,9 @@ def _run_jobs(
     for t in threads:
         t.join()
     if failed:
-        raise RuntimeError("the jobs were not all run: a worker did not start") from failed[0]
+        raise RuntimeError(
+            "the jobs were not all run: a worker did not start, or died between two jobs"
+        ) from failed[0]
     text = "".join(json.dumps(row) + "\n" for row in lost)
     (folder / "lost.jsonl").write_text(text, encoding="utf-8")
     return lost
@@ -278,13 +297,16 @@ def record(args: argparse.Namespace) -> int:
     if not (jobs or args.tests):
         raise SystemExit("nothing to record: give --tests, --suite, --net DIR or --sbml DIR")
     build = _build()
-    (folder / "about.json").write_text(json.dumps(build, indent=1) + "\n", encoding="utf-8")
     passed = _record_tests(folder, args.workers, args.arrays) if args.tests else True
     lost = _run_jobs(jobs, folder, args.workers, args.limit, args.arrays) if jobs else []
     now = _build()
     if any(now[code] != build[code] for code in ("core", "python")):
         raise SystemExit("the code changed while it was recorded: record it again")
     runs = read_record(folder)
+    # Last, so that a recording that was cut short has none and is not compared.
+    asked = {name: getattr(args, name) for name in ("tests", "suite", "slow", "net", "sbml")}
+    about = {**build, "asked": {**asked, "every": args.every}}
+    (folder / "about.json").write_text(json.dumps(about, indent=1) + "\n", encoding="utf-8")
     returned = sum("result" in r for r in runs.values())
     raised = sum("raised" in r for r in runs.values())
     print(f"{folder}: {returned + raised} held runs, {returned} returned and {raised} raised")
@@ -306,9 +328,12 @@ def read_record(folder: Path) -> dict[Key, dict]:
     """Every line of a record, by whose run it is and its number."""
     out: dict[Key, dict] = {}
     for file in sorted(Path(folder).glob("*.jsonl")):
-        for line in file.read_text(encoding="utf-8").splitlines():
-            # NaN is kept as its name, since it is not equal to itself.
-            row = json.loads(line, parse_constant=str)
+        for i, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+            try:
+                # NaN is kept as its name, since it is not equal to itself.
+                row = json.loads(line, parse_constant=str)
+            except json.JSONDecodeError:
+                raise SystemExit(f"{file}:{i} is damaged: record it again") from None
             key = (row["who"], row["n"])
             if key in out:
                 raise SystemExit(f"{folder}: {key} is there twice")
@@ -347,7 +372,8 @@ class Comparison:
     extra: list[Key] = dataclasses.field(default_factory=list)
     #: The runs only the second one has, of a test or model the first does not have.
     new: list[Key] = dataclasses.field(default_factory=list)
-    #: The runs that ran out of time in both, which says nothing.
+    #: The runs that ran out of time in both, which says nothing, and those that only one
+    #: record has of a job that did: it got further there.
     timed_out: list[Key] = dataclasses.field(default_factory=list)
 
     @property
@@ -369,10 +395,15 @@ def compare(
     ignore = tuple(ignore)
     out = Comparison()
     askers = {who for who, _ in before}
+    late = {
+        who
+        for (who, n), a in before.items()
+        if n == "job" and _no_time_left(a) and _no_time_left(after.get((who, n), {}))
+    }
     for key, a in before.items():
         b = after.get(key)
         if b is None:
-            out.missing.append(key)
+            (out.timed_out if a.get("job") in late else out.missing).append(key)
             continue
         if _no_time_left(a) and _no_time_left(b):
             out.timed_out.append(key)
@@ -387,9 +418,10 @@ def compare(
             out.differ[key] = fields
         else:
             out.same += 1
-    for key in after:
+    for key, b in after.items():
         if key not in before:
-            (out.extra if key[0] in askers else out.new).append(key)
+            known = out.extra if key[0] in askers else out.new
+            (out.timed_out if b.get("job") in late else known).append(key)
     return out
 
 
@@ -425,10 +457,22 @@ def gaps(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> dict[str, float]
     return out
 
 
+def _about(folder: Path) -> dict:
+    file = folder / "about.json"
+    if not file.is_file():
+        raise SystemExit(f"{folder} is not a whole record: its recording did not end")
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
 def report(before: Path, after: Path, ignore: Iterable[str] = (), show: int = 10) -> bool:
     """Prints how two records compare, and gives whether they are the same."""
+    about = [_about(before), _about(after)]
+    if about[0]["asked"] != about[1]["asked"]:
+        raise SystemExit(
+            f"the two are not records of the same runs: {before} has {about[0]['asked']}, "
+            f"and {after} has {about[1]['asked']}"
+        )
     a, b = read_record(before), read_record(after)
-    about = [json.loads((f / "about.json").read_text(encoding="utf-8")) for f in (before, after)]
     for folder, what in zip((before, after), about, strict=True):
         print(f"{folder}: commit {what['commit']} in {what['checkout']}")
     if about[0] == about[1]:
@@ -458,7 +502,11 @@ def report(before: Path, after: Path, ignore: Iterable[str] = (), show: int = 10
         largest = {k: max(g.values(), default=0.0) for k, g in measured.items()}
         for k in sorted(largest, key=lambda k: -largest[k])[:show]:
             print(f"  {largest[k]:.2g}  {k}")
-    for title, keys in (("differs", c.differ), ("missing", c.missing), ("extra", c.extra)):
+    for title, keys in (
+        ("differs", c.differ),
+        ("missing", c.missing),
+        ("extra", c.extra),
+    ):
         for k in list(keys)[:show]:
             print(f"{title}: {k}")
             if title == "differs":

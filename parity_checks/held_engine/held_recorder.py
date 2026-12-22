@@ -4,7 +4,8 @@
 the process adds one JSON line to a file of its own in ``folder``. The line holds
 
 * ``who`` and ``n``: whose run it is (the label set with ``label``) and which of that
-  label's runs, so that the same run can be found in another record;
+  label's runs, so that the same run can be found in another record; and ``job``, the
+  job of ``bit_identity.py`` it was part of, if it was;
 * ``result``: a digest of every array and name the engine's result holds, and its
   solver counters as numbers; or ``raised``: the error's type, code, message, details;
 * ``state``: a digest of the model's state after the run;
@@ -197,8 +198,10 @@ class Recorder:
 
         Path(folder).mkdir(parents=True, exist_ok=True)
         self._path = Path(folder) / f"{os.getpid()}-{id(self):x}.jsonl"
-        self._lines = open(self._path, "w", encoding="utf-8")  # noqa: SIM115 - closed by close
+        # Unbuffered, so that a process that is killed leaves whole lines.
+        self._lines = open(self._path, "wb", buffering=0)  # noqa: SIM115 - closed by close
         self._arrays = open(self._path.with_suffix(".arrays"), "wb") if arrays else None  # noqa: SIM115
+        self.job: str | None = None
         self._engine, self._run_core = HeldEngine, HeldEngine.run_core
         recorder, run_core = self, HeldEngine.run_core
 
@@ -212,6 +215,8 @@ class Recorder:
             who, n = _label, _runs[_label]
             _runs[_label] += 1
         row: dict = {"who": who, "n": n, "replans": 0}
+        if self.job is not None:
+            row["job"] = self.job
         row["columns"] = sum(len(kwargs.get(k, ())) for k in ("columns", "ic"))
         try:
             r = run_core(engine, _Watched(sim, row), times, opts, **kwargs)
@@ -231,14 +236,17 @@ class Recorder:
         held = io.BytesIO()
         np.savez_compressed(held, **arrays)
         with _LOCK:
-            row["arrays"] = [Path(self._arrays.name).name, self._arrays.tell(), held.tell()]
+            row["arrays"] = [
+                Path(self._arrays.name).name,
+                self._arrays.tell(),
+                held.tell(),
+            ]
             self._arrays.write(held.getbuffer())
             self._arrays.flush()
 
     def write(self, row: dict) -> None:
         with _LOCK:
-            self._lines.write(json.dumps(row, sort_keys=True) + "\n")
-            self._lines.flush()
+            self._lines.write(f"{json.dumps(row, sort_keys=True)}\n".encode())
 
     def close(self) -> None:
         self._engine.run_core = self._run_core
