@@ -421,7 +421,8 @@ def test_a_sign_inside_the_runs_tolerance_is_held(scale, numerator, rate_of_y):
         pytest.param("k*X^-0.5", [], id="fractional-power-has-no-value-below-0"),
         pytest.param("k/(k + 2)*X", [], id="denominator-reads-no-state"),
         pytest.param("k*X/(1 + time)", [], id="denominator-reads-the-clock"),
-        pytest.param("piecewise(k/(1 + X), X > 0, 0)", [], id="inside-a-branch"),
+        pytest.param("piecewise(k/(1 + X), X > 0, 0)", ["1+X"], id="inside-a-branch"),
+        pytest.param("piecewise(k/(1 + X), X == 0, 0)", [], id="inside-a-branch-on-an-equality"),
         # A function definition is inlined where it is called, and an
         # assignment rule is followed from the rate that reads it.
         pytest.param("k*f(X)", ["2+X"], id="through-a-function-definition"),

@@ -1266,6 +1266,13 @@ static double pole_node_value(const PoleGuardWatch &w, const PolePlan::Node &n, 
         return std::pow(v[n.a], v[n.b]);
     case PoleGuardOp::Min:
         return std::fmin(v[n.a], v[n.b]);
+    case PoleGuardOp::Gt:
+        return v[n.a] > v[n.b] ? 1.0 : 0.0;
+    case PoleGuardOp::Ge:
+        return v[n.a] >= v[n.b] ? 1.0 : 0.0;
+    case PoleGuardOp::Gate:
+        // The branch an if() does not take may be anything there, a NaN too.
+        return v[n.a] != 0.0 ? v[n.b] : 0.0;
     default: // PoleGuardOp::Max
         return std::fmax(v[n.a], v[n.b]);
     }
@@ -1287,6 +1294,19 @@ static double pole_node_error(const PoleGuardWatch &w, const PolePlan::Node &n, 
     const double here = u * std::fabs(v);
     double e = 0.0;
     switch (n.kind) {
+    case PoleGuardOp::Gt:
+    case PoleGuardOp::Ge:
+        // A truth is exact where its two sides are further apart than their
+        // rounding, and not known where they are not: 1 is no bound a value
+        // of 0 or 1 is trusted under (pole_crossed).
+        return std::fabs(val[n.a] - val[n.b]) > err[n.a] + err[n.b] ? 0.0 : 1.0;
+    case PoleGuardOp::Gate:
+        // Which branch is not known where the truth is not (a truth, or a
+        // product of them, is off by a few ulps or by about 1). The branch
+        // not taken has no say.
+        if (!(err[n.a] < 0.5))
+            return inf;
+        return val[n.a] != 0.0 ? err[n.b] : 0.0;
     case PoleGuardOp::Const:
     case PoleGuardOp::Species:
     case PoleGuardOp::Param:
@@ -1505,6 +1525,22 @@ static PoleInterval pole_node_interval(const PoleGuardWatch &w, const PolePlan::
         return whole;
     case PoleGuardOp::Min:
         return finite_or_whole({std::fmin(a.first, b.first), std::fmin(a.second, b.second)});
+    case PoleGuardOp::Gt:
+        if (a.first > b.second)
+            return {1.0, 1.0};
+        return a.second <= b.first ? PoleInterval{0.0, 0.0} : PoleInterval{0.0, 1.0};
+    case PoleGuardOp::Ge:
+        if (a.first >= b.second)
+            return {1.0, 1.0};
+        return a.second < b.first ? PoleInterval{0.0, 0.0} : PoleInterval{0.0, 1.0};
+    case PoleGuardOp::Gate:
+        // The value where the truth holds over the box, 0 where it fails over
+        // it, and either where it does neither.
+        if (a.first > 0.0 || a.second < 0.0)
+            return b;
+        if (a.first == 0.0 && a.second == 0.0)
+            return {0.0, 0.0};
+        return finite_or_whole({std::fmin(b.first, 0.0), std::fmax(b.second, 0.0)});
     default: // PoleGuardOp::Max
         return finite_or_whole({std::fmax(a.first, b.first), std::fmax(a.second, b.second)});
     }
@@ -1805,7 +1841,12 @@ constexpr double kPoleTrust = 16.0;
 // of the rate law, the run goes on: a gating rate's numerator V + 55 is 0 with
 // 1 - exp(-(V + 55)/10), and k·S·(1 - P/(S·Keq)) and 1/(1 + (K/S)^2) stay
 // finite as S nears 0; a rate law with an S/(Km + S) does not as S nears -Km.
-// Nor is a change of sign through infinity, as 1 + K/S's where S is 0.
+// Nor is a change of sign through infinity, as 1 + K/S's where S is 0. Nor is
+// the zero of a quotient in a branch of an if() that is not the one taken
+// there (issue #2248): the rate law is read with its if() (PoleGuardOp::Gate),
+// and is what the other branch is; and the numerator of such a quotient is
+// gated by the branch's conditions, so it is 0 where one fails, and has no
+// sign the run resolves where one turns inside the tolerances.
 //
 // The zero is found by halving the step, D's slots halved themselves, so that
 // it is found as finely as their values near it can be told apart: a step
