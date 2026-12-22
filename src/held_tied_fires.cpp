@@ -1,7 +1,6 @@
-// A strict event fire moved past its crossing, beside switches scheduled on it. See
-// held_moved_fires.hpp.
+// The events fired where scheduled switches flip. See held_tied_fires.hpp.
 
-#include "held_moved_fires.hpp"
+#include "held_tied_fires.hpp"
 
 #include "held_columns_batch.hpp"
 
@@ -38,32 +37,44 @@ const std::vector<double> &read_by(bool from_trigger_time, const std::optional<s
 
 } // namespace
 
-MovedFires::MovedFires(ColumnsBatch &batch) : b_(batch), n_(static_cast<std::size_t>(batch.n)) {
+TiedFires::TiedFires(ColumnsBatch &batch) : b_(batch), n_(static_cast<std::size_t>(batch.n)) {
     for (const HeldFlip &fl : batch.after.flips.after)
         slots_moved_.insert(fl.slot);
 }
 
-void MovedFires::check() {
-    const RecentFlips &last = b_.loop.last_flips;
-    if (b_.records.empty() || b_.instant == nullptr || !last.valid ||
-        std::nextafter(last.t, std::numeric_limits<double>::infinity()) != b_.at.t)
+void TiedFires::check() {
+    if (b_.records.empty())
         return;
-    const auto moved = [&](int ei) {
-        const std::vector<HeldEventStop> &stops = b_.instant->event_stops;
-        return std::any_of(stops.begin(), stops.end(), [&](const HeldEventStop &st) {
-            return st.event_idx == ei && st.moved_from_crossing;
-        });
-    };
+    const RecentFlips &last = b_.loop.last_flips;
+    if (b_.instant != nullptr && last.valid &&
+        std::nextafter(last.t, std::numeric_limits<double>::infinity()) == b_.at.t)
+        check_against(last.flips, /*moved=*/true);
+    if (b_.scheduled)
+        check_against(b_.sched, /*moved=*/false);
+}
+
+bool TiedFires::moved_from_crossing(int event) const {
+    if (b_.instant == nullptr)
+        return false;
+    const std::vector<HeldEventStop> &stops = b_.instant->event_stops;
+    return std::any_of(stops.begin(), stops.end(), [&](const HeldEventStop &st) {
+        return st.event_idx == event && st.moved_from_crossing;
+    });
+}
+
+void TiedFires::check_against(const Flips &switches, bool moved) {
+    switches_ = &switches;
+    firsts_.clear();
     for (std::size_t fi = 0; fi < b_.records.size(); ++fi)
-        if (!b_.records[fi].is_cascade && moved(b_.records[fi].event_idx))
+        if (!b_.records[fi].is_cascade && moved_from_crossing(b_.records[fi].event_idx) == moved)
             firsts_.push_back(fi);
     for (int j = 0; j < b_.nc; ++j)
         if (!contains(b_.at_a_tie, j) && !has_derivative(j))
             b_.at_a_tie.push_back(j);
 }
 
-std::vector<MovedFires::Group> MovedFires::grouped(const std::vector<std::size_t> &members,
-                                                   const std::function<double(std::size_t)> &rate) {
+std::vector<TiedFires::Group> TiedFires::grouped(const std::vector<std::size_t> &members,
+                                                 const std::function<double(std::size_t)> &rate) {
     std::vector<Group> groups;
     for (const std::size_t k : members) {
         const double tau = rate(k);
@@ -77,33 +88,32 @@ std::vector<MovedFires::Group> MovedFires::grouped(const std::vector<std::size_t
     return groups;
 }
 
-bool MovedFires::has_derivative(int j) {
-    const Flips &last = b_.loop.last_flips.flips;
-    const auto rate = [&](std::size_t k) { return rate_of(last.after[k], j); };
+bool TiedFires::has_derivative(int j) {
+    const auto rate = [&](std::size_t k) { return rate_of(switches_->after[k], j); };
     const auto tau = [&](std::size_t fi) {
         return b_.tau_of_event(b_.records[fi].event_idx)[static_cast<std::size_t>(j)];
     };
     for (const Group &firsts : grouped(firsts_, tau)) {
         std::vector<std::size_t> apart;
-        for (std::size_t k = 0; k < last.after.size(); ++k)
+        for (std::size_t k = 0; k < switches_->after.size(); ++k)
             if (!taus_agree(rate(k), firsts.tau))
                 apart.push_back(k);
         if (apart.empty())
             continue;
-        const Moved moved = moved_fires(firsts);
+        const Tied tied = fires_of(firsts);
         for (const Group &g : grouped(apart, rate)) {
             Flips switches;
             for (const std::size_t k : g.members)
-                switches.add(last.after[k], last.before[k].value);
-            if (!commutes(j, moved, switches))
+                switches.add(switches_->after[k], switches_->before[k].value);
+            if (!commutes(j, tied, switches))
                 return false;
         }
     }
     return true;
 }
 
-MovedFires::Moved MovedFires::moved_fires(const Group &firsts) const {
-    Moved out;
+TiedFires::Tied TiedFires::fires_of(const Group &firsts) const {
+    Tied out;
     out.tau = firsts.tau;
     for (std::size_t fi = 0; fi < b_.records.size(); ++fi) {
         if (std::find(firsts.members.begin(), firsts.members.end(), b_.primary[fi]) ==
@@ -138,52 +148,52 @@ MovedFires::Moved MovedFires::moved_fires(const Group &firsts) const {
     return out;
 }
 
-bool MovedFires::commutes(int j, const Moved &moved, const Flips &switches) {
+bool TiedFires::commutes(int j, const Tied &tied, const Flips &switches) {
     Flips rhs;
     for (std::size_t k = 0; k < switches.after.size(); ++k)
         if (switches.after[k].in_rhs)
             rhs.add(switches.after[k], switches.before[k].value);
     // An event that moves the switch itself.
     for (const HeldFlip &fl : rhs.after)
-        if (moved.slots.count(fl.slot) > 0 || slots_moved_.count(fl.slot) > 0)
+        if (tied.slots.count(fl.slot) > 0 || slots_moved_.count(fl.slot) > 0)
             return false;
-    if (!rhs.empty() && !flows_commute(moved, rhs))
+    if (!rhs.empty() && !flows_commute(tied, rhs))
         return false;
-    bool same = events_do_the_same(moved, switches);
+    bool same = events_do_the_same(tied, switches);
     set_back(switches.after);
     if (same) {
-        same = partials_match(j, moved, switches);
+        same = partials_match(j, tied, switches);
         set_back(switches.after);
     }
     return same;
 }
 
-void MovedFires::set_before(const std::vector<HeldFlip> &flips, const std::vector<double> &x) {
+void TiedFires::set_before(const std::vector<HeldFlip> &flips, const std::vector<double> &x) {
     if (!b_.slots_moved.empty())
         b_.host.flip(b_.slots_moved.before);
     b_.set_slots(flips, x);
 }
 
-void MovedFires::set_back(const std::vector<HeldFlip> &flips) {
+void TiedFires::set_back(const std::vector<HeldFlip> &flips) {
     b_.set_slots(flips, b_.x_after);
     b_.set_back();
 }
 
-bool MovedFires::flows_commute(const Moved &moved, const Flips &rhs) {
+bool TiedFires::flows_commute(const Tied &tied, const Flips &rhs) {
     const auto flows = [&](const std::vector<double> &x) {
         std::vector<double> f(n_, 0.0);
         b_.integ.flows(b_.at.t, x.data(), f.data());
         return f;
     };
     const auto before = [&](const std::vector<HeldFlip> &flips) {
-        set_before(flips, moved.x_before);
-        return flows(moved.x_before);
+        set_before(flips, tied.x_before);
+        return flows(tied.x_before);
     };
     const auto after = [&](const std::vector<HeldFlip> &flips) {
         if (!b_.slots_moved.empty())
             b_.host.flip(b_.slots_moved.after);
-        b_.set_slots(flips, moved.x_after);
-        return flows(moved.x_after);
+        b_.set_slots(flips, tied.x_after);
+        return flows(tied.x_after);
     };
     CornerFlows at;
     at.f00 = before(rhs.before);
@@ -191,12 +201,12 @@ bool MovedFires::flows_commute(const Moved &moved, const Flips &rhs) {
     at.f01 = after(rhs.before);
     at.f11 = after(rhs.after);
     set_back(rhs.after);
-    return carried_flow_matches(moved, at);
+    return carried_flow_matches(tied, at);
 }
 
-// Whether the change the switches make in the flow, carried through the moved fires, is the change
+// Whether the change the switches make in the flow, carried through these fires, is the change
 // they make in it after them.
-bool MovedFires::carried_flow_matches(const Moved &moved, const CornerFlows &at) const {
+bool TiedFires::carried_flow_matches(const Tied &tied, const CornerFlows &at) const {
     std::vector<double> start(n_, 0.0);
     for (std::size_t i = 0; i < n_; ++i) {
         for (const double f : {at.f00[i], at.f10[i], at.f01[i], at.f11[i]})
@@ -207,7 +217,7 @@ bool MovedFires::carried_flow_matches(const Moved &moved, const CornerFlows &at)
     std::vector<double> v = start;
     std::map<std::size_t, std::vector<double>> left;
     std::vector<char> assigned(n_, 0);
-    for (const std::size_t fi : moved.fires) {
+    for (const std::size_t fi : tied.fires) {
         const crossing::Fire &fire = b_.fires[fi];
         const std::vector<double> read =
             read_by(fire.reads_trigger_time, fire.armed_by, left, v, start);
@@ -238,23 +248,23 @@ bool MovedFires::carried_flow_matches(const Moved &moved, const CornerFlows &at)
     return true;
 }
 
-MovedFires::Replay MovedFires::replay(const Moved &moved, const std::vector<HeldFlip> &flips) {
+TiedFires::Replay TiedFires::replay(const Tied &tied, const std::vector<HeldFlip> &flips) {
     const double t = b_.at.t;
     Replay out;
-    set_before(flips, moved.x_before);
+    set_before(flips, tied.x_before);
     b_.cols.eval_event_triggers(t, b_.at.x, out.true_before);
     std::vector<char> last;
-    b_.cols.eval_event_triggers(t, moved.x_before, last);
+    b_.cols.eval_event_triggers(t, tied.x_before, last);
     out.rose.assign(last.size(), 0);
-    out.x = moved.x_before;
+    out.x = tied.x_before;
     std::map<std::size_t, std::vector<double>> left;
     std::vector<char> now;
-    for (const std::size_t fi : moved.fires) {
+    for (const std::size_t fi : tied.fires) {
         const HeldEventFireInfo &of = b_.records[fi];
         // One whose values wait on a fire not among these reads the state these begin from.
         const std::vector<double> read =
             read_by(of.from_trigger_time, of.read_after, left, out.x,
-                    of.read_after.has_value() ? moved.x_before : b_.at.x);
+                    of.read_after.has_value() ? tied.x_before : b_.at.x);
         b_.cols.eval_event_apply(t, read, of.event_idx, out.x);
         left[fi] = out.x;
         bool dep_rhs = false;
@@ -268,28 +278,28 @@ MovedFires::Replay MovedFires::replay(const Moved &moved, const std::vector<Held
     return out;
 }
 
-double MovedFires::priority(std::size_t fi, const std::vector<HeldFlip> &flips) {
+double TiedFires::priority(std::size_t fi, const std::vector<HeldFlip> &flips) {
     const HeldEventFireInfo &of = b_.records[fi];
     set_before(flips, of.x_at_read);
     return b_.cols.eval_event_priority(b_.at.t, of.x_at_read, of.event_idx);
 }
 
-bool MovedFires::events_do_the_same(const Moved &moved, const Flips &switches) {
-    const Replay before = replay(moved, switches.before);
-    const Replay after = replay(moved, switches.after);
+bool TiedFires::events_do_the_same(const Tied &tied, const Flips &switches) {
+    const Replay before = replay(tied, switches.before);
+    const Replay after = replay(tied, switches.after);
     for (std::size_t i = 0; i < n_; ++i) {
         if (!std::isfinite(before.x[i]) || !std::isfinite(after.x[i]))
             return false;
         crossing::Sum diff;
         diff.value = before.x[i] - after.x[i];
-        diff.scale = std::fabs(before.x[i]) + std::fabs(after.x[i]) + std::fabs(moved.x_before[i]);
+        diff.scale = std::fabs(before.x[i]) + std::fabs(after.x[i]) + std::fabs(tied.x_before[i]);
         diff.terms = 3;
         if (!crossing::zero_to_within_rounding(diff))
             return false;
     }
     if (before.rose != after.rose)
         return false;
-    for (const std::size_t fi : moved.fires) {
+    for (const std::size_t fi : tied.fires) {
         const auto ei = static_cast<std::size_t>(b_.records[fi].event_idx);
         if (!b_.records[fi].is_cascade && ei < before.true_before.size() &&
             before.true_before[ei] != after.true_before[ei])
@@ -305,11 +315,11 @@ bool MovedFires::events_do_the_same(const Moved &moved, const Flips &switches) {
     return true;
 }
 
-bool MovedFires::differentiate_before(std::size_t fi, const Flips &switches, bool any_tau_moves,
-                                      crossing::Fire &out) {
+bool TiedFires::differentiate_on(const std::vector<HeldFlip> &side, std::size_t fi,
+                                 bool any_tau_moves, crossing::Fire &out) {
     HeldEventFireInfo of = b_.records[fi];
     std::vector<double> &held = of.b_at_read;
-    for (const HeldFlip &fl : switches.before)
+    for (const HeldFlip &fl : side)
         if (fl.slot >= 0 && static_cast<std::size_t>(fl.slot) < held.size())
             held[static_cast<std::size_t>(fl.slot)] = fl.value;
     if (!held.empty() && !b_.plan.dependents.empty()) {
@@ -320,7 +330,7 @@ bool MovedFires::differentiate_before(std::size_t fi, const Flips &switches, boo
         for (const HeldDependent &dep : b_.plan.dependents)
             if (dep.slot >= 0 && static_cast<std::size_t>(dep.slot) < held.size())
                 held[static_cast<std::size_t>(dep.slot)] = b_.host.branch(dep.slot);
-        set_back(switches.after);
+        set_back(switches_->after);
     }
     const FireInputs &with = b_.inputs[fi];
     try {
@@ -332,26 +342,28 @@ bool MovedFires::differentiate_before(std::size_t fi, const Flips &switches, boo
     return true;
 }
 
-// Whether each moved fire has the same partials on the two sides of the switches, in what column
-// `j` moves: a bend changes no value (`piecewise(time - c, time >= c, 0)`), only these.
-bool MovedFires::partials_match(int j, const Moved &moved, const Flips &switches) {
+// Whether each of these fires has the same partials on the two sides of the switches, in what
+// column `j` moves: a bend changes no value (`piecewise(time - c, time >= c, 0)`), only these.
+bool TiedFires::partials_match(int j, const Tied &tied, const Flips &switches) {
     const auto uj = static_cast<std::size_t>(j);
     const auto unc = static_cast<std::size_t>(b_.nc);
     const double rel_tol = b_.cols.event_jump_rel_tol();
-    const bool moves = moved.tau != 0.0;
-    const double tau = std::isfinite(moved.tau) ? moved.tau : 0.0;
+    const bool moves = tied.tau != 0.0;
+    const double tau = std::isfinite(tied.tau) ? tied.tau : 0.0;
     std::vector<double> start(n_, 0.0);
     for (std::size_t i = 0; i < n_; ++i)
         start[i] = b_.at.s[uj * n_ + i] + (tau != 0.0 ? b_.at.f[i] * tau : 0.0);
     std::vector<double> s = start;
     std::map<std::size_t, std::vector<double>> left;
-    for (const std::size_t fi : moved.fires) {
+    for (const std::size_t fi : tied.fires) {
         const HeldEventFireInfo &of = b_.records[fi];
         const std::vector<double> read =
             read_by(of.from_trigger_time, of.read_after, left, s, start);
-        const crossing::Fire &after = b_.fires[fi];
+        // The fire itself read a strict switch on its branch before (`time > c` at c).
         crossing::Fire before;
-        if (!differentiate_before(fi, switches, moves, before) ||
+        crossing::Fire after;
+        if (!differentiate_on(switches.before, fi, moves, before) ||
+            !differentiate_on(switches.after, fi, moves, after) ||
             before.rows.size() != after.rows.size())
             return false;
         for (std::size_t r = 0; r < after.rows.size(); ++r) {
@@ -364,7 +376,7 @@ bool MovedFires::partials_match(int j, const Moved &moved, const Flips &switches
                 const std::size_t at = r * n_ + i;
                 row += after.h_x[at] * read[i];
                 const bool species_moves =
-                    read[i] != 0.0 || (!std::isfinite(moved.tau) && b_.at.f[i] != 0.0);
+                    read[i] != 0.0 || (!std::isfinite(tied.tau) && b_.at.f[i] != 0.0);
                 if (species_moves && !same_to_rounding(before.h_x[at], after.h_x[at], rel_tol))
                     return false;
             }

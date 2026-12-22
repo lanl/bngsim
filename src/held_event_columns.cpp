@@ -2,7 +2,7 @@
 
 #include "held_columns_batch.hpp"
 #include "held_event_jump.hpp"
-#include "held_moved_fires.hpp"
+#include "held_tied_fires.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,7 +40,7 @@ void ColumnsBatch::apply_with_events() {
     list_slots_moved();
     check_order_here();
     check_order_nearby();
-    MovedFires(*this).check();
+    TiedFires(*this).check();
     EventJump(*this).apply();
     loop.columns_off_surfaces(at.t, after.settled, s_after.data(), &f_after, &first_tau, at_a_tie,
                               no_tau);

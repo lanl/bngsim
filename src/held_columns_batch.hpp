@@ -35,7 +35,7 @@ class ColumnsBatch {
 
   private:
     friend class EventJump;
-    friend class MovedFires;
+    friend class TiedFires;
 
     // ── The switches (src/held_columns_batch.cpp) ───────────────────────────
 

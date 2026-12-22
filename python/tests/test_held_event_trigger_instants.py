@@ -523,7 +523,17 @@ def test_a_carried_window_cut_at_its_end_keeps_the_column_that_moves_it():
         )
 
 
-def test_a_moved_strict_fire_beside_a_switch_that_reads_what_it_writes_is_refused():
+# An event with `time > T` fires at the double after T, one with `time >= T` at T. A switch at T
+# flips before both, so the same check decides which columns have a derivative (#2376, #2428).
+_ON_OR_JUST_PAST = pytest.mark.parametrize("op", [">", ">="], ids=["just_past", "on"])
+
+
+def _with(op, text):
+    return text.replace("at (time > ", f"at (time {op} ")
+
+
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_beside_a_switch_that_reads_what_it_writes_is_refused(op):
     """The control: the switch's branch reads A, which the event writes, so
     which of the two comes first changes B, and T and T2 have no derivative
     there: refused on both engines."""
@@ -535,13 +545,14 @@ def test_a_moved_strict_fire_beside_a_switch_that_reads_what_it_writes_is_refuse
     )
     for switches in ("held", "live"):
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run(text, switches, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+            _run(_with(op, text), switches, [0.0, 4.0, 10.0], ["T", "T2", "k"])
         # Non-separating column still succeeds.
-        res_k = _run(text, switches, [0.0, 4.0, 10.0], ["k"])
+        res_k = _run(_with(op, text), switches, [0.0, 4.0, 10.0], ["k"])
         assert np.all(np.isfinite(res_k.sensitivities))
 
 
-def test_a_moved_strict_fire_commuting_with_a_switch_gives_its_columns():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_commuting_with_a_switch_gives_its_columns(op):
     """Issue #2376: ``at (time > T): A = A + 3`` moved a double past T=5 beside
     ``J1: -> B; piecewise(1, time >= T2, 0)`` at T2=5. The two commute, so
     both engines give dA(10)/dT = 0.6/e and dB(10)/dT2 = -1."""
@@ -551,7 +562,7 @@ def test_a_moved_strict_fire_commuting_with_a_switch_gives_its_columns():
         "J1: -> B; piecewise(1, time >= T2, 0)\n"
         "E1: at (time > T): A = A + 3\n"
     )
-    out = _both(text, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+    out = _both(_with(op, text), [0.0, 4.0, 10.0], ["T", "T2", "k"])
     np.testing.assert_allclose(
         out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
@@ -561,7 +572,8 @@ def test_a_moved_strict_fire_commuting_with_a_switch_gives_its_columns():
     np.testing.assert_allclose(out["held"].sensitivities[-1, 1, 1], -1.0, rtol=1e-6)
 
 
-def test_a_moved_strict_fire_beside_an_output_only_switch_gives_its_columns():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_beside_an_output_only_switch_gives_its_columns(op):
     """Issue #2376: an output-only switch ``y := piecewise(1, time >= T2, 0)``
     that nothing in the RHS or event reads does not block a moved strict fire
     at T = T2."""
@@ -571,7 +583,7 @@ def test_a_moved_strict_fire_beside_an_output_only_switch_gives_its_columns():
         "y := piecewise(1, time >= T2, 0)\n"
         "E1: at (time > T): A = A + 3\n"
     )
-    out = _both(text, [0.0, 4.0, 10.0], ["T", "T2", "k"])
+    out = _both(_with(op, text), [0.0, 4.0, 10.0], ["T", "T2", "k"])
     np.testing.assert_allclose(
         out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
@@ -580,7 +592,8 @@ def test_a_moved_strict_fire_beside_an_output_only_switch_gives_its_columns():
     )
 
 
-def test_a_moved_strict_fire_on_the_same_species_distinguishes_commuting_bolus_from_scaling():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_on_the_same_species_distinguishes_commuting_bolus_from_scaling(op):
     """Issue #2376: on the same species X, a constant bolus ``X = X + D``
     commutes with a constant infusion switch ``piecewise(R, time >= T2, 0)``
     and keeps its columns, while a scaling ``X = 2*X`` does not commute and
@@ -591,7 +604,7 @@ def test_a_moved_strict_fire_on_the_same_species_distinguishes_commuting_bolus_f
         "J1: -> X; piecewise(R, time >= T2, 0)\n"
         "E1: at (time > tau): X = X + D\n"
     )
-    out = _both(bolus, [0.0, 4.0, 10.0], ["tau", "T2", "kd"])
+    out = _both(_with(op, bolus), [0.0, 4.0, 10.0], ["tau", "T2", "kd"])
     np.testing.assert_allclose(
         out["held"].sensitivities[-1], out["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
@@ -605,14 +618,15 @@ def test_a_moved_strict_fire_on_the_same_species_distinguishes_commuting_bolus_f
     for col in ("tau", "T2"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(scaling, switches, [0.0, 4.0, 10.0], [col])
-    res_kd = _both(scaling, [0.0, 4.0, 10.0], ["kd"])
+                _run(_with(op, scaling), switches, [0.0, 4.0, 10.0], [col])
+    res_kd = _both(_with(op, scaling), [0.0, 4.0, 10.0], ["kd"])
     np.testing.assert_allclose(
         res_kd["held"].sensitivities[-1], res_kd["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
 
 
-def test_a_moved_strict_fire_reading_a_non_rhs_switch_refuses_separating_columns():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_reading_a_non_rhs_switch_refuses_separating_columns(op):
     """Issue #2376: a non-RHS switch ``w := piecewise(1, time >= c, 0)`` read
     by ``E1: at (time > T): X = X/2 + w`` at c = T = 5 leaves no derivative in
     T or c, so both are refused, while k succeeds; when both share one
@@ -626,8 +640,8 @@ def test_a_moved_strict_fire_reading_a_non_rhs_switch_refuses_separating_columns
     for col in ("T", "c"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(split, switches, [0.0, 4.0, 10.0], [col])
-    res_k = _both(split, [0.0, 4.0, 10.0], ["k"])
+                _run(_with(op, split), switches, [0.0, 4.0, 10.0], [col])
+    res_k = _both(_with(op, split), [0.0, 4.0, 10.0], ["k"])
     np.testing.assert_allclose(
         res_k["held"].sensitivities[-1], res_k["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
@@ -638,11 +652,12 @@ def test_a_moved_strict_fire_reading_a_non_rhs_switch_refuses_separating_columns
         "J0: X -> ; k*X\n"
         "E1: at (time > T): X = X/2 + w\n"
     )
-    res_shared = _run(shared, "held", [0.0, 4.0, 10.0], ["T", "k"])
+    res_shared = _run(_with(op, shared), "held", [0.0, 4.0, 10.0], ["T", "k"])
     np.testing.assert_allclose(res_shared.sensitivities[-1, 0, 0], 0.2 * math.exp(-1.0), rtol=1e-6)
 
 
-def test_a_moved_strict_fire_refuses_only_the_non_commuting_switch_columns():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_refuses_only_the_non_commuting_switch_columns(op):
     """Issue #2376: with two switches at T = 5, one commuting (T2) and one
     non-commuting (T3), the held engine refuses T and T3 while computing T2
     and k."""
@@ -655,12 +670,12 @@ def test_a_moved_strict_fire_refuses_only_the_non_commuting_switch_columns():
     )
     for col in ("T", "T3"):
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run(text, "held", [0.0, 4.0, 10.0], [col])
-    res_t2 = _run(text, "held", [0.0, 4.0, 10.0], ["T2"])
+            _run(_with(op, text), "held", [0.0, 4.0, 10.0], [col])
+    res_t2 = _run(_with(op, text), "held", [0.0, 4.0, 10.0], ["T2"])
     np.testing.assert_allclose(
         res_t2.sensitivities[-1, :, 0], [0.0, -1.0, 0.0], rtol=1e-6, atol=1e-9
     )
-    res_k = _run(text, "held", [0.0, 4.0, 10.0], ["k"])
+    res_k = _run(_with(op, text), "held", [0.0, 4.0, 10.0], ["k"])
     assert np.all(np.isfinite(res_k.sensitivities))
 
 
@@ -688,7 +703,8 @@ def test_separate_instants_one_double_apart_are_not_taken_for_a_moved_tie():
     np.testing.assert_allclose(res.sensitivities[-1, 1, 1], -e_inv, rtol=1e-6)
 
 
-def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused(op):
     """Issue #2376 review (1a, 1b): a moved strict event that flips a second
     switch interacting with the crossing switch, or moves the crossing switch
     itself (threshold or clock reset), does not commute and refuses separating
@@ -702,7 +718,7 @@ def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused(
     for col in ("T", "T2"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(state_sw, switches, [0.0, 4.0, 10.0], [col])
+                _run(_with(op, state_sw), switches, [0.0, 4.0, 10.0], [col])
 
     # 1a (parameter switch flipped by event).
     param_sw = (
@@ -712,7 +728,7 @@ def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused(
     )
     for col in ("T", "T2"):
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run(param_sw, "held", [0.0, 4.0, 10.0], [col])
+            _run(_with(op, param_sw), "held", [0.0, 4.0, 10.0], [col])
 
     # 1b: event moves the switch's own threshold (both flipping and non-flipping).
     for new_p in (10, 4):
@@ -722,7 +738,7 @@ def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused(
             f"E1: at (time > T): p = {new_p}\n"
         )
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run(moved_param, "held", [0.0, 4.0, 10.0], ["T"])
+            _run(_with(op, moved_param), "held", [0.0, 4.0, 10.0], ["T"])
 
     # 1b: event resets the clock driving the switch.
     clock_reset = (
@@ -732,17 +748,23 @@ def test_a_moved_strict_fire_flipping_an_interacting_or_moved_switch_is_refused(
         "E1: at (time > T): clk = 0\n"
     )
     with pytest.raises(SensitivityRefusedForParametersError):
-        _run(clock_reset, "held", [0.0, 4.0, 8.0], ["T"])
+        _run(_with(op, clock_reset), "held", [0.0, 4.0, 8.0], ["T"])
     with pytest.raises(SensitivityRefusedDuringRunError):
-        _run(clock_reset, "live", [0.0, 4.0, 8.0], ["T"])
+        _run(_with(op, clock_reset), "live", [0.0, 4.0, 8.0], ["T"])
 
 
 @pytest.mark.parametrize(
     "expr",
-    ["piecewise(time - c, time >= c, 0)", "max(0, time - c)"],
-    ids=["piecewise-bend", "max-bend"],
+    [
+        "piecewise(time - c, time >= c, 0)",
+        "piecewise(time - c, time > c, 0)",
+        "max(0, time - c)",
+        "max(time - c, 0)",
+    ],
+    ids=["piecewise-bend", "strict-piecewise-bend", "max-bend", "max-bend-swapped"],
 )
-def test_a_moved_strict_fire_reading_a_continuous_bend_switch_is_refused(expr):
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_reading_a_continuous_bend_switch_is_refused(op, expr):
     """Issue #2376 review (2): a continuous bend switch whose value matches on
     both sides of c = T = 5 still has a derivative kink in h_t / h_p and must
     refuse T and c, while k succeeds."""
@@ -755,14 +777,15 @@ def test_a_moved_strict_fire_reading_a_continuous_bend_switch_is_refused(expr):
     for col in ("T", "c"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(text, switches, [0.0, 4.0, 10.0], [col])
-    res_k = _both(text, [0.0, 4.0, 10.0], ["k"])
+                _run(_with(op, text), switches, [0.0, 4.0, 10.0], [col])
+    res_k = _both(_with(op, text), [0.0, 4.0, 10.0], ["k"])
     np.testing.assert_allclose(
         res_k["held"].sensitivities[-1], res_k["live"].sensitivities[-1], rtol=1e-6, atol=1e-9
     )
 
 
-def test_a_moved_strict_fire_checks_separating_switches_by_crossing_speed_group():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_checks_separating_switches_by_crossing_speed_group(op):
     """Issue #2376 review (3): two switches at t = 5 with opposite signs and
     distinct crossing speeds in p cannot cancel out in a pooled probe."""
     rhs_cancel = (
@@ -781,12 +804,13 @@ def test_a_moved_strict_fire_checks_separating_switches_by_crossing_speed_group(
     )
     for text in (rhs_cancel, nonrhs_cancel):
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run(text, "held", [0.0, 4.0, 10.0], ["p"])
+            _run(_with(op, text), "held", [0.0, 4.0, 10.0], ["p"])
         with pytest.raises((SensitivityRefusedForParametersError, SensitivityUnsupportedError)):
-            _run(text, "live", [0.0, 4.0, 10.0], ["p"])
+            _run(_with(op, text), "live", [0.0, 4.0, 10.0], ["p"])
 
 
-def test_multiple_moved_primary_events_with_from_trigger_false_are_checked_together():
+@_ON_OR_JUST_PAST
+def test_multiple_moved_primary_events_with_from_trigger_false_are_checked_together(op):
     """Issue #2376 review (4): when two moved primary events fire at the same
     instant with ``fromTrigger=false``, the second reads what the first wrote,
     so both RHS and non-RHS non-commutation through the pair are refused."""
@@ -799,7 +823,7 @@ def test_multiple_moved_primary_events_with_from_trigger_false_are_checked_toget
     for col in ("T", "T2"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(rhs_pair, switches, [0.0, 4.0, 10.0], [col])
+                _run(_with(op, rhs_pair), switches, [0.0, 4.0, 10.0], [col])
 
     nonrhs_pair = (
         "species A, B; A = 1; B = 1; T = 5; c = 5\n"
@@ -810,10 +834,11 @@ def test_multiple_moved_primary_events_with_from_trigger_false_are_checked_toget
     for col in ("T", "c"):
         for switches in ("held", "live"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(nonrhs_pair, switches, [0.0, 4.0, 10.0], [col])
+                _run(_with(op, nonrhs_pair), switches, [0.0, 4.0, 10.0], [col])
 
 
-def test_a_moved_strict_fire_refuses_switches_read_by_cascade_triggers_or_priorities():
+@_ON_OR_JUST_PAST
+def test_a_moved_strict_fire_refuses_switches_read_by_cascade_triggers_or_priorities(op):
     """Issue #2376 review (5): switches read by a cascade event's trigger
     (suppressed or enabled at nextafter) or by a fired event's priority are
     refused."""
@@ -841,7 +866,7 @@ def test_a_moved_strict_fire_refuses_switches_read_by_cascade_triggers_or_priori
     for text in (cascade_suppressed, cascade_enabled, priority_sw):
         for col in ("T", "c"):
             with pytest.raises(SensitivityRefusedForParametersError):
-                _run(text, "held", [0.0, 4.0, 10.0], [col])
+                _run(_with(op, text), "held", [0.0, 4.0, 10.0], [col])
 
 
 def test_a_rising_touch_event_beside_a_non_commuting_switch_is_refused():

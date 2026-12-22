@@ -40,7 +40,7 @@ class Loop {
   private:
     friend class ColumnsBatch;
     friend class EventJump;
-    friend class MovedFires;
+    friend class TiedFires;
 
     // ── The start (src/held_start.cpp) ──────────────────────────────────────
 

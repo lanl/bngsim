@@ -793,7 +793,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_columns_batch.hpp`, `held_columns_batch.cpp` | the same for a run with them: its switches, and the columns' jump over them |
 | `src/held_event_columns.cpp` | what the events of an instant add to that |
 | `src/held_event_jump.hpp`, `held_event_jump.cpp` | the columns' jump over the events and switches of an instant |
-| `src/held_moved_fires.hpp`, `held_moved_fires.cpp` | the check on a strict event fired just after switches on its own crossing |
+| `src/held_tied_fires.hpp`, `held_tied_fires.cpp` | the check on events fired where scheduled switches flip |
 | `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
