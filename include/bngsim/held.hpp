@@ -208,6 +208,7 @@ struct HeldEventMeta {
     bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
+    std::vector<int> moved_triggers; // events whose triggers' scheduled crossings its firing moves
 };
 
 // Result of re-evaluating the crossing schedule after an event moves clocks,

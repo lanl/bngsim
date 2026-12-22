@@ -200,24 +200,44 @@ struct StopSchedule {
         if (idx < stops.size())
             ++idx;
     }
-    void replace_after(double t_now, std::vector<HeldInstant> &&new_instants,
-                       const std::vector<double> &new_stops) {
-        dyn_instants = std::move(new_instants);
-        stops = build_stops(dyn_instants, new_stops, t_now, /*strict_ascending=*/false);
+    // The plan `rr` the events `fired` at `t_now` gave the rest of the run. It starts from the
+    // clocks as the run integrated them, which can stand a rounding error to either side of a
+    // crossing that is here. What those events do not move keeps to this plan there: the new one
+    // neither leaves out a crossing still due nor has one the run has taken again.
+    void replace_after(double t_now, HeldRescheduleResult &&rr, const std::vector<int> &fired,
+                       const HeldPlan &plan, const Host &host) {
+        std::set<int> slots;
+        std::set<int> triggers;
+        for (const int ei : fired) {
+            const HeldEventMeta &meta = plan.event_meta.at(static_cast<std::size_t>(ei));
+            slots.insert(meta.moved_slots.begin(), meta.moved_slots.end());
+            triggers.insert(meta.moved_triggers.begin(), meta.moved_triggers.end());
+        }
+        drop_taken(t_now, rr.instants, triggers, host);
+        for (const HeldInstant &due : still_due(t_now, rr.instants, slots, triggers, host))
+            merge(due, rr.instants);
+        dyn_instants = std::move(rr.instants);
+        stops = build_stops(dyn_instants, rr.stops, t_now, /*strict_ascending=*/false);
         idx = 0;
     }
 
     // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
     // rounding error later, at the next stop. An event whose trigger holds already fires with the
-    // others, as one tied with them.
+    // others, as one tied with them. A strict trigger does not hold yet at its crossing (contract
+    // D17), so it waits for its own stop unless another such trigger is read at `t`.
     const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
                                                   const Host &host) {
         const Stop *next = peek();
         if (next == nullptr || next->instant == nullptr || next->instant->event_stops.empty() ||
             !host.one_instant(t, next->t))
             return at_t;
+        const bool past_a_crossing =
+            std::any_of(at_t.begin(), at_t.end(),
+                        [](const HeldEventStop &st) { return st.moved_from_crossing; });
         read_ = at_t;
         for (const HeldEventStop &st : next->instant->event_stops) {
+            if (st.moved_from_crossing && !past_a_crossing)
+                continue;
             read_.push_back(st);
             read_.back().to_come = true;
         }
@@ -240,6 +260,91 @@ struct StopSchedule {
     }
 
   private:
+    template <class List, class LeftOut> static void drop(List &list, const LeftOut &left_out) {
+        list.erase(std::remove_if(list.begin(), list.end(), left_out), list.end());
+    }
+
+    // Drops from `next` each trigger's crossing a rounding error after `t_now` that this plan does
+    // not have to come: the run has taken it. Those in `moved` are left as they are.
+    void drop_taken(double t_now, std::vector<HeldInstant> &next, const std::set<int> &moved,
+                    const Host &host) const {
+        const auto has_yet = [&](int ei, double t) {
+            for (std::size_t i = idx; i < stops.size(); ++i) {
+                if (stops[i].t > t && !host.one_instant(t, stops[i].t))
+                    return false;
+                if (stops[i].instant == nullptr || !host.one_instant(t, stops[i].t))
+                    continue;
+                for (const HeldEventStop &st : stops[i].instant->event_stops)
+                    if (st.event_idx == ei)
+                        return true;
+            }
+            return false;
+        };
+        for (HeldInstant &in : next) {
+            if (!host.one_instant(t_now, in.t))
+                return;
+            drop(in.event_stops, [&](const HeldEventStop &st) {
+                return moved.count(st.event_idx) == 0 && !has_yet(st.event_idx, in.t);
+            });
+        }
+    }
+
+    // What this plan has due a rounding error after `t_now` and `next` leaves out: its switches and
+    // its triggers' crossings, less those of `slots` and `triggers`, which the events moved.
+    std::vector<HeldInstant> still_due(double t_now, const std::vector<HeldInstant> &next,
+                                       std::set<int> slots, std::set<int> triggers,
+                                       const Host &host) const {
+        std::vector<HeldInstant> due;
+        for (std::size_t i = idx; i < stops.size() && host.one_instant(t_now, stops[i].t); ++i)
+            if (stops[i].instant != nullptr)
+                due.push_back(*stops[i].instant);
+        if (due.empty())
+            return due;
+        for (const HeldInstant &in : next) {
+            if (!host.one_instant(t_now, in.t))
+                break;
+            for (const HeldFlip &fl : in.flips)
+                slots.insert(fl.slot);
+            for (const HeldEventStop &st : in.event_stops)
+                triggers.insert(st.event_idx);
+        }
+        const auto of_a_slot = [&](const HeldFlip &fl) { return slots.count(fl.slot) != 0; };
+        for (HeldInstant &in : due) {
+            drop(in.flips, of_a_slot);
+            drop(in.row_flips, of_a_slot);
+            drop(in.event_stops,
+                 [&](const HeldEventStop &st) { return triggers.count(st.event_idx) != 0; });
+        }
+        drop(due, [](const HeldInstant &in) { return in.flips.empty() && in.event_stops.empty(); });
+        return due;
+    }
+
+    // Adds `in` to `plan`, in the order of a plan: its instants by time, and each one's switches
+    // and events by index.
+    static void merge(const HeldInstant &in, std::vector<HeldInstant> &plan) {
+        const auto at =
+            std::lower_bound(plan.begin(), plan.end(), in.t,
+                             [](const HeldInstant &other, double t) { return other.t < t; });
+        if (at == plan.end() || at->t != in.t) {
+            plan.insert(at, in);
+            return;
+        }
+        const auto add = [](auto &to, const auto &from, const auto &before) {
+            to.insert(to.end(), from.begin(), from.end());
+            std::stable_sort(to.begin(), to.end(), before);
+        };
+        const auto by_slot = [](const HeldFlip &a, const HeldFlip &b) { return a.slot < b.slot; };
+        add(at->flips, in.flips, by_slot);
+        add(at->row_flips, in.row_flips, by_slot);
+        add(at->event_stops, in.event_stops, [](const HeldEventStop &a, const HeldEventStop &b) {
+            return a.event_idx < b.event_idx;
+        });
+        if (at->clocks.empty()) {
+            at->clocks = in.clocks;
+            at->clock_values = in.clock_values;
+        }
+    }
+
     std::vector<HeldEventStop> read_;
     Turns turned_; // the switches the run has set at its last instant
 };
@@ -3101,7 +3206,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 }
                 for (const HeldInstant &in : rr.instants)
                     check_clocks(in, n);
-                sched.replace_after(t0, std::move(rr.instants), rr.stops);
+                sched.replace_after(t0, std::move(rr), moved_events, plan, host);
             }
         }
         const auto finish = [&] {
@@ -4721,7 +4826,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             for (const HeldInstant &in : rr.instants)
                 check_clocks(in, n);
-            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+            sched.replace_after(t_evt, std::move(rr), moved_events, plan, host);
         }
         host.sync_event_roots();
 
@@ -4896,7 +5001,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             for (const HeldInstant &in : rr.instants)
                 check_clocks(in, n);
-            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+            sched.replace_after(t_evt, std::move(rr), moved_events, plan, host);
         }
         host.sync_event_roots();
 

@@ -125,7 +125,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
         "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power": 113,
     },
     "python/bngsim/_held_engine.py": {
-        "_build_roots": 873,
+        "_build_roots": 863,
         "HeldEngine._work_out": 448,
         "HeldEngine.__init__": 116,
     },

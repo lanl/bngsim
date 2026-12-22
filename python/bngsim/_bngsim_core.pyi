@@ -72,6 +72,12 @@ class HeldEventMeta:
     @moved_slots.setter
     def moved_slots(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
+    @property
+    def moved_triggers(self) -> list[int]:
+        ...
+    @moved_triggers.setter
+    def moved_triggers(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
 class HeldEventRoot:
     gp_complete: bool
     grad_complete: bool

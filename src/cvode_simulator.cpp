@@ -10747,11 +10747,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return ei >= 0 && ei < n_events_ && event_moves_sched_[static_cast<std::size_t>(ei)];
     }
 
-    // Whether event `fired` may move a counter clock the trigger of event `ei` reads, or the rate
-    // it counts at.
-    bool moves_clocks(int fired, int ei) const {
-        return moves_schedule(fired) &&
-               !plan_.event_meta[static_cast<std::size_t>(ei)].clocks.empty();
+    // Whether event `fired` moves a scheduled crossing of event `ei`'s trigger: a clock it reads,
+    // the rate that clock counts at, or the threshold.
+    bool moves_trigger(int fired, int ei) const {
+        if (!moves_schedule(fired))
+            return false;
+        const auto &moved = plan_.event_meta[static_cast<std::size_t>(fired)].moved_triggers;
+        return std::binary_search(moved.begin(), moved.end(), ei);
     }
 
     double earliest_pending() const {
@@ -11825,7 +11827,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     // taken, as integrated or as set, holds it (issue #2383).
                     // Its crossings are the schedule's elsewhere.
                     now_true = prev[ui];
-                    if (event_reads_written(ei) || (st == nullptr && moves_clocks(fired_ei, ei)))
+                    if (event_reads_written(ei) || (st == nullptr && moves_trigger(fired_ei, ei)))
                         now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = kept(ei, read_trigger_at_t_plus(ei, t_now, x), prev[ui]);

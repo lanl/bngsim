@@ -4172,7 +4172,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moves_schedule", &bngsim::HeldEventMeta::moves_schedule)
         .def_readwrite("is_scheduled", &bngsim::HeldEventMeta::is_scheduled)
         .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots)
-        .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks);
+        .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks)
+        .def_readwrite("moved_triggers", &bngsim::HeldEventMeta::moved_triggers);
     py::class_<bngsim::HeldRescheduleResult>(m, "HeldRescheduleResult")
         .def(py::init<>())
         .def_readwrite("immediate_flips", &bngsim::HeldRescheduleResult::immediate_flips)

@@ -3338,24 +3338,14 @@ def _build_roots(core, held, schedule, slots_of):
                 event_roots.append(er)
 
             em = schedule.event_moves[ei] if ei < len(schedule.event_moves) else None
-            moved_slots = (
-                sorted(
-                    {
-                        k
-                        for sid in em.switches
-                        for k in slots_of.get(sid, ())
-                        if k not in rooted_slots
-                    }
-                )
-                if em is not None
-                else []
-            )
+            moved = em.switches if em is not None else ()
             moves_sched = bool(em is not None and (em.clocks or em.switches or em.pulses))
             any_event_moves = any_event_moves or moves_sched
             meta = HeldEventMeta()
             meta.moves_schedule = moves_sched
             meta.is_scheduled = not needs_root
-            meta.moved_slots = moved_slots
+            meta.moved_slots = [k for k in _reads_any(moved, slots_of) if k not in rooted_slots]
+            meta.moved_triggers = _reads_any(moved, switch_to_events)
             meta.clocks = sorted(frozenset().union(*(s.clocks for s in sws)))
             event_meta.append(meta)
 
@@ -3395,6 +3385,12 @@ def _build_roots(core, held, schedule, slots_of):
         any_event_moves,
         _event_root_gp_for if event_roots else None,
     )
+
+
+def _reads_any(switches, readers) -> list[int]:
+    """Each of ``readers``, which gives what reads each switch by its id, that
+    reads one of ``switches``, in order."""
+    return sorted({r for sid in switches for r in readers.get(sid, ())})
 
 
 def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
