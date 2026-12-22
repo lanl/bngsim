@@ -270,6 +270,15 @@ def test_a_model_symbol_before_a_bracket_is_not_a_call(tmp_path):
                 net_to_sbml(str(net), validate=None, strict=strict)
 
 
+@pytest.mark.parametrize("expr", ["tgamma(2.5)", "2*erf(0.5)"])
+def test_a_call_of_literals_alone_is_a_constant(tmp_path, expr):
+    """The loader folds it: the parameter reads nothing, so there is no
+    expression to lose, and it converts strictly as it did."""
+    source, report, target = _convert(tmp_path, expr)
+    assert not report.lossy and not report.dropped
+    assert target.get_param("n") == pytest.approx(source.get_param("n"), rel=1e-14, abs=0.0)
+
+
 def test_a_translatable_derived_parameter_keeps_its_expression(tmp_path):
     """The parameter dependency graph is dropped only where it cannot be said."""
     _, report, target = _convert(tmp_path, "sqrt(a)*b + log2(a)")
