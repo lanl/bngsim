@@ -81,6 +81,30 @@ def test_a_run_that_ends_on_a_strict_time_trigger_does_not_fire_it():
         assert _run(text, switches, [0.0, 5.0]).species[-1, 0] == 0.0, switches
 
 
+@pytest.mark.parametrize("params", [None, ["dose"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("trigger", ["{} >= 2", "{} > 1", "{} == 2"])
+def test_a_time_trigger_found_by_a_root_search_fires_at_its_own_double(trigger, params):
+    """Contract D11, issue #2428. The planner cannot list the crossings of a floor of a
+    remainder, so they are found while the run steps. The first is at 12, and it was
+    placed up to 1e-13 late: a run that ended at 12 never fired it."""
+    text = (
+        "species A, S; A = 0; S = 0; dose = 2\nJ0: A -> ; 0.1*A\n"
+        f"E1: at ({trigger.format('floor((time % 24)/6)')}): A = A + dose, S = time\n"
+    )
+    for times in ([0.0, 12.0], [0.0, 7.0, 12.0, 30.0], [0.0, 30.0]):
+        # The live engine's runs with columns step over the event with no row at 12.
+        for switches in ("held", "live") if 12.0 in times else ("held",):
+            got = _run(text, switches, times, params)
+            names = list(got.species_names)
+            assert got.species[-1, names.index("S")] == 12.0, (switches, times)
+            if 12.0 in times:
+                row = times.index(12.0)
+                assert got.species[row, names.index("A")] == 2.0, (switches, times)
+                if params is not None:
+                    slope = got.sensitivities[row, names.index("A"), 0]
+                    assert slope == pytest.approx(1.0, rel=1e-8), (switches, times)
+
+
 def test_a_delay_from_a_strict_time_trigger_lands_after_the_row_at_its_due_time():
     """``at 2 after (time > 10)`` (BIOMD 1006's shape): the trigger turns just
     after 10, so the assignment is due just after 12, and the row at 12 shows

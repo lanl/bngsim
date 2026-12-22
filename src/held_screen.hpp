@@ -63,6 +63,10 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // The roots CVODES stopped at, those that leave the branch held or fire an event.
     std::vector<RootHit> cvodes_roots();
 
+    // The time of CVODES' root at `t_root`, on the step screened from `t_from`: earlier
+    // than that where a function that reads the time alone crosses there.
+    double exact_time(double t_from, double t_root, double root_tol);
+
     // Adds to `hits`, CVODES' at `t_root`, the others within the root tolerance of it (G7):
     // what the screen found there, and what crosses just after it on the step, which ends
     // at `t_b`.
@@ -95,6 +99,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void go_down_a_dip(int j, double side, int lowest);
     void near_miss(int j, double t_min, double g_min);
     void add(int j, double t, int direction);
+    double width_of_root(int j) const;
     double bisect_sign(int j, double lo, double hi, double g_lo);
     double bisect_parked_exit(int j, double lo, double hi);
 

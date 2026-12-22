@@ -55,10 +55,17 @@ bool CvodeSimulator::Impl::HeldStepScreen::eval_at(double t) {
     return true;
 }
 
-// The bracket [lo, hi] of a change of sign of function `j`, narrowed to the root tolerance.
+// How far a root of function `j` is narrowed: to the root tolerance, or, where it reads the
+// time alone, to two doubles side by side (contract D11).
+double CvodeSimulator::Impl::HeldStepScreen::width_of_root(int j) const {
+    return roots_.reads_time_alone(j) ? 0.0 : root_tol_;
+}
+
+// The bracket [lo, hi] of a change of sign of function `j`, narrowed to width_of_root().
 // Its far end, where the sign has changed (contract G3).
 double CvodeSimulator::Impl::HeldStepScreen::bisect_sign(int j, double lo, double hi, double g_lo) {
-    for (int iter = 0; iter < 100 && hi - lo > root_tol_; ++iter) {
+    const double width = width_of_root(j);
+    for (int iter = 0; iter < 100 && hi - lo > width; ++iter) {
         const double mid = 0.5 * (lo + hi);
         if (!(mid > lo && mid < hi) || !eval_at(mid))
             break;
@@ -78,7 +85,8 @@ double CvodeSimulator::Impl::HeldStepScreen::bisect_sign(int j, double lo, doubl
 // As bisect_sign, for function `j` at zero at `lo` and on the wrong side of its branch at
 // `hi`.
 double CvodeSimulator::Impl::HeldStepScreen::bisect_parked_exit(int j, double lo, double hi) {
-    for (int iter = 0; iter < 100 && hi - lo > root_tol_; ++iter) {
+    const double width = width_of_root(j);
+    for (int iter = 0; iter < 100 && hi - lo > width; ++iter) {
         const double mid = 0.5 * (lo + hi);
         if (!(mid > lo && mid < hi) || !eval_at(mid))
             break;
@@ -363,6 +371,26 @@ std::vector<RootHit> CvodeSimulator::Impl::HeldStepScreen::cvodes_roots() {
             hits.push_back(hit);
     }
     return hits;
+}
+
+// CVODES reports a root up to its tolerance late. One that reads the time alone is moved to
+// the first double past it (contract D11).
+double CvodeSimulator::Impl::HeldStepScreen::exact_time(double t_from, double t_root,
+                                                        double root_tol) {
+    double t = t_root;
+    const double lo = std::max(t_from, t_root - 2.0 * root_tol);
+    for (int j = 0; j < m_; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (rootsfound_[uj] == 0 || !roots_.reads_time_alone(j) || !(lo < t) || !eval_at(lo))
+            continue;
+        const double g_lo = g_tmp_[uj];
+        const double g_hi = g_end_[uj];
+        if (g_lo == 0.0 && roots_.is_wrong_side(j, g_hi))
+            t = std::min(t, bisect_parked_exit(j, lo, t_root));
+        else if (g_lo * g_hi < 0.0 || (g_hi == 0.0 && g_lo != 0.0))
+            t = std::min(t, bisect_sign(j, lo, t_root, g_lo));
+    }
+    return t;
 }
 
 void CvodeSimulator::Impl::HeldStepScreen::add_coincident(std::vector<RootHit> &hits,

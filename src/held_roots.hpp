@@ -101,6 +101,19 @@ struct HeldRootRuntime {
         return -1;
     }
 
+    // Whether root slot `j` reads no state: a condition on the time whose crossings the
+    // planner could not list before the run (contract D11).
+    bool reads_time_alone(int j) const {
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            return eri >= 0 && !plan->event_roots[static_cast<std::size_t>(eri)].reads_state;
+        }
+        int surface = -1, boundary = 0;
+        decode_cvode_slot(j, surface, boundary);
+        return surface >= 0 && !plan->roots[static_cast<std::size_t>(surface)].reads_state;
+    }
+
     // Evaluates all CVODES root values at (t, x) into `gout` (length n_cvode_roots).
     void eval_all_cvode(NetworkModel &model, double t, const double *x, double *gout) const {
         if (!event_roots.empty()) {

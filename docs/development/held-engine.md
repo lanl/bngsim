@@ -628,7 +628,8 @@ G6). After each internal step `[t_a, t_b]`, `screen_step` screens every root on
 the CVODES interpolant at `kHeldScreenPoints` (= 15) evenly spaced interior
 points, refines local minima of `|g|` with `kHeldScreenGolden` (= 24)
 golden-section iterations (D14), and bisects any interior crossing or parked
-root exit to `kHeldRootTolUlps` (= 100) unit roundoffs of `|t| + |h|`. Roots
+root exit to `kHeldRootTolUlps` (= 100) unit roundoffs of `|t| + |h|`, or, for
+a root on t, to the first double past it (D11). Roots
 that fall after the current output row are queued and delivered after that row
 is recorded.
 

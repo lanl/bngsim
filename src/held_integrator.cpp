@@ -452,7 +452,8 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
         return root_at(screened.t, std::move(screened.hits), step.root_tol, nullptr);
     if (!hits.empty()) {
         screen_->add_coincident(hits, screened, to, step.end, step.root_tol);
-        return root_at(to, std::move(hits), step.root_tol, state());
+        const double t = screen_->exact_time(from, to, step.root_tol);
+        return root_at(t, std::move(hits), step.root_tol, t < to ? nullptr : state());
     }
     screen_->move_on();
     t_scanned_ = to;
