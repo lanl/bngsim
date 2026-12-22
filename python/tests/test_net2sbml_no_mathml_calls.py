@@ -239,7 +239,10 @@ def test_an_archive_is_refused_strict_and_marked_lenient(tmp_path):
     assert any("'mratio'" in note for note in report.lossy)
 
 
-@pytest.mark.parametrize("expr", ["tgamma(a)", "sign(f - 1)", "erf(f)", "trunc(b) + frac(b)"])
+@pytest.mark.parametrize(
+    "expr",
+    ["tgamma(a)", "sign(f - 1)", "erf(f)", "trunc(b) + frac(b)", "sqrt(a)*mratio(a, b, f)"],
+)
 def test_any_call_without_mathml_in_a_derived_parameter(tmp_path, expr):
     """Not mratio alone: whatever the engine evaluated is the parameter."""
     source, report, target = _convert(tmp_path, expr, strict=False)
@@ -257,12 +260,14 @@ def test_a_rate_reading_such_a_parameter_passes_the_full_check(tmp_path):
     assert report.ok
 
 
-def test_a_model_symbol_before_a_bracket_is_not_a_call(tmp_path):
-    """``a(b+1)`` is a product to the engine. It has no call that lacks MathML,
-    so it is not written as a value under that description: refused, as it
-    was, strict or not."""
+@pytest.mark.parametrize("expr", ["a(b+1)", "a(b+1) + mratio(a, b, f)"])
+def test_a_model_symbol_before_a_bracket_is_not_a_call(tmp_path, expr):
+    """``a(b+1)`` is a product to the engine, not a call that lacks MathML, so
+    an expression holding one is not written as a value under that
+    description, alone or beside a real such call: refused, as it was, strict
+    or not."""
     net = tmp_path / "m.net"
-    net.write_text(NET.format(n="a(b+1)", g="f*Atot"), encoding="utf-8")
+    net.write_text(NET.format(n=expr, g="f*Atot"), encoding="utf-8")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for strict in (True, False):
