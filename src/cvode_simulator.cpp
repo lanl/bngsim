@@ -11648,7 +11648,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 info.from_trigger_time = ev.use_values_from_trigger_time;
                 info.armed_by = queue[k].armed_by;
                 info.is_cascade = queue[k].is_cascade;
-                if (ev.priority_expr_idx >= 0 || ev.priority != 0)
+                // A priority worked out from an expression is read again after each fire, and
+                // can rise with what one writes: the record holds the order to constant ones.
+                if (ev.priority_expr_idx < 0 && ev.priority != 0)
                     info.priority = best_pri;
                 info.x_at_read =
                     ev.use_values_from_trigger_time ? queue[k].x_at_trigger : x_before_write;
@@ -11736,9 +11738,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                             inst.event_idx = ei;
                             inst.delay = 0.0;
                             inst.awaits_jumps = true;
+                            inst.armed_by = cur_fire_place;
+                            inst.is_cascade = true;
                             queue.push_back(std::move(inst));
                         } else {
-                            queue.push_back(make_instance(ei));
+                            // It reads what this fire wrote, so its jump follows this one's.
+                            queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
                         }
                     }
                 }
