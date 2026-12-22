@@ -11,6 +11,9 @@ switches is compared to tolerance. A model the held engine refuses is counted by
 its code. The check is in no CI leg: `python/tests/test_held_engine.py` holds
 the same bit identity on a model per code path on every pull request.
 
+[`bit_identity.py`](#did-a-change-move-a-run) is for a change to the held engine
+itself: it says whether the change moved any held run, by a single bit.
+
 ## Running it
 
 ```bash
@@ -194,3 +197,57 @@ gave 16 more models whose columns differed from today's: a derived parameter
 whose expression switches on parameters alone (`T0 = if(p > 0, …)`,
 `max(kf*CR2tot, …)`, or BioNetGen's `if(1 > 0, …)` for a local function) was
 pinned to the value carried over it. Fixed in this pull request with tests; all 16 now give today's columns to the bit.
+
+## Did a change move a run?
+
+`bit_identity.py` ([#2428](https://github.com/lanl/bngsim/issues/2428)) writes down what
+every held run gives, to the last bit, and compares two such records. It is for a change
+that moves code and may not move a number. Make one record in a checkout of `main` and
+one in the checkout with the change, each with its own build of bngsim, on the same
+machine and with the same options:
+
+```bash
+uv run --no-sync python parity_checks/held_engine/bit_identity.py record runs/before --tests --suite
+```
+
+```bash
+uv run --no-sync python parity_checks/held_engine/bit_identity.py compare ../main/runs/before runs/after
+```
+
+`--tests` runs the tests of the held engine and `--suite` the discontinuity suite. The
+two give about 23,000 runs and take under a minute with `--workers 6` once their code is
+compiled. `--others` runs the test files of the default engine that have an event or a
+switch, with their models on the held engine instead. That is about 390 files and takes five
+or six minutes. Many of their checks fail there, since the two engines refuse different
+things, and that does not matter: only what the runs give is compared. They reach parts
+of the engine that its own tests do not, among them much of the code that fires events.
+
+`--net DIR` and `--sbml DIR` add the models under a directory, plain and with columns.
+With the directories above that is 9,000 more runs in six or seven minutes. The first
+time it compiles every model, so do not start two at once. A directory with no model in
+it is an error. The few runs that a test starts in another process are not recorded.
+
+Each run is matched by the test, case or model it belongs to. What is compared: every
+array, name and solver counter of the result, or the error with its message; what the
+model carries to its next run, waiting events and sensitivities included; what the caller
+gets, the `Result` with its notices or the error, and the caller's own model; each part
+of the plan; and, for each replan, what the engine asked and what it was told. A
+simulator that the held engine refuses to build is recorded with its message. A run that
+is gone or extra counts as a difference. A test or model that only the second checkout
+has does not, and neither does a run that hit its time limit in both.
+
+Two records of different sets of runs are refused, and so is one whose recording did
+not end. A recording ends without a record where a test file could not be read, a test
+took its process with it, or the recorder met something it cannot read. A test of
+`--tests` that failed in one of the two is reported as a problem, since its later runs
+may be missing.
+
+A change that adds a field to the plan, or renames one, shows up as a difference in that
+field alone. `--ignore plan.roots.reads_slots` leaves it out, and the report says so. For
+a change that is meant to move some runs, give `--arrays` to both `record` commands:
+`compare` then lists the runs that moved, the largest gap first.
+
+The recorder (`held_recorder.py`) hooks `HeldSimulator`, `HeldEngine.run_core` and the
+call it makes into C++, `run_held`. If one of them changes its name or its arguments,
+change it there too. `python/tests/test_held_bit_identity.py` checks that a difference of
+one bit in each part of a run is seen.
