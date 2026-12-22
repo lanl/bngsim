@@ -4126,6 +4126,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("surface_kind", &bngsim::HeldRoot::surface_kind)
         .def_readwrite("knots", &bngsim::HeldRoot::knots)
         .def_readwrite("slots", &bngsim::HeldRoot::slots)
+        .def_readwrite("reads_slots", &bngsim::HeldRoot::reads_slots)
         .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
         .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
         .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions)

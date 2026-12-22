@@ -776,10 +776,12 @@ class HeldEngine:
                         row_reads.setdefault(t, []).append((k, at_t))
             for j, t in enumerate(ts):
                 if not _same(values[j + 1], values[j]) or (
-                    touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
+                    self._in_rhs[k] and _no_tau(taus[k].get(t))
                 ):
-                    # A touch keeps the slot's value, but a column that moves
-                    # it opens or shuts the window between two crossings
+                    # A touch keeps the slot's value, and so can two crossings
+                    # at one instant (`floor(time() + if(time() > q, 0, 1))` at
+                    # 1, q = 1), but a column that moves it, or moves the two
+                    # apart, opens or shuts the window between two crossings
                     # (G5): the slot is set again there, to the value it has,
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
@@ -1416,6 +1418,7 @@ class HeldEngine:
             r.surface_kind = base.surface_kind
             r.knots = list(base.knots)
             r.slots = list(base.slots)
+            r.reads_slots = list(base.reads_slots)
             r.reads_state = base.reads_state
             r.has_jump = base.has_jump
             r.reads_functions = base.reads_functions
@@ -2343,7 +2346,7 @@ def _build_roots(core, held, schedule, slots_of):
         parse,
         to_exprtk,
     )
-    from ._switch_table import ModelText
+    from ._switch_table import _RATE_OF_PREFIX, ModelText
 
     table = held.table
     slots = held.slots
@@ -2618,17 +2621,15 @@ def _build_roots(core, held, schedule, slots_of):
 
     def _dependent_probe(s, g_node: Node) -> Node:
         c = s.construct
-        if c == "truth" and s.id in held.held_probes:
+        if s.id in held.held_probes:
             return held.held_probes[s.id]
         if c in ("compare", "max", "min", "abs", "clamp", "inrange", "iclamp"):
             return If(Compare(s.holds, g_node, _ZERO), _ONE, _ZERO)
-        if c == "equal":
-            return If(Compare("==", g_node, _ZERO), _ONE, _ZERO)
-        if c in ("not_equal", "truth"):
+        if c == "truth":
             return If(Compare("!=", g_node, _ZERO), _ONE, _ZERO)
         if c in ("floor", "ceil", "trunc", "round", "rint", "sgn", "sign"):
             return Func(c, (g_node,))
-        if c in ("frac", "mod"):
+        if c == "frac":
             return Func("trunc", (g_node,))
         if c == "roundn":
             scale = g_node.right if isinstance(g_node, Arith) else _ONE
@@ -2821,6 +2822,31 @@ def _build_roots(core, held, schedule, slots_of):
         for k in rxn_slots:
             slot_affects.setdefault(k, set()).update(changed)
 
+    # By surface, the slots of other switches its residual reads: directly, or
+    # through a slot that is itself read off a residual. A rate of change
+    # (SBML's `rateOf`) reads every slot a rate law does.
+    reads_of_slot: dict[int, set[int]] = {}
+    for grp in root_groups.values():
+        node = grp["canon_node"]
+        direct: set[int] = set()
+        for nm in _names_in(node):
+            direct |= _slots_read_by(nm)
+        if any(nm.startswith(_RATE_OF_PREFIX) for nm in _all_names_in(node)):
+            direct.update(slot_affects)
+        grp["direct_reads"] = direct
+        for rs in grp["slots"]:
+            reads_of_slot[rs.slot] = direct
+
+    def _slots_followed(direct: set[int]) -> set[int]:
+        found: set[int] = set()
+        todo = list(direct)
+        while todo:
+            k = todo.pop()
+            if k not in found:
+                found.add(k)
+                todo.extend(reads_of_slot.get(k, ()))
+        return found
+
     roots = []
     root_canon_nodes: list[Node] = []
     watched_species: set[int] = set()
@@ -2839,6 +2865,9 @@ def _build_roots(core, held, schedule, slots_of):
         for rs in grp["slots"]:
             rs.affects = sorted(slot_affects.get(rs.slot, ()))
         r.slots = grp["slots"]
+        r.reads_slots = sorted(
+            _slots_followed(grp["direct_reads"]) - {rs.slot for rs in grp["slots"]}
+        )
         roots.append(r)
         root_canon_nodes.append(grp["canon_node"])
         for gp in r.gx:
@@ -3417,8 +3446,9 @@ def _tau(found: Sequence[tuple[float, ...]] | None) -> list[float]:
 
 
 def _no_tau(found: Sequence[tuple[float, ...]] | None) -> bool:
-    """Whether a column has no τ at a crossing found: NaN in its tuple."""
-    return any(math.isnan(v) for tau in found or () for v in tau)
+    """Whether a column has no τ at the crossings found: NaN in one of their
+    tuples, or moving two of them apart (:func:`_tau`)."""
+    return any(math.isnan(v) for v in _tau(found))
 
 
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:

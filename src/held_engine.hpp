@@ -70,6 +70,9 @@ struct HeldEventFireInfo {
     bool from_trigger_time = true;
     std::optional<std::size_t>
         armed_by; // index into fire_records of arming fire (empty if initial)
+    std::optional<std::size_t> read_after; // index of the last fire before its values were read
+                                           // at its trigger (empty if none; armed_by, or a later
+                                           // one where they waited on a compartment's size jump)
     std::optional<double> priority;
     std::vector<double> x_at_read; // state read by this fire's assignments
     std::vector<double> b_at_read; // branch vector read by this fire's assignments

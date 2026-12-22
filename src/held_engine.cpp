@@ -334,14 +334,12 @@ class Jump {
                 set[k].value = in_.flips[k].value;
             host_.flip(set);
             bool dep_rhs = false;
-            if (host_.n_roots() > 0)
-                host_.update_dependents(t, x, dep_rhs);
+            host_.update_dependents(t, x, dep_rhs);
             integ_.parameters_changed();
             std::vector<double> got(n_, 0.0);
             integ_.flows(t, x, got.data());
             host_.flip(in_.flips);
-            if (host_.n_roots() > 0)
-                host_.update_dependents(t, x, dep_rhs);
+            host_.update_dependents(t, x, dep_rhs);
             integ_.parameters_changed();
             hit = partial_.emplace(on, std::move(got)).first;
         }
@@ -512,6 +510,38 @@ bool on_exact_surface(const HeldRoot &root, double u, double &boundary_val) {
             }
         }
         return false;
+    }
+    return false;
+}
+
+// The surface of `root` nearest the residual `u`: false where it has none.
+bool nearest_surface(const HeldRoot &root, double u, double &boundary_val) {
+    if (!std::isfinite(u))
+        return false;
+    switch (root.surface_kind) {
+    case HeldSurfaceKind::Zero:
+        boundary_val = 0.0;
+        return true;
+    case HeldSurfaceKind::Floor:
+    case HeldSurfaceKind::Ceil:
+        boundary_val = std::round(u);
+        return true;
+    case HeldSurfaceKind::Trunc:
+        boundary_val = std::round(u);
+        return boundary_val != 0.0;
+    case HeldSurfaceKind::HalfIntegers:
+        boundary_val = std::floor(u) + 0.5;
+        return true;
+    case HeldSurfaceKind::Knots: {
+        double best = std::numeric_limits<double>::infinity();
+        for (const double kv : root.knots) {
+            if (std::fabs(u - kv) < best) {
+                best = std::fabs(u - kv);
+                boundary_val = kv;
+            }
+        }
+        return std::isfinite(best);
+    }
     }
     return false;
 }
@@ -800,6 +830,8 @@ struct RootSettleInfo {
     std::vector<HeldFlip> changed_flips; // rooted flips that actually changed value
     std::vector<double> changed_old;     // parallel old values before settle_roots
     std::vector<int> changed_surface;    // parallel surface index (-1 if direct/dependent)
+    std::vector<int> moved_off;          // surfaces hit, then moved off by another's flip
+    std::vector<int> moved_onto;         // surfaces another's flip moved onto a boundary
 };
 
 // Issue #2407: a state crossing can restart a few ulps past its surface
@@ -1541,13 +1573,90 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
     return any_changed;
 }
 
+// Tells a surface's residual moved by another switch's flip, as `floor((t %
+// 24)/6)`'s is from 4 to 0 where `t % 24` starts again, from one that stands
+// where it did to within the rounding of the instant's place (G7's band).
+class ResidualMove {
+  public:
+    ResidualMove(Integrator &integ, Host &host, double t, const double *x)
+        : integ_(integ), host_(host), t_(t), x_(x) {}
+
+    // How far apart two readings of surface `r` may be with no flip between.
+    double band(int r, double u0, double u1) {
+        const double size = std::fabs(u0) + std::fabs(u1);
+        return kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+               (size + speed(r) * std::fabs(t_));
+    }
+
+    bool moved(int r, double u0, double u1) {
+        if (u0 == u1 || (std::isnan(u0) && std::isnan(u1)))
+            return false;
+        if (!std::isfinite(u0) || !std::isfinite(u1))
+            return true;
+        return std::fabs(u1 - u0) > band(r, u0, u1);
+    }
+
+    // |g_x|·|f| + |g_t| on the branches now set.
+    double speed(int r) {
+        const auto un = static_cast<std::size_t>(integ_.size());
+        std::vector<double> f(un, 0.0);
+        std::vector<double> scale(un, 0.0);
+        std::vector<std::size_t> terms(un, 0);
+        integ_.flows_with_scale(t_, x_, f.data(), scale.data(), terms.data());
+        std::vector<int> sp;
+        std::vector<double> gx;
+        double gt = 0.0;
+        host_.eval_root_grad(r, t_, x_, sp, gx, gt);
+        double v = std::fabs(gt);
+        for (std::size_t k = 0; k < sp.size(); ++k)
+            v += std::fabs(gx[k] * f[static_cast<std::size_t>(sp[k])]);
+        return std::isfinite(v) ? v : 0.0;
+    }
+
+  private:
+    Integrator &integ_;
+    Host &host_;
+    double t_;
+    const double *x_;
+};
+
+// Which of `tasks` read a slot of another of them, so that its flip can move
+// their residual, or turn it at a kink as `abs(X - q)`'s turns at 0: held back
+// until that one is on its side. Two that read each other are left to be
+// classified together.
+std::vector<bool> readers_of_tasks(const HeldPlan &plan, const std::vector<SurfaceTask> &tasks) {
+    std::vector<bool> held_back(tasks.size(), false);
+    if (tasks.size() < 2)
+        return held_back;
+    std::map<int, std::size_t> task_of_slot;
+    for (std::size_t k = 0; k < tasks.size(); ++k)
+        for (const HeldRootSlot &sl : plan.roots[static_cast<std::size_t>(tasks[k].surface)].slots)
+            task_of_slot[sl.slot] = k;
+    std::vector<std::set<std::size_t>> reads(tasks.size());
+    for (std::size_t k = 0; k < tasks.size(); ++k)
+        for (const int slot : plan.roots[static_cast<std::size_t>(tasks[k].surface)].reads_slots) {
+            const auto it = task_of_slot.find(slot);
+            if (it != task_of_slot.end())
+                reads[k].insert(it->second);
+        }
+    for (std::size_t a = 0; a < tasks.size(); ++a)
+        for (const std::size_t b : reads[a])
+            if (reads[b].count(a) == 0)
+                held_back[a] = true;
+    return held_back;
+}
+
 // Re-evaluates all rooted surfaces after a flip (or at the start of the run):
 // off-surface roots whose slots no longer match `u` update immediately; roots
-// sitting exactly on a surface are collected and classified by G9.
+// sitting exactly on a surface are collected and classified by G9. A surface
+// whose residual another's flip moves is read again where it then stands (G7
+// step 4): `u_arrived`, where given, holds the residuals before the scheduled
+// flips already made at this instant.
 bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
                   const std::vector<RootHit> &hits, bool &rhs_changed, bool &root_changed,
                   std::vector<double> &limit_f, bool &has_limit,
-                  bool allow_second_order_cascade = false, RootSettleInfo *info_out = nullptr) {
+                  bool allow_second_order_cascade = false, RootSettleInfo *info_out = nullptr,
+                  const std::vector<double> *u_arrived = nullptr) {
     rhs_changed = false;
     root_changed = false;
     has_limit = false;
@@ -1566,6 +1675,8 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
         info_out->changed_flips.clear();
         info_out->changed_old.clear();
         info_out->changed_surface.clear();
+        info_out->moved_off.clear();
+        info_out->moved_onto.clear();
         for (int r = 0; r < nr; ++r) {
             const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
             for (const HeldRootSlot &sl : root.slots) {
@@ -1581,6 +1692,11 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
 
     std::vector<bool> hit_surface(static_cast<std::size_t>(nr), false);
     std::vector<SurfaceTask> tasks;
+    // Each surface's residual now, and where its side was last read.
+    std::vector<double> u_now;
+    host.eval_roots(t, x, u_now);
+    std::vector<double> u_read = u_arrived != nullptr ? *u_arrived : u_now;
+    ResidualMove move(integ, host, t, x);
 
     // 1. Add every surface reported by the integrator's RootHit list.
     for (const RootHit &h : hits) {
@@ -1588,9 +1704,15 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
             continue;
         if (h.surface < 0 || h.surface >= nr || hit_surface[static_cast<std::size_t>(h.surface)])
             continue;
-        hit_surface[static_cast<std::size_t>(h.surface)] = true;
-        const HeldRoot &root = plan.roots[static_cast<std::size_t>(h.surface)];
-        const double u = host.eval_root(h.surface, t, x);
+        const auto ur = static_cast<std::size_t>(h.surface);
+        const double u = u_now[ur];
+        if (move.moved(h.surface, u_read[ur], u)) {
+            if (info_out != nullptr)
+                info_out->moved_off.push_back(h.surface);
+            continue;
+        }
+        hit_surface[ur] = true;
+        const HeldRoot &root = plan.roots[ur];
         SurfaceTask tk;
         tk.surface = h.surface;
         tk.from_hit = true;
@@ -1624,22 +1746,54 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
     bool any_changed = false;
     std::set<int> direct_changed_slots;
     auto sweep_others = [&]() {
-        std::vector<HeldFlip> direct_flips;
-        for (int r = 0; r < nr; ++r) {
-            if (hit_surface[static_cast<std::size_t>(r)])
-                continue;
-            const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
-            const double u = host.eval_root(r, t, x);
-            double bv = 0.0;
-            if (on_exact_surface(root, u, bv)) {
-                hit_surface[static_cast<std::size_t>(r)] = true;
-                SurfaceTask tk;
-                tk.surface = r;
-                tk.boundary = bv;
-                tk.exact_on = true;
-                tk.from_hit = false;
-                tasks.push_back(std::move(tk));
-            } else {
+        // A flip here can move another surface's residual in turn.
+        for (int sweep = 0; sweep <= nr; ++sweep) {
+            for (int r = 0; r < nr; ++r) {
+                const auto ur = static_cast<std::size_t>(r);
+                if (!hit_surface[ur] || !move.moved(r, u_read[ur], u_now[ur]))
+                    continue;
+                hit_surface[ur] = false;
+                tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
+                                           [&](const SurfaceTask &tk) { return tk.surface == r; }),
+                            tasks.end());
+                if (info_out != nullptr) {
+                    info_out->moved_off.push_back(r);
+                    std::vector<int> &onto = info_out->moved_onto;
+                    onto.erase(std::remove(onto.begin(), onto.end(), r), onto.end());
+                }
+            }
+            std::vector<HeldFlip> direct_flips;
+            for (int r = 0; r < nr; ++r) {
+                const auto ur = static_cast<std::size_t>(r);
+                if (hit_surface[ur])
+                    continue;
+                const HeldRoot &root = plan.roots[ur];
+                const double u = u_now[ur];
+                double bv = 0.0;
+                const bool exact = on_exact_surface(root, u, bv);
+                // One another's flip moved onto a surface may stand beside it
+                // by the rounding of the instant's place, where the flow takes
+                // it across; one that stands still is on the side it is read on.
+                const bool onto = move.moved(r, u_read[ur], u) &&
+                                  (exact || (nearest_surface(root, u, bv) && move.speed(r) > 0.0 &&
+                                             std::fabs(u - bv) <= move.band(r, u, bv)));
+                u_read[ur] = u;
+                if (exact || onto) {
+                    hit_surface[ur] = true;
+                    SurfaceTask tk;
+                    tk.surface = r;
+                    tk.boundary = bv;
+                    tk.exact_on = exact;
+                    tk.from_hit = false;
+                    tasks.push_back(std::move(tk));
+                    if (onto) {
+                        for (const HeldRootSlot &sl : root.slots)
+                            direct_changed_slots.insert(sl.slot);
+                        if (info_out != nullptr)
+                            info_out->moved_onto.push_back(r);
+                    }
+                    continue;
+                }
                 for (std::size_t j = 0; j < root.slots.size(); ++j) {
                     const HeldRootSlot &sl = root.slots[j];
                     const double scale = host.eval_roundn_scale(r, static_cast<int>(j), t, x);
@@ -1655,8 +1809,8 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                     }
                 }
             }
-        }
-        if (!direct_flips.empty()) {
+            if (direct_flips.empty())
+                break;
             host.flip(direct_flips);
             bool dep_rhs = false;
             if (host.update_dependents(t, x, dep_rhs)) {
@@ -1664,6 +1818,7 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                 rhs_changed = rhs_changed || dep_rhs;
             }
             integ.parameters_changed();
+            host.eval_roots(t, x, u_now);
         }
     };
 
@@ -1677,6 +1832,14 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
             std::vector<double> lim_pass;
             bool has_lim_pass = false;
             const bool cascade_ok = allow_second_order_cascade || pass > 0;
+            const std::vector<bool> held_back = readers_of_tasks(plan, tasks);
+            std::vector<SurfaceTask> later;
+            if (std::find(held_back.begin(), held_back.end(), true) != held_back.end()) {
+                std::vector<SurfaceTask> first;
+                for (std::size_t k = 0; k < tasks.size(); ++k)
+                    (held_back[k] ? later : first).push_back(std::move(tasks[k]));
+                tasks = std::move(first);
+            }
             const bool cls_changed =
                 classify_surfaces(integ, host, plan, t, x, tasks, cls_rhs, lim_pass, has_lim_pass,
                                   cascade_ok, info_out != nullptr ? &info_out->surfaces : nullptr);
@@ -1692,9 +1855,10 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                 // fresh limit, invalidating any earlier pass's limit vector.
                 has_limit = false;
             }
-            if (!cls_changed)
+            if (!cls_changed && later.empty())
                 break;
-            tasks.clear();
+            tasks = std::move(later);
+            host.eval_roots(t, x, u_now);
             sweep_others();
         }
     }
@@ -1988,6 +2152,53 @@ struct RecentBatch {
     std::vector<int> surfaces; // empty for scheduled instants
 };
 
+// The columns whose crossings are in a different order at a changed parameter,
+// at surfaces another switch's flip moved (RootSettleInfo::moved_off,
+// moved_onto): one hit whose own crossing moves apart from that flip's crosses
+// alone for as long, and so does one the flip leaves on a boundary that moves
+// apart from it (contract D12). `driving_tau(j, ambiguous)` is the flip's.
+void check_moved_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
+                          double t_span, const double *x, const RootSettleInfo &info,
+                          const std::map<int, RootTauInfo> &hit_taus,
+                          const std::vector<double> &s_before, const std::vector<double> &f_before,
+                          const std::vector<double> &f_before_scale,
+                          const std::vector<std::size_t> &f_before_terms,
+                          const std::function<double(int, bool &)> &driving_tau,
+                          std::vector<int> &at_a_tie) {
+    const auto tie = [&](int j) {
+        if (std::find(at_a_tie.begin(), at_a_tie.end(), j) == at_a_tie.end())
+            at_a_tie.push_back(j);
+    };
+    for (const int r : info.moved_off) {
+        const auto hit = hit_taus.find(r);
+        if (hit == hit_taus.end() || !hit->second.has_rhs_jump)
+            continue;
+        for (int j = 0; j < integ.columns(); ++j) {
+            bool ambiguous = false;
+            driving_tau(j, ambiguous);
+            if (ambiguous)
+                tie(j);
+        }
+    }
+    for (const int r : info.moved_onto) {
+        const RootTauInfo rti =
+            compute_root_tau(integ, host, plan, r, /*grazing_near_miss=*/false, t, t_span, x,
+                             s_before, f_before, f_before_scale, f_before_terms);
+        if (!rti.has_rhs_jump)
+            continue;
+        for (int j = 0; j < integ.columns(); ++j) {
+            const double tau = rti.tau[static_cast<std::size_t>(j)];
+            bool ambiguous = false;
+            const double driving = driving_tau(j, ambiguous);
+            // The two are read where the run stands, a few roundings off the
+            // boundary, so they agree to that and not to the bit.
+            const double off = host.event_jump_rel_tol() * (std::fabs(tau) + std::fabs(driving));
+            if (rti.grazing ? !std::isfinite(tau) : !(std::fabs(tau - driving) <= off))
+                tie(j);
+        }
+    }
+}
+
 // Tests whether flipping two disjoint sets of flips (cur_orig/cur_new vs
 // nbr_orig/nbr_new) commutes in f(t, x) and does not couple into each other's
 // rooted surface normal speeds. Adds order-dependent columns to `at_a_tie`.
@@ -2070,8 +2281,7 @@ void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double 
         host.flip(a);
         host.flip(b);
         bool dep_rhs = false;
-        if (host.n_roots() > 0)
-            host.update_dependents(t, x, dep_rhs);
+        host.update_dependents(t, x, dep_rhs);
         integ.parameters_changed();
         fout.assign(static_cast<std::size_t>(n), 0.0);
         integ.flows(t, x, fout.data());
@@ -2084,8 +2294,7 @@ void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double 
     host.flip(snap_nbr);
     host.flip(snap_cur);
     bool dep_rhs = false;
-    if (host.n_roots() > 0)
-        host.update_dependents(t, x, dep_rhs);
+    host.update_dependents(t, x, dep_rhs);
     integ.parameters_changed();
 
     // 1. Check direct coupling: does flipping nbr change gdot of cur_surfaces,
@@ -2328,6 +2537,14 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // surface by G9 (contract G9, D13, D16) and sync root cells before stepping.
     std::vector<double> start_lim;
     bool has_start_lim = false;
+    // A slot that reads others takes the value they give it past the start,
+    // where one of them may leave a surface (`floor(ceil(t))` at 0).
+    bool start_dep_rhs = false;
+    if (host.update_dependents(t0, integ.state(), start_dep_rhs)) {
+        integ.parameters_changed();
+        if (start_dep_rhs && !has_roots)
+            integ.restart(t0, integ.state(), nc > 0 ? integ.sensitivities() : nullptr);
+    }
     if (has_roots) {
         bool rhs_ch = false;
         bool root_ch = false;
@@ -2372,7 +2589,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         }
         if (has_start_lim)
             integ.set_restart_limit(t0, integ.state(), start_lim.data());
-        if (rhs_ch || root_ch)
+        if (rhs_ch || root_ch || start_dep_rhs)
             integ.restart(t0, integ.state(), nc > 0 ? integ.sensitivities() : nullptr);
         if (has_start_lim)
             integ.set_restart_limit(t0, integ.state(), start_lim.data());
@@ -2416,8 +2633,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         host.flip(rr.immediate_flips);
                         replanned(t0, rr);
                         bool dep_rhs = false;
-                        if (has_roots)
-                            host.update_dependents(t0, integ.state(), dep_rhs);
+                        host.update_dependents(t0, integ.state(), dep_rhs);
                         integ.parameters_changed();
                     }
                 }
@@ -2519,8 +2735,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     host.flip(rr.immediate_flips);
                     replanned(t0, rr);
                     bool dep_rhs = false;
-                    if (has_roots)
-                        host.update_dependents(t0, integ.state(), dep_rhs);
+                    host.update_dependents(t0, integ.state(), dep_rhs);
                     integ.parameters_changed();
                 }
                 for (const HeldInstant &in : rr.instants)
@@ -2604,6 +2819,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
         if (has_sched_flips)
             host.check_departing_instant_refusals(t_evt, x_before.data(), *sched_stop->instant);
+        std::vector<double> u_arrived;
+        if (has_roots && has_sched_flips)
+            host.eval_roots(t_evt, x_before.data(), u_arrived);
         if (!switch_hits.empty())
             host.check_departing_refusals(t_evt, x_before.data(), switch_hits);
 
@@ -2672,7 +2890,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             host.flip(sched_stop->instant->flips);
             bool dep_rhs = false;
-            if (has_roots && host.update_dependents(t_evt, integ.state(), dep_rhs))
+            if (host.update_dependents(t_evt, integ.state(), dep_rhs))
                 sched_rhs = sched_rhs || dep_rhs;
             integ.parameters_changed();
         }
@@ -2684,7 +2902,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         RootSettleInfo settle_info;
         if (has_roots && (!switch_hits.empty() || has_sched_flips)) {
             settle_roots(integ, host, plan, t_evt, integ.state(), switch_hits, root_rhs, root_ch,
-                         lim, has_lim, /*allow_second_order_cascade=*/true, &settle_info);
+                         lim, has_lim, /*allow_second_order_cascade=*/true, &settle_info,
+                         u_arrived.empty() ? nullptr : &u_arrived);
         }
         // Coupled-SCC ties on step-2 switch crossings.
         for (const SettledSurface &ss : settle_info.surfaces) {
@@ -2745,6 +2964,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             return have ? val : 0.0;
         };
+        check_moved_surfaces(integ, host, plan, t_evt, t_span, x_before.data(), settle_info,
+                             hit_taus, s_before, f_before, f_before_scale, f_before_terms,
+                             driving_sw_tau, extra_at_a_tie);
         std::map<int, const SettledSurface *> settled_by_surf;
         for (const SettledSurface &ss : settle_info.surfaces)
             settled_by_surf[ss.surface] = &ss;
@@ -2858,8 +3080,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     host.flip(rr.immediate_flips);
                     replanned(t_evt, rr);
                     bool dep_rhs = false;
-                    if (has_roots)
-                        host.update_dependents(t_evt, integ.state(), dep_rhs);
+                    host.update_dependents(t_evt, integ.state(), dep_rhs);
                     integ.parameters_changed();
                     ev_step4_rhs = true;
                 }
@@ -2924,8 +3145,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             if (!sw_all_after.empty()) {
                 host.flip(sw_all_after);
                 bool dep_rhs = false;
-                if (has_roots)
-                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                host.update_dependents(t_evt, x_after.data(), dep_rhs);
                 integ.parameters_changed();
             }
         };
@@ -3072,8 +3292,18 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 land_clocks(integ, host, *sched_stop->instant, t_evt, f_after);
             }
         }
-        if (steps_on && (any_rhs || root_ch || any_ev_fired))
+        // At the run's last output nothing steps on f⁺, and only a column whose
+        // crossing moves reads it (f⁺·τ), as apply_stop reads it there: the
+        // others have their row though a branch is not finite past it.
+        const auto a_tau_moves = [](const HeldFlip &fl) {
+            return fl.in_rhs &&
+                   std::any_of(fl.tau.begin(), fl.tau.end(), [](double tau) { return tau != 0.0; });
+        };
+        if ((steps_on && (any_rhs || root_ch || any_ev_fired)) || any_ev_tau_moves ||
+            std::any_of(sw_new_all.begin(), sw_new_all.end(), a_tau_moves))
             host.require_finite(t_evt, x_after.data(), f_after.data(), nullptr);
+        else if (!all_finite(f_after))
+            std::fill(f_after.begin(), f_after.end(), 0.0);
 
         // 5. Same-instant switch+switch coupling checks (same as apply_rooted_columns_batch).
         if (has_sched_flips && sched_rhs && has_real_sw_hit && root_rhs &&
@@ -3161,8 +3391,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                        const std::vector<double> &xv, std::vector<double> &out_f) {
                         host.flip(fls);
                         bool dep_rhs = false;
-                        if (has_roots)
-                            host.update_dependents(t_evt, xv.data(), dep_rhs);
+                        host.update_dependents(t_evt, xv.data(), dep_rhs);
                         integ.parameters_changed();
                         integ.flows(t_evt, xv.data(), out_f.data());
                     };
@@ -3331,10 +3560,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         host.flip(g_new);
                     if (!sw_all_after.empty())
                         host.flip(sw_all_after);
-                    if (has_roots) {
-                        bool dep_rhs = false;
-                        host.update_dependents(t_evt, x_after.data(), dep_rhs);
-                    }
+                    bool dep_rhs = false;
+                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
                     integ.parameters_changed();
                 };
 
@@ -3354,10 +3581,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         if (!base_sw.empty())
                             host.flip(base_sw);
                         host.flip(g_sw);
-                        if (has_roots) {
-                            bool dep_rhs = false;
-                            host.update_dependents(t_evt, xv.data(), dep_rhs);
-                        }
+                        bool dep_rhs = false;
+                        host.update_dependents(t_evt, xv.data(), dep_rhs);
                         integ.parameters_changed();
                         integ.flows(t_evt, xv.data(), out_f.data());
                     };
@@ -3522,8 +3747,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                 [&](std::size_t fi) -> const std::vector<double> & {
                                 if (!fire_records[fi].from_trigger_time)
                                     return x_cur;
-                                if (fire_records[fi].armed_by.has_value()) {
-                                    auto it = x_after_fi.find(*fire_records[fi].armed_by);
+                                if (fire_records[fi].read_after.has_value()) {
+                                    auto it = x_after_fi.find(*fire_records[fi].read_after);
                                     if (it != x_after_fi.end())
                                         return it->second;
                                 }
@@ -3620,10 +3845,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                     if (!sw_all_before.empty())
                                         host.flip(sw_all_before);
                                     host.flip(g_sw);
-                                    if (has_roots) {
-                                        bool dep_rhs = false;
-                                        host.update_dependents(t_evt, x_ev_before.data(), dep_rhs);
-                                    }
+                                    bool dep_rhs = false;
+                                    host.update_dependents(t_evt, x_ev_before.data(), dep_rhs);
                                     integ.parameters_changed();
                                     host.eval_event_triggers(t_evt, x_before, trig_before);
                                     std::vector<char> trig_prev;
@@ -3635,11 +3858,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                     for (std::size_t fi : m_fire_indices) {
                                         const std::vector<double> *xr_ptr = &x_out;
                                         if (fire_records[fi].from_trigger_time) {
-                                            if (fire_records[fi].armed_by.has_value()) {
+                                            if (fire_records[fi].read_after.has_value()) {
                                                 auto it =
-                                                    x_after_fi.find(*fire_records[fi].armed_by);
+                                                    x_after_fi.find(*fire_records[fi].read_after);
                                                 xr_ptr = (it != x_after_fi.end()) ? &it->second
-                                                                                  : &x_before;
+                                                                                  : &x_ev_before;
                                             } else {
                                                 xr_ptr = &x_before;
                                             }
@@ -3647,10 +3870,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                         host.eval_event_apply(t_evt, *xr_ptr,
                                                               fire_records[fi].event_idx, x_out);
                                         x_after_fi[fi] = x_out;
-                                        if (has_roots) {
-                                            bool dep_rhs = false;
-                                            host.update_dependents(t_evt, x_out.data(), dep_rhs);
-                                        }
+                                        bool dep_rhs = false;
+                                        host.update_dependents(t_evt, x_out.data(), dep_rhs);
                                         host.eval_event_triggers(t_evt, x_out, trig_cur);
                                         for (std::size_t ei = 0; ei < trig_cur.size(); ++ei) {
                                             if (!trig_prev[ei] && trig_cur[ei])
@@ -3713,20 +3934,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                         if (!sw_all_before.empty())
                                             host.flip(sw_all_before);
                                         host.flip(g_orig);
-                                        if (has_roots) {
-                                            bool dep_rhs = false;
-                                            host.update_dependents(
-                                                t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
-                                        }
+                                        bool dep_rhs = false;
+                                        host.update_dependents(
+                                            t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
                                         const double p_old = host.eval_event_priority(
                                             t_evt, fire_records[fi].x_at_read,
                                             fire_records[fi].event_idx);
                                         host.flip(g_new);
-                                        if (has_roots) {
-                                            bool dep_rhs = false;
-                                            host.update_dependents(
-                                                t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
-                                        }
+                                        host.update_dependents(
+                                            t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
                                         const double p_new = host.eval_event_priority(
                                             t_evt, fire_records[fi].x_at_read,
                                             fire_records[fi].event_idx);
@@ -3758,9 +3974,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                             break;
                                         const std::vector<double> *s_read_ptr = &s_j;
                                         if (fire_records[fi].from_trigger_time) {
-                                            if (fire_records[fi].armed_by.has_value()) {
+                                            if (fire_records[fi].read_after.has_value()) {
                                                 auto it =
-                                                    s_j_after_fi.find(*fire_records[fi].armed_by);
+                                                    s_j_after_fi.find(*fire_records[fi].read_after);
                                                 s_read_ptr = (it != s_j_after_fi.end())
                                                                  ? &it->second
                                                                  : &s_j0;
@@ -3778,7 +3994,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                     info_old.b_at_read[static_cast<std::size_t>(
                                                         fl.slot)] = fl.value;
                                             }
-                                            if (has_roots && !plan.dependents.empty()) {
+                                            if (!plan.dependents.empty()) {
                                                 std::vector<HeldFlip> b_flips;
                                                 b_flips.reserve(info_old.b_at_read.size());
                                                 for (std::size_t sl = 0;
@@ -4050,8 +4266,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 if (!sw_all_before.empty()) {
                     host.flip(sw_all_before);
                     bool dep_rhs = false;
-                    if (has_roots)
-                        host.update_dependents(t_evt, x_cur.data(), dep_rhs);
+                    host.update_dependents(t_evt, x_cur.data(), dep_rhs);
                     integ.parameters_changed();
                 }
                 const std::size_t m = groups.size();
@@ -4064,8 +4279,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                             gfl.push_back(sw_new_all[si]);
                         host.flip(gfl);
                         bool dep_rhs = false;
-                        if (has_roots)
-                            host.update_dependents(t_evt, x_cur.data(), dep_rhs);
+                        host.update_dependents(t_evt, x_cur.data(), dep_rhs);
                         integ.parameters_changed();
                     }
                     std::vector<double> x_next = x_cur;
@@ -4074,8 +4288,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         if (!ev_step4_new.empty()) {
                             host.flip(ev_step4_new);
                             bool dep_rhs = false;
-                            if (has_roots)
-                                host.update_dependents(t_evt, x_next.data(), dep_rhs);
+                            host.update_dependents(t_evt, x_next.data(), dep_rhs);
                             integ.parameters_changed();
                         }
                     }
@@ -4214,8 +4427,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 host.flip(rr.immediate_flips);
                 replanned(t_evt, rr);
                 bool dep_rhs = false;
-                if (has_roots)
-                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                host.update_dependents(t_evt, x_after.data(), dep_rhs);
                 integ.parameters_changed();
             }
             for (const HeldInstant &in : rr.instants)
@@ -4300,13 +4512,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // G7 step 2: flip scheduled switch slots and settle located switch crossings.
         const bool flipped = sched_stop != nullptr && sched_stop->instant != nullptr &&
                              !sched_stop->instant->flips.empty();
+        std::vector<double> u_arrived;
         if (flipped) {
             const std::vector<HeldFlip> &flips = sched_stop->instant->flips;
+            if (has_roots)
+                host.eval_roots(t_evt, integ.state(), u_arrived);
             host.check_departing_instant_refusals(t_evt, integ.state(), *sched_stop->instant);
             host.flip(flips);
             bool dep_rhs = false;
-            if (has_roots)
-                host.update_dependents(t_evt, integ.state(), dep_rhs);
+            host.update_dependents(t_evt, integ.state(), dep_rhs);
             integ.parameters_changed();
             const bool rhs = dep_rhs || std::any_of(flips.begin(), flips.end(),
                                                     [](const HeldFlip &fl) { return fl.in_rhs; });
@@ -4331,7 +4545,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             bool rrhs = false;
             bool rch = false;
             settle_roots(integ, host, plan, t_evt, integ.state(), switch_hits, rrhs, rch, lim,
-                         has_lim, /*allow_second_order_cascade=*/true);
+                         has_lim, /*allow_second_order_cascade=*/true, nullptr,
+                         u_arrived.empty() ? nullptr : &u_arrived);
             any_rhs = any_rhs || rrhs;
             root_ch = root_ch || rch;
         }
@@ -4352,8 +4567,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     host.flip(rr.immediate_flips);
                     replanned(t_evt, rr);
                     bool dep_rhs = false;
-                    if (has_roots)
-                        host.update_dependents(t_evt, integ.state(), dep_rhs);
+                    host.update_dependents(t_evt, integ.state(), dep_rhs);
                     integ.parameters_changed();
                     any_rhs = true;
                 }
@@ -4387,8 +4601,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 host.flip(rr.immediate_flips);
                 replanned(t_evt, rr);
                 bool dep_rhs = false;
-                if (has_roots)
-                    host.update_dependents(t_evt, integ.state(), dep_rhs);
+                host.update_dependents(t_evt, integ.state(), dep_rhs);
                 integ.parameters_changed();
                 any_rhs = true;
             }
@@ -4432,6 +4645,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // Check departing D8 refusals before flipping.
         if (has_sched)
             host.check_departing_instant_refusals(t_evt, integ.state(), *sched_stop->instant);
+        std::vector<double> u_arrived;
+        if (has_sched)
+            host.eval_roots(t_evt, integ.state(), u_arrived);
         if (!hits.empty())
             host.check_departing_refusals(t_evt, integ.state(), hits);
 
@@ -4507,7 +4723,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         RootSettleInfo settle_info;
         const bool allow_cascade = has_sched || has_real_hit;
         settle_roots(integ, host, plan, t_evt, integ.state(), hits, root_rhs, root_ch, lim, has_lim,
-                     allow_cascade, &settle_info);
+                     allow_cascade, &settle_info, u_arrived.empty() ? nullptr : &u_arrived);
 
         // 4. Check coupled-SCC ties (G7/G9/D12, e.g. `joint_pair` and `coincident_state`):
         //    even if one surface of a coupled SCC stayed on its old branch in
@@ -4574,6 +4790,10 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             return have ? val : 0.0;
         };
+
+        check_moved_surfaces(integ, host, plan, t_evt, t_span, integ.state(), settle_info, hit_taus,
+                             s_before, f_before, f_before_scale, f_before_terms,
+                             driving_tau_for_col, extra_at_a_tie);
 
         // Map surface -> SettledSurface for quick lookup of cascade status.
         std::map<int, const SettledSurface *> settled_by_surf;
@@ -4827,8 +5047,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         const bool steps_on = s.t < t_last;
         bool restart = s.pulse;
         std::vector<double> s_after;
+        std::vector<double> u_arrived;
         if (s.instant != nullptr && !s.instant->flips.empty()) {
             const std::vector<HeldFlip> &flips = s.instant->flips;
+            if (has_roots)
+                host.eval_roots(s.t, integ.state(), u_arrived);
             host.check_departing_instant_refusals(s.t, integ.state(), *s.instant);
             Jump jump(integ, host, *s.instant);
             const bool jumps = jump.any();
@@ -4836,8 +5059,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 jump.before(s.t, integ.state());
             host.flip(flips);
             bool dep_rhs = false;
-            if (has_roots)
-                host.update_dependents(s.t, integ.state(), dep_rhs);
+            host.update_dependents(s.t, integ.state(), dep_rhs);
             integ.parameters_changed();
             const bool rhs = dep_rhs || std::any_of(flips.begin(), flips.end(),
                                                     [](const HeldFlip &fl) { return fl.in_rhs; });
@@ -4865,7 +5087,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             bool root_rhs = false;
             bool root_ch = false;
             settle_roots(integ, host, plan, s.t, integ.state(), extra_hits, root_rhs, root_ch, lim,
-                         has_lim, /*allow_second_order_cascade=*/true);
+                         has_lim, /*allow_second_order_cascade=*/true, nullptr,
+                         u_arrived.empty() ? nullptr : &u_arrived);
             if (steps_on && (root_rhs || root_ch)) {
                 check_flows(s.t,
                             nc > 0 ? (s_after.empty() ? integ.sensitivities() : s_after.data())
