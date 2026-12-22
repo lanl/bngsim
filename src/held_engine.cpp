@@ -187,6 +187,20 @@ double moves_of(const HeldFlip &fl, int j) {
     return fl.moves.empty() ? 0.0 : fl.moves[static_cast<std::size_t>(j)];
 }
 
+// How fast its crossing moves, a jump's or a bend's.
+double flip_rate_for_col(const HeldFlip &fl, int j) {
+    const double tf = tau_of(fl, j);
+    const double mf = moves_of(fl, j);
+    return (tf != 0.0 || !std::isfinite(tf)) ? tf : mf;
+}
+
+std::vector<double> speeds_of(const HeldFlip &fl, int nc) {
+    std::vector<double> speeds(static_cast<std::size_t>(nc), 0.0);
+    for (int j = 0; j < nc; ++j)
+        speeds[static_cast<std::size_t>(j)] = flip_rate_for_col(fl, j);
+    return speeds;
+}
+
 // The columns' jump at one instant (G5, G7 step 6, D12).
 class Jump {
   public:
@@ -1730,6 +1744,112 @@ bool taus_agree(double a, double b) {
     return crossing::zero_to_within_rounding(d);
 }
 
+// The switches one instant flips, as its events find them, each with its value before and after
+// and how fast its crossing moves in every column.
+struct FlipsHere {
+    std::vector<HeldFlip> before;
+    std::vector<HeldFlip> after;
+    std::vector<std::vector<double>> speeds;
+
+    // One the plan schedules, a jump's or a bend's.
+    void add(const HeldFlip &was, const HeldFlip &is, int nc) {
+        before.push_back(was);
+        after.push_back(is);
+        speeds.push_back(speeds_of(is, nc));
+    }
+};
+
+// Sets `slots`, and every slot that reads one, for the state `x`.
+void set_slots(Integrator &integ, Host &host, double t, const std::vector<double> &x,
+               const std::vector<HeldFlip> &slots) {
+    host.flip(slots);
+    bool in_rhs = false;
+    host.update_dependents(t, x.data(), in_rhs);
+    integ.parameters_changed();
+}
+
+// How fast the firing of event `event` moves in every column, where no crossing of its own fired
+// it: a switch its trigger reads flipped, as `w` does in `X > 1 + 0.8*w`, so it fires when
+// the switch does and moves with it. Where several flip that move apart in a column, the event
+// moves with the one that makes the trigger true, if that is the same one whichever way the
+// column separates them; else the column has no derivative here and is added to `at_a_tie`. None
+// where these flips are not what fired it.
+// `all_before` is every slot the instant changed, its events' too, as it was before.
+std::optional<std::vector<double>> speed_of_switched_event(Integrator &integ, Host &host, double t,
+                                                           const std::vector<double> &x, int event,
+                                                           const std::vector<HeldFlip> &all_before,
+                                                           const FlipsHere &flips,
+                                                           std::vector<int> &at_a_tie) {
+    const auto nc = static_cast<std::size_t>(integ.columns());
+    const std::size_t n_flips = flips.after.size();
+    std::vector<double> speed(nc, 0.0);
+    const auto fires_with = [&](const std::vector<char> &flipped) {
+        std::vector<HeldFlip> slots = all_before;
+        for (std::size_t k = 0; k < n_flips; ++k)
+            slots.push_back(flipped[k] != 0 ? flips.after[k] : flips.before[k]);
+        set_slots(integ, host, t, x, slots);
+        std::vector<char> truths;
+        host.eval_event_triggers(t, x, truths);
+        const auto ei = static_cast<std::size_t>(event);
+        return ei < truths.size() && truths[ei] != 0;
+    };
+    if (n_flips == 0 || fires_with(std::vector<char>(n_flips, 0)) ||
+        !fires_with(std::vector<char>(n_flips, 1)))
+        return std::nullopt;
+
+    using Group = std::pair<double, std::vector<std::size_t>>; // flips that move together
+    // The speed of the group whose flip fires it, when they flip in this order; none if several do.
+    const auto fired_by = [&](const std::vector<Group> &groups) {
+        std::optional<double> by;
+        std::vector<char> so_far(n_flips, 0);
+        bool was = false;
+        for (const auto &[tau, members] : groups) {
+            for (const std::size_t k : members)
+                so_far[k] = 1;
+            const bool now = fires_with(so_far);
+            if (now && !was) {
+                if (by.has_value())
+                    return std::optional<double>();
+                by = tau;
+            }
+            was = now;
+        }
+        return by;
+    };
+    for (std::size_t j = 0; j < nc; ++j) {
+        std::vector<Group> groups;
+        for (std::size_t k = 0; k < n_flips; ++k) {
+            const double tau = flips.speeds[k][j];
+            const auto same = std::find_if(groups.begin(), groups.end(), [&](const Group &g) {
+                return taus_agree(g.first, tau);
+            });
+            if (same != groups.end())
+                same->second.push_back(k);
+            else
+                groups.push_back({tau, {k}});
+        }
+        if (groups.size() == 1) {
+            speed[j] = groups.front().first;
+            continue;
+        }
+        std::optional<double> by;
+        if (std::all_of(groups.begin(), groups.end(),
+                        [](const Group &g) { return std::isfinite(g.first); })) {
+            std::sort(groups.begin(), groups.end());
+            by = fired_by(groups);
+            std::reverse(groups.begin(), groups.end());
+            if (by != fired_by(groups))
+                by.reset();
+        }
+        if (by.has_value())
+            speed[j] = *by;
+        else if (const int col = static_cast<int>(j);
+                 std::find(at_a_tie.begin(), at_a_tie.end(), col) == at_a_tie.end())
+            at_a_tie.push_back(col);
+    }
+    return speed;
+}
+
 // Per-surface crossing-time information computed BEFORE flipping at a crossing.
 struct RootTauInfo {
     int surface = -1;
@@ -1867,12 +1987,6 @@ struct RecentBatch {
     std::vector<HeldFlip> new_flips;
     std::vector<int> surfaces; // empty for scheduled instants
 };
-
-double flip_rate_for_col(const HeldFlip &fl, int j) {
-    const double tf = tau_of(fl, j);
-    const double mf = moves_of(fl, j);
-    return (tf != 0.0 || !std::isfinite(tf)) ? tf : mf;
-}
 
 // Tests whether flipping two disjoint sets of flips (cur_orig/cur_new vs
 // nbr_orig/nbr_new) commutes in f(t, x) and does not couple into each other's
@@ -2155,24 +2269,35 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // (#2388): SBML reads an event at the time it fires, where `time > 2`
     // at 2 is false though the run has taken the side past it (G7 step 2).
     // What runs after each fire (G7 step 4) sees the slots as the run holds
-    // them, and the run goes on from those.
+    // them, and the run goes on from those. Where that is not how the run holds
+    // them, they are read once more a double later, past the crossing: a
+    // trigger such a switch turns true fires there (D17).
+    double read_again_at = std::numeric_limits<double>::infinity();
+    auto next_event_time = [&]() {
+        return host.n_events() > 0 ? std::min(host.next_pending_event_time(), read_again_at)
+                                   : std::numeric_limits<double>::infinity();
+    };
     auto fire_as_written = [&](double t, const std::vector<HeldEventStop> &stops,
                                const std::vector<RootHit> &hits, const std::vector<int> &seeds,
                                double root_tol, bool on_crossing,
                                const std::function<void(int)> &after_fire, std::vector<int> &fired,
                                std::vector<HeldEventFireInfo> *records = nullptr) -> bool {
         bool read = read_as_written(t, integ.state());
+        bool read_any = read;
         const std::function<void(int)> hook = [&](int ei) {
             if (read)
                 put_back();
             if (after_fire)
                 after_fire(ei);
             read = read_as_written(t, integ.state());
+            read_any = read_any || read;
         };
         const bool any = host.fire_events(t, integ.state(), stops, hits, seeds, root_tol,
                                           on_crossing, hook, fired, records);
         if (read)
             put_back();
+        read_again_at = read_any ? std::nextafter(t, std::numeric_limits<double>::infinity())
+                                 : std::numeric_limits<double>::infinity();
         return any;
     };
     const int nc = integ.columns();
@@ -2261,7 +2386,18 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         std::vector<int> t0_firing;
         bool t0_ev_fired = false;
         std::vector<double> t0_s_after;
-        if (host.init_events_at_start(t0, integ.state(), t0_firing)) {
+        // Each trigger is read as written at the start too, and once more past it.
+        const auto read_at_start = [&](const std::function<bool()> &read) {
+            const bool set = !plan.start_row_flips.empty() && read_as_written(t0, integ.state());
+            const bool any = read();
+            if (set) {
+                put_back();
+                read_again_at = std::nextafter(t0, std::numeric_limits<double>::infinity());
+            }
+            return any;
+        };
+        if (read_at_start(
+                [&] { return host.init_events_at_start(t0, integ.state(), t0_firing); })) {
             std::vector<double> t0_x_before(integ.state(), integ.state() + n);
             std::vector<double> t0_s_before;
             if (nc > 0) {
@@ -2392,7 +2528,14 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 sched.replace_after(t0, std::move(rr.instants), rr.stops);
             }
         }
-        host.finish_events_at_start(t0, integ.state(), t0_ev_fired);
+        const auto finish = [&] {
+            host.finish_events_at_start(t0, integ.state(), t0_ev_fired);
+            return t0_ev_fired;
+        };
+        if (t0_ev_fired)
+            read_at_start(finish);
+        else
+            finish();
         if (t0_ev_fired) {
             if (has_start_lim)
                 integ.set_restart_limit(t0, integ.state(), start_lim.data());
@@ -2608,6 +2751,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
         std::vector<HeldFlip> sw_orig_all;
         std::vector<HeldFlip> sw_new_all;
+        std::vector<std::vector<double>> sw_speeds; // how fast each of their crossings moves
         std::vector<HeldFlip> root_orig_flips;
         std::vector<HeldFlip> root_new_flips;
         std::vector<int> root_hit_surfaces;
@@ -2619,6 +2763,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             for (std::size_t idx = 0; idx < sched_new.size(); ++idx) {
                 sw_orig_all.push_back(sched_orig[idx]);
                 sw_new_all.push_back(sched_new[idx]);
+                sw_speeds.push_back(speeds_of(sched_new[idx], nc));
             }
         }
         for (std::size_t idx = 0; idx < settle_info.changed_flips.size(); ++idx) {
@@ -2662,12 +2807,15 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 if (ht != hit_taus.end())
                     flip_tau = ht->second.tau;
             }
+            sw_speeds.push_back(flip_tau);
             if (fl.in_rhs) {
                 fl.moves = flip_tau;
                 if (is_jump_slot)
                     fl.tau = flip_tau;
                 else
                     fl.tau.clear();
+            } else {
+                fl.tau = flip_tau; // for the events that read it
             }
             HeldFlip of = fl;
             of.value = ov;
@@ -2756,7 +2904,67 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             return;
         }
 
+        const std::vector<double> x_after(integ.state(), integ.state() + n);
+        // Save current post-batch branch values for order-commutation probes.
+        std::vector<HeldFlip> sw_all_after;
+        std::vector<HeldFlip> sw_all_before;
+        {
+            std::map<int, double> orig_by_slot;
+            std::map<int, double> after_by_slot;
+            for (const HeldFlip &of : sw_orig_all)
+                orig_by_slot.emplace(of.slot, of.value);
+            for (const HeldFlip &of : ev_step4_orig)
+                orig_by_slot.emplace(of.slot, of.value);
+            for (const auto &[slot, ov] : orig_by_slot) {
+                sw_all_before.push_back(HeldFlip{slot, ov, true, {}, {}});
+                sw_all_after.push_back(HeldFlip{slot, host.branch(slot), true, {}, {}});
+            }
+        }
+        auto restore_post_branches = [&]() {
+            if (!sw_all_after.empty()) {
+                host.flip(sw_all_after);
+                bool dep_rhs = false;
+                if (has_roots)
+                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
+                integ.parameters_changed();
+            }
+        };
+
         // 4. Resolve each primary event's τ vector (length nc).
+        const auto speed_if_switched = [&](int ei) {
+            FlipsHere flips{sw_orig_all, sw_new_all, sw_speeds};
+            // What reads a switch may fire just after it flips: a double later where the switch is
+            // strict (`time > T`), or where a root search next looks.
+            const double since = t_evt - last_sched_any.t;
+            if (last_sched_any.valid && since > 0.0 &&
+                (since <= root_tol ||
+                 std::nextafter(last_sched_any.t, std::numeric_limits<double>::infinity()) ==
+                     t_evt))
+                for (std::size_t k = 0; k < last_sched_any.new_flips.size(); ++k)
+                    flips.add(last_sched_any.orig_flips[k], last_sched_any.new_flips[k], nc);
+            auto speed = speed_of_switched_event(integ, host, t_evt, x_before, ei, sw_all_before,
+                                                 flips, extra_at_a_tie);
+            if (speed.has_value()) {
+                // Where the state came to the threshold just as the switch moved it, which of the
+                // two fires the event depends on which way a column moves them.
+                std::vector<HeldFlip> slots = sw_all_before;
+                slots.insert(slots.end(), flips.before.begin(), flips.before.end());
+                set_slots(integ, host, t_evt, x_before, slots);
+                const HeldEventRootTau own =
+                    host.eval_event_root_tau(ei, t_evt, t_span, x_before.data(), s_before.data(),
+                                             f_before, f_before_scale, f_before_terms);
+                if (own.away <= std::max(root_tol, kHeldOrderBand * own.sigma_t))
+                    for (int j = 0; j < nc; ++j)
+                        if (!taus_agree((*speed)[static_cast<std::size_t>(j)],
+                                        own.tau[static_cast<std::size_t>(j)]))
+                            add_unique(extra_at_a_tie, j);
+            }
+            std::vector<HeldFlip> slots = flips.after;
+            slots.insert(slots.end(), sw_all_after.begin(), sw_all_after.end());
+            if (!slots.empty())
+                set_slots(integ, host, t_evt, x_after, slots);
+            return speed;
+        };
         std::map<int, std::vector<double>> ev_tau_map;
         auto tau_for_event = [&](int ei) -> const std::vector<double> & {
             auto it = ev_tau_map.find(ei);
@@ -2772,6 +2980,14 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     break;
                 }
             }
+            // First, for a switch that moves a threshold past the state looks like a crossing to a
+            // root search.
+            if (!found_tau) {
+                if (auto speed = speed_if_switched(ei)) {
+                    tv = std::move(*speed);
+                    found_tau = true;
+                }
+            }
             if (!found_tau) {
                 auto rit = ev_root_taus.find(ei);
                 if (rit != ev_root_taus.end() &&
@@ -2785,6 +3001,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 for (const HeldEventStop &st : next_sched_stop->instant->event_stops) {
                     if (st.event_idx == ei && st.tau.size() == static_cast<std::size_t>(nc)) {
                         tv = st.tau;
+                        found_tau = true;
                         break;
                     }
                 }
@@ -2840,7 +3057,6 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         }
 
         // Compute f⁺ on post-batch state x⁺ and post-batch branches b⁺.
-        const std::vector<double> x_after(integ.state(), integ.state() + n);
         std::vector<double> f_after(static_cast<std::size_t>(n), 0.0);
         if (has_lim) {
             f_after = lim;
@@ -2852,31 +3068,6 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         }
         if (steps_on && (any_rhs || root_ch || any_ev_fired))
             host.require_finite(t_evt, x_after.data(), f_after.data(), nullptr);
-
-        // Save current post-batch branch values for order-commutation probes.
-        std::vector<HeldFlip> sw_all_after;
-        std::vector<HeldFlip> sw_all_before;
-        {
-            std::map<int, double> orig_by_slot;
-            std::map<int, double> after_by_slot;
-            for (const HeldFlip &of : sw_orig_all)
-                orig_by_slot.emplace(of.slot, of.value);
-            for (const HeldFlip &of : ev_step4_orig)
-                orig_by_slot.emplace(of.slot, of.value);
-            for (const auto &[slot, ov] : orig_by_slot) {
-                sw_all_before.push_back(HeldFlip{slot, ov, true, {}, {}});
-                sw_all_after.push_back(HeldFlip{slot, host.branch(slot), true, {}, {}});
-            }
-        }
-        auto restore_post_branches = [&]() {
-            if (!sw_all_after.empty()) {
-                host.flip(sw_all_after);
-                bool dep_rhs = false;
-                if (has_roots)
-                    host.update_dependents(t_evt, x_after.data(), dep_rhs);
-                integ.parameters_changed();
-            }
-        };
 
         // 5. Same-instant switch+switch coupling checks (same as apply_rooted_columns_batch).
         if (has_sched_flips && sched_rhs && has_real_sw_hit && root_rhs &&
@@ -4720,8 +4911,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // located state/root_on_t/event crossings.
         while (true) {
             host.tick();
-            const double pending_t = has_events ? host.next_pending_event_time()
-                                                : std::numeric_limits<double>::infinity();
+            const double pending_t = next_event_time();
             const double sched_t = sched.next_time();
             const double next_stop = std::min(sched_t, pending_t);
             const double target = std::min(tout, next_stop);
@@ -4742,9 +4932,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             auto done_for_row = [&](double t_at) -> bool {
                 if (t_at != tout)
                     return false;
-                const double p_after = has_events ? host.next_pending_event_time()
-                                                  : std::numeric_limits<double>::infinity();
-                return sched.next_time() > tout && p_after > tout;
+                return sched.next_time() > tout && next_event_time() > tout;
             };
 
             if (integ.time() == target) {

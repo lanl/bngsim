@@ -310,8 +310,6 @@ class HeldEngine:
         self.source = model
         self.held = held
         self._n_events = int(core.n_events)
-        #: Whether an event has a delay, which can put a fire on any crossing.
-        self._delays = any(e["delay"] != 0.0 or e["delay_expr"] for e in core.events_as_written())
         self._event_ids: list[str] | None = None
         self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
@@ -334,6 +332,11 @@ class HeldEngine:
             self._any_event_moves_schedule,
             self._event_root_gp_for,
         ) = _build_roots(model._core, held, self.schedule, self._slots_of)
+        #: Whether an event may fire at any crossing: one with a delay, or one
+        #: the run locates, whose trigger may read the switch that crosses.
+        self._fires_anywhere = any(not meta.is_scheduled for meta in self._event_meta) or any(
+            e["delay"] != 0.0 or e["delay_expr"] for e in core.events_as_written()
+        )
         self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
         # where the clock starts, so only then do a run's columns need the
@@ -689,8 +692,8 @@ class HeldEngine:
         changes: dict[float, list[tuple[int, float]]] = {}
         # An event at a crossing reads the switch as a row there reads it
         # (#2388), so the read is worked out at each crossing a trigger is
-        # on too, and at every crossing where a delay can put a fire on one.
-        rows = None if self._delays else self._rows
+        # on too, and at every crossing where an event may fire on any.
+        rows = None if self._fires_anywhere else self._rows
         no_rows = self._no_rows = []
         on_lines: Callable[[np.ndarray], np.ndarray] | None = None
         if ne and rows is not None:

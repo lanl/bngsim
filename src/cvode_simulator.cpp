@@ -26596,6 +26596,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         auto &model = impl_.model;
         auto &eval = model.evaluator();
         impl_.sync_model_at(t, x, n_);
+        const double residual = eval.evaluate(er.residual_id);
 
         std::vector<int> sp;
         std::vector<double> gx;
@@ -26698,6 +26699,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                        std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
         if (!out.grazing && std::fabs(gdot.value) > 0.0)
             out.sigma_t = tol_g / std::fabs(gdot.value);
+        if (!out.grazing)
+            out.away = std::fabs(residual) / std::fabs(gdot.value);
 
         for (int j = 0; j < nc; ++j) {
             const double *sj = s + static_cast<std::size_t>(j) * n_;
