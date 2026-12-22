@@ -36,13 +36,15 @@ void speed_just_past(const Flips &flips, const RecentEvents &events, double t,
 // What follows the switches that flip at one instant: an event whose trigger reads one, as
 // `X > 1 + 0.8*w` reads `w`, or another switch whose argument does. It turns when the switch does,
 // not at a crossing of its own, and moves with it in every column. To find out which switch it
-// follows, the slots are set each way the switches can stand, at the state before the instant;
-// put_back() sets them as the run holds them.
+// follows, the slots are set each way the switches can stand, at the state before the instant. Each
+// question leaves them as the run holds them.
 class Followers {
   public:
-    // `before` is every slot the instant changed, its events' too, as it was before.
+    // `before` is every slot the instant changed, its events' too, as it was before. `x` is the
+    // state then, and `x_after` the state the instant left.
     Followers(Integrator &integ, Host &host, const HeldPlan &plan, double t,
-              const std::vector<double> &x, std::vector<HeldFlip> before, Flips flips);
+              const std::vector<double> &x, const std::vector<double> &x_after,
+              std::vector<HeldFlip> before, Flips flips);
 
     // How fast what `turned` tells of moves in every column. Where several switches flip that move
     // apart in one, that is the speed of the switch that turns it, if it is the same one whichever
@@ -59,9 +61,6 @@ class Followers {
                    const std::function<HeldEventRootTau()> &own_crossing,
                    std::vector<int> &at_a_tie);
 
-    // `x` is the state after the instant.
-    void put_back(const std::vector<double> &x);
-
   private:
     void keep(int slot) { kept_.push_back(HeldFlip{slot, host_.branch(slot), true, {}, {}}); }
 
@@ -71,6 +70,11 @@ class Followers {
     void find_rooted();
     // Those of them that stand on another side than their argument gives, with that side.
     std::vector<HeldFlip> rooted_off();
+    // speed_of(), which leaves the slots as the last way of standing set them.
+    std::optional<std::vector<double>> speed_apart(const std::function<bool()> &turned,
+                                                   std::vector<int> &at_a_tie);
+    // Sets the slots as the run holds them.
+    void put_back();
     // Sets every slot as it is with these of the switches flipped.
     void stand(const std::vector<char> &flipped);
     bool turned_with(const std::vector<char> &flipped, const std::function<bool()> &turned) {
@@ -90,6 +94,7 @@ class Followers {
     const HeldPlan &plan_;
     const double t_;
     const std::vector<double> &x_;
+    const std::vector<double> &x_after_;
     const std::vector<HeldFlip> before_;
     const Flips flips_;
     std::vector<HeldFlip> kept_;                              // as the run holds them

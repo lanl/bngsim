@@ -49,9 +49,10 @@ void speed_just_past(const Flips &flips, const RecentEvents &events, double t,
 }
 
 Followers::Followers(Integrator &integ, Host &host, const HeldPlan &plan, double t,
-                     const std::vector<double> &x, std::vector<HeldFlip> before, Flips flips)
-    : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), before_(std::move(before)),
-      flips_(std::move(flips)) {
+                     const std::vector<double> &x, const std::vector<double> &x_after,
+                     std::vector<HeldFlip> before, Flips flips)
+    : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), x_after_(x_after),
+      before_(std::move(before)), flips_(std::move(flips)) {
     for (const HeldFlip &fl : before_)
         keep(fl.slot);
     for (const HeldFlip &fl : flips_.after)
@@ -62,10 +63,18 @@ Followers::Followers(Integrator &integ, Host &host, const HeldPlan &plan, double
         for (const HeldRootSlot &sl : root.slots)
             keep(sl.slot);
     find_rooted();
+    put_back();
 }
 
 std::optional<std::vector<double>> Followers::speed_of(const std::function<bool()> &turned,
                                                        std::vector<int> &at_a_tie) {
+    auto speed = speed_apart(turned, at_a_tie);
+    put_back();
+    return speed;
+}
+
+std::optional<std::vector<double>> Followers::speed_apart(const std::function<bool()> &turned,
+                                                          std::vector<int> &at_a_tie) {
     const std::size_t n = flips_.after.size();
     if (turned_with(std::vector<char>(n, 0), turned) ||
         !turned_with(std::vector<char>(n, 1), turned))
@@ -96,22 +105,23 @@ Followers::speed_of_event(int event, double root_tol,
         const auto ei = static_cast<std::size_t>(event);
         return ei < truths.size() && truths[ei] != 0;
     };
-    std::optional<std::vector<double>> speed = speed_of(fires, at_a_tie);
-    if (!speed.has_value())
-        return speed;
-    stand(std::vector<char>(flips_.after.size(), 0));
-    const HeldEventRootTau own = own_crossing();
-    if (own.away <= std::max(root_tol, kHeldOrderBand * own.sigma_t))
-        for (std::size_t j = 0; j < speed->size(); ++j)
-            if (!taus_agree((*speed)[j], own.tau[j]))
-                add_unique(at_a_tie, static_cast<int>(j));
+    std::optional<std::vector<double>> speed = speed_apart(fires, at_a_tie);
+    if (speed.has_value()) {
+        stand(std::vector<char>(flips_.after.size(), 0));
+        const HeldEventRootTau own = own_crossing();
+        if (own.away <= std::max(root_tol, kHeldOrderBand * own.sigma_t))
+            for (std::size_t j = 0; j < speed->size(); ++j)
+                if (!taus_agree((*speed)[j], own.tau[j]))
+                    add_unique(at_a_tie, static_cast<int>(j));
+    }
+    put_back();
     return speed;
 }
 
-void Followers::put_back(const std::vector<double> &x) {
+void Followers::put_back() {
     host_.row_branches(kept_);
     bool in_rhs = false;
-    host_.update_dependents(t_, x.data(), in_rhs);
+    host_.update_dependents(t_, x_after_.data(), in_rhs);
     integ_.parameters_changed();
 }
 

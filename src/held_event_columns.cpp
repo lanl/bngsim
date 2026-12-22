@@ -87,7 +87,7 @@ void ColumnsBatch::find_followers() {
     add_flips_just_before(sources, loop.last_flips, plan, loop.t0, at.t, root_tol);
     if (sources.empty())
         return;
-    followers.emplace(integ, host, plan, at.t, at.x, slots_moved.before, sources);
+    followers.emplace(integ, host, plan, at.t, at.x, x_after, slots_moved.before, sources);
     for (const std::size_t k : followed) {
         HeldFlip &fl = all.after[k];
         if (auto speed = followers->speed_of(
@@ -151,8 +151,6 @@ void ColumnsBatch::differentiate_fires() {
             first_tau = tau;
         first = false;
     }
-    if (followers.has_value())
-        followers->put_back(x_after);
     std::vector<char> species_moves(un, 0);
     for (std::size_t i = 0; i < un; ++i) {
         bool moves = any_tau_moves && at.f[i] != 0.0;
