@@ -10993,12 +10993,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         model.evaluate_deferred_functions();
 
         // Map scheduled stops and root hits at this instant by event index.
-        std::vector<const HeldEventStop *> sched_by_ev(static_cast<std::size_t>(n_events_),
-                                                       nullptr);
-        for (const HeldEventStop &st : scheduled_stops) {
-            if (st.event_idx >= 0 && st.event_idx < n_events_)
-                sched_by_ev[static_cast<std::size_t>(st.event_idx)] = &st;
-        }
+        const std::vector<const HeldEventStop *> sched_by_ev = stops_by_event(scheduled_stops);
         std::vector<int> root_dir_by_ev(static_cast<std::size_t>(n_events_), 0);
         for (const RootHit &h : root_hits) {
             if (h.event_idx >= 0 && h.event_idx < n_events_)
@@ -12011,14 +12006,31 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // holds there, and a delayed execution it armed is kept. A clock set
     // further off is read as set.
     // Read `again` just past a bend of a clock, as `max(0, S - 2) > 0` is at
-    // S = 2, it turns true as the clock moves on: S has not, though the time has.
+    // S = 2, it turns true as the clock moves on: S has not, though the time has. Not where its
+    // own crossing is still to come: it turns there.
     bool read_scheduled_trigger(int ei, double t, const double *x, bool held, bool again = false) {
         const bool raw = read_trigger_raw(ei, t);
-        if (again && !held && !raw)
+        if (again && !held && !raw && crosses_soon_[static_cast<std::size_t>(ei)] == 0)
             return short_of_taken_crossing(ei, t, x, /*held=*/true);
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
             return raw;
         return held;
+    }
+
+    // Each event's crossing at the instant its trigger is read at, or none; crosses_soon_ says
+    // which have one still to come just past it.
+    std::vector<const HeldEventStop *> stops_by_event(const std::vector<HeldEventStop> &stops) {
+        std::vector<const HeldEventStop *> here(static_cast<std::size_t>(n_events_), nullptr);
+        crosses_soon_.assign(static_cast<std::size_t>(n_events_), 0);
+        for (const HeldEventStop &st : stops) {
+            if (st.event_idx < 0 || st.event_idx >= n_events_)
+                continue;
+            if (st.to_come)
+                crosses_soon_[static_cast<std::size_t>(st.event_idx)] = 1;
+            else
+                here[static_cast<std::size_t>(st.event_idx)] = &st;
+        }
+        return here;
     }
 
     // Whether `t` is the double after the time the triggers were last read at.
@@ -12238,6 +12250,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::vector<double> event_last_fire_time;
     std::vector<int> event_chatter_count;
     long same_instant_batches_ = 0;
+    std::vector<char> crosses_soon_;
     double last_read_at_ = -std::numeric_limits<double>::infinity();
     double before_last_read_at_ = -std::numeric_limits<double>::infinity();
     // Per event, the side of its threshold the last read took for it (0: as read), and what its

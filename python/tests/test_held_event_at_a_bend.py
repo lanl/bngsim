@@ -145,3 +145,16 @@ def test_an_event_whose_fire_is_followed_by_a_replan_fires_once(trigger, x0, rat
         np.testing.assert_allclose(plain, _end(text, "live"), rtol=1e-7)
         with_columns = _run(text, ["k"]).species[-1]
         np.testing.assert_allclose(with_columns, plain, rtol=1e-7)
+
+
+@pytest.mark.parametrize("ahead", ["5e-14", "1e-13", "1e-12", "1e-10"])
+def test_a_clock_that_crosses_just_past_a_switch_fires_its_event_once(ahead):
+    """C reaches its threshold a few roundings after the switch's time. Read again just past the
+    switch, the event waits for that crossing: it was taken there already, and once more."""
+    text = "species X, C, N; X = 1; C = 0; N = 0; k = 0.2\n"
+    text += "w := piecewise(1, time > 5, 0)\nJ: X -> ; k*X*w\nJC: -> C; 1\n"
+    text += f"E: at (C > {5 + float(ahead)!r}): N = N + 1\n"
+    states = np.asarray(_run(text, end=5.2).species)[-1]
+    assert states[2] == 1.0
+    live = np.asarray(_run(text, switches="live", end=5.2).species)[-1]
+    np.testing.assert_allclose(states, live, rtol=1e-8)
