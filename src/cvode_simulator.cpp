@@ -400,25 +400,38 @@ static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N
 // it pays one comparison a call. On main, every silently wrong case of these
 // lay past 1e46 time scales; CVODE fails loudly from about 1e18 of them after
 // a restart, and those inside the gate are left to it.
-static void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                                     double rtol, double atol, const std::vector<double> &atol_v) {
+//
+// The model's time scale where CVODE's next call takes its first step since its
+// (re)init and `tout` is past the gate; 0 where it is not.
+static double scale_a_restart_overreaches(void *cvode_mem, NetworkModel &model, N_Vector y,
+                                          double tout, double rtol, double atol,
+                                          const std::vector<double> &atol_v) {
     sunrealtype tn = 0.0;
     if (CVodeGetCurrentTime(cvode_mem, &tn) != CV_SUCCESS)
-        return;
+        return 0.0;
     const double t = static_cast<double>(tn);
     const double reach = std::max(std::fabs(t), std::fabs(tout));
     if (!(reach > kFarStartFloor))
-        return;
+        return 0.0;
     long steps = 0;
     if (CVodeGetNumSteps(cvode_mem, &steps) != CV_SUCCESS || steps != 0)
-        return;
+        return 0.0;
     // None, or a rate that is not finite, which the run reports itself: left
     // to the run.
     const double scale =
         model_time_scale(model, t, N_VGetArrayPointer(y), static_cast<std::size_t>(N_VGetLength(y)),
                          rtol, atol, atol_v);
-    if (!(scale > 0.0) || !(reach > kFarStartScales * scale))
+    return scale > 0.0 && reach > kFarStartScales * scale ? scale : 0.0;
+}
+
+static void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
+                                     double rtol, double atol, const std::vector<double> &atol_v) {
+    const double scale = scale_a_restart_overreaches(cvode_mem, model, y, tout, rtol, atol, atol_v);
+    if (!(scale > 0.0))
         return;
+    sunrealtype tn = 0.0;
+    CVodeGetCurrentTime(cvode_mem, &tn);
+    const double t = static_cast<double>(tn);
     char text[640];
     std::snprintf(text, sizeof(text),
                   "An ODE run that restarts CVODE at t = %.6g (at an event or a switch on the "
@@ -9715,6 +9728,21 @@ static double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
     return std::sqrt(sum_sq);
 }
 
+// The time a held run with roots to find sizes CVODE's first step after a
+// restart for: `horizon`, its next scheduled stop or its end, and never a row
+// before it, so the rows asked for do not move its steps (contract G6). Past
+// refuse_a_restart_too_far's gate that step would lose the run: it is sized for
+// `target`, the next row, as today's engine sizes its own, and refused where
+// that is past the gate too.
+static double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y,
+                                     double target, double horizon, double rtol, double atol,
+                                     const std::vector<double> &atol_v) {
+    if (!(scale_a_restart_overreaches(cvode_mem, model, y, horizon, rtol, atol, atol_v) > 0.0))
+        return horizon;
+    refuse_a_restart_too_far(cvode_mem, model, y, target, rtol, atol, atol_v);
+    return target;
+}
+
 // CVODES under the held loop's Integrator interface (integrator.hpp), on the
 // warm cache. Settings are the warm cache's, given by prepare_warm; counters
 // are CVODES' own, banked across restarts by reinit_cvode and read by
@@ -9755,6 +9783,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             if (flag != CV_SUCCESS)
                 throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                          std::to_string(stop) + ": flag " + std::to_string(flag));
+            refuse_a_restart_too_far(mem, impl_.model, w_.y, target, w_.rtol, w_.atol, w_.atol_vec);
             sunrealtype t_ret = 0.0;
             flag = CVode(mem, target, w_.y, &t_ret, CV_NORMAL);
             if (flag >= 0)
@@ -9884,8 +9913,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         while (true) {
             if (budget_.active())
                 budget_.check();
+            const double first_tout = held_first_step_target(
+                mem, impl_.model, w_.y, target, cv_tout, w_.rtol, w_.atol, w_.atol_vec);
             sunrealtype t_ret = 0.0;
-            flag = CVode(mem, cv_tout, w_.y, &t_ret, CV_ONE_STEP);
+            flag = CVode(mem, first_tout, w_.y, &t_ret, CV_ONE_STEP);
             if (flag >= 0)
                 refuse_a_clock_past_the_doubles(mem); // issue #1838
             if (flag < 0) {
@@ -25744,8 +25775,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 budget_.check();
             while (rung_ < rungs_.size() && rungs_[rung_] <= t_internal_ + 1e-15)
                 ++rung_;
+            const double first_tout = held_first_step_target(mem_, impl_.model, y_, target, cv_tout,
+                                                             rtol_, atol_, atol_v_);
             sunrealtype t_ret = 0.0;
-            flag = CVode(mem_, cv_tout, y_, &t_ret, CV_ONE_STEP);
+            flag = CVode(mem_, first_tout, y_, &t_ret, CV_ONE_STEP);
             if (flag >= 0)
                 refuse_a_clock_past_the_doubles(mem_);
             if (flag < 0) {

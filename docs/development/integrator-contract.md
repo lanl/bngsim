@@ -490,6 +490,13 @@ marks are on `coincident_sum` and `switch_event`, where two rows sit a double
 apart. AMICI reports every row at the time asked, so it cannot move one: that
 shows a design reporting at the asked time is free of #1799, not that CVODES is.
 
+**One exception, past CVODE's reach.** The held engine sizes CVODES's first step
+after a restart for its next scheduled stop or the end of the run, never for a
+row, so the rows asked for do not move its steps. Where that is more than 1e26 of
+the model's time scales away, CVODES would lose the run on that step (#1943):
+there the first step is sized for the next row, as today's engine sizes every
+one, and the run is refused where the row is that far away too (#2428).
+
 ### G7. One instant, one batch
 
 **Owed.** Everything that happens at one instant is applied as one batch:
