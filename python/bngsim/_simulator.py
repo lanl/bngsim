@@ -6347,9 +6347,10 @@ class Simulator:
         epsilon of the largest, a millionth of what a double resolves beside
         that species. A species that rises and then decays to 0 is held to
         that all the way down, past where its rate is rounding: BIOMD0000000696,
-        its largest species at 6.6e5, held six species to 6.3e-18, and CVODE
-        spent its steps, 36,569 of them, on a state 2.9e-7 off, where the
-        march converges in 2,048 with none of them held under 6.3e-12.
+        its largest species starting at 28,337, held its species at 0 to
+        6.3e-18, and CVODE spent its steps, 36,569 of them, on a state 2.9e-7
+        off, where the march converges in some 2,000 with none of them held
+        under 6.3e-12.
 
         The second solve holds a species that starts at 0 no finer than
         machine epsilon of the largest in ``state``. One that starts above 0
@@ -6384,15 +6385,17 @@ class Simulator:
         where that ends unconverged on a failure of the integrator, once more
         at :meth:`_steady_state_retry_atol`'s (issue #2441).
 
-        Returns the second solve's result where it converges and the first's
+        Returns the second solve's result where it converges at a state the
+        system rests at (:meth:`_steady_state_rests`) and the first's
         otherwise, whether it is the second's, and the steps and right-hand
         side evaluations of the solve not returned, for the caller to count.
 
         A solve that ran to ``max_time`` and had not settled is not made
         again: at coarser tolerances a species under them passes the run test
-        wherever it stands, and a slow model, or one that oscillates, would
-        spend its budget twice. That is the core's rule for calling its
-        closed-form Jacobian off. A solve leaves the model's state as it found
+        wherever it stands, and a slow model would spend its budget twice.
+        That is the core's rule for calling its closed-form Jacobian off (a
+        march that stalls after a restart at a state switch counts as failed
+        there too). A solve leaves the model's state as it found
         it, so both start from ``state``; and a second solve that raises
         leaves the first one's result standing.
         """
@@ -6409,9 +6412,43 @@ class Simulator:
             again = find_steady_state(model._core, opts)
         except RuntimeError:
             return result, False, 0, 0
-        if again.converged:
+        if again.converged and self._steady_state_rests(
+            model, again.concentrations, opts.max_time
+        ):
             return again, True, result.n_steps, result.n_rhs_evals
         return result, False, again.n_steps, again.n_rhs_evals
+
+    #: The most species a second solve's answer is asked its eigenvalues for.
+    _SS_RETRY_RESTS_MAX_SPECIES = 512
+
+    def _steady_state_rests(self, model: Model, state, max_time: float) -> bool:
+        """Whether the system rests at ``state`` by its eigenvalues: no
+        deviation beside it grows by more than :attr:`_SS_ROOT_GROWTH_MAX`, as
+        the exponent, in ``max_time``. Asked of a second solve's answer
+        (:meth:`_find_steady_state`), whose run test holds a species that
+        starts at 0 to machine epsilon of the largest: under that a species
+        passes at a root it leaves. Beside one at 6.6e5, ``W' = k (W + d)
+        (1 - W/s)`` from 0, at a scale of 5e-12, came back at ``-d``, where it
+        grows at ``k``, and a species switched on by ``W > s/2`` came back off.
+
+        ``False`` too where the question cannot be put: more than 512
+        integrated species, a Jacobian with no value at the state, or one that
+        is not finite.
+        """
+        integrated = ~np.asarray(model._core.species_is_fixed, dtype=bool)
+        if int(integrated.sum()) > self._SS_RETRY_RESTS_MAX_SPECIES:
+            return False
+        try:
+            matrix = np.asarray(model.jacobian(state), dtype=float)
+        except (RuntimeError, ValueError):
+            return False
+        matrix = matrix[np.ix_(integrated, integrated)]
+        if not matrix.size:
+            return True
+        if not np.isfinite(matrix).all():
+            return False
+        growth = float(np.linalg.eigvals(matrix).real.max())
+        return growth * float(max_time) <= self._SS_ROOT_GROWTH_MAX
 
     def _run_atol(
         self,
@@ -11486,8 +11523,10 @@ class Simulator:
               than machine epsilon of the largest species, and
               :attr:`SteadyStateResult.atol_retried` says that the answer
               is the second solve's: a species that decays to 0 beside one
-              at 6.6e5 was held to 6.3e-18, under the rounding of its own
-              rate, and CVODE spent its steps there.
+              that starts at 28,337 was held to 6.3e-18, under the rounding
+              of its own rate, and CVODE spent its steps there. The second
+              solve's answer is taken only where no eigenvalue of the
+              Jacobian leaves it within ``max_time``.
               :class:`ExactAtol` holds every species to the number itself.
             - ``"residual"``: ``||f(y)||_2 / n_species < tol``, BNG2.pl's test
               alone, kept for comparisons with ``run_network``. (With a
@@ -16186,7 +16225,8 @@ class SteadyStateResult:
         the default absolute tolerances, a scalar ``atol`` read as a ceiling
         per species, ended on a failure of the integrator, and one that holds
         a species that starts at 0 no finer than machine epsilon of the
-        largest species converged. That floor is then the run test's too, and
+        largest species converged, at a state no eigenvalue of the Jacobian
+        leaves within ``max_time``. That floor is then the run test's too, and
         ``n_steps`` and ``n_rhs_evals`` count both solves, as they do where a
         second solve was made and the first one's result is the one returned.
         A solve that ran to ``max_time`` unsettled is not made again, and a
@@ -16756,8 +16796,7 @@ class SteadyStateResult:
 
     def _count_second_solve(self, retried: bool, steps: int, rhs_evals: int) -> None:
         """Record a second solve at coarser tolerances (issue #2441): whether
-        this result is its answer, and the work of the solve not returned, as
-        the core counts both where it makes a second solve of its own."""
+        this result is its answer, and the work of the solve not returned."""
         self.atol_retried = bool(retried)
         self.n_steps += int(steps)
         self.n_rhs_evals += int(rhs_evals)

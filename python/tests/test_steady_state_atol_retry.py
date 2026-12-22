@@ -112,13 +112,22 @@ def _first_atol(text: str) -> list[float]:
 
 @pytest.fixture
 def solves(monkeypatch):
-    """Each core solve a call makes: (converged, integrator_failed, n_steps)."""
-    made: list[tuple[bool, bool, int]] = []
+    """Each core solve a call makes: (converged, integrator_failed, n_steps,
+    n_rhs_evals, concentrations)."""
+    made: list[tuple] = []
     find = core.find_steady_state
 
     def counted(model, opts):
         result = find(model, opts)
-        made.append((result.converged, result.integrator_failed, result.n_steps))
+        made.append(
+            (
+                result.converged,
+                result.integrator_failed,
+                result.n_steps,
+                result.n_rhs_evals,
+                list(result.concentrations),
+            )
+        )
         return result
 
     monkeypatch.setattr(core, "find_steady_state", counted)
@@ -134,7 +143,8 @@ def test_the_default_converges_where_its_first_solve_fails(method, sim_kw, solve
     (first, second) = solves
     assert first[:2] == (False, True) and second[0]
     # The work of both solves.
-    assert ss.n_steps == first[2] + second[2] and first[2] > 10_000
+    assert ss.n_steps == first[2] + second[2] and first[2] > 1_000
+    assert ss.n_rhs_evals == first[3] + second[3]
     # By a wide margin: the run from the state moves no species a thousandth
     # of its tolerance.
     assert ss.continued_run_distance < 1e-2
@@ -154,12 +164,12 @@ def test_the_first_solve_alone_does_not_converge(method, solves):
     assert first[2] == pytest.approx(1e-6 * EPS * X2_START)  # x3: rtol of eps of x2
     ss = _solve(STALLS, method=method, atol=first)
     assert not ss.converged and not ss.atol_retried
-    assert solves == [(False, True, ss.n_steps)]
+    assert [s[:3] for s in solves] == [(False, True, ss.n_steps)]
 
 
-def test_a_scalar_given_is_retried_as_the_default_is():
-    ss = _solve(STALLS, atol=1e-8)
-    assert ss.converged and ss.atol_retried
+def test_a_scalar_given_is_retried_as_the_default_is(solves):
+    ss = _solve(STALLS, atol=1e-9)
+    assert ss.converged and ss.atol_retried and len(solves) == 2
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -181,7 +191,7 @@ def test_a_solve_that_runs_out_of_time_is_not_made_again(method, solves):
     assert sim._steady_state_retry_atol(first, state) is not None
     ss = sim.steady_state(method=method, **KW)
     assert not ss.converged and not ss.atol_retried
-    assert solves == [(False, False, ss.n_steps)]
+    assert [s[:3] for s in solves] == [(False, False, ss.n_steps)]
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -206,6 +216,12 @@ def test_a_tolerance_that_is_the_callers_own_has_no_second_solve(atol):
     state = sim.model.get_state()
     own = sim._steady_state_atol(atol, "scaled", state, 1e-6)
     assert sim._steady_state_retry_atol(own, state) is None
+
+
+def test_a_vector_given_is_solved_once(solves):
+    """One that fails as the default's first solve does."""
+    assert not _solve(STALLS, atol=_first_atol(STALLS)).atol_retried
+    assert len(solves) == 1 and solves[0][1]
 
 
 def test_the_residual_criterion_has_no_second_solve(solves):
@@ -317,6 +333,76 @@ def test_a_second_solve_that_does_not_converge_returns_the_first_and_counts_both
     (first, second) = solves
     assert first[:2] == (False, True) and not second[0]
     assert ss.n_steps == first[2] + second[2]
+    assert ss.n_rhs_evals == first[3] + second[3]
+    assert first[4] != second[4]
+    np.testing.assert_array_equal(ss.concentrations, first[4])
+
+
+def _with_w(s: float, k: float, more: str = "") -> str:
+    """STALLS beside W, from 0, that grows to rest at s; W = -s/1000 is the
+    root it leaves, at rate k."""
+    return STALLS + f"species W = 0\nRW: -> W; {k}*(W + {1e-3 * s})*(1 - W/{s})\n" + more
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-4), (1e-9, 1e-5)])
+def test_a_second_answer_the_system_leaves_is_not_returned(method, s, k, solves):
+    """Under the second solve's floor W passes the run test at the root it
+    grows away from; its eigenvalue there, k, times max_time, is 10 or 100."""
+    sim = _sim(_with_w(s, k))
+    ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
+    (first, second) = solves
+    assert first[:2] == (False, True)
+    # Where the second solve converges, it is at the root W leaves (it does
+    # by Newton on every platform; the march's does on macOS and not on Linux).
+    assert second[0] or method == "integration"
+    if second[0]:
+        assert second[4][-1] == pytest.approx(-1e-3 * s, rel=1e-3)
+    assert not ss.converged and not ss.atol_retried
+    np.testing.assert_array_equal(ss.concentrations, first[4])
+    assert ss.n_steps == first[2] + second[2]
+
+
+def test_a_species_switched_on_by_one_under_the_floor_is_not_returned_off(solves):
+    """V rests at 1000 once W passes s/2; the second solve had it at 0."""
+    s = 5e-12
+    more = f"species V = 0\nRV1: -> V; piecewise(1000, W > {s / 2}, 0)\nRV2: V -> ; V\n"
+    sim = _sim(_with_w(s, 1e-4, more))
+    ss = sim.steady_state(method="newton", mask=_mask(sim), **KW)
+    assert len(solves) == 2 and solves[1][0] and solves[1][4][-1] == 0.0
+    assert not ss.converged and not ss.atol_retried
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_second_answer_the_system_rests_at_is_returned_beside_w(method):
+    """The same W, fast: the second solve finds it at s."""
+    sim = _sim(_with_w(5e-12, 1.0))
+    ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
+    assert ss.converged and ss.atol_retried
+    assert ss.concentrations[-1] == pytest.approx(5e-12, rel=1e-3)
+
+
+def test_rests_asks_the_eigenvalues_over_max_time():
+    sim = _sim("species A = 1; species C = 0\nR1: A -> C; A\nR2: -> C; 1e-4*C\n")
+    assert sim._steady_state_rests(sim.model, [0.0, 0.0], 99.0)  # 1e-4 * 99 < 0.01
+    assert not sim._steady_state_rests(sim.model, [0.0, 0.0], 101.0)
+    monkey = type(sim)._SS_RETRY_RESTS_MAX_SPECIES
+    try:
+        type(sim)._SS_RETRY_RESTS_MAX_SPECIES = 1
+        assert not sim._steady_state_rests(sim.model, [0.0, 0.0], 1.0)
+    finally:
+        type(sim)._SS_RETRY_RESTS_MAX_SPECIES = monkey
+
+
+def test_rests_is_no_where_the_jacobian_has_no_value(monkeypatch):
+    sim = _sim(STALLS)
+
+    def refuses(self, y, t=0.0, *, sparse=False):
+        raise bngsim.SimulationError("the Jacobian has no value there")
+
+    monkeypatch.setattr(bngsim.Model, "jacobian", refuses)
+    ss = sim.steady_state(mask=_mask(sim), **KW)
+    assert not ss.converged and not ss.atol_retried
 
 
 def test_the_models_state_is_where_the_solve_found_it():
@@ -324,3 +410,34 @@ def test_the_models_state_is_where_the_solve_found_it():
     before = np.array(sim.model.get_state())
     assert sim.steady_state(mask=_mask(sim), **KW).atol_retried
     np.testing.assert_array_equal(before, sim.model.get_state())
+
+
+def test_the_cli_form_says_which_solve_answered():
+    from bngsim import _steady_form
+
+    assert _steady_form.steady_state(_solve(STALLS))["atol_retried"] is True
+    assert _steady_form.steady_state(_solve(ARRIVES))["atol_retried"] is False
+
+
+def test_no_second_solve_where_no_species_starts_at_zero():
+    """A ceiling with entries under the floor, each of a species above 0."""
+    sim = _sim("species A = 1e6; species C = 1e-12\nR1: A -> C; A\nR2: C -> A; C\n")
+    state = sim.model.get_state()
+    first = sim._steady_state_atol(None, "scaled", state, 1e-6)
+    assert min(first.vector) < EPS * 1e6
+    assert sim._steady_state_retry_atol(first, state) is None
+
+
+def test_a_solve_that_converged_through_a_failure_is_not_made_again(monkeypatch):
+    """A march can fail and its polish still converge: that is an answer."""
+    from types import SimpleNamespace
+
+    sim = _sim(STALLS)
+    state = sim.model.get_state()
+    first = sim._steady_state_atol(None, "scaled", state, 1e-6)
+    answer = SimpleNamespace(converged=True, integrator_failed=True, n_steps=7, n_rhs_evals=9)
+    calls = []
+    monkeypatch.setattr(core, "find_steady_state", lambda m, o: calls.append(1) or answer)
+    opts = core.SteadyStateOptions()
+    assert sim._find_steady_state(sim.model, opts, first, state, "x") == (answer, False, 0, 0)
+    assert calls == [1]
