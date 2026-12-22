@@ -37,6 +37,7 @@ locked design.
 ```bash
 python benchmarks/perf_ab.py                               # origin/main vs HEAD
 python benchmarks/perf_ab.py --candidate python:.venv/bin/python   # uncommitted work
+python benchmarks/perf_ab.py --workloads held,held_sens    # the held engine
 ```
 
 A wall-clock A/B of two builds on this machine: each side is a git ref (a wheel is
@@ -49,6 +50,11 @@ if anything is flagged. It also compares solver work counters: a slowdown with
 identical counters is a constant-factor change the nightly parity workflow
 (`.github/workflows/nightly-parity.yml`, which watches the counters) cannot see.
 Leave the machine idle while it runs.
+
+The `held` and `held_sens` workloads time `Simulator(model, switches="held")`, plain
+and with sensitivities, on the 13 models of `_dev/suite_held.json`: BioModels with
+switches and events, and four small models written for it (`models/net/held/` and
+`models/sbml/held/`). A change to the held engine or its planner runs them.
 
 ### Sharding a regen across machines
 

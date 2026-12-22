@@ -151,8 +151,9 @@ struct Fire {
     std::optional<double> priority;      ///< empty where the event states none
     std::size_t place = 0;               ///< its place in the batch's execution order, from 0
     bool reads_trigger_time = true;      ///< useValuesFromTriggerTime
-    std::optional<std::size_t> armed_by; ///< the place of the fire that armed it; empty if
-                                         ///< it was armed before the batch
+    std::optional<std::size_t> armed_by; ///< the place of the fire that armed it, or of a later
+                                         ///< one its values waited for (a compartment's size
+                                         ///< jump); empty if they were read before the batch
     bool canceled = false;               ///< the fire just before it made its trigger false
 };
 

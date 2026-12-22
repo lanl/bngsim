@@ -13,20 +13,22 @@ interleaved order.
     python benchmarks/perf_ab.py --baseline v0.16.0 --candidate HEAD
     python benchmarks/perf_ab.py --candidate python:.venv/bin/python   # uncommitted work
     python benchmarks/perf_ab.py --quick                      # models up to 150 species
+    python benchmarks/perf_ab.py --workloads held,held_sens   # the held engine
 
 A side is a git ref (a wheel is built from that commit in a throwaway worktree,
 once, and installed into its own venv under the cache directory) or
 ``python:<interpreter>`` (an environment that already has bngsim, e.g. the dev
 venv with an editable build of uncommitted changes).
 
-Every measurement is a fresh subprocess: load the ``.net``, build the Simulator,
+Every measurement is a fresh subprocess: load the model, build the Simulator,
 one cold run, then warm runs (``model.reset()`` between them). The workloads are
 ``ode`` (the default backend, which compiles every model since #2167),
 ``interpreted`` (``codegen=False``: ExprTk evaluates the right-hand side),
-``codegen`` (``codegen=True``) and ``sens`` (``codegen=True`` with sensitivities). The first repeat of
-every (model, workload, side) is a discarded warmup that also fills that side's
-codegen cache. Sides alternate order every repeat, so drift in machine speed hits
-both equally.
+``codegen`` (``codegen=True``), ``sens`` (``codegen=True`` with sensitivities), and
+``held`` and ``held_sens`` (``switches="held"``, plain and with sensitivities, on a
+set of models of its own). The first repeat of every (model, workload, side) is a
+discarded warmup that also fills that side's codegen cache. Sides alternate order
+every repeat, so drift in machine speed hits both equally.
 
 Per model and metric the result is the ratio of medians (candidate / baseline)
 with a bootstrap 95 % interval over repeats; a model is flagged SLOWER when the
@@ -39,7 +41,8 @@ Leave the machine idle while it runs. Results go to ``--out`` (default: a
 timestamped directory under the cache) as ``results.json`` and ``summary.md``.
 
 Models: ``benchmarks/_dev/suite_ode.json`` -- 28 committed BNG networks, 2 to 3,744
-species, with their horizons.
+species, with their horizons; and for the held workloads
+``benchmarks/_dev/suite_held.json`` -- 13 committed models with switches or events.
 """
 
 from __future__ import annotations
@@ -62,9 +65,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 SUITE = HERE / "_dev" / "suite_ode.json"
+HELD_SUITE = HERE / "_dev" / "suite_held.json"
 CACHE = Path(os.environ.get("BNGSIM_PERF_AB_CACHE", Path.home() / ".cache" / "bngsim" / "perf-ab"))
 
-WORKLOADS = ("ode", "interpreted", "codegen", "sens")
+WORKLOADS = ("ode", "interpreted", "codegen", "sens", "held", "held_sens")
 METRICS = ("load_sec", "setup_sec", "cold_sec", "warm_sec")
 WORK_KEYS = ("n_steps", "n_rhs_evals", "n_jac_evals")
 
@@ -76,7 +80,8 @@ import bngsim
 
 spec = json.loads(sys.argv[1])
 t0 = time.perf_counter()
-model = bngsim.Model.from_net(spec["net"])
+load = bngsim.Model.from_net if spec["model"].endswith(".net") else bngsim.Model.from_sbml
+model = load(spec["model"])
 load_sec = time.perf_counter() - t0
 
 kw = {"method": "ode"}
@@ -86,6 +91,10 @@ if spec["workload"] == "interpreted":
     kw["codegen"] = False
 if spec["workload"] == "sens":
     kw["sensitivity_params"] = list(model.param_names)[: spec["n_sens"]]
+if spec["workload"] in ("held", "held_sens"):
+    kw["switches"] = "held"
+if spec["workload"] == "held_sens":
+    kw["sensitivity_params"] = list(model.primary_param_names)[: spec["n_sens"]]
 t0 = time.perf_counter()
 sim = bngsim.Simulator(model, **kw)
 setup_sec = time.perf_counter() - t0
@@ -290,8 +299,14 @@ def measure(side: dict, spec: dict, timeout: float) -> dict:
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def select_models(args) -> list[dict]:
-    models = json.loads(SUITE.read_text())["models"]
+def select_models(args, workload: str = "ode") -> list[dict]:
+    """The models ``workload`` runs, of those ``args`` asks for."""
+    held = workload.startswith("held")
+    models = json.loads((HELD_SUITE if held else SUITE).read_text())["models"]
+    if workload == "sens":
+        models = [m for m in models if m["species"] <= 400]
+    if workload == "held_sens":
+        models = [m for m in models if m["sens"]]
     if args.models:
         want = {m.strip() for m in args.models.split(",") if m.strip()}
         models = [m for m in models if m["name"] in want]
@@ -367,7 +382,9 @@ def main(argv=None) -> int:
         "--workloads", default="ode,codegen", help=f"comma list of {','.join(WORKLOADS)}"
     )
     ap.add_argument(
-        "--models", default="", help="comma list of suite_ode.json names (default all)"
+        "--models",
+        default="",
+        help="comma list of names in suite_ode.json or suite_held.json (default all)",
     )
     ap.add_argument("--max-species", type=int, default=0, help="skip models larger than this")
     ap.add_argument(
@@ -398,9 +415,11 @@ def main(argv=None) -> int:
     bad = set(workloads) - set(WORKLOADS)
     if bad:
         ap.error(f"unknown workload(s): {sorted(bad)}")
-    models = select_models(args)
-    if not models:
+    cases = [(m, w) for w in workloads for m in select_models(args, w)]
+    if not cases:
         ap.error("no models selected")
+    for w in sorted(set(workloads) - {w for _, w in cases}):
+        print(f"nothing to time for {w}: none of its models is selected", flush=True)
 
     print("preparing the two sides", flush=True)
     sides = [resolve_side(args.baseline, args.python), resolve_side(args.candidate, args.python)]
@@ -430,7 +449,6 @@ def main(argv=None) -> int:
             flush=True,
         )
 
-    cases = [(m, w) for m in models for w in workloads if not (w == "sens" and m["species"] > 400)]
     raw: dict[tuple, dict] = {}
     total = len(cases) * (args.repeats + 1) * 2
     done = 0
@@ -439,7 +457,7 @@ def main(argv=None) -> int:
             order = (0, 1) if rep % 2 == 0 else (1, 0)
             for i in order:
                 spec = {
-                    "net": str(HERE / m["net_file"]),
+                    "model": str(HERE / (m.get("model_file") or m["net_file"])),
                     "t_end": float(m["t_end"]),
                     "n_steps": int(m["n_steps"]),
                     "workload": w,

@@ -362,6 +362,7 @@ def _strip_zero_arg_calls(expr: str, scalar_names: frozenset[str]) -> str:
 
 _LOG2_TOKEN = re.compile(r"(?<![A-Za-z0-9_])log2\s*\(")
 _LOG1P_TOKEN = re.compile(r"(?<![A-Za-z0-9_])log1p\s*\(")
+_RINT_TOKEN = re.compile(r"(?<![A-Za-z0-9_.])rint\s*\(")
 
 
 def _rewrite_unary_call(expr: str, token: re.Pattern, build: Callable[[str], str]) -> str:
@@ -486,6 +487,10 @@ def _normalize_exprtk(expr: str, scalar_names: frozenset[str]) -> str:
     #     _LOG_TOKEN, so order is for clarity, not correctness).
     out = _rewrite_unary_call(out, _LOG2_TOKEN, lambda a: f"(ln({a}) / ln(2))")
     out = _rewrite_unary_call(out, _LOG1P_TOKEN, lambda a: f"ln(1 + ({a}))")
+    # 1c) rint(x) is floor(x + 0.5): BNG2.pl's rounding, and the engine's
+    #     (bngsim::expr_compat::rint), not C's round-half-to-even. floor is a
+    #     MathML primitive, so the sum is the same doubles in every reader.
+    out = _rewrite_unary_call(out, _RINT_TOKEN, lambda a: f"floor(({a}) + 0.5)")
     # 2) protect log10(, then ExprTk log( (natural) → ln(
     out = re.sub(r"(?<![A-Za-z0-9_])log10\s*\(", "__LOG10__(", out)
     out = _LOG_TOKEN.sub("ln(", out)
@@ -529,18 +534,61 @@ def _walk_restore_symbols(node: Any) -> None:
         _walk_restore_symbols(node.getChild(i))
 
 
-def _assert_supported_calls(normalized: str, *, where: str) -> None:
-    """Raise on any function call outside the supported set (fail-loud)."""
+def _unsupported_calls(normalized: str) -> list[str]:
+    """The function calls in a normalized expression that have no MathML form."""
     # A BNGL constant given an argument (``_pi(2)``) is by now its sentinel;
-    # the message names what the model says.
+    # the name returned is the one the model says.
     spelled = {_PI_SENTINEL: "_pi", _E_SENTINEL: "_e"}
-    bad = sorted(
+    return sorted(
         {
             spelled.get(name, name)
             for name in _CALL_TOKEN.findall(normalized)
             if name not in _EXPRTK_SUPPORTED_CALLS
         }
     )
+
+
+def _value_only_parameters(
+    params: list[dict[str, Any]], scalar_names: frozenset[str]
+) -> dict[str, list[str]]:
+    """The derived parameters a lenient conversion writes as a value with no
+    expression, each with the calls that have no MathML form.
+
+    A derived parameter (BNG2.pl's ``# ConstantExpression``) is evaluated once,
+    when the model is built, from other parameters, so its value is a number
+    whatever its expression calls: ``mratio(a, b, z)``, a ratio of confluent
+    hypergeometric functions, has no MathML, and the number it gave is still the
+    parameter. What a document holding only that number lacks is the
+    ``<initialAssignment>`` that recomputes it: a reader who changes a
+    parameter the expression reads keeps the old value, while a dependent that
+    kept its own expression moves. :func:`sbml_capability_report` therefore
+    lists such a parameter as lossy: refused under ``strict=True``, written as
+    its value under ``strict=False``.
+
+    Only a call of a function counts. A model symbol before a bracket
+    (``a(b+1)``, which the engine reads as a product) is not one, and is refused
+    where it stands, as is a function or a rate law that makes such a call."""
+    out: dict[str, list[str]] = {}
+    for p in params:
+        text = p.get("expression") or ""
+        if p.get("is_const", True):
+            continue
+        # Nearly every expression calls nothing, or only what MathML has: the
+        # normalized text is read only for one that names something else.
+        if all(
+            name in _EXPRTK_SUPPORTED_CALLS or name in scalar_names
+            for name in _CALL_TOKEN.findall(text)
+        ):
+            continue
+        bad = _unsupported_calls(_normalize_exprtk(text, scalar_names))
+        if bad and not any(name in scalar_names for name in bad):
+            out[p["name"]] = bad
+    return out
+
+
+def _assert_supported_calls(normalized: str, *, where: str) -> None:
+    """Raise on any function call outside the supported set (fail-loud)."""
+    bad = _unsupported_calls(normalized)
     if bad:
         joined = ", ".join(repr(b) for b in bad)
         hint = ""
@@ -724,6 +772,15 @@ def _time_varying_ar_volumes(model: Model, data: dict[str, Any]) -> list[str]:
     )
 
 
+def _scalar_names(data: dict[str, Any]) -> frozenset[str]:
+    """The model symbols an expression may write as a zero-argument call."""
+    return frozenset(
+        {p["name"] for p in data["parameters"]}
+        | {o["name"] for o in data["observables"]}
+        | {f["name"] for f in _dedup_functions(data["functions"])}
+    )
+
+
 def sbml_capability_report(model: Model) -> dict[str, list[str]]:
     """Inspect a model for constructs the SBML network channel cannot carry.
 
@@ -731,8 +788,10 @@ def sbml_capability_report(model: Model) -> dict[str, list[str]]:
     ``dropped`` is non-fatal (events — they belong to a SED-ML protocol
     sidecar); ``lossy`` is fatal under ``strict=True``: a compartment volume that
     moves in time (rate-rule-driven, event-resized, or a *time-varying*
-    assignment-rule expression), ``tfun`` table-function calls, and the rare
-    cross-compartment uniform-propensity reaction. *Static* non-unit volumes are
+    assignment-rule expression), ``tfun`` table-function calls, a derived
+    parameter whose expression calls a function with no MathML form (written as
+    its value alone when lenient), and the rare cross-compartment
+    uniform-propensity reaction. *Static* non-unit volumes are
     **not** lossy — including constant assignment-rule compartment volumes (the
     PBPK ``bodyweight · fraction`` case): the writer scales each kinetic law by
     its reaction's compartment volume so both the dynamics and the static
@@ -756,6 +815,16 @@ def sbml_capability_report(model: Model) -> dict[str, list[str]]:
         dropped.append(
             f"{n_events} event(s) — events define the simulation protocol, not "
             "the network channel; emit them as a SED-ML sidecar instead"
+        )
+
+    value_only = _value_only_parameters(data["parameters"], _scalar_names(data))
+    if value_only:
+        calls = sorted({c for bad in value_only.values() for c in bad})
+        lossy.append(
+            f"{len(value_only)} derived parameter(s) (e.g. {_eg(sorted(value_only))}) "
+            f"call {_eg(calls)}, which has no MathML form; each can only be written "
+            "as the value it has, without its expression, and then no longer follows "
+            "a parameter that expression reads when a reader of the SBML changes one"
         )
 
     # Time-varying / rule-driven compartment volumes. Static non-unit volumes
@@ -1029,6 +1098,10 @@ def write_sbml(
     # forward-sensitivity engine correctly reports d(anything)/dp = 0 for it. The
     # RHS-identity gates cannot see that loss: they evaluate at the nominal point,
     # where the frozen constant and the expression agree exactly.
+    # One that calls a function with no MathML form is written as its value
+    # alone (:func:`_value_only_parameters`); the capability policy above has
+    # refused it under strict and warned otherwise.
+    value_only = _value_only_parameters(params, scalar_names)
     for p, sid in param_emit:
         pp = m.createParameter()
         _check(pp.setId(sid), "parameter id")
@@ -1037,7 +1110,7 @@ def write_sbml(
             pp.setName(disp)
         _check(pp.setConstant(True), "parameter constant")
         _check(pp.setValue(float(p["value"])), "parameter value")
-        if not p.get("is_const", True):
+        if not p.get("is_const", True) and p["name"] not in value_only:
             ast = _exprtk_to_ast(
                 p["expression"],
                 where=f"derived parameter {p['name']!r}",

@@ -9,9 +9,10 @@ summary: "For contributors: what bngsim's ODE integrator owes at a rate-law swit
 against this record, and phase 3's children are filed once it merges. Its
 decisions were taken by the maintainer, each as proposed: D1 to D13 on
 2026-11-29, D8 after a count of the corpora, D15 and D16 on 2026-11-30, as
-#2046 built the cases for the last gaps, and D14 on 2026-12-04, as #2071 built
-its cases. They are listed at the end with the options not taken. A guarantee
-that rests on one names it.
+#2046 built the cases for the last gaps, D14 on 2026-12-04, as #2071 built
+its cases, and D17 on 2026-12-21, as #2428 cleaned up the held engine. They are
+listed at the end with the options not taken. A guarantee that rests on one
+names it.
 
 This page states what the integrator owes. It does not describe what the engine
 does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
@@ -246,7 +247,9 @@ condition holds on just after it, whatever the condition as written gives at
 that double. For `time() > c` the instant is c itself; for `3*time() > c` it is
 the double c/3 rounds to. `τ` is the exact derivative of `T(p)`: no root search,
 and no root tolerance. A narrow pulse on time is never stepped over. A `floor`
-or `%` of time steps its branch at each integer its argument passes.
+or `%` of time steps its branch at each integer its argument passes. An event
+whose trigger is strict, as `time > 5` is, fires at the next double after its
+crossing, not on it (D17).
 
 The stops the engine places today at the middle of a smooth narrow pulse (#1286)
 are scheduled stops too, though no branch flips there.
@@ -490,6 +493,14 @@ marks are on `coincident_sum` and `switch_event`, where two rows sit a double
 apart. AMICI reports every row at the time asked, so it cannot move one: that
 shows a design reporting at the asked time is free of #1799, not that CVODES is.
 
+**One exception, past CVODE's reach.** The held engine sizes CVODES's first step
+after a restart for its next scheduled stop or the end of the run, never for a
+row, so in a run with state switches to find, the rows asked for do not move its
+steps. Where that is more than 1e26 of the model's time scales away, CVODES would
+lose the run on that step (#1943): there the first step is sized for the next
+row, as today's engine sizes every one, and the run is refused where the row is
+that far away too (#2428).
+
 ### G7. One instant, one batch
 
 **Owed.** Everything that happens at one instant is applied as one batch:
@@ -506,16 +517,17 @@ shows a design reporting at the asked time is free of #1799, not that CVODES is.
    run's seeded generator, each assignment reading the state its
    `useValuesFromTriggerTime` names ([Forward-sensitivity
    terms](sensitivity-terms.md) §4).
-4. **Read again every state switch whose inputs the events changed**, the ones
-   flipped in step 2 included, at the state the events left: a switch whose
-   state is off its surface takes the branch its condition gives, and one on its
-   surface the branch G9's rule gives. An event can move the state across a
-   surface with no root (`event_cross_switch`), or back across one just
-   crossed. A time switch, and a clock switch under D7, is not read again: its
-   branch follows its schedule (G2). Where an event changed a value it reads,
-   the schedule is worked out again and the branch set to what it gives just
-   after this instant: an event that lowers c below the time in `time() > c`
-   flips it now.
+4. **Read again every state switch whose inputs the events or another switch's
+   flip changed**, as `floor((time() % 24)/6)`'s argument falls to 0 where
+   `time() % 24` starts again, the ones flipped in step 2 included, at the state
+   the events left: a switch whose state is off its surface takes the branch its
+   condition gives, and one on its surface the branch G9's rule gives. An event
+   can move the state across a surface with no root (`event_cross_switch`), or
+   back across one just crossed. A time switch, and a clock switch under D7, is
+   not read again: its branch follows its schedule (G2). Where an event changed
+   a value it reads, the schedule is worked out again and the branch set to what
+   it gives just after this instant: an event that lowers c below the time in
+   `time() > c` flips it now.
 5. **Repeat 3 and 4** while the batch makes another trigger true (a cascade),
    within the events' own guards (G10).
 6. **Jump the columns once**, by the composition of the batch's events and flips
@@ -1030,8 +1042,9 @@ double apart, the triangles' corners and a crossing that lands on an output time
 
 ## Decisions
 
-The maintainer took D1 to D13 on 2026-11-29, D15 and D16 on 2026-11-30 and D14
-on 2026-12-04, each as proposed, and D8 as (b) once the corpora were counted.
+The maintainer took D1 to D13 on 2026-11-29, D15 and D16 on 2026-11-30, D14 on
+2026-12-04 and D17 on 2026-12-21, each as proposed, and D8 as (b) once the
+corpora were counted.
 The options not taken stay listed with each, and why.
 
 **D1. What a row exactly on a crossing reports** (G6). At a row on a jump whose
@@ -1431,6 +1444,43 @@ across, so it picks none. Options:
 *Decided: (a).* The model's answer is not unique, and (b)'s answer would turn on
 the order in which the switches were declared. Its case is `joint_corner`
 (#2046).
+
+**D17. When an event with a strict trigger on time fires** (G2, G7). `time > 5`
+is false at 5 and true at every later time, so no first instant makes it true.
+Doubles have one, 5.000000000000001, the next after 5. The same holds of a
+trigger on a counter clock (D7). Options:
+- (a) the event fires at the next double after its crossing. Where the threshold
+  is itself a double, as 5 is, that is the first at which the trigger as written
+  is true. `3*time > 1` fires at 0.33333333333333337, where `3*time` still rounds
+  to 1;
+- (b) it fires on its crossing, at 5, as `time >= 5` does.
+
+*Decided: (a).* An event then acts from the first double past its crossing, as a
+switch reads at a row (D1). So:
+- a row at 5 reads the state before the event, and a run that ends at 5 ends
+  without it; with `time >= 5` both have it;
+- `>=` and `>` at one threshold are two events in that order, whatever their
+  priorities;
+- `T0 = time` in the event's assignments sets T0 to 5.000000000000001;
+- a delay counts from there: `at 2 after (time > 10)` executes at
+  12.000000000000002, after a row at 12, while `at 3 after (time > 5)`'s sum
+  rounds to 8, and a row at 8 has it.
+
+Today's engine reads the same at a row at 5. It stops some tens of doubles past a
+crossing on `time`, though, at 5.000000000000056 for this one, and its `T0` and
+its delays count from there, so its row at 8 is without the delayed event.
+
+(b) was built and measured (#2428). It moved 149 of the 1,437 runs in the held
+engine's tests, about 117 of them by 1e-11 or less, and three of the
+discontinuity suite's 21,514, by 2e-15 at most. The larger moves are the ones
+listed above, a dose that appears a row earlier among them. BIOMD0000000408
+moved by up to 1.4%, and seven tests failed. Nor would (b) have made the engine
+simpler. Under (a) the event and a switch that turns on the same crossing are two
+instants (D2), and the engine checks whether a column can part them
+(#2376). Under (b) they are one, and the same check decides whether that column
+has a derivative there (D12).
+
+`test_held_event_trigger_instants.py` holds (a), on both engines.
 
 ## What no case checks yet
 
