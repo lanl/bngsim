@@ -682,7 +682,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
 and nothing else, so that CVODES and IDAS can both sit under it. Today
-`CvodesIntegrator`, in `src/cvode_simulator.cpp`, puts CVODES there.
+`CvodesIntegrator`, in `src/held_integrators.hpp`, puts CVODES there.
 
 | call | what it does |
 |---|---|
@@ -778,6 +778,20 @@ message's length and a clock's cadence, not decisions about a result.
 singles out, not a tolerance.
 
 ## Changing it
+
+The plan is worked out in Python, and the run is C++:
+
+| file | what it holds |
+|---|---|
+| `python/bngsim/_held_engine.py`, `_held.py`, `_held_replan.py` | the plan and its refusals, and the replans during a run |
+| `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, its types and the interface it asks the model through |
+| `src/integrator.hpp` | the interface it steps the solver through |
+| `src/held_integrators.hpp` | CVODES behind that interface, in a plain run and with sensitivity columns |
+| `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
+| `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
+| `src/held_hosts.hpp` | the model behind `held::run`'s questions |
+| `src/held_run.cpp` | sets CVODES up for a run and hands it to `held::run` |
+| `src/cvode_impl.hpp` | what these files share with the default engine in `src/cvode_simulator.cpp` |
 
 No function of the held engine may be longer than 100 lines of code, not counting
 blank lines and comments (#2428). `python scripts/held_function_sizes.py` lists the

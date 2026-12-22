@@ -21,13 +21,18 @@ while it re-raises any other ``SensitivityUnsupportedError`` at once.
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 from pathlib import Path
 
 import bngsim
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[2] / "src" / "cvode_simulator.cpp"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _solver_sources import solver_source  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # X = Y = t, so X^2 > c leaves c = 0 at second order: no first-order motion.
 FLAT_START = (
@@ -181,7 +186,7 @@ def test_the_refusals_reached_whatever_columns_are_asked_are_thrown_typed():
     SensitivityRefusedForParameters instead, whatever its message says to do:
     compute_all_sensitivities' per-column retry can run the other columns, and
     says which ones do."""
-    source = SOURCE.read_text()
+    source = solver_source(ROOT)
     typed = {**TYPED, **TYPED_BEFORE}
     for fragment in typed:
         assert source.count(fragment) == 1, fragment
@@ -402,7 +407,7 @@ def _refusal_thrown_as(source: str, at: int) -> str:
 def test_every_refusal_the_run_reaches_has_a_type():
     """Issue #1435: each refusal the solver's source builds as "Forward
     sensitivity: ..." is thrown typed, so no caller reads its text."""
-    source = SOURCE.read_text()
+    source = solver_source(ROOT)
     starts = [m.start() for m in re.finditer(r'"Forward sensitivity: ', source)]
     assert len(starts) >= 45
     for fragment in UNTYPED:
@@ -421,7 +426,7 @@ def test_every_refusal_the_run_reaches_has_a_type():
             }
         )
         if kind not in want:
-            wrong.append((source.count("\n", 0, at) + 1, kind))
+            wrong.append((source[at : at + 90], kind))
     assert not wrong, wrong
     thrown = re.findall(r"throw (?:bngsim::)?SensitivityRefusedForParameters\(", source)
     assert len(thrown) == REFUSED_FOR_PARAMETERS

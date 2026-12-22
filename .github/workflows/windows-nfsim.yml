@@ -43,6 +43,10 @@ on:
     branches: [main]
     paths: &nfsim_paths
       - "src/nfsim_simulator.cpp"
+      # Issue #2428 — cvode_simulator.cpp's shared declarations, and the held
+      # engine's files, most of which came out of it.
+      - "src/cvode_impl.hpp"
+      - "src/held_*"
       - "src/cvode_simulator.cpp"
       - "include/bngsim/platform_compat.hpp"
       - "third_party/nfsim/**"

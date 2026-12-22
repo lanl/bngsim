@@ -67,7 +67,8 @@ def test_the_count_sees_the_whole_engine(functions):
         by_file[f.file] = by_file.get(f.file, 0) + 1
     assert set(by_file) >= {
         "src/held_engine.cpp",
-        "src/cvode_simulator.cpp",
+        "src/held_events.hpp",
+        "src/held_integrators.hpp",
         "python/bngsim/_held_engine.py",
         "python/bngsim/_held_replan.py",
     }
@@ -206,32 +207,28 @@ def test_held_code_in_a_file_with_another_name_has_to_be_listed(tmp_path, file, 
 
 
 def test_a_function_named_after_the_engine_is_counted_in_any_file(tmp_path):
-    """As is one in a listed part of a file, whatever its name and what stands over it."""
+    """As is one in a file of the engine, whatever its name."""
     long = f"int held_more(int x) {{\n{_body(sizes.LIMIT + 1)}}}\n"
     root = _checkout_with(tmp_path, "src/elsewhere.cpp", long)
     assert "elsewhere.cpp:1: held_more has 101 lines" in "".join(
         sizes.problems(sizes.held_functions(root), sizes.OVER_THE_LIMIT)
     )
-    file = root / "src" / "cvode_simulator.cpp"
-    heading = "// ─── A frame that keeps another switch's singular power (issue #2054)"
-    lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
-    (at,) = [i for i, line in enumerate(lines) if line.startswith(heading)]
+    file = root / "src" / "held_run.cpp"
     helper = f"int helper(int x) {{\n{_body(5)}}}\n"
     other = long.replace("held_more", "other")
-    lines.insert(at + 1, helper + other)
-    file.write_text("".join(lines), encoding="utf-8")
+    file.write_text(helper + other + file.read_text(encoding="utf-8"), encoding="utf-8")
     counted = {f.name: f.code for f in sizes.held_functions(root)}
     assert counted["helper"] == 5 and counted["other"] == sizes.LIMIT + 1
     frame = "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power"
-    assert counted[frame] == sizes.OVER_THE_LIMIT["src/cvode_simulator.cpp"][frame]
+    assert counted[frame] == sizes.OVER_THE_LIMIT["src/held_run.cpp"][frame]
 
 
 def _checkout_with(tmp_path: Path, file: str, extra: str) -> Path:
     """A copy of the engine's files, with ``extra`` written at the end of ``file``."""
     (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
-    if file not in (*sizes.HELD_FILES, *sizes.HELD_PARTS, ""):
+    if file not in sizes.HELD_FILES:
         (tmp_path / file).write_text(extra, encoding="utf-8")
-    for name in (*sizes.HELD_FILES, *sizes.HELD_PARTS):
+    for name in sizes.HELD_FILES:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         text = (ROOT / name).read_text(encoding="utf-8")
@@ -379,11 +376,3 @@ def test_what_a_brace_opens():
 def test_a_file_that_does_not_match_up_is_an_error(source):
     with pytest.raises(sizes.UnreadableSource):
         sizes.cpp_functions(source, "a.cpp")
-
-
-def test_a_held_part_that_lost_its_heading_is_an_error(tmp_path, monkeypatch):
-    root = _checkout_with(tmp_path, "", "")
-    (file, parts), *_ = sizes.HELD_PARTS.items()
-    monkeypatch.setattr(sizes, "HELD_PARTS", {file: (*parts, ("// no such heading", "}"))})
-    with pytest.raises(sizes.UnreadableSource, match="needs exactly one"):
-        sizes.held_functions(root)

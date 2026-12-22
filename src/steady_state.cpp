@@ -1227,7 +1227,7 @@ static const char *ss_linear_solver_name(NetworkModel &model, const SteadyStateR
 // frames (issue #589): park the first one on the user data and return -1, the
 // unrecoverable-failure code of both CVODE and KINSOL. rethrow_ss_callback_error
 // raises it once the solver call returns. The steady-state twin of
-// guard_cvode_callback in src/cvode_simulator.cpp.
+// guard_cvode_callback in src/cvode_impl.hpp.
 template <class Data, class Body> static int guard_ss_callback(void *ud, Body &&body) noexcept {
     try {
         return body();

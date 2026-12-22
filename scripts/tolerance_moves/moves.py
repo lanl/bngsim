@@ -843,6 +843,7 @@ def export(state: State, out: Path, commit: str, platform: str, files: list[str]
             by_file[f] = by_file.get(f, 0) + 1
         consts[key] = {
             "shipped": m["default"],
+            "file": m.get("file"),
             "line": m["line"],
             "readers": sorted(by_file.items()),
             "most_read_by": [ix(n) for n in top],

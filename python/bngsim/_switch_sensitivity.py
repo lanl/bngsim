@@ -12759,13 +12759,13 @@ def _clocks_moved(
 
 
 # The core reads a crossing by nudging its clock this many ulp either side of
-# the threshold (``kSwitchInstantUlps`` in cvode_simulator.cpp), and treats two
+# the threshold (``kSwitchInstantUlps`` in cvode_impl.hpp), and treats two
 # times within that reach as one instant.
 _INSTANT_ULPS = 64.0
 
 
 # The least time scale the instants of a run with no sensitivity columns are
-# measured on (``kPlainInstantFloor`` in cvode_simulator.cpp).
+# measured on (``kPlainInstantFloor`` in cvode_impl.hpp).
 _PLAIN_INSTANT_FLOOR = 1e-125
 
 
