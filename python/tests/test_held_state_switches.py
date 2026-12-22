@@ -1082,6 +1082,88 @@ def test_a_state_the_far_side_pushes_back_is_not_refused(tmp_path, start, condit
     np.testing.assert_allclose(np.asarray(got.species)[-1], [10.0, 20.0], rtol=1e-7)
 
 
+@pytest.mark.parametrize("switches", ["live", "held"])
+@pytest.mark.parametrize("x0", [3, 15])
+@pytest.mark.parametrize(
+    ("condition", "end"), [("X > 10", 9.5), ("X >= 10", 10.5), ("X < 10", 10.5), ("X <= 10", 9.5)]
+)
+def test_an_event_that_puts_a_state_on_a_latch_is_answered(condition, end, x0, switches):
+    """The event sets X to its threshold exactly, and the rate law carries it away on
+    either side. The condition as written says which side it is on, so this is no rest,
+    whichever side X came from."""
+    true, false = (0.1, -0.1) if ">" in condition else (-0.1, 0.1)
+    model = bngsim.Model.from_antimony_string(
+        f"species X = {x0};\nX' = piecewise({true}, {condition}, {false});\n"
+        "E: at (time >= 5): X = 10;\n"
+    )
+    got = bngsim.Simulator(model, method="ode", switches=switches).run(
+        t_span=(0.0, 10.0), n_points=11, rtol=1e-8, atol=1e-10
+    )
+    assert np.asarray(got.species)[-1, 0] == pytest.approx(end, rel=1e-8)
+
+
+def _moving_threshold(tmp_path, *, rest: float, amp: float, fall: float) -> bngsim.Model:
+    """X comes to rest at ``rest`` under a threshold that starts at 50, swings by
+    ``amp`` and falls at ``fall``. Past it X is pushed up, and Y's rate goes from
+    1 to 5."""
+    return _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k 0.5
+    2 rest {rest!r}
+    3 amp {amp!r}
+    4 fall {fall!r}
+    5 up 1e-6
+    6 fast 5.0
+end parameters
+begin functions
+    1 thr() 50 + amp*sin(10*time()) - fall*time()
+    2 fx() k*(rest - Xobs) + if(Xobs > thr(), up, 0)
+    3 fy() if(Xobs > thr(), fast, 1)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("n_points", [2, 13])
+def test_a_threshold_that_falls_past_a_resting_state_is_crossed(tmp_path, n_points, params):
+    """Issue #1451. The threshold reaches X at t = 100. A little before, the error of a
+    step carries X across it, while the flow there still takes X down: no crossing. The
+    engine kept that step, and with it the wrong side, where nothing looks for the real
+    crossing: Y ended at 6000. The time of the crossing is known to the tolerance over the
+    threshold's speed, about 50 here, so Y is to about 200."""
+    model = _moving_threshold(tmp_path, rest=50 - 1e-3, amp=0.0, fall=1e-5)
+    kw = {} if params is None else {"sensitivity_params": params}
+    got = _sim(model, **kw).run(t_span=(0.0, 6000.0), n_points=n_points, rtol=1e-5, atol=1e-5)
+    assert np.asarray(got.species)[-1, 1] == pytest.approx(100 + 5 * 5900, rel=1e-2)
+    if params is not None:
+        assert np.asarray(got.sensitivities)[-1, 1, 0] == pytest.approx(5900, rel=1e-2)
+
+
+def test_a_rest_under_a_swinging_threshold_is_refused(tmp_path):
+    """Contract G9. X rests 1e-7 under the lowest point of a threshold that swings by
+    1e-6, at a tolerance of 2e-5. The threshold's own motion brings it towards X by
+    more than a tolerance over the run, and takes it back: this is no slow crossing,
+    and the side X is on is not known. Answered, Y came out four times too large."""
+    model = _moving_threshold(tmp_path, rest=50 - 1.1e-6, amp=1e-6, fall=0.0)
+    with pytest.raises(SimulationError, match="come to rest on the surface"):
+        _sim(model).run(t_span=(0.0, 200.0), n_points=11, rtol=4.6e-7, atol=4.6e-7)
+
+
 @pytest.mark.parametrize("rtol", [1e-6, 1e-8])
 def test_a_slow_approach_to_a_latch_is_not_a_rest(tmp_path, rtol):
     """Contract G9, issue #1991. A climbs at rtol/10 to its threshold at 5,
