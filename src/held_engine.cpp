@@ -2942,6 +2942,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                      t_evt))
                 for (std::size_t k = 0; k < last_sched_any.new_flips.size(); ++k)
                     flips.add(last_sched_any.orig_flips[k], last_sched_any.new_flips[k], nc);
+            if (std::nextafter(t0, std::numeric_limits<double>::infinity()) == t_evt)
+                for (const HeldFlip &was : plan.start_row_flips) {
+                    HeldFlip is = was;
+                    is.value = plan.branches[static_cast<std::size_t>(was.slot)];
+                    flips.add(was, is, nc);
+                }
             auto speed = speed_of_switched_event(integ, host, t_evt, x_before, ei, sw_all_before,
                                                  flips, extra_at_a_tie);
             if (speed.has_value()) {

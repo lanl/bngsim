@@ -209,3 +209,20 @@ def test_a_run_that_starts_on_the_switch(switch):
     sim.run(t_span=(0.0, 3.0), **opts)
     second = np.asarray(sim.run(t_span=(3.0, 3.7), **opts).species)[-1, 1]
     assert second == pytest.approx(4 - 3 * math.exp(-0.15), rel=1e-8)
+
+
+@pytest.mark.parametrize("cut", [2.0, 3.0, 3.4])
+@pytest.mark.parametrize("switch", [_TIME, _STRICT], ids=["time >= T", "time > T"])
+def test_a_run_that_goes_on_from_the_switch_carries_its_columns(switch, cut):
+    """With ``time > T`` the event fires in the second run, a double past where it starts."""
+    text = _BASE + switch + _FLOW + _HALVE
+    names = ["T", "k", "thr"]
+    whole = _run(text, names, **_TIGHT)
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=names)
+    sim.run(sample_times=[0.0, cut], start="initial", **_TIGHT)
+    rest = sim.run(sample_times=[cut, 3.7], start="live", carry_sensitivities=True, **_TIGHT)
+    np.testing.assert_allclose(rest.species[-1], whole.species[-1], rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(
+        rest.sensitivities[-1], whole.sensitivities[-1], rtol=1e-7, atol=1e-9
+    )

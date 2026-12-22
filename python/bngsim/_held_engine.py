@@ -784,7 +784,12 @@ class HeldEngine:
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start_branches
-        out.start_row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in start_reads]
+        start_taus: dict[int, list[float]] = {}
+        if start_reads and self._event_roots and (columns or n_ic) and not from_replan:
+            start_taus = self._start_taus(live, y, t_start, columns, n_ic, start)
+        out.start_row_flips = [
+            HeldFlip(k, v, bool(self._in_rhs[k]), start_taus.get(k, [])) for k, v in start_reads
+        ]
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
@@ -1533,17 +1538,8 @@ class HeldEngine:
                 details={"parameters": params, "t": t_start},
             )
 
-    def _replan_start_tau(
-        self, live, y, t_start, ei, columns, n_ic, start, *, from_replan=False
-    ) -> list[float]:
-        """The τ of a fire just after a replan's start, of scheduled event
-        ``ei`` whose crossing is the start itself, where an event that fired
-        there moved the schedule: its crossing's τ, NaN in each column that
-        moves another crossing there apart from it (the fire comes after
-        them, and such a column swaps them), which the run refuses."""
-        own_ids = frozenset(sid for sid, eis in self._switch_to_events.items() if ei in eis)
-        if not own_ids:
-            return []
+    def _crossings_at_start(self, live, y, t_start, columns) -> list:
+        """The crossings on the start itself, which a plan does not list."""
         ev = self.schedule.evaluate(
             live,
             math.nextafter(t_start, -math.inf),
@@ -1555,11 +1551,31 @@ class HeldEngine:
             include_triggers=True,
             include_touches=True,
         )
+        return [c for c in ev.crossings if float(c.time) == t_start]
+
+    def _start_taus(self, live, y, t_start, columns, n_ic, start) -> dict[int, list[float]]:
+        """The τ of each slot's crossing on the start itself, for an event that
+        reads the slot and so fires just past it."""
+        found: dict[int, list[tuple[float, ...]]] = {}
+        for c in self._crossings_at_start(live, y, t_start, columns):
+            for k in self._slots_of.get(c.switch_id, ()):
+                found.setdefault(k, []).append(_crossing_tau(c, columns, n_ic, start))
+        return {k: _tau(rates) for k, rates in found.items()}
+
+    def _replan_start_tau(
+        self, live, y, t_start, ei, columns, n_ic, start, *, from_replan=False
+    ) -> list[float]:
+        """The τ of a fire just after a replan's start, of scheduled event
+        ``ei`` whose crossing is the start itself, where an event that fired
+        there moved the schedule: its crossing's τ, NaN in each column that
+        moves another crossing there apart from it (the fire comes after
+        them, and such a column swaps them), which the run refuses."""
+        own_ids = frozenset(sid for sid, eis in self._switch_to_events.items() if ei in eis)
+        if not own_ids:
+            return []
         own: list[tuple[float, ...]] = []
         others: list[tuple[float, ...]] = []
-        for c in ev.crossings:
-            if float(c.time) != t_start:
-                continue
+        for c in self._crossings_at_start(live, y, t_start, columns):
             rate = _crossing_tau(c, columns, n_ic, start)
             if c.switch_id in own_ids:
                 own.append(rate)
