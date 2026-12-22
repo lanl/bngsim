@@ -2832,6 +2832,9 @@ def _switches_at(
 
     if ancestors and _read_as_truth(ancestors[-1], path[-1]) and _needs_truth_switch(node):
         add_truth_valued("truth", "!=", node)
+    if not ancestors and where == "event trigger" and _needs_truth_switch(node):
+        # A value by itself (`at (w)`): an event's trigger holds where it is past 0.5.
+        add_truth_valued("compare", ">", _minus(node, Num("0.5")))
 
     if isinstance(node, Compare):
         a, b = node.left, node.right

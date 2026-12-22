@@ -1,0 +1,124 @@
+"""An event on a value that steps in time, under the held engine (issue #2428).
+
+``w := piecewise(1, time > T, 0)`` is a flag, and ``w == 1`` turns true where it steps. The
+held engine works out ahead of a run when a trigger changes. It followed ``w > 0.5`` into the
+flag's own switch, and took ``w == 1``, ``w != 0`` and ``w`` by itself for triggers that never
+change: an event on one fired at the start of the run, with no error. It also missed the step
+from one window to the next where the first ends as the second opens (``time <= T``, then
+``time > T``), for ``>`` and ``<`` as well: it read the values at that time itself, where the
+second window is still shut. A rate that reads the same comparison was right, and is tested
+beside the event.
+"""
+
+from __future__ import annotations
+
+import bngsim
+import numpy as np
+import pytest
+
+_MODEL = """
+species X = 1, c = 0; k = 0.5; T = {T}; T2 = {T}; b = 2.4;
+J: X => ; k*X;
+Jc: => c; 0.3;
+w := {value};
+"""
+_EVENT = "E: at ({comparison}), t0=true: X = X + 1;\n"
+_RATE = "J2: => X; piecewise(0.7, {comparison}, 0.1);\n"
+
+_VALUES = {
+    "flag": "piecewise(1, time > T, 0)",
+    "window": "piecewise(1, time >= T && time < b, 0)",
+    "levels": "piecewise(0, time < T, 1, time < b, 2)",
+    "windows that meet": "piecewise(1, time <= T, 2, time > T && time <= b, 0)",
+    "windows of a clock": "piecewise(1, c <= 0.3*T, 2, c > 0.3*T && c <= 0.3*b, 0)",
+}
+_COMPARISONS = ("w == 1", "w != 0", "w == 2", "w != 1", "w > 0.5", "w > 1.5", "!(w == 1)")
+
+
+def _run(text, switches="held", columns=None, rows=(0.0, 4.0), **values):
+    model = bngsim.Model.from_antimony_string(text)
+    for name, value in values.items():
+        model.set_param(name, value)
+    kwargs = {"sensitivity_params": columns} if columns else {}
+    return bngsim.Simulator(model, method="ode", switches=switches, **kwargs).run(
+        sample_times=list(rows), rtol=1e-11, atol=1e-13
+    )
+
+
+def _x(run):
+    return np.asarray(run.species)[:, list(run.species_names).index("X")]
+
+
+def _text(value, comparison, use, T):
+    return (_MODEL + use).format(value=_VALUES[value], comparison=comparison, T=T)
+
+
+@pytest.mark.parametrize("use", [_EVENT, _RATE], ids=["event", "rate"])
+@pytest.mark.parametrize("comparison", _COMPARISONS)
+@pytest.mark.parametrize("value", sorted(_VALUES))
+def test_it_changes_where_the_value_steps(value, comparison, use):
+    """The default engine reads the comparison as it goes. An early step and a late one:
+    what was read past a missed step depended on which half of the run it was in."""
+    for T in (0.3, 1.3):
+        text = _text(value, comparison, use, T)
+        # Which side of a clock's step a row on it reads is that clock's rounding.
+        on_it = () if value == "windows of a clock" else (T,)
+        for rows in ((0.0, 4.0), (0.0, *on_it, 2.0, 4.0)):
+            want = _x(_run(text, "live", rows=rows))
+            np.testing.assert_allclose(_x(_run(text, rows=rows)), want, rtol=1e-8)
+
+
+@pytest.mark.parametrize(
+    "trigger, count",
+    [
+        ("w", 1),
+        ("!w", 0),
+        ("0.3*w", 0),
+        ("-w", 0),
+        ("-0.8*w", 0),
+        ("1 - w", 0),
+        ("floor(time)", 1),
+        ("X*w", 1),
+        ("w2", 0),
+        ("-w2", 1),
+        ("0 - w2", 1),
+        ("1 + w2", 0),
+    ],
+)
+def test_a_value_by_itself_holds_past_a_half(trigger, count):
+    """`at (w)`: a trigger is true above 0.5, so a flag of -1 is not. An `if` takes any
+    value but 0 for true, and the held engine read the trigger through one."""
+    text = _text("flag", trigger, _EVENT, 1.3) + "w2 := -piecewise(1, time > T, 0);\n"
+    text += f"fired = 0; F: at ({trigger}), t0=true: fired = fired + 1;\n"
+    text = text.replace("species X = 1,", "species fired, X = 1,").replace("J: X => ; k*X;", "")
+    runs = [_run(text, how, rows=(0.0, 1.0, 1.3, 2.0, 4.0)) for how in ("held", "live")]
+    np.testing.assert_allclose(*(np.asarray(r.species) for r in runs), rtol=1e-8)
+    fired = np.asarray(runs[0].species)[:, list(runs[0].species_names).index("fired")]
+    assert fired[-1] == count
+
+
+@pytest.mark.parametrize("use", [_EVENT, _RATE], ids=["event", "rate"])
+@pytest.mark.parametrize("comparison", ["w == 1", "w != 1", "w > 1.5"])
+@pytest.mark.parametrize("value", sorted(_VALUES))
+def test_its_time_moves_with_the_step(value, comparison, use):
+    """Each column against a difference of plain runs. No column is refused: where one
+    window ends as the next opens, both move with T."""
+    text = _text(value, comparison, use, 1.3)
+    columns = {"k": 0.5, "T": 1.3, "b": 2.4}
+    got = np.asarray(_run(text, columns=list(columns)).sensitivities)[-1, 0]
+    h = 1e-5
+    want = [
+        (_x(_run(text, **{p: v + h}))[-1] - _x(_run(text, **{p: v - h}))[-1]) / (2 * h)
+        for p, v in columns.items()
+    ]
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("use", [_EVENT, _RATE], ids=["event", "rate"])
+def test_two_parameters_that_meet_are_refused(use):
+    """One window ends at T and the next opens at T2, of the same value. Moving either
+    alone opens a gap or an overlap: the columns of both have no value, and k's has."""
+    text = _text("windows that meet", "w == 2", use, 1.3).replace("time > T ", "time > T2 ")
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="columns of T and T2"):
+        _run(text, columns=["k", "T", "T2"])
+    assert np.isfinite(np.asarray(_run(text, columns=["k"]).sensitivities)).all()

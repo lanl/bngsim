@@ -295,27 +295,39 @@ def test_a_truth_read_off_a_nested_piecewise_flips_where_its_comparison_crosses(
     np.testing.assert_array_equal(held.expressions["z"], runs["live"].expressions["z"])
 
 
-def test_a_nested_crossing_a_double_from_another_is_refused(tmp_path):
-    """Where a switch's expression holds another, a crossing of the inner
-    switch need not change the outer one. Here a truth read off a sum of two
-    ``if``s has no crossing of its own, and the two inner ones are a double
-    apart, at t = 4.75 and the next double: with no double between them, the
-    plan cannot read the truth's value there and refuses the run, as it
-    refuses a switch of more than two values."""
+@pytest.mark.parametrize(
+    "first, second, area",
+    [
+        ("1,0", "-1,0", 0.0),  # true for the one double between
+        ("1,2", "-2,0", 8.0),  # true throughout: 2, 1, -1
+        ("1,2", "-1,0", 4.75),  # false from the second
+        ("1,0", "1,0", 3.25),  # true from the first
+    ],
+)
+def test_a_truth_flips_where_a_step_inside_it_does(tmp_path, first, second, area):
+    """A truth read off a sum of two ``if``s, which step a double apart, at
+    t = 4.75 and the next double. It changes at the steps that take the sum to
+    or from 0, and the schedule has those as crossings of its own (issue
+    #2428): with no double between the two, they are all that tells its value
+    there."""
     a = 4.75
     b = math.nextafter(a, math.inf)
-    law = f"if(if(Tobs>2*{a!r}+0.5,1,0)+if(Tobs>2*{b!r}+0.5,-1,0),k1,0)"
+    law = f"if(if(Tobs>2*{a!r}+0.5,{first})+if(Tobs>2*{b!r}+0.5,{second}),k1,0)"
     model = _load(tmp_path, _net(law))
-    held = _sim(model)._held
-    truth = [s for s in held.held.table if s.construct == "truth"]
-    assert len(truth) == 1
-    ev = held.schedule.evaluate(model, 0.0, 8.0, include_non_rhs=True, include_touches=True)
-    assert sorted({c.time for c in ev.crossings}) == [a, b]
-    assert all(c.switch_id != truth[0].id for c in ev.crossings)
-    with pytest.raises(NotSupportedError) as e:
-        _sim(model).run(t_span=(0.0, 8.0), n_points=3, **TIGHT)
+    assert [s.construct for s in _sim(model)._held.held.table].count("truth") == 1
+    res = _sim(model).run(t_span=(0.0, 8.0), n_points=3, **TIGHT)
+    np.testing.assert_allclose(_col(res, 1)[-1], 3.0 * area, rtol=0, atol=1e-11)
+
+
+def test_a_switch_of_many_values_that_crosses_a_double_apart_is_refused(tmp_path):
+    """The magnitude of the same kind of sum is no truth: between two crossings
+    a double apart there is no time to read its value at."""
+    a = 4.75
+    b = math.nextafter(a, math.inf)
+    law = f"if(abs(if(Tobs>2*{a!r}+0.5,1,0)*if(Tobs>2*{b!r}+0.5,-1,1)),k1,0)"
+    with pytest.raises(NotSupportedError, match="takes more than two values") as e:
+        _sim(_load(tmp_path, _net(law))).run(t_span=(0.0, 8.0), n_points=3, **TIGHT)
     assert e.value.code == "held.not_supported"
-    assert "need not change it" in str(e.value)
 
 
 def test_a_switch_beside_another_takes_none_of_its_crossings(tmp_path):

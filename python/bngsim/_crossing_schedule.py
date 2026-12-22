@@ -2255,6 +2255,35 @@ def _collect_if_jumps(
     return jumps
 
 
+def _jump_flips(holds: str, then: Node, otherwise: Node, var: str) -> Node:
+    """Whether a comparison ``g <holds> 0`` can differ either side of a jump of ``g``
+    between ``then`` and ``otherwise``, read where it jumps: it differs between the two,
+    or one of them jumps there as well. In `piecewise(1, t <= 5, 2, t > 5 && t <= 9, 0)`
+    the second window opens where the first one ends, and at 5 itself it is still shut:
+    read there, the value would go from 1 to 0. A crossing kept for nothing does no harm:
+    what the comparison gives after it is read, not taken from here."""
+    yes, no = {
+        ">": (">", "<="),
+        "<=": (">", "<="),
+        ">=": (">=", "<"),
+        "<": (">=", "<"),
+        "==": ("==", "!="),
+        "!=": ("==", "!="),
+    }[holds]
+    flips = _or(
+        Logic("and", Compare(yes, then, _ZERO), Compare(no, otherwise, _ZERO)),
+        Logic("and", Compare(no, then, _ZERO), Compare(yes, otherwise, _ZERO)),
+    )
+    seen: set[Node] = set()
+    for n in (*walk(then), *walk(otherwise)):
+        if isinstance(n, Compare) and n not in seen and _contains_sym(n, var):
+            seen.add(n)
+            size = _add(_func("abs", n.left), _func("abs", n.right))
+            near = _mul(_num(1e-9), _add(_ONE, size))
+            flips = _or(flips, Compare("<", _func("abs", _sub(n.left, n.right)), near))
+    return flips
+
+
 def _split_branches(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
 ) -> list[tuple[Node, Node | None]]:
@@ -4138,23 +4167,14 @@ def _schedule_zero_expr(
         all_numerical.extend(num)
 
     # Also schedule jumps across zero at split boundaries of any `If` inside the
-    # residual (e.g. `piecewise(t - 2, t > 5, t - 8) > 0` jumps -3 -> +3 at t=5).
-    if len(branches) > 1 and eff_holds not in ("==", "!=") and depth < _MAX_BRACKET_DEPTH:
+    # residual (e.g. `piecewise(t - 2, t > 5, t - 8) > 0` jumps -3 -> +3 at t=5,
+    # and `piecewise(1, t > 5, 0) == 1` turns true there).
+    if len(branches) > 1 and depth < _MAX_BRACKET_DEPTH:
         jumps = _collect_if_jumps(expanded, _T_VAR)
         if jumps is None:
             return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
         for ji, (cres, e_then, e_else, outer_g) in enumerate(jumps):
-            if eff_holds in (">", "<="):
-                flip = _or(
-                    Logic("and", Compare(">", e_then, _ZERO), Compare("<=", e_else, _ZERO)),
-                    Logic("and", Compare("<=", e_then, _ZERO), Compare(">", e_else, _ZERO)),
-                )
-            else:
-                flip = _or(
-                    Logic("and", Compare(">=", e_then, _ZERO), Compare("<", e_else, _ZERO)),
-                    Logic("and", Compare("<", e_then, _ZERO), Compare(">=", e_else, _ZERO)),
-                )
-            jump_g = _and(outer_g, flip)
+            jump_g = _and(outer_g, _jump_flips(eff_holds, e_then, e_else, _T_VAR))
             status, terms, per, subp, num, reason = _solve_single_branch(
                 ctx, cres, use_dt, uses_shift, ">", jump_g, depth + 1, switch_meta, f"{label}j{ji}"
             )
@@ -5225,8 +5245,25 @@ def _merge_total_derivs(
     return total
 
 
+def _moves_apart(ev: _ExprTkEval, sides: Sequence[Node], name: str) -> bool:
+    """Whether a small move of ``name``, up or down, takes two sides that are equal apart.
+    It does not where both move alike (`T > T`, the end of one window read at the start of
+    the next, or `0.3*(T/0.3) > T` on a clock of rate 0.3), or where neither moves (the
+    value 1 that an ``if`` on ``name`` gives, against a 1)."""
+    sym = Sym(name)
+    for up in (1e-3, -1e-3):
+        moved = If(Compare("==", sym, _ZERO), _num(up), _mul(sym, _num(1.0 + up)))
+        a, b = (ev.scalar(_subst(side, {name: moved})) for side in sides)
+        if not abs(a - b) <= 1e-14 * (abs(a) + abs(b)):
+            return True
+    return False
+
+
 def _tie_columns(
-    ev: _ExprTkEval, nodes: Sequence[Node | None], wanted: frozenset[str] | None
+    ev: _ExprTkEval,
+    nodes: Sequence[Node | None],
+    wanted: frozenset[str] | None,
+    touch: bool = False,
 ) -> frozenset[str]:
     """The columns of ``wanted`` that a crossing's time has no derivative in
     because parameters tie there: a comparison of parameters that picks the
@@ -5236,7 +5273,9 @@ def _tie_columns(
     at c = e is c on one side and e on the other, and a double root splits
     into two crossings or none. The columns are those of the parameters the
     comparison reads, followed through the derived parameters that read them
-    (contract D12). Two parameters a double apart do not tie (D2 (a)).
+    (contract D12). Two parameters a double apart do not tie (D2 (a)), and
+    neither do two sides that move alike (`_moves_apart`), but at a ``touch``,
+    whose double root is one of `0 == 0` for a parameter that moves it whole.
     Empty where no column is asked for."""
     if not wanted:
         return frozenset()
@@ -5249,7 +5288,7 @@ def _tie_columns(
             if isinstance(n, Compare):
                 sides = (n.left, n.right)
             elif isinstance(n, Func) and n.name in ("sgn", "sign") and len(n.args) == 1:
-                sides = (n.args[0],)
+                sides = (n.args[0], _ZERO)
             else:
                 continue
             read = _sym_names(n)
@@ -5258,8 +5297,8 @@ def _tie_columns(
             got = [ev.scalar(side) for side in sides]
             if not all(math.isfinite(v) for v in got):
                 continue
-            if (got[0] == got[1]) if len(got) == 2 else got[0] == 0.0:
-                names |= read
+            if got[0] == got[1]:
+                names |= {name for name in read if touch or _moves_apart(ev, sides, name)}
     if not names:
         return frozenset()
     return frozenset(_expand_param_names(names, ev.sched.derived_params) & wanted)
@@ -5336,7 +5375,9 @@ def _eval_switch(
                 clock_derivs=MappingProxyType(cd),
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
-                kinks=_tie_columns(ev, (term.guard, *term.derivs.values()), wanted_params),
+                kinks=_tie_columns(
+                    ev, (term.guard, *term.derivs.values()), wanted_params, term.touch
+                ),
             )
         )
 
@@ -5373,6 +5414,7 @@ def _eval_switch(
             ev,
             (fam.guard, *fam.offset_derivs.values(), *fam.period_derivs.values()),
             wanted_params,
+            fam.touch,
         )
 
         ks = list(range(k_lo, k_hi + 1))
