@@ -118,3 +118,30 @@ def test_a_bend_that_an_event_moves_onto_its_own_time(sets, trigger):
     np.testing.assert_allclose(_column(text, "k"), _difference(text, "k", 0.2), atol=1e-4)
     with pytest.raises(SensitivityRefusedForParametersError):
         _column(text, "T")
+
+
+@pytest.mark.parametrize(
+    ("trigger", "x0", "rate"),
+    [
+        ("X > a", 1, "k"),
+        ("X >= a", 1, "k"),
+        ("X < a", 1.6, "-k"),
+        ("X + 0.1*time > a", 1, "k"),
+        ("a < X", 1, "1.5*k - 0.05*X"),
+    ],
+)
+def test_an_event_whose_fire_is_followed_by_a_replan_fires_once(trigger, x0, rate):
+    """The event moves the clock Z that the switch reads, so the run replans and reads its
+    triggers again. The state can stand a rounding error short of the threshold it has crossed:
+    read as it stands there, the trigger fell, rose again and fired twice."""
+    for i in range(12):
+        text = (
+            f"species X, Z, N; X = {x0}; Z = 0; N = 0; k = 0.2; a = {1.1 + 0.013 * i!r}\n"
+            f"v := piecewise(0.5, Z >= 2.6, 1)\nJ: -> X; ({rate})*v\nJZ: -> Z; 1\n"
+            f"E: at ({trigger}): Z = 0.5*Z, N = N + 1\n"
+        )
+        plain = _end(text)
+        assert plain[2] == 1.0, f"a = {1.1 + 0.013 * i}"
+        np.testing.assert_allclose(plain, _end(text, "live"), rtol=1e-7)
+        with_columns = _run(text, ["k"]).species[-1]
+        np.testing.assert_allclose(with_columns, plain, rtol=1e-7)

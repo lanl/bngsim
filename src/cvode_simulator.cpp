@@ -11007,9 +11007,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
 
         // For rooted continuous-residual events that landed right on g == 0
         // (e.g. strict `>` or `>=` crossing), determine post-crossing truth via
-        // directional derivative along f(t_now, x).
-        std::vector<signed char> crossing_override(static_cast<std::size_t>(n_events_), 0);
-        std::vector<double> crossing_g0(static_cast<std::size_t>(n_events_), 0.0);
+        // directional derivative along f(t_now, x), into crossing_override_. Read again a double
+        // later, a trigger keeps the side it took there.
         std::vector<double> f_probe;
         auto ensure_f_probe = [&]() {
             if (f_probe.empty()) {
@@ -11059,6 +11058,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             return gdot;
         };
 
+        keep_sides_taken(reads_again, t_now, x, eval_er_residual);
         for (int ei = 0; ei < n_events_; ++ei) {
             const auto ui = static_cast<std::size_t>(ei);
             if (root_dir_by_ev[ui] == 0)
@@ -11073,13 +11073,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const bool now_raw = read_trigger_raw(ei, t_now);
             if (root_dir_by_ev[ui] > 0 && !trigger_was_true[ui] && !now_raw) {
                 if (eval_er_gdot(ei) > 0.0) {
-                    crossing_override[ui] = +1;
-                    crossing_g0[ui] = eval_er_residual(ei);
+                    crossing_override_[ui] = +1;
+                    crossing_g0_[ui] = eval_er_residual(ei);
                 }
             } else if (root_dir_by_ev[ui] < 0 && trigger_was_true[ui] && now_raw) {
                 if (eval_er_gdot(ei) < 0.0) {
-                    crossing_override[ui] = -1;
-                    crossing_g0[ui] = eval_er_residual(ei);
+                    crossing_override_[ui] = -1;
+                    crossing_g0_[ui] = eval_er_residual(ei);
                 }
             }
         }
@@ -11136,8 +11136,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 } else if (st == nullptr && event_is_scheduled_[ui]) {
                     now_true =
                         read_scheduled_trigger(ei, t_now, x, trigger_was_true[ui], reads_again);
-                } else if (crossing_override[ui] != 0) {
-                    now_true = (crossing_override[ui] > 0);
+                } else if (crossing_override_[ui] != 0) {
+                    now_true = (crossing_override_[ui] > 0);
                 } else {
                     const int eri = event_to_root_idx_[ui];
                     const bool is_eq =
@@ -11805,8 +11805,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     start_hold[ui] = 0;
                     flat_start[ui] = 0;
                 }
-                if (crossing_override[ui] != 0 && eval_er_residual(ei) != crossing_g0[ui])
-                    crossing_override[ui] = 0;
+                if (crossing_override_[ui] != 0 && eval_er_residual(ei) != crossing_g0_[ui])
+                    crossing_override_[ui] = 0;
 
                 const HeldEventStop *st = sched_by_ev[ui];
                 bool now_true = false;
@@ -11819,8 +11819,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     now_true = read_scheduled_trigger(ei, t_now, x, prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
                     now_true = read_trigger_at_t_plus(ei, t_now, x);
-                } else if (crossing_override[ui] != 0) {
-                    now_true = (crossing_override[ui] > 0);
+                } else if (crossing_override_[ui] != 0) {
+                    now_true = (crossing_override_[ui] > 0);
                 } else {
                     now_true = read_trigger_raw(ei, t_now);
                 }
@@ -12023,8 +12023,31 @@ class CvodeSimulator::Impl::HeldEventRuntime {
 
     // Whether `t` is the double after the time the triggers were last read at.
     bool just_after_last_read(double t) {
-        const double last = std::exchange(last_read_at_, t);
-        return t == std::nextafter(last, std::numeric_limits<double>::infinity());
+        before_last_read_at_ = std::exchange(last_read_at_, t);
+        return t == std::nextafter(before_last_read_at_, std::numeric_limits<double>::infinity());
+    }
+
+    // An event found on its threshold takes the side past it, though the state may stand a
+    // rounding error short. Read again a double later, where the time alone has moved on, it is
+    // still on that side: read as it stands, it would fall there, and rise and fire once more.
+    // A switch that has moved the threshold since has it read as it stands.
+    template <class Residual>
+    void keep_sides_taken(bool reads_again, double t, const double *x, const Residual &residual) {
+        crossing_override_.resize(static_cast<std::size_t>(n_events_), 0);
+        crossing_g0_.resize(static_cast<std::size_t>(n_events_), 0.0);
+        for (int ei = 0; ei < n_events_; ++ei) {
+            auto &side = crossing_override_[static_cast<std::size_t>(ei)];
+            double &g0 = crossing_g0_[static_cast<std::size_t>(ei)];
+            if (side != 0 && reads_again) {
+                impl_.sync_model_at(before_last_read_at_, x, ns_);
+                const bool unmoved = residual(ei) == g0;
+                impl_.sync_model_at(t, x, ns_);
+                g0 = residual(ei);
+                if (unmoved)
+                    continue;
+            }
+            side = 0;
+        }
     }
 
     // The steps taken since the chain of runs this one goes on from began:
@@ -12216,6 +12239,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     std::vector<int> event_chatter_count;
     long same_instant_batches_ = 0;
     double last_read_at_ = -std::numeric_limits<double>::infinity();
+    double before_last_read_at_ = -std::numeric_limits<double>::infinity();
+    // Per event, the side of its threshold the last read took for it (0: as read), and what its
+    // residual was there.
+    std::vector<signed char> crossing_override_;
+    std::vector<double> crossing_g0_;
     double last_batch_time_ = -std::numeric_limits<double>::infinity();
     std::vector<char> same_instant_fired;
     std::vector<char> scheduled_touch_active;

@@ -111,7 +111,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
         "run::apply_event_columns_batch::check_d15_sw_ev": 106,
     },
     "src/cvode_simulator.cpp": {
-        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 927,
+        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 926,
         "CvodeSimulator::Impl::CvodesIntegrator::advance": 341,
         "CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian": 317,
         "CvodeSimulator::Impl::CvodesColumnsIntegrator::step_to_rooted": 313,
