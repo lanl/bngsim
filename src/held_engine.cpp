@@ -2850,8 +2850,18 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 land_clocks(integ, host, *sched_stop->instant, t_evt, f_after);
             }
         }
-        if (steps_on && (any_rhs || root_ch || any_ev_fired))
+        // At the run's last output nothing steps on f⁺, and only a column whose
+        // crossing moves reads it (f⁺·τ), as apply_stop reads it there: the
+        // others have their row though a branch is not finite past it.
+        const auto a_tau_moves = [](const HeldFlip &fl) {
+            return fl.in_rhs &&
+                   std::any_of(fl.tau.begin(), fl.tau.end(), [](double tau) { return tau != 0.0; });
+        };
+        if ((steps_on && (any_rhs || root_ch || any_ev_fired)) || any_ev_tau_moves ||
+            std::any_of(sw_new_all.begin(), sw_new_all.end(), a_tau_moves))
             host.require_finite(t_evt, x_after.data(), f_after.data(), nullptr);
+        else if (!all_finite(f_after))
+            std::fill(f_after.begin(), f_after.end(), 0.0);
 
         // Save current post-batch branch values for order-commutation probes.
         std::vector<HeldFlip> sw_all_after;
