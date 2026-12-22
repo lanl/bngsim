@@ -784,12 +784,14 @@ blank lines and comments (#2428). `python scripts/held_function_sizes.py` lists 
 ones over the limit, and `python/tests/test_held_function_sizes.py` fails on a new one.
 Those that were longer when the limit came in are on a list in the script with their
 sizes: none may grow, and a function that gets shorter has its number lowered, or
-comes off the list. A new file of the held engine goes on the script's list of files.
+comes off the list. The check also fails on a new file that has code of the held
+engine, whatever the file is called, until the file is on the script's list.
 
 A change that is not meant to move a result is checked to the last bit with
 [`parity_checks/held_engine/bit_identity.py`](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine#did-a-change-move-a-run),
-which records every held run of the tests, the discontinuity suite and a directory of
-models in two checkouts and compares them. The speed is checked with
+which records the held runs of the tests, the discontinuity suite and a directory of
+models in two checkouts and compares them. The few runs that a test starts in another
+process are not recorded; those tests' own checks have to catch a change there. The speed is checked with
 `python benchmarks/perf_ab.py --workloads held,held_sens`.
 
 ## Checks

@@ -21,6 +21,24 @@
       "ref": "a ring with 10 state switches, each crossing found as a root in the run"
     },
     {
+      "name": "state_events",
+      "model_file": "models/sbml/held/state_events.xml",
+      "species": 20,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": true,
+      "ref": "ten cells that divide at a size: 252 events, each found as a root in the run"
+    },
+    {
+      "name": "delayed_events",
+      "model_file": "models/sbml/held/delayed_events.xml",
+      "species": 20,
+      "t_end": 100,
+      "n_steps": 200,
+      "sens": false,
+      "ref": "the same cells, with food that comes a set time after each division: 262 delayed events"
+    },
+    {
       "name": "BIOMD0000000241",
       "model_file": "sbml_events/BIOMD0000000241.xml",
       "species": 6,
@@ -72,7 +90,7 @@
       "t_end": 100,
       "n_steps": 200,
       "sens": true,
-      "ref": "insulin signalling with time switches and scheduled events"
+      "ref": "insulin signalling: 2 state switches and events at set times, one of them before 100"
     },
     {
       "name": "BIOMD0000000628",

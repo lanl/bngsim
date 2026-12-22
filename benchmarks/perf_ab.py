@@ -42,7 +42,7 @@ timestamped directory under the cache) as ``results.json`` and ``summary.md``.
 
 Models: ``benchmarks/_dev/suite_ode.json`` -- 28 committed BNG networks, 2 to 3,744
 species, with their horizons; and for the held workloads
-``benchmarks/_dev/suite_held.json`` -- 11 committed models with switches or events.
+``benchmarks/_dev/suite_held.json`` -- 13 committed models with switches or events.
 """
 
 from __future__ import annotations

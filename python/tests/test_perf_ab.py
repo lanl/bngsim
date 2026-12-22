@@ -112,11 +112,21 @@ def test_each_workload_takes_its_own_models():
     assert max(m["species"] for m in P.select_models(_All(), "ode")) > 400
 
 
-@pytest.mark.parametrize("name", ["time_switches", "state_switches", "BIOMD0000000241"])
-@pytest.mark.parametrize("workload", ["held", "held_sens"])
-def test_a_held_workload_times_the_held_engine(name, workload, monkeypatch, capsys):
-    """The worker's runs, all of them and nothing else, go through the held engine.
-    On the models that compile quickly: the largest take most of a minute each."""
+#: The held models that compile quickly. The largest take most of a minute each.
+QUICK = ("time_switches", "state_switches", "state_events", "delayed_events", "BIOMD0000000241")
+
+
+@pytest.mark.parametrize(
+    "workload, name",
+    [
+        (w, m["name"])
+        for w in ("held", "held_sens")
+        for m in P.select_models(_All(), w)
+        if m["name"] in QUICK
+    ],
+)
+def test_a_held_workload_times_the_held_engine(workload, name, monkeypatch, capsys):
+    """The worker's runs, all of them and nothing else, go through the held engine."""
     from bngsim._held_engine import HeldEngine
 
     (model,) = (m for m in HELD if m["name"] == name)

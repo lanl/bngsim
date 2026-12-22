@@ -6,6 +6,11 @@ over it without being in ``OVER_THE_LIMIT``, or if a number there is out of date
 ``--all`` lists every function. ``python/tests/test_held_function_sizes.py`` runs
 the same check on every pull request.
 
+Which functions are counted: all in the files of ``HELD_FILES`` and the parts of
+``HELD_PARTS``, and those named after the engine in any other. A file that has code of
+the engine and is in no list fails the check, so moving a function takes it out of
+nothing.
+
 What is counted: the lines of a function that hold code, from its first line to
 its closing brace. Blank lines, comments and docstrings are free, so explaining a
 step costs nothing. A lambda or a nested function has a size of its own and also
@@ -62,7 +67,7 @@ HELD_PARTS: Mapping[str, tuple[tuple[str, str], ...]] = {
         ),
         (
             "// ─── A frame that keeps another switch's singular power (issue #2054)",
-            "}",
+            "// A column that moves a counter clock itself, by the counter's initial value",
         ),
         (
             "// ─── The held engine with forward-sensitivity columns (issue #2052)",
@@ -70,6 +75,23 @@ HELD_PARTS: Mapping[str, tuple[tuple[str, str], ...]] = {
         ),
     ),
 }
+
+#: What code of the held engine is written with. A file that uses one of these names is
+#: in a list here, so that code which moves to a new file is still counted.
+_ITS_NAMES = re.compile(r"\bheld::|\bnamespace\s+held\b|\bHeld[A-Z]\w*|\brun_held\w*")
+
+#: The files that use those names for something else: they declare the engine's entry
+#: points, bind its types to Python or call it.
+ONLY_CALL_IT: tuple[str, ...] = (
+    "include/bngsim/model.hpp",
+    "include/bngsim/simulator.hpp",
+    "src/_bngsim_core.cpp",
+    "src/model.cpp",
+    "python/bngsim/_simulator.py",
+)
+
+#: A function whose name, or whose class's, is like this is the held engine's in any file.
+_A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 
 #: The functions that are over the limit, with their size: by file, then by name.
 #: Numbers only go down, and a name leaves once it is under the limit. Nothing is
@@ -145,6 +167,15 @@ def _spaces(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
+def _in_a_number(text: str, i: int) -> bool:
+    """Whether the ``'`` at ``i`` parts the digits of a number, as in ``1'000``. After a
+    letter that is no digit's it opens a character: ``L'{'``."""
+    j = i
+    while j and (text[j - 1].isalnum() or text[j - 1] in "_'."):
+        j -= 1
+    return text[j:i][:1].isdigit()
+
+
 def blank_cpp(text: str, file: str = "") -> str:
     """The text with its comments, and the insides of its strings, turned to spaces.
     Its length and its line breaks stay as they are."""
@@ -178,7 +209,7 @@ def blank_cpp(text: str, file: str = "") -> str:
             j = end + len(raw.group(1)) + 2
             out.append('"' + _spaces(text[i + 1 : j - 1]) + '"')
             i = j
-        elif c == '"' or (c == "'" and not (i and text[i - 1].isalnum())):
+        elif c == '"' or (c == "'" and not _in_a_number(text, i)):
             j = i + 1
             while j < n and text[j] != c:
                 if text[j] == "\n":
@@ -293,8 +324,9 @@ def _function_name(head: list[tuple[str, int]]) -> str | None:
             name, j = "~" + name, j - 1
         while j >= 2 and words[j - 1] == "::" and _WORD.fullmatch(words[j - 2]):
             name, j = f"{words[j - 2]}::{name}", j - 2
-        # In a constructor's list of initializers, `member{value}` is no body.
-        if ":" in words[k:] and _WORD.fullmatch(words[-1]):
+        # In a constructor's list of initializers, `member{value}` is no body, and nor is
+        # `Base<int>{value}`.
+        if ":" in words[k:] and (_WORD.fullmatch(words[-1]) or words[-1] == ">"):
             return None
         return name if _may_follow_parameters(words[k + 1 :]) else None
     return None
@@ -457,32 +489,53 @@ def _lines_of_part(text: str, start: str, end: str, file: str) -> tuple[int, int
     raise UnreadableSource(f"{file}: no line after {start!r} starts with {end!r}")
 
 
+def _sources(root: Path) -> dict[str, str]:
+    """The text of every source file of the checkout at ``root``, by its path there."""
+    return {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for folder, ending in (("include", "*.h*"), ("src", "*.[ch]*"), ("python/bngsim", "*.py"))
+        for path in sorted((root / folder).rglob(ending))
+    }
+
+
 def held_functions(root: Path) -> list[Function]:
-    """Every function and lambda of the held engine in the checkout at ``root``."""
+    """Every function and lambda of the held engine in the checkout at ``root``: all in
+    ``HELD_FILES`` and ``HELD_PARTS``, and those named after it anywhere else."""
+    sources = _sources(root)
     out: list[Function] = []
-    for file in HELD_FILES:
-        text = (root / file).read_text(encoding="utf-8")
-        out += (python_functions if file.endswith(".py") else cpp_functions)(text, file)
-    for file, parts in HELD_PARTS.items():
-        text = (root / file).read_text(encoding="utf-8")
-        spans = [_lines_of_part(text, start, end, file) for start, end in parts]
+    for file in sorted({*sources, *HELD_FILES, *HELD_PARTS}):
+        if file not in sources:
+            raise UnreadableSource(f"{file} is gone; take it out of the lists of files")
+        text = sources[file]
+        if file not in HELD_FILES and not _ITS_NAMES.search(text) and "held_" not in text:
+            continue
+        functions = (python_functions if file.endswith(".py") else cpp_functions)(text, file)
+        spans = [_lines_of_part(text, *part, file) for part in HELD_PARTS.get(file, ())]
         out += [
             f
-            for f in cpp_functions(text, file)
-            if any(first <= f.first < end for first, end in spans)
+            for f in functions
+            if file in HELD_FILES
+            or any(first <= f.first < end for first, end in spans)
+            or any(_A_HELD_NAME.fullmatch(part) for part in re.split(r"::|\.", f.name))
         ]
     return out
 
 
 def unlisted_files(root: Path) -> list[str]:
-    """The files named after the held engine that are in none of the lists above."""
-    sources = [
-        path.relative_to(root)
-        for folder, ending in (("include", "*.h*"), ("src", "*.[ch]*"), ("python/bngsim", "*.py"))
-        for path in (root / folder).rglob(ending)
-    ]
-    named = {p.as_posix() for p in sources if any("held" in part for part in p.parts)}
-    return sorted(named - set(HELD_FILES) - set(HELD_PARTS))
+    """The files that are named after the held engine, or written with its types, and are
+    in none of the lists above."""
+    out = []
+    for file, text in _sources(root).items():
+        if "held" not in file and not _ITS_NAMES.search(text):
+            continue  # not even in a comment
+        if file.endswith(".py"):
+            tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+            code = " ".join(t.string for t in tokens if t.type == tokenize.NAME)
+        else:
+            code = blank_cpp(text, file)
+        if "held" in file or _ITS_NAMES.search(code):
+            out.append(file)
+    return sorted(set(out) - {*HELD_FILES, *HELD_PARTS, *ONLY_CALL_IT})
 
 
 def problems(
@@ -524,8 +577,15 @@ def problems(
         for name in sorted(names):
             if (file, name) not in over:
                 now = seen.get((file, name))
-                state = "is gone" if now is None else f"is down to {now} lines of code"
-                out.append(f"{file}: {name} {state}. Take it out of OVER_THE_LIMIT.")
+                state = (
+                    "is not among the functions counted. If it was split or removed, take"
+                    if now is None
+                    else f"is down to {now} lines of code. Take"
+                )
+                out.append(
+                    f"{file}: {name} {state} it out of OVER_THE_LIMIT."
+                    + (" If it moved, its new place needs an entry." if now is None else "")
+                )
     return out
 
 
@@ -542,7 +602,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{f.code:6d}  {f.file}:{f.first}  {f.name}")
     found = problems(functions, OVER_THE_LIMIT)
     found += [
-        f"{file} is not in HELD_FILES, so nothing in it is counted. Add it."
+        f"{file} has code of the held engine, by its name or the types it uses, and is not "
+        "in HELD_FILES, so its functions are not counted. Add it, or if it only calls the "
+        "engine, add it to ONLY_CALL_IT."
         for file in unlisted_files(args.root)
     ]
     print(f"{len(functions)} functions, {len(over)} over {LIMIT} lines of code")

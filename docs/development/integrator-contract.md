@@ -1449,13 +1449,14 @@ the order in which the switches were declared. Its case is `joint_corner`
 is false at 5 and true at every later time, so no first instant makes it true.
 Doubles have one, 5.000000000000001, the next after 5. The same holds of a
 trigger on a counter clock (D7). Options:
-- (a) the event fires at the next double after its crossing, the first at which
-  its trigger as written is true;
+- (a) the event fires at the next double after its crossing. Where the threshold
+  is itself a double, as 5 is, that is the first at which the trigger as written
+  is true. `3*time > 1` fires at 0.33333333333333337, where `3*time` still rounds
+  to 1;
 - (b) it fires on its crossing, at 5, as `time >= 5` does.
 
-*Decided: (a).* An event then acts from the first double its own condition
-gives, as a switch reads at a row (D1), and as today's engine does on `time`.
-So:
+*Decided: (a).* An event then acts from the first double past its crossing, as a
+switch reads at a row (D1). So:
 - a row at 5 reads the state before the event, and a run that ends at 5 ends
   without it; with `time >= 5` both have it;
 - `>=` and `>` at one threshold are two events in that order, whatever their
@@ -1464,6 +1465,10 @@ So:
 - a delay counts from there: `at 2 after (time > 10)` executes at
   12.000000000000002, after a row at 12, while `at 3 after (time > 5)`'s sum
   rounds to 8, and a row at 8 has it.
+
+Today's engine reads the same at a row at 5. It stops some tens of doubles past a
+crossing on `time`, though, at 5.000000000000056 for this one, and its `T0` and
+its delays count from there, so its row at 8 is without the delayed event.
 
 (b) was built and measured (#2428). It moved 149 of the 1,437 runs in the held
 engine's tests, about 117 of them by 1e-11 or less, and three of the

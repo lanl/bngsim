@@ -52,9 +52,9 @@ identical counters is a constant-factor change the nightly parity workflow
 Leave the machine idle while it runs.
 
 The `held` and `held_sens` workloads time `Simulator(model, switches="held")`, plain
-and with sensitivities, on the 11 models of `_dev/suite_held.json`: BioModels with
-switches and events, and two networks written for it (`models/net/held/`). A change to
-the held engine or its planner runs them.
+and with sensitivities, on the 13 models of `_dev/suite_held.json`: BioModels with
+switches and events, and four small models written for it (`models/net/held/` and
+`models/sbml/held/`). A change to the held engine or its planner runs them.
 
 ### Sharding a regen across machines
 

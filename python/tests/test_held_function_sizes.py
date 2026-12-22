@@ -101,6 +101,8 @@ LONG = {
     "method": "struct S {\n  void f(int x) const override {\n%s}\n};\n",
     "method defined outside its class": "void S::f(int x) noexcept {\n%s}\n",
     "constructor with initializers": "S::S(int x) : a_(x), b_{x}, c_({1, 2}) {\n%s}\n",
+    "constructor with a templated base": "S::S(int x) : Base<int>{x}, a_(x) {\n%s}\n",
+    "constructor with a templated base last": "S::S(int x) : a_(x), Base<int>{x} {\n%s}\n",
     "destructor": "S::~S() {\n%s}\n",
     "operator": "bool S::operator()(int x) const {\n%s}\n",
     "template": "template <class T, int N = 3> T f(T x) {\n%s}\n",
@@ -150,7 +152,7 @@ def _one(code: int, name: str = "f"):
         ([_one(301)], "grew from 300 lines of code to 301"),
         ([_one(299)], "Lower its number in OVER_THE_LIMIT from 300"),
         ([_one(100)], "is down to 100 lines of code. Take it out of OVER_THE_LIMIT."),
-        ([], "is gone. Take it out of OVER_THE_LIMIT."),
+        ([], "is not among the functions counted. If it was split or removed, take it out"),
         ([_one(300), _one(150)], "has 150 lines of code"),  # another function of the name
     ],
     ids=["grown", "shrunk", "under the limit", "gone", "a second of the name"],
@@ -164,7 +166,7 @@ def test_a_listed_function_only_gets_shorter(functions, says):
 
 def test_an_entry_covers_its_own_file_only():
     (new, gone) = sizes.problems([_one(300)], {"b.cpp": {"f": 300}})
-    assert new.startswith("a.cpp:1: f has 300") and gone.startswith("b.cpp: f is gone")
+    assert new.startswith("a.cpp:1: f has 300") and gone.startswith("b.cpp: f is not among")
 
 
 def test_a_new_held_file_has_to_be_listed(tmp_path):
@@ -179,8 +181,54 @@ def test_a_new_held_file_has_to_be_listed(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    "file, text",
+    [
+        ("src/batch.cpp", "bool held::run(Integrator &integ) {\n}\n"),
+        ("src/batch.cpp", "namespace bngsim::inner {\nstruct HeldBatch {};\n}\n"),
+        ("src/batch.cpp", "namespace held {\n}\n"),
+        ("src/sens_run.cpp", "Result CvodeSimulator::Impl::run_held_columns(int n) {\n}\n"),
+        ("include/bngsim/batch.hpp", "void apply(HeldEventRuntime &events);\n"),
+        ("python/bngsim/_batch.py", "class HeldBatch:\n    pass\n"),
+    ],
+)
+def test_held_code_in_a_file_with_another_name_has_to_be_listed(tmp_path, file, text):
+    """Moving a long function to a new file does not take it out of the count."""
+    root = _checkout_with(tmp_path, file, text)
+    assert sizes.unlisted_files(root) == [file]
+    # The words of a comment, or of a string, are no code.
+    words = text.splitlines()[0]
+    quoted = f"# {words}\n" if file.endswith(".py") else f'// {words}\nauto a = "{words}";\n'
+    (root / file).write_text(quoted, encoding="utf-8")
+    assert sizes.unlisted_files(root) == []
+
+
+def test_a_function_named_after_the_engine_is_counted_in_any_file(tmp_path):
+    """As is one in a listed part of a file, whatever its name and what stands over it."""
+    long = f"int held_more(int x) {{\n{_body(sizes.LIMIT + 1)}}}\n"
+    root = _checkout_with(tmp_path, "src/elsewhere.cpp", long)
+    assert "elsewhere.cpp:1: held_more has 101 lines" in "".join(
+        sizes.problems(sizes.held_functions(root), sizes.OVER_THE_LIMIT)
+    )
+    file = root / "src" / "cvode_simulator.cpp"
+    heading = "// ─── A frame that keeps another switch's singular power (issue #2054)"
+    lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
+    (at,) = [i for i, line in enumerate(lines) if line.startswith(heading)]
+    helper = f"int helper(int x) {{\n{_body(5)}}}\n"
+    other = long.replace("held_more", "other")
+    lines.insert(at + 1, helper + other)
+    file.write_text("".join(lines), encoding="utf-8")
+    counted = {f.name: f.code for f in sizes.held_functions(root)}
+    assert counted["helper"] == 5 and counted["other"] == sizes.LIMIT + 1
+    frame = "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power"
+    assert counted[frame] == sizes.OVER_THE_LIMIT["src/cvode_simulator.cpp"][frame]
+
+
 def _checkout_with(tmp_path: Path, file: str, extra: str) -> Path:
-    """A copy of what the check reads, with ``extra`` written at the end of ``file``."""
+    """A copy of the engine's files, with ``extra`` written at the end of ``file``."""
+    (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+    if file not in (*sizes.HELD_FILES, *sizes.HELD_PARTS, ""):
+        (tmp_path / file).write_text(extra, encoding="utf-8")
     for name in (*sizes.HELD_FILES, *sizes.HELD_PARTS):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -246,7 +294,8 @@ def test_docstrings_and_comments_are_free_in_python():
         'const char *a = R"x(}")x";',
         "// }",
         "/* } */",
-        "int a = 1'000'000;",
+        "int a = 1'000'000; int b = 0xF'F; char c = '}';",
+        "wchar_t a = L'}'; char8_t b = u8'{'; auto c = u'}' + U'{';",
         "// a comment that goes on \\\n}",
         "#define OPEN {",
         "#define OPEN { \\\n  {",

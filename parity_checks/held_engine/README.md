@@ -218,24 +218,29 @@ uv run --no-sync python parity_checks/held_engine/bit_identity.py compare ../mai
 two give about 23,000 runs and take under a minute with `--workers 6` once their code is
 compiled. `--net DIR` and `--sbml DIR` add the models under a directory, plain and with
 columns. With the directories above that is 9,000 more runs in six or seven minutes. The
-first time it compiles every model, so do not start two at once.
+first time it compiles every model, so do not start two at once. A directory with no
+model in it is an error. The few runs that a test starts in another process are not
+recorded.
 
 Each run is matched by the test, case or model it belongs to. What is compared: every
-array, name and solver counter of the result, or the error with its message; the model's
-state afterwards; each part of the plan; and, for each replan, what the engine asked and
-what it was told. A run that is gone or extra counts as a difference. A test or model
+array, name and solver counter of the result, or the error with its message; all that the
+model carries afterwards, waiting events and sensitivities included; the caller's model
+and the error the caller sees; each part of the plan; and, for each replan, what the
+engine asked and what it was told. A simulator that the held engine refuses to build is
+recorded with its message. A run that is gone or extra counts as a difference. A test or model
 that only the second checkout has does not, and neither does a run that hit its time
 limit in both.
 
 Two records of different sets of runs are refused, and so is one whose recording did
-not end.
+not end. A test that failed in one of the two is reported as a problem, since its later
+runs may be missing.
 
 A change that adds a field to the plan, or renames one, shows up as a difference in that
 field alone. `--ignore plan.roots.reads_slots` leaves it out, and the report says so. For
 a change that is meant to move some runs, give `--arrays` to both `record` commands:
 `compare` then lists the runs that moved, the largest gap first.
 
-The recorder (`held_recorder.py`) hooks `HeldEngine.run_core` and the call it makes into
-C++, `run_held`. If one of them changes its name or its arguments, change it there too.
+The recorder (`held_recorder.py`) hooks `HeldSimulator`, `HeldEngine.run_core` and the
+call it makes into C++, `run_held`. If one of them changes its name or its arguments, change it there too.
 `python/tests/test_held_bit_identity.py` checks that a difference of one bit in each part
 of a run is seen.
