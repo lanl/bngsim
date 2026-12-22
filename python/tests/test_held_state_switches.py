@@ -1009,6 +1009,111 @@ end groups
     assert np.asarray(ok.species)[-1, 1] == pytest.approx(20.0, rel=1e-7)
 
 
+def _resting_latch(tmp_path, start: str, condition: str, push: float) -> bngsim.Model:
+    """X comes to rest 2e-7 short of the threshold at 10, from below or from
+    above. Past the threshold ``push`` is added to X's rate, and Y's rate goes
+    from 1 to 5."""
+    x0, rest = {"below": ("0.0", "10.0 - 2e-7"), "above": ("20.0", "10.0 + 2e-7")}[start]
+    return _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k 2.0
+    2 push {push}
+    3 fast 5.0
+end parameters
+begin functions
+    1 fx() k*({rest} - Xobs) + if({condition}, push, 0)
+    2 fy() if({condition}, fast, 1.0)
+end functions
+begin species
+    1 X() {x0}
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize(
+    ("start", "condition", "push"),
+    [
+        ("below", "Xobs > 10", 1.0),
+        ("below", "10 < Xobs", 1.0),
+        ("above", "Xobs < 10", -1.0),
+        ("above", "10 > Xobs", -1.0),
+    ],
+)
+def test_a_state_resting_on_a_latch_is_refused(tmp_path, start, condition, push, params):
+    """Contract G9: a state at rest within the run's tolerance of a surface is
+    refused, and never takes the far branch silently. Past this threshold the
+    rate law carries X further away, so a state that rounding puts across does
+    not come back. The held engine took any motion on the far side, away as well
+    as back, for one that settles the side, and refused none of these."""
+    model = _resting_latch(tmp_path, start, condition, push)
+    kw = {} if params is None else {"sensitivity_params": params}
+    with pytest.raises(SimulationError, match="come to rest on the surface"):
+        _sim(model, **kw).run(t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("start", "condition", "push"),
+    [
+        ("below", "Xobs > 10", -1.0),
+        ("below", "10 < Xobs", -1.0),
+        ("above", "Xobs < 10", 1.0),
+        ("above", "10 > Xobs", 1.0),
+    ],
+)
+def test_a_state_the_far_side_pushes_back_is_not_refused(tmp_path, start, condition, push):
+    """The same state where the rate law past the threshold pushes X back: the
+    side it is on is the model's, and the run is answered."""
+    got = _sim(_resting_latch(tmp_path, start, condition, push)).run(
+        t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
+    )
+    np.testing.assert_allclose(np.asarray(got.species)[-1], [10.0, 20.0], rtol=1e-7)
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8])
+def test_a_slow_approach_to_a_latch_is_not_a_rest(tmp_path, rtol):
+    """Contract G9, issue #1991. A climbs at rtol/10 to its threshold at 5,
+    which it reaches at t = 1000 of 1100, and past it the rate law carries it on
+    to 6. The rows at 953 and 990 find it within the tolerance of the threshold,
+    moving by less than the band, but its own side carries it across: it is no
+    more at rest than on two rows."""
+    rate = 0.1 * rtol
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 r {rate!r}
+end parameters
+begin functions
+    1 fA() if(Aobs < 5, r, 6 - Aobs)
+end functions
+begin species
+    1 A() {5.0 - 1e3 * rate!r}
+end species
+begin reactions
+    1 0 1 fA
+end reactions
+begin groups
+    1 Aobs 1
+end groups
+""",
+    )
+    got = _sim(model).run(t_span=(0.0, 1100.0), n_points=31, rtol=rtol, atol=rtol * 1e-2)
+    assert np.asarray(got.species)[-1, 0] == pytest.approx(6.0, abs=1e3 * rtol)
+
+
 # ── Review regressions (nested ==, transitive rateOf/deps, rateOf cache) ────
 
 

@@ -649,8 +649,14 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    ulps along the leaving flow and attaches it via `HeldRestartLimit` for the
    restart evaluation at `(t*, x*)`.
 3. **Rest refusal (#1548)**: a state that arrives at rest within `kHeldRestBand`
-   (= 4) tolerance bands of a jumping surface where both sides hold it still is
-   refused as come to rest.
+   (= 4) tolerance bands of a jumping surface, held still by the side it is on,
+   is refused as come to rest, but for two flows that settle its side. The far
+   side's does where it pushes the state back onto the surface; one that carries
+   it further away does not, since a state that rounding puts across would not
+   come back (#1451). Its own side's does where it still carries the state towards
+   the surface by more than one tolerance over the rest of the run: that is a slow
+   crossing, not a rest (#1991). At a located crossing, a flow on its own side that
+   points back does not make it a crossing.
 4. **No spurious restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch.

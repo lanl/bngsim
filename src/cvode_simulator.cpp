@@ -9489,6 +9489,40 @@ static void held_check_departing_refusals(NetworkModel &model, const HeldRootRun
     }
 }
 
+// The side of `root`'s surface the run is on, +1 where its residual is positive,
+// by the branches held; 0 for an equality, which has one branch on both sides.
+static int held_branch_side(const HeldRoot &root, const std::vector<double> &branches) {
+    for (const HeldRootSlot &sl : root.slots)
+        if (sl.holds != HeldHolds::Eq && sl.holds != HeldHolds::Ne)
+            return branches[static_cast<std::size_t>(sl.slot)] > 0.0 ? sl.sign : -sl.sign;
+    return 0;
+}
+
+// Whether the model says which side of `root`'s surface a state within the run's
+// `band` of it is on, although its own side's flow moves it by less than the
+// band over `horizon`. `side` is its own (held_branch_side), and `speed_own` and
+// `speed_far` are the residual's speeds with the switch on that side's branch and
+// on the other. Two flows settle it:
+//
+//   - the far side's, where it pushes the state back onto the surface, since a
+//     state that rounding puts across then comes back. One that carries the
+//     state further away settles nothing (a latch, whose rate law turns on past
+//     its threshold): the run stayed on a branch the model never takes, up to
+//     86% off with no error (issue #1451's twins);
+//   - its own side's, where it still carries the state towards the surface by
+//     more than one tolerance over the horizon: a slow crossing, not a rest
+//     (issue #1991).
+//
+// An equality has one branch on both sides of its surface, so there any speed on
+// the far branch settles it.
+static bool held_side_is_settled(int side, double speed_own, double speed_far, double band,
+                                 double horizon) {
+    if (side == 0)
+        return std::fabs(speed_far) * horizon > band;
+    return side * speed_far * horizon > band ||
+           -side * speed_own * horizon > band / held::kHeldRestBand;
+}
+
 static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                             std::vector<double> &branches, std::vector<char> &rest_arrived,
                             double rtol, double atol, const std::vector<double> &atol_v, double t,
@@ -9550,7 +9584,11 @@ static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
             return d;
         };
         const double gdot_cur = gdot_of(f_cur, gt);
-        if (std::fabs(gdot_cur) * horizon > band)
+        // A state its own side carries off the surface did not get there by that
+        // side's flow: rounding put it there, however fast the flow is.
+        const int side = held_branch_side(root, branches);
+        const bool put_there = from_root && side * g <= 0.0 && side * gdot_cur > 0.0;
+        if (!put_there && std::fabs(gdot_cur) * horizon > band)
             continue;
 
         auto flip_root_slots = [&]() {
@@ -9570,11 +9608,11 @@ static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
         model.set_branch_values(branches);
 
         const double gdot_other = gdot_of(f_other, gt);
-        if (std::fabs(gdot_other) * horizon > band)
+        if (held_side_is_settled(side, gdot_cur, gdot_other, band, horizon))
             continue;
 
         const double t_ahead = std::min(t_end, t + 0.1 * horizon);
-        if (t_ahead > t) {
+        if (t_ahead > t && !put_there) {
             model.compute_derivs(t_ahead, x, f_later.data());
             std::vector<int> sp2;
             std::vector<double> gx2;
