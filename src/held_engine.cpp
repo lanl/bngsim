@@ -135,28 +135,6 @@ struct StopSchedule {
         stops = build_stops(dyn_instants, new_stops, t_now, /*strict_ascending=*/false);
         idx = 0;
     }
-
-    // `at_t`, the event crossings at `t`, and where the events are read `again` just past an
-    // instant, those close by still to come that turn a trigger true. A clock's rounding can hide
-    // on which side of one it stands.
-    const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
-                                                  bool again) {
-        if (!again)
-            return at_t;
-        read_ = at_t;
-        const double close_by = t + 1e-6 * std::max(std::fabs(t), 1.0);
-        for (std::size_t i = idx; i < stops.size() && stops[i].t <= close_by; ++i)
-            if (stops[i].instant != nullptr)
-                for (const HeldEventStop &st : stops[i].instant->event_stops)
-                    if (st.fires_after && !st.touch) {
-                        read_.push_back(st);
-                        read_.back().to_come = true;
-                    }
-        return read_;
-    }
-
-  private:
-    std::vector<HeldEventStop> read_;
 };
 
 // Whether every value of `v` is finite.
@@ -1930,8 +1908,8 @@ bool taus_agree(double a, double b) {
     return crossing::zero_to_within_rounding(d);
 }
 
-constexpr double kNeverAgain = std::numeric_limits<double>::infinity();
-double just_after(double t) { return std::nextafter(t, kNeverAgain); }
+const double never_again = std::numeric_limits<double>::infinity();
+double just_after(double t) { return std::nextafter(t, never_again); }
 
 bool same_value(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
 
@@ -2602,8 +2580,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     double row_flips_t = t0;
     // Where the run last flipped a switch the plan schedules, a jump's or a bend's, and where its
     // events are read once more (below).
-    double flips_t = plan.start_row_flips.empty() ? -kNeverAgain : t0;
-    double read_again_at = kNeverAgain;
+    double flips_t = plan.start_row_flips.empty() ? -never_again : t0;
+    double read_again_at = never_again;
     auto took = [&](const HeldInstant *in) {
         if (in == nullptr)
             return;
@@ -2718,7 +2696,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     // its threshold at a bend and leaves it there, as `max(0, time - 2) > 0` does.
     auto next_event_time = [&]() {
         return host.n_events() > 0 ? std::min(host.next_pending_event_time(), read_again_at)
-                                   : kNeverAgain;
+                                   : never_again;
     };
     auto fire_as_written = [&](double t, const std::vector<HeldEventStop> &stops,
                                const std::vector<RootHit> &hits, const std::vector<int> &seeds,
@@ -2735,12 +2713,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             read = read_as_written(t, integ.state());
             read_any = read_any || read;
         };
-        const bool any =
-            host.fire_events(t, integ.state(), sched.event_stops(stops, t, t == read_again_at),
-                             hits, seeds, root_tol, on_crossing, hook, fired, records);
+        const bool any = host.fire_events(t, integ.state(), stops, hits, seeds, root_tol,
+                                          on_crossing, hook, fired, records);
         if (read)
             put_back();
-        read_again_at = read_any || flips_t == t ? just_after(t) : kNeverAgain;
+        read_again_at = read_any || flips_t == t ? just_after(t) : never_again;
         return any;
     };
     const int nc = integ.columns();

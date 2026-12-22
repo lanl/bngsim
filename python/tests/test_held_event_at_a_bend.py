@@ -40,8 +40,8 @@ def _run(text, params=None, switches="held", end=3.7):
         return sim.run(sample_times=[0.0, end], rtol=1e-11, atol=1e-13)
 
 
-def _end(text, switches="held"):
-    return np.asarray(_run(text, switches=switches).species)[-1]
+def _end(text, switches="held", end=3.7):
+    return np.asarray(_run(text, switches=switches, end=end).species)[-1]
 
 
 def _column(text, name):
@@ -69,6 +69,26 @@ def test_an_event_that_leaves_its_threshold_at_a_bend_fires(bend, in_a_flow):
     except BngsimError:  # refused before the run: the trigger reads the time alone
         return
     np.testing.assert_allclose(moved, _difference(text, "T", 3), atol=1e-4)
+
+
+@pytest.mark.parametrize("trigger", ["w > 0", "w != 0", "w >= 0.2", "w == 0", "w > 0 && time < 3"])
+@pytest.mark.parametrize(
+    "w",
+    [
+        "max(0, time - T)",
+        "piecewise(time - T, time > T, 0)",
+        "min(max(0, time - T), 1)",
+        "piecewise(1 - exp(-(time - T)), time > T, 0)",
+    ],
+)
+def test_a_bend_early_in_the_run_fires_there_alone(w, trigger):
+    """With the bend in the first part of the run the trigger was read past it alone, and the
+    event fired at the start as well: the schedule had no crossing at the bend, where the
+    piece that rises from 0 does not hold yet."""
+    text = f"T = 0.6\nw := {w}\nspecies n = 0, at_start = 0\n"
+    text += f"E: at ({trigger}), t0=true: n = n + 1\n"
+    for end in (0.3, 4.0):
+        np.testing.assert_allclose(_end(text, end=end), _end(text, "live", end=end))
 
 
 @pytest.mark.parametrize("in_a_flow", [False, True], ids=["read by the event", "in a flow too"])

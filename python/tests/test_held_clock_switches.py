@@ -325,7 +325,7 @@ def test_a_switch_of_many_values_that_crosses_a_double_apart_is_refused(tmp_path
     a = 4.75
     b = math.nextafter(a, math.inf)
     law = f"if(abs(if(Tobs>2*{a!r}+0.5,1,0)*if(Tobs>2*{b!r}+0.5,-1,1)),k1,0)"
-    with pytest.raises(NotSupportedError, match="takes more than two values") as e:
+    with pytest.raises(NotSupportedError, match="they are a double apart") as e:
         _sim(_load(tmp_path, _net(law))).run(t_span=(0.0, 8.0), n_points=3, **TIGHT)
     assert e.value.code == "held.not_supported"
 

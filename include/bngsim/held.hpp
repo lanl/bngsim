@@ -57,7 +57,6 @@ struct HeldEventStop {
     std::vector<double> tau; // ∂t*/∂θ per sensitivity column (empty if none / all 0; NaN at kink)
     bool moved_from_crossing =
         false; // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
-    bool to_come = false; // set by the run where it reads the trigger just before this crossing
 };
 
 // Everything that happens at one instant (contract G7): its time, its switch
@@ -202,6 +201,7 @@ struct HeldEventMeta {
     bool moves_schedule = false;  // true if firing moves any clock, scheduled switch, or pulse
     bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
+    std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
 };
 
 // Result of re-evaluating the crossing schedule after an event moves clocks,
