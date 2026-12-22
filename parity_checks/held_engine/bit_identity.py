@@ -73,7 +73,10 @@ def _test_files() -> dict[str, str]:
 def other_test_files() -> list[str]:
     """The test files that have an event or a switch and do not run the held engine."""
     held = held_test_files()
-    speaks = re.compile(r"at \(|<event|add_event|trigger|piecewise|\bif\(")
+    # The first is an event as Antimony has it, ``at time > 5: k = 1``.
+    speaks = re.compile(
+        r"""\bat\s+[^\n"']{1,150}:\s*\w+\s*=|at \(|<event|add_event|trigger|piecewise|\bif\("""
+    )
     return [
         file
         for file, text in _test_files().items()
@@ -100,7 +103,8 @@ def held_test_files() -> list[str]:
 def _record_tests(
     files: list[str], folder: Path, workers: int, arrays: bool, force: bool = False
 ) -> bool:
-    """Runs the test files with the recorder in, and gives whether every test passed."""
+    """Runs the test files with the recorder in, and gives whether every test passed. A file
+    or a process that is lost on the way ends it all (``pytest_sessionfinish``)."""
     env = {**os.environ, "HELD_RECORD_DIR": str(folder.resolve())}
     env["HELD_RECORD_ARRAYS"] = "1" if arrays else ""
     env["HELD_RECORD_FORCE"] = "1" if force else ""
@@ -114,7 +118,9 @@ def _record_tests(
         "-p",
         "held_recorder",
     ]
-    cmd += ["-q", "-n", str(workers), *files]
+    # A file's tests all go to one process: those that share a model share its runs, which
+    # are recorded under the test that is the first to ask for it.
+    cmd += ["-q", "-n", str(workers), "--dist", "loadfile", *files]
     if force:
         # What fails is no news, so not a word of it.
         cmd += ["--tb=no", "-r", "N", *(f"--deselect={test}" for test in OTHERS_LEFT_OUT)]
@@ -362,6 +368,11 @@ def record(args: argparse.Namespace) -> int:
     if any(now[code] != build[code] for code in ("core", "python")):
         raise SystemExit("the code changed while it was recorded: record it again")
     runs = read_record(folder)
+    if unread := [(key, row["unread"]) for key, row in runs.items() if "unread" in row]:
+        raise SystemExit(
+            f"held_recorder.py could not read {len(unread)} of the runs, and has to be taught "
+            f"what is new in them. The first is {unread[0][0]}: {unread[0][1]}"
+        )
     # Last, so that a recording that was cut short has none and is not compared.
     sets = ("tests", "others", "suite", "slow", "net", "sbml")
     asked = {name: getattr(args, name) for name in sets}

@@ -13,7 +13,9 @@ its own in ``folder``. Each held run has a line with
   species, parameters, clock, waiting events and carried sensitivities;
 * ``plan``: a digest of each part of the plan the run was given;
 * ``replans``, ``asked`` and ``told``: how many times the engine asked for a new
-  schedule in the run, what it handed over each time, and what it got back.
+  schedule in the run, what it handed over each time, and what it got back;
+* ``unread``, where this file could not read one of these. That is an error of its own,
+  which the run never sees, and ``bit_identity.py`` refuses the record.
 
 Each call of ``run()`` has one, ``n`` being ``call0``, ``call1``, …, with the same digests
 of the caller's own model (``given``), each part of the ``Result`` that the caller got
@@ -24,9 +26,11 @@ A digest covers the full bytes of each number, so two that agree came from the s
 bits. ``arrays=True`` keeps the arrays of each result as well, so that
 ``bit_identity.py compare`` can say how far apart two runs that differ are.
 
-The only things this file knows of the engine are the three calls it wraps, the one
-``run_core`` makes into C++, ``run_held(times, opts, plan, reschedule)``, and the names in
-``_LEFT_ON_THE_MODEL``. Neither the planner nor the C++ engine can change its inside in a way this file would need to follow.
+Of the engine's inside this file knows the three calls it wraps, the one ``run_core``
+makes into C++, ``run_held(times, opts, plan, reschedule)``, and the names in
+``_LEFT_ON_THE_MODEL``, ``_NOT_OF_THE_RUN``, ``_IN_NO_ORDER``, ``_read_returned``,
+``_read_given`` and ``force_held``. The planner's functions and the C++ engine can change
+as they like without a change here.
 
 It is also a pytest plugin: ``pytest -p held_recorder`` records each test's held runs
 under the test's name, into the folder ``$HELD_RECORD_DIR``. With ``$HELD_RECORD_FORCE``
@@ -45,11 +49,13 @@ import os
 import re
 import tempfile
 import threading
+import traceback
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 #: This checkout. Its path is cut from messages, so that a file's name reads the same in
 #: a record of another checkout.
@@ -105,10 +111,9 @@ def _feed(h, v) -> None:
     elif isinstance(v, np.ndarray):
         h.update(f"array{v.dtype.str}{v.shape}".encode() + np.ascontiguousarray(v).tobytes())
     elif isinstance(v, dict):
-        # In no order: some are filled from a set of names, whose order is new each time.
         h.update(b"{%d" % len(v))
-        for d in sorted(digest(item) for item in v.items()):
-            h.update(d.encode())
+        for item in v.items():
+            _feed(h, item)
     elif isinstance(v, (set, frozenset)):
         h.update(b"<%d" % len(v))
         for d in sorted(digest(x) for x in v):
@@ -210,6 +215,10 @@ _LEFT_ON_THE_MODEL = (
 #: line has, and what the model is, which no run changes.
 _NOT_OF_THE_RUN = ("_core", "_model_info")
 
+#: The maps of a ``Result`` that are filled from a set of names, whose order is new in each
+#: process. What they hold counts, and in which order does not.
+_IN_NO_ORDER = ("_ar_sens_map", "_varvol_amount_factor")
+
 
 def _read_returned(result) -> dict[str, str]:
     """Each part of what ``run()`` returned, but for the time it took and the time it was
@@ -223,6 +232,8 @@ def _read_returned(result) -> dict[str, str]:
             value = value._replace(wall_time_s=0.0, timeout=value.timeout is not None)
         if name == "_notices":
             value = [_same_everywhere(repr(notice)) for notice in value]
+        if name in _IN_NO_ORDER and value is not None:
+            value = sorted(value.items(), key=lambda item: repr(item[0]))
         out[name.lstrip("_")] = digest(value)
     return out
 
@@ -245,6 +256,19 @@ def _slots(kind: type) -> tuple[str, ...]:
     return (own,) if isinstance(own, str) else tuple(own)
 
 
+def _read(row: dict, part: str, read: Callable[..., object], *what) -> None:
+    """Puts ``read(*what)`` in ``row[part]``. What goes wrong here is this file's doing, and
+    the run is not told of it: the caller would take it for the run's own error."""
+    try:
+        row[part] = read(*what)
+    except Exception:  # noqa: BLE001 - the record is refused for it
+        row.setdefault("unread", f"{part}: {traceback.format_exc()}")
+
+
+def _read_plan(plan) -> dict[str, str]:
+    return {name: digest(value) for name, value in _parts(plan)}
+
+
 class _Watched:
     """The C++ simulator as ``run_core`` sees it, with ``run_held`` written down."""
 
@@ -256,25 +280,23 @@ class _Watched:
 
     def run_held(self, times, opts, plan, reschedule):
         row = self._row
-        row["plan"] = {name: digest(value) for name, value in _parts(plan)}
+        _read(row, "plan", _read_plan, plan)
         if reschedule is None:
             return self._sim.run_held(times, opts, plan, None)
-        asked = hashlib.blake2b(digest_size=12)
-        told: dict[str, hashlib.blake2b] = {}
+        row["asked"], row["told"] = digest(None), {}
+
+        def told(res) -> dict[str, str]:
+            was = row["told"]
+            return {**was, **{a: digest([was.get(a), value]) for a, value in _parts(res)}}
 
         def watched(*args):
-            _feed(asked, args)
+            _read(row, "asked", digest, [row["asked"], args])
             row["replans"] += 1
             res = reschedule(*args)
-            for name, value in _parts(res):
-                _feed(told.setdefault(name, hashlib.blake2b(digest_size=12)), value)
+            _read(row, "told", told, res)
             return res
 
-        try:
-            return self._sim.run_held(times, opts, plan, watched)
-        finally:
-            row["asked"] = asked.hexdigest()
-            row["told"] = {name: h.hexdigest() for name, h in told.items()}
+        return self._sim.run_held(times, opts, plan, watched)
 
 
 # ── The hook ─────────────────────────────────────────────────────────────────
@@ -312,10 +334,10 @@ class Recorder:
             with recorder._line("call") as row:
                 try:
                     result = run(sim, *args, **kwargs)
-                    row["returned"] = _read_returned(result)
+                    _read(row, "returned", _read_returned, result)
                     return result
                 finally:
-                    row["given"] = _read_given(sim)
+                    _read(row, "given", _read_given, sim)
 
         @functools.wraps(init)
         def recorded_init(sim, *args, **kwargs):
@@ -345,15 +367,19 @@ class Recorder:
         row["columns"] = sum(len(kwargs.get(k, ())) for k in ("columns", "ic"))
         try:
             r = run_core(engine, _Watched(sim, row), times, opts, **kwargs)
-            row["result"], arrays = _read_result(r)
-            self._keep(row, arrays)
+            _read(row, "result", self._read_result, row, r)
             return r
         except BaseException as e:
             row["raised"] = _read_error(e)
             raise
         finally:
-            row["state"] = _read_model(engine.model._core)
+            _read(row, "state", lambda: _read_model(engine.model._core))
             self.write(row)
+
+    def _read_result(self, row: dict, r) -> dict:
+        digests, arrays = _read_result(r)
+        self._keep(row, arrays)
+        return digests
 
     def _keep(self, row: dict, arrays: dict[str, np.ndarray]) -> None:
         if self._arrays is None:
@@ -408,6 +434,11 @@ def force_held() -> None:
     Simulator.__new__ = held_unless_chosen
 
 
+#: What kept a test from being run to its end: a file that could not be read, or a process
+#: that died.
+_not_run: list[str] = []
+
+
 def pytest_configure(config) -> None:
     folder = os.environ["HELD_RECORD_DIR"]
     if os.environ.get("HELD_RECORD_FORCE"):
@@ -415,13 +446,37 @@ def pytest_configure(config) -> None:
     install(folder, arrays=bool(os.environ.get("HELD_RECORD_ARRAYS")))
 
 
+def _name(item) -> str:
+    """The test's name as every checkout has it: some tests are named by a file's path."""
+    return "test::" + item.nodeid.replace(str(ROOT), "<checkout>")
+
+
 def pytest_runtest_setup(item) -> None:
-    label(f"test::{item.nodeid}#setup")
+    label(f"{_name(item)}#setup")
 
 
 def pytest_runtest_call(item) -> None:
-    label(f"test::{item.nodeid}")
+    label(_name(item))
 
 
 def pytest_runtest_teardown(item) -> None:
-    label(f"test::{item.nodeid}#teardown")
+    label(f"{_name(item)}#teardown")
+
+
+def pytest_collectreport(report) -> None:
+    if report.failed:
+        _not_run.append(f"{report.nodeid} could not be collected")
+
+
+def pytest_runtest_logreport(report) -> None:
+    if report.when not in ("setup", "call", "teardown"):  # xdist's word for a dead process
+        _not_run.append(f"{report.nodeid} ended its process")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session) -> None:
+    """pytest ends with 1 where a test failed, which a recording can live with, and where
+    a file or a process was lost, which it cannot. The second ends with 3 here."""
+    if _not_run and not hasattr(session.config, "workerinput"):
+        print("\nNOT RECORDED:", *_not_run, sep="\n  ")
+        session.exitstatus = pytest.ExitCode.INTERNAL_ERROR

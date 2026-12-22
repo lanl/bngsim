@@ -9,6 +9,7 @@ these tests make small differences of each kind and check that each is seen.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -290,14 +291,14 @@ def test_a_refusal_is_recorded_with_its_words(record, monkeypatch):
 
 
 def test_what_is_new_in_every_recording_is_left_out():
-    """The names of temporary files, the order of a dict and the time a run took."""
+    """The names of temporary files, the order of a map that is filled from a set of names,
+    and the time a run took."""
     where = Path(tempfile.gettempdir())
     errors = [
         OSError(f"{folder}/pytest-{n}/a.c:3: no")
         for n, folder in enumerate((where, where, where.resolve()))
     ]
     assert {R._read_error(e)["message"] for e in errors} == {"<temporary> no"}
-    assert R.digest({"a": 1, "b": 2.0}) == R.digest({"b": 2.0, "a": 1})
 
     model = bngsim.Model.from_antimony_string("species A; A = 1; J: A -> ; 0.1*A")
     sim = bngsim.Simulator(model, switches="held")
@@ -307,6 +308,14 @@ def test_what_is_new_in_every_recording_is_left_out():
         return R._read_returned(sim.run(t_span=(0, 1), n_points=3, **how))
 
     assert returned(timeout=60) == returned(timeout=50) != returned()
+    model.reset()
+    result = sim.run(t_span=(0, 1), n_points=3)
+    for name in R._IN_NO_ORDER:
+        read = []
+        for value in ({"a": 1, "b": 2}, {"b": 2, "a": 1}, {"a": 1, "b": 3}):
+            setattr(result, name, value)
+            read.append(R._read_returned(result)[name.lstrip("_")])
+        assert read[0] == read[1] != read[2]
 
 
 def _no_species(text="species A; A = 1; J: A -> ; 0.1*A"):
@@ -349,6 +358,75 @@ def test_a_recorder_that_is_closed_leaves_the_engine_as_it_was(tmp_path):
     assert all(now is was for now, was in zip(calls(), before, strict=True))
 
 
+@pytest.mark.parametrize(
+    "reads, part",
+    [
+        ("_read_plan", "plan"),
+        ("_read_result", "result"),
+        ("_read_model", "state"),
+        ("_read_returned", "returned"),
+        ("_read_given", "given"),
+        ("_parts", "plan"),
+    ],
+)
+def test_what_the_recorder_cannot_read_is_not_an_error_of_the_run(
+    record, monkeypatch, reads, part
+):
+    """The caller of the run would take it for one, and a record would say the run raised
+    it. The recording ends for it instead."""
+
+    def cannot(*args):
+        raise TypeError("a kind of its own")
+
+    monkeypatch.setattr(R, reads, cannot)
+    rows = record(_events())
+    unread = [row for row in rows.values() if "unread" in row]
+    assert unread and not any("raised" in row for row in rows.values())
+    assert any(row["unread"].startswith(f"{part}: ") for row in unread)
+    assert all("a kind of its own" in row["unread"] for row in unread)
+
+
+def test_a_record_with_something_unread_is_refused(tmp_path, monkeypatch):
+    def jobs(jobs, folder, *args):
+        row = {"who": "suite::a", "n": 0, "result": {}, "unread": "plan: TypeError: it is new"}
+        (folder / "1.jsonl").write_text(json.dumps(row) + "\n")
+        return []
+
+    monkeypatch.setattr(B, "_run_jobs", jobs)
+    monkeypatch.setattr(B, "_build", lambda: {"commit": "1", "core": "2", "python": "3"})
+    with pytest.raises(SystemExit, match="could not read 1 of the runs.*it is new"):
+        B.main(["record", str(tmp_path / "r"), "--suite"])
+    assert not (tmp_path / "r" / "about.json").exists()
+
+
+@pytest.mark.parametrize(
+    "tests, ended",
+    [
+        ("def test_a(): pass", True),
+        ("def test_a(): assert False", False),
+        ("import no_such_module", None),
+        ("import os\ndef test_a(): os._exit(1)\ndef test_b(): pass", None),
+    ],
+)
+def test_tests_that_were_not_all_run_end_the_recording(tmp_path, tests, ended):
+    """pytest gives 1 for a file it could not read and for a process that died, as it does
+    for a test that failed."""
+    file = tmp_path / "test_recorded_here.py"
+    file.write_text(tests)
+    outcome = contextlib.nullcontext()
+    if ended is None:
+        outcome = pytest.raises(SystemExit, match="did not run the tests")
+    with outcome:
+        assert B._record_tests([str(file)], tmp_path / "r", 2, False) is ended
+
+
+def test_a_test_named_by_a_file_has_one_name_in_every_checkout():
+    class Item:
+        nodeid = f"test_a.py::test_b[{_ROOT}/tests/data/m.net]"
+
+    assert R._name(Item) == "test::test_a.py::test_b[<checkout>/tests/data/m.net]"
+
+
 def test_a_value_the_digest_does_not_know_is_an_error():
     """Rather than a digest of its address, or of nothing."""
     with pytest.raises(TypeError, match="no digest"):
@@ -366,6 +444,7 @@ def test_a_value_the_digest_does_not_know_is_an_error():
         ([1, 2], [2, 1]),
         ([[1], 2], [[1, 2]]),
         ({"a": 1}, {"a": 2}),
+        ({"a": 1, "b": 2}, {"b": 2, "a": 1}),
         (np.zeros((2, 3)), np.zeros((3, 2))),
         (np.zeros(2), np.zeros(2, dtype=np.float32)),
         (None, []),
@@ -599,6 +678,8 @@ def test_the_default_engines_files_are_those_with_an_event_or_a_switch():
     others = B.other_test_files()
     assert not set(others) & set(B.held_test_files())
     assert "python/tests/test_events.py" in others and len(others) > 300
+    # Its one event is Antimony's ``at time > 1: c = 2``.
+    assert "python/tests/test_varvol_species_reporting.py" in others
     assert "python/tests/test_held_bit_identity.py" not in others
     # What is left out is there to be left out.
     for test in B.OTHERS_LEFT_OUT:

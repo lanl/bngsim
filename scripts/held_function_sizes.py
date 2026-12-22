@@ -8,8 +8,9 @@ the same check on every pull request.
 
 Which functions are counted: all in the files of ``HELD_FILES`` and the parts of
 ``HELD_PARTS``, and those named after the engine in any other. A file that has code of
-the engine and is in no list fails the check, so moving a function takes it out of
-nothing.
+the engine and is in no list fails the check, so a function that moves is still counted.
+A file is known for the engine's by its names: a Python function without ``held`` in its
+name, moved alone to a file outside the lists, is the one that would go unseen.
 
 What is counted: the lines of a function that hold code, from its first line to
 its closing brace. Blank lines, comments and docstrings are free, so explaining a

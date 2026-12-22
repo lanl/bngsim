@@ -217,7 +217,7 @@ uv run --no-sync python parity_checks/held_engine/bit_identity.py compare ../mai
 `--tests` runs the tests of the held engine and `--suite` the discontinuity suite. The
 two give about 23,000 runs and take under a minute with `--workers 6` once their code is
 compiled. `--others` runs the test files of the default engine that have an event or a
-switch, with their models on the held engine instead. That is 370 files and takes five
+switch, with their models on the held engine instead. That is about 390 files and takes five
 or six minutes. Many of their checks fail there, since the two engines refuse different
 things, and that does not matter: only what the runs give is compared. They reach parts
 of the engine that its own tests do not, among them much of the code that fires events.
@@ -237,8 +237,10 @@ is gone or extra counts as a difference. A test or model that only the second ch
 has does not, and neither does a run that hit its time limit in both.
 
 Two records of different sets of runs are refused, and so is one whose recording did
-not end. A test that failed in one of the two is reported as a problem, since its later
-runs may be missing.
+not end. A recording ends without a record where a test file could not be read, a test
+took its process with it, or the recorder met something it cannot read. A test of
+`--tests` that failed in one of the two is reported as a problem, since its later runs
+may be missing.
 
 A change that adds a field to the plan, or renames one, shows up as a difference in that
 field alone. `--ignore plan.roots.reads_slots` leaves it out, and the report says so. For
