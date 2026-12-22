@@ -571,7 +571,14 @@ def _value_only_parameters(
     out: dict[str, list[str]] = {}
     for p in params:
         text = p.get("expression") or ""
-        if p.get("is_const", True) or not _CALL_TOKEN.search(text):
+        if p.get("is_const", True):
+            continue
+        # Nearly every expression calls nothing, or only what MathML has: the
+        # normalized text is read only for one that names something else.
+        if all(
+            name in _EXPRTK_SUPPORTED_CALLS or name in scalar_names
+            for name in _CALL_TOKEN.findall(text)
+        ):
             continue
         bad = _unsupported_calls(_normalize_exprtk(text, scalar_names))
         if bad and not any(name in scalar_names for name in bad):
