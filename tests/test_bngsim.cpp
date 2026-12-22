@@ -3221,8 +3221,10 @@ int statement_forms_refused() {
             msg = e.what();
         }
         CHECK(threw, "refused: " + text);
-        CHECK(msg.find(reason) != std::string::npos, "the refusal of " + text + " names " + reason + ": " + msg);
-        CHECK(msg.find("'" + text + "'") != std::string::npos, "the refusal quotes the text as written: " + msg);
+        CHECK(msg.find(reason) != std::string::npos,
+              "the refusal of " + text + " names " + reason + ": " + msg);
+        CHECK(msg.find("'" + text + "'") != std::string::npos,
+              "the refusal quotes the text as written: " + msg);
     }
     CHECK_CLOSE(k, 3.0, 0.0, "no refused text wrote k");
     CHECK_CLOSE(j, 4.0, 0.0, "no refused text wrote j");
@@ -3263,7 +3265,8 @@ int statement_forms_refused() {
             said = e.what();
         }
         CHECK(said.find("ExprTk compilation failed") != std::string::npos,
-              std::string("ExprTk refuses a bracket closed and never opened, ") + text + ": " + said);
+              std::string("ExprTk refuses a bracket closed and never opened, ") + text + ": " +
+                  said);
     }
 
     // One expression nested to the parser's depth limit is one statement: the
@@ -3332,7 +3335,8 @@ int statement_forms_refused() {
     };
     for (const auto &entry : accepted) {
         const int id = ev.compile(entry.first);
-        CHECK_CLOSE(ev.evaluate(id), entry.second, 0.0, std::string("still reads its value: ") + entry.first);
+        CHECK_CLOSE(ev.evaluate(id), entry.second, 0.0,
+                    std::string("still reads its value: ") + entry.first);
     }
 
     // A model's own name that is one of ExprTk's words is registered under
