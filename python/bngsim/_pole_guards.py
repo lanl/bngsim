@@ -65,8 +65,9 @@ the time alone, ``1/(time - 5)``, is not watched. Neither is a
 Michaelis-Menten rate law's own quotient: its free substrate is no
 expression a model writes. A rate law is read the same way; one that reads an
 ``if`` or a comparison, or a function that is no operation above (a stimulus,
-a time course by ``tanh``, a table function) is read without each term and factor that reads no listed
-quotient, which is finite where a denominator is 0 (``_Model.rate_program``).
+a time course by ``tanh``, a table function) is read without each term and
+factor that reads no listed quotient, which is finite where a denominator is 0
+(``_Model.rate_program``).
 
 **What it costs.** A quotient the engine can show keeps its sign wherever
 every species it reads is at or above 0 (``Km + S``, ``1 + X``, with ``Km > 0``)
