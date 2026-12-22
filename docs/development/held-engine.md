@@ -777,6 +777,21 @@ message's length and a clock's cadence, not decisions about a result.
 `_READ_AT` is where in a stretch the plan reads a slot: fractions no switch
 singles out, not a tolerance.
 
+## Changing it
+
+No function of the held engine may be longer than 100 lines of code, not counting
+blank lines and comments (#2428). `python scripts/held_function_sizes.py` lists the
+ones over the limit, and `python/tests/test_held_function_sizes.py` fails on a new one.
+Those that were longer when the limit came in are on a list in the script with their
+sizes: none may grow, and a function that gets shorter has its number lowered, or
+comes off the list. A new file of the held engine goes on the script's list of files.
+
+A change that is not meant to move a result is checked to the last bit with
+[`parity_checks/held_engine/bit_identity.py`](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine#did-a-change-move-a-run),
+which records every held run of the tests, the discontinuity suite and a directory of
+models in two checkouts and compares them. The speed is checked with
+`python benchmarks/perf_ab.py --workloads held,held_sens`.
+
 ## Checks
 
 `python/tests/test_held_engine.py`, `python/tests/test_held_state_switches.py`,
