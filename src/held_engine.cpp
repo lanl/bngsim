@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -112,6 +113,76 @@ std::vector<Stop> build_stops(const std::vector<HeldInstant> &instants,
     return merged;
 }
 
+// Whether `flips` set the slot `slot`.
+bool sets(const std::vector<HeldFlip> &flips, int slot) {
+    return std::any_of(flips.begin(), flips.end(),
+                       [&](const HeldFlip &fl) { return fl.slot == slot; });
+}
+
+// A switch that turns at one instant, which can be several times a rounding error apart.
+struct Turn {
+    int slot;
+    double before; // what it holds before the instant
+    double after;  // and past all of it
+    int rounding;  // HeldFlip::rounding
+};
+
+// The switches that turn at one instant.
+class Turns {
+  public:
+    // Adds those of `in`, which the run has not set yet.
+    void add(const HeldInstant &in, const Host &host) {
+        if (in.flips.empty())
+            return;
+        if (!reach(in.t, host))
+            *this = Turns{};
+        apart_ = apart_ || (!turns_.empty() && in.t != last_);
+        last_ = in.t;
+        for (const HeldFlip &fl : in.flips) {
+            const auto it = std::find_if(turns_.begin(), turns_.end(),
+                                         [&](const Turn &turn) { return turn.slot == fl.slot; });
+            if (it == turns_.end())
+                turns_.push_back({fl.slot, host.branch(fl.slot), fl.value, fl.rounding});
+            else
+                it->after = fl.value;
+        }
+    }
+
+    // Leaves out the switches of `moved`, which an event has set.
+    void drop(const std::vector<HeldFlip> &moved) {
+        turns_.erase(std::remove_if(turns_.begin(), turns_.end(),
+                                    [&](const Turn &turn) { return sets(moved, turn.slot); }),
+                     turns_.end());
+    }
+
+    bool reach(double t, const Host &host) const {
+        return !turns_.empty() && host.one_instant(last_, t);
+    }
+
+    // Where the last of them turns.
+    double last() const { return last_; }
+
+    // Those the instant leaves changed: not a switch that holds at one time alone (`time == 2`).
+    // None where the order they turn in is exact.
+    std::vector<Turn> in_rounding() const {
+        std::vector<Turn> out;
+        std::copy_if(turns_.begin(), turns_.end(), std::back_inserter(out),
+                     [](const Turn &turn) { return turn.before != turn.after; });
+        if (out.size() < 2 ||
+            std::none_of(out.begin(), out.end(), [&](const Turn &turn) { return rounded(turn); }))
+            out.clear();
+        return out;
+    }
+
+    // Whether the time of `turn` can be told from the others' no better than its rounding.
+    bool rounded(const Turn &turn) const { return turn.rounding >= (apart_ ? 1 : 2); }
+
+  private:
+    std::vector<Turn> turns_;
+    double last_ = 0.0;
+    bool apart_ = false; // whether they turn at more than one time
+};
+
 // Dynamic schedule of stops (G2, #2056): starts as a zero-copy view over
 // plan.instants / plan.stops, and replaces all future stops after `t_now` when
 // an event moves a scheduled clock, switch, or smooth pulse.
@@ -132,12 +203,153 @@ struct StopSchedule {
         if (idx < stops.size())
             ++idx;
     }
-    void replace_after(double t_now, std::vector<HeldInstant> &&new_instants,
-                       const std::vector<double> &new_stops) {
-        dyn_instants = std::move(new_instants);
-        stops = build_stops(dyn_instants, new_stops, t_now, /*strict_ascending=*/false);
+    // The plan `rr` the events `fired` at `t_now` gave the rest of the run. It starts from the
+    // clocks as the run integrated them, which can stand a rounding error to either side of a
+    // crossing that is here. What those events do not move keeps to this plan there: the new one
+    // neither leaves out a crossing still due nor has one the run has taken again.
+    void replace_after(double t_now, HeldRescheduleResult &&rr, const std::vector<int> &fired,
+                       const HeldPlan &plan, const Host &host) {
+        std::set<int> slots;
+        std::set<int> triggers;
+        for (const int ei : fired) {
+            const HeldEventMeta &meta = plan.event_meta.at(static_cast<std::size_t>(ei));
+            slots.insert(meta.moved_slots.begin(), meta.moved_slots.end());
+            triggers.insert(meta.moved_triggers.begin(), meta.moved_triggers.end());
+        }
+        drop_taken(t_now, rr.instants, triggers, host);
+        for (const HeldInstant &due : still_due(t_now, rr.instants, slots, triggers, host))
+            merge(due, rr.instants);
+        dyn_instants = std::move(rr.instants);
+        stops = build_stops(dyn_instants, rr.stops, t_now, /*strict_ascending=*/false);
         idx = 0;
     }
+
+    // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
+    // rounding error later, at the next stop. An event whose trigger holds already fires with the
+    // others, as one tied with them. A strict trigger does not hold yet at its crossing (contract
+    // D17), so it waits for its own stop unless another such trigger is read at `t`.
+    const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
+                                                  const Host &host) {
+        const Stop *next = peek();
+        if (next == nullptr || next->instant == nullptr || next->instant->event_stops.empty() ||
+            !host.one_instant(t, next->t))
+            return at_t;
+        const bool past_a_crossing =
+            std::any_of(at_t.begin(), at_t.end(),
+                        [](const HeldEventStop &st) { return st.moved_from_crossing; });
+        read_ = at_t;
+        for (const HeldEventStop &st : next->instant->event_stops) {
+            if (st.moved_from_crossing && !past_a_crossing)
+                continue;
+            read_.push_back(st);
+            read_.back().to_come = true;
+        }
+        return read_;
+    }
+
+    // The run is at `in`, whose switches it has not set yet.
+    void took(const HeldInstant &in, const Host &host) { turned_.add(in, host); }
+
+    // An event has set the switches of `moved`, whatever the plan had them do.
+    void moved(const std::vector<HeldFlip> &moved) { turned_.drop(moved); }
+
+    // The switches that turn at the instant `t` is in, those still to come with those it has set.
+    Turns turns(double t, const Host &host) const {
+        Turns all = turned_.reach(t, host) ? turned_ : Turns{};
+        for (std::size_t i = idx; i < stops.size() && host.one_instant(t, stops[i].t); ++i)
+            if (stops[i].instant != nullptr)
+                all.add(*stops[i].instant, host);
+        return all;
+    }
+
+  private:
+    template <class List, class LeftOut> static void drop(List &list, const LeftOut &left_out) {
+        list.erase(std::remove_if(list.begin(), list.end(), left_out), list.end());
+    }
+
+    // Drops from `next` each trigger's crossing a rounding error after `t_now` that this plan does
+    // not have to come: the run has taken it. Those in `moved` are left as they are.
+    void drop_taken(double t_now, std::vector<HeldInstant> &next, const std::set<int> &moved,
+                    const Host &host) const {
+        const auto has_yet = [&](int ei, double t) {
+            for (std::size_t i = idx; i < stops.size(); ++i) {
+                if (stops[i].t > t && !host.one_instant(t, stops[i].t))
+                    return false;
+                if (stops[i].instant == nullptr || !host.one_instant(t, stops[i].t))
+                    continue;
+                for (const HeldEventStop &st : stops[i].instant->event_stops)
+                    if (st.event_idx == ei)
+                        return true;
+            }
+            return false;
+        };
+        for (HeldInstant &in : next) {
+            if (!host.one_instant(t_now, in.t))
+                return;
+            drop(in.event_stops, [&](const HeldEventStop &st) {
+                return moved.count(st.event_idx) == 0 && !has_yet(st.event_idx, in.t);
+            });
+        }
+    }
+
+    // What this plan has due a rounding error after `t_now` and `next` leaves out: its switches and
+    // its triggers' crossings, less those of `slots` and `triggers`, which the events moved.
+    std::vector<HeldInstant> still_due(double t_now, const std::vector<HeldInstant> &next,
+                                       std::set<int> slots, std::set<int> triggers,
+                                       const Host &host) const {
+        std::vector<HeldInstant> due;
+        for (std::size_t i = idx; i < stops.size() && host.one_instant(t_now, stops[i].t); ++i)
+            if (stops[i].instant != nullptr)
+                due.push_back(*stops[i].instant);
+        if (due.empty())
+            return due;
+        for (const HeldInstant &in : next) {
+            if (!host.one_instant(t_now, in.t))
+                break;
+            for (const HeldFlip &fl : in.flips)
+                slots.insert(fl.slot);
+            for (const HeldEventStop &st : in.event_stops)
+                triggers.insert(st.event_idx);
+        }
+        const auto of_a_slot = [&](const HeldFlip &fl) { return slots.count(fl.slot) != 0; };
+        for (HeldInstant &in : due) {
+            drop(in.flips, of_a_slot);
+            drop(in.row_flips, of_a_slot);
+            drop(in.event_stops,
+                 [&](const HeldEventStop &st) { return triggers.count(st.event_idx) != 0; });
+        }
+        drop(due, [](const HeldInstant &in) { return in.flips.empty() && in.event_stops.empty(); });
+        return due;
+    }
+
+    // Adds `in` to `plan`, in the order of a plan: its instants by time, and each one's switches
+    // and events by index.
+    static void merge(const HeldInstant &in, std::vector<HeldInstant> &plan) {
+        const auto at =
+            std::lower_bound(plan.begin(), plan.end(), in.t,
+                             [](const HeldInstant &other, double t) { return other.t < t; });
+        if (at == plan.end() || at->t != in.t) {
+            plan.insert(at, in);
+            return;
+        }
+        const auto add = [](auto &to, const auto &from, const auto &before) {
+            to.insert(to.end(), from.begin(), from.end());
+            std::stable_sort(to.begin(), to.end(), before);
+        };
+        const auto by_slot = [](const HeldFlip &a, const HeldFlip &b) { return a.slot < b.slot; };
+        add(at->flips, in.flips, by_slot);
+        add(at->row_flips, in.row_flips, by_slot);
+        add(at->event_stops, in.event_stops, [](const HeldEventStop &a, const HeldEventStop &b) {
+            return a.event_idx < b.event_idx;
+        });
+        if (at->clocks.empty()) {
+            at->clocks = in.clocks;
+            at->clock_values = in.clock_values;
+        }
+    }
+
+    std::vector<HeldEventStop> read_;
+    Turns turned_; // the switches the run has set at its last instant
 };
 
 // Whether every value of `v` is finite.
@@ -2542,6 +2754,53 @@ void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double 
     }
 }
 
+// Tells the host the events that read the state and are not to be read as turned at `t`, on the
+// branches set: `turns` leaves such a trigger as it was, and what it reads between two of them is
+// the rounding of when they turn. `sin(2*pi*time/24) > 0` and `time % 24 < 12` both turn at 12, and
+// a trigger on one without the other does not fire there. One that is the same whichever side the
+// rounded switches are on (`time == 12`) is read as it is.
+void hold_between_turns(Integrator &integ, Host &host, const HeldPlan &plan, const Turns &turns,
+                        double t) {
+    const std::vector<Turn> turned = turns.in_rounding();
+    std::vector<signed char> sides;
+    if (!turned.empty()) {
+        std::vector<HeldFlip> back;
+        for (const Turn &turn : turned)
+            back.push_back(HeldFlip{turn.slot, host.branch(turn.slot), false, {}, {}});
+        for (const HeldDependent &dep : plan.dependents)
+            back.push_back(HeldFlip{dep.slot, host.branch(dep.slot), dep.in_rhs, {}, {}});
+        const auto read = [&](bool all, double Turn::*side, double at) {
+            std::vector<HeldFlip> set;
+            for (const Turn &turn : turned)
+                if (all || turns.rounded(turn))
+                    set.push_back(HeldFlip{turn.slot, turn.*side, false, {}, {}});
+            host.row_branches(back);
+            host.row_branches(set);
+            bool rhs = false;
+            for (std::size_t pass = 0; pass <= plan.dependents.size(); ++pass)
+                if (!host.update_dependents(at, integ.state(), rhs))
+                    break;
+            return host.read_triggers(at, integ.state());
+        };
+        const std::vector<char> past =
+            read(true, &Turn::after, just_after(std::max(t, turns.last())));
+        const std::vector<char> after = read(false, &Turn::after, t);
+        const std::vector<char> before = read(false, &Turn::before, t);
+        host.row_branches(back);
+        integ.parameters_changed();
+        for (std::size_t ei = 0; ei < past.size(); ++ei)
+            sides.push_back(past[ei] == after[ei] || past[ei] == before[ei] ? past[ei] : -1);
+    }
+    host.hold_triggers(std::move(sides));
+}
+
+// Leaves out of `flips` those of the slots of `moved`.
+void drop_slots(std::vector<HeldFlip> &flips, const std::vector<HeldFlip> &moved) {
+    flips.erase(std::remove_if(flips.begin(), flips.end(),
+                               [&](const HeldFlip &fl) { return sets(moved, fl.slot); }),
+                flips.end());
+}
+
 } // namespace
 
 void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out) {
@@ -2567,6 +2826,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         row_flips_t = in->t;
         if (!in->flips.empty())
             flips_t = in->t;
+        sched.took(*in, host);
     };
     // A replan at t sets the slots an event moved: a row at t reads them as
     // their conditions give them there with what the event wrote
@@ -2577,15 +2837,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             row_flips_t = t;
         }
         flips_t = t;
-        const std::vector<HeldFlip> &moved = rr.immediate_flips;
-        row_flips.erase(std::remove_if(row_flips.begin(), row_flips.end(),
-                                       [&](const HeldFlip &fl) {
-                                           return std::any_of(moved.begin(), moved.end(),
-                                                              [&](const HeldFlip &m) {
-                                                                  return m.slot == fl.slot;
-                                                              });
-                                       }),
-                        row_flips.end());
+        sched.moved(rr.immediate_flips);
+        drop_slots(row_flips, rr.immediate_flips);
         row_flips.insert(row_flips.end(), rr.row_flips.begin(), rr.row_flips.end());
     };
     // A row on such an instant reads the slots of row_flips, and the switches
@@ -2682,6 +2935,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                const std::function<void(int)> &after_fire, std::vector<int> &fired,
                                std::vector<HeldEventFireInfo> *records = nullptr) -> bool {
         bool read = read_as_written(t, integ.state());
+        hold_between_turns(integ, host, plan, sched.turns(t, host), t);
         bool read_any = read;
         const std::function<void(int)> hook = [&](int ei) {
             if (read)
@@ -2689,10 +2943,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             if (after_fire)
                 after_fire(ei);
             read = read_as_written(t, integ.state());
+            hold_between_turns(integ, host, plan, sched.turns(t, host), t);
             read_any = read_any || read;
         };
-        const bool any = host.fire_events(t, integ.state(), stops, hits, seeds, root_tol,
-                                          on_crossing, hook, fired, records);
+        const bool any = host.fire_events(t, integ.state(), sched.event_stops(stops, t, host), hits,
+                                          seeds, root_tol, on_crossing, hook, fired, records);
         if (read)
             put_back();
         read_again_at = read_any || flips_t == t ? just_after(t) : never_again;
@@ -2928,7 +3183,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 }
                 for (const HeldInstant &in : rr.instants)
                     check_clocks(in, n);
-                sched.replace_after(t0, std::move(rr.instants), rr.stops);
+                sched.replace_after(t0, std::move(rr), moved_events, plan, host);
             }
         }
         const auto finish = [&] {
@@ -4548,7 +4803,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             for (const HeldInstant &in : rr.instants)
                 check_clocks(in, n);
-            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+            sched.replace_after(t_evt, std::move(rr), moved_events, plan, host);
         }
         host.sync_event_roots();
 
@@ -4723,7 +4978,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             }
             for (const HeldInstant &in : rr.instants)
                 check_clocks(in, n);
-            sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+            sched.replace_after(t_evt, std::move(rr), moved_events, plan, host);
         }
         host.sync_event_roots();
 
