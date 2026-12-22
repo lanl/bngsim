@@ -1,4 +1,4 @@
-"""Held engine (``switches='held'``): five bugs a reading of the whole engine
+"""Held engine (``switches='held'``): six bugs a reading of the whole engine
 found, before its clean-up (#2428).
 
 Each case was right on today's engine and not on the held one:
@@ -7,12 +7,16 @@ Each case was right on today's engine and not on the held one:
   jump left out of the sensitivities its values read: dB/dk came back -4.39
   for the -2.20 of finite differences;
 - a run whose last output lies on a switch into a branch that is not finite
-  there ended in an untyped ``ValueError`` once the model had an event;
+  there ended in an untyped ``ValueError`` once the model had an event and the
+  run had sensitivities;
 - a run with a switch or an event over a span beyond what CVODE can start on
-  (1e30 time units for a rate of 1) returned a state of zeros;
+  (1e60 time units for a rate of 1) returned a state of zeros;
 - ``%``, ``equal()`` and ``not_equal()`` of a value that switches were read by a
   rule of their own at the switch, not the engine's: ``if(X > 0.5, 2, 1) % 0.1``
   came out 0 for 0.1;
+- a switch whose argument is itself switched, as ``floor((time() % 24)/6)`` and
+  ``floor(time()/24) % 7 < 5`` are, was not read again when the inner one
+  crossed: over 200 hours the first came to 530 for 290 and the second to 200 for 152;
 - a stop two doubles after the end of a CVODE step ended the run with
   CVODE's "tout too close to t0".
 
@@ -222,3 +226,149 @@ def test_a_stop_just_past_the_end_of_a_step_is_reached(switches):
         switches=switches,
     )
     np.testing.assert_allclose(out.species[-1], [3.75, 6.0], rtol=1e-9)
+
+
+# ── A switch whose argument is itself switched ──────────────────────────────
+
+
+def _nested(tmp_path, law, x0=1.0, **params):
+    """Z' = law, with X = x0·e^(−t), C = t, and N = 1 a state that stands still."""
+    values = {"one": 1.0, "per": 24.0, "q": 0.5, **params}
+    path = tmp_path / "nested.net"
+    path.write_text(
+        "begin parameters\n"
+        + "".join(f" {i} {n} {v!r}\n" for i, (n, v) in enumerate(values.items(), 1))
+        + f"end parameters\nbegin functions\n 1 f() {law}\nend functions\n"
+        f"begin species\n 1 Z() 0\n 2 X() {x0!r}\n 3 C() 0\n 4 N() 1\nend species\n"
+        "begin reactions\n 1 0 1 f\n 2 2 0 one\n 3 0 3 one\nend reactions\n"
+        "begin groups\n 1 Zobs 1\n 2 Xobs 2\n 3 Cobs 3\n 4 Nobs 4\nend groups\n"
+    )
+    return bngsim.Model.from_net(str(path))
+
+
+def _z(model, times, switches, params=()):
+    columns = {"sensitivity_params": list(params)} if params else {}
+    out = bngsim.Simulator(model, method="ode", switches=switches, **columns).run(
+        sample_times=list(times), rtol=1e-10, atol=1e-12
+    )
+    if params:
+        return np.asarray(out.sensitivities)[:, 0, 0]
+    return np.asarray(out.species)[:, 0]
+
+
+@pytest.mark.parametrize("switches", ENGINES)
+@pytest.mark.parametrize(
+    ("law", "hourly"),
+    [
+        ("floor((time() % 24)/6)", lambda h: h % 24 // 6),
+        ("floor((time() % per)/6)", lambda h: h % 24 // 6),
+        ("floor((Cobs % 24)/6)", lambda h: h % 24 // 6),
+        ("floor((time() - 24*floor(time()/24))/6)", lambda h: h % 24 // 6),
+        ("if(floor(time()/24) % 7 < 5, 1, 0)", lambda h: h // 24 % 7 < 5),
+        (
+            "if(floor(time()/24) % 7 < 5 && time() % 24 < 1, 1, 0)",
+            lambda h: h // 24 % 7 < 5 > h % 24 * 5,
+        ),
+        ("if(floor(Cobs/24) % 7 < 5, 1, 0)", lambda h: h // 24 % 7 < 5),
+        ("if(floor(time()/24) % 2 == 0, 1, 0)", lambda h: h // 24 % 2 == 0),
+        ("if(ceil(time()/24) % 2 == 1, 1, 0)", lambda h: h // 24 % 2 == 0),
+    ],
+    ids=[
+        "quarter-of-day",
+        "period-parameter",
+        "counter-clock",
+        "floor-form",
+        "five-days-on",
+        "hourly-on-five-days",
+        "counter-five-days-on",
+        "every-other-day",
+        "read-at-the-start",
+    ],
+)
+def test_a_schedule_of_a_schedule_is_followed(tmp_path, law, hourly, switches):
+    """Every law holds one value through each hour, so Z is their sum."""
+    times = [0.0, 50.0, 170.0, 200.0]
+    expected = [sum(int(hourly(h)) for h in range(int(t))) for t in times]
+    z = _z(_nested(tmp_path, law), times, switches)
+    np.testing.assert_allclose(z, expected, rtol=1e-8, atol=1e-8)
+
+
+LN2 = math.log(2.0)
+
+
+@pytest.mark.parametrize("switches", ENGINES)
+@pytest.mark.parametrize(
+    ("law", "crossings", "values"),
+    [
+        ("floor(if(Xobs > 0.5, 2, 1)*Nobs)", [0.5], [2, 1]),
+        ("ceil(if(Xobs > 0.5, 2, 1) + Nobs)", [0.5], [3, 2]),
+        ("(if(Xobs > 0.5, 2, 1)*Nobs) % 1", [0.5], [0, 0]),
+        ("floor(if(Xobs > 0.5, 2*Xobs, 3 + 2*Xobs))", [0.5], [1, 3]),
+        # Xobs % 0.5 falls from 0.5 to 0 twice, and passes 0.25 on each fall.
+        ("floor((Xobs % 0.5)*4)", [0.75, 0.5, 0.25], [1, 0, 1, 0]),
+        # abs() turns at X = 0.5, where the argument of floor() comes down to 0.
+        ("floor(abs(Xobs - 0.5)*4)", [0.75, 0.25], [1, 0, 1]),
+        ("if(abs(Xobs - 0.5) > 0, 1, 0)", [], [1]),
+    ],
+    ids=["floor", "ceil", "percent", "two-branches", "sawtooth", "abs", "abs-above-0"],
+)
+def test_a_state_switch_of_a_switched_value_is_followed(
+    tmp_path, law, crossings, values, switches
+):
+    """X = e^(−t) passes c at t = −ln c, and the law holds one value between."""
+    ends = [0.0, *(-math.log(c) for c in crossings), 2.0]
+    expected = sum(v * (b - a) for v, a, b in zip(values, ends, ends[1:], strict=False))
+    z = _z(_nested(tmp_path, law), [0.0, 0.5, 1.0, 2.0], switches)
+    assert z[-1] == pytest.approx(expected, rel=1e-7, abs=1e-8)
+
+
+@pytest.mark.parametrize("switches", ENGINES)
+def test_a_switch_on_a_rate_another_switch_moves_is_followed(switches):
+    """X decays at rate 1 to X = 0.5, where its own rate comes up to -0.5 and the
+    rate constant triples: the rate drops to -1.5 instead, and passes -0.5 at
+    X = 1/6, ln(3)/3 later. Z counts the time from there on."""
+    out = _run(
+        "species X, Z; X = 1; Z = 0; k = 1\n"
+        "J1: X -> ; piecewise(k, X > 0.5, 3*k)*X\n"
+        "J2: -> Z; piecewise(1, rateOf(X) > -0.5, 0)\n",
+        [0.0, 0.5, 1.5, 2.0],
+        switches=switches,
+    )
+    assert out.species[-1, 1] == pytest.approx(2.0 - LN2 - math.log(3.0) / 3, rel=1e-7)
+
+
+@pytest.mark.parametrize(
+    ("law", "param", "values", "times", "expected"),
+    [
+        # Each whole period adds per·(1 + 2 + 3)/4, and t = 5 is past two of them.
+        ("floor((time() % per)/(per/4))", "per", {"per": 2.0}, [0.0, 2.25, 4.25], [0, 1.5, 3]),
+        # On through the first 2 of every 3 periods: 2·per − t is what is left.
+        ("if(floor(time()/per) % 3 < 2, 1, 0)", "per", {"per": 1.0}, [0.0, 2.5, 3.5], [0, 2, -1]),
+        # On while X falls from 2q to 1.5q and from q to 0.5q, each at t = −ln(c·q).
+        (
+            "if(Xobs % q >= q/2, 1, 0)",
+            "q",
+            {"q": 0.45},
+            [0.0, 0.2, 0.5, 1.0],
+            [0, 1 / 0.45, 0, 1 / 0.45],
+        ),
+    ],
+    ids=["quarter-of-period", "two-in-three", "state"],
+)
+def test_the_sensitivities_of_a_switch_of_a_switched_value(
+    tmp_path, law, param, values, times, expected
+):
+    s = _z(_nested(tmp_path, law, **values), times, "held", [param])
+    np.testing.assert_allclose(s, expected, rtol=1e-6, atol=1e-8)
+
+
+def test_a_column_that_would_change_which_switch_crosses_first_is_refused(tmp_path):
+    """t % 1 starts again at the instant t/0.5 reaches 2. A smaller q lets the law
+    reach 2 first and a larger one does not, so Z has no derivative in q; the
+    run itself is well defined."""
+    law, values = "floor((time() % per)/q)", {"per": 1.0, "q": 0.5}
+    z = _z(_nested(tmp_path, law, **values), [0.0, 0.75, 2.25], "held")
+    np.testing.assert_allclose(z, [0.0, 0.25, 1.0], rtol=1e-9)
+    with pytest.raises(bngsim.BngsimError) as err:
+        _z(_nested(tmp_path, law, **values), [0.0, 0.75, 2.25], "held", ["q"])
+    assert "which crosses first" in str(err.value)

@@ -1408,6 +1408,7 @@ class HeldEngine:
             r.surface_kind = base.surface_kind
             r.knots = list(base.knots)
             r.slots = list(base.slots)
+            r.reads_slots = list(base.reads_slots)
             r.reads_state = base.reads_state
             r.has_jump = base.has_jump
             r.reads_functions = base.reads_functions
@@ -2324,7 +2325,7 @@ def _build_roots(core, held, schedule, slots_of):
         parse,
         to_exprtk,
     )
-    from ._switch_table import ModelText
+    from ._switch_table import _RATE_OF_PREFIX, ModelText
 
     table = held.table
     slots = held.slots
@@ -2800,6 +2801,31 @@ def _build_roots(core, held, schedule, slots_of):
         for k in rxn_slots:
             slot_affects.setdefault(k, set()).update(changed)
 
+    # By surface, the slots of other switches its residual reads: directly, or
+    # through a slot that is itself read off a residual. A rate of change
+    # (SBML's `rateOf`) reads every slot a rate law does.
+    reads_of_slot: dict[int, set[int]] = {}
+    for grp in root_groups.values():
+        node = grp["canon_node"]
+        direct: set[int] = set()
+        for nm in _names_in(node):
+            direct |= _slots_read_by(nm)
+        if any(nm.startswith(_RATE_OF_PREFIX) for nm in _all_names_in(node)):
+            direct.update(slot_affects)
+        grp["direct_reads"] = direct
+        for rs in grp["slots"]:
+            reads_of_slot[rs.slot] = direct
+
+    def _slots_followed(direct: set[int]) -> set[int]:
+        found: set[int] = set()
+        todo = list(direct)
+        while todo:
+            k = todo.pop()
+            if k not in found:
+                found.add(k)
+                todo.extend(reads_of_slot.get(k, ()))
+        return found
+
     roots = []
     root_canon_nodes: list[Node] = []
     watched_species: set[int] = set()
@@ -2818,6 +2844,9 @@ def _build_roots(core, held, schedule, slots_of):
         for rs in grp["slots"]:
             rs.affects = sorted(slot_affects.get(rs.slot, ()))
         r.slots = grp["slots"]
+        r.reads_slots = sorted(
+            _slots_followed(grp["direct_reads"]) - {rs.slot for rs in grp["slots"]}
+        )
         roots.append(r)
         root_canon_nodes.append(grp["canon_node"])
         for gp in r.gx:

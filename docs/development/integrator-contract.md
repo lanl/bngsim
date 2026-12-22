@@ -492,10 +492,11 @@ shows a design reporting at the asked time is free of #1799, not that CVODES is.
 
 **One exception, past CVODE's reach.** The held engine sizes CVODES's first step
 after a restart for its next scheduled stop or the end of the run, never for a
-row, so the rows asked for do not move its steps. Where that is more than 1e26 of
-the model's time scales away, CVODES would lose the run on that step (#1943):
-there the first step is sized for the next row, as today's engine sizes every
-one, and the run is refused where the row is that far away too (#2428).
+row, so in a run with state switches to find, the rows asked for do not move its
+steps. Where that is more than 1e26 of the model's time scales away, CVODES would
+lose the run on that step (#1943): there the first step is sized for the next
+row, as today's engine sizes every one, and the run is refused where the row is
+that far away too (#2428).
 
 ### G7. One instant, one batch
 
@@ -513,10 +514,11 @@ one, and the run is refused where the row is that far away too (#2428).
    run's seeded generator, each assignment reading the state its
    `useValuesFromTriggerTime` names ([Forward-sensitivity
    terms](sensitivity-terms.md) §4).
-4. **Read again every state switch whose inputs the events changed**, the ones
-   flipped in step 2 included, at the state the events left: a switch whose
-   state is off its surface takes the branch its condition gives, and one on its
-   surface the branch G9's rule gives. An event can move the state across a
+4. **Read again every state switch whose inputs the events or another switch's
+   flip changed**, as `floor((time() % 24)/6)`'s argument falls to 0 where
+   `time() % 24` starts again, the ones flipped in step 2 included, at the state
+   the events left: a switch whose state is off its surface takes the branch its
+   condition gives, and one on its surface the branch G9's rule gives. An event can move the state across a
    surface with no root (`event_cross_switch`), or back across one just
    crossed. A time switch, and a clock switch under D7, is not read again: its
    branch follows its schedule (G2). Where an event changed a value it reads,
