@@ -309,8 +309,10 @@ LN2 = math.log(2.0)
         # abs() turns at X = 0.5, where the argument of floor() comes down to 0.
         ("floor(abs(Xobs - 0.5)*4)", [0.75, 0.25], [1, 0, 1]),
         ("if(abs(Xobs - 0.5) > 0, 1, 0)", [], [1]),
+        # 0.3/0.1 is a rounding below 3, and nothing moves it there: 2, not 3.
+        ("floor(if(Xobs > 0.5, 2, 0.3)*Nobs/0.1)", [0.5], [20, 2]),
     ],
-    ids=["floor", "ceil", "percent", "two-branches", "sawtooth", "abs", "abs-above-0"],
+    ids=["floor", "ceil", "percent", "two-branches", "sawtooth", "abs", "abs-above-0", "still"],
 )
 def test_a_state_switch_of_a_switched_value_is_followed(
     tmp_path, law, crossings, values, switches
@@ -362,13 +364,25 @@ def test_the_sensitivities_of_a_switch_of_a_switched_value(
     np.testing.assert_allclose(s, expected, rtol=1e-6, atol=1e-8)
 
 
-def test_a_column_that_would_change_which_switch_crosses_first_is_refused(tmp_path):
-    """t % 1 starts again at the instant t/0.5 reaches 2. A smaller q lets the law
-    reach 2 first and a larger one does not, so Z has no derivative in q; the
-    run itself is well defined."""
-    law, values = "floor((time() % per)/q)", {"per": 1.0, "q": 0.5}
-    z = _z(_nested(tmp_path, law, **values), [0.0, 0.75, 2.25], "held")
-    np.testing.assert_allclose(z, [0.0, 0.25, 1.0], rtol=1e-9)
-    with pytest.raises(bngsim.BngsimError) as err:
-        _z(_nested(tmp_path, law, **values), [0.0, 0.75, 2.25], "held", ["q"])
-    assert "which crosses first" in str(err.value)
+@pytest.mark.parametrize(
+    ("law", "z"),
+    [
+        # t % 1 starts again at the instant t/0.5 reaches 2.
+        ("floor((time() % per)/q)", [0.25, 0.5, 1.0]),
+        # The inner switch takes away the 1 that would hold the outer one on.
+        ("if(time() + if(time() > 2*q, 0, 1) >= 2, 1, 0)", [0.0, 0.0, 0.25]),
+        ("if(2*Xobs + if(2*Xobs > 2*q, 0, 1) > 1, 1, 0)", [0.75, 1.5, 2.25]),
+        ("if(2*Xobs + if(2*Xobs > 2*q, 1, 0) > 1, 1, 0)", [LN2, LN2, LN2]),
+    ],
+    ids=["restart", "time", "state-off", "state-onto"],
+)
+def test_a_column_that_would_change_which_switch_crosses_first_is_refused(tmp_path, law, z):
+    """An inner and an outer switch cross at one instant with q = 0.5, and q moves
+    the inner one alone. Between the two the law takes a value it has on one side
+    of q = 0.5 and not on the other, so Z has no derivative in q; the run itself
+    is well defined."""
+    times = [0.0, 0.75, 1.5, 2.25]
+    out = _z(_nested(tmp_path, law, per=1.0, q=0.5), times, "held")
+    np.testing.assert_allclose(out[1:], z, rtol=1e-7, atol=1e-8)
+    with pytest.raises(bngsim.SensitivityRefusedForParametersError):
+        _z(_nested(tmp_path, law, per=1.0, q=0.5), times, "held", ["q"])

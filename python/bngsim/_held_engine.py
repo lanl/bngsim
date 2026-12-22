@@ -773,10 +773,12 @@ class HeldEngine:
                         row_reads.setdefault(t, []).append((k, at_t))
             for j, t in enumerate(ts):
                 if not _same(values[j + 1], values[j]) or (
-                    touch[k][t] and self._in_rhs[k] and _no_tau(taus[k].get(t))
+                    self._in_rhs[k] and _no_tau(taus[k].get(t))
                 ):
-                    # A touch keeps the slot's value, but a column that moves
-                    # it opens or shuts the window between two crossings
+                    # A touch keeps the slot's value, and so can two crossings
+                    # at one instant (`floor(time() + if(time() > q, 0, 1))` at
+                    # 1, q = 1), but a column that moves it, or moves the two
+                    # apart, opens or shuts the window between two crossings
                     # (G5): the slot is set again there, to the value it has,
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
@@ -3425,8 +3427,9 @@ def _tau(found: Sequence[tuple[float, ...]] | None) -> list[float]:
 
 
 def _no_tau(found: Sequence[tuple[float, ...]] | None) -> bool:
-    """Whether a column has no τ at a crossing found: NaN in its tuple."""
-    return any(math.isnan(v) for tau in found or () for v in tau)
+    """Whether a column has no τ at the crossings found: NaN in one of their
+    tuples, or moving two of them apart (:func:`_tau`)."""
+    return any(math.isnan(v) for v in _tau(found))
 
 
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:
