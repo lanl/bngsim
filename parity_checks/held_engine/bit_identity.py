@@ -3,7 +3,8 @@
 ``record FOLDER`` runs the held engine on three sets of runs and writes down what each
 one gave, to the last bit (``held_recorder.py``):
 
-* ``--tests``: every test file that uses the held engine;
+* ``--tests``: every test file that uses the held engine, but for the few runs a test
+  starts in a process of its own;
 * ``--suite``: the discontinuity suite (``parity_checks/discontinuity``), 21,000 runs
   against closed forms, with ``switches="held"``;
 * ``--net DIR`` and ``--sbml DIR``: every model under a directory, plain and with six
@@ -55,7 +56,7 @@ def held_test_files() -> list[str]:
         text = file.read_text(encoding="utf-8")
         runs_it = "switches" in text and re.search(r"""["']held["']""", text)
         if runs_it and file.name != "test_held_bit_identity.py":
-            out.append(str(file.relative_to(ROOT)))
+            out.append(file.relative_to(ROOT).as_posix())
     return out
 
 
@@ -99,8 +100,13 @@ def _suite_path() -> None:
 
 
 def _corpus_jobs(net: Iterable[str], sbml: Iterable[str], every: int) -> list[tuple]:
-    files = [str(p) for d in net for p in sorted(Path(d).rglob("*.net"))]
-    files += [str(p) for d in sbml for p in sorted(Path(d).rglob("*.xml"))]
+    files: list[str] = []
+    for folder, ending in [*((d, "*.net") for d in net), *((d, "*.xml") for d in sbml)]:
+        found = [str(p) for p in sorted(Path(folder).rglob(ending))]
+        if not found:  # nothing would be compared, and nothing would say so
+            raise SystemExit(f"{folder} has no {ending} file")
+        print(f"{folder}: {len(found)} models")
+        files += found
     return [("corpus", f) for f in dict.fromkeys(files)][::every]
 
 
@@ -305,11 +311,10 @@ def record(args: argparse.Namespace) -> int:
     runs = read_record(folder)
     # Last, so that a recording that was cut short has none and is not compared.
     asked = {name: getattr(args, name) for name in ("tests", "suite", "slow", "net", "sbml")}
-    about = {**build, "asked": {**asked, "every": args.every}}
+    about = {**build, "asked": {**asked, "every": args.every}, "passed": passed}
     (folder / "about.json").write_text(json.dumps(about, indent=1) + "\n", encoding="utf-8")
     returned = sum("result" in r for r in runs.values())
-    raised = sum("raised" in r for r in runs.values())
-    print(f"{folder}: {returned + raised} held runs, {returned} returned and {raised} raised")
+    print(f"{folder}: {_count(runs)}, {returned} returned")
     if args.suite and not args.slow:
         print(f"left out, as they take minutes each: {', '.join(name for name, _ in SLOW)}")
     for row in lost:
@@ -322,6 +327,20 @@ def record(args: argparse.Namespace) -> int:
 # ── Comparing ────────────────────────────────────────────────────────────────
 
 Key = tuple[str, object]
+
+
+def _count(record: dict[Key, dict]) -> str:
+    """What the lines of a record are, in words."""
+    kinds = collections.Counter(
+        "" if isinstance(n, int) else str(n).rstrip("0123456789") for _, n in record
+    )
+    names = {
+        "": "held runs",
+        "call": "calls of run()",
+        "built": "simulators made or refused",
+        "job": "models or cases",
+    }
+    return ", ".join(f"{kinds[k]} {name}" for k, name in names.items() if kinds[k])
 
 
 def read_record(folder: Path) -> dict[Key, dict]:
@@ -475,18 +494,19 @@ def report(before: Path, after: Path, ignore: Iterable[str] = (), show: int = 10
     a, b = read_record(before), read_record(after)
     for folder, what in zip((before, after), about, strict=True):
         print(f"{folder}: commit {what['commit']} in {what['checkout']}")
-    if about[0] == about[1]:
+    if all(about[0][code] == about[1][code] for code in ("core", "python")):
         print("NOTE both records are of the same build")
+    passed = all(what["passed"] for what in about)
+    if not passed:
+        print("PROBLEM a test failed in one of them, and what it had left to run is not there")
     c = compare(a, b, ignore)
-    jobs = sum(n == "job" for _, n in a)
-    print(f"{c.same} of {len(a)} are the same to the last bit", end="")
-    print(f" ({len(a) - jobs} runs, and how each of {jobs} models or cases ended)" if jobs else "")
+    print(f"{c.same} of {len(a)} are the same to the last bit ({_count(a)})")
     if ignore:
         print(f"  not looked at: {', '.join(ignore)}")
     gave = {k for k, fields in c.differ.items() if any(not _under(f, ON_THE_WAY) for f in fields)}
     print(f"{len(gave)} gave something else")
     print(f"{len(c.differ) - len(gave)} gave the same, and differ in the plan or a replan alone")
-    print(f"{len(c.missing)} are missing from {after}, and {len(c.extra)} runs there are extra")
+    print(f"{len(c.missing)} are missing from {after}, and {len(c.extra)} there are extra")
     print(f"{len(c.new)} are of tests or models that only {after} has")
     if c.timed_out:
         print(f"{len(c.timed_out)} ran out of time in both, so they were not compared")
@@ -513,7 +533,7 @@ def report(before: Path, after: Path, ignore: Iterable[str] = (), show: int = 10
                 x, y = dict(_flat(a[k])), dict(_flat(b[k]))
                 for f in c.differ[k][:show]:
                     print(f"    {f}: {x.get(f, 'not there')} -> {y.get(f, 'not there')}")
-    return c.ok
+    return c.ok and passed
 
 
 def main(argv: list[str] | None = None) -> int:

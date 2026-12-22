@@ -418,6 +418,8 @@ def main(argv=None) -> int:
     cases = [(m, w) for w in workloads for m in select_models(args, w)]
     if not cases:
         ap.error("no models selected")
+    for w in sorted(set(workloads) - {w for _, w in cases}):
+        print(f"nothing to time for {w}: none of its models is selected", flush=True)
 
     print("preparing the two sides", flush=True)
     sides = [resolve_side(args.baseline, args.python), resolve_side(args.candidate, args.python)]

@@ -1,25 +1,31 @@
 """Write down, to the last bit, what every held run was given and what it gave (#2428).
 
-``install(folder)`` wraps ``HeldEngine.run_core``, and from then on each held run of
-the process adds one JSON line to a file of its own in ``folder``. The line holds
+``install(folder)`` wraps ``HeldEngine.run_core``, ``HeldSimulator.run`` and
+``HeldSimulator.__init__``, and from then on the process adds JSON lines to a file of
+its own in ``folder``. Each held run has a line with
 
 * ``who`` and ``n``: whose run it is (the label set with ``label``) and which of that
   label's runs, so that the same run can be found in another record; and ``job``, the
   job of ``bit_identity.py`` it was part of, if it was;
 * ``result``: a digest of every array and name the engine's result holds, and its
   solver counters as numbers; or ``raised``: the error's type, code, message, details;
-* ``state``: a digest of the model's state after the run;
+* ``state``: digests of what the engine's copy of the model holds after the run: its
+  species, parameters, clock, waiting events and carried sensitivities;
 * ``plan``: a digest of each part of the plan the run was given;
 * ``replans``, ``asked`` and ``told``: how many times the engine asked for a new
   schedule in the run, what it handed over each time, and what it got back.
+
+Each call of ``run()`` has one, ``n`` being ``call0``, ``call1``, …, with the same digests
+of the caller's own model (``given``) and the error that reached the caller, if one did
+(``raised``). Each simulator that is made, or refused, has one too (``built0``, …).
 
 A digest covers the full bytes of each number, so two that agree came from the same
 bits. ``arrays=True`` keeps the arrays of each result as well, so that
 ``bit_identity.py compare`` can say how far apart two runs that differ are.
 
-The only things this file knows of the engine are ``HeldEngine.run_core`` and the call
-it makes into C++, ``run_held(times, opts, plan, reschedule)``. Neither the planner nor
-the C++ engine can change its inside in a way this file would need to follow.
+The only things this file knows of the engine are the three calls it wraps and the one
+``run_core`` makes into C++, ``run_held(times, opts, plan, reschedule)``. Neither the
+planner nor the C++ engine can change its inside in a way this file would need to follow.
 
 It is also a pytest plugin: ``pytest -p held_recorder`` records each test's held runs
 under the test's name, into the folder ``$HELD_RECORD_DIR``.
@@ -27,7 +33,9 @@ under the test's name, into the folder ``$HELD_RECORD_DIR``.
 
 from __future__ import annotations
 
+import contextlib
 import enum
+import functools
 import hashlib
 import io
 import json
@@ -45,13 +53,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _LOCK = threading.Lock()
 _label = "?"
-_runs: Counter[str] = Counter()
+_counts: Counter[tuple[str, str]] = Counter()
 
 
 def label(name: str) -> None:
     """Whose runs the next ones are."""
     global _label
     _label = name
+
+
+def _next(kind: str = "") -> tuple[str, int]:
+    """Whose the next run, or thing of another ``kind``, is, and which of theirs."""
+    with _LOCK:
+        who, n = _label, _counts[_label, kind]
+        _counts[_label, kind] += 1
+    return who, n
 
 
 # ── Digests ──────────────────────────────────────────────────────────────────
@@ -155,6 +171,20 @@ def _read_error(e: BaseException) -> dict:
     return row
 
 
+def _read_model(core) -> dict[str, str]:
+    """What a model holds that its next run could start from."""
+    return {
+        "species": digest(core.get_state()),
+        "parameters": digest(core.get_param_values()),
+        "clock": digest([core.current_time, core.ic_state_dirty, core.advanced_since_baseline]),
+        "events": digest(core.event_carry_state()),
+        "sensitivities": digest(
+            [core.pending_sensitivity_seed(), list(core.pending_sensitivity_seed_param_names)]
+        ),
+        "off_their_start": digest(core.ic_superseded_species),
+    }
+
+
 class _Watched:
     """The C++ simulator as ``run_core`` sees it, with ``run_held`` written down."""
 
@@ -195,6 +225,7 @@ class Recorder:
 
     def __init__(self, folder: str | os.PathLike, arrays: bool = False):
         from bngsim._held_engine import HeldEngine
+        from bngsim._simulator import HeldSimulator
 
         Path(folder).mkdir(parents=True, exist_ok=True)
         self._path = Path(folder) / f"{os.getpid()}-{id(self):x}.jsonl"
@@ -202,21 +233,53 @@ class Recorder:
         self._lines = open(self._path, "wb", buffering=0)  # noqa: SIM115 - closed by close
         self._arrays = open(self._path.with_suffix(".arrays"), "wb") if arrays else None  # noqa: SIM115
         self.job: str | None = None
-        self._engine, self._run_core = HeldEngine, HeldEngine.run_core
-        recorder, run_core = self, HeldEngine.run_core
+        self._wrapped = [
+            (kind, name, vars(kind)[name])
+            for kind, name in (
+                (HeldEngine, "run_core"),
+                (HeldSimulator, "run"),
+                (HeldSimulator, "__init__"),
+            )
+        ]
+        run_core, run, init = (was for _, _, was in self._wrapped)
+        recorder = self
 
-        def recorded(engine, sim, times, opts, **kwargs):
+        def recorded_run_core(engine, sim, times, opts, **kwargs):
             return recorder._record(run_core, engine, sim, times, opts, kwargs)
 
-        HeldEngine.run_core = recorded
+        @functools.wraps(run)
+        def recorded_run(sim, *args, **kwargs):
+            with recorder._line("call") as row:
+                try:
+                    return run(sim, *args, **kwargs)
+                finally:
+                    row["given"] = _read_model(sim.model._core)
+
+        @functools.wraps(init)
+        def recorded_init(sim, *args, **kwargs):
+            with recorder._line("built"):
+                init(sim, *args, **kwargs)
+
+        HeldEngine.run_core = recorded_run_core
+        HeldSimulator.run = recorded_run
+        HeldSimulator.__init__ = recorded_init
+
+    @contextlib.contextmanager
+    def _line(self, kind: str) -> Iterator[dict]:
+        """A line for one thing of ``kind``, with the error that came of it, if one did."""
+        who, n = _next(kind)
+        row: dict = {"who": who, "n": f"{kind}{n}"}
+        try:
+            yield row
+        except BaseException as e:
+            row["raised"] = _read_error(e)
+            raise
+        finally:
+            self.write(row)
 
     def _record(self, run_core, engine, sim, times, opts, kwargs):
-        with _LOCK:
-            who, n = _label, _runs[_label]
-            _runs[_label] += 1
+        who, n = _next()
         row: dict = {"who": who, "n": n, "replans": 0}
-        if self.job is not None:
-            row["job"] = self.job
         row["columns"] = sum(len(kwargs.get(k, ())) for k in ("columns", "ic"))
         try:
             r = run_core(engine, _Watched(sim, row), times, opts, **kwargs)
@@ -227,7 +290,7 @@ class Recorder:
             row["raised"] = _read_error(e)
             raise
         finally:
-            row["state"] = digest(list(engine.model._core.get_state()))
+            row["state"] = _read_model(engine.model._core)
             self.write(row)
 
     def _keep(self, row: dict, arrays: dict[str, np.ndarray]) -> None:
@@ -245,11 +308,14 @@ class Recorder:
             self._arrays.flush()
 
     def write(self, row: dict) -> None:
+        if self.job is not None:
+            row["job"] = self.job
         with _LOCK:
             self._lines.write(f"{json.dumps(row, sort_keys=True)}\n".encode())
 
     def close(self) -> None:
-        self._engine.run_core = self._run_core
+        for kind, name, was in self._wrapped:
+            setattr(kind, name, was)
         self._lines.close()
         if self._arrays is not None:
             self._arrays.close()
