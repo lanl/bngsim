@@ -131,13 +131,19 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], rounding: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     @property
     def moves(self) -> list[float]:
         ...
     @moves.setter
     def moves(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def rounding(self) -> int:
+        ...
+    @rounding.setter
+    def rounding(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def slot(self) -> int:

@@ -45,6 +45,11 @@ struct HeldFlip {
     bool in_rhs = true;
     std::vector<double> tau;
     std::vector<double> moves;
+    // How far to trust when this switch turns against another that turns within a rounding error of
+    // it: 2 where arithmetic may have rounded its time (a wave's, a period of 0.1), 1 where a
+    // counter clock times it, 0 where its time is exact. Given only to a run with an event that
+    // reads the state.
+    int rounding = 0;
 };
 
 // One scheduled crossing of an event trigger at an instant (issue #2056).

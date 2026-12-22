@@ -10951,6 +10951,20 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         }
     }
 
+    // Host::read_triggers.
+    std::vector<char> read_triggers(double t, const double *x) {
+        impl_.sync_model_at(t, x, ns_);
+        impl_.model.evaluate_deferred_functions();
+        std::vector<char> holds;
+        for (int ei = 0; ei < n_events_; ++ei)
+            holds.push_back(!event_is_scheduled_[static_cast<std::size_t>(ei)] &&
+                            read_trigger_raw(ei, t));
+        return holds;
+    }
+
+    // Host::hold_triggers.
+    void hold_triggers(std::vector<signed char> sides) { held_side_ = std::move(sides); }
+
     bool fire_events(double t_now, double *x, const std::vector<HeldEventStop> &scheduled_stops,
                      const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
                      double root_tol, bool on_crossing,
@@ -11128,7 +11142,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                             trigger_was_true[ui] = true;
                     }
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
-                    now_true = read_trigger_at_t_plus(ei, t_now, x);
+                    now_true = kept(ei, read_trigger_at_t_plus(ei, t_now, x), trigger_was_true[ui]);
                 } else if (crossing_override_[ui] != 0) {
                     now_true = (crossing_override_[ui] > 0);
                 } else {
@@ -11140,7 +11154,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                     if (is_eq && root_dir_by_ev[ui] != 0 && !trigger_was_true[ui]) {
                         now_true = true;
                     } else {
-                        now_true = read_trigger_raw(ei, t_now);
+                        now_true = kept(ei, read_trigger_raw(ei, t_now), trigger_was_true[ui]);
                     }
                 }
 
@@ -11807,11 +11821,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                    ? read_scheduled_trigger(ei, t_now, x, prev[ui])
                                    : bool(prev[ui]);
                 } else if (st != nullptr && st->reads_state && st->strict && !st->touch) {
-                    now_true = read_trigger_at_t_plus(ei, t_now, x);
+                    now_true = kept(ei, read_trigger_at_t_plus(ei, t_now, x), prev[ui]);
                 } else if (crossing_override_[ui] != 0) {
                     now_true = (crossing_override_[ui] > 0);
                 } else {
-                    now_true = read_trigger_raw(ei, t_now);
+                    now_true = kept(ei, read_trigger_raw(ei, t_now), prev[ui]);
                 }
                 const bool was = prev[ui];
                 const bool followed = now_true && !was && jumps_have_followers_ &&
@@ -11970,6 +11984,13 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         if (start_hold[ui] != 0 && t < start_hold_end_)
             return false;
         return impl_.model.evaluator().evaluate(impl_.model.events()[ui].trigger_expr_idx) > 0.5;
+    }
+
+    // What a trigger that reads the state, and holds `held`, holds now that it reads `raw`: `held`
+    // where hold_triggers keeps it on that side.
+    bool kept(int ei, bool raw, bool held) const {
+        return !held_side_.empty() && held_side_[static_cast<std::size_t>(ei)] == int{held} ? held
+                                                                                            : raw;
     }
 
     bool read_trigger_at_t_plus(int ei, double t, const double *x) {
@@ -12237,6 +12258,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     long same_instant_batches_ = 0;
     double last_read_at_ = -std::numeric_limits<double>::infinity();
     double before_last_read_at_ = -std::numeric_limits<double>::infinity();
+    std::vector<signed char> held_side_; // Host::hold_triggers
     // Per event, the side of its threshold the last read took for it (0: as read), and what its
     // residual was there.
     std::vector<signed char> crossing_override_;
@@ -12435,6 +12457,15 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         return events_ != nullptr &&
                events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
                                     on_crossing, on_after_fire, fired_events, fire_records);
+    }
+
+    std::vector<char> read_triggers(double t, const double *x) override {
+        return events_ != nullptr ? events_->read_triggers(t, x) : std::vector<char>{};
+    }
+
+    void hold_triggers(std::vector<signed char> sides) override {
+        if (events_ != nullptr)
+            events_->hold_triggers(std::move(sides));
     }
 
     bool event_moves_schedule(int ei) const override {
@@ -26658,6 +26689,16 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         return events_ != nullptr &&
                events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
                                     on_crossing, on_after_fire, fired_events, fire_records);
+    }
+
+    std::vector<char> read_triggers(double t, const double *x) override {
+        restore_nominal();
+        return events_ != nullptr ? events_->read_triggers(t, x) : std::vector<char>{};
+    }
+
+    void hold_triggers(std::vector<signed char> sides) override {
+        if (events_ != nullptr)
+            events_->hold_triggers(std::move(sides));
     }
 
     bool event_moves_schedule(int ei) const override {

@@ -203,6 +203,59 @@ def _within_clock_rounding(x: list[float], z: list[float]) -> bool:
     return moved
 
 
+def _nearness(at, clocks: bool) -> Callable[[float, float], bool]:
+    """Whether a time and a later one are one instant, as far as the rounding of either, or of
+    a counter clock there, can tell."""
+    from ._switch_sensitivity import _same_instant
+
+    def near(a: float, b: float) -> bool:
+        return _same_instant(a, b) or (
+            clocks and b - a <= 1e-9 * max(abs(b), 1.0) and _within_clock_rounding(at(a), at(b))
+        )
+
+    return near
+
+
+def _passed_over(
+    crossings, line_of, probes, t_start, t_end, near, probe, next_of
+) -> set[tuple[int, float]]:
+    """The crossings that leave a scheduled trigger as it was, by ``(line, time)``: two or more
+    parts of it turn at one instant (``near``), and it holds just before it what it holds just
+    after. What it reads there in between is the rounding of their times: `sin(2*pi*time/24) >
+    0` and `time % 24 < 12` differ for a few doubles at 12. Times that are exact keep what they
+    read (`time >= 12 && time % 24 <= 12` holds at 12), and so does a part that holds at one
+    time alone (`time % 12 == 0`).
+
+    ``probes``: each scheduled line's probe. ``next_of``: a line's next crossing after
+    ``t_end``, which can be the other part of one on it."""
+    lines: dict[int, list] = {}
+    for c in crossings:
+        if c.where == "event trigger":
+            for ei in line_of.get(c.switch_id, ()):
+                if ei in probes:
+                    lines.setdefault(ei, []).append(c)
+    passed: set[tuple[int, float]] = set()
+    for ei, found in lines.items():
+        cuts = [i for i in range(1, len(found)) if not near(found[i - 1].time, found[i].time)]
+        for i, j in zip([0, *cuts], [*cuts, len(found)], strict=True):
+            group = found[i:j]
+            first, last = group[0].time, group[-1].time
+            before = found[i - 1].time if i else t_start
+            after = found[j].time if j < len(found) else math.inf
+            split = first != last or (last == t_end and near(t_end, next_of(ei)))
+            if (
+                any(c.touch for c in group)
+                or not (split or sum(c.parts for c in group) > 1)
+                or not any(c.rounded or (split and c.clocks) for c in group)
+                or near(before, first)
+            ):
+                continue
+            d = min(1e-9 * max(abs(last), 1.0), (first - before) / 2, (after - last) / 2)
+            if (probe(first - d, probes[ei]) > 0.5) == (probe(last + d, probes[ei]) > 0.5):
+                passed.update((ei, c.time) for c in group)
+    return passed
+
+
 def _keeps_its_side(
     value, held, crossing, touch, after, t_start, at, unwritten=False, still=False
 ) -> bool:
@@ -472,6 +525,9 @@ class HeldEngine:
             how["unwritten"] = unwritten
         if standing:
             how["standing"] = standing
+        # The slots whose switch turns at times arithmetic may round (2), or at a clock's (1), as
+        # far as the run's plans have found (:meth:`_note_rounding`).
+        self._rounding: dict[int, int] = {}
         out = self._work_out(t_start, t_end, y, check, columns, n_ic, start, **how)
         if key is not None:
             self._plans.pop(key, None)
@@ -547,7 +603,7 @@ class HeldEngine:
         with the kept ones at the instants they change, and hands the run's
         instants back in ``focus.result`` rather than in the plan. ``moving``:
         :meth:`_moving_clocks` at the start, where the caller has it."""
-        from ._bngsim_core import HeldEventStop, HeldFlip, HeldInstant, HeldPlan
+        from ._bngsim_core import HeldEventStop, HeldFlip, HeldPlan
         from ._switch_sensitivity import _same_instant
 
         out = HeldPlan()
@@ -603,13 +659,29 @@ class HeldEngine:
         # Whether every crossing of the trigger at a time is of a comparison
         # of the time alone.
         ev_time_only: list[dict[float, bool]] = [{} for _ in range(n_lines)]
+        if moving is None:
+            moving = self._moving_clocks(live, t_start, y)
+        at = self._state_at(t_start, y, moving)
+        probe = _probe_reader(live, at)
+        clocks = bool(self.schedule.clocks)
+        sched = [self._event_meta[ei].is_scheduled for ei in range(ne)] + [True] * len(trig)
+        ev_probes = [*self.held.event_probes[:ne], *trig]
+        near = _nearness(at, clocks)
+        probes = {ei: k for ei, k in enumerate(ev_probes) if sched[ei] and k >= 0}
+
+        def next_of(ei: int) -> float:
+            return self._after_end_events(live, y, t_start, t_end, [ei], line_of)[ei]
+
+        passed = _passed_over(ev.crossings, line_of, probes, t_start, t_end, near, probe, next_of)
+        self._note_rounding(ev.crossings, trig, line_of)
 
         for c in ev.crossings:
             t = float(c.time)
             if c.where == "event trigger":
-                sw_holds = table[c.switch_id].holds
-                is_strict = sw_holds in (">", "<") and not bool(c.touch)
+                is_strict = table[c.switch_id].holds in (">", "<") and not bool(c.touch)
                 for ei in line_of.get(c.switch_id, ()):
+                    if (ei, t) in passed:
+                        continue
                     if columns or n_ic:
                         rate = _crossing_tau(c, columns, n_ic, start)
                         ev_taus[ei].setdefault(t, []).append(rate)
@@ -654,13 +726,7 @@ class HeldEngine:
             )
         beyond = self._next_after_end(live, y, t_start, t_end, times) if n > 0 else []
 
-        if moving is None:
-            moving = self._moving_clocks(live, t_start, y)
-        at = self._state_at(t_start, y, moving)
-        probe = _probe_reader(live, at)
-
         after: dict[int, float] = {}
-        clocks = bool(self.schedule.clocks)
 
         def past(k: int, a: float) -> float | None:
             """Where slot ``k``'s last piece, from its crossing at ``a`` to the
@@ -795,8 +861,6 @@ class HeldEngine:
             # A trigger slot's line is a scheduled trigger's on its comparison
             # alone, read off the slot's probe: the slot takes the value that
             # trigger takes at each of its stops, at the instant it takes it.
-            sched = [self._event_meta[ei].is_scheduled for ei in range(ne)] + [True] * len(trig)
-            ev_probes = [*self.held.event_probes[:ne], *trig]
             ev_on_end = [
                 ei
                 for ei in range(n_lines)
@@ -1075,35 +1139,58 @@ class HeldEngine:
                 if t in stopped and not replans(t):
                     event_changes.setdefault(t, []).append(at_stop)
 
-        instants = []
         check()
-        # At an instant the system reads, each moving clock where it stands
-        # there, where the run lands a clock it integrated a rounding error
-        # off, if the new branches are undefined at it (HeldInstant.clocks).
-        clock_ids = [i for i, _ in moving]
         # A touch a row is on (`time == 2`) changes no value, but is an
         # instant for the row to read it at.
         all_times = sorted(set(changes) | set(event_changes) | set(row_reads))
-        for t in all_times:
-            row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in row_reads.get(t, ())]
-            flips = []
-            for k, v in changes.get(t, ()):
-                in_rhs = bool(self._in_rhs[k])
-                need_tau = in_rhs or ne > 0
-                tau = _tau(taus[k].get(t)) if need_tau else []
-                rate = _tau(moves[k].get(t)) if need_tau else []
-                flips.append(HeldFlip(k, v, in_rhs, tau, rate))
-            ev_stops = event_changes.get(t, [])
-            if clock_ids and any(fl.in_rhs for fl in flips):
-                values = [_clock_at(y[i], r, t, t_start) for i, r in moving]
-                instants.append(HeldInstant(t, flips, clock_ids, values, ev_stops, row_flips))
-            else:
-                instants.append(HeldInstant(t, flips, [], [], ev_stops, row_flips))
+        instants = self._instants(
+            all_times, changes, event_changes, row_reads, taus, moves, moving, t_start, y
+        )
         if focus is not None:
             focus.done(all_times, instants)
         else:
             out.instants = instants
         return out
+
+    def _instants(
+        self, all_times, changes, event_changes, row_reads, taus, moves, moving, t_start, y
+    ) -> list:
+        """The plan's instants at ``all_times``, from its entries by time."""
+        from ._bngsim_core import HeldFlip, HeldInstant
+
+        instants = []
+        # At an instant the system reads, each moving clock where it stands
+        # there, where the run lands a clock it integrated a rounding error
+        # off, if the new branches are undefined at it (HeldInstant.clocks).
+        clock_ids = [i for i, _ in moving]
+        for t in all_times:
+            row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in row_reads.get(t, ())]
+            flips = []
+            for k, v in changes.get(t, ()):
+                in_rhs = bool(self._in_rhs[k])
+                need_tau = in_rhs or self._n_events > 0
+                tau = _tau(taus[k].get(t)) if need_tau else []
+                rate = _tau(moves[k].get(t)) if need_tau else []
+                flips.append(HeldFlip(k, v, in_rhs, tau, rate, self._rounding.get(k, 0)))
+            ev_stops = event_changes.get(t, [])
+            ids, values = [], []
+            if clock_ids and any(fl.in_rhs for fl in flips):
+                ids, values = clock_ids, [_clock_at(y[i], r, t, t_start) for i, r in moving]
+            instants.append(HeldInstant(t, flips, ids, values, ev_stops, row_flips))
+        return instants
+
+    def _note_rounding(self, crossings, trig, line_of) -> None:
+        """Notes how far the times each slot turns at can be trusted, for the events that read
+        the state: they are not read between two switches whose order is their rounding's."""
+        ne = self._n_events
+        if all(meta.is_scheduled for meta in self._event_meta):
+            return
+        for sid, rounded, clocks in {(c.switch_id, c.rounded, bool(c.clocks)) for c in crossings}:
+            how = 2 if rounded else 1 if clocks else 0
+            if how:
+                lines = [trig[ei - ne] for ei in line_of.get(sid, ()) if ei >= ne]
+                for k in (*self._slots_of.get(sid, ()), *lines):
+                    self._rounding[k] = max(self._rounding.get(k, 0), how)
 
     def _first_values(
         self,

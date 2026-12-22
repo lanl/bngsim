@@ -4024,16 +4024,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
     py::class_<bngsim::HeldFlip>(m, "HeldFlip")
         .def(py::init<>())
         .def(py::init([](int slot, double value, bool in_rhs, std::vector<double> tau,
-                         std::vector<double> moves) {
-                 return bngsim::HeldFlip{slot, value, in_rhs, std::move(tau), std::move(moves)};
+                         std::vector<double> moves, int rounding) {
+                 return bngsim::HeldFlip{slot,    value, in_rhs, std::move(tau), std::move(moves),
+                                         rounding};
              }),
              py::arg("slot"), py::arg("value"), py::arg("in_rhs") = true,
-             py::arg("tau") = std::vector<double>{}, py::arg("moves") = std::vector<double>{})
+             py::arg("tau") = std::vector<double>{}, py::arg("moves") = std::vector<double>{},
+             py::arg("rounding") = 0)
         .def_readwrite("slot", &bngsim::HeldFlip::slot)
         .def_readwrite("value", &bngsim::HeldFlip::value)
         .def_readwrite("in_rhs", &bngsim::HeldFlip::in_rhs)
         .def_readwrite("tau", &bngsim::HeldFlip::tau)
-        .def_readwrite("moves", &bngsim::HeldFlip::moves);
+        .def_readwrite("moves", &bngsim::HeldFlip::moves)
+        .def_readwrite("rounding", &bngsim::HeldFlip::rounding);
     py::class_<bngsim::HeldEventStop>(m, "HeldEventStop")
         .def(py::init<>())
         .def(py::init([](int event_idx, bool touch, bool strict, bool reads_state, bool fires_after,
