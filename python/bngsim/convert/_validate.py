@@ -518,7 +518,13 @@ def _symbolic_rhs(model: Model):
         for p in pending:
             ex = _resolve(p["expression"])
             if ex is not None and ex.is_number:
-                param_val[p["name"]] = float(ex)
+                try:
+                    param_val[p["name"]] = float(ex)
+                except TypeError:
+                    # A call of constants SymPy has no number for, mratio():
+                    # the value the engine computed, which is what the writer
+                    # gives such a parameter (_value_only_parameters).
+                    param_val[p["name"]] = float(p["value"])
                 progressed = True
             else:
                 still.append(p)
