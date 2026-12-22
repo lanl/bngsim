@@ -3325,8 +3325,8 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                 [&](std::size_t fi) -> const std::vector<double> & {
                                 if (!fire_records[fi].from_trigger_time)
                                     return x_cur;
-                                if (fire_records[fi].armed_by.has_value()) {
-                                    auto it = x_after_fi.find(*fire_records[fi].armed_by);
+                                if (fire_records[fi].read_after.has_value()) {
+                                    auto it = x_after_fi.find(*fire_records[fi].read_after);
                                     if (it != x_after_fi.end())
                                         return it->second;
                                 }
@@ -3438,11 +3438,11 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                     for (std::size_t fi : m_fire_indices) {
                                         const std::vector<double> *xr_ptr = &x_out;
                                         if (fire_records[fi].from_trigger_time) {
-                                            if (fire_records[fi].armed_by.has_value()) {
+                                            if (fire_records[fi].read_after.has_value()) {
                                                 auto it =
-                                                    x_after_fi.find(*fire_records[fi].armed_by);
+                                                    x_after_fi.find(*fire_records[fi].read_after);
                                                 xr_ptr = (it != x_after_fi.end()) ? &it->second
-                                                                                  : &x_before;
+                                                                                  : &x_ev_before;
                                             } else {
                                                 xr_ptr = &x_before;
                                             }
@@ -3561,9 +3561,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                             break;
                                         const std::vector<double> *s_read_ptr = &s_j;
                                         if (fire_records[fi].from_trigger_time) {
-                                            if (fire_records[fi].armed_by.has_value()) {
+                                            if (fire_records[fi].read_after.has_value()) {
                                                 auto it =
-                                                    s_j_after_fi.find(*fire_records[fi].armed_by);
+                                                    s_j_after_fi.find(*fire_records[fi].read_after);
                                                 s_read_ptr = (it != s_j_after_fi.end())
                                                                  ? &it->second
                                                                  : &s_j0;
