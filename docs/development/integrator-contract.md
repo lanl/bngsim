@@ -518,13 +518,13 @@ that far away too (#2428).
    flip changed**, as `floor((time() % 24)/6)`'s argument falls to 0 where
    `time() % 24` starts again, the ones flipped in step 2 included, at the state
    the events left: a switch whose state is off its surface takes the branch its
-   condition gives, and one on its surface the branch G9's rule gives. An event can move the state across a
-   surface with no root (`event_cross_switch`), or back across one just
-   crossed. A time switch, and a clock switch under D7, is not read again: its
-   branch follows its schedule (G2). Where an event changed a value it reads,
-   the schedule is worked out again and the branch set to what it gives just
-   after this instant: an event that lowers c below the time in `time() > c`
-   flips it now.
+   condition gives, and one on its surface the branch G9's rule gives. An event
+   can move the state across a surface with no root (`event_cross_switch`), or
+   back across one just crossed. A time switch, and a clock switch under D7, is
+   not read again: its branch follows its schedule (G2). Where an event changed
+   a value it reads, the schedule is worked out again and the branch set to what
+   it gives just after this instant: an event that lowers c below the time in
+   `time() > c` flips it now.
 5. **Repeat 3 and 4** while the batch makes another trigger true (a cascade),
    within the events' own guards (G10).
 6. **Jump the columns once**, by the composition of the batch's events and flips
