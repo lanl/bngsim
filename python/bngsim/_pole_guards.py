@@ -407,8 +407,6 @@ class _Model:
             return program
         if not self.watches(node):
             return _DROPPED
-        if program is not None and isinstance(node, If):
-            return program
         fn = self.function_named(node)
         if fn is not None:
             tree = self.tree(fn)
@@ -426,7 +424,7 @@ class _Model:
             return self._joined(node, ("+", "-"), _ADD, _SUB, lean)
         if isinstance(node, Arith) and node.op in ("*", "/"):
             return self._joined(node, ("*", "/"), _MUL, _DIV, lean)
-        return program
+        return program  # an ``if`` that holds the quotient, as written
 
     def _joined(
         self, node: Node, ops: tuple[str, str], join: int, inverse: int, lean: bool = False

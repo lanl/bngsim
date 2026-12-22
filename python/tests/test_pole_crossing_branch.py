@@ -71,6 +71,8 @@ TAKEN = [
     pytest.param(f"(time < 100)*{LAW}", id="a-comparison-in-the-numerator"),
     pytest.param("piecewise(k*X, time < 100, 0)/(1 + X)", id="an-if-as-the-numerator"),
     pytest.param(f"piecewise({LAW}, time < 100, 0)*(1 + 0.5*tanh(X))", id="beside-no-program"),
+    # A term that is 0 there shuts nothing: only a factor gates the rate.
+    pytest.param(f"{LAW} + piecewise(0, time < 100, 5)", id="beside-a-term-that-is-0"),
 ]
 
 
@@ -154,6 +156,7 @@ def test_through_a_function_and_an_assignment_rule():
         f"piecewise(0, time <= 5, {LAW}) - 1",
         f"piecewise({LAW}, (time > 5) && (X > -9), 0) - 1",
         f"piecewise(piecewise({LAW}, time > 5, 0), X < 7, 0) - 1",
+        f"piecewise({LAW}, k == 5, 0) - 1",  # k is 10: above is not equal
     ],
 )
 def test_a_zero_of_the_denominator_in_a_branch_not_taken_is_no_pole(rate):
@@ -350,6 +353,34 @@ def test_a_truth_of_two_exact_values_that_tie_is_known():
     assert _species(model)[-1, 0] == pytest.approx(-3.0, abs=1e-5)
 
 
+def test_a_truth_of_two_moving_values_within_their_rounding_is_in_doubt():
+    """`X + 1 >= 1 + X`: equal, and each side with a rounding of its own. The
+    rate under it, -1, is then not read, and the numerator, 1, refuses the
+    run; trusted, it was finite and the run went on."""
+    model = bngsim.Model.from_antimony_string("species X = 0\nR1: -> X; -1\n")
+    model.prepare_pole_guards()
+    add = (4, 0, 0.0)
+    rate = [_X, _ONE, add, _ONE, _X, add, (GE, 0, 0.0), (0, 0, -1.0), (GATE, 0, 0.0)]
+    model._core.set_pole_guards([([_ONE], _DEN, "'R1'", "1/(1+X)", "1+X", [rate])])
+    with pytest.raises(bngsim.SimulationError) as info:
+        _species(model)
+    assert info.value.code == "solver.pole_crossed"
+
+
+def test_a_gate_shut_over_the_tolerances_is_0_and_not_a_range():
+    """The numerator of piecewise(-5, time > 5, 0) + 1 with no rate to read:
+    the gate is shut, so it is 1 and the run is refused. Read as anything
+    from -5 to 0, the sum had no sign and the run went on."""
+    model = bngsim.Model.from_antimony_string("species X = 0\nR1: -> X; -1\n")
+    model.prepare_pole_guards()
+    shut = [_TIME, (0, 0, 5.0), (GT, 0, 0.0)]
+    numerator = [*shut, (0, 0, -5.0), (GATE, 0, 0.0), _ONE, (4, 0, 0.0)]
+    model._core.set_pole_guards([(numerator, _DEN, "'R1'", "n/(1+X)", "1+X", [])])
+    with pytest.raises(bngsim.SimulationError) as info:
+        _species(model)
+    assert info.value.code == "solver.pole_crossed"
+
+
 # --- rate laws main read without their ifs, and ran --------------------------
 
 # S' = -1 + 0.001*f*S*(1 - P/(S*Keq)): the quotient's S is 0 at t = 1, where
@@ -396,6 +427,13 @@ def test_two_tables_too_long_to_write_out_are_left_out_of_the_rate():
     assert kinds.count(1) == 2  # S twice (an observable): a plain factor is kept
 
 
+def test_a_divisor_with_an_if_is_left_out_and_gates_nothing():
+    text = _REMOVABLE.format(f="", more="/piecewise(2, time < 1, 3)", extra="")
+    (guard,) = pole_guards(bngsim.Model.from_antimony_string(text)._core)
+    (rate,) = guard.rates
+    assert rate and GATE not in {op[0] for op in rate}
+
+
 def test_a_stimulus_beside_the_quotient_gates_the_rate_and_does_not_scale_it():
     text = _REMOVABLE.format(f=f"({_table(20)})*", more="", extra="")
     (guard,) = pole_guards(bngsim.Model.from_antimony_string(text)._core)
@@ -426,6 +464,10 @@ def test_a_rule_read_inside_a_branch_carries_the_branchs_condition():
         _species(_model("piecewise(g, time < 100, 0) - s", rule))
     assert info.value.code == "solver.pole_crossed" and "'g'" in str(info.value)
     assert _refusal_time(info.value) == pytest.approx(T_STAR, abs=5e-3)
+    # And through a second rule, read by the first under no condition of its own.
+    two = _model("tanh(piecewise(f, time > 5, 0)) - 1", rule + "f := 2*g\n")
+    assert [op[0] for op in pole_guards(two._core)[0].numerator][-1] == GATE
+    assert _species(two)[-1, 0] == pytest.approx(-3.0, abs=1e-5)
 
 
 def test_a_chain_of_rules_each_read_in_both_branches_is_listed_up_to_a_cap():
