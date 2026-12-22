@@ -400,25 +400,38 @@ static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N
 // it pays one comparison a call. On main, every silently wrong case of these
 // lay past 1e46 time scales; CVODE fails loudly from about 1e18 of them after
 // a restart, and those inside the gate are left to it.
-static void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                                     double rtol, double atol, const std::vector<double> &atol_v) {
+//
+// The model's time scale where CVODE's next call takes its first step since its
+// (re)init and `tout` is past the gate; 0 where it is not.
+static double scale_a_restart_overreaches(void *cvode_mem, NetworkModel &model, N_Vector y,
+                                          double tout, double rtol, double atol,
+                                          const std::vector<double> &atol_v) {
     sunrealtype tn = 0.0;
     if (CVodeGetCurrentTime(cvode_mem, &tn) != CV_SUCCESS)
-        return;
+        return 0.0;
     const double t = static_cast<double>(tn);
     const double reach = std::max(std::fabs(t), std::fabs(tout));
     if (!(reach > kFarStartFloor))
-        return;
+        return 0.0;
     long steps = 0;
     if (CVodeGetNumSteps(cvode_mem, &steps) != CV_SUCCESS || steps != 0)
-        return;
+        return 0.0;
     // None, or a rate that is not finite, which the run reports itself: left
     // to the run.
     const double scale =
         model_time_scale(model, t, N_VGetArrayPointer(y), static_cast<std::size_t>(N_VGetLength(y)),
                          rtol, atol, atol_v);
-    if (!(scale > 0.0) || !(reach > kFarStartScales * scale))
+    return scale > 0.0 && reach > kFarStartScales * scale ? scale : 0.0;
+}
+
+static void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
+                                     double rtol, double atol, const std::vector<double> &atol_v) {
+    const double scale = scale_a_restart_overreaches(cvode_mem, model, y, tout, rtol, atol, atol_v);
+    if (!(scale > 0.0))
         return;
+    sunrealtype tn = 0.0;
+    CVodeGetCurrentTime(cvode_mem, &tn);
+    const double t = static_cast<double>(tn);
     char text[640];
     std::snprintf(text, sizeof(text),
                   "An ODE run that restarts CVODE at t = %.6g (at an event or a switch on the "
@@ -9715,6 +9728,21 @@ static double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
     return std::sqrt(sum_sq);
 }
 
+// The time a held run with roots to find sizes CVODE's first step after a
+// restart for: `horizon`, its next scheduled stop or its end, and never a row
+// before it, so the rows asked for do not move its steps (contract G6). Past
+// refuse_a_restart_too_far's gate that step would lose the run: it is sized for
+// `target`, the next row, as today's engine sizes its own, and refused where
+// that is past the gate too.
+static double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y,
+                                     double target, double horizon, double rtol, double atol,
+                                     const std::vector<double> &atol_v) {
+    if (!(scale_a_restart_overreaches(cvode_mem, model, y, horizon, rtol, atol, atol_v) > 0.0))
+        return horizon;
+    refuse_a_restart_too_far(cvode_mem, model, y, target, rtol, atol, atol_v);
+    return target;
+}
+
 // CVODES under the held loop's Integrator interface (integrator.hpp), on the
 // warm cache. Settings are the warm cache's, given by prepare_warm; counters
 // are CVODES' own, banked across restarts by reinit_cvode and read by
@@ -9755,6 +9783,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             if (flag != CV_SUCCESS)
                 throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                          std::to_string(stop) + ": flag " + std::to_string(flag));
+            refuse_a_restart_too_far(mem, impl_.model, w_.y, target, w_.rtol, w_.atol, w_.atol_vec);
             sunrealtype t_ret = 0.0;
             flag = CVode(mem, target, w_.y, &t_ret, CV_NORMAL);
             if (flag >= 0)
@@ -9854,11 +9883,18 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             return AdvanceResult{};
         }
 
+        // Pass the next scheduled stop (or the run horizon t_end_), never an
+        // intermediate output row, as CV_ONE_STEP's tout so CVODES's initial
+        // step estimate cvHin is independent of output sampling (contract G6).
+        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
+
         // If CVODES paused mid-step at a CV_ROOT_RETURN that we screened past
         // without restarting, reinit cleanly at (t_internal_, y_internal_) so
         // CVODES steps forward from t_b without triggering cvRcheck2 CLOSERT.
         if (cvode_mid_step_) {
             std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
+            if (reached_where_it_stands(target, cv_tout))
+                return AdvanceResult{};
             const int rflag = impl_.reinit_cvode(mem, t_internal_, w_.y);
             if (rflag != CV_SUCCESS)
                 throw std::runtime_error(
@@ -9875,17 +9911,15 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                      std::to_string(stop) + ": flag " + std::to_string(flag));
 
-        // Pass the next scheduled stop (or the run horizon t_end_), never an
-        // intermediate output row, as CV_ONE_STEP's tout so CVODES's initial
-        // step estimate cvHin is independent of output sampling (contract G6).
-        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         int stagnant_steps = 0;
         double t_prev_step = t_internal_;
         while (true) {
             if (budget_.active())
                 budget_.check();
+            const double first_tout = held_first_step_target(
+                mem, impl_.model, w_.y, target, cv_tout, w_.rtol, w_.atol, w_.atol_vec);
             sunrealtype t_ret = 0.0;
-            flag = CVode(mem, cv_tout, w_.y, &t_ret, CV_ONE_STEP);
+            flag = CVode(mem, first_tout, w_.y, &t_ret, CV_ONE_STEP);
             if (flag >= 0)
                 refuse_a_clock_past_the_doubles(mem); // issue #1838
             if (flag < 0) {
@@ -10097,6 +10131,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                     return AdvanceResult{};
                 }
                 std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
+                if (reached_where_it_stands(target, cv_tout))
+                    return AdvanceResult{};
                 const int rflag = impl_.reinit_cvode(mem, t_b, w_.y);
                 if (rflag != CV_SUCCESS)
                     throw std::runtime_error(
@@ -10211,6 +10247,20 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     }
 
   private:
+    // Whether `horizon`, the next stop or the end of the run, is too close to
+    // the end of the step just taken for CVODE to step there from a restart at
+    // that end. `target`, no later, is then taken as reached with the state
+    // there, which w_.y holds (contract D2 (a), as too_close() after a restart).
+    // CVODE is left as it is: the next advance() restarts it.
+    bool reached_where_it_stands(double target, double horizon) {
+        if (!(horizon - t_internal_ < near_output(t_internal_, horizon)))
+            return false;
+        refuse_an_output_inside_the_roundoff(impl_.model, t_internal_, w_.y, target, w_.rtol,
+                                             w_.atol, w_.atol_vec);
+        t_now_ = target;
+        return true;
+    }
+
     bool has_roots() const { return roots_ != nullptr && roots_->n_cvode_roots > 0; }
 
     // Evaluates all CVODES roots at time `t` on CVODES's interpolant into `out`.
@@ -11094,6 +11144,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             std::vector<double> x_at_trigger;
             std::vector<double> b_at_trigger;
             std::optional<std::size_t> armed_by;
+            std::optional<std::size_t> read_after;
             double delay = 0.0;
             bool done = false;
             bool from_delay = false;
@@ -11111,6 +11162,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             const auto &ev = events[static_cast<std::size_t>(ei)];
             if (fire_records != nullptr) {
                 inst.x_at_trigger.assign(x, x + ns_);
+                if (!fire_records->empty())
+                    inst.read_after = fire_records->size() - 1;
                 if (branches_ != nullptr)
                     inst.b_at_trigger = *branches_;
             }
@@ -11647,6 +11700,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 info.event_idx = fired_ei;
                 info.from_trigger_time = ev.use_values_from_trigger_time;
                 info.armed_by = queue[k].armed_by;
+                info.read_after = queue[k].read_after;
                 info.is_cascade = queue[k].is_cascade;
                 if (ev.priority_expr_idx >= 0 || ev.priority != 0)
                     info.priority = best_pri;
@@ -25274,6 +25328,19 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         }
     }
 
+    // As CvodesIntegrator::reached_where_it_stands, with the columns there.
+    bool reached_where_it_stands(double target, double horizon) {
+        if (!(horizon - t_internal_ < near_output(t_internal_, horizon)))
+            return false;
+        std::copy(y_internal_.begin(), y_internal_.end(), N_VGetArrayPointer(y_));
+        refuse_an_output_inside_the_roundoff(impl_.model, t_internal_, y_, target, rtol_, atol_,
+                                             atol_v_);
+        read_cols_at(t_internal_, y_internal_.data(), cols_);
+        t_now_ = target;
+        read_at_ = target;
+        return true;
+    }
+
     // Reinitializes CVODES cleanly at (t_internal_, y_internal_) when resuming
     // past a filtered or non-restarting CV_ROOT_RETURN, preserving comoving frames.
     void reinit_mid_step(double t_at) {
@@ -25722,7 +25789,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             return AdvanceResult{};
         }
 
+        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         if (cvode_mid_step_) {
+            if (reached_where_it_stands(target, cv_tout))
+                return AdvanceResult{};
             reinit_mid_step(t_internal_);
         }
 
@@ -25731,7 +25801,6 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             throw std::runtime_error("CVODES would not take the held run's stop time t = " +
                                      std::to_string(stop) + ": flag " + std::to_string(flag));
 
-        const double cv_tout = std::max(target, std::isfinite(stop) ? stop : t_end_);
         const bool ladder = !(t_now_ < last_moving_instant_);
         int stagnant_steps = 0;
         double t_prev_step = t_internal_;
@@ -25740,8 +25809,10 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 budget_.check();
             while (rung_ < rungs_.size() && rungs_[rung_] <= t_internal_ + 1e-15)
                 ++rung_;
+            const double first_tout = held_first_step_target(mem_, impl_.model, y_, target, cv_tout,
+                                                             rtol_, atol_, atol_v_);
             sunrealtype t_ret = 0.0;
-            flag = CVode(mem_, cv_tout, y_, &t_ret, CV_ONE_STEP);
+            flag = CVode(mem_, first_tout, y_, &t_ret, CV_ONE_STEP);
             if (flag >= 0)
                 refuse_a_clock_past_the_doubles(mem_);
             if (flag < 0) {
@@ -25926,6 +25997,8 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                     read_at_ = std::numeric_limits<double>::quiet_NaN();
                     return AdvanceResult{};
                 }
+                if (reached_where_it_stands(target, cv_tout))
+                    return AdvanceResult{};
                 reinit_mid_step(t_b);
                 if (std::isfinite(stop)) {
                     const int sflag = CVodeSetStopTime(mem_, stop);
@@ -26732,7 +26805,9 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                                    crossing::Fire &out) override {
         out = {};
         out.reads_trigger_time = info.from_trigger_time;
-        out.armed_by = info.armed_by;
+        // Where the fire's values were read at its trigger, the sensitivities
+        // they read are those the last fire before that read left.
+        out.armed_by = info.from_trigger_time ? info.read_after : info.armed_by;
         out.priority = info.priority;
         auto &model = impl_.model;
         const auto &events = model.events();

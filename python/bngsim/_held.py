@@ -396,6 +396,11 @@ class _Build:
         """A switched node with its slots in place of its comparisons."""
         c = parts[0].construct
         b = [_slot(self.slots[s.id].name) for s in parts]
+        if c in ("equal", "not_equal", "mod"):
+            # Read as the engine reads them: `equal` and `not_equal` within its
+            # tolerance, and `%` as fmod, whose quotient trunc(a/m) misses where
+            # a/m rounds up to a whole number (1 % 0.1).
+            self.held_probe[parts[0].id] = _read_probe(c, _with_children(node, kids))
         if c in _TWO_STATE:
             s = parts[0]
             if c == "compare":
@@ -875,6 +880,16 @@ def _affine(tree: Node, leaf: tuple) -> tuple[Node | None, Node | None] | None:
     return go(tree)
 
 
+def _read_probe(construct: str, node: Node) -> Node:
+    """The ``b`` of an ``equal``, ``not_equal`` or ``%`` with the operands of
+    ``node``, as the engine evaluates that construct."""
+    if construct != "mod":
+        return node
+    a, m = node.children
+    q = Arith("/", Arith("-", a, Arith("%", a, m)), m)
+    return Func("round", (q,))
+
+
 def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
     """The text whose value at a state is switch ``s``'s ``b`` there, read on
     the model as loaded."""
@@ -882,15 +897,13 @@ def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
     c = s.construct
     if c == "truth":
         return to_exprtk(If(node, _ONE, _ZERO))
-    if c in ("compare", "equal", "not_equal") or c in _VALUED:
+    if c == "compare" or c in _VALUED:
         return to_exprtk(node)
+    if c in ("equal", "not_equal", "mod"):
+        return to_exprtk(_read_probe(c, node))
     assert isinstance(node, (Func, Arith, Call, TableFunction))
     if c == "frac":
         return to_exprtk(Func("trunc", (node.children[0],)))
-    if c == "mod":
-        a, m = node.children
-        q = Arith("/", Arith("-", a, Arith("%", a, m)), m)
-        return to_exprtk(Func("round", (q,)))
     if c in ("max", "min"):
         args = node.children
         k = s.part
