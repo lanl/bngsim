@@ -1167,7 +1167,9 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 info.armed_by = queue[k].armed_by;
                 info.read_after = queue[k].read_after;
                 info.is_cascade = queue[k].is_cascade;
-                if (ev.priority_expr_idx >= 0 || ev.priority != 0)
+                // A priority worked out from an expression is read again after each fire, and
+                // can rise with what one writes: the record holds the order to constant ones.
+                if (ev.priority_expr_idx < 0 && ev.priority != 0)
                     info.priority = best_pri;
                 info.x_at_read =
                     ev.use_values_from_trigger_time ? queue[k].x_at_trigger : x_before_write;
@@ -1184,6 +1186,23 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                 on_after_fire(fired_ei);
                 impl_.sync_model_at(t_now, x, ns_);
             }
+
+            // Queues an event this fire released: it reads what this one wrote, so its jump
+            // follows this one's.
+            const auto arm = [&](int ei) {
+                if (!ev.size_jump_compartment.empty() &&
+                    events[static_cast<std::size_t>(ei)].size_jump_compartment.empty()) {
+                    ExecInstance inst;
+                    inst.event_idx = ei;
+                    inst.delay = 0.0;
+                    inst.awaits_jumps = true;
+                    inst.armed_by = cur_fire_place;
+                    inst.is_cascade = true;
+                    queue.push_back(std::move(inst));
+                } else {
+                    queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
+                }
+            };
 
             // Re-check every trigger against `prev` for same-instant cascades
             // and non-persistent cancellations.
@@ -1220,18 +1239,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                                       !events[ui].size_jump_compartment.empty() &&
                                       follows_into(fired_ei, ei);
                 if (now_true && !was && event_dormant[ui] == 0 && !followed) {
-                    if (!ev.size_jump_compartment.empty() &&
-                        events[ui].size_jump_compartment.empty()) {
-                        ExecInstance inst;
-                        inst.event_idx = ei;
-                        inst.delay = 0.0;
-                        inst.awaits_jumps = true;
-                        inst.armed_by = cur_fire_place;
-                        inst.is_cascade = true;
-                        queue.push_back(std::move(inst));
-                    } else {
-                        queue.push_back(make_instance(ei, cur_fire_place, /*is_cascade=*/true));
-                    }
+                    arm(ei);
                 } else if (!now_true && was) {
                     for (auto &inst : queue) {
                         if (!inst.done && inst.awaits_jumps && inst.event_idx == ei)
@@ -1250,15 +1258,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
                         held[ui] = 0;
                     } else if (now_true && residual_now(ei) != held_at[ui]) {
                         held[ui] = 0;
-                        if (!ev.size_jump_compartment.empty()) {
-                            ExecInstance inst;
-                            inst.event_idx = ei;
-                            inst.delay = 0.0;
-                            inst.awaits_jumps = true;
-                            queue.push_back(std::move(inst));
-                        } else {
-                            queue.push_back(make_instance(ei));
-                        }
+                        arm(ei);
                     }
                 }
                 prev[ui] = now_true;

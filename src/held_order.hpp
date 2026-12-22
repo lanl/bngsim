@@ -9,6 +9,8 @@
 #include "integrator.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -74,6 +76,15 @@ double rate_of(const HeldFlip &fl, int j);
 
 // Whether two τ values agree to within rounding.
 bool taus_agree(double a, double b);
+
+// Members whose crossings move alike in one column, by their index.
+struct RateGroup {
+    double tau = 0.0;
+    std::vector<std::size_t> members;
+};
+std::vector<RateGroup> grouped(const std::vector<std::size_t> &members,
+                               const std::function<double(std::size_t)> &rate);
+
 // Whether two orders of the same changes took a species from `before` to one value.
 bool same_value(double a, double b, double before);
 

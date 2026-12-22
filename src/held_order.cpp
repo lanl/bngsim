@@ -36,6 +36,21 @@ bool same_to_rounding(double a, double b, double rel_tol) {
 
 bool taus_agree(double a, double b) { return same_to_rounding(a, b, 0.0); }
 
+std::vector<RateGroup> grouped(const std::vector<std::size_t> &members,
+                               const std::function<double(std::size_t)> &rate) {
+    std::vector<RateGroup> groups;
+    for (const std::size_t k : members) {
+        const double tau = rate(k);
+        const auto same = std::find_if(groups.begin(), groups.end(),
+                                       [&](const RateGroup &g) { return taus_agree(g.tau, tau); });
+        if (same != groups.end())
+            same->members.push_back(k);
+        else
+            groups.push_back({tau, {k}});
+    }
+    return groups;
+}
+
 bool same_value(double a, double b, double before) {
     crossing::Sum diff;
     diff.value = a - b;

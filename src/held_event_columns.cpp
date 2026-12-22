@@ -2,6 +2,7 @@
 
 #include "held_columns_batch.hpp"
 #include "held_event_jump.hpp"
+#include "held_switched_event.hpp"
 #include "held_tied_fires.hpp"
 
 #include <algorithm>
@@ -35,9 +36,9 @@ void ColumnsBatch::apply_with_events() {
         finish(false);
         return;
     }
+    list_slots_moved();
     differentiate_fires();
     read_flows_after_fires();
-    list_slots_moved();
     check_order_here();
     check_order_nearby();
     TiedFires(*this).check();
@@ -86,6 +87,11 @@ const std::vector<double> &ColumnsBatch::tau_of_event(int ei) {
     };
     const auto crossing = event_crossings.find(ei);
     const std::vector<double> *tau = planned(instant);
+    // First, for a switch that moves a threshold past the state looks like a crossing to a root
+    // search.
+    if (tau == nullptr)
+        if (auto speed = SwitchedEvent(*this, ei).speed())
+            return event_tau.emplace(ei, std::move(*speed)).first->second;
     if (tau == nullptr && crossing != event_crossings.end())
         tau = &crossing->second.tau;
     // One the root search found just before its own scheduled instant.
@@ -141,6 +147,7 @@ void ColumnsBatch::read_flows_after_fires() {
 }
 
 void ColumnsBatch::list_slots_moved() {
+    x_after.assign(integ.state(), integ.state() + n);
     std::map<int, double> before;
     for (const HeldFlip &fl : all.before)
         before.emplace(fl.slot, fl.value);

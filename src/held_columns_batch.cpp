@@ -221,6 +221,8 @@ void ColumnsBatch::list_flips() {
             fl.moves = tau_of_root_flip(fl, surface, jumps);
             if (jumps) // a bend leaves the columns as they are (G5)
                 fl.tau = fl.moves;
+        } else if (loop.has_events) {
+            fl.tau = tau_of_root_flip(fl, surface, false); // for the events that read it
         }
         root.add(std::move(fl), settled.changed_old[k]);
     }

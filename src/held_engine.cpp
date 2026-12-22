@@ -107,7 +107,7 @@ void Loop::go_by_crossings(double tout) {
 
 bool Loop::go_on(double tout) {
     host.tick();
-    const double pending = next_pending_event();
+    const double pending = next_event_time();
     const double next_stop = std::min(sched.next_time(), pending);
     const double target = std::min(tout, next_stop);
     AdvanceResult found;
@@ -129,11 +129,12 @@ bool Loop::go_on(double tout) {
         apply(t, found.hits, found.root_tol);
     else
         apply(t, {}, 0.0);
-    return t == tout && sched.next_time() > tout && next_pending_event() > tout;
+    return t == tout && sched.next_time() > tout && next_event_time() > tout;
 }
 
-double Loop::next_pending_event() const {
-    return has_events ? host.next_pending_event_time() : std::numeric_limits<double>::infinity();
+double Loop::next_event_time() const {
+    return has_events ? std::min(host.next_pending_event_time(), as_written.read_again_at())
+                      : std::numeric_limits<double>::infinity();
 }
 
 void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {

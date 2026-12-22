@@ -73,27 +73,12 @@ void TiedFires::check_against(const Flips &switches, bool moved) {
             b_.at_a_tie.push_back(j);
 }
 
-std::vector<TiedFires::Group> TiedFires::grouped(const std::vector<std::size_t> &members,
-                                                 const std::function<double(std::size_t)> &rate) {
-    std::vector<Group> groups;
-    for (const std::size_t k : members) {
-        const double tau = rate(k);
-        const auto same = std::find_if(groups.begin(), groups.end(),
-                                       [&](const Group &g) { return taus_agree(g.tau, tau); });
-        if (same != groups.end())
-            same->members.push_back(k);
-        else
-            groups.push_back({tau, {k}});
-    }
-    return groups;
-}
-
 bool TiedFires::has_derivative(int j) {
     const auto rate = [&](std::size_t k) { return rate_of(switches_->after[k], j); };
     const auto tau = [&](std::size_t fi) {
         return b_.tau_of_event(b_.records[fi].event_idx)[static_cast<std::size_t>(j)];
     };
-    for (const Group &firsts : grouped(firsts_, tau)) {
+    for (const RateGroup &firsts : grouped(firsts_, tau)) {
         std::vector<std::size_t> apart;
         for (std::size_t k = 0; k < switches_->after.size(); ++k)
             if (!taus_agree(rate(k), firsts.tau))
@@ -101,7 +86,7 @@ bool TiedFires::has_derivative(int j) {
         if (apart.empty())
             continue;
         const Tied tied = fires_of(firsts);
-        for (const Group &g : grouped(apart, rate)) {
+        for (const RateGroup &g : grouped(apart, rate)) {
             Flips switches;
             for (const std::size_t k : g.members)
                 switches.add(switches_->after[k], switches_->before[k].value);
@@ -112,7 +97,7 @@ bool TiedFires::has_derivative(int j) {
     return true;
 }
 
-TiedFires::Tied TiedFires::fires_of(const Group &firsts) const {
+TiedFires::Tied TiedFires::fires_of(const RateGroup &firsts) const {
     Tied out;
     out.tau = firsts.tau;
     for (std::size_t fi = 0; fi < b_.records.size(); ++fi) {

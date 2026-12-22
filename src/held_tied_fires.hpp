@@ -7,7 +7,6 @@
 #include "held_order.hpp"
 
 #include <cstddef>
-#include <functional>
 #include <set>
 #include <vector>
 
@@ -32,11 +31,6 @@ class TiedFires {
     void check();
 
   private:
-    // Members whose crossings move alike in one column, by their index.
-    struct Group {
-        double tau = 0.0;
-        std::vector<std::size_t> members;
-    };
     // The fires of one group, in order, with those they armed.
     struct Tied {
         double tau = 0.0;
@@ -52,13 +46,11 @@ class TiedFires {
         std::vector<char> rose;        // and whether it rose in it
     };
 
-    static std::vector<Group> grouped(const std::vector<std::size_t> &members,
-                                      const std::function<double(std::size_t)> &rate);
     // Checks the fires begun by an event moved past its crossing (`moved`), or by one on it.
     void check_against(const Flips &switches, bool moved);
     bool moved_from_crossing(int event) const;
     bool has_derivative(int j);
-    Tied fires_of(const Group &firsts) const;
+    Tied fires_of(const RateGroup &firsts) const;
     bool commutes(int j, const Tied &tied, const Flips &switches);
 
     bool flows_commute(const Tied &tied, const Flips &rhs);

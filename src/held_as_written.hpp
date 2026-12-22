@@ -7,6 +7,7 @@
 #include "integrator.hpp"
 
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace bngsim::held {
@@ -42,6 +43,14 @@ class AsWritten {
               const std::function<void(int)> &after_fire, std::vector<int> &fired,
               std::vector<HeldEventFireInfo> *records);
 
+    // Reads the triggers at the start so too, by `read`, whose answer it gives.
+    bool at_start(double t, const std::function<bool()> &read);
+
+    // Where the switches read here did not hold what the run goes on with, the events are read once
+    // more a double later, past the crossing: a trigger such a switch turns true fires there (D17).
+    // Infinite where they need not be.
+    double read_again_at() const { return read_again_at_; }
+
   private:
     // Sets the slots as a row at `t` reads them, keeping in back_ what they held: false, with
     // nothing set, where it reads them as they are.
@@ -62,6 +71,7 @@ class AsWritten {
     const HeldPlan &plan_;
     std::vector<HeldFlip> flips_; // what a row at t_ reads, t_ the instant last taken
     double t_;
+    double read_again_at_ = std::numeric_limits<double>::infinity();
     std::vector<HeldFlip> back_;
     std::vector<HeldFlip> rooted_;
     std::vector<double> u_;

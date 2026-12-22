@@ -310,8 +310,6 @@ class HeldEngine:
         self.source = model
         self.held = held
         self._n_events = int(core.n_events)
-        #: Whether an event has a delay, which can put a fire on any crossing.
-        self._delays = any(e["delay"] != 0.0 or e["delay_expr"] for e in core.events_as_written())
         self._event_ids: list[str] | None = None
         self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
@@ -334,6 +332,7 @@ class HeldEngine:
             self._any_event_moves_schedule,
             self._event_root_gp_for,
         ) = _build_roots(model._core, held, self.schedule, self._slots_of)
+        self._fires_anywhere = _fires_anywhere(self._event_meta, core.events_as_written())
         self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
         # where the clock starts, so only then do a run's columns need the
@@ -575,18 +574,8 @@ class HeldEngine:
         if n == 0 and not self.schedule.pulses and not self._has_scheduled_events:
             return out
         live = self.held._live
-        ev = self.schedule.evaluate(
-            live,
-            t_start,
-            t_end,
-            t_ref=t_start,
-            state=y,
-            sens_params=columns,
-            include_non_rhs=True,
-            include_triggers=bool(self._n_events),
-            include_touches=True,
-            switch_ids=focus.switch_ids if focus is not None else None,
-        )
+        only = focus.switch_ids if focus is not None else None
+        ev = self._evaluate(live, y, t_start, t_end, t_start, columns, only)
         check()
         self._refuse_over_budget(ev, t_start, t_end)
         out.stops = [float(t) for t in ev.pulses]
@@ -689,8 +678,8 @@ class HeldEngine:
         changes: dict[float, list[tuple[int, float]]] = {}
         # An event at a crossing reads the switch as a row there reads it
         # (#2388), so the read is worked out at each crossing a trigger is
-        # on too, and at every crossing where a delay can put a fire on one.
-        rows = None if self._delays else self._rows
+        # on too, and at every crossing where an event may fire on any.
+        rows = None if self._fires_anywhere else self._rows
         no_rows = self._no_rows = []
         on_lines: Callable[[np.ndarray], np.ndarray] | None = None
         if ne and rows is not None:
@@ -783,7 +772,14 @@ class HeldEngine:
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start_branches
-        out.start_row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in start_reads]
+        start_taus = (
+            self._start_taus(live, y, t_start, columns, n_ic, start)
+            if start_reads and not from_replan
+            else {}
+        )
+        out.start_row_flips = [
+            HeldFlip(k, v, bool(self._in_rhs[k]), start_taus.get(k, [])) for k, v in start_reads
+        ]
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
@@ -1533,6 +1529,39 @@ class HeldEngine:
                 details={"parameters": params, "t": t_start},
             )
 
+    def _evaluate(self, live, y, t_from, t_to, t_ref, columns, switch_ids=None):
+        """The crossings on ``(t_from, t_to]`` from the state ``y`` at ``t_ref``,
+        with their derivatives in ``columns``."""
+        return self.schedule.evaluate(
+            live,
+            t_from,
+            t_to,
+            t_ref=t_ref,
+            state=y,
+            sens_params=columns,
+            include_non_rhs=True,
+            include_triggers=bool(self._n_events),
+            include_touches=True,
+            switch_ids=switch_ids,
+        )
+
+    def _crossings_at_start(self, live, y, t_start, columns) -> list:
+        """The crossings on the start itself, which a plan does not list."""
+        before = math.nextafter(t_start, -math.inf)
+        ev = self._evaluate(live, y, before, t_start, t_start, columns)
+        return [c for c in ev.crossings if float(c.time) == t_start]
+
+    def _start_taus(self, live, y, t_start, columns, n_ic, start) -> dict[int, list[float]]:
+        """The τ of each slot's crossing on the start itself, for an event that
+        reads the slot and so fires just past it."""
+        found: dict[int, list[tuple[float, ...]]] = {}
+        if not (self._event_roots and (columns or n_ic)):
+            return {}
+        for c in self._crossings_at_start(live, y, t_start, columns):
+            for k in self._slots_of.get(c.switch_id, ()):
+                found.setdefault(k, []).append(_crossing_tau(c, columns, n_ic, start))
+        return {k: _tau(rates) for k, rates in found.items()}
+
     def _replan_start_tau(
         self, live, y, t_start, ei, columns, n_ic, start, *, from_replan=False
     ) -> list[float]:
@@ -1544,22 +1573,9 @@ class HeldEngine:
         own_ids = frozenset(sid for sid, eis in self._switch_to_events.items() if ei in eis)
         if not own_ids:
             return []
-        ev = self.schedule.evaluate(
-            live,
-            math.nextafter(t_start, -math.inf),
-            t_start,
-            t_ref=t_start,
-            state=y,
-            sens_params=columns,
-            include_non_rhs=True,
-            include_triggers=True,
-            include_touches=True,
-        )
         own: list[tuple[float, ...]] = []
         others: list[tuple[float, ...]] = []
-        for c in ev.crossings:
-            if float(c.time) != t_start:
-                continue
+        for c in self._crossings_at_start(live, y, t_start, columns):
             rate = _crossing_tau(c, columns, n_ic, start)
             if c.switch_id in own_ids:
                 own.append(rate)
@@ -3384,6 +3400,14 @@ def _walk_once(tree):
 def _attachment(core) -> list[bool]:
     """Which of ``core``'s parameters follow their expressions, as it is now."""
     return list(core.param_is_expression)
+
+
+def _fires_anywhere(event_meta, events) -> bool:
+    """Whether an event may fire at any crossing: one with a delay, or one the
+    run locates, whose trigger may read the switch that crosses."""
+    return any(not meta.is_scheduled for meta in event_meta) or any(
+        e["delay"] != 0.0 or e["delay_expr"] for e in events
+    )
 
 
 def _crossing_tau(c, columns: Sequence[str], n_ic: int, start) -> tuple[float, ...]:

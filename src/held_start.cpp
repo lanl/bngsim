@@ -53,7 +53,8 @@ void Loop::fire_at_start() {
     bool any_fired = false;
     std::vector<double> s_after;
     const auto columns = [&]() { return s_after.empty() ? integ.sensitivities() : s_after.data(); };
-    if (host.init_events_at_start(t0, integ.state(), firing)) {
+    if (as_written.at_start(t0,
+                            [&] { return host.init_events_at_start(t0, integ.state(), firing); })) {
         std::vector<double> s_before;
         if (nc > 0)
             s_before.assign(integ.sensitivities(),
@@ -76,7 +77,14 @@ void Loop::fire_at_start() {
         if (!after.moved_events.empty())
             replan_after(t0, after.moved_events, columns());
     }
-    host.finish_events_at_start(t0, integ.state(), any_fired);
+    const auto finish = [&] {
+        host.finish_events_at_start(t0, integ.state(), any_fired);
+        return any_fired;
+    };
+    if (any_fired)
+        as_written.at_start(t0, finish);
+    else
+        finish();
     if (any_fired)
         restart_at_start(columns());
 }

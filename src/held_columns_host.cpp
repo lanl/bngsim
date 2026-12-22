@@ -297,6 +297,7 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
         return out;
     }
     impl_.sync_model_at(t, x, n_);
+    const double residual = impl_.model.evaluator().evaluate(root->residual_id);
     const TriggerPartials g = trigger_partials(at, t, x);
     const crossing::Sum gdot =
         crossing::sparse_dot_plus_scaled(g.species, g.gx, f_before, f_scale, f_terms, g.gt);
@@ -307,6 +308,8 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
         (out.reads_state && tol_g > 0.0 && std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
     if (!out.grazing && std::fabs(gdot.value) > 0.0)
         out.sigma_t = tol_g / std::fabs(gdot.value);
+    if (!out.grazing)
+        out.away = std::fabs(residual) / std::fabs(gdot.value);
     for (std::size_t j = 0; j < nc; ++j) {
         const crossing::Sum moves = crossing::sparse_dot_plus(g.species, g.gx, s + j * n, g.gp[j]);
         if (!out.grazing)

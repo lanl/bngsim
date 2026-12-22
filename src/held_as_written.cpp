@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace bngsim::held {
@@ -111,17 +112,30 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
                      double root_tol, bool on_crossing, const std::function<void(int)> &after_fire,
                      std::vector<int> &fired, std::vector<HeldEventFireInfo> *records) {
     bool is_set = set(t, integ_.state());
+    bool was_set = is_set;
     const std::function<void(int)> hook = [&](int ei) {
         if (is_set)
             set_back();
         if (after_fire)
             after_fire(ei);
         is_set = set(t, integ_.state());
+        was_set = was_set || is_set;
     };
     const bool any = host_.fire_events(t, integ_.state(), stops, hits, seeds, root_tol, on_crossing,
                                        hook, fired, records);
     if (is_set)
         set_back();
+    read_again_at_ = was_set ? std::nextafter(t, std::numeric_limits<double>::infinity())
+                             : std::numeric_limits<double>::infinity();
+    return any;
+}
+
+bool AsWritten::at_start(double t, const std::function<bool()> &read) {
+    if (plan_.start_row_flips.empty() || !set(t, integ_.state()))
+        return read();
+    const bool any = read();
+    set_back();
+    read_again_at_ = std::nextafter(t, std::numeric_limits<double>::infinity());
     return any;
 }
 
