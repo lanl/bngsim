@@ -107,6 +107,7 @@ on:
       # engine's files, most of which came out of it.
       - "src/cvode_impl.hpp"
       - "src/held_*"
+      - "src/value_difference.cpp"
       - "src/cvode_simulator.cpp"
       - "src/steady_state.cpp"
       - "src/model.cpp"

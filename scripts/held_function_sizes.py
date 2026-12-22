@@ -98,7 +98,7 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: added.
 OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     "src/held_engine.cpp": {
-        "run": 2550,
+        "run": 2549,
         "run::apply_event_columns_batch": 1510,
         "classify_surfaces": 593,
         "run::apply_rooted_columns_batch": 309,
