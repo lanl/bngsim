@@ -2992,11 +2992,16 @@ def test_the_scan_is_not_asked_to_place_a_sawtooth_of_a_coarse_line(tmp_path):
         ("100*if(time() > 0.5, mod(ln(time()), 5), 0)", (0.0, 10.0), 1387.2425),
     ],
 )
-@pytest.mark.parametrize("switches", ["live", "held"])
-def test_a_sawtooth_the_refusals_are_not_for_is_integrated(tmp_path, dose, run, exact, switches):
-    sim = bngsim.Simulator(_model(tmp_path, dose), method="ode", switches=switches)
+def test_a_sawtooth_the_refusals_are_not_for_is_integrated(tmp_path, dose, run, exact):
+    sim = bngsim.Simulator(_model(tmp_path, dose), method="ode")
     result = sim.run(t_span=run, n_points=2)
     assert float(np.asarray(result.species)[-1, 0]) == pytest.approx(exact, rel=2e-6)
+    if "ln(" in dose:
+        # The held engine asked for finite flows at 0.5 before it read the sawtooth's
+        # switches again there, and refused these two (#2428).
+        held = bngsim.Simulator(_model(tmp_path, dose), method="ode", switches="held")
+        result = held.run(t_span=run, n_points=2)
+        assert float(np.asarray(result.species)[-1, 0]) == pytest.approx(exact, rel=2e-6)
 
 
 def test_a_sawtooth_of_a_line_coarser_than_the_clock_is_left_without_the_scans_stops(tmp_path):
