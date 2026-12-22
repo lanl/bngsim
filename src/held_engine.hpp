@@ -290,6 +290,14 @@ class Host {
     // dormant clamp events can re-arm at output rows (GH #95).
     virtual void on_event_advance(double t_prev, double t_now, const double *x, bool at_output) = 0;
 
+    // Whether each event's trigger holds at (t, x) on the branches set, for those that read the
+    // state; false for the others.
+    virtual std::vector<char> read_triggers(double t, const double *x) = 0;
+
+    // Per event, the side fire_events is not to read its trigger as leaving (1: true, 0: false; -1:
+    // it reads what it reads), or empty for none.
+    virtual void hold_triggers(std::vector<signed char> sides) = 0;
+
     // G7 step 3: fires the event batch at `t` (from scheduled event stops,
     // located event-root hits, explicit seed risers, function flips from step 2,
     // or due delayed executions), honoring priority, seeded RNG tie-breaking,

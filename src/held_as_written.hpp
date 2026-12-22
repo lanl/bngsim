@@ -21,9 +21,12 @@ namespace bngsim::held {
 // sets the slots as a row reads them, and sets them back after.
 class AsWritten {
   public:
-    AsWritten(Integrator &integ, Host &host, const HeldPlan &plan, double t_start)
-        : integ_(integ), host_(host), plan_(plan), t0_(t_start), flips_(plan.start_row_flips),
-          t_(t_start), flipped_at_(plan.start_row_flips.empty() ? -never_again : t_start) {}
+    // `sched`: the run's stops, which are told what the run takes.
+    AsWritten(Integrator &integ, Host &host, const HeldPlan &plan, StopSchedule &sched,
+              double t_start)
+        : integ_(integ), host_(host), plan_(plan), sched_(sched), t0_(t_start),
+          flips_(plan.start_row_flips), t_(t_start),
+          flipped_at_(plan.start_row_flips.empty() ? -never_again : t_start) {}
 
     // The run has taken the instant `in` (null for a stop with none).
     void took(const HeldInstant *in);
@@ -69,9 +72,17 @@ class AsWritten {
     // Puts in rooted_ each rooted slot whose condition at (t, x) gives another value.
     void rooted_at(double t, const double *x);
 
+    // Tells the host the events that read the state and are not to be read as turned at `t`, on the
+    // branches set: the switches that turn there leave such a trigger as it was, and what it reads
+    // between two of them is the rounding of when they turn. `sin(2*pi*time/24) > 0` and `time % 24
+    // < 12` both turn at 12, and a trigger on one without the other does not fire there. One that
+    // is the same whichever side the rounded switches are on (`time == 12`) is read as it is.
+    void hold_between_turns(double t);
+
     Integrator &integ_;
     Host &host_;
     const HeldPlan &plan_;
+    StopSchedule &sched_;
     const double t0_;
     std::vector<HeldFlip> flips_; // what a row at t_ reads, t_ the instant last taken
     double t_;

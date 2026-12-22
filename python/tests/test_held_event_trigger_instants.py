@@ -999,3 +999,56 @@ def test_two_doses_of_one_instant_that_each_build_on_what_they_read(from_trigger
             run("T1")
     else:
         assert run("T1") == pytest.approx((7, 0))
+
+
+# ── An event a rounding error away from another ─────────────────────────────
+
+# `sin(...)` reads 1 from about 2e-8 before its top at 2.5 to as long after it.
+_WAVE_TOP = (
+    "species X, N; X = 1; N = 0; k = 0.1; tau = 2.5\n"
+    "J: X -> ; k*X\n"
+    "E1: at (time > tau): X = X + 1\n"
+    "E2: at (sin(2*3.141592653589793*time/10) >= 1): X = 2*X, N = N + 1\n"
+)
+
+
+def test_a_wave_that_tops_at_another_events_time_refuses_the_column_that_parts_them():
+    """The schedule puts the top six doubles past 2.5, where `E1` fires a double past it. They are
+    one instant: which comes first changes X, so it has no derivative in tau (D12)."""
+    with pytest.raises(SensitivityRefusedForParametersError, match="column of tau"):
+        _run(_WAVE_TOP, "held", [0.0, 2.0, 4.0], ["tau"])
+    _run(_WAVE_TOP, "held", [0.0, 2.0, 4.0], ["k"])
+
+
+@pytest.mark.parametrize("off", [-1e-8, -1e-10, 1e-10, 1e-8])
+def test_an_event_close_to_the_top_of_a_wave_leaves_the_waves_own_event_there(off):
+    """`E1` fires where the wave reads 1 already, or still. `E2` fires at the top all the same,
+    once each period. It fired with `E1`, so that one of the two changes of X was lost, or once
+    more after it."""
+    tau = 2.5 + off
+    res = _run(_WAVE_TOP, "held", [0.0, 6.0, 14.0], set_params={"tau": tau})
+    dose, first = math.exp(-0.1 * (6 - tau)), math.exp(-0.6)
+    want = 2 * (first + dose) if off < 0 else 2 * first + dose
+    np.testing.assert_allclose(res.species["X"][1], want, rtol=1e-8)
+    assert res.species["N"].tolist() == [0.0, 1.0, 2.0]
+    slopes = _run(_WAVE_TOP, "held", [0.0, 6.0], ["tau"], {"tau": tau}).sensitivities
+    np.testing.assert_allclose(slopes[-1, 0, 0], (2 if off < 0 else 1) * 0.1 * dose, rtol=1e-6)
+
+
+def test_a_replan_just_after_a_crossing_does_not_find_it_again():
+    """The trigger steps up at the instant `C` brings it to its threshold. Planned again from
+    there, with `C` a rounding error short, it has no crossing left: the run stopped once more for
+    one it had taken."""
+    from bngsim._crossing_schedule import crossing_schedule
+
+    model = bngsim.Model.from_antimony_string(
+        "species B, C; B = 0; C = 0; T0 = 0.5\n"
+        "J0: -> B; 1\n"
+        "J1: -> C; 1\n"
+        "E1: at (C + piecewise(0, time < T0 + 1, 5) >= T0 + 1): B = 0\n"
+    )
+    schedule = crossing_schedule(model)
+    assert {c.time for c in schedule.evaluate(model, 0.0, 4.0).crossings} == {1.5}
+    state = [0.0] * len(model.species_names)
+    state[model.species_names.index("C")] = 1.5 - 7e-16
+    assert schedule.evaluate(model, 1.5, 4.0, t_ref=1.5, state=state).crossings == ()

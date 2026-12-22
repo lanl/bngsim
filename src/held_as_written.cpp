@@ -20,6 +20,7 @@ void AsWritten::took(const HeldInstant *in) {
     t_ = in->t;
     if (!in->flips.empty())
         flipped_at_ = in->t;
+    sched_.took(*in, host_);
 }
 
 void AsWritten::replanned(double t, const HeldRescheduleResult &rr) {
@@ -28,14 +29,8 @@ void AsWritten::replanned(double t, const HeldRescheduleResult &rr) {
         t_ = t;
     }
     flipped_at_ = t;
-    const std::vector<HeldFlip> &moved = rr.immediate_flips;
-    flips_.erase(std::remove_if(flips_.begin(), flips_.end(),
-                                [&](const HeldFlip &fl) {
-                                    return std::any_of(
-                                        moved.begin(), moved.end(),
-                                        [&](const HeldFlip &m) { return m.slot == fl.slot; });
-                                }),
-                 flips_.end());
+    sched_.moved(rr.immediate_flips);
+    drop_slots(flips_, rr.immediate_flips);
     flips_.insert(flips_.end(), rr.row_flips.begin(), rr.row_flips.end());
 }
 
@@ -109,11 +104,47 @@ void AsWritten::row(int i, double t) {
         set_back();
 }
 
+void AsWritten::hold_between_turns(double t) {
+    const Turns turns = sched_.turns(t, host_);
+    const std::vector<Turn> turned = turns.in_rounding();
+    std::vector<signed char> sides;
+    if (!turned.empty()) {
+        std::vector<HeldFlip> back;
+        for (const Turn &turn : turned)
+            back.push_back(HeldFlip{turn.slot, host_.branch(turn.slot), false, {}, {}});
+        for (const HeldDependent &dep : plan_.dependents)
+            back.push_back(HeldFlip{dep.slot, host_.branch(dep.slot), dep.in_rhs, {}, {}});
+        const auto read = [&](bool all, double Turn::*side, double at) {
+            std::vector<HeldFlip> set;
+            for (const Turn &turn : turned)
+                if (all || turns.rounded(turn))
+                    set.push_back(HeldFlip{turn.slot, turn.*side, false, {}, {}});
+            host_.row_branches(back);
+            host_.row_branches(set);
+            bool rhs = false;
+            for (std::size_t pass = 0; pass <= plan_.dependents.size(); ++pass)
+                if (!host_.update_dependents(at, integ_.state(), rhs))
+                    break;
+            return host_.read_triggers(at, integ_.state());
+        };
+        const std::vector<char> past =
+            read(true, &Turn::after, just_after(std::max(t, turns.last())));
+        const std::vector<char> after = read(false, &Turn::after, t);
+        const std::vector<char> before = read(false, &Turn::before, t);
+        host_.row_branches(back);
+        integ_.parameters_changed();
+        for (std::size_t ei = 0; ei < past.size(); ++ei)
+            sides.push_back(past[ei] == after[ei] || past[ei] == before[ei] ? past[ei] : -1);
+    }
+    host_.hold_triggers(std::move(sides));
+}
+
 bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
                      const std::vector<RootHit> &hits, const std::vector<int> &seeds,
                      double root_tol, bool on_crossing, const std::function<void(int)> &after_fire,
                      std::vector<int> &fired, std::vector<HeldEventFireInfo> *records) {
     bool is_set = set(t, integ_.state());
+    hold_between_turns(t);
     bool set_any = is_set;
     const std::function<void(int)> hook = [&](int ei) {
         if (is_set)
@@ -121,10 +152,11 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
         if (after_fire)
             after_fire(ei);
         is_set = set(t, integ_.state());
+        hold_between_turns(t);
         set_any = set_any || is_set;
     };
-    const bool any = host_.fire_events(t, integ_.state(), stops, hits, seeds, root_tol, on_crossing,
-                                       hook, fired, records);
+    const bool any = host_.fire_events(t, integ_.state(), sched_.event_stops(stops, t, host_), hits,
+                                       seeds, root_tol, on_crossing, hook, fired, records);
     if (is_set)
         set_back();
     read_again_at_ = set_any || flipped_at_ == t ? just_after(t) : never_again;

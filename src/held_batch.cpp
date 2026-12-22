@@ -158,7 +158,7 @@ bool Loop::replan_after(double t, const std::vector<int> &moved_events, const do
     const bool moved = flip_replanned(t, rr);
     for (const HeldInstant &in : rr.instants)
         check_clocks(in, n);
-    sched.replace_after(t, std::move(rr.instants), rr.stops);
+    sched.replace_after(t, std::move(rr), moved_events, plan, host);
     return moved;
 }
 

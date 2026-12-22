@@ -194,6 +194,14 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
                events_->fire_events(t, x, scheduled_stops, root_hits, seed_risers, root_tol,
                                     on_crossing, on_after_fire, fired_events, fire_records);
     }
+    std::vector<char> read_triggers(double t, const double *x) override {
+        restore_nominal();
+        return events_ != nullptr ? events_->read_triggers(t, x) : std::vector<char>{};
+    }
+    void hold_triggers(std::vector<signed char> sides) override {
+        if (events_ != nullptr)
+            events_->hold_triggers(std::move(sides));
+    }
     bool event_moves_schedule(int ei) const override {
         return events_ != nullptr && events_->moves_schedule(ei);
     }

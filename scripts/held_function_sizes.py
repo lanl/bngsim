@@ -88,6 +88,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_settle.cpp",
     "src/held_settle.hpp",
     "src/held_start.cpp",
+    "src/held_turns.cpp",
+    "src/held_turns.hpp",
     "src/integrator.hpp",
     "python/bngsim/_held.py",
     "python/bngsim/_held_engine.py",
@@ -135,8 +137,8 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
         "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power": 113,
     },
     "python/bngsim/_held_engine.py": {
-        "_build_roots": 873,
-        "HeldEngine._work_out": 455,
+        "_build_roots": 863,
+        "HeldEngine._work_out": 448,
         "HeldEngine.__init__": 116,
     },
 }

@@ -60,7 +60,7 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
       t_span((t_last > t0) ? (t_last - t0) : 1.0), n(integ.size()), nc(integ.columns()),
       has_roots(host.n_roots() > 0), has_events(host.n_events() > 0), sched(plan, t0),
-      as_written(integ, host, plan, t0), f(static_cast<std::size_t>(n)),
+      as_written(integ, host, plan, sched, t0), f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
 
 void Loop::run() {
