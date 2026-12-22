@@ -48,11 +48,16 @@ CPP_RELS = tuple(
     for name in (
         "cvode_impl.hpp",
         "held_roots.hpp",
-        "held_integrators.hpp",
+        "held_screen.hpp",
+        "held_columns.hpp",
+        "held_integrator.hpp",
         "held_events.hpp",
         "held_hosts.hpp",
         "held_roots.cpp",
         "held_run.cpp",
+        "held_screen.cpp",
+        "held_columns.cpp",
+        "held_integrator.cpp",
         "cvode_simulator.cpp",
     )
 )

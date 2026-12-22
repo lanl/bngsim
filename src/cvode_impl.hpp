@@ -1,8 +1,8 @@
 // What the default engine (src/cvode_simulator.cpp) and the held engine
-// (src/held_roots.hpp, src/held_integrators.hpp, src/held_events.hpp,
-// src/held_hosts.hpp, src/held_run.cpp) both read: CvodeSimulator::Impl, the data
-// CVODES' callbacks are given, and the constants and helpers of both. Not a public
-// header.
+// (src/held_roots.hpp, src/held_screen.hpp, src/held_columns.hpp,
+// src/held_integrator.hpp, src/held_events.hpp, src/held_hosts.hpp, src/held_run.cpp) both read:
+// CvodeSimulator::Impl, the data CVODES' callbacks are given, and the constants and helpers of
+// both. Not a public header.
 
 #pragma once
 
@@ -1796,6 +1796,9 @@ struct CvodeSimulator::Impl {
         return id;
     }
 
+    class HeldStepScreen;
+    class HeldFrames;
+    class HeldColumns;
     class CvodesIntegrator;
     class HeldEventRuntime;
     class HeldHost;
@@ -1805,7 +1808,6 @@ struct CvodeSimulator::Impl {
     // A held run with forward-sensitivity columns: run()'s own setup, rows
     // and teardown for a sensitivity run, with the held loop between them over
     // CVODES and its columns. Defined beside run(), whose steps it shares.
-    class CvodesColumnsIntegrator;
     class HeldColumnsHost;
     Result run_held_columns(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
                             bool use_sparse);

@@ -3,12 +3,13 @@
 
 #include "held_events.hpp"
 #include "held_hosts.hpp"
-#include "held_integrators.hpp"
+#include "held_integrator.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -67,8 +68,17 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
         rt_ptr->sync_cells(model, times.t_start, w.y.data());
     }
 
-    CvodesIntegrator integ(*this, w, times.t_start, t_out.back(), w.max_steps, budget, rt_ptr,
-                           host.branches_ptr());
+    const HeldSolver solver{w.cvode_mem,
+                            w.ctx,
+                            w.y,
+                            w.user_data,
+                            w.codegen_param_buf,
+                            w.rtol,
+                            w.atol,
+                            w.atol_vec,
+                            std::max(1, w.max_steps)};
+    CvodesIntegrator integ(*this, solver, budget, times.t_start, t_out.back(), rt_ptr,
+                           host.branches_ptr(), nullptr);
     struct HeldRootsGuard {
         WarmCache &w;
         bool installed = false;
@@ -116,7 +126,7 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
 // switch; a column with no case at the instant's rates is in no frame there,
 // and is given.
 //
-// The frames are those CvodesColumnsIntegrator enters. After an instant, a
+// The frames are those HeldFrames enters. After an instant, a
 // column runs in the frame entries_at() picks there. Before it, in the frame
 // ahead_of() picks for it, or in the one it entered at the last instant it
 // restarted at, where that runs on to this one; it is counted wherever it
@@ -295,6 +305,25 @@ static void require_the_plans_start(const NetworkModel &model, const HeldPlan &p
     }
 }
 
+// The last instant of the plan whose time a column moves; -inf where none does. run()
+// leaves its ladder alone while one lies ahead (see HeldColumns).
+static double last_instant_a_column_moves(const HeldPlan &plan) {
+    const auto moves = [](const std::vector<double> &tau) {
+        return std::any_of(tau.begin(), tau.end(), [](double v) { return v != 0.0; });
+    };
+    double last = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants) {
+        const bool moved =
+            std::any_of(in.flips.begin(), in.flips.end(),
+                        [&](const HeldFlip &f) { return f.in_rhs && moves(f.tau); }) ||
+            std::any_of(in.event_stops.begin(), in.event_stops.end(),
+                        [&](const HeldEventStop &e) { return moves(e.tau); });
+        if (moved)
+            last = std::max(last, in.t);
+    }
+    return last;
+}
+
 // A held run with forward-sensitivity columns (issue #2052): run()'s setup
 // for a sensitivity run, its row 0, and its teardown, in run()'s order and by
 // its own steps, with held::run between them. A plan with no instants and no
@@ -381,19 +410,6 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     for (const std::string &sp : opts.sensitivity.ic_species_names)
         columns.push_back("the initial value of " + sp);
 
-    // run() leaves its ladder alone while a switch time a column moves lies
-    // ahead (see CvodesColumnsIntegrator::advance).
-    double last_moving_instant = -std::numeric_limits<double>::infinity();
-    for (const HeldInstant &in : plan.instants) {
-        for (const HeldFlip &fl : in.flips)
-            if (fl.in_rhs &&
-                std::any_of(fl.tau.begin(), fl.tau.end(), [](double v) { return v != 0.0; }))
-                last_moving_instant = std::max(last_moving_instant, in.t);
-        for (const HeldEventStop &es : in.event_stops)
-            if (std::any_of(es.tau.begin(), es.tau.end(), [](double v) { return v != 0.0; }))
-                last_moving_instant = std::max(last_moving_instant, in.t);
-    }
-
     // As today's engine refuses them: a column that moves the edge of a
     // singular power and has no case for it (issue #1003), at every crossing
     // of the plan, ahead of the run as run() does for a crossing of the time
@@ -432,10 +448,20 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
         restore_nominal_params(sens);
         rt_ptr->sync_cells(model, times.t_start, y.data());
     }
-    CvodesColumnsIntegrator integ(
-        *this, cvode_mem, ctx, y, user_data, sens, codegen_param_buf, budget, times.t_start,
-        t_out.back(), max_steps_run, sens_floor_ladder(sens, times.t_start, t_out),
-        last_moving_instant, rtol_run, atol_run, atol_v, plan, rt_ptr, host.branches_ptr());
+    const HeldSolver solver{cvode_mem,
+                            ctx,
+                            y,
+                            user_data,
+                            codegen_param_buf,
+                            rtol_run,
+                            atol_run,
+                            atol_v,
+                            std::max(1, max_steps_run)};
+    CvodesIntegrator integ(
+        *this, solver, budget, times.t_start, t_out.back(), rt_ptr, host.branches_ptr(),
+        std::make_unique<HeldColumns>(*this, solver, sens, plan, times.t_start,
+                                      sens_floor_ladder(sens, times.t_start, t_out),
+                                      last_instant_a_column_moves(plan)));
     require_the_plans_start(model, plan, sens, integ.sensitivities());
     struct HeldColumnsRootsGuard {
         CvodeUserData &data;
