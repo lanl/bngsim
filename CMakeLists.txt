@@ -886,6 +886,7 @@ set(BNGSIM_SOURCES
     src/held_integrator.cpp
     src/held_columns.cpp
     src/held_screen.cpp
+    src/value_difference.cpp
     src/ssa_simulator.cpp
     src/result.cpp
     src/bngsim_api.cpp

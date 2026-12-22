@@ -55,6 +55,7 @@ CPP_RELS = tuple(
         "held_hosts.hpp",
         "held_roots.cpp",
         "held_run.cpp",
+        "value_difference.cpp",
         "held_screen.cpp",
         "held_columns.cpp",
         "held_integrator.cpp",

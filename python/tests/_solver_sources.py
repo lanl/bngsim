@@ -20,6 +20,7 @@ SOLVER_SOURCES: tuple[str, ...] = (
     "src/held_hosts.hpp",
     "src/held_roots.cpp",
     "src/held_run.cpp",
+    "src/value_difference.cpp",
     "src/held_screen.cpp",
     "src/held_columns.cpp",
     "src/held_integrator.cpp",
