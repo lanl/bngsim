@@ -68,3 +68,20 @@ Same model ID, curated as BIOMD0000000474. The reaction **network is identical**
 The BioModels curated/author encodings are already in the test set
 (`biomodels` manifest, `rr_parity/ode_jobs.json`); this file adds the
 PEtab/AMICI encoding specifically for AMICI-parity sensitivity work.
+
+## `held/state_events.xml` and `held/delayed_events.xml`
+
+Written for `perf_ab.py`'s `held` and `held_sens` workloads
+([#2428](https://github.com/lanl/bngsim/issues/2428)). Ten cells stand in a ring, each a
+little larger than the last at the start. A cell halves when its size passes `largest`.
+In `delayed_events.xml`, food also comes `pause` after each division. bngsim has no
+sensitivities through a delayed event, so only `state_events.xml` is run with them. Both
+were written in Antimony, where the first cell of `delayed_events.xml` reads:
+
+```
+size0 = 0.5; food0 = 1;
+G0: food0 -> size0; grow*food0*(1 + couple*size1);
+F0: -> food0; feed - loss*food0;
+D0: at size0 > largest: size0 = size0/2;
+M0: at pause after (size0 > largest): food0 = food0 + dose;
+```

@@ -11,6 +11,7 @@ past 1, an absolute change above the timer-noise floor, and enough repeats.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 
@@ -80,6 +81,76 @@ def test_the_default_model_set_is_committed():
     assert len(models) >= 20
     for m in models:
         assert (_ROOT / "benchmarks" / m["net_file"]).is_file(), m["net_file"]
+
+
+class _All:
+    models = ""
+    max_species = 0
+
+
+HELD = P.select_models(_All(), "held")
+
+
+def test_the_held_model_set_is_committed():
+    assert len(HELD) >= 10
+    assert len({m["name"] for m in HELD}) == len(HELD)
+    for m in HELD:
+        assert (_ROOT / "benchmarks" / m["model_file"]).is_file(), m["model_file"]
+    assert {m["name"] for m in P.select_models(_All(), "held_sens")} == {
+        m["name"] for m in HELD if m["sens"]
+    }
+
+
+def test_each_workload_takes_its_own_models():
+    class Args(_All):
+        models = "LV,state_switches"
+
+    names = {w: [m["name"] for m in P.select_models(Args(), w)] for w in P.WORKLOADS}
+    plain = dict.fromkeys(("ode", "interpreted", "codegen", "sens"), ["LV"])
+    assert names == plain | dict.fromkeys(("held", "held_sens"), ["state_switches"])
+    assert max(m["species"] for m in P.select_models(_All(), "sens")) <= 400
+    assert max(m["species"] for m in P.select_models(_All(), "ode")) > 400
+
+
+#: The held models that compile quickly. The largest take most of a minute each.
+QUICK = ("time_switches", "state_switches", "state_events", "delayed_events", "BIOMD0000000241")
+
+
+@pytest.mark.parametrize(
+    "workload, name",
+    [
+        (w, m["name"])
+        for w in ("held", "held_sens")
+        for m in P.select_models(_All(), w)
+        if m["name"] in QUICK
+    ],
+)
+def test_a_held_workload_times_the_held_engine(workload, name, monkeypatch, capsys):
+    """The worker's runs, all of them and nothing else, go through the held engine."""
+    from bngsim._held_engine import HeldEngine
+
+    (model,) = (m for m in HELD if m["name"] == name)
+    columns = []
+    run_core = HeldEngine.run_core
+
+    def counted(self, *args, **kwargs):
+        columns.append(len(kwargs.get("columns", ())))
+        return run_core(self, *args, **kwargs)
+
+    monkeypatch.setattr(HeldEngine, "run_core", counted)
+    spec = {
+        "model": str(_ROOT / "benchmarks" / model["model_file"]),
+        "t_end": model["t_end"] / 20,
+        "n_steps": 10,
+        "workload": workload,
+        "n_warm": 2,
+        "n_sens": 3,
+    }
+    monkeypatch.setattr(sys, "argv", ["worker", json.dumps(spec)])
+    exec(compile(P.WORKER, "worker", "exec"), {"__name__": "__main__"})
+    assert columns == 3 * [3 if workload == "held_sens" else 0]
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["work"]["n_steps"] > 0 and out["warm_sec"] > 0
 
 
 def test_a_relative_interpreter_stays_in_its_venv(monkeypatch):

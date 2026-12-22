@@ -357,6 +357,7 @@ interval and at least 2 ms:
 uv run python benchmarks/perf_ab.py                                # origin/main vs HEAD
 uv run python benchmarks/perf_ab.py --candidate python:.venv/bin/python   # uncommitted work
 uv run python benchmarks/perf_ab.py --quick                        # models up to 150 species
+uv run python benchmarks/perf_ab.py --workloads held,held_sens     # switches="held"
 ```
 
 A git-ref side is built once into a wheel and cached under
@@ -364,7 +365,9 @@ A git-ref side is built once into a wheel and cached under
 anything is flagged, and `summary.md` also shows whether the solver's work
 counters changed: a slowdown with identical counters is a constant-factor
 change. Run it for any change to `src/`, `include/`, the code generator, the
-loaders or `Simulator`, and paste the summary into the PR.
+loaders or `Simulator`, and paste the summary into the PR. A change to the held
+engine (`switches="held"`) needs the `held,held_sens` workloads, which run models
+with switches and events of their own (`benchmarks/_dev/suite_held.json`).
 
 **The nightly parity workflow** (`.github/workflows/nightly-parity.yml`) runs
 BNGsim against RoadRunner, BNG2.pl/run_network/NFsim, AMICI forward
