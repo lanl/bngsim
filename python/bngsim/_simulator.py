@@ -16175,7 +16175,9 @@ class SteadyStateResult:
         those of the root. Where a column moves by more than 0.01 of itself
         the solve steps the state on, up to ten times, and this is the move at
         the last step; ``steady_state`` raises where it is still above 0.01.
-        ``0.0`` when no sensitivity was requested.
+        Where the state stays and a column moves, what moved it is the
+        rounding of its solve, and the columns are refined where they are
+        (issue #2434). ``0.0`` when no sensitivity was requested.
     sens_root_state_shift : float
     sens_root_state_species : str or None
         The largest move of a species under that Newton step, over its scale,
@@ -16184,8 +16186,8 @@ class SteadyStateResult:
         does after ten steps.
     sens_root_newton_steps : int
         The Newton steps the returned state and columns are from the state
-        the solver stopped at: 0 where neither it nor its columns moved, and
-        the result is the solver's own. Otherwise ``concentrations``, ``residual``
+        the solver stopped at: 0 where the state did not move, and is the
+        solver's own. Otherwise ``concentrations``, ``residual``
         and the sensitivities are those of the stepped state, which is nearer
         the root: ``tol`` bounds the residual and not the distance to it, and a
         model whose concentrations are small passes it a long way off.
