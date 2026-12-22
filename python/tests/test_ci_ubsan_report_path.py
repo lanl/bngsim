@@ -154,7 +154,9 @@ def test_install_writes_a_pth_that_runs_at_interpreter_start(tmp_path):
     # .pth, and tests read what their subprocesses print there.
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env["LD_PRELOAD"] = "/nowhere/libubsan.so"
-    env["UBSAN_OPTIONS"] = "halt_on_error=1:log_path=" + str(tmp_path / "ubsan")
+    # Quoted: a temp path can hold a colon (C:\ on Windows) or a space, and
+    # either ends an unquoted option value.
+    env["UBSAN_OPTIONS"] = f"halt_on_error=1:log_path='{tmp_path / 'ubsan'}'"
     probe = (
         "import ctypes, site, sys\n"
         "calls = []\n"

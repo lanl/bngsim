@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(ids)} test(s) crashed their worker; rerunning {min(len(ids), args.max)} alone.")
     for node_id in ids[args.max :]:
         print(f"Not rerun (over --max {args.max}): {node_id}")
+    sys.stdout.flush()
     if args.out is not None:
         args.out.write_text("", encoding="utf-8")
     # Each rerun is printed, and added to --out, as it ends: a job stopped at its

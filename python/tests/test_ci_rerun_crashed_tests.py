@@ -173,6 +173,26 @@ def test_reruns_stop_at_max_and_at_their_timeout(tmp_path, monkeypatch, capsys):
     assert "test_other run alone" not in printed
 
 
+def test_each_rerun_is_in_out_as_soon_as_it_ends(tmp_path, monkeypatch, capsys):
+    # A job stopped at its time limit during a rerun keeps the ones before it.
+    log = "".join(_crash(f"gw{i}", f"t.py::test_{i}") + "\n" for i in range(2))
+    (tmp_path / "suite.log").write_text(log, encoding="utf-8")
+    out = tmp_path / "crashes.log"
+    out.write_text("left from an earlier run\n", encoding="utf-8")
+    seen = []
+
+    def rerun(node_id, python, timeout):
+        seen.append(out.read_text(encoding="utf-8"))
+        return "exit 1", f"what {node_id} printed\n"
+
+    monkeypatch.setattr(rct, "rerun", rerun)
+    assert rct.main([str(tmp_path / "suite.log"), "--out", str(out)]) == 0
+    assert seen[0] == ""
+    assert "what t.py::test_0 printed" in seen[1]
+    assert "what t.py::test_1 printed" in out.read_text(encoding="utf-8")
+    capsys.readouterr()
+
+
 def test_a_suite_with_no_crash_reruns_nothing(tmp_path, capsys):
     (tmp_path / "suite.log").write_text("=== 1 failed, 2309 passed ===\n", encoding="utf-8")
     assert rct.main([str(tmp_path / "suite.log")]) == 0
