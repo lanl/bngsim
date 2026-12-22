@@ -10,6 +10,7 @@ from pathlib import Path
 
 import bngsim
 import pytest
+from bngsim import _crossing_schedule
 from bngsim._crossing_schedule import (
     CrossingSchedule,
     build_schedule,
@@ -671,6 +672,30 @@ end reactions
 
 
 # ─── Event-moved schedules (#2056) ───────────────────────────────────────────
+
+
+def test_a_product_of_two_exponentials_is_planned_from_small_derivatives(monkeypatch) -> None:
+    """The zeros of a product of two exponentials are sought through its derivatives, and each is
+    about twice as long as the last. Building a simulator for `(1 - exp(-t))*(1 - exp(-0.3*t)) > c`
+    took minutes. The search now stops at a derivative that is too long, and the run finds the
+    crossing itself."""
+    longest = [0]
+    diff = _crossing_schedule._try_diff
+
+    def measured(expr, *args):
+        longest[0] = max(longest[0], sum(1 for _ in _crossing_schedule.walk(expr)))
+        assert longest[0] < 10_000
+        return diff(expr, *args)
+
+    monkeypatch.setattr(_crossing_schedule, "_try_diff", measured)
+    model = bngsim.Model.from_antimony_string(
+        "species X = 0; c = 0.3;\nE: at ((1 - exp(-time))*(1 - exp(-0.3*time)) > c): X = X + 1;\n"
+    )
+    assert crossing_schedule(model).by_switch[0].form == "root_on_t"
+    assert longest[0] > 100
+    run = bngsim.Simulator(model, method="ode", switches="held").run(sample_times=[0, 1.5, 2, 8])
+    # The product passes 0.3 at 1.581.
+    assert run.species[:, 0].tolist() == [0, 0, 1, 1]
 
 
 def test_event_moves_clock_rate_and_held_value() -> None:

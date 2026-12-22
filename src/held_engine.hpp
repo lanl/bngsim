@@ -59,6 +59,8 @@ struct HeldEventRootTau {
     bool grazing = false;
     bool reads_state = true;
     double sigma_t = 0.0; // D15 location uncertainty tol_g / |gdot|
+    // How long the state takes to the surface, or took from it, at that speed.
+    double away = std::numeric_limits<double>::infinity();
 };
 
 // One executed immediate event fire recorded during G7 step 3 for G7 step 6's

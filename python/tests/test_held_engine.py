@@ -875,10 +875,11 @@ def test_two_switches_at_one_instant_whose_order_matters_refuse_the_columns_movi
     "law, params",
     [
         ("if(time()>max(c,e),k1,0)", ""),
+        ("if(time()>=max(c,e),k1,0)", ""),
         ("if(min(time()-c,time()-e)>0,k1,0)", ""),
         ("if(time()>max(d,e),k1,0)", "    5 d c*1\n"),
     ],
-    ids=["max", "min", "derived"],
+    ids=["max", "max reached", "min", "derived"],
 )
 def test_a_switch_time_at_a_tie_of_its_parameters_has_no_column_there(tmp_path, law, params):
     """D12: the onset max(c, e) is c on one side of c = e and e on the other,

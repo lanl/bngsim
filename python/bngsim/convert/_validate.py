@@ -433,6 +433,7 @@ def _symbolic_rhs(model: Model):
 
     from bngsim._expr_sympy import parse_to_sympy
     from bngsim._jacobian import _inline_functions
+    from bngsim.convert._sbml_writer import _scalar_names, _value_only_parameters
 
     data = model._core.codegen_data()
     species = data["species"]
@@ -511,11 +512,18 @@ def _symbolic_rhs(model: Model):
     # time-varying and is left out, so a rate referencing it punts to
     # inconclusive rather than folding a wrong constant.
     pending = [p for p in params if not p.get("is_const", True)]
+    value_only = _value_only_parameters(params, _scalar_names(data))
     progressed = True
     while pending and progressed:
         progressed = False
         still = []
         for p in pending:
+            if p["name"] in value_only:
+                # A call with no MathML form (mratio, tgamma): the value the
+                # engine computed, which is what a lenient conversion wrote.
+                param_val[p["name"]] = float(p["value"])
+                progressed = True
+                continue
             ex = _resolve(p["expression"])
             if ex is not None and ex.is_number:
                 param_val[p["name"]] = float(ex)

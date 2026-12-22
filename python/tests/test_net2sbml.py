@@ -388,12 +388,14 @@ def test_tfun_refused_strict(data_dir: Path, tmp_path: Path) -> None:
     assert "strict=False" in msg or "--allow-lossy" in msg
 
 
-def test_rint_refused_strict(data_dir: Path, tmp_path: Path) -> None:
+def test_rint_converts_strict(data_dir: Path, tmp_path: Path) -> None:
+    """rint() in a function was refused; it is floor(x + 0.5), which MathML has."""
     src = data_dir / "expr_sens_unsupported.net"
     if not src.is_file():
         pytest.skip("expr_sens_unsupported.net not present")
-    with pytest.raises(bngsim.ConversionError):
-        net_to_sbml(src, tmp_path / "u.xml", strict=True)
+    report = net_to_sbml(src, tmp_path / "u.xml", strict=True)
+    assert report.ok and not report.lossy
+    assert "<floor/>" in (tmp_path / "u.xml").read_text(encoding="utf-8")
 
 
 # ─── Volume-faithful kinetics: static non-unit volumes round-trip (#216) ───

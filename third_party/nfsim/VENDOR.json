@@ -2,16 +2,16 @@
   "name": "NFsim",
   "vendored_path": "bngsim/third_party/nfsim",
   "source": {
-    "local_checkout": "/private/tmp/nfsim-comp",
+    "local_checkout": "/tmp/nfsim-vendor-candidate",
     "upstream_remote": "https://github.com/RuleWorld/nfsim.git",
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
-    "branch_or_ref": "bngsim/vendor-comp",
-    "commit": "8f75a5d45f7d543be772a9447e05564ce80a5ea3",
+    "branch_or_ref": "bngsim/vendor",
+    "commit": "6a5d679e04809c028e2e8e7ed12f907a2b2ff00f",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-19T14:42:10+00:00",
+  "imported_at_utc": "2026-12-21T23:05:09+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -74,10 +74,10 @@
     {
       "topic": "bngsim/carry-shim-host-compat",
       "kind": "local",
-      "status": "Forward the mu::Parser ExprTk shim's BNG compatibility to the host's single source, bngsim::expr_compat, linked into the vendored NFsim target through bngsim::expression (GH #49): the leading-underscore remap and reserved-symbol mangle (DefineFun registers through them too), mratio() (which upstream's shim lacks), rint() (GH #771), literals read with the locale-independent strtod and a subnormal literal respelled (GH #1013, #1235), a bracket after a call refused with the host's message (GH #1415), and ExprTk's loops, switch and return turned off through the host's disable_non_bngl_control_structures() (GH #1489: ExprTk 1e4a80b frees a break or continue in a loop body twice). Upstream's copies (6347f13, 5a84aa3, 1a40608) go; its one-statement check (9e41755, RuleWorld/nfsim#155) is kept after the host's. On the 9b00d42 base this was six carries (reserved-symbol-remap, mratio-builtin, shim-rint-single-source, shim-exact-literals, shim-bracket-after-call, exprtk-definefun); upstream's own fixes conflicted with each, so they are one carry from the refresh to 1c45c85. Keep it while the host owns these.",
+      "status": "Forward the mu::Parser ExprTk shim's BNG compatibility to the host's single source, bngsim::expr_compat, linked into the vendored NFsim target through bngsim::expression (GH #49): the leading-underscore remap and reserved-symbol mangle (DefineFun registers through them too), mratio() (which upstream's shim lacks), rint() (GH #771), literals read with the locale-independent strtod and a subnormal literal respelled (GH #1013, #1235), a bracket after a call refused with the host's message (GH #1415), ExprTk's loops, switch and return turned off through the host's disable_non_bngl_control_structures() (GH #1489: ExprTk 1e4a80b frees a break or continue in a loop body twice), and the statements ExprTk has no setting for (a ~ block, a [*] multi-switch, var, an assignment, null, assert, the statement form of if) refused where the host's statement_form() names one (GH #2338). Upstream's copies (6347f13, 5a84aa3, 1a40608) go; its one-statement check (9e41755, RuleWorld/nfsim#155) is kept after the host's. On the 9b00d42 base this was six carries (reserved-symbol-remap, mratio-builtin, shim-rint-single-source, shim-exact-literals, shim-bracket-after-call, exprtk-definefun); upstream's own fixes conflicted with each, so they are one carry from the refresh to 1c45c85. Keep it while the host owns these.",
       "commits": [
         {
-          "commit": "a96e7a21f67e8be043c41f7b54b2681c621f0636",
+          "commit": "313600e31d6d0a5c2a47871843572c777af4af06",
           "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source"
         }
       ]

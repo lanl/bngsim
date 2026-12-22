@@ -215,6 +215,47 @@ struct HeldRootRuntime {
         return false;
     }
 
+    // Whether a step that went from the root values `from` to `to` carried any
+    // switch surface further across, to the side that contradicts the branch
+    // held. A state too large for the step to move it stays where it was.
+    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to) const {
+        for (int j = 0; j < n_cvode_roots; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (decode_event_idx(j) < 0 && is_wrong_side(j, to[uj]) &&
+                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])))
+                return true;
+        }
+        return false;
+    }
+
+    // Of a root slot that starts a step across its threshold, as a restart a rounding error short
+    // does (an event's strict `>` fired at g == -1e-16, a switch that kept its branch at a root):
+    // the first of the step's points 1 to `last` where it leaves its own side again, having come
+    // back to it, or 0. `further` where a switch on a `new_step` only goes further across, and so
+    // is judged again there. (On the rest of the step that found the root, the step is taken again
+    // instead: see goes_on_across.)
+    template <class Values>
+    int first_exit(int j, int last, bool new_step, const Values &g_at, bool &further) const {
+        bool saw_right = false;
+        further = false;
+        for (int p = 1; p <= last; ++p) {
+            const double gp = g_at(p, static_cast<std::size_t>(j));
+            if (!std::isfinite(gp))
+                continue;
+            if (saw_right) {
+                if (is_wrong_side(j, gp) || gp == 0.0)
+                    return p;
+            } else if (!is_wrong_side(j, gp)) {
+                saw_right = gp != 0.0;
+            } else if (new_step && decode_event_idx(j) < 0 &&
+                       std::fabs(gp) > std::fabs(g_at(p - 1, static_cast<std::size_t>(j)))) {
+                further = true;
+                return p;
+            }
+        }
+        return 0;
+    }
+
     // Whether a sign-changing crossing of root slot `j` in direction `dir`
     // (+1: neg->pos, -1: pos->neg) leaves or visits a different branch value
     // (or fires/re-arms an event trigger).
@@ -358,6 +399,9 @@ bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
 void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
                                    const std::vector<double> &branches, double t, const double *x,
                                    const std::vector<RootHit> &hits);
+int held_branch_side(const HeldRoot &root, const std::vector<double> &branches);
+bool held_side_is_settled(int side, double speed_own, double speed_far, double speed_t, double band,
+                          double horizon);
 void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,

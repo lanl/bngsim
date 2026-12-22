@@ -704,6 +704,14 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         }
     }
 
+    // Which of the plan's located events this one is, or -1.
+    int event_root_of(int event_idx) const {
+        const auto &all = roots_->event_roots;
+        const auto at = std::find_if(all.begin(), all.end(),
+                                     [&](const auto &root) { return root.event_idx == event_idx; });
+        return at == all.end() ? -1 : static_cast<int>(at - all.begin());
+    }
+
     held::HeldEventRootTau eval_event_root_tau(int event_idx, double t, double t_span,
                                                const double *x, const double *s,
                                                const std::vector<double> &f_before,
@@ -714,13 +722,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         out.tau.assign(static_cast<std::size_t>(nc), 0.0);
         if (roots_ == nullptr || nc <= 0)
             return out;
-        int eri = -1;
-        for (std::size_t k = 0; k < roots_->event_roots.size(); ++k) {
-            if (roots_->event_roots[k].event_idx == event_idx) {
-                eri = static_cast<int>(k);
-                break;
-            }
-        }
+        const int eri = event_root_of(event_idx);
         if (eri < 0)
             return out;
         restore_nominal();
@@ -745,6 +747,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
         auto &model = impl_.model;
         auto &eval = model.evaluator();
         impl_.sync_model_at(t, x, n_);
+        const double residual = eval.evaluate(er.residual_id);
 
         std::vector<int> sp;
         std::vector<double> gx;
@@ -847,6 +850,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::Host {
                        std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
         if (!out.grazing && std::fabs(gdot.value) > 0.0)
             out.sigma_t = tol_g / std::fabs(gdot.value);
+        if (!out.grazing)
+            out.away = std::fabs(residual) / std::fabs(gdot.value);
 
         for (int j = 0; j < nc; ++j) {
             const double *sj = s + static_cast<std::size_t>(j) * n_;

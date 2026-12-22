@@ -1558,7 +1558,8 @@ void NetworkModel::set_pole_guards(std::vector<PoleGuard> guards) {
             const bool push = (op.kind >= PoleGuardOp::Const && op.kind <= PoleGuardOp::Param) ||
                               op.kind == PoleGuardOp::Time;
             const bool binary = (op.kind >= PoleGuardOp::Add && op.kind <= PoleGuardOp::Pow) ||
-                                op.kind == PoleGuardOp::Min || op.kind == PoleGuardOp::Max;
+                                op.kind == PoleGuardOp::Min || op.kind == PoleGuardOp::Max ||
+                                (op.kind >= PoleGuardOp::Gt && op.kind <= PoleGuardOp::Gate);
             const bool unary = op.kind == PoleGuardOp::Neg ||
                                (op.kind >= PoleGuardOp::Exp && op.kind <= PoleGuardOp::Abs) ||
                                op.kind == PoleGuardOp::Sin || op.kind == PoleGuardOp::Cos;

@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import contextlib
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import combinations, islice
 from types import MappingProxyType
 from typing import cast
 
@@ -99,6 +101,10 @@ _MAX_POLY_DEG = 16
 _MAX_BRANCHES = 16
 # Maximum recursive depth for D11 turning-point bracketing.
 _MAX_BRACKET_DEPTH = 16
+# Largest derivative, in nodes, whose zeros are worked out for that. Each derivative of a product
+# of two exponentials is about twice the last: sixteen of them took minutes, and then gave up.
+_MAX_DERIVATIVE_NODES = 2000
+_STEP_FUNCTIONS = ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
 # Smooth-pulse reach factors (issue #1286): exp(-6^2) ~ 2.3e-16, 4*exp(-2*19) ~ 1.2e-16.
 _REACH_EXP = 6.0
 _REACH_HYPERBOLIC = 19.0
@@ -304,7 +310,13 @@ class NumericalBracket:
 
 @dataclass(frozen=True)
 class SwitchSchedule:
-    """The crossing schedule of one time or clock switch from :class:`SwitchTable`."""
+    """The crossing schedule of one time or clock switch from :class:`SwitchTable`.
+
+    ``turns``, where the residual has several pieces, is the whole condition at a time:
+    a crossing whose own guard fails stands if the condition changes there all the same
+    (:func:`_turns_within`). A piece that ends or begins at ``T`` may be shut at ``T``
+    itself, as the second of ``max(0, t - T)`` is.
+    """
 
     switch_id: int
     surface_id: int
@@ -327,6 +339,7 @@ class SwitchSchedule:
     numerical: tuple[NumericalBracket, ...] = ()
     root_residual: Node | None = None
     reason: str = ""
+    turns: Node | None = None
 
 
 @dataclass(frozen=True)
@@ -378,6 +391,9 @@ class ScheduledCrossing:
     # its one-sided derivatives differ there (`_tie_columns`). Worked out
     # only where `sens_params` are given.
     kinks: frozenset[str] = frozenset()
+    # Where the crossing's own guard fails and the condition turns all the same,
+    # how near it does (`_turns_within`); 0 elsewhere.
+    turns_within: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -508,6 +524,8 @@ class CrossingSchedule:
 
 
 def _iter_switch_trees(sw: SwitchSchedule, prefix: str) -> Iterator[tuple[str, Node]]:
+    if sw.turns is not None:
+        yield (f"{prefix}.turns", sw.turns)
     for i, term in enumerate(sw.terms):
         yield (f"{prefix}.term[{i}].time", term.time)
         if term.guard is not None:
@@ -2181,15 +2199,86 @@ def _has_table_or_delay(node: Node, table_names: Mapping[str, TableSpec]) -> boo
     return False
 
 
+def _pieces(site: Node) -> list[tuple[Node, Node]]:
+    """The values a split site (:func:`_find_split_site`) takes, each with where it does."""
+    pieces: list[tuple[Node, Node]] = []
+    if isinstance(site, If):
+        pieces = [
+            (site.then, site.cond),
+            (site.otherwise, _not(site.cond)),
+        ]
+    elif isinstance(site, Func) and site.name == "abs" and len(site.args) == 1:
+        u = site.args[0]
+        pieces = [
+            (u, Compare(">=", u, _ZERO)),
+            (_neg(u), Compare("<", u, _ZERO)),
+        ]
+    elif isinstance(site, Func) and site.name in ("max", "min") and len(site.args) >= 2:
+        op = ">=" if site.name == "max" else "<="
+        args = site.args
+        for i, a in enumerate(args):
+            cond: Node | None = None
+            for j, b in enumerate(args):
+                if i == j:
+                    continue
+                cmp_op = op if j > i else (">" if site.name == "max" else "<")
+                cond = _and(cond, Compare(cmp_op, a, b))
+            assert cond is not None
+            pieces.append((a, cond))
+    elif isinstance(site, Func) and site.name == "clamp" and len(site.args) == 3:
+        lo, x, hi = site.args
+        pieces = [
+            (lo, Compare("<", x, lo)),
+            (hi, Logic("and", Compare(">=", x, lo), Compare(">", x, hi))),
+            (x, Logic("and", Compare(">=", x, lo), Compare("<=", x, hi))),
+        ]
+    return pieces
+
+
+def _steps(node: Node) -> bool:
+    """Whether ``node`` holds a condition or a function that steps, so its value can jump."""
+    return any(
+        isinstance(n, (If, Compare))
+        or (isinstance(n, Arith) and n.op == "%")
+        or (isinstance(n, Func) and n.name in _STEP_FUNCTIONS)
+        for n in walk(node)
+    )
+
+
+def _step_residuals(cond: Node, var: str) -> list[tuple[Node, str]]:
+    """Each part of the condition ``cond`` that ``var`` can turn, as a residual ``g`` and
+    the operator of ``g <op> 0``. The operator says where ``g`` turns it, where ``g`` steps
+    as well: ``floor(t) - 3 >= 0`` turns at 3, and ``floor(t) - 3 > 0`` at 4."""
+    out: list[tuple[Node, str]] = []
+    stack = [cond]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, Logic) or (isinstance(n, Func) and n.name in ("not", "mand", "mor")):
+            stack.extend(n.children)
+        elif not _contains_sym(n, var):
+            continue
+        elif isinstance(n, Compare):
+            out.append((_sub(n.left, n.right), n.op))
+        elif isinstance(n, Func) and n.name in ("equal", "not_equal") and len(n.args) == 2:
+            out.append((_sub(*n.args), "=="))
+        elif isinstance(n, Func) and n.name == "inrange" and len(n.args) == 3:
+            lo, x, hi = n.args
+            out += [(_sub(x, lo), ">="), (_sub(hi, x), ">=")]
+        else:
+            out.append((n, "!="))  # A value read as a truth value.
+    return [(g, op) for g, op in out if _contains_sym(g, var)]
+
+
 def _collect_if_jumps(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
-) -> list[tuple[Node, Node, Node, Node | None]] | None:
-    """Collect ``(cond_residual, expr_then, expr_else, outer_guard)`` triples for
-    each ``If`` node split by :func:`_split_branches` whose branches may jump
-    across zero at the condition boundary. ``None`` where splitting would
-    exceed ``max_branches``: the jumps are then not known, and an empty list
-    would say there are none."""
-    jumps: list[tuple[Node, Node, Node, Node | None]] = []
+) -> list[tuple[Node, str, Node, Node, Node | None]] | None:
+    """Collect ``(cond_residual, op, expr_then, expr_else, outer_guard)`` for each part of
+    the condition between two pieces of each node split by :func:`_split_branches`, at whose
+    boundary ``node`` may jump (:func:`_step_residuals`): those of an ``If``, and those of a
+    ``max`` where a value it reads steps. ``None`` where splitting would exceed
+    ``max_branches``: the jumps are then not known, and an empty list would say there are
+    none."""
+    jumps: list[tuple[Node, str, Node, Node, Node | None]] = []
     branches: list[tuple[Node, Node | None]] = [(node, None)]
     while True:
         next_branches: list[tuple[Node, Node | None]] = []
@@ -2200,59 +2289,35 @@ def _collect_if_jumps(
                 next_branches.append((expr, guard))
                 continue
             changed = True
-            pieces: list[tuple[Node, Node]] = []
-            if isinstance(site, If):
-                e_then = _replace_node(expr, site, site.then)
-                e_else = _replace_node(expr, site, site.otherwise)
-                # Extract comparison residuals in site.cond depending on `var`.
-                cstack = [site.cond]
-                while cstack:
-                    cn = cstack.pop()
-                    if isinstance(cn, Compare):
-                        cres = _sub(cn.left, cn.right)
-                        if _contains_sym(cres, var):
-                            jumps.append((cres, e_then, e_else, guard))
-                    elif isinstance(cn, (Logic, Neg)) or (
-                        isinstance(cn, Func) and cn.name in ("not", "mand", "mor")
-                    ):
-                        cstack.extend(cn.children)
-                pieces = [
-                    (site.then, site.cond),
-                    (site.otherwise, _not(site.cond)),
-                ]
-            elif isinstance(site, Func) and site.name == "abs" and len(site.args) == 1:
-                u = site.args[0]
-                pieces = [
-                    (u, Compare(">=", u, _ZERO)),
-                    (_neg(u), Compare("<", u, _ZERO)),
-                ]
-            elif isinstance(site, Func) and site.name in ("max", "min") and len(site.args) >= 2:
-                op = ">=" if site.name == "max" else "<="
-                args = site.args
-                for i, a in enumerate(args):
-                    cond: Node | None = None
-                    for j, b in enumerate(args):
-                        if i == j:
-                            continue
-                        cmp_op = op if j > i else (">" if site.name == "max" else "<")
-                        cond = _and(cond, Compare(cmp_op, a, b))
-                    assert cond is not None
-                    pieces.append((a, cond))
-            elif isinstance(site, Func) and site.name == "clamp" and len(site.args) == 3:
-                lo, x, hi = site.args
-                pieces = [
-                    (lo, Compare("<", x, lo)),
-                    (hi, Logic("and", Compare(">=", x, lo), Compare(">", x, hi))),
-                    (x, Logic("and", Compare(">=", x, lo), Compare("<=", x, hi))),
-                ]
-            for val, cond in pieces:
-                next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
+            pieces = [(_replace_node(expr, site, val), cond) for val, cond in _pieces(site)]
+            if _steps(site):
+                for (e_then, cond), (e_else, _) in combinations(pieces, 2):
+                    for g, op in _step_residuals(cond, var):
+                        jumps.append((g, op, e_then, e_else, guard))
+            next_branches += [(piece, _and(guard, cond)) for piece, cond in pieces]
             if len(next_branches) > max_branches:
                 return None
         branches = next_branches
         if not changed:
             break
     return jumps
+
+
+def _jump_flips(holds: str, then: Node, otherwise: Node) -> Node:
+    """Whether a comparison ``g <holds> 0`` differs between two values of ``g``, read at the
+    time it goes from one to the other."""
+    yes, no = {
+        ">": (">", "<="),
+        "<=": (">", "<="),
+        ">=": (">=", "<"),
+        "<": (">=", "<"),
+        "==": ("==", "!="),
+        "!=": ("==", "!="),
+    }[holds]
+    return _or(
+        Logic("and", Compare(yes, then, _ZERO), Compare(no, otherwise, _ZERO)),
+        Logic("and", Compare(no, then, _ZERO), Compare(yes, otherwise, _ZERO)),
+    )
 
 
 def _split_branches(
@@ -2275,38 +2340,7 @@ def _split_branches(
                 next_branches.append((expr, guard))
                 continue
             changed = True
-            pieces: list[tuple[Node, Node]] = []
-            if isinstance(site, If):
-                pieces = [
-                    (site.then, site.cond),
-                    (site.otherwise, _not(site.cond)),
-                ]
-            elif isinstance(site, Func) and site.name == "abs" and len(site.args) == 1:
-                u = site.args[0]
-                pieces = [
-                    (u, Compare(">=", u, _ZERO)),
-                    (_neg(u), Compare("<", u, _ZERO)),
-                ]
-            elif isinstance(site, Func) and site.name in ("max", "min") and len(site.args) >= 2:
-                op = ">=" if site.name == "max" else "<="
-                args = site.args
-                for i, a in enumerate(args):
-                    cond: Node | None = None
-                    for j, b in enumerate(args):
-                        if i == j:
-                            continue
-                        cmp_op = op if j > i else (">" if site.name == "max" else "<")
-                        cond = _and(cond, Compare(cmp_op, a, b))
-                    assert cond is not None
-                    pieces.append((a, cond))
-            elif isinstance(site, Func) and site.name == "clamp" and len(site.args) == 3:
-                lo, x, hi = site.args
-                pieces = [
-                    (lo, Compare("<", x, lo)),
-                    (hi, Logic("and", Compare(">=", x, lo), Compare(">", x, hi))),
-                    (x, Logic("and", Compare(">=", x, lo), Compare("<=", x, hi))),
-                ]
-            for val, cond in pieces:
+            for val, cond in _pieces(site):
                 next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
             if len(next_branches) > max_branches:
                 return [(node, None)]
@@ -3650,7 +3684,7 @@ def _collect_poles_and_edges(
             isinstance(n, Func)
             and n.name in ("tan", "cot", "sec", "csc", "asin", "acos", "acosh", "atanh", "tgamma")
             or isinstance(n, Func)
-            and n.name in ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
+            and n.name in _STEP_FUNCTIONS
             or isinstance(n, Arith)
             and n.op == "%"
         ):
@@ -3709,6 +3743,8 @@ def _try_numerical_bracket(
 
     dg_dt_var = _try_diff(expr_in_var, _T_VAR)
     if dg_dt_var is None or _is_num(dg_dt_var, 0.0):
+        return None
+    if next(islice(walk(dg_dt_var), _MAX_DERIVATIVE_NODES, None), None) is not None:
         return None
 
     # Recursively schedule dg/dt = 0 to find every turning point!
@@ -4093,7 +4129,6 @@ def _schedule_zero_expr(
     if isinstance(unwrapped, Func) and unwrapped.name == "abs" and len(unwrapped.args) == 1:
         expanded = unwrapped.args[0]
         eff_holds = "=="
-    branches = _split_branches(expanded, _T_VAR)
 
     def root_on_t(reason: str) -> SwitchSchedule:
         return SwitchSchedule(
@@ -4114,49 +4149,41 @@ def _schedule_zero_expr(
             reason=reason,
         )
 
-    # A residual left unsplit still holds a piecewise part that reads the time:
-    # solved as one piece, it would give the crossings of a smooth stretch and
-    # none where a part jumps, and call the switch placed.
-    if len(branches) == 1 and _find_split_site(branches[0][0], _T_VAR) is not None:
-        return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
-
     all_terms: list[CrossingTerm] = []
     all_periodic: list[PeriodicFamily] = []
     all_sub_periodic: list[SubPeriodicFamily] = []
     all_numerical: list[NumericalBracket] = []
 
-    for i, (b_expr, b_guard) in enumerate(branches):
-        b_label = f"{label}b{i}" if len(branches) > 1 else label
-        status, terms, per, subp, num, reason = _solve_single_branch(
-            ctx, b_expr, use_dt, uses_shift, eff_holds, b_guard, depth, switch_meta, b_label
-        )
-        if status == "root_on_t":
-            return root_on_t(reason)
-        all_terms.extend(terms)
-        all_periodic.extend(per)
-        all_sub_periodic.extend(subp)
-        all_numerical.extend(num)
+    # What the crossings of a residual with several pieces are checked against.
+    turns = None
+    if _find_split_site(expanded, _T_VAR) is not None:
+        condition = Compare(eff_holds, expanded, _ZERO)
+        _, turns = _split_guard_t_vs_param(condition, use_dt, uses_shift)
 
-    # Also schedule jumps across zero at split boundaries of any `If` inside the
-    # residual (e.g. `piecewise(t - 2, t > 5, t - 8) > 0` jumps -3 -> +3 at t=5).
-    if len(branches) > 1 and eff_holds not in ("==", "!=") and depth < _MAX_BRACKET_DEPTH:
-        jumps = _collect_if_jumps(expanded, _T_VAR)
-        if jumps is None:
+    # The residual, and with it each condition that picks one of its pieces: the residual
+    # may jump across zero where one of those turns (e.g. `piecewise(t - 2, t > 5, t - 8) > 0`
+    # goes from -3 to +3 at t = 5, and `piecewise(1, t > 5, 0) == 1` turns true there).
+    work: list[tuple[Node, str, Node | None, int, str]] = [
+        (expanded, eff_holds, None, depth, label)
+    ]
+    for g, op, outer, at_depth, g_label in work:
+        branches = _split_branches(g, _T_VAR)
+        # A residual left unsplit still holds a piecewise part that reads the time:
+        # solved as one piece, it would give the crossings of a smooth stretch and
+        # none where a part jumps, and call the switch placed.
+        if len(branches) == 1 and _find_split_site(branches[0][0], _T_VAR) is not None:
             return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
-        for ji, (cres, e_then, e_else, outer_g) in enumerate(jumps):
-            if eff_holds in (">", "<="):
-                flip = _or(
-                    Logic("and", Compare(">", e_then, _ZERO), Compare("<=", e_else, _ZERO)),
-                    Logic("and", Compare("<=", e_then, _ZERO), Compare(">", e_else, _ZERO)),
-                )
-            else:
-                flip = _or(
-                    Logic("and", Compare(">=", e_then, _ZERO), Compare("<", e_else, _ZERO)),
-                    Logic("and", Compare("<", e_then, _ZERO), Compare(">=", e_else, _ZERO)),
-                )
-            jump_g = _and(outer_g, flip)
+        for i, (b_expr, b_guard) in enumerate(branches):
             status, terms, per, subp, num, reason = _solve_single_branch(
-                ctx, cres, use_dt, uses_shift, ">", jump_g, depth + 1, switch_meta, f"{label}j{ji}"
+                ctx,
+                b_expr,
+                use_dt,
+                uses_shift,
+                op,
+                _and(outer, b_guard),
+                at_depth,
+                switch_meta,
+                f"{g_label}b{i}" if len(branches) > 1 else g_label,
             )
             if status == "root_on_t":
                 return root_on_t(reason)
@@ -4164,6 +4191,13 @@ def _schedule_zero_expr(
             all_periodic.extend(per)
             all_sub_periodic.extend(subp)
             all_numerical.extend(num)
+        if len(branches) > 1:
+            jumps = _collect_if_jumps(g, _T_VAR)
+            if jumps is None:
+                return root_on_t(f"more than {_MAX_BRANCHES} branch combinations to split")
+            for ji, (cres, c_op, e_then, e_else, c_guard) in enumerate(jumps):
+                flips = _and(_and(outer, c_guard), _jump_flips(op, e_then, e_else))
+                work.append((cres, c_op, flips, depth + 1, f"{g_label}j{ji}"))
 
     if all_numerical:
         form = "numerical"
@@ -4192,6 +4226,7 @@ def _schedule_zero_expr(
         periodic=tuple(all_periodic),
         sub_periodic=tuple(all_sub_periodic),
         numerical=tuple(all_numerical),
+        turns=turns,
     )
 
 
@@ -5225,8 +5260,35 @@ def _merge_total_derivs(
     return total
 
 
+def _moves_apart(ev: _ExprTkEval, sides: Sequence[Node], name: str) -> bool:
+    """Whether a small move of ``name``, up or down, takes two sides that are equal apart.
+    It does not where both move alike (`T > T`, the end of one window read at the start of
+    the next, or `0.3*(T/0.3) > T` on a clock of rate 0.3), or where neither moves (the
+    value 1 that an ``if`` on ``name`` gives, against a 1)."""
+    sym = Sym(name)
+    for up in (1e-3, -1e-3):
+        moved = If(Compare("==", sym, _ZERO), _num(up), _mul(sym, _num(1.0 + up)))
+        left, right = (_subst(side, {name: moved}) for side in sides)
+        size = _size_of_terms(ev, left) + _size_of_terms(ev, right)
+        if not abs(ev.scalar(left) - ev.scalar(right)) <= 1e-14 * size:
+            return True
+    return False
+
+
+def _size_of_terms(ev: _ExprTkEval, node: Node) -> float:
+    """The sizes of the terms of a sum, added: what the rounding of its value goes by."""
+    if isinstance(node, Neg):
+        return _size_of_terms(ev, node.children[0])
+    if isinstance(node, Arith) and node.op in "+-":
+        return sum(_size_of_terms(ev, term) for term in node.children)
+    return abs(ev.scalar(node))
+
+
 def _tie_columns(
-    ev: _ExprTkEval, nodes: Sequence[Node | None], wanted: frozenset[str] | None
+    ev: _ExprTkEval,
+    nodes: Sequence[Node | None],
+    wanted: frozenset[str] | None,
+    touch: bool = False,
 ) -> frozenset[str]:
     """The columns of ``wanted`` that a crossing's time has no derivative in
     because parameters tie there: a comparison of parameters that picks the
@@ -5236,7 +5298,9 @@ def _tie_columns(
     at c = e is c on one side and e on the other, and a double root splits
     into two crossings or none. The columns are those of the parameters the
     comparison reads, followed through the derived parameters that read them
-    (contract D12). Two parameters a double apart do not tie (D2 (a)).
+    (contract D12). Two parameters a double apart do not tie (D2 (a)), and
+    neither do two sides that move alike (`_moves_apart`), but at a ``touch``,
+    whose double root is one of `0 == 0` for a parameter that moves it whole.
     Empty where no column is asked for."""
     if not wanted:
         return frozenset()
@@ -5249,7 +5313,7 @@ def _tie_columns(
             if isinstance(n, Compare):
                 sides = (n.left, n.right)
             elif isinstance(n, Func) and n.name in ("sgn", "sign") and len(n.args) == 1:
-                sides = (n.args[0],)
+                sides = (n.args[0], _ZERO)
             else:
                 continue
             read = _sym_names(n)
@@ -5258,8 +5322,8 @@ def _tie_columns(
             got = [ev.scalar(side) for side in sides]
             if not all(math.isfinite(v) for v in got):
                 continue
-            if (got[0] == got[1]) if len(got) == 2 else got[0] == 0.0:
-                names |= read
+            if got[0] == got[1]:
+                names |= {name for name in read if touch or _moves_apart(ev, sides, name)}
     if not names:
         return frozenset()
     return frozenset(_expand_param_names(names, ev.sched.derived_params) & wanted)
@@ -5296,6 +5360,81 @@ def _eval_clock_deriv_map(
     return out
 
 
+def _turns_within(
+    ev: _ExprTkEval, condition: Node, times: Sequence[float], t_ref: float
+) -> list[float]:
+    """How near each of ``times`` ``condition`` changes: the least of four distances, from
+    one double to a billionth of the time, within which it reads both ways, or infinity. A
+    clock is read as its line from ``t_ref``, whose rounding is a few doubles of the larger
+    of the two times, or more where the clock's own value is large."""
+    nears = [
+        (math.ulp(t), 1e-15 * size, 1e-12 * size, 1e-9 * size)
+        for t in times
+        for size in (max(abs(t), abs(t_ref)),)
+    ]
+    points = [
+        p
+        for t, near in zip(times, nears, strict=True)
+        for p in (t, *(q for d in near for q in (t - d, t + d)))
+    ]
+    holds = [math.isfinite(v) and v != 0.0 for v in ev.vector(condition, points, shift=t_ref)]
+    out: list[float] = []
+    for i, near in enumerate(nears):
+        here, *around = holds[9 * i : 9 * i + 9]
+        out.append(
+            next(
+                (d for j, d in enumerate(near) if around[2 * j : 2 * j + 2] != [here] * 2),
+                math.inf,
+            )
+        )
+    return out
+
+
+def _stands_at(
+    ev: _ExprTkEval,
+    sw: SwitchSchedule,
+    time_guard: Node | None,
+    times: Sequence[float],
+    t_ref: float,
+) -> list[float | None]:
+    """For each of ``times``, crossings of one piece of ``sw``'s residual: 0 where that piece
+    is there (``time_guard``), how near the whole condition turns where it does all the same,
+    and None where neither, and it is no crossing of the switch."""
+    if time_guard is None or not times:
+        return [0.0] * len(times)
+    values = ev.vector(time_guard, times, shift=t_ref)
+    out: list[float | None] = [0.0 if math.isfinite(v) and v != 0.0 else None for v in values]
+    shut = [i for i, there in enumerate(out) if there is None]
+    if shut and sw.turns is not None:
+        within = _turns_within(ev, sw.turns, [times[i] for i in shut], t_ref)
+        for i, d in zip(shut, within, strict=True):
+            out[i] = d if math.isfinite(d) else None
+    return out
+
+
+def _nearest_to_their_turn(
+    ev: _ExprTkEval, sw: SwitchSchedule, items: list[ScheduledCrossing], t_ref: float
+) -> list[ScheduledCrossing]:
+    """``items`` without those that only stand for a turn of the condition that is another's:
+    one nearer to it, or as near with its own guard open. ``t > max(c, e)`` turns at ``e``
+    alone, with ``e`` a double above ``c``."""
+    if sw.turns is None or not any(c.turns_within for c in items):
+        return items
+    times = sorted({c.time for c in items})
+    nearest = dict(zip(times, _turns_within(ev, sw.turns, times, t_ref), strict=True))
+
+    its_own = {c.time for c in items if not c.turns_within}
+
+    def stands(c: ScheduledCrossing) -> bool:
+        d = c.turns_within
+        around = times[bisect_left(times, c.time - d) : bisect_right(times, c.time + d)]
+        return not d or not any(
+            nearest[t] < d or (nearest[t] == d and t in its_own) for t in around if t != c.time
+        )
+
+    return [c for c in items if stands(c)]
+
+
 def _eval_switch(
     ev: _ExprTkEval,
     sw: SwitchSchedule,
@@ -5312,13 +5451,26 @@ def _eval_switch(
     ob: OverBudget | None = None
 
     # 1. Closed-form terms.
+    shut: list[tuple[CrossingTerm, float]] = []
+    timed: list[tuple[CrossingTerm, float, float]] = []
     for term in sw.terms:
         if term.touch and not include_touches:
             continue
-        if not ev.guard(term.guard):
+        is_open = ev.guard(term.guard)
+        if not is_open and sw.turns is None:
             continue
         tc = ev.scalar(term.time)
         if not math.isfinite(tc) or not (t_start < tc <= t_end):
+            continue
+        if is_open:
+            timed.append((term, tc, 0.0))
+        else:
+            shut.append((term, tc))
+    if shut and sw.turns is not None:
+        within = _turns_within(ev, sw.turns, [tc for _, tc in shut], t_ref)
+        timed += [(term, tc, near) for (term, tc), near in zip(shut, within, strict=True)]
+    for term, tc, near in timed:
+        if near == math.inf:
             continue
         d = _eval_deriv_map(ev, term.derivs, wanted_params)
         cd = _eval_clock_deriv_map(ev, term.clock_derivs)
@@ -5336,7 +5488,10 @@ def _eval_switch(
                 clock_derivs=MappingProxyType(cd),
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
-                kinks=_tie_columns(ev, (term.guard, *term.derivs.values()), wanted_params),
+                kinks=_tie_columns(
+                    ev, (term.guard, *term.derivs.values()), wanted_params, term.touch
+                ),
+                turns_within=near,
             )
         )
 
@@ -5373,6 +5528,7 @@ def _eval_switch(
             ev,
             (fam.guard, *fam.offset_derivs.values(), *fam.period_derivs.values()),
             wanted_params,
+            fam.touch,
         )
 
         ks = list(range(k_lo, k_hi + 1))
@@ -5381,15 +5537,10 @@ def _eval_switch(
         filtered = [(k, tc) for k, tc in zip(ks, times, strict=True) if t_start < tc <= t_end]
         if not filtered:
             continue
-        if fam.time_guard is not None:
-            cand_t = [tc for _, tc in filtered]
-            gvals = ev.vector(fam.time_guard, cand_t, shift=t_ref)
-            filtered = [
-                pair
-                for pair, gv in zip(filtered, gvals, strict=True)
-                if math.isfinite(gv) and gv != 0.0
-            ]
-        for k, tc in filtered:
+        stands = _stands_at(ev, sw, fam.time_guard, [tc for _, tc in filtered], t_ref)
+        for (k, tc), near_k in zip(filtered, stands, strict=True):
+            if near_k is None:
+                continue
             d = {p: v for p in all_p if (v := doff.get(p, 0.0) + k * dper.get(p, 0.0)) != 0.0}
             cd = {c: v for c in all_c if (v := ocoff.get(c, 0.0) + k * ocper.get(c, 0.0)) != 0.0}
             tot = _merge_total_derivs(d, cd, ic_vals)
@@ -5407,6 +5558,7 @@ def _eval_switch(
                     total_derivs=MappingProxyType(tot),
                     clocks=sw.clocks,
                     kinks=fam_kinks,
+                    turns_within=near_k,
                 )
             )
 
@@ -5724,14 +5876,10 @@ def _eval_switch(
                 tc = base_m + tau
                 if t_start < tc <= t_end:
                     cands.append((m, j_opt, tc))
-        if spf.time_guard is not None and cands:
-            gvals = ev.vector(spf.time_guard, [tc for _, _, tc in cands], shift=t_ref)
-            cands = [
-                item
-                for item, gv in zip(cands, gvals, strict=True)
-                if math.isfinite(gv) and gv != 0.0
-            ]
-        for m, j_opt, tc in cands:
+        stands = _stands_at(ev, sw, spf.time_guard, [tc for _, _, tc in cands], t_ref)
+        for (m, j_opt, tc), near_m in zip(cands, stands, strict=True):
+            if near_m is None:
+                continue
             if j_opt is None:
                 d = {
                     p: v
@@ -5781,6 +5929,7 @@ def _eval_switch(
                     total_derivs=MappingProxyType(tot),
                     clocks=sw.clocks,
                     kinks=spf_kinks,
+                    turns_within=near_m,
                 )
             )
 
@@ -5804,7 +5953,7 @@ def _eval_switch(
         if nb_ob is not None:
             ob = nb_ob
 
-    return _dedup_switch_crossings(out), ob
+    return _dedup_switch_crossings(_nearest_to_their_turn(ev, sw, out, t_ref)), ob
 
 
 def _int_range(
@@ -5943,7 +6092,8 @@ def _eval_numerical_bracket(
     out: list[ScheduledCrossing] = []
     nb_kinks = _tie_columns(ev, (nb.guard,), wanted_params)
     for pt, pole in pole_crossings:
-        if nb.time_guard is not None and not ev.guard(nb.time_guard, t=pt, shift=t_ref):
+        [near] = _stands_at(ev, sw, nb.time_guard, [pt], t_ref)
+        if near is None:
             continue
         dp = _eval_deriv_map(ev, pole.derivs, wanted_params)
         cdp = _eval_clock_deriv_map(ev, pole.clock_derivs)
@@ -5962,10 +6112,12 @@ def _eval_numerical_bracket(
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
                 kinks=nb_kinks | _tie_columns(ev, tuple(pole.derivs.values()), wanted_params),
+                turns_within=near,
             )
         )
     for t_star, is_touch in roots:
-        if nb.time_guard is not None and not ev.guard(nb.time_guard, t=t_star, shift=t_ref):
+        [near] = _stands_at(ev, sw, nb.time_guard, [t_star], t_ref)
+        if near is None:
             continue
         u_star = (t_star - t_ref) if nb.uses_dt else t_star
         dg_dt_val = ev.scalar(nb.dg_dt, t=u_star, shift=shift)
@@ -6006,6 +6158,7 @@ def _eval_numerical_bracket(
                 total_derivs=MappingProxyType(tot),
                 clocks=sw.clocks,
                 kinks=kinks,
+                turns_within=near,
             )
         )
     return out, None

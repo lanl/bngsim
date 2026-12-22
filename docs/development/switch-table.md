@@ -76,6 +76,7 @@ expression's own names, oriented so that its first side holds where g > 0;
 | `a < b`, `a <= b` | 1 | b − a | `>`, `>=` | g = 0 | as above |
 | `a == b`, `a != b`, `equal`, `not_equal` | 1 | a − b | `==`, `!=` | g = 0 | as above |
 | a value read as a truth value, as in `if(x, 1, 2)` | 1 | x | `!=` | g = 0 | as above |
+| an event's trigger that is a value by itself, as in `at (w)` | 1 | w - 0.5 | `>` | g > 0 | as above |
 | `max(a₁, …, aₙ)`, `min(…)` | n − 1, a left fold | max: the larger of the first k against the next; min: the next against the smaller | `>=` | g = 0 | a bend, but see below |
 | `abs(u)` | 1 | u | `>=` | g = 0 | a bend, but see below |
 | `sgn(u)`, `sign(u)` | 1 | u | `>` | g = 0 | a jump |
