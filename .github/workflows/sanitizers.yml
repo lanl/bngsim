@@ -76,6 +76,8 @@ on:
       - ".github/actions/cached-download/**"
       - "ci/cached_download.py"
       - "ci/apt_install.sh"
+      - "ci/ubsan_report_path.py"
+      - "ci/rerun_crashed_tests.py"
 
 permissions:
   contents: read

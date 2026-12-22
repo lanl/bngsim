@@ -25,7 +25,9 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 
 // Test data directory (set by CMake)
 #ifndef TEST_DATA_DIR
@@ -3171,12 +3173,18 @@ int test_control_structures_refused() {
 // 2 MB thread overflowed at 1,200 levels), and between 24 and 32 MB under
 // AddressSanitizer, whose frames are larger: the nightly sanitizer job ran out
 // of the main thread's 8 MB there (#2453). So that test runs on a thread whose
-// stack is set here. The size is address space reserved, not memory used.
+// stack is set here. The size is address space reserved; pages are used only as
+// deep as the recursion reaches.
 constexpr std::size_t kDeepStackBytes = std::size_t{256} << 20;
 
+#ifdef _WIN32
+// CI builds the C++ suite on Linux and macOS only, but BNGSIM_BUILD_TESTS is ON
+// by default, so a Windows build compiles it. There the body runs on the main
+// thread, whose stack tests/CMakeLists.txt reserves at the same 256 MB.
+template <class Body> int on_a_stack_of(std::size_t, Body body) { return body(); }
+#else
 // Run `body` on a thread with a stack of `bytes`, and return what it returned;
-// what it throws is thrown here. The C++ suite is built on Linux and macOS only
-// (BNGSIM_BUILD_TESTS is OFF on the Windows legs), so this is POSIX threads.
+// what it throws is thrown here.
 template <class Body> int on_a_stack_of(std::size_t bytes, Body body) {
     struct Call {
         Body *body;
@@ -3216,6 +3224,7 @@ template <class Body> int on_a_stack_of(std::size_t bytes, Body body) {
     }
     return call.rc;
 }
+#endif
 
 // One expression nested to the parser's depth limit is one statement: the
 // bracket it is read in takes it a level past the limit, which is not a

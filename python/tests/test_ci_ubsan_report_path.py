@@ -15,6 +15,7 @@ call cannot be made.
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import importlib.util
 import os
@@ -146,15 +147,29 @@ def test_install_writes_a_pth_that_runs_at_interpreter_start(tmp_path):
     pth = (tmp_path / f"{urp.MODULE}.pth").read_text(encoding="utf-8")
     # site runs a .pth line only when it starts with "import".
     assert pth.startswith("import ") and pth.count("\n") == 1
-    # site processes the directory as it does site-packages at start-up. Here
-    # libubsan is named but cannot be loaded, so the call fails. The module is
-    # imported, and the failure leaves no "Error processing line" on stderr:
-    # every subprocess the suite starts carries the .pth, and tests read what
-    # their subprocesses print there.
+    # site processes the directory as it does site-packages at start-up. The
+    # probe stands in for libubsan: it records the call, then fails it. The .pth
+    # must make the call with log_path, and the failure must leave no "Error
+    # processing line" on stderr: every subprocess the suite starts carries the
+    # .pth, and tests read what their subprocesses print there.
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env["LD_PRELOAD"] = "/nowhere/libubsan.so"
-    env["UBSAN_OPTIONS"] = "log_path=" + str(tmp_path / "ubsan")
-    probe = f"import site, sys; site.addsitedir(sys.argv[1]); print({urp.MODULE!r} in sys.modules)"
+    env["UBSAN_OPTIONS"] = "halt_on_error=1:log_path=" + str(tmp_path / "ubsan")
+    probe = (
+        "import ctypes, site, sys\n"
+        "calls = []\n"
+        "class Library:\n"
+        "    def __init__(self, name):\n"
+        "        self.name = name\n"
+        "    def __getattr__(self, function):\n"
+        "        def call(path):\n"
+        "            calls.append((self.name, function, path))\n"
+        "            raise OSError('refused')\n"
+        "        return call\n"
+        "ctypes.CDLL = Library\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "print(repr(calls))\n"
+    )
     done = subprocess.run(
         [sys.executable, "-c", probe, str(tmp_path)],
         env=env,
@@ -163,7 +178,10 @@ def test_install_writes_a_pth_that_runs_at_interpreter_start(tmp_path):
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "True"
+    path = str(tmp_path / "ubsan").encode()
+    assert ast.literal_eval(done.stdout.strip()) == [
+        ("/nowhere/libubsan.so", "__sanitizer_set_report_path", path)
+    ]
     assert "Error processing" not in done.stderr, done.stderr
 
 

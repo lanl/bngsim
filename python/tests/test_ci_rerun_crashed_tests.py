@@ -32,27 +32,40 @@ assert _spec and _spec.loader
 rct = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rct)
 
-# Cut down from the log of the nightly that #1901 reports, plus a node id that
-# holds a ' (repr then quotes it with ").
-LOG = """\
-python/tests/test_nfsim_a.py ..x..                                    [ 12%]
-[gw3] node down: Not properly terminated
-F
-replacing crashed worker gw3
-worker 'gw3' crashed while running 'python/tests/test_nfsim_a.py::test_one[case-1]'
-[gw1] node down: Not properly terminated
-worker 'gw1' crashed while running "python/tests/test_b.py::test_two[it's]"
-=========================== short test summary info ============================
-FAILED python/tests/test_nfsim_a.py::test_one[case-1] - worker 'gw3' crashed while running 'python/tests/test_nfsim_a.py::test_one[case-1]'
-FAILED python/tests/test_b.py::test_two[it's] - worker 'gw1' crashed while running "python/tests/test_b.py::test_two[it's]"
-"""  # noqa: E501 - lines of a real log
+#: Node ids as pytest writes them: plain; holding a '; holding both kinds of
+#: quote; and holding backslashes, as pytest writes a parameter it escaped. xdist
+#: prints each as its repr, which quotes, doubles and escapes them.
+IDS = [
+    "python/tests/test_nfsim_a.py::test_one[case-1]",
+    "python/tests/test_b.py::test_two[it's]",
+    'python/tests/test_c.py::test_three[it\'s "both"]',
+    "python/tests/test_d.py::test_four[a\\nb-\\xe9]",
+]
+
+
+def _crash(worker: str, node_id: str) -> str:
+    """xdist's words for a worker that died (dsession.py, handle_crashitem)."""
+    return f"worker {worker!r} crashed while running {node_id!r}"
+
+
+# Shaped like the log of the nightly that #1901 reports.
+LOG = "\n".join(
+    [
+        "python/tests/test_nfsim_a.py ..x..                                    [ 12%]",
+        "[gw0] node down: Not properly terminated",
+        "replacing crashed worker gw0",
+        *[_crash(f"gw{i}", n) for i, n in enumerate(IDS)],
+        "=" * 27 + " short test summary info " + "=" * 28,
+        *[f"FAILED {n} - {_crash(f'gw{i}', n)}" for i, n in enumerate(IDS)],
+        # A failing test whose message quotes the words: no crash.
+        "E   AssertionError: " + _crash("gw5", "python/tests/test_e.py::test_five"),
+        _crash("gw1", IDS[1]),  # named again: rerun once
+    ]
+)
 
 
 def test_crashed_tests_are_read_once_each_in_order():
-    assert rct.crashed_ids(LOG) == [
-        "python/tests/test_nfsim_a.py::test_one[case-1]",
-        "python/tests/test_b.py::test_two[it's]",
-    ]
+    assert rct.crashed_ids(LOG) == IDS
     assert rct.crashed_ids("=== 2310 passed, 41 skipped in 2702.11s ===\n") == []
 
 
@@ -86,18 +99,22 @@ def _child_env() -> dict[str, str]:
     }
 
 
+DYING = r"""import os, sys, pytest
+def test_passes():
+    pass
+@pytest.mark.parametrize("v", ["it's \"both\" a\\b\n"])
+def test_dies(v):
+    sys.stderr.write("the cause, as the worker printed it\n")
+    sys.stderr.flush()
+    os._exit(7)
+"""
+#: Its id: pytest doubles the backslash and writes the newline as \n.
+DYING_ID = 'test_dies.py::test_dies[it\'s "both" a\\\\b\\n]'
+
+
 def test_what_a_dead_worker_printed_reaches_the_rerun(tmp_path, monkeypatch, capsys):
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-    (tmp_path / "test_dies.py").write_text(
-        "import os, sys\n"
-        "def test_passes():\n"
-        "    pass\n"
-        "def test_dies():\n"
-        "    sys.stderr.write('the cause, as the worker printed it\\n')\n"
-        "    sys.stderr.flush()\n"
-        "    os._exit(7)\n",
-        encoding="utf-8",
-    )
+    (tmp_path / "test_dies.py").write_text(DYING, encoding="utf-8")
     env = _child_env()
     suite = subprocess.run(
         [
@@ -119,7 +136,7 @@ def test_what_a_dead_worker_printed_reaches_the_rerun(tmp_path, monkeypatch, cap
     )
     log = suite.stdout + suite.stderr
     assert suite.returncode == 1, log
-    assert "crashed while running 'test_dies.py::test_dies'" in log
+    assert rct.crashed_ids(log) == [DYING_ID], log
     assert "the cause, as the worker printed it" not in log  # what #1901 is about
     (tmp_path / "suite.log").write_text(log, encoding="utf-8")
 
@@ -130,7 +147,7 @@ def test_what_a_dead_worker_printed_reaches_the_rerun(tmp_path, monkeypatch, cap
     assert rct.main(["suite.log", "--python", sys.executable, "--out", str(out)]) == 0
     printed = capsys.readouterr().out
     assert "1 test(s) crashed their worker; rerunning 1 alone." in printed
-    assert "::group::test_dies.py::test_dies run alone: exit 7" in printed
+    assert f"::group::{DYING_ID} run alone: exit 7" in printed
     assert "the cause, as the worker printed it" in printed
     assert "the cause, as the worker printed it" in out.read_text(encoding="utf-8")
 
@@ -153,6 +170,7 @@ def test_reruns_stop_at_max_and_at_their_timeout(tmp_path, monkeypatch, capsys):
     printed = capsys.readouterr().out
     assert "::group::test_hangs.py::test_hangs run alone: stopped after 3 s" in printed
     assert "Not rerun (over --max 1): test_hangs.py::test_other" in printed
+    assert "test_other run alone" not in printed
 
 
 def test_a_suite_with_no_crash_reruns_nothing(tmp_path, capsys):

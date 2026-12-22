@@ -30,6 +30,7 @@ exit status is what fails the job); 2 when the log could not be read.
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
@@ -37,9 +38,16 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-#: xdist's message, ``f"worker {id!r} crashed while running {nodeid!r}"``: repr
-#: quotes with ' unless the text holds a ' and no ".
-_CRASHED = re.compile(r"""worker '[^']*' crashed while running (?:'([^'\n]*)'|"([^"\n]*)")""")
+#: xdist's message, ``f"worker {id!r} crashed while running {nodeid!r}"``, which
+#: it prints on a line of its own in the failures section. The id is a repr:
+#: quoted with ' unless it holds a ' and no ", with backslashes doubled and a '
+#: escaped where both kinds of quote are in it. At a line's start only, so a
+#: failing test's message that quotes the words ("E   AssertionError: worker
+#: ...") is not read as a crash.
+_CRASHED = re.compile(
+    r"""^worker '[^'\n]*' crashed while running ('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")""",
+    re.MULTILINE,
+)
 
 
 def crashed_ids(log: str) -> list[str]:
@@ -47,7 +55,7 @@ def crashed_ids(log: str) -> list[str]:
     the order the log first names them."""
     seen: dict[str, None] = {}
     for m in _CRASHED.finditer(log):
-        seen.setdefault(m.group(1) if m.group(1) is not None else m.group(2), None)
+        seen.setdefault(ast.literal_eval(m.group(1)), None)
     return list(seen)
 
 
@@ -107,17 +115,20 @@ def main(argv: list[str] | None = None) -> int:
         print("No worker crashed.")
         return 0
     print(f"{len(ids)} test(s) crashed their worker; rerunning {min(len(ids), args.max)} alone.")
-    written = []
+    for node_id in ids[args.max :]:
+        print(f"Not rerun (over --max {args.max}): {node_id}")
+    if args.out is not None:
+        args.out.write_text("", encoding="utf-8")
+    # Each rerun is printed, and added to --out, as it ends: a job stopped at its
+    # time limit keeps what the reruns before it found.
     for node_id in ids[: args.max]:
         outcome, output = rerun(node_id, args.python, args.timeout)
         print(f"::group::{node_id} run alone: {outcome}")
         print(output, end="" if output.endswith("\n") else "\n")
-        print("::endgroup::")
-        written.append(f"===== {node_id} run alone: {outcome}\n{output}\n")
-    for node_id in ids[args.max :]:
-        print(f"Not rerun (over --max {args.max}): {node_id}")
-    if args.out is not None:
-        args.out.write_text("".join(written), encoding="utf-8")
+        print("::endgroup::", flush=True)
+        if args.out is not None:
+            with args.out.open("a", encoding="utf-8") as out:
+                out.write(f"===== {node_id} run alone: {outcome}\n{output}\n")
     return 0
 
 
