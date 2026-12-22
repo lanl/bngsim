@@ -113,7 +113,9 @@ bool Loop::go_on(double tout) {
     if (integ.time() == target) {
         // Already there.
     } else if (integ.too_close(target)) {
-        host.in_band(integ.time(), target, integ.state());
+        // What is read again just past an instant is read at the state there.
+        if (target == tout || target != just_after(integ.time()))
+            host.in_band(integ.time(), target, integ.state());
     } else {
         const double from = integ.time();
         found = integ.advance(tout, next_stop);
@@ -132,7 +134,8 @@ bool Loop::go_on(double tout) {
 }
 
 double Loop::next_pending_event() const {
-    return has_events ? host.next_pending_event_time() : std::numeric_limits<double>::infinity();
+    return has_events ? std::min(host.next_pending_event_time(), as_written.read_again_at())
+                      : never_again;
 }
 
 void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {

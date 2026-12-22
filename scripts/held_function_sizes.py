@@ -62,6 +62,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_engine.cpp",
     "src/held_engine.hpp",
     "src/held_events.hpp",
+    "src/held_followers.cpp",
+    "src/held_followers.hpp",
     "src/held_host.cpp",
     "src/held_host.hpp",
     "src/held_integrator.cpp",
@@ -109,8 +111,8 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: added.
 OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     "src/held_batch.cpp": {
-        "Loop::apply_event_columns_batch": 1500,
-        "Loop::apply_rooted_columns_batch": 353,
+        "Loop::apply_event_columns_batch": 1489,
+        "Loop::apply_rooted_columns_batch": 307,
         "Loop::apply_event_columns_batch::check_d15_sw_ev": 106,
     },
     "src/held_column_jump.cpp": {
@@ -121,7 +123,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
         "settle_roots": 202,
     },
     "src/held_events.hpp": {
-        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 927,
+        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 916,
     },
     "src/held_roots.cpp": {
         "held_check_rest": 180,
@@ -133,7 +135,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     },
     "python/bngsim/_held_engine.py": {
         "_build_roots": 873,
-        "HeldEngine._work_out": 465,
+        "HeldEngine._work_out": 455,
         "HeldEngine.__init__": 116,
     },
 }

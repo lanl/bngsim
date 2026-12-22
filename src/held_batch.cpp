@@ -4,6 +4,7 @@
 
 #include "crossing_record.hpp"
 #include "held_column_jump.hpp"
+#include "held_followers.hpp"
 #include "held_schedule.hpp"
 #include "held_settle.hpp"
 
@@ -191,37 +192,8 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
     }
 
     // Build step-2 switch flip list with τ vectors (scheduled + rooted).
-    auto driving_sw_tau = [&](int j, bool &ambiguous) -> double {
-        ambiguous = false;
-        bool have = false;
-        double val = 0.0;
-        if (has_sched_flips) {
-            for (const HeldFlip &fl : sched_new) {
-                if (!fl.in_rhs)
-                    continue;
-                const double t_fl = tau_of(fl, j);
-                const double m_fl = moves_of(fl, j);
-                const double rate = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
-                if (!have) {
-                    val = rate;
-                    have = true;
-                } else if (!taus_agree(val, rate)) {
-                    ambiguous = true;
-                }
-            }
-        }
-        for (const auto &[surf, rti] : hit_taus) {
-            if (rti.grazing_near_miss)
-                continue;
-            const double rate = rti.tau[static_cast<std::size_t>(j)];
-            if (!have) {
-                val = rate;
-                have = true;
-            } else if (!taus_agree(val, rate)) {
-                ambiguous = true;
-            }
-        }
-        return have ? val : 0.0;
+    const auto driving_sw_tau = [&](int j, bool &ambiguous) {
+        return tau_of_crossings(sched_new, hit_taus, j, ambiguous);
     };
     check_moved_surfaces(integ, host, plan, t_evt, t_span, x_before.data(), settle_info, hit_taus,
                          s_before, f_before, f_before_scale, f_before_terms, driving_sw_tau,
@@ -232,6 +204,8 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
 
     std::vector<HeldFlip> sw_orig_all;
     std::vector<HeldFlip> sw_new_all;
+    FlipsHere crossed;                 // those of them that the instant is a crossing of
+    std::vector<std::size_t> followed; // those that follow one, and only events read
     std::vector<HeldFlip> root_orig_flips;
     std::vector<HeldFlip> root_new_flips;
     std::vector<int> root_hit_surfaces;
@@ -243,30 +217,14 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
         for (std::size_t idx = 0; idx < sched_new.size(); ++idx) {
             sw_orig_all.push_back(sched_orig[idx]);
             sw_new_all.push_back(sched_new[idx]);
+            crossed.add(sched_orig[idx], sched_new[idx], speeds_of(sched_new[idx], nc));
         }
     }
     for (std::size_t idx = 0; idx < settle_info.changed_flips.size(); ++idx) {
         HeldFlip fl = settle_info.changed_flips[idx];
         const double ov = settle_info.changed_old[idx];
         const int surf = settle_info.changed_surface[idx];
-        bool is_jump_slot = true;
-        if (surf >= 0 && surf < host.n_roots()) {
-            for (const HeldRootSlot &rsl : plan.roots[static_cast<std::size_t>(surf)].slots) {
-                if (rsl.slot == fl.slot) {
-                    is_jump_slot = rsl.is_jump;
-                    break;
-                }
-            }
-        } else {
-            for (const HeldRoot &r : plan.roots) {
-                for (const HeldRootSlot &rsl : r.slots) {
-                    if (rsl.slot == fl.slot) {
-                        is_jump_slot = rsl.is_jump;
-                        break;
-                    }
-                }
-            }
-        }
+        const bool is_jump_slot = slot_jumps(plan, surf, fl.slot);
         const auto s_it = settled_by_surf.find(surf);
         const bool is_cascade =
             (surf < 0) || (s_it != settled_by_surf.end() && s_it->second->from_parked_cascade) ||
@@ -285,15 +243,18 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
             if (ht != hit_taus.end())
                 flip_tau = ht->second.tau;
         }
-        if (fl.in_rhs) {
+        if (fl.in_rhs)
             fl.moves = flip_tau;
-            if (is_jump_slot)
-                fl.tau = flip_tau;
-            else
-                fl.tau.clear();
-        }
+        if (fl.in_rhs && !is_jump_slot)
+            fl.tau.clear();
+        else
+            fl.tau = flip_tau; // an event reads one that the system does not
         HeldFlip of = fl;
         of.value = ov;
+        if (!is_cascade)
+            crossed.add(of, fl, flip_tau);
+        else if (!fl.in_rhs)
+            followed.push_back(sw_new_all.size());
         root_orig_flips.push_back(of);
         root_new_flips.push_back(fl);
         sw_orig_all.push_back(std::move(of));
@@ -377,7 +338,44 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
         return;
     }
 
+    const std::vector<double> x_after(integ.state(), integ.state() + n);
+    // Save current post-batch branch values for order-commutation probes.
+    std::vector<HeldFlip> sw_all_after;
+    std::vector<HeldFlip> sw_all_before;
+    {
+        std::map<int, double> orig_by_slot;
+        std::map<int, double> after_by_slot;
+        for (const HeldFlip &of : sw_orig_all)
+            orig_by_slot.emplace(of.slot, of.value);
+        for (const HeldFlip &of : ev_step4_orig)
+            orig_by_slot.emplace(of.slot, of.value);
+        for (const auto &[slot, ov] : orig_by_slot) {
+            sw_all_before.push_back(HeldFlip{slot, ov, true, {}, {}});
+            sw_all_after.push_back(HeldFlip{slot, host.branch(slot), true, {}, {}});
+        }
+    }
+    auto restore_post_branches = [&]() {
+        if (!sw_all_after.empty()) {
+            host.flip(sw_all_after);
+            bool dep_rhs = false;
+            host.update_dependents(t_evt, x_after.data(), dep_rhs);
+            integ.parameters_changed();
+        }
+    };
+
     // 4. Resolve each primary event's τ vector (length nc).
+    std::optional<Followers> followers;
+    if (any_ev_fired)
+        add_flips_just_before(crossed, last_sched_any, plan, t0, t_evt, root_tol, nc);
+    if (any_ev_fired && !crossed.after.empty()) {
+        followers.emplace(integ, host, plan, t_evt, x_before, sw_all_before, crossed);
+        for (const std::size_t k : followed) {
+            HeldFlip &fl = sw_new_all[k];
+            if (auto speed = followers->speed_of(
+                    [&] { return same_value(host.branch(fl.slot), fl.value); }, extra_at_a_tie))
+                fl.tau = std::move(*speed);
+        }
+    }
     std::map<int, std::vector<double>> ev_tau_map;
     auto tau_for_event = [&](int ei) -> const std::vector<double> & {
         auto it = ev_tau_map.find(ei);
@@ -393,6 +391,19 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
                 break;
             }
         }
+        // First, for a switch that moves a threshold past the state looks like a crossing to a
+        // root search.
+        if (!found_tau && followers.has_value()) {
+            const auto own_crossing = [&] {
+                return cols.eval_event_root_tau(ei, t_evt, t_span, x_before.data(), s_before.data(),
+                                                f_before, f_before_scale, f_before_terms);
+            };
+            if (auto speed =
+                    followers->speed_of_event(ei, root_tol, own_crossing, extra_at_a_tie)) {
+                tv = std::move(*speed);
+                found_tau = true;
+            }
+        }
         if (!found_tau) {
             auto rit = ev_root_taus.find(ei);
             if (rit != ev_root_taus.end() &&
@@ -406,10 +417,14 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
             for (const HeldEventStop &st : next_sched_stop->instant->event_stops) {
                 if (st.event_idx == ei && st.tau.size() == static_cast<std::size_t>(nc)) {
                     tv = st.tau;
+                    found_tau = true;
                     break;
                 }
             }
         }
+        if (!found_tau && std::none_of(sched_ev_stops.begin(), sched_ev_stops.end(),
+                                       [&](const HeldEventStop &st) { return st.event_idx == ei; }))
+            speed_just_past(crossed, last_event, t_evt, tv);
         return ev_tau_map.emplace(ei, std::move(tv)).first->second;
     };
 
@@ -425,6 +440,9 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
             }
         }
     }
+
+    if (followers.has_value())
+        followers->put_back(x_after);
 
     // Build crossing::Fire Jacobians for every executed immediate fire.
     std::vector<crossing::Fire> fires(fire_records.size());
@@ -461,7 +479,6 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
     }
 
     // Compute f⁺ on post-batch state x⁺ and post-batch branches b⁺.
-    const std::vector<double> x_after(integ.state(), integ.state() + n);
     std::vector<double> f_after(static_cast<std::size_t>(n), 0.0);
     if (has_lim) {
         f_after = lim;
@@ -483,30 +500,6 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
         host.require_finite(t_evt, x_after.data(), f_after.data(), nullptr);
     else if (!all_finite(f_after))
         std::fill(f_after.begin(), f_after.end(), 0.0);
-
-    // Save current post-batch branch values for order-commutation probes.
-    std::vector<HeldFlip> sw_all_after;
-    std::vector<HeldFlip> sw_all_before;
-    {
-        std::map<int, double> orig_by_slot;
-        std::map<int, double> after_by_slot;
-        for (const HeldFlip &of : sw_orig_all)
-            orig_by_slot.emplace(of.slot, of.value);
-        for (const HeldFlip &of : ev_step4_orig)
-            orig_by_slot.emplace(of.slot, of.value);
-        for (const auto &[slot, ov] : orig_by_slot) {
-            sw_all_before.push_back(HeldFlip{slot, ov, true, {}, {}});
-            sw_all_after.push_back(HeldFlip{slot, host.branch(slot), true, {}, {}});
-        }
-    }
-    auto restore_post_branches = [&]() {
-        if (!sw_all_after.empty()) {
-            host.flip(sw_all_after);
-            bool dep_rhs = false;
-            host.update_dependents(t_evt, x_after.data(), dep_rhs);
-            integ.parameters_changed();
-        }
-    };
 
     // 5. Same-instant switch+switch coupling checks (same as apply_rooted_columns_batch).
     if (has_sched_flips && sched_rhs && has_real_sw_hit && root_rhs && !root_new_flips.empty()) {
@@ -1906,37 +1899,8 @@ void Loop::apply_rooted_columns_batch(double t_evt, const Stop *sched_stop,
     // Determine the driving crossing's τ for any cascaded flip (parked
     // cascade like `parked_on_surface` / `parked_zero_window`, or direct
     // off-surface update like `mod_state`'s inner comparison).
-    auto driving_tau_for_col = [&](int j, bool &ambiguous) -> double {
-        ambiguous = false;
-        bool have = false;
-        double val = 0.0;
-        if (has_sched) {
-            for (const HeldFlip &fl : sched_new) {
-                if (!fl.in_rhs)
-                    continue;
-                const double t_fl = tau_of(fl, j);
-                const double m_fl = moves_of(fl, j);
-                const double rate = (t_fl != 0.0 || !std::isfinite(t_fl)) ? t_fl : m_fl;
-                if (!have) {
-                    val = rate;
-                    have = true;
-                } else if (!taus_agree(val, rate)) {
-                    ambiguous = true;
-                }
-            }
-        }
-        for (const auto &[surf, rti] : hit_taus) {
-            if (rti.grazing_near_miss)
-                continue;
-            const double rate = rti.tau[static_cast<std::size_t>(j)];
-            if (!have) {
-                val = rate;
-                have = true;
-            } else if (!taus_agree(val, rate)) {
-                ambiguous = true;
-            }
-        }
-        return have ? val : 0.0;
+    const auto driving_tau_for_col = [&](int j, bool &ambiguous) {
+        return tau_of_crossings(sched_new, hit_taus, j, ambiguous);
     };
 
     check_moved_surfaces(integ, host, plan, t_evt, t_span, integ.state(), settle_info, hit_taus,
@@ -1969,27 +1933,7 @@ void Loop::apply_rooted_columns_batch(double t_evt, const Stop *sched_stop,
         HeldFlip fl = settle_info.changed_flips[idx];
         const double ov = settle_info.changed_old[idx];
         const int surf = settle_info.changed_surface[idx];
-        // Determine whether this slot is a jump or a bend.
-        bool is_jump_slot = true;
-        if (surf >= 0 && surf < host.n_roots()) {
-            for (const HeldRootSlot &rsl : plan.roots[static_cast<std::size_t>(surf)].slots) {
-                if (rsl.slot == fl.slot) {
-                    is_jump_slot = rsl.is_jump;
-                    break;
-                }
-            }
-        } else {
-            // Direct off-surface cascade (e.g. `mod_state` inner switch):
-            // find its slot metadata.
-            for (const HeldRoot &r : plan.roots) {
-                for (const HeldRootSlot &rsl : r.slots) {
-                    if (rsl.slot == fl.slot) {
-                        is_jump_slot = rsl.is_jump;
-                        break;
-                    }
-                }
-            }
-        }
+        const bool is_jump_slot = slot_jumps(plan, surf, fl.slot);
         const auto s_it = settled_by_surf.find(surf);
         const bool is_cascade =
             (surf < 0) || (s_it != settled_by_surf.end() && s_it->second->from_parked_cascade) ||

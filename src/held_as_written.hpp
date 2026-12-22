@@ -4,6 +4,7 @@
 
 #include "bngsim/held.hpp"
 #include "held_engine.hpp"
+#include "held_schedule.hpp"
 #include "integrator.hpp"
 
 #include <functional>
@@ -21,7 +22,8 @@ namespace bngsim::held {
 class AsWritten {
   public:
     AsWritten(Integrator &integ, Host &host, const HeldPlan &plan, double t_start)
-        : integ_(integ), host_(host), plan_(plan), flips_(plan.start_row_flips), t_(t_start) {}
+        : integ_(integ), host_(host), plan_(plan), t0_(t_start), flips_(plan.start_row_flips),
+          t_(t_start), flipped_at_(plan.start_row_flips.empty() ? -never_again : t_start) {}
 
     // The run has taken the instant `in` (null for a stop with none).
     void took(const HeldInstant *in);
@@ -37,10 +39,20 @@ class AsWritten {
     // reads it (#2388): SBML reads an event at the time it fires, where `time > 2` at 2 is false
     // though the run has taken the side past it (G7 step 2). What runs after each fire (G7 step 4)
     // sees the slots as the run holds them, and the run goes on from those.
+    //
+    // Where that is not how the run holds them, they are read once more a double later, past the
+    // crossing (read_again_at): a trigger such a switch turns true fires there (D17). So does one
+    // that is on its threshold at a bend and leaves it there, as `max(0, time - 2) > 0` does.
     bool fire(double t, const std::vector<HeldEventStop> &stops, const std::vector<RootHit> &hits,
               const std::vector<int> &seeds, double root_tol, bool on_crossing,
               const std::function<void(int)> &after_fire, std::vector<int> &fired,
               std::vector<HeldEventFireInfo> *records);
+
+    // The same for the events at the start, which `read` reads: what it returns.
+    bool read_at_start(const std::function<bool()> &read);
+
+    // When the events are to be read once more, or never_again.
+    double read_again_at() const { return read_again_at_; }
 
   private:
     // Sets the slots as a row at `t` reads them, keeping in back_ what they held: false, with
@@ -60,8 +72,11 @@ class AsWritten {
     Integrator &integ_;
     Host &host_;
     const HeldPlan &plan_;
+    const double t0_;
     std::vector<HeldFlip> flips_; // what a row at t_ reads, t_ the instant last taken
     double t_;
+    double flipped_at_; // where the run last flipped a switch the plan schedules, a bend's too
+    double read_again_at_ = never_again;
     std::vector<HeldFlip> back_;
     std::vector<HeldFlip> rooted_;
     std::vector<double> u_;

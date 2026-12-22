@@ -20,17 +20,6 @@ namespace bngsim::held {
 #pragma GCC visibility push(hidden)
 #endif
 
-// The last instant an event fired at, for the D15 checks on an instant close after it.
-struct RecentEventBatch {
-    bool valid = false;
-    double t = 0.0;
-    double band = 0.0;
-    std::vector<double> x_before;
-    std::vector<double> x_after;
-    std::vector<double> tau; // length nc
-    std::vector<crossing::Fire> fires;
-};
-
 // What the events fired at one instant have changed so far (G7 step 4).
 struct AfterFires {
     std::vector<int> moved_events; // those that move the schedule

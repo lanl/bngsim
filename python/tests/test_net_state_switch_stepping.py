@@ -461,7 +461,9 @@ def test_a_parked_root_does_not_restart_the_run(data_dir, tmp_path, kind, jacobi
 _PARKED_EXACT: dict = {}
 
 
-def _parked_twin_error(data_dir, tmp_path, kind, jacobian, rtol, n_points, n_idle):
+def _parked_twin_error(
+    data_dir, tmp_path, kind, jacobian, rtol, n_points, n_idle, switches="live"
+):
     """The largest |x − exact| / max|exact| over the observables of `kind`'s
     run, against its exact twin at rtol 1e-12 on the same grid; None where the
     run is refused as resting on its step (issue #1548), and the error's text
@@ -477,7 +479,8 @@ def _parked_twin_error(data_dir, tmp_path, kind, jacobian, rtol, n_points, n_idl
     exact = _PARKED_EXACT[key]
     model = _write(tmp_path, _with_idle_species(text, n_idle), f"{kind}.net")
     try:
-        got = bngsim.Simulator(model, jacobian=jacobian).run(**window, rtol=rtol, atol=rtol)
+        sim = bngsim.Simulator(model, jacobian=jacobian, switches=switches)
+        got = sim.run(**window, rtol=rtol, atol=rtol)
     except bngsim.SimulationError as e:
         return (
             None
@@ -532,6 +535,35 @@ def test_a_parked_twin_beside_idle_species_is_refused_or_right(
         assert kind == "damped" and "CVODE integration failed" in err, err
     else:
         assert err is None or err <= 1e-5, err
+
+
+@pytest.mark.parametrize("rtol", [3e-6, 1e-7, 1e-8, 1e-10])
+@pytest.mark.parametrize("n_points", [2, 11, 301])
+@pytest.mark.parametrize("kind", ["fixture", "split", "ramp", "latch", "damped"])
+@pytest.mark.parametrize("jacobian", ["auto", "fd"])
+def test_a_parked_twin_is_refused_or_right_on_the_held_engine(
+    data_dir, tmp_path, kind, jacobian, rtol, n_points
+):
+    """Issue #1451 on the held engine (``switches="held"``): ``latch`` and
+    ``damped``, whose far branch carries Voltage on past the step, came out up
+    to 86% off with no error on 24 of their 48 cells. ``moving`` is left
+    out: its threshold passes 1e-11 from Voltage and the run's own error is
+    larger than that, so the held engine still locates two crossings the exact
+    trajectory does not make."""
+    err = _parked_twin_error(data_dir, tmp_path, kind, jacobian, rtol, n_points, 0, "held")
+    assert not isinstance(err, str), err
+    assert err is None or err <= 1e-5, err
+
+
+@pytest.mark.parametrize("n_points", [2, 16])
+def test_a_long_rest_on_a_latch_is_refused_on_the_held_engine(data_dir, tmp_path, n_points):
+    """Over 1,000 units of time the flow that takes Voltage back from the step,
+    1e-11 per unit, reads as motion. Rounding still put Voltage on the step, so
+    the crossing located there is not the model's: it came out 80% off."""
+    text, _exact_text = _ltype_variant((data_dir / _LTYPE).read_text(), "latch")
+    sim = bngsim.Simulator(_write(tmp_path, text, "latch.net"), switches="held")
+    with pytest.raises(bngsim.SimulationError, match="come to rest.*Voltage_Level"):
+        sim.run(t_span=(0.0, 1000.0), n_points=n_points, rtol=10**-10.5, atol=10**-10.5)
 
 
 def test_a_grazed_root_does_not_restart_the_run(data_dir, tmp_path):

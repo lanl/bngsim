@@ -315,4 +315,4 @@ def test_the_engine_refuses_a_program_it_cannot_read():
         # sin with nothing under it
         model._core.set_pole_guards([([(17, 0, 0.0)], [(16, 0, 0.0)], "'R1'", "a", "b", [])])
     with pytest.raises(ValueError, match="not a program over this model"):
-        model._core.set_pole_guards([([(0, 0, 1.0)], [(19, 0, 0.0)], "'R1'", "a", "b", [])])
+        model._core.set_pole_guards([([(0, 0, 1.0)], [(22, 0, 0.0)], "'R1'", "a", "b", [])])

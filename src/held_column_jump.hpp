@@ -28,6 +28,13 @@ double tau_of(const HeldFlip &fl, int j);
 // plan gives none.
 double moves_of(const HeldFlip &fl, int j);
 
+// How fast its crossing moves, a jump's or a bend's: in column `j`, and in each of the `nc`.
+double flip_rate_for_col(const HeldFlip &fl, int j);
+std::vector<double> speeds_of(const HeldFlip &fl, int nc);
+
+// Whether a rooted slot jumps the system, and does not bend it. `surface` is its own, or -1.
+bool slot_jumps(const HeldPlan &plan, int surface, int slot);
+
 // The columns' jump at one instant (G5, G7 step 6, D12).
 class Jump {
   public:
@@ -128,6 +135,22 @@ struct RecentBatch {
     std::vector<HeldFlip> new_flips;
     std::vector<int> surfaces; // empty for scheduled instants
 };
+
+// The last instant an event fired at, for the D15 checks on an instant close after it.
+struct RecentEventBatch {
+    bool valid = false;
+    double t = 0.0;
+    double band = 0.0;
+    std::vector<double> x_before;
+    std::vector<double> x_after;
+    std::vector<double> tau; // length nc
+    std::vector<crossing::Fire> fires;
+};
+
+// How fast column `j` moves the switches of one instant whose crossings the run knows: those the
+// plan schedules that the system reads, and the surfaces hit. `ambiguous` where they move apart.
+double tau_of_crossings(const std::vector<HeldFlip> &scheduled,
+                        const std::map<int, RootTauInfo> &hit_taus, int j, bool &ambiguous);
 
 // The columns whose crossings are in a different order at a changed parameter,
 // at surfaces another switch's flip moved (RootSettleInfo::moved_off,

@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -26,6 +27,31 @@ double tau_of(const HeldFlip &fl, int j) {
 
 double moves_of(const HeldFlip &fl, int j) {
     return fl.moves.empty() ? 0.0 : fl.moves[static_cast<std::size_t>(j)];
+}
+
+double flip_rate_for_col(const HeldFlip &fl, int j) {
+    const double tf = tau_of(fl, j);
+    const double mf = moves_of(fl, j);
+    return (tf != 0.0 || !std::isfinite(tf)) ? tf : mf;
+}
+
+std::vector<double> speeds_of(const HeldFlip &fl, int nc) {
+    std::vector<double> speeds(static_cast<std::size_t>(nc), 0.0);
+    for (int j = 0; j < nc; ++j)
+        speeds[static_cast<std::size_t>(j)] = flip_rate_for_col(fl, j);
+    return speeds;
+}
+
+bool slot_jumps(const HeldPlan &plan, int surface, int slot) {
+    for (std::size_t r = 0; r < plan.roots.size(); ++r) {
+        if (surface >= 0 && static_cast<std::size_t>(surface) < plan.roots.size() &&
+            r != static_cast<std::size_t>(surface))
+            continue;
+        for (const HeldRootSlot &sl : plan.roots[r].slots)
+            if (sl.slot == slot)
+                return sl.is_jump;
+    }
+    return true;
 }
 
 bool Jump::any() const {
@@ -442,6 +468,25 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     return out;
 }
 
+double tau_of_crossings(const std::vector<HeldFlip> &scheduled,
+                        const std::map<int, RootTauInfo> &hit_taus, int j, bool &ambiguous) {
+    ambiguous = false;
+    std::optional<double> common;
+    const auto note = [&](double tau) {
+        if (!common.has_value())
+            common = tau;
+        else if (!taus_agree(*common, tau))
+            ambiguous = true;
+    };
+    for (const HeldFlip &fl : scheduled)
+        if (fl.in_rhs)
+            note(flip_rate_for_col(fl, j));
+    for (const auto &[surf, rti] : hit_taus)
+        if (!rti.grazing_near_miss)
+            note(rti.tau[static_cast<std::size_t>(j)]);
+    return common.value_or(0.0);
+}
+
 void check_moved_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                           double t_span, const double *x, const RootSettleInfo &info,
                           const std::map<int, RootTauInfo> &hit_taus,
@@ -484,16 +529,6 @@ void check_moved_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, d
         }
     }
 }
-
-namespace {
-
-double flip_rate_for_col(const HeldFlip &fl, int j) {
-    const double tf = tau_of(fl, j);
-    const double mf = moves_of(fl, j);
-    return (tf != 0.0 || !std::isfinite(tf)) ? tf : mf;
-}
-
-} // namespace
 
 void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
                     const std::vector<HeldFlip> &cur_orig, const std::vector<HeldFlip> &cur_new,

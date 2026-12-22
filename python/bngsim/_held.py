@@ -112,6 +112,7 @@ _MAX_PUT_TEXT = 200_000
 
 _ONE = Num("1")
 _ZERO = Num("0")
+_HALF = Num("0.5")
 
 
 class HeldCopyError(ValueError):
@@ -1297,8 +1298,10 @@ def held_model(model) -> HeldModel:
     for ev in text.events:
         event_probes.append(len(probes))
         if ev.trigger:
-            trig_tree = parse(ev.trigger, symbols=symbols)
-            probes.append(to_exprtk(If(trig_tree, _ONE, _ZERO)))
+            # A trigger holds where it is past 0.5. A value by itself (`at (w)`) at -1 does
+            # not, and an `if` would take it for true.
+            holds = Compare(">", parse(ev.trigger, symbols=symbols), _HALF)
+            probes.append(to_exprtk(If(holds, _ONE, _ZERO)))
         else:
             probes.append("0")
 

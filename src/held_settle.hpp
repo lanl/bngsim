@@ -22,6 +22,8 @@ inline bool all_finite(const std::vector<double> &v) {
     return std::all_of(v.begin(), v.end(), [](double z) { return std::isfinite(z); });
 }
 
+inline bool same_value(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+
 struct SettledSurface {
     int surface = -1;
     bool exact_on = false;

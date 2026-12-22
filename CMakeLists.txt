@@ -887,6 +887,7 @@ set(BNGSIM_SOURCES
     src/held_schedule.cpp
     src/held_settle.cpp
     src/held_column_jump.cpp
+    src/held_followers.cpp
     src/held_roots.cpp
     src/held_run.cpp
     src/held_integrator.cpp

@@ -4,6 +4,7 @@
 
 #include "bngsim/held.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -13,6 +14,9 @@ namespace bngsim::held {
 #if defined(__GNUC__)
 #pragma GCC visibility push(hidden)
 #endif
+
+const double never_again = std::numeric_limits<double>::infinity();
+inline double just_after(double t) { return std::nextafter(t, never_again); }
 
 // One place the run stops: an instant of the plan, a smooth-pulse stop, or
 // both on one double.
