@@ -3166,7 +3166,7 @@ int test_control_structures_refused() {
 // Python there is no printer to refuse them first, and ExprTk compiled every
 // one: `k := 5` wrote 5 into the model's k each time it was evaluated, and
 // `~{var v[4] := {1, 2, 3, 4}; v[n]}` read outside the vector.
-int test_statement_forms_refused() {
+int statement_forms_refused() {
     const char *const refused[][2] = {
         {"ExprTk's multi-statement block '~'", "~{1; 2}"},
         {"ExprTk's multi-statement block '~'", "~(1, 2)"},
@@ -3355,6 +3355,17 @@ int test_statement_forms_refused() {
     }
     CHECK(msg.find("'for'") != std::string::npos, "ExprTk's own refusal comes first: " + msg);
     return 0;
+}
+
+// A text above that should compile and is refused throws out of the checks: a
+// failure of the test, reported as one.
+int test_statement_forms_refused() {
+    try {
+        return statement_forms_refused();
+    } catch (const std::exception &e) {
+        CHECK(false, std::string("a text that should compile was refused: ") + e.what());
+    }
+    return 1;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
