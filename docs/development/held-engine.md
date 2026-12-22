@@ -182,6 +182,14 @@ Only inequalities get such slots: an equality holds at its crossing alone, so
 the side after it is not the other side of the side before, and it is left to
 the root finder, as before.
 
+A leg does not fire an event again for the turn that the last leg ended on.
+The switch `cos(2*pi*time/12) > -0.5` turns on at 8, and still reads false at
+8 itself, by rounding, so a trigger read as written at the start of a leg from
+8 is on the side before the turn. A trigger that reads just past the start as
+the last leg left it keeps that value (`hold_as_past_the_start`). So does one
+whose crossing the schedule has within one instant of the start
+(`turns_back_at_once`).
+
 An event whose trigger reads only clocks, time and parameters
 (`HeldEventMeta.is_scheduled`) has every crossing on the schedule. At an
 instant that is not one of its trigger's stops (another event's fire, the

@@ -2816,6 +2816,18 @@ void hold_between_turns(Integrator &integ, Host &host, const HeldPlan &plan, con
     host.hold_triggers(std::move(sides));
 }
 
+// Whether a switch holds another value at the start `t0` than past it. Then it tells the host the
+// events that read the state and are not to be read as turned at `t0`: one that reads just past it,
+// on the branches set, as the run this one goes on from left it. That run ended on the switch and
+// has taken its turn (`cos(2*pi*time/12) > -0.5` turns on at 8, and is false at 8 by rounding).
+bool hold_as_past_the_start(Integrator &integ, Host &host, const HeldPlan &plan, double t0) {
+    if (plan.start_row_flips.empty())
+        return false;
+    const std::vector<char> past = host.read_triggers(just_after(t0), integ.state());
+    host.hold_triggers({past.begin(), past.end()});
+    return true;
+}
+
 // Leaves out of `flips` those of the slots of `moved`.
 void drop_slots(std::vector<HeldFlip> &flips, const std::vector<HeldFlip> &moved) {
     flips.erase(std::remove_if(flips.begin(), flips.end(),
@@ -3071,12 +3083,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         std::vector<double> t0_s_after;
         // Each trigger is read as written at the start too, and once more past it.
         const auto read_at_start = [&](const std::function<bool()> &read) {
-            const bool set = !plan.start_row_flips.empty() && read_as_written(t0, integ.state());
+            const bool set =
+                hold_as_past_the_start(integ, host, plan, t0) && read_as_written(t0, integ.state());
             const bool any = read();
             if (set)
                 put_back();
-            if (flips_t == t0)
-                read_again_at = just_after(t0);
+            read_again_at = flips_t == t0 ? just_after(t0) : read_again_at;
             return any;
         };
         if (read_at_start(

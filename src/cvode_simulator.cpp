@@ -10803,10 +10803,14 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         std::vector<char> now(static_cast<std::size_t>(n_events_), 0);
         for (int i = 0; i < n_events_; ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            if (carry != nullptr && event_is_scheduled_[ui])
-                now[ui] = read_scheduled_trigger(i, t0, x, carry->trigger[ui] != 0) ? 1 : 0;
+            const bool held = carry != nullptr && carry->trigger[ui] != 0;
+            if (carry == nullptr)
+                now[ui] = eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+            else if (!event_is_scheduled_[ui])
+                now[ui] = kept(i, eval.evaluate(events[ui].trigger_expr_idx) > 0.5, held);
             else
-                now[ui] = eval.evaluate(events[ui].trigger_expr_idx) > 0.5 ? 1 : 0;
+                now[ui] =
+                    turns_back_at_once(i, t0, held) ? held : read_scheduled_trigger(i, t0, x, held);
         }
         if (carry != nullptr && !pending_events_.empty()) {
             pending_changed_ = true;
@@ -12031,6 +12035,20 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         if (raw == held || !short_of_taken_crossing(ei, t, x, held))
             return raw;
         return held;
+    }
+
+    // Whether the schedule has trigger `ei` turn to `held` a rounding error past the start `t0`.
+    // Where the last leg left it there, that leg has taken the crossing it ended on, which this
+    // one's rounding places a little later.
+    bool turns_back_at_once(int ei, double t0, bool held) const {
+        for (const HeldInstant &in : plan_.instants) {
+            if (!one_switch_instant(in.t, t0))
+                return false;
+            for (const HeldEventStop &st : in.event_stops)
+                if (st.event_idx == ei && !st.touch && st.fires_after == held)
+                    return true;
+        }
+        return false;
     }
 
     // Each event's crossing at the instant its trigger is read at, or a rounding error after it, or
