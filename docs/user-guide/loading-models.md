@@ -406,7 +406,13 @@ from is checked the same way. `distrib` loads, and its random draws are
 refused one by one. `multi`, `qual`, `spatial` and the rest are
 refused, because reading only the core species and reactions would build a
 different model. Packages marked `required="false"`, such as `layout`,
-`render` and `fbc`, load as if they weren't there.
+`render` and `fbc`, load as if they weren't there. A document that declares
+a package and leaves its `required` attribute out is invalid, and libSBML
+reads the package as required. BNGsim reads the `<sbml>` element itself:
+`layout`, `render`, `fbc` and `groups`, whose specifications fix the
+attribute to `"false"`, load with a logged warning, and any other package
+BNGsim does not support is refused with a message that names the missing
+attribute.
 
 **The SBML Test Suite's conventions.** BNGsim reads the `avogadro` csymbol
 as the SI value, 6.02214076e23. The SBML Level 3 specification, and the SBML

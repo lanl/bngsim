@@ -3488,6 +3488,11 @@ def _periodic_time_disc_max_step(
 
 #: Every SBML Level 3 package namespace starts here — ``<prefix>/<package>/<version>``.
 _L3_PACKAGE_URI_PREFIX = "http://www.sbml.org/sbml/level3/"
+#: The namespace of an SBML Level 3 package, as the specifications write it:
+#: ``…/level3/version1/arrays/version1``. Core's ends at ``core``.
+_L3_PACKAGE_URI = re.compile(
+    re.escape(_L3_PACKAGE_URI_PREFIX) + r"version\d+/(?!core/)([A-Za-z][\w.-]*)/version\d+"
+)
 
 
 def _package_name_from_uri(uri: str) -> str:
@@ -3504,42 +3509,56 @@ def _package_name_from_uri(uri: str) -> str:
     return parts[-2]
 
 
-def _raw_required_namespaces(stream: IO) -> dict[str, str]:
-    """``{uri: name}`` for every namespace the root ``<sbml>`` element marks
-    ``required="true"`` (issue #613), read from *stream* rather than libSBML.
+def _raw_required_attributes(
+    stream: IO,
+) -> tuple[dict[str, bool | None], list[str]] | None:
+    """``{uri: value}`` for every ``required`` attribute the root ``<sbml>``
+    element carries (issues #613, #2439), read from *stream* rather than
+    libSBML: ``True`` or ``False`` as written, ``None`` where the value is not
+    a boolean. With it, the namespaces the root element declares. ``None`` in
+    place of the pair where no root element could be read.
 
-    This is the safety net for namespaces outside
-    ``http://www.sbml.org/sbml/level3/…``: libSBML drops them entirely — no
-    plugin, no unknown-package entry, no error — so its API cannot see them.
+    libSBML's own answer falls short in two ways. A namespace outside
+    ``http://www.sbml.org/sbml/level3/…`` it drops entirely — no plugin, no
+    unknown-package entry, no error — so its API cannot see a
+    ``required="true"`` there. And for a package it has an extension for, it
+    answers ``getPackageRequired`` and ``isSetPackageRequired`` with ``True``
+    where the attribute is missing, empty or not a boolean, so its API cannot
+    tell a declaration from a default. (A package it has no extension for it
+    drops, there, as it drops a namespace outside the hierarchy.)
+
     ``iterparse`` stops at the first start tag, so only the opening ``<sbml>``
     element is read however large the document is, and it hands the attributes
-    back in Clark notation (``{uri}required``). The name is
-    :func:`_package_name_from_uri`'s, which for a URI outside the L3 hierarchy
-    is the URI itself. ``required`` is an ``xs:boolean``, so ``1`` is true as
-    well, with the surrounding whitespace XML trims.
+    back in Clark notation (``{uri}required``). ``required`` is an
+    ``xs:boolean``, so ``1`` is true and ``0`` false, with the surrounding
+    whitespace XML trims.
     """
     import xml.etree.ElementTree as ET
     import zipfile
     import zlib
 
-    required: dict[str, str] = {}
+    booleans = {"true": True, "1": True, "false": False, "0": False}
+    declared: list[str] = []
     try:
-        for _event, root in ET.iterparse(stream, events=("start",)):
+        for event, root in ET.iterparse(stream, events=("start-ns", "start")):
+            if event == "start-ns":
+                declared.append(root[1])  # (prefix, uri), the root element's own
+                continue
+            stated: dict[str, bool | None] = {}
             for clark, value in root.attrib.items():
-                is_required = clark.startswith("{") and clark.endswith("}required")
-                if is_required and value.strip().lower() in ("true", "1"):
+                if clark.startswith("{") and clark.endswith("}required"):
                     uri = clark[1 : clark.index("}")]
-                    required[uri] = _package_name_from_uri(uri)
-            break  # the root element only
+                    stated[uri] = booleans.get(value.strip().lower())
+            return stated, declared  # the root element only
     except (ET.ParseError, OSError, EOFError, zlib.error, zipfile.BadZipFile):
         pass  # malformed or undecompressible: libSBML reports it separately
-    return required
+    return None
 
 
 @contextlib.contextmanager
 def _as_libsbml_reads(path: str) -> Iterator[IO[bytes]]:
     """*path* opened as bytes the way libSBML's ``XMLFileBuffer`` reads a file,
-    for :func:`_raw_required_namespaces`: decompressed when the name ends in
+    for :func:`_raw_required_attributes`: decompressed when the name ends in
     ``.gz``, ``.bz2`` or ``.zip`` (a zip archive's first entry), and as it is
     otherwise. zlib reads a ``.gz`` file with no gzip header as plain bytes,
     and libSBML's zip reader checks no CRC-32, and so does this. A file that
@@ -3582,9 +3601,14 @@ def _as_libsbml_reads(path: str) -> Iterator[IO[bytes]]:
         yield stream
 
 
-def _unhandled_required_packages(doc, raw_xml: IO | None = None) -> list[tuple[str, str]]:
+def _unhandled_required_packages(
+    doc, raw_xml: IO | None = None
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
     """``(name, namespace URI)`` for every ``required="true"`` package bngsim
-    does not account for, sorted by name (issues #592, #613).
+    does not account for, sorted by name (issues #592, #613). After them, the
+    packages whose ``required`` attribute the root element does not state
+    (issue #2439), in two lists: those that may change the model, and those
+    whose specification says they cannot.
 
     Three sources, because libSBML splits them and silently drops one class:
 
@@ -3611,42 +3635,81 @@ def _unhandled_required_packages(doc, raw_xml: IO | None = None) -> list[tuple[s
       both — for every L2 model, BIOMD0000000003 included. L2 packages are
       annotations and carry no mathematical meaning, so there is nothing to
       refuse.
+    * **A missing attribute.** Where a package libSBML has an extension for
+      has no ``required`` attribute on the root element, or one that is empty
+      or not a boolean, libSBML answers ``True`` (and logs an error: the
+      attribute is mandatory). That is its default and not the document's
+      declaration. With *raw_xml* given, such a package is returned in the
+      third list where its specification fixes ``required`` to ``"false"``
+      (:data:`_REQUIRED_FIXED_FALSE`), and in the second otherwise; with none
+      (a document that exists only in memory), libSBML's answer stands. A
+      package libSBML has *no* extension for (``arrays``) it drops where the
+      attribute is missing, as if the namespace were not declared: the root
+      element's own declarations put it in the second list. Only a namespace
+      shaped as the L3 specifications shape a package's is a package by its
+      URI alone; any other with no ``required`` attribute may be anything,
+      and is left.
     * **``l3v2extendedmath``.** libSBML models the extended math L3V2 folded
       into core as a plugin, under the *core* namespace itself, and reports it
       required. Every plain L3V2 document carries it. A plugin whose URI is the
       document's own core namespace is core, not a package.
     """
     if doc.getLevel() < 3:
-        return []
+        return [], [], []
     handled = _sbml_unsupported.handled_package_names()
     core_uri = doc.getSBMLNamespaces().getURI()
+    raw = None if raw_xml is None else _raw_required_attributes(raw_xml)
+    stated, declared = raw if raw is not None else ({}, [])
     # A package is handled when libSBML recognises its namespace as one of the
     # handled packages and attaches that package's plugin. A namespace libSBML
     # does not recognise is not one of them, whatever its segments say:
     # ``…/foo/comp/version1`` and ``…/comp/version2`` are not comp.
     handled_uris = {core_uri}
     found: dict[str, str] = {}  # uri -> name
+    unstated: dict[str, str] = {}  # uri -> name
+    harmless: dict[str, str] = {}  # uri -> name
+    recognised = {core_uri}
     for i in range(doc.getNumPlugins()):
         plugin = doc.getPlugin(i)
         name = plugin.getPackageName()
         uri = plugin.getURI()
+        recognised.add(uri)
         if uri == core_uri or name in handled:
             handled_uris.add(uri)
             continue
         if doc.getPackageRequired(uri):
-            found[uri] = name
+            if raw is None or stated.get(uri) is not None:
+                found[uri] = name
+            elif name in _REQUIRED_FIXED_FALSE:
+                harmless[uri] = name
+            else:
+                unstated[uri] = name
     for i in range(doc.getNumUnknownPackages()):
         uri = doc.getUnknownPackageURI(i)
         if doc.getPackageRequired(uri):
             found[uri] = _package_name_from_uri(uri)
     # GH #613: namespaces outside the standard L3 hierarchy are invisible to
-    # libSBML's plugin and unknown-package APIs.  Parse the root element
-    # directly and add any that libSBML missed.
-    if raw_xml is not None:
-        for uri, name in _raw_required_namespaces(raw_xml).items():
-            if uri not in found and uri not in handled_uris:
-                found[uri] = name
-    return sorted((name, uri) for uri, name in found.items())
+    # libSBML's plugin and unknown-package APIs.  The root element's own
+    # attributes add any that libSBML missed.
+    for uri, required in stated.items():
+        if required and uri not in found and uri not in handled_uris:
+            found[uri] = _package_name_from_uri(uri)
+    # A package namespace libSBML has no extension for, with no valid
+    # ``required``: dropped by libSBML, and so far read past without a word.
+    for uri in declared:
+        shaped = _L3_PACKAGE_URI.fullmatch(uri)
+        if shaped and uri not in recognised and stated.get(uri) is None:
+            unstated[uri] = shaped.group(1)
+    return (
+        sorted((name, uri) for uri, name in found.items()),
+        sorted((name, uri) for uri, name in unstated.items()),
+        sorted((name, uri) for uri, name in harmless.items()),
+    )
+
+
+#: The packages whose specifications fix ``required`` to ``"false"``: none of
+#: them can change the mathematical meaning of the core model.
+_REQUIRED_FIXED_FALSE = frozenset({"fbc", "groups", "layout", "render"})
 
 
 def _check_required_packages(
@@ -3681,17 +3744,44 @@ def _check_required_packages(
     """
     import os
 
-    offenders = [
-        o for o in _unhandled_required_packages(doc, raw_xml=raw_xml) if o not in reported
-    ]
+    declared, unstated, fixed_false = _unhandled_required_packages(doc, raw_xml=raw_xml)
+    named = source if via is None else f"{source}, {via}"
+    # A package with no valid ``required`` attribute, which libSBML reads as
+    # required. One whose specification fixes the attribute to "false" cannot
+    # be: the document is invalid there and its model is the core layer's.
+    harmless = [o for o in fixed_false if o not in reported]
+    for name, uri in harmless:
+        logger.warning(
+            "SBML package %s [%s] is declared in %s with no valid %s:required "
+            "attribute on the <sbml> element, which SBML requires. The package's "
+            'specification fixes it to "false" (it cannot change the model\'s '
+            "mathematical meaning), so the model is loaded as if it said so.",
+            name,
+            uri,
+            named,
+            name,
+        )
+    undeclared = [o for o in unstated if o not in reported]
+    offenders = [o for o in declared if o not in reported] + undeclared
     if not offenders:
-        return []
+        return harmless
 
     from bngsim._exceptions import ModelError
 
-    named = source if via is None else f"{source}, {via}"
     if os.environ.get(_ALLOW_UNSUPPORTED_ENV) == "1":
-        for name, uri in offenders:
+        for name, uri in undeclared:
+            logger.warning(
+                "SBML package %s [%s] has no valid %s:required attribute on the "
+                "<sbml> element, so whether it changes the model is not known, and "
+                "bngsim does not interpret it; loading the core layer anyway (%s=1). "
+                "The model being integrated may not be the one in %s.",
+                name,
+                uri,
+                name,
+                _ALLOW_UNSUPPORTED_ENV,
+                named,
+            )
+        for name, uri in [o for o in offenders if o not in undeclared]:
             logger.warning(
                 'SBML package %s [%s] is declared required="true" and bngsim does '
                 "not interpret it; loading the core layer anyway (%s=1). The model "
@@ -3701,15 +3791,51 @@ def _check_required_packages(
                 _ALLOW_UNSUPPORTED_ENV,
                 named,
             )
-        return offenders
+        return offenders + harmless
 
-    bullets = "\n".join(f"  - {name} [{uri}]" for name, uri in offenders)
     subject, in_file = ("Model", "") if via is None else (f"{named},", f" in {source}")
+    if not [o for o in offenders if o not in undeclared]:
+        bullets = "\n".join(
+            f"  - {name} [{uri}]: no valid {name}:required" for name, uri in undeclared
+        )
+        raise ModelError(
+            f"{subject} declares SBML Level 3 package(s) bngsim does not interpret, "
+            "and does not say whether they are required: the <sbml> element has no "
+            "required attribute for them, or one that is not a boolean.\n"
+            f"{bullets}\n"
+            "SBML requires the attribute of every package a document declares, and "
+            'defines required="true" to mean the package changes the mathematical '
+            "meaning of the model. Without it bngsim cannot tell whether the core "
+            "<listOfSpecies>/<listOfReactions> is the model, and these packages may "
+            "declare either. Add the attribute to the <sbml> element. Packages bngsim "
+            "does account for:\n"
+            f"{_sbml_unsupported.handled_packages_note()}\n"
+            "To read the core layer anyway — knowing the result may not be the model "
+            f"on disk — set {_ALLOW_UNSUPPORTED_ENV}=1.",
+            code="model.unsupported_construct",
+            details={
+                "constructs": [
+                    {"construct": f"SBML package {name}", "where": f"{uri}{in_file}"}
+                    for name, uri in undeclared
+                ]
+            },
+        )
+    bullets = "\n".join(
+        f"  - {name} [{uri}]"
+        + (f" (no valid {name}:required attribute)" if (name, uri) in undeclared else "")
+        for name, uri in offenders
+    )
     raise ModelError(
         f"{subject} declares SBML Level 3 package(s) bngsim does not interpret, "
         'with required="true":\n'
         f"{bullets}\n"
-        'SBML defines required="true" to mean the package changes the mathematical '
+        + (
+            "(A package marked as having no valid required attribute may declare "
+            "either value, and the <sbml> element does not say which.)\n"
+            if undeclared
+            else ""
+        )
+        + 'SBML defines required="true" to mean the package changes the mathematical '
         "meaning of the model, so the core <listOfSpecies>/<listOfReactions> is not "
         "the model: reading past the package would integrate a different system and "
         "report it as this one. Packages bngsim does account for:\n"
