@@ -2167,8 +2167,7 @@ void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double 
         host.flip(a);
         host.flip(b);
         bool dep_rhs = false;
-        if (host.n_roots() > 0)
-            host.update_dependents(t, x, dep_rhs);
+        host.update_dependents(t, x, dep_rhs);
         integ.parameters_changed();
         fout.assign(static_cast<std::size_t>(n), 0.0);
         integ.flows(t, x, fout.data());
@@ -2181,8 +2180,7 @@ void check_d15_pair(Integrator &integ, Host &host, const HeldPlan &plan, double 
     host.flip(snap_nbr);
     host.flip(snap_cur);
     bool dep_rhs = false;
-    if (host.n_roots() > 0)
-        host.update_dependents(t, x, dep_rhs);
+    host.update_dependents(t, x, dep_rhs);
     integ.parameters_changed();
 
     // 1. Check direct coupling: does flipping nbr change gdot of cur_surfaces,
