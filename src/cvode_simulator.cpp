@@ -1296,17 +1296,23 @@ static double pole_node_error(const PoleGuardWatch &w, const PolePlan::Node &n, 
     switch (n.kind) {
     case PoleGuardOp::Gt:
     case PoleGuardOp::Ge:
-        // A truth is exact where its two sides are (a parameter at its value,
-        // a species at 0: `flag >= 1` with flag 1 is 1), or are further apart
-        // than their rounding, and not known otherwise: 1 is no bound a value
-        // of 0 or 1 is trusted under (pole_crossed).
+        // A truth is known where its two sides are exact (a parameter at its
+        // value, a species at 0: `flag >= 1` with flag 1 is 1), where neither
+        // moves in a run (`flag*1.5 >= 1.5`: whichever it is, it is that at
+        // every point), or where they are further apart than their rounding;
+        // and not known otherwise: 1 is no bound a value of 0 or 1 is trusted
+        // under (pole_crossed).
         e = err[n.a] + err[n.b];
-        return e == 0.0 || std::fabs(val[n.a] - val[n.b]) > e ? 0.0 : 1.0;
+        if (e == 0.0 || (w.plan->node_fixed[static_cast<std::size_t>(n.a)] &&
+                         w.plan->node_fixed[static_cast<std::size_t>(n.b)]))
+            return 0.0;
+        return std::fabs(val[n.a] - val[n.b]) > e ? 0.0 : 1.0;
     case PoleGuardOp::Gate:
-        // Which branch is not known where the truth is not (a truth, or a
-        // product of them, is off by a few ulps or by about 1). The branch
-        // not taken has no say.
-        if (!(err[n.a] < 0.5))
+        // Which side of the gate is not known where its first operand cannot
+        // be told from 0: a truth in doubt (off by 1), or a factor of a rate
+        // law (_pole_guards._Model._joined) within its rounding of 0. The
+        // side not taken has no say.
+        if (val[n.a] == 0.0 ? err[n.a] > 0.0 : !(err[n.a] < std::fabs(val[n.a])))
             return inf;
         return val[n.a] != 0.0 ? err[n.b] : 0.0;
     case PoleGuardOp::Const:

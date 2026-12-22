@@ -37,10 +37,11 @@ bodies, through any number of other functions.
 conditions it is read under (issue #2248), where each is a truth the engine's
 programs say: a comparison of two values (``< <= > >= == !=``) or an ``and``,
 ``or`` or ``not`` of those. Its denominator's zero is a pole only where the branch is
-the one taken. The rate law is read with its ``if`` as written, so it grows
-without bound there only then; and the numerator the engine is given is 0
-wherever a condition fails, for where it reads the numerator in a rate's
-place. A condition that turns exactly where the denominator is 0
+the one taken. The rate law is read with that ``if`` as written, and under a
+gate on each factor beside the quotient that holds an ``if`` or a comparison
+(``(time < 5)*k*X/(1 + X)``), so it grows without bound there only then; and
+the numerator the engine is given is 0 wherever a condition fails, for where
+it reads the numerator in a rate's place. A condition that turns exactly where the denominator is 0
 (``if(X > -1, k*X/(1 + X), 0)``) leaves a run that the other branch holds at
 the pole unrefused. Not listed: a quotient under a value read as a truth
 (``if(X, a, b)``); one inside a condition, a comparison or a logical operator;
@@ -389,9 +390,9 @@ class _Model:
         without bound there where the rate does; and a stimulus that jumps
         beside the zero, left in, is a rate that neither grows nor holds. An
         ``if`` that holds a watched quotient is read as written. Where what is
-        left is too long, every term and factor that reads no watched quotient
-        is dropped. None where a watched quotient is read in some other way
-        that is no program."""
+        left is too long (two long tables beside a quotient), it is read with
+        no gate for a dropped factor (_joined). None where a watched quotient
+        is read in some other way that is no program."""
         out = self._reading(node)
         if not isinstance(out, tuple) or len(out) > _MAX_PROGRAM:
             out = self._reading(node, lean=True)
@@ -400,9 +401,7 @@ class _Model:
     def _reading(self, node: Node, lean: bool = False) -> tuple | object | None:
         """rate_program's program for ``node``, _DROPPED where it reads no
         watched quotient and is no program continuous in what it reads;
-        ``lean``, wherever it reads none."""
-        if lean and not self.watches(node):
-            return _DROPPED
+        ``lean``, with no gate for a factor so dropped (_joined)."""
         program = self.program(node)
         if program is not None and _plain(program):
             return program
@@ -433,7 +432,15 @@ class _Model:
         self, node: Node, ops: tuple[str, str], join: int, inverse: int, lean: bool = False
     ) -> tuple | None:
         """A sum (``ops`` ``+ -``) or a product (``* /``) at ``node``, read
-        term by term (rate_program), the terms that are _DROPPED left out."""
+        term by term (rate_program), the terms that are _DROPPED left out.
+
+        A factor of a product that holds an ``if`` or a comparison and no
+        watched quotient is not left out altogether: it may be 0, and the
+        product with it (``(time < 5)*k*X/(1 + X)`` past t = 5, a clamp
+        ``piecewise(X, X > 0, 0)/(Km + X)`` below 0), where the rest growing
+        without bound is no pole of the rate. What is left is read under a gate
+        on it (PoleGuardOp::Gate): 0 where the factor is 0, and without its
+        size, which may jump, where it is not."""
         terms: list[tuple[Node, bool]] = []
         todo: list[tuple[Node, bool]] = [(node, False)]
         while todo:
@@ -444,11 +451,15 @@ class _Model:
             else:
                 terms.append((n, inverted))
         out: tuple = ()
+        gates: list[tuple] = []
         for n, inverted in terms:
             program = self._reading(n, lean)
             if program is None:
                 return None
             if program is _DROPPED:
+                factor = None if lean or inverted or join != _MUL else self.program(n)
+                if factor is not None and not _plain(factor):
+                    gates.append(factor)
                 continue
             assert isinstance(program, tuple)
             if not out:
@@ -462,6 +473,11 @@ class _Model:
                 out = out + program + ((inverse if inverted else join, 0, 0.0),)
             if len(out) > _MAX_PROGRAM:
                 return None
+        if out:
+            for factor in gates:
+                out = factor + out + ((_GATE, 0, 0.0),)
+                if len(out) > _MAX_PROGRAM:
+                    return None
         return out or None
 
     def constant(self, node: Node) -> float | None:

@@ -165,6 +165,69 @@ def test_a_zero_of_the_denominator_in_a_branch_not_taken_is_no_pole(rate):
         assert watched[-1, 0] == pytest.approx(-3.0, abs=1e-5)  # X' = -1
 
 
+# X' = <law> - s - 5*max(time - 0.5, 0): the law is off from t = 0.5, and the
+# second reaction takes X through -1 near t = 1.13, to X(3) = -15.625.
+_OFF_AT_HALF = [
+    "(time < 0.5)*k*X/(1 + X)",
+    "k*X*(time < 0.5)/(1 + X)",
+    "k*X/(1 + X)*(time < 0.5)",
+    "(1 - (time >= 0.5))*k*X/(1 + X)",
+    "max(time < 0.5, 0)*k*X/(1 + X)",
+    "piecewise(1, time < 0.5, 0)*k*X/(1 + X)",
+    "piecewise(k*X, time < 0.5, 0)/(1 + X)",
+    "(time < 0.5)*piecewise(k*X/(1 + X), X > -5, 0)",
+    "piecewise(k*X/(1 + X), X > -5, 0)*(time < 0.5)",
+    "piecewise(1, time < 0.5, 0)*piecewise(k*X/(1 + X), time < 100, 0)",
+    "g*k*X/(1 + X)",
+    "h/(1 + X)",
+]
+
+
+@pytest.mark.parametrize("law", _OFF_AT_HALF)
+def test_a_factor_that_is_0_where_the_denominator_is_keeps_the_run(law):
+    """An if or a comparison beside the quotient, not around it: a factor
+    that is 0 there, and the rate with it. The first form is how a stimulus
+    times the law parses, ((time < 0.5)*k*X)/(1 + X)."""
+    extra = "g := piecewise(1, time < 0.5, 0)\nh := (time < 0.5)*k*X\n"
+    text = f"species X = 0\nk = 10; s = 1e-6\n{extra}R1: -> X; {law} - s\n"
+    text += "R2: -> X; -5*max(time - 0.5, 0)\n"
+    model = bngsim.Model.from_antimony_string(text)
+    assert model.prepare_pole_guards() >= 1
+    r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    assert np.asarray(r.species)[-1, 0] == pytest.approx(-15.625, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        "k*piecewise(X, X > 0, 0)/(Km + X)",
+        "piecewise(X, X > 0, 0)/(Km + X)",
+        "k*(X > 0)*X/(Km + X)",
+    ],
+)
+def test_a_clamped_numerator_keeps_the_run(law):
+    """A saturating law whose numerator is held at 0 below 0, where its
+    denominator's zero, X = -Km, lies."""
+    text = f"species X = 0\nk = 10; s = 1e-6; Km = 0.5\nR1: -> X; {law} - s\n"
+    text += "R2: -> X; -5*max(time - 0.5, 0)\n"
+    model = bngsim.Model.from_antimony_string(text)
+    r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    assert np.asarray(r.species)[-1, 0] == pytest.approx(-15.625, abs=1e-3)
+
+
+def test_a_tie_through_arithmetic_on_parameters_is_known():
+    """`flag*1.5 >= 1.5` with flag = 1: neither side moves in a run, so the
+    truth is what it is at every point, and the law under it is read. The
+    zero of S in S*(1 - P/(S*Keq)) is removable: S(3) = -2.00."""
+    text = _REMOVABLE.format(f="", more="", extra="").replace(
+        "S*(1 - P/(S*Keq))", "piecewise(S*(1 - P/(S*Keq)), flag*1.5 >= 1.5, 0)"
+    )
+    r = bngsim.Simulator(bngsim.Model.from_antimony_string(text), "ode").run(
+        t_span=(0.0, 3.0), n_points=31, **TOL
+    )
+    assert np.asarray(r.species)[-1, 0] == pytest.approx(-2.0, abs=0.02)
+
+
 def test_the_same_branch_is_refused_once_it_is_taken():
     """X' = -1 to t = 5, where X = -5 and the branch comes on: X then rises
     to the pole at -1 from below, and the run ends there."""
@@ -324,11 +387,20 @@ def test_a_zero_that_is_no_pole_still_runs_beside_an_if(f, more, extra):
     assert np.asarray(r.species)[-1, 0] == pytest.approx(-2.0, abs=0.02)
 
 
-def test_a_stimulus_beside_the_quotient_is_left_out_of_the_rate():
+def test_two_tables_too_long_to_write_out_are_left_out_of_the_rate():
     text = _REMOVABLE.format(f=f"({_table(200)})*({_table(200)})*", more="", extra="")
     (guard,) = pole_guards(bngsim.Model.from_antimony_string(text)._core)
     (rate,) = guard.rates
-    assert 0 < len(rate) < 100 and GATE not in {op[0] for op in rate}
+    kinds = [op[0] for op in rate]
+    assert 0 < len(rate) < 100 and GATE not in kinds
+    assert kinds.count(1) == 2  # S twice (an observable): a plain factor is kept
+
+
+def test_a_stimulus_beside_the_quotient_gates_the_rate_and_does_not_scale_it():
+    text = _REMOVABLE.format(f=f"({_table(20)})*", more="", extra="")
+    (guard,) = pole_guards(bngsim.Model.from_antimony_string(text)._core)
+    (rate,) = guard.rates
+    assert [op[0] for op in rate].count(GATE) == 41  # the table's 40 and the gate on it
 
 
 # --- conditions carried through a rule ---------------------------------------
