@@ -1987,6 +1987,11 @@ struct PoleGuardOp {
         Time = 16, // the run's time, where the state is read
         Sin = 17,
         Cos = 18,
+        // What an if() in a rate law turns on, for a quotient in one of its
+        // branches (issue #2248). Each takes two operands, as Add does.
+        Gt = 19,   // 1 where the first is above the second, else 0
+        Ge = 20,   // 1 where the first is at or above the second, else 0
+        Gate = 21, // the second where the first is not 0, else 0, whatever the second is
     };
     int kind = Const;
     int index = 0;
