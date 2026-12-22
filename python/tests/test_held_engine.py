@@ -306,6 +306,24 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     assert list(np.asarray(held.expressions["g"])[25:27]) == [0.0, 1.0]
 
 
+@pytest.mark.parametrize("columns", [[], ["w"]], ids=["plain", "sensitivities"])
+def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
+    """A pulse's stop restarts the run beside a switch of the state too (contract
+    G4), with sensitivities as without: the steps are those of the run with no such
+    switch. With sensitivities it went on unrestarted (#2428)."""
+    runs = []
+    for name, beside in (("none", ""), ("switch", " + if(Xobs>1e6,1,0)")):
+        text = _net(
+            "kx*exp(-((time()-c25)/w)^2)" + beside,
+            params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
+        )
+        sim = _held(_load(tmp_path, text, name=name), sensitivity_params=columns or None)
+        runs.append(sim.run(t_span=(0.0, 30.0), n_points=4, rtol=1e-8, atol=1e-11))
+    without, beside = runs
+    assert beside.solver_stats["n_steps"] == without.solver_stats["n_steps"]
+    np.testing.assert_allclose(beside.species, without.species, rtol=1e-12, atol=1e-13)
+
+
 # ── Rows on and near instants ───────────────────────────────────────────────
 
 

@@ -33,10 +33,13 @@ void ColumnsBatch::apply() {
     if (loop.has_events) {
         find_event_crossing_speeds();
     } else if (loop.has_roots && !scheduled && !crossed) {
-        // The state came near a surface and turned back, and the run goes on as it was: only the
-        // columns that would have it touch have no derivative.
+        // The state came near a surface and turned back, and the run goes on as it was, but for a
+        // restart at a smooth pulse's stop (G4): only the columns that would have it touch have no
+        // derivative.
         if (!no_tau.empty())
             cols.refuse_columns(at.t, {}, no_tau);
+        s_after = at.s;
+        finish(false);
         return;
     }
     if (!scheduled && crossed)
