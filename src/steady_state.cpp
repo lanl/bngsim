@@ -2906,9 +2906,17 @@ static SsDistanceSystem ss_distance_system(const NetworkModel &model, const Resi
 // cancelled one is rounding, and the row would be divided by it. A law with no
 // other member keeps the pivot it had. The totals are recomputed at `y`, and
 // the independent species are the rest.
-static void pivot_on_largest_members(ConservationLaws &cl, const NetworkModel &model,
-                                     const ResidualSubspace &sub, const double *y) {
+//
+// `least_share`: a law whose own pivot carries at least this much of what its
+// largest member does is left as it is, to the last bit. The columns of
+// dY_ss/dp are had with kDependentShare (issue #2434); infinity moves them all.
+// Returns whether any law was moved.
+static bool pivot_on_largest_members(ConservationLaws &cl, const NetworkModel &model,
+                                     const ResidualSubspace &sub, const double *y,
+                                     double least_share = std::numeric_limits<double>::infinity()) {
     const int ns = cl.n_species;
+    const bool every_law = std::isinf(least_share);
+    bool any_moved = false;
     std::vector<char> is_pivot(static_cast<size_t>(ns), 0);
     for (int k = 0; k < cl.n_laws; ++k) {
         std::vector<double> &row = cl.coefficients[static_cast<size_t>(k)];
@@ -2941,6 +2949,16 @@ static void pivot_on_largest_members(ConservationLaws &cl, const NetworkModel &m
             if (best < 0 || (best_share == 0.0 && keep_usable)) {
                 best = keep; // no member to move to, or none carries any of the total
             }
+            if (keep_usable &&
+                std::abs(row[static_cast<size_t>(keep)] * y[keep]) >= least_share * best_share) {
+                best = keep;
+            }
+        }
+        if (best == keep && !every_law) {
+            if (keep >= 0) {
+                is_pivot[static_cast<size_t>(keep)] = 1;
+            }
+            continue;
         }
         if (best < 0 || is_pivot[static_cast<size_t>(best)] ||
             std::abs(row[static_cast<size_t>(best)]) < 1e-15) {
@@ -2965,8 +2983,12 @@ static void pivot_on_largest_members(ConservationLaws &cl, const NetworkModel &m
             }
             other[static_cast<size_t>(best)] = 0.0;
         }
+        any_moved = true;
         cl.dependent[static_cast<size_t>(k)] = best;
         is_pivot[static_cast<size_t>(best)] = 1;
+    }
+    if (!any_moved && !every_law) {
+        return false;
     }
     for (int k = 0; k < cl.n_laws; ++k) {
         double c = 0.0;
@@ -2987,6 +3009,7 @@ static void pivot_on_largest_members(ConservationLaws &cl, const NetworkModel &m
             cl.independent.push_back(i);
         }
     }
+    return true;
 }
 
 // `linsolv_failed`, when non-null, reports whether KINSOL failed because it
@@ -3027,8 +3050,9 @@ static SteadyStateResult solve_by_newton(NetworkModel &model, SteadyStateRhs &rh
     ConservationLaws cl_copy = cl;
     // Issue #1190: the burst-free solve has no integration to fall back on
     // when the rebuilt species' round-off fails `tol`, so it rebuilds the
-    // largest member of each law. dY_ss/dp and the certificate keep the
-    // model's pivots.
+    // largest member of each law. The certificate keeps the model's
+    // pivots, and dY_ss/dp all but those it can read nothing from
+    // (ss_move_off_trace_dependents).
     //
     // Issue #2198: so does a solve from where a march ended, the two-tier
     // solver's Newton tier and the polish, on the totals of the state the
@@ -4772,8 +4796,10 @@ class SsFactors {
 // the error x had. From x = 0 a pass is the plain solve.
 //
 // The first pass is taken whatever it gives, a value that is no number
-// included, for the caller to read. A later one that moves x by more than the
-// one before is not: the factors then correct nothing.
+// included, for the caller to read. A later one that moves x by over twice what
+// the one before did is not: the factors then correct nothing. (One that moves
+// it as far is: a pass whose own rounding is most of its move is undone by the
+// next.)
 static constexpr double kRefinedShare = 1e-3;
 static constexpr int kRefinePasses = 4;
 static void ss_lu_refine(const SsNonzeros &a, const SsFactors &lu, int n,
@@ -4804,7 +4830,7 @@ static void ss_lu_refine(const SsNonzeros &a, const SsFactors &lu, int n,
             }
             top = std::max(top, std::abs(x[k] + d[k]) / scale[k]);
         }
-        if (pass > 0 && !(moved < before)) {
+        if (pass > 0 && !(moved < 2.0 * before)) {
             return;
         }
         for (int i = 0; i < n; ++i) {
@@ -5260,6 +5286,37 @@ static void ss_kept_species_system(const NetworkModel &model, const Conservation
     }
     kept.independent = unknowns;
     laws = kept;
+}
+
+// The laws of the column system, moved off a dependent that carries next to
+// nothing of its total at the steady state `y` (issue #2434), and `unknowns`
+// with them.
+//
+// A dependent's column is what the law leaves it: minus the sum of the other
+// members'. For a species at 1e-20 of a pool of 10 that is what two entries of
+// order 1 cancel to, their rounding of 1e-16, and no refinement of the unknowns
+// gives it: S1 <-> S2, S2 -> P by an enzyme at 1e-20, P -> S1, with P read first
+// and so the law's dependent, had a dP/da up to 1e7 times what it is. Solved for
+// a member that carries the total, P is an unknown, with its own equation.
+//
+// What is left of a dependent at the share kept is 1e-16/kDependentShare of it.
+static constexpr double kDependentShare = 1e-6;
+static void ss_move_off_trace_dependents(ConservationLaws &laws, std::vector<int> &unknowns,
+                                         const NetworkModel &model, const ResidualSubspace &sub,
+                                         const double *y) {
+    const std::vector<int> were = laws.dependent;
+    if (!pivot_on_largest_members(laws, model, sub, y, kDependentShare)) {
+        return;
+    }
+    const auto is_dependent = [&](int i) {
+        return std::find(laws.dependent.begin(), laws.dependent.end(), i) != laws.dependent.end();
+    };
+    unknowns.erase(std::remove_if(unknowns.begin(), unknowns.end(), is_dependent), unknowns.end());
+    for (const int i : were) {
+        if (!is_dependent(i)) {
+            unknowns.push_back(i);
+        }
+    }
 }
 
 // What a displacement of the unknowns is on every species: each law's dependent
@@ -6182,7 +6239,10 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
     //    Where the first step moves a column and not the state, the error is the
     //    solve's (ss_lu_refine) and not the state's: the columns are refined
     //    where they are and asked again, and returned at the solver's state if
-    //    they stay.
+    //    they stay. Where the move is one the limit allows, and still the
+    //    solve's (kRefinedShare of it is more than the state moved by), the
+    //    columns it moved to are the refined ones, had already, and are
+    //    returned: an error of up to the limit costs nothing to correct.
     int steps = 0;
     bool returned_refined = false; // `in_hand` is the solver's columns, refined
     const bool singular_whatever_the_state = !(result.sens_root_pivot_share >= kPivotShareLeast) ||
@@ -6209,6 +6269,12 @@ static void ss_measure_root(SteadyStateRhs &rhs, SteadyStateResult &result, cons
         if (settled || !usable || refused_already || k == kNewtonSteps) {
             const bool theirs =
                 usable && state_settled && result.sens_root_column_shift <= kColumnsSettled;
+            if (k == 1 && settled && usable && !returned_refined &&
+                moved_of_itself > kRefinedShare * kRefinedShare &&
+                result.sens_root_state_shift <= kRefinedShare * moved_of_itself) {
+                in_hand = stepped_columns;
+                returned_refined = true;
+            }
             if (theirs && k > 1) {
                 in_hand = stepped_columns;
                 at = *to;
@@ -6888,6 +6954,7 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
                 }
             }
         }
+        ss_move_off_trace_dependents(cl, solve_idx, model, sub, y_ss);
         // No unknown may be left: every species fixed, left out by the mask, or
         // given by a law of its own (X in `$S + X -> $S + X`). Then nothing the
         // columns are solved for moves, and each row is a seed or follows from

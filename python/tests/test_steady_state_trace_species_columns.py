@@ -15,6 +15,12 @@ compared is the error the column has, and a column with one is refined.
 
 The oracle is the closed form of an enzyme E, made at a trace rate, that turns
 an abundant substrate S into P: E = e/d, S = s/(g + k·E), P = k·E·S/h.
+
+A trace species of a conserved pool has the same trouble by another way. Where
+the pool's law is solved for it, its column is minus the sum of the abundant
+members', and what those cancel to is their rounding. The law is now solved for
+a member that carries the total. The oracle is S1 <-> S2, S2 -> P by the same
+enzyme, P -> S1.
 """
 
 from __future__ import annotations
@@ -100,7 +106,8 @@ def test_the_columns_of_a_trace_species_are_right(tmp_path, values, method):
 
 def test_they_are_right_at_any_rates(tmp_path):
     """More than a third of these came back with a column more than 1% off, by up to 1e8
-    times its size, and one in twenty was refused."""
+    times its size, and one in twenty was refused. An error under the 1% that
+    the check allows is corrected too."""
     sim = _simulator(tmp_path, _net((1e-20, 1.0, 3.0, 0.1, 3.0, 0.1)))
     rng = np.random.default_rng(2434)
     for _ in range(300):
@@ -110,7 +117,7 @@ def test_they_are_right_at_any_rates(tmp_path):
             sim.model.set_param(name, float(value))
         sim.model.reset()
         out = sim.steady_state(sensitivity_params=PARAMS, tol=1e-13)
-        assert _off(out, values) < 0.0101, values.tolist()
+        assert _off(out, values) < 1e-3, values.tolist()
 
 
 @pytest.mark.parametrize("values", CASES.values(), ids=CASES.keys())
@@ -145,3 +152,107 @@ def test_columns_with_no_error_are_the_solvers_own(tmp_path):
     out = _simulator(tmp_path, _net(values)).steady_state(sensitivity_params=PARAMS, tol=1e-13)
     assert _off(out, values) < 1e-9
     assert out.sens_root_column_shift < 1e-12 and out.sens_root_hold_shift < 1e-9
+
+
+# ── A trace member of an abundant pool ──────────────────────────────────────
+
+POOL_PARAMS = ["n", "e", "d", "a", "b", "k", "h"]
+
+
+def _pool_net(values, order, *, sink: bool = False) -> str:
+    """S1 <-> S2 at a and b, S2 -> P by E at k, P -> S1 at h; n of S1 at the start.
+    The species are read in ``order``: the law is solved for the first of the
+    pool's. ``sink``: with a W that S2 makes and nothing removes."""
+    species = [*order, "W"] if sink else list(order)
+    at = {name: i for i, name in enumerate(species, 1)}
+    start = {"S1": "n"}
+    pairs = {name: ",".join(map(str, sorted((at["E"], at[name])))) for name in ("S2", "P")}
+    reactions = [
+        f"0 {at['E']} e",
+        f"{at['E']} 0 d",
+        f"{at['S1']} {at['S2']} a",
+        f"{at['S2']} {at['S1']} b",
+        f"{pairs['S2']} {pairs['P']} k",
+        f"{at['P']} {at['S1']} h",
+    ]
+    if sink:
+        reactions.append(f"{at['S2']} {at['S2']},{at['W']} h")
+    rows = {
+        "parameters": [f"{p} {v!r}" for p, v in zip(POOL_PARAMS, values, strict=True)],
+        "species": [f"{name}() {start.get(name, 0)}" for name in species],
+        "reactions": reactions,
+    }
+    return "".join(
+        f"begin {name}\n"
+        + "".join(f"    {i} {row}\n" for i, row in enumerate(of, 1))
+        + f"end {name}\n"
+        for name, of in rows.items()
+    )
+
+
+def _pool_exact(values):
+    """E, S1, S2 and P, and their derivatives over themselves, by POOL_PARAMS,
+    written so that nothing in them cancels."""
+    n, e, d, a, b, k, h = values
+    dn, de, dd, da, db, dk, dh = np.eye(7)
+    E, q = e / d, k * e / d
+    dq = q * (dk / k + de / e - dd / d)
+    D = 1 + (b + q) / a + q / h
+    dD = (db + dq) / a - da * (b + q) / a**2 + dq / h - dh * q / h**2
+    S2 = n / D
+    over_S2 = dn / n - dD / D
+    over = np.array(
+        [
+            de / e - dd / d,
+            over_S2 + (db + dq) / (b + q) - da / a,
+            over_S2,
+            over_S2 + dq / q - dh / h,
+        ]
+    )
+    return np.array([E, S2 * (b + q) / a, S2, q * S2 / h]), over
+
+
+def _pool_off(result, order, values) -> float:
+    y, over = _pool_exact(values)
+    at = [list(order).index(name) for name in ("E", "S1", "S2", "P")]
+    np.testing.assert_allclose(np.asarray(result.concentrations)[at], y, rtol=1e-4)
+    got = np.asarray(result.sensitivity)[at] / y[:, None]
+    return float((np.abs(got - over).max(axis=0) / np.abs(over).max(axis=0)).max())
+
+
+ORDERS = [("E", "P", "S1", "S2"), ("E", "S1", "S2", "P"), ("S2", "P", "E", "S1")]
+
+
+@pytest.mark.parametrize("order", ORDERS, ids="-".join)
+def test_a_trace_member_of_an_abundant_pool(tmp_path, order):
+    """Read first of the pool's, P was refused in nine of ten of these and wrong in
+    the rest, by up to 1e7 times. Whatever the order, none is now."""
+    sim = _simulator(tmp_path, _pool_net((10.0, 1e-20, 1.0, 1.0, 1.0, 1.0, 1.0), order))
+    assert sim.model.conservation_laws["n_laws"] == 1
+    rng = np.random.default_rng(2434)
+    for _ in range(100):
+        values = 10 ** rng.uniform(-1.3, 1.3, 7)
+        values[1] = 10 ** rng.uniform(-24, -14)
+        for name, value in zip(POOL_PARAMS, values, strict=True):
+            sim.model.set_param(name, float(value))
+        sim.model.reset()
+        out = sim.steady_state(sensitivity_params=POOL_PARAMS, tol=1e-13)
+        assert _pool_off(out, order, values) < 1e-3, values.tolist()
+
+
+def test_and_with_a_sink_the_mask_leaves_out(tmp_path):
+    values = (10.0, 1e-20, 20.0, 1.0, 4.0, 0.06, 0.9)
+    order = ORDERS[0]
+    sim = _simulator(tmp_path, _pool_net(values, order, sink=True))
+    out = sim.steady_state(sensitivity_params=POOL_PARAMS, tol=1e-13, mask=[True] * 4 + [False])
+    assert _pool_off(out, order, values) < 1e-6
+    assert np.all(np.isnan(np.asarray(out.sensitivity)[4]))
+
+
+def test_a_pool_with_no_trace_member_keeps_its_law(tmp_path):
+    """The law is solved for P, at a thousandth of the pool, as it was."""
+    values = (10.0, 1e-3, 1.0, 1.0, 1.0, 1.0, 1.0)
+    out = _simulator(tmp_path, _pool_net(values, ORDERS[0])).steady_state(
+        sensitivity_params=POOL_PARAMS, tol=1e-13
+    )
+    assert _pool_off(out, ORDERS[0], values) < 1e-9
