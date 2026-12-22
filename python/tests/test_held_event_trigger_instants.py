@@ -973,3 +973,29 @@ def test_cascade_with_from_trigger_true_reads_post_arming_state_for_commutation(
     )
     res = _run(commuting_cascade, "held", [0.0, 4.0, 10.0], ["T", "c"])
     np.testing.assert_allclose(res.sensitivities[-1], 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("from_trigger", [True, False])
+def test_two_doses_of_one_instant_that_each_build_on_what_they_read(from_trigger):
+    """Read as they trigger, both events set X to 4 where they fire together, and to 4 and then 7
+    however little they are apart: no derivative with respect to a time of either."""
+    read = "true" if from_trigger else "false"
+    text = (
+        "species X; X = 1; T1 = 5; T2 = 5; D = 3\n"
+        f"E1: at (time >= T1), fromTrigger = {read}: X = X + D\n"
+        f"E2: at (time >= T2), fromTrigger = {read}: X = X + D\n"
+    )
+
+    def run(name):
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, switches="held", sensitivity_params=[name])
+        r = sim.run(sample_times=[0.0, 6.0])
+        return np.asarray(r.species)[-1, 0], np.asarray(r.sensitivities)[-1, 0, 0]
+
+    doses = 1 if from_trigger else 2
+    assert run("D") == pytest.approx((1 + 3 * doses, doses))
+    if from_trigger:
+        with pytest.raises(SensitivityRefusedForParametersError, match="cross together there"):
+            run("T1")
+    else:
+        assert run("T1") == pytest.approx((7, 0))

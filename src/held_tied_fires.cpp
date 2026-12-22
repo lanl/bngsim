@@ -290,11 +290,7 @@ bool TiedFires::events_do_the_same(const Tied &tied, const Flips &switches) {
     for (std::size_t i = 0; i < n_; ++i) {
         if (!std::isfinite(before.x[i]) || !std::isfinite(after.x[i]))
             return false;
-        crossing::Sum diff;
-        diff.value = before.x[i] - after.x[i];
-        diff.scale = std::fabs(before.x[i]) + std::fabs(after.x[i]) + std::fabs(tied.x_before[i]);
-        diff.terms = 3;
-        if (!crossing::zero_to_within_rounding(diff))
+        if (!same_value(before.x[i], after.x[i], tied.x_before[i]))
             return false;
     }
     if (before.rose != after.rose)

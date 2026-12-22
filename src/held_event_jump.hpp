@@ -72,6 +72,8 @@ class EventJump {
     // finite.
     bool jump_in_order(int j, const std::vector<Group> &groups, Terms &terms, End &end);
     std::vector<double> state_after(const Group &g, const std::vector<double> &x);
+    // Whether the events taken one after another, which leave `x`, leave what they did together.
+    bool as_fired(const std::vector<Group> &groups, const std::vector<double> &x) const;
     bool same_end(int j, const End &a, const End &b, const Terms &terms) const;
     // Fire `fi` for column `j` alone.
     crossing::Fire fire_in(int j, std::size_t fi) const;

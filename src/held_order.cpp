@@ -36,6 +36,14 @@ bool same_to_rounding(double a, double b, double rel_tol) {
 
 bool taus_agree(double a, double b) { return same_to_rounding(a, b, 0.0); }
 
+bool same_value(double a, double b, double before) {
+    crossing::Sum diff;
+    diff.value = a - b;
+    diff.scale = std::fabs(a) + std::fabs(b) + std::fabs(before);
+    diff.terms = 3;
+    return crossing::zero_to_within_rounding(diff);
+}
+
 bool CornerFlows::commute() const {
     for (std::size_t i = 0; i < f00.size(); ++i) {
         const double corners[] = {f00[i], f10[i], f01[i], f11[i]};

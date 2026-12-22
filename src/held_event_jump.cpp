@@ -102,7 +102,8 @@ void EventJump::jump_apart(int j) {
                 std::vector<std::size_t>(n_, 0)};
     End up;
     End down;
-    bool same = events_commute(groups) && jump_in_order(j, groups, terms, up);
+    bool same =
+        events_commute(groups) && jump_in_order(j, groups, terms, up) && as_fired(groups, up.x);
     if (same) {
         std::reverse(groups.begin(), groups.end());
         same = jump_in_order(j, groups, terms, down) && same_end(j, up, down, terms);
@@ -146,6 +147,21 @@ bool EventJump::events_commute(const std::vector<Group> &groups) const {
         down.insert(down.end(), g->first_events.begin(), g->first_events.end());
     return up.size() < 2 || up == down ||
            b_.cols.eval_event_orders_commute(b_.at.t, b_.at.x, up, down);
+}
+
+// Two events that each add a dose to what they read when they were triggered leave one dose where
+// they fire together, and two however little apart: a jump in the state, not only in its columns.
+bool EventJump::as_fired(const std::vector<Group> &groups, const std::vector<double> &x) const {
+    const auto fire_events = [](const Group &g) { return !g.first_events.empty(); };
+    const bool cascade = std::any_of(b_.records.begin(), b_.records.end(),
+                                     [](const HeldEventFireInfo &of) { return of.is_cascade; });
+    if (cascade || std::count_if(groups.begin(), groups.end(), fire_events) < 2)
+        return true;
+    for (const crossing::Fire &fire : b_.fires)
+        for (const std::size_t row : fire.rows)
+            if (!same_value(x[row], b_.x_after[row], b_.at.x[row]))
+                return false;
+    return true;
 }
 
 std::vector<double> EventJump::state_after(const Group &g, const std::vector<double> &x) {
@@ -234,14 +250,9 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
 
 bool EventJump::same_end(int j, const End &a, const End &b, const Terms &terms) const {
     const double *s = b_.at.s.data() + static_cast<std::size_t>(j) * n_;
-    for (std::size_t i = 0; i < n_; ++i) {
-        crossing::Sum diff;
-        diff.value = a.x[i] - b.x[i];
-        diff.scale = std::fabs(a.x[i]) + std::fabs(b.x[i]) + std::fabs(b_.at.x[i]);
-        diff.terms = 3;
-        if (!crossing::zero_to_within_rounding(diff))
+    for (std::size_t i = 0; i < n_; ++i)
+        if (!same_value(a.x[i], b.x[i], b_.at.x[i]))
             return false;
-    }
     const double rel_tol = b_.fires.empty() ? 0.0 : b_.cols.event_jump_rel_tol();
     for (std::size_t i = 0; i < n_; ++i) {
         const double sa = std::fabs(a.s[i]);
