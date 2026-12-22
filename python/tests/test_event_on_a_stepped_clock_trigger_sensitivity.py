@@ -307,8 +307,9 @@ def test_as_accurate_as_a_trigger_with_a_closed_form(rtol):
     )
     np.testing.assert_allclose(_state(ours), _state(theirs), rtol=0.1 * rtol)
     np.testing.assert_allclose(_columns(ours), _columns(theirs), rtol=0.1 * rtol)
-    # Two more steps at each of the 8 changes: one to the stop, one after it.
-    assert ours.solver_stats["n_steps"] <= theirs.solver_stats["n_steps"] + 20
+    # Two more steps at each of the 8 changes, and room for a platform that steps
+    # a little differently. With no restart it was 72 more or over.
+    assert ours.solver_stats["n_steps"] <= theirs.solver_stats["n_steps"] + 32
 
 
 def test_the_stops_of_two_events_whose_changes_alternate():

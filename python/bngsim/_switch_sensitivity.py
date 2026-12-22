@@ -7693,9 +7693,9 @@ def _past_the_change(at: float, changes: Sequence[float], t_start: float, t_end:
 
     The run restarts on the stop. Where an event has fired on the change, the
     step to the stop is 1e-11 long or so, and a run that went on from it built
-    its step size up from there: at rtol 1e-2, four doses came out 2.9% low in
-    159 steps, for 0.7% in 94 with a restart, which is what a trigger with a
-    closed form for the same doses gives.
+    its step size up from there: at rtol 1e-2, four doses came out 4.2% low in
+    153 steps, for 0.2% in 92 with a restart. A trigger with a closed form for
+    the same doses gives the same 0.2%.
 
     No further than half way to the next of *changes* (the sorted times the
     conditions of the run's triggers change at) or to the run's end: a trigger
