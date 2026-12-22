@@ -16,16 +16,17 @@ its own in ``folder``. Each held run has a line with
   schedule in the run, what it handed over each time, and what it got back.
 
 Each call of ``run()`` has one, ``n`` being ``call0``, ``call1``, …, with the same digests
-of the caller's own model (``given``) and the error that reached the caller, if one did
-(``raised``). Each simulator that is made, or refused, has one too (``built0``, …).
+of the caller's own model (``given``), each part of the ``Result`` that the caller got
+(``returned``), the notices that came with it among them, and the error that reached the
+caller, if one did (``raised``). Each simulator that is made, or refused, has one too (``built0``, …).
 
 A digest covers the full bytes of each number, so two that agree came from the same
 bits. ``arrays=True`` keeps the arrays of each result as well, so that
 ``bit_identity.py compare`` can say how far apart two runs that differ are.
 
-The only things this file knows of the engine are the three calls it wraps and the one
-``run_core`` makes into C++, ``run_held(times, opts, plan, reschedule)``. Neither the
-planner nor the C++ engine can change its inside in a way this file would need to follow.
+The only things this file knows of the engine are the three calls it wraps, the one
+``run_core`` makes into C++, ``run_held(times, opts, plan, reschedule)``, and the names in
+``_LEFT_ON_THE_MODEL``. Neither the planner nor the C++ engine can change its inside in a way this file would need to follow.
 
 It is also a pytest plugin: ``pytest -p held_recorder`` records each test's held runs
 under the test's name, into the folder ``$HELD_RECORD_DIR``.
@@ -185,6 +186,53 @@ def _read_model(core) -> dict[str, str]:
     }
 
 
+#: What a run leaves on the caller's ``Model`` beside its C++ core.
+_LEFT_ON_THE_MODEL = (
+    "_last_run_end",
+    "_last_run_reached",
+    "_conc_set",
+    "_baseline_conc_set",
+    "_event_seed_next",
+)
+
+#: The parts of a ``Result`` that are not digested: the core's, which ``run_core``'s own
+#: line has, and what the model is, which no run changes.
+_NOT_OF_THE_RUN = ("_core", "_model_info")
+
+
+def _read_returned(result) -> dict[str, str]:
+    """Each part of what ``run()`` returned, but for the time it took."""
+    out = {}
+    for name in sorted({name for kind in type(result).__mro__ for name in _slots(kind)}):
+        value = getattr(result, name, "not set")
+        if name in _NOT_OF_THE_RUN or name.startswith("__"):
+            continue
+        if name == "_run_info" and value is not None:
+            value = value._replace(wall_time_s=0.0)
+        if name == "_notices":
+            value = [repr(notice).replace(str(ROOT), "<checkout>") for notice in value]
+        out[name.lstrip("_")] = digest(value)
+    return out
+
+
+def _read_given(sim) -> dict[str, str]:
+    """The caller's own model after a call of ``run()``."""
+    model = sim.model
+    out = _read_model(model._core)
+    for name in _LEFT_ON_THE_MODEL:
+        value = getattr(model, name)
+        if name == "_last_run_end" and value is not None:
+            # Its last part marks the Simulator it belongs to, by an object's identity.
+            value = (*value[:2], value[2] is sim._clock_token)
+        out[name.lstrip("_")] = digest(value)
+    return out
+
+
+def _slots(kind: type) -> tuple[str, ...]:
+    own = vars(kind).get("__slots__", ())
+    return (own,) if isinstance(own, str) else tuple(own)
+
+
 class _Watched:
     """The C++ simulator as ``run_core`` sees it, with ``run_held`` written down."""
 
@@ -251,9 +299,11 @@ class Recorder:
         def recorded_run(sim, *args, **kwargs):
             with recorder._line("call") as row:
                 try:
-                    return run(sim, *args, **kwargs)
+                    result = run(sim, *args, **kwargs)
+                    row["returned"] = _read_returned(result)
+                    return result
                 finally:
-                    row["given"] = _read_model(sim.model._core)
+                    row["given"] = _read_given(sim)
 
         @functools.wraps(init)
         def recorded_init(sim, *args, **kwargs):

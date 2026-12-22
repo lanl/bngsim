@@ -223,9 +223,9 @@ model in it is an error. The few runs that a test starts in another process are 
 recorded.
 
 Each run is matched by the test, case or model it belongs to. What is compared: every
-array, name and solver counter of the result, or the error with its message; all that the
-model carries afterwards, waiting events and sensitivities included; the caller's model
-and the error the caller sees; each part of the plan; and, for each replan, what the
+array, name and solver counter of the result, or the error with its message; what the
+model carries to its next run, waiting events and sensitivities included; what the caller
+gets, the `Result` with its notices or the error, and the caller's own model; each part of the plan; and, for each replan, what the
 engine asked and what it was told. A simulator that the held engine refuses to build is
 recorded with its message. A run that is gone or extra counts as a difference. A test or model
 that only the second checkout has does not, and neither does a run that hit its time

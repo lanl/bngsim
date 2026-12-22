@@ -187,6 +187,8 @@ def test_a_new_held_file_has_to_be_listed(tmp_path):
         ("src/batch.cpp", "bool held::run(Integrator &integ) {\n}\n"),
         ("src/batch.cpp", "namespace bngsim::inner {\nstruct HeldBatch {};\n}\n"),
         ("src/batch.cpp", "namespace held {\n}\n"),
+        ("src/batch.cpp", "namespace bngsim::held {\n}\n"),
+        ("src/batch.hpp", "namespace bngsim :: held::inner {\n}\n"),
         ("src/sens_run.cpp", "Result CvodeSimulator::Impl::run_held_columns(int n) {\n}\n"),
         ("include/bngsim/batch.hpp", "void apply(HeldEventRuntime &events);\n"),
         ("python/bngsim/_batch.py", "class HeldBatch:\n    pass\n"),

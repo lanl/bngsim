@@ -132,7 +132,8 @@ def test_a_run_and_its_repeat_are_the_same(record):
 def test_a_rate_one_bit_larger_is_seen_in_what_the_run_gave(record):
     a, b = record(_switches()), record(_switches(k=math.nextafter(0.7, 1)))
     fields = _differ(a, b)
-    assert {"result.species_data", "state.species", "given.species"} <= set(fields)
+    seen = {"result.species_data", "state.species", "given.species", "returned.species"}
+    assert seen <= set(fields)
     assert not any(f.startswith("plan") for f in fields)  # the switches are where they were
 
 
@@ -174,6 +175,78 @@ def test_a_model_the_engine_does_not_hand_back_is_seen(record, monkeypatch):
     monkeypatch.setattr(HeldEngine, "sync_out", lambda self: None)
     fields = _differ(a, record(_switches()))
     assert "given.species" in fields and all(f.startswith("given.") for f in fields)
+
+
+@pytest.mark.parametrize("name", R._LEFT_ON_THE_MODEL)
+def test_what_is_left_on_the_model_beside_its_core_is_seen(record, monkeypatch, name):
+    from bngsim._held_engine import HeldEngine
+
+    a = record(_switches())
+    sync_out = HeldEngine.sync_out
+
+    def another(self):
+        sync_out(self)
+        setattr(self.source, name, (1.0, "another", None))
+
+    monkeypatch.setattr(HeldEngine, "sync_out", another)
+    assert _differ(a, record(_switches())) == [f"given.{name.lstrip('_')}"]
+
+
+def test_every_name_a_run_leaves_on_the_model_is_looked_at():
+    """``sync_out`` gives them back one by one, and a new one is to be added here."""
+    import ast
+    import inspect
+    import textwrap
+
+    from bngsim._held_engine import HeldEngine
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(HeldEngine.sync_out)))
+    given = {
+        target.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Attribute)
+    }
+    assert given == set(R._LEFT_ON_THE_MODEL)
+
+
+def test_what_the_caller_got_is_looked_at_beside_what_the_core_gave(record, monkeypatch):
+    """A part of the Result that is made in Python, and a notice's words."""
+    from bngsim import _notices
+    from bngsim._simulator import HeldSimulator
+
+    def run():
+        R.label("columns")
+        model = bngsim.Model.from_antimony_string("species X; X = A; A = 1; J: X -> ; 0.1*X")
+        sim = bngsim.Simulator(model, switches="held", sensitivity_params=["A"])
+        return sim.run(t_span=(0.0, 1.0), n_points=3)
+
+    a = record(run)
+    assert _differ(a, record(run)) == []
+    was = HeldSimulator.run
+
+    def told(words):
+        def go(self, *args, **kwargs):
+            result = was(self, *args, **kwargs)
+            result._notices = (_notices.Notice("UserWarning", "a.code", words),)
+            return result
+
+        return go
+
+    monkeypatch.setattr(HeldSimulator, "run", told("words"))
+    b = record(run)
+    assert _differ(a, b) == ["returned.notices"]
+    monkeypatch.setattr(HeldSimulator, "run", told("word"))
+    assert _differ(b, record(run)) == ["returned.notices"]
+    monkeypatch.setattr(HeldSimulator, "run", was)
+    seed = HeldSimulator._apply_ic_param_sens_seed
+    monkeypatch.setattr(
+        HeldSimulator,
+        "_apply_ic_param_sens_seed",
+        lambda *args: seed(*args) and {},
+    )
+    assert _differ(a, record(run)) == ["returned.ic_sensitivity_seed"]
 
 
 def test_a_replan_that_gives_something_else_is_seen(record, monkeypatch):

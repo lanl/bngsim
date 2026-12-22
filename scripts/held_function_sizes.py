@@ -78,7 +78,9 @@ HELD_PARTS: Mapping[str, tuple[tuple[str, str], ...]] = {
 
 #: What code of the held engine is written with. A file that uses one of these names is
 #: in a list here, so that code which moves to a new file is still counted.
-_ITS_NAMES = re.compile(r"\bheld::|\bnamespace\s+held\b|\bHeld[A-Z]\w*|\brun_held\w*")
+_ITS_NAMES = re.compile(
+    r"\bheld::|\bnamespace\s+(?:\w+\s*::\s*)*held\b|\bHeld[A-Z]\w*|\brun_held\w*"
+)
 
 #: The files that use those names for something else: they declare the engine's entry
 #: points, bind its types to Python or call it.
