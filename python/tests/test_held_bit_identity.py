@@ -355,6 +355,23 @@ def test_a_lost_job_costs_itself_alone(tmp_path):
     assert "ZeroDivisionError" in runs["1 / 0", "job"]["ended"]["error"]
 
 
+def test_a_worker_that_does_not_start_ends_the_recording(tmp_path):
+    """Here its folder cannot be made. The jobs left are not passed over in silence."""
+    (tmp_path / "file").write_text("")
+    with pytest.raises(RuntimeError, match="a worker did not start"):
+        B._run_jobs([("1",)] * 9, tmp_path / "file", workers=2, limit=60.0, run=eval)
+
+
+@pytest.mark.parametrize("code", ["core", "python"])
+def test_code_that_changes_while_it_is_recorded_is_refused(tmp_path, monkeypatch, code):
+    was = {"commit": "1", "core": "2", "python": "3"}
+    builds = iter([was, was | {code: "4"}])
+    monkeypatch.setattr(B, "_build", lambda: next(builds))
+    monkeypatch.setattr(B, "_run_jobs", lambda *a: [])
+    with pytest.raises(SystemExit, match="changed while it was recorded"):
+        B.main(["record", str(tmp_path / "r"), "--suite"])
+
+
 def test_the_command_records_the_files_that_use_the_held_engine():
     files = B.held_test_files()
     assert "python/tests/test_held_events.py" in files and len(files) > 10

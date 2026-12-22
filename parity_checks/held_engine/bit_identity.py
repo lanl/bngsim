@@ -172,12 +172,14 @@ def _run_jobs(
     arrays: bool = False,
     run: Callable[..., object] = _run_job,
 ) -> list[dict]:
-    """Runs ``run(*job)`` for each of ``jobs``, in ``workers`` processes that outlive a job. A job that kills its
-    process, or takes over ``limit`` seconds, costs that job alone: these are given back,
-    and are lines of the record too."""
+    """Runs ``run(*job)`` for each of ``jobs``, in ``workers`` processes that outlive a job.
+    A job that kills its process, or takes over ``limit`` seconds, costs that job alone:
+    these are given back, and are lines of the record too. A process that does not start
+    ends it all."""
     context = multiprocessing.get_context("spawn")
     todo = collections.deque(enumerate(jobs, 1))
     lost: list[dict] = []
+    failed: list[BaseException] = []
     began = time.monotonic()
 
     def start():
@@ -192,7 +194,7 @@ def _run_jobs(
 
     def serve() -> None:
         process, pipe, left = None, None, 0
-        while todo:
+        while todo and not failed:
             try:
                 k, job = todo.popleft()
             except IndexError:  # another thread took the last one
@@ -220,11 +222,19 @@ def _run_jobs(
             pipe.send(None)
             process.join()
 
-    threads = [threading.Thread(target=serve) for _ in range(min(workers, len(jobs)))]
+    def serve_or_say_why() -> None:
+        try:
+            serve()
+        except BaseException as e:  # noqa: BLE001 - a thread's own is only printed
+            failed.append(e)
+
+    threads = [threading.Thread(target=serve_or_say_why) for _ in range(min(workers, len(jobs)))]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    if failed:
+        raise RuntimeError("the jobs were not all run: a worker did not start") from failed[0]
     text = "".join(json.dumps(row) + "\n" for row in lost)
     (folder / "lost.jsonl").write_text(text, encoding="utf-8")
     return lost
@@ -247,10 +257,14 @@ def _build() -> dict[str, str]:
         ).stdout.strip()
 
     changed = " with uncommitted changes" if git("status", "--porcelain", "-uno") else ""
+    python = hashlib.sha256()
+    for file in sorted([*Path(bngsim.__file__).parent.rglob("*.py"), *HERE.glob("*.py")]):
+        python.update(file.read_bytes())
     return {
         "checkout": str(ROOT),
         "commit": git("rev-parse", "HEAD") + changed,
         "core": hashlib.sha256(Path(core.__file__).read_bytes()).hexdigest(),
+        "python": python.hexdigest(),
     }
 
 
@@ -263,9 +277,13 @@ def record(args: argparse.Namespace) -> int:
     jobs += _corpus_jobs(args.net, args.sbml, args.every)
     if not (jobs or args.tests):
         raise SystemExit("nothing to record: give --tests, --suite, --net DIR or --sbml DIR")
-    (folder / "about.json").write_text(json.dumps(_build(), indent=1) + "\n", encoding="utf-8")
+    build = _build()
+    (folder / "about.json").write_text(json.dumps(build, indent=1) + "\n", encoding="utf-8")
     passed = _record_tests(folder, args.workers, args.arrays) if args.tests else True
     lost = _run_jobs(jobs, folder, args.workers, args.limit, args.arrays) if jobs else []
+    now = _build()
+    if any(now[code] != build[code] for code in ("core", "python")):
+        raise SystemExit("the code changed while it was recorded: record it again")
     runs = read_record(folder)
     returned = sum("result" in r for r in runs.values())
     raised = sum("raised" in r for r in runs.values())
