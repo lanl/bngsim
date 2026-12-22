@@ -9061,6 +9061,47 @@ struct HeldRootRuntime {
         return false;
     }
 
+    // Whether a step that went from the root values `from` to `to` carried any
+    // switch surface further across, to the side that contradicts the branch
+    // held. A state too large for the step to move it stays where it was.
+    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to) const {
+        for (int j = 0; j < n_cvode_roots; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (decode_event_idx(j) < 0 && is_wrong_side(j, to[uj]) &&
+                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])))
+                return true;
+        }
+        return false;
+    }
+
+    // Of a root slot that starts a step across its threshold, as a restart a rounding error short
+    // does (an event's strict `>` fired at g == -1e-16, a switch that kept its branch at a root):
+    // the first of the step's points 1 to `last` where it leaves its own side again, having come
+    // back to it, or 0. `further` where a switch on a `new_step` only goes further across, and so
+    // is judged again there. (On the rest of the step that found the root, the step is taken again
+    // instead: see goes_on_across.)
+    template <class Values>
+    int first_exit(int j, int last, bool new_step, const Values &g_at, bool &further) const {
+        bool saw_right = false;
+        further = false;
+        for (int p = 1; p <= last; ++p) {
+            const double gp = g_at(p, static_cast<std::size_t>(j));
+            if (!std::isfinite(gp))
+                continue;
+            if (saw_right) {
+                if (is_wrong_side(j, gp) || gp == 0.0)
+                    return p;
+            } else if (!is_wrong_side(j, gp)) {
+                saw_right = gp != 0.0;
+            } else if (new_step && decode_event_idx(j) < 0 &&
+                       std::fabs(gp) > std::fabs(g_at(p - 1, static_cast<std::size_t>(j)))) {
+                further = true;
+                return p;
+            }
+        }
+        return 0;
+    }
+
     // Whether a sign-changing crossing of root slot `j` in direction `dir`
     // (+1: neg->pos, -1: pos->neg) leaves or visits a different branch value
     // (or fires/re-arms an event trigger).
@@ -9552,6 +9593,44 @@ static void held_check_departing_refusals(NetworkModel &model, const HeldRootRun
     }
 }
 
+// The side of `root`'s surface the run is on, +1 where its residual is positive,
+// by the branches held; 0 for an equality, which has one branch on both sides.
+static int held_branch_side(const HeldRoot &root, const std::vector<double> &branches) {
+    for (const HeldRootSlot &sl : root.slots)
+        if (sl.holds != HeldHolds::Eq && sl.holds != HeldHolds::Ne)
+            return branches[static_cast<std::size_t>(sl.slot)] > 0.0 ? sl.sign : -sl.sign;
+    return 0;
+}
+
+// Whether the model says which side of `root`'s surface a state within the run's
+// `band` of it is on, although its own side's flow moves it by less than the
+// band over `horizon`. `side` is its own (held_branch_side), and `speed_own` and
+// `speed_far` are the residual's speeds with the switch on that side's branch and
+// on the other, of which `speed_t` is the surface's own, in time. Two flows settle
+// it:
+//
+//   - the far side's, where it pushes the state back onto the surface, since a
+//     state that rounding puts across then comes back. One that carries the
+//     state further away settles nothing (a latch, whose rate law turns on past
+//     its threshold): the run stayed on a branch the model never takes, up to
+//     86% off with no error (issue #1451's twins);
+//   - its own side's, where it still carries the state towards the surface by
+//     more than one tolerance over the horizon: a slow crossing, not a rest
+//     (issue #1991). Only where the surface stands still in time: one that
+//     moves, as `x > 50 + sin(t)`, may come near the state now and be back
+//     before it gets there. A threshold that is itself a species is not seen to
+//     move: one that swings by less than the tolerance can still mislead this.
+//
+// An equality has one branch on both sides of its surface, so there any speed on
+// the far branch settles it.
+static bool held_side_is_settled(int side, double speed_own, double speed_far, double speed_t,
+                                 double band, double horizon) {
+    if (side == 0)
+        return std::fabs(speed_far) * horizon > band;
+    return side * speed_far * horizon > band ||
+           (speed_t == 0.0 && -side * speed_own * horizon > band / held::kHeldRestBand);
+}
+
 static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                             std::vector<double> &branches, std::vector<char> &rest_arrived,
                             double rtol, double atol, const std::vector<double> &atol_v, double t,
@@ -9598,9 +9677,7 @@ static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
             rest_arrived[r] = 1;
             continue;
         }
-        if (rest_arrived[r] == 0)
-            continue;
-        if (!(horizon > 0.0))
+        if (rest_arrived[r] == 0 || !(horizon > 0.0))
             continue;
         if (!from_root && g == 0.0)
             continue; // parked exactly on surface (G9), not rest
@@ -9613,7 +9690,11 @@ static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
             return d;
         };
         const double gdot_cur = gdot_of(f_cur, gt);
-        if (std::fabs(gdot_cur) * horizon > band)
+        // A state its own side carries off the surface did not get there by that
+        // side's flow: rounding put it there, however fast the flow is.
+        const int side = held_branch_side(root, branches);
+        const bool put_there = from_root && side * g <= 0.0 && side * gdot_cur > 0.0;
+        if (!put_there && std::fabs(gdot_cur) * horizon > band)
             continue;
 
         auto flip_root_slots = [&]() {
@@ -9633,11 +9714,11 @@ static void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
         model.set_branch_values(branches);
 
         const double gdot_other = gdot_of(f_other, gt);
-        if (std::fabs(gdot_other) * horizon > band)
+        if (held_side_is_settled(side, gdot_cur, gdot_other, gt, band, horizon))
             continue;
 
         const double t_ahead = std::min(t_end, t + 0.1 * horizon);
-        if (t_ahead > t) {
+        if (t_ahead > t && !put_there) {
             model.compute_derivs(t_ahead, x, f_later.data());
             std::vector<int> sp2;
             std::vector<double> gx2;
@@ -9824,6 +9905,15 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     double *state() override { return w_.y.data(); }
     const double *sensitivities() override { return nullptr; }
 
+    // Stops at `t`, an output row's time inside the last step, with the state that step gives
+    // there.
+    AdvanceResult read_off_last_step(double t) {
+        if (CVodeGetDky(w_.cvode_mem, static_cast<sunrealtype>(t), 0, w_.y) != CV_SUCCESS)
+            std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
+        t_now_ = t;
+        return AdvanceResult{};
+    }
+
     AdvanceResult advance(double tout, double stop) override {
         void *mem = w_.cvode_mem;
         const double target = std::min(tout, stop);
@@ -9867,11 +9957,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
             }
             // Intermediate output row lies strictly before the queued root:
             // interpolate directly without re-screening or overwriting pending_root_.
-            if (CVodeGetDky(mem, static_cast<sunrealtype>(target), 0, w_.y) != CV_SUCCESS) {
-                std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
-            }
-            t_now_ = target;
-            return AdvanceResult{};
+            return read_off_last_step(target);
         }
 
         const int m = roots_->n_cvode_roots;
@@ -9913,14 +9999,22 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                 pending_root_.y = std::move(y_hit);
                 pending_root_.result =
                     AdvanceResult{AdvanceOutcome::Root, std::move(hits), root_tol};
-                if (CVodeGetDky(mem, static_cast<sunrealtype>(target), 0, w_.y) != CV_SUCCESS) {
-                    std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
-                }
-                t_now_ = target;
-                return AdvanceResult{};
+                return read_off_last_step(target);
             }
-            g_prev_ = g_cur_;
-            t_scanned_ = t_internal_;
+            // The branch was kept at the last root, so the flow there leads back to
+            // its own side, and yet the rest of the step ends across: the step
+            // went over by its own error. It is taken again from the root, or the
+            // run would stay on the wrong side, where no step looks for a crossing.
+            if (roots_->goes_on_across(g_prev_, g_cur_)) {
+                if (target - t_now_ < near_output(t_now_, target)) {
+                    t_now_ = target;
+                    return AdvanceResult{};
+                }
+                restart(t_now_, w_.y.data(), nullptr);
+            } else {
+                g_prev_ = g_cur_;
+                t_scanned_ = t_internal_;
+            }
         }
 
         if (stepped_ && t_internal_ >= target) {
@@ -10119,11 +10213,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                 pending_root_.y = std::move(y_hit);
                 pending_root_.result =
                     AdvanceResult{AdvanceOutcome::Root, std::move(hits), root_tol};
-                if (CVodeGetDky(mem, static_cast<sunrealtype>(target), 0, w_.y) != CV_SUCCESS) {
-                    std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
-                }
-                t_now_ = target;
-                return AdvanceResult{};
+                return read_off_last_step(target);
             }
 
             // No root on [t_a, t_screen_end].
@@ -10160,11 +10250,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                     pending_root_.y = std::move(y_hit);
                     pending_root_.result =
                         AdvanceResult{AdvanceOutcome::Root, std::move(rem_hits), root_tol};
-                    if (CVodeGetDky(mem, static_cast<sunrealtype>(target), 0, w_.y) != CV_SUCCESS) {
-                        std::copy(y_internal_.begin(), y_internal_.end(), w_.y.data());
-                    }
-                    t_now_ = target;
-                    return AdvanceResult{};
+                    return read_off_last_step(target);
                 }
                 g_prev_ = g_cur_;
                 t_scanned_ = t_b;
@@ -10442,29 +10528,23 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                 continue;
             }
 
-            // Off surface at t_a: if an event root restarted 1 ulp on the wrong
-            // side of its baseline (e.g. strict `>` fired at g == -1e-16), track
-            // entry onto the right side and any subsequent exit back to the wrong side.
-            if (roots_->decode_event_idx(j) >= 0 && roots_->is_wrong_side(j, g0)) {
-                bool saw_right = false;
-                for (int p = 1; p <= n_int + 1; ++p) {
-                    const double gp = g_at(p, uj);
-                    if (!std::isfinite(gp))
-                        continue;
-                    if (!saw_right) {
-                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
-                            saw_right = true;
-                    } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
-                        const double g_lo = g_at(p - 1, uj);
-                        double t_loc =
-                            bisect_sign(mem, j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
-                                        t_pts_buf_[static_cast<std::size_t>(p)], g_lo, root_tol);
-                        if (t_loc <= t_a && t_b > t_a)
-                            t_loc = std::nextafter(t_a, t_b);
-                        const int ev_idx = roots_->decode_event_idx(j);
-                        cands.push_back(Cand{t_loc, -1, 0, g_lo > 0.0 ? -1 : +1, false, ev_idx});
-                        break;
-                    }
+            if (roots_->is_wrong_side(j, g0)) {
+                bool further = false;
+                const int p =
+                    roots_->first_exit(j, n_int + 1, !include_right_endpoint, g_at, further);
+                if (p > 0) {
+                    const double lo = t_pts_buf_[static_cast<std::size_t>(p - 1)];
+                    const double hi = t_pts_buf_[static_cast<std::size_t>(p)];
+                    const double g_lo = g_at(p - 1, uj);
+                    double t_loc = further ? hi : bisect_sign(mem, j, lo, hi, g_lo, root_tol);
+                    if (t_loc <= t_a && t_b > t_a)
+                        t_loc = std::nextafter(t_a, t_b);
+                    int surf = -1, bnd = 0;
+                    roots_->decode_cvode_slot(j, surf, bnd);
+                    const int dir =
+                        further ? (g_at(p, uj) > 0.0 ? +1 : -1) : (g_lo > 0.0 ? -1 : +1);
+                    cands.push_back(Cand{t_loc, surf, bnd, dir, further && bnd == 0,
+                                         roots_->decode_event_idx(j)});
                 }
                 continue;
             }
@@ -25635,27 +25715,23 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 continue;
             }
 
-            if (roots_->decode_event_idx(j) >= 0 && roots_->is_wrong_side(j, g0)) {
-                bool saw_right = false;
-                for (int p = 1; p <= n_int + 1; ++p) {
-                    const double gp = g_at(p, uj);
-                    if (!std::isfinite(gp))
-                        continue;
-                    if (!saw_right) {
-                        if (!roots_->is_wrong_side(j, gp) && gp != 0.0)
-                            saw_right = true;
-                    } else if (roots_->is_wrong_side(j, gp) || gp == 0.0) {
-                        const double g_lo = g_at(p - 1, uj);
-                        double t_loc =
-                            bisect_sign(j, t_pts_buf_[static_cast<std::size_t>(p - 1)],
-                                        t_pts_buf_[static_cast<std::size_t>(p)], g_lo, root_tol);
-                        if (t_loc <= t_a && t_b > t_a)
-                            t_loc = std::nextafter(t_a, t_b);
-                        const int ev_idx = roots_->decode_event_idx(j);
-                        cands.push_back(
-                            Cand{t_loc, -1, 0, g_lo > 0.0 ? -1 : +1, false, false, ev_idx});
-                        break;
-                    }
+            if (roots_->is_wrong_side(j, g0)) {
+                bool further = false;
+                const int p =
+                    roots_->first_exit(j, n_int + 1, !include_right_endpoint, g_at, further);
+                if (p > 0) {
+                    const double lo = t_pts_buf_[static_cast<std::size_t>(p - 1)];
+                    const double hi = t_pts_buf_[static_cast<std::size_t>(p)];
+                    const double g_lo = g_at(p - 1, uj);
+                    double t_loc = further ? hi : bisect_sign(j, lo, hi, g_lo, root_tol);
+                    if (t_loc <= t_a && t_b > t_a)
+                        t_loc = std::nextafter(t_a, t_b);
+                    int surf = -1, bnd = 0;
+                    roots_->decode_cvode_slot(j, surf, bnd);
+                    const int dir =
+                        further ? (g_at(p, uj) > 0.0 ? +1 : -1) : (g_lo > 0.0 ? -1 : +1);
+                    cands.push_back(Cand{t_loc, surf, bnd, dir, further && bnd == 0, false,
+                                         roots_->decode_event_idx(j)});
                 }
                 continue;
             }
@@ -25776,6 +25852,16 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
         }
     }
 
+    // Stops at `t`, an output row's time inside the last step, with the state that step gives
+    // there; the columns are read off it when they are asked for.
+    AdvanceResult read_off_last_step(double t) {
+        if (CVodeGetDky(mem_, static_cast<sunrealtype>(t), 0, y_) != CV_SUCCESS)
+            std::copy(y_internal_.begin(), y_internal_.end(), N_VGetArrayPointer(y_));
+        t_now_ = t;
+        read_at_ = std::numeric_limits<double>::quiet_NaN();
+        return AdvanceResult{};
+    }
+
     // Rooted stepping with CVODES sensitivities (issue #2055 Part 2): mirrors
     // CvodesIntegrator::advance's rooted path while interpolating BOTH state
     // and sensitivity columns at every located root and intermediate output row.
@@ -25796,12 +25882,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
                 pending_root_.active = false;
                 return out;
             }
-            if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
-                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
-            }
-            t_now_ = target;
-            read_at_ = std::numeric_limits<double>::quiet_NaN();
-            return AdvanceResult{};
+            return read_off_last_step(target);
         }
 
         const int m = roots_->n_cvode_roots;
@@ -25837,12 +25918,7 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             pending_root_.y = std::move(y_hit);
             pending_root_.s = std::move(s_hit);
             pending_root_.result = AdvanceResult{AdvanceOutcome::Root, std::move(hits), root_tol};
-            if (CVodeGetDky(mem_, static_cast<sunrealtype>(target), 0, y_) != CV_SUCCESS) {
-                std::copy(y_internal_.begin(), y_internal_.end(), y_ptr);
-            }
-            t_now_ = target;
-            read_at_ = std::numeric_limits<double>::quiet_NaN();
-            return AdvanceResult{};
+            return read_off_last_step(target);
         };
 
         if (stepped_ && t_scanned_ < t_internal_) {
@@ -25860,8 +25936,21 @@ class CvodeSimulator::Impl::CvodesColumnsIntegrator final : public Integrator {
             if (std::isfinite(t_hit) && !hits.empty()) {
                 return deliver_root(t_hit, std::move(hits), root_tol, nullptr);
             }
-            g_prev_ = g_cur_;
-            t_scanned_ = t_internal_;
+            // The branch was kept at the last root, so the flow there leads back to
+            // its own side, and yet the rest of the step ends across: the step
+            // went over by its own error. It is taken again from the root, or the
+            // run would stay on the wrong side, where no step looks for a crossing.
+            if (roots_->goes_on_across(g_prev_, g_cur_)) {
+                if (target - t_now_ < near_output(t_now_, target)) {
+                    t_now_ = target;
+                    read_at_ = std::numeric_limits<double>::quiet_NaN();
+                    return AdvanceResult{};
+                }
+                restart(t_now_, y_ptr, sensitivities());
+            } else {
+                g_prev_ = g_cur_;
+                t_scanned_ = t_internal_;
+            }
         }
 
         if (stepped_ && t_internal_ >= target) {

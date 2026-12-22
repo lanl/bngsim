@@ -1009,6 +1009,255 @@ end groups
     assert np.asarray(ok.species)[-1, 1] == pytest.approx(20.0, rel=1e-7)
 
 
+def _resting_latch(tmp_path, start: str, condition: str, push: float) -> bngsim.Model:
+    """X comes to rest 2e-7 short of the threshold at 10, from below or from
+    above. Past the threshold ``push`` is added to X's rate, and Y's rate goes
+    from 1 to 5."""
+    x0, rest = {"below": ("0.0", "10.0 - 2e-7"), "above": ("20.0", "10.0 + 2e-7")}[start]
+    return _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k 2.0
+    2 push {push}
+    3 fast 5.0
+end parameters
+begin functions
+    1 fx() k*({rest} - Xobs) + if({condition}, push, 0)
+    2 fy() if({condition}, fast, 1.0)
+end functions
+begin species
+    1 X() {x0}
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize(
+    ("start", "condition", "push"),
+    [
+        ("below", "Xobs > 10", 1.0),
+        ("below", "10 < Xobs", 1.0),
+        ("above", "Xobs < 10", -1.0),
+        ("above", "10 > Xobs", -1.0),
+    ],
+)
+def test_a_state_resting_on_a_latch_is_refused(tmp_path, start, condition, push, params):
+    """Contract G9: a state at rest within the run's tolerance of a surface is
+    refused, and never takes the far branch silently. Past this threshold the
+    rate law carries X further away, so a state that rounding puts across does
+    not come back. The held engine took any motion on the far side, away as well
+    as back, for one that settles the side, and refused none of these."""
+    model = _resting_latch(tmp_path, start, condition, push)
+    kw = {} if params is None else {"sensitivity_params": params}
+    with pytest.raises(SimulationError, match="come to rest on the surface"):
+        _sim(model, **kw).run(t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("start", "condition", "push"),
+    [
+        ("below", "Xobs > 10", -1.0),
+        ("below", "10 < Xobs", -1.0),
+        ("above", "Xobs < 10", 1.0),
+        ("above", "10 > Xobs", 1.0),
+    ],
+)
+def test_a_state_the_far_side_pushes_back_is_not_refused(tmp_path, start, condition, push):
+    """The same state where the rate law past the threshold pushes X back: the
+    side it is on is the model's, and the run is answered."""
+    got = _sim(_resting_latch(tmp_path, start, condition, push)).run(
+        t_span=(0.0, 20.0), n_points=41, rtol=1e-8, atol=1e-10
+    )
+    np.testing.assert_allclose(np.asarray(got.species)[-1], [10.0, 20.0], rtol=1e-7)
+
+
+@pytest.mark.parametrize("switches", ["live", "held"])
+@pytest.mark.parametrize("x0", [3, 15])
+@pytest.mark.parametrize(
+    ("condition", "end"), [("X > 10", 9.5), ("X >= 10", 10.5), ("X < 10", 10.5), ("X <= 10", 9.5)]
+)
+def test_an_event_that_puts_a_state_on_a_latch_is_answered(condition, end, x0, switches):
+    """The event sets X to its threshold exactly, and the rate law carries it away on
+    either side. The condition as written says which side it is on, so this is no rest,
+    whichever side X came from."""
+    true, false = (0.1, -0.1) if ">" in condition else (-0.1, 0.1)
+    model = bngsim.Model.from_antimony_string(
+        f"species X = {x0};\nX' = piecewise({true}, {condition}, {false});\n"
+        "E: at (time >= 5): X = 10;\n"
+    )
+    got = bngsim.Simulator(model, method="ode", switches=switches).run(
+        t_span=(0.0, 10.0), n_points=11, rtol=1e-8, atol=1e-10
+    )
+    assert np.asarray(got.species)[-1, 0] == pytest.approx(end, rel=1e-8)
+
+
+def _moving_threshold(
+    tmp_path, *, rest: float, amp: float, fall: float, k: float = 0.5
+) -> bngsim.Model:
+    """X comes to rest at ``rest`` under a threshold that starts at 50, swings by
+    ``amp`` and falls at ``fall``. Past it X is pushed up, and Y's rate goes from
+    1 to 5."""
+    return _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 k {k!r}
+    2 rest {rest!r}
+    3 amp {amp!r}
+    4 fall {fall!r}
+    5 up 1e-6
+    6 fast 5.0
+end parameters
+begin functions
+    1 thr() 50 + amp*sin(10*time()) - fall*time()
+    2 fx() k*(rest - Xobs) + if(Xobs > thr(), up, 0)
+    3 fy() if(Xobs > thr(), fast, 1)
+end functions
+begin species
+    1 X() 0.0
+    2 Y() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+end groups
+""",
+    )
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("n_points", [2, 13])
+def test_a_threshold_that_falls_past_a_resting_state_is_crossed(tmp_path, n_points, params):
+    """Issue #1451. The threshold reaches X at t = 100. A little before, the error of a
+    step carries X across it, while the flow there still takes X down: no crossing. The
+    engine kept that step, and with it the wrong side, where nothing looks for the real
+    crossing: Y ended at 6000. The time of the crossing is known to the tolerance over the
+    threshold's speed, about 50 here, so Y is to about 200."""
+    model = _moving_threshold(tmp_path, rest=50 - 1e-3, amp=0.0, fall=1e-5)
+    kw = {} if params is None else {"sensitivity_params": params}
+    got = _sim(model, **kw).run(t_span=(0.0, 6000.0), n_points=n_points, rtol=1e-5, atol=1e-5)
+    assert np.asarray(got.species)[-1, 1] == pytest.approx(100 + 5 * 5900, rel=1e-2)
+    if params is not None:
+        assert np.asarray(got.sensitivities)[-1, 1, 0] == pytest.approx(5900, rel=1e-2)
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+def test_a_step_from_a_false_crossing_does_not_hide_the_real_one(tmp_path, params):
+    """Issue #1451. As above, but the step after the false crossing goes over the
+    threshold again, and further, from a start just past it. The screen looked for a
+    return first and saw none, so the run stayed past the threshold on the rate law from
+    before it, and Y came out near a fifth of what it is. Which runs meet this hangs on
+    rounding, so many are tried: each is right or refused."""
+    cases = [  # k, distance of the rest from the threshold at t = 0, its speed, tolerance, end
+        (0.6878, 0.002541, 3.404e-07, 1.571e-05, 81981),
+        (0.2814, 0.004062, 1.412e-05, 3.195e-05, 3481.9),
+        (0.1457, 0.007271, 3.223e-05, 2.492e-06, 4127.9),
+        (9.658, 0.0001847, 9.027e-07, 3.099e-07, 3208.6),
+        (6.21, 0.0001336, 8e-06, 7.995e-07, 122.75),
+        (0.2164, 0.001342, 5.769e-07, 2.097e-05, 15760),
+        (3.582, 0.0007439, 1.952e-06, 4.809e-06, 2310.3),
+        (0.6461, 0.002236, 2.24e-06, 5.8e-05, 9888.1),
+        (0.3702, 0.0022, 2.993e-06, 5.03e-05, 8898.2),
+        (0.4979, 0.00344, 3.813e-05, 6.07e-06, 685.29),
+        (0.3331, 0.004235, 1.689e-05, 7.806e-06, 2429.5),
+        (4.551, 0.000104, 4.66e-06, 5.548e-07, 98.842),
+        (7.68, 0.001947, 7.892e-05, 2.874e-05, 291.77),
+        (1.281, 0.0005339, 1.502e-07, 1.59e-06, 32987),
+        (0.1431, 0.0008233, 5.471e-06, 6.414e-07, 2786.3),
+        (1.697, 0.001057, 1.932e-06, 1.263e-05, 4641.4),
+        (4.064, 0.004744, 1.675e-05, 2.642e-05, 5130.2),
+        (1.619, 0.001125, 6.992e-07, 3.747e-06, 13797),
+        (5.78, 0.008193, 9.427e-06, 5.511e-06, 9093.1),
+        (0.5385, 0.0007429, 9.081e-07, 1.242e-05, 7787),
+        (0.02568, 0.004109, 5.708e-06, 5.671e-06, 6723.8),
+        (0.5352, 0.001205, 3.63e-07, 1.845e-05, 29366),
+        (2.525, 0.0001771, 5.795e-06, 1.835e-06, 179.83),
+        (4.904, 0.003437, 5.062e-06, 2.175e-05, 12988),
+        (1.112, 0.009408, 0.0002102, 3.483e-05, 193.28),
+        (1.759, 0.009079, 0.0003049, 9.558e-06, 332.78),
+    ]
+    kw = {} if params is None else {"sensitivity_params": params}
+    for k, gap, fall, tol, t_end in cases:
+        model = _moving_threshold(tmp_path, rest=50 - gap, amp=0.0, fall=fall, k=k)
+        try:
+            got = _sim(model, **kw).run(t_span=(0.0, t_end), n_points=2, rtol=tol, atol=tol)
+        except SimulationError as refused:
+            assert "come to rest on the surface" in str(refused)
+            continue
+        # X nears its rest as 50*exp(-k*t) and the threshold falls to it.
+        lo, hi = 0.0, t_end
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            if gap + (50 - gap) * math.exp(-k * mid) > fall * mid:
+                lo = mid
+            else:
+                hi = mid
+        exact = hi + 5 * (t_end - hi)
+        assert np.asarray(got.species)[-1, 1] == pytest.approx(exact, rel=0.05), (
+            k,
+            gap,
+            fall,
+            tol,
+        )
+
+
+def test_a_rest_under_a_swinging_threshold_is_refused(tmp_path):
+    """Contract G9. X rests 1e-7 under the lowest point of a threshold that swings by
+    1e-6, at a tolerance of 2e-5. The threshold's own motion brings it towards X by
+    more than a tolerance over the run, and takes it back: this is no slow crossing,
+    and the side X is on is not known. Answered, Y came out four times too large."""
+    model = _moving_threshold(tmp_path, rest=50 - 1.1e-6, amp=1e-6, fall=0.0)
+    with pytest.raises(SimulationError, match="come to rest on the surface"):
+        _sim(model).run(t_span=(0.0, 200.0), n_points=11, rtol=4.6e-7, atol=4.6e-7)
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8])
+def test_a_slow_approach_to_a_latch_is_not_a_rest(tmp_path, rtol):
+    """Contract G9, issue #1991. A climbs at rtol/10 to its threshold at 5,
+    which it reaches at t = 1000 of 1100, and past it the rate law carries it on
+    to 6. The rows at 953 and 990 find it within the tolerance of the threshold,
+    moving by less than the band, but its own side carries it across: it is no
+    more at rest than on two rows."""
+    rate = 0.1 * rtol
+    model = _load_net(
+        tmp_path,
+        f"""\
+begin parameters
+    1 r {rate!r}
+end parameters
+begin functions
+    1 fA() if(Aobs < 5, r, 6 - Aobs)
+end functions
+begin species
+    1 A() {5.0 - 1e3 * rate!r}
+end species
+begin reactions
+    1 0 1 fA
+end reactions
+begin groups
+    1 Aobs 1
+end groups
+""",
+    )
+    got = _sim(model).run(t_span=(0.0, 1100.0), n_points=31, rtol=rtol, atol=rtol * 1e-2)
+    assert np.asarray(got.species)[-1, 0] == pytest.approx(6.0, abs=1e3 * rtol)
+
+
 # ── Review regressions (nested ==, transitive rateOf/deps, rateOf cache) ────
 
 
