@@ -1,4 +1,4 @@
-From a96e7a21f67e8be043c41f7b54b2681c621f0636 Mon Sep 17 00:00:00 2001
+From 313600e31d6d0a5c2a47871843572c777af4af06 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 15:09:11 -0700
 Subject: [PATCH 05/41] bngsim: forward the ExprTk shim's BNG compatibility to
@@ -47,14 +47,21 @@ replaces all six, and replaces upstream's copies with the host's:
   do (bngsim issue #1489). None is BNG, and ExprTk 1e4a80b frees a break
   or continue used as an operand in a loop body twice, which aborted the
   process on a function such as `while (1 < 0) { -break }`.
+- After those compiles, a statement of ExprTk's own that it has no
+  setting for is refused where the host's statement_form() names one in
+  the text (bngsim issue #2338): a ~ block, a [*] multi-switch, a var
+  declaration, an assignment, null, assert, a ';', the statement form
+  of if, a special function. Each compiled: an assignment wrote the
+  observable or parameter the function references, and a vector declared
+  in a ~ block was read outside its bounds.
 
 Keep it while the host owns these.
 ---
- src/NFfunction/nfsim_funcparser.h | 479 +++++++++++++-----------------
- 1 file changed, 209 insertions(+), 270 deletions(-)
+ src/NFfunction/nfsim_funcparser.h | 494 ++++++++++++++----------------
+ 1 file changed, 224 insertions(+), 270 deletions(-)
 
 diff --git a/src/NFfunction/nfsim_funcparser.h b/src/NFfunction/nfsim_funcparser.h
-index a4d08be5..b8942bab 100644
+index a4d08be5..91d9d67a 100644
 --- a/src/NFfunction/nfsim_funcparser.h
 +++ b/src/NFfunction/nfsim_funcparser.h
 @@ -14,13 +14,44 @@
@@ -588,10 +595,25 @@ index a4d08be5..b8942bab 100644
          exprtk::expression<double> whole;
          whole.register_symbol_table(symbol_table_);
          if (!parser.compile("(" + expr_string_ + "\n)", whole)) {
-@@ -444,11 +345,44 @@ private:
+@@ -444,11 +345,59 @@ private:
                  "or a ';'). ExprTk would keep only the last statement's value; "
                  "muParser refuses the expression. Write the missing operator.");
          }
++
++        // Then a statement of ExprTk's own that it compiles as one expression,
++        // and BNGL has no form for: a `~` block, a `[*]` multi-switch, a `var`
++        // declaration, an assignment, `null`, `assert`, the statement form of
++        // if, a `$f00` special function. An assignment wrote the observable or
++        // parameter it named at every evaluation, and a vector declared in a
++        // block was read outside its bounds. The host names the form, reading
++        // the text with ExprTk's lexer, and
++        // refuses it in its own parsers with the same message (bngsim issue
++        // #2338). What ExprTk refuses, it has reported above, as before.
++        const std::string form = bngsim::expr_compat::statement_form(expr_string_);
++        if (!form.empty()) {
++            throw exception_type(
++                bngsim::expr_compat::statement_form_error(original_expr_string_, form));
++        }
 +    }
 +
 +    void compile() {
@@ -634,7 +656,7 @@ index a4d08be5..b8942bab 100644
              compile();
          }
      }
-@@ -463,13 +397,18 @@ private:
+@@ -463,13 +412,18 @@ private:
      // Internal storage for "constants" (mutable via DefineConst after SetExpr)
      std::unordered_map<std::string, std::unique_ptr<double>> const_storage_;
  

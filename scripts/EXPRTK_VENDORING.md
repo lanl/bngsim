@@ -198,9 +198,15 @@ vendored header:
   `bngsim::expr_compat::disable_non_bngl_control_structures()`. `1e4a80b`
   frees a `break` or `continue` used as an operand in a loop body twice, which
   aborts the process on `while (1 < 0) { -break }`; with loops off, no such
-  node is ever built (GH #1489). ExprTk has no setting for its `[*]`
-  multi-switch or its `~` statement blocks, so those still compile; neither
-  builds a loop
+  node is ever built (GH #1489)
+- the statements ExprTk has no setting for refused by name, on the host's
+  path without the Python printer and in the vendored NFsim shim, through
+  `bngsim::expr_compat::statement_form()`: a `~` block, a `[*]` multi-switch,
+  a `var` or `const` declaration, an assignment or swap, `null`, `assert`, a
+  `;`, the statement form of `if`, and a `$f00` special function. It reads the text with ExprTk's own
+  lexer and operator joiners, so a refresh that changes either changes it
+  with them. The host also refuses more than one statement, as the shim does
+  (GH #2338)
 - BNG-compatible aliases: `ln`, `rint`, `sign`, `mratio`, `time()`
 - BNG identifier adaptation: underscore-prefixed names, reserved-name mangling,
   and zero-arg observable-call normalization
