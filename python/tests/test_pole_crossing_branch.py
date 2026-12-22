@@ -58,13 +58,25 @@ TAKEN = [
     # The loader writes xor out as and, or and not.
     pytest.param(f"piecewise({LAW}, xor(time < 100, X > 0), 0)", id="xor"),
     pytest.param("piecewise(k/(1 + X), time < 100, 0)*X", id="a-factor-outside"),
+    # The condition's two sides are equal, and exactly: a species at 0, a
+    # parameter at its bound. The truth is then known, not in doubt.
+    pytest.param(f"piecewise({LAW}, Y <= 0, 0)", id="a-tie-on-a-species"),
+    pytest.param(f"piecewise({LAW}, Y >= 0, 0)", id="a-tie-at-or-above"),
+    pytest.param(f"piecewise(0, Y > 0, {LAW})", id="a-tie-in-the-other-branch"),
+    pytest.param(f"piecewise({LAW}, k >= 10, 0)", id="a-tie-on-a-parameter"),
+    pytest.param(f"piecewise({LAW}, k == 10, 0)", id="equal"),
+    pytest.param(f"piecewise(0, k != 10, {LAW})", id="not-equal"),
+    # An if or a comparison in the numerator, as a stimulus times the law parses.
+    pytest.param(f"piecewise(2, time < 100, 2)*{LAW}/2", id="a-stimulus-in-the-numerator"),
+    pytest.param(f"(time < 100)*{LAW}", id="a-comparison-in-the-numerator"),
+    pytest.param("piecewise(k*X, time < 100, 0)/(1 + X)", id="an-if-as-the-numerator"),
     pytest.param(f"piecewise({LAW}, time < 100, 0)*(1 + 0.5*tanh(X))", id="beside-no-program"),
 ]
 
 
 def _model(rate: str, extra: str = "") -> bngsim.Model:
     return bngsim.Model.from_antimony_string(
-        f"species X = 0\nk = 10; s = 1e-6\n{extra}R1: -> X; {rate}\n"
+        f"species X = 0; species Y = 0\nk = 10; s = 1e-6\n{extra}R1: -> X; {rate}\n"
     )
 
 
@@ -168,16 +180,16 @@ def test_the_same_branch_is_refused_once_it_is_taken():
     [
         (f"piecewise({LAW}, time < 100, 0)", 1),
         (f"piecewise({LAW}, X > 0, k/(2 + X))", 2),
-        # ExprTk holds two values equal within a tolerance of its own.
-        (f"piecewise({LAW}, time == 100, 0)", 0),
-        (f"piecewise({LAW}, time != 100, 0)", 0),
+        (f"piecewise({LAW}, time == 100, 0)", 1),
+        (f"piecewise({LAW}, time != 100, 0)", 1),
         # A value read as a truth.
         (f"piecewise({LAW}, X, 0)", 0),
         # A quotient in the condition itself.
         ("piecewise(1, 1/(1 + X) > 0, 0)", 0),
-        # A denominator or a numerator that jumps has no zero to find.
+        # A denominator that jumps has no zero to find by its sign.
         ("k/(1 + X*piecewise(1, time < 1, 2))", 0),
-        ("piecewise(1, time < 1, 2)/(1 + X)", 0),
+        ("k/(1 + X*(time < 1))", 0),
+        ("piecewise(1, time < 1, 2)/(1 + X)", 1),
     ],
 )
 def test_the_quotients_listed(rate, listed):
@@ -193,6 +205,14 @@ def test_a_branch_quotients_numerator_is_gated_by_its_conditions():
     assert [op[0] for op in rate].count(GATE) == 4  # two ifs, two branches each
     (bare,) = pole_guards(_model(LAW)._core)
     assert not {GT, GE, GATE} & {op[0] for op in bare.numerator + bare.rates[0]}
+
+
+def test_the_cap_counts_no_function_read_outside_a_branch():
+    """A rate that reads 100 rules, each with a quotient of its own, lists all
+    100 (three corpus models read more than 64 and lost a third of theirs)."""
+    rules = "".join(f"g{i} := k/({i + 2} + X)\n" for i in range(100))
+    rate = " + ".join(f"g{i}" for i in range(100))
+    assert _model(f"{rate} - s", rules).prepare_pole_guards() == 100
 
 
 # --- the engine's reading of a gated numerator -------------------------------
@@ -237,13 +257,111 @@ def test_the_numerator_counts_where_its_truth_holds_over_the_tolerances(truth, h
 
 
 def test_a_gate_leaves_the_branch_not_taken_unread():
-    """The value under a gate that is shut may be a NaN: sqrt(X) below 0."""
+    """A rate law whose branch not taken is a NaN there, sqrt(X) below 0: read
+    under a gate that is shut it is 0 on every rung, which is finite, and the
+    run goes on. Read bare it is no value at all, and the numerator, 1,
+    decides: refused."""
     shut = [_TIME, (0, 0, 5.0), (GT, 0, 0.0)]
+    nan = [_X, (12, 0, 0.0)]  # sqrt(X)
+
+    def run(rate: list) -> np.ndarray:
+        model = bngsim.Model.from_antimony_string("species X = 0\nR1: -> X; -1\n")
+        model.prepare_pole_guards()
+        model._core.set_pole_guards([([_ONE], _DEN, "'R1'", "1/(1+X)", "1+X", [rate])])
+        return _species(model)
+
+    assert run([*shut, *nan, (GATE, 0, 0.0)])[-1, 0] == pytest.approx(-3.0, abs=1e-5)
+    with pytest.raises(bngsim.SimulationError) as info:
+        run(nan)
+    assert info.value.code == "solver.pole_crossed"
+
+
+def test_a_truth_of_two_exact_values_that_tie_is_known():
+    """The engine's bound on a truth's rounding: `1 >= 1` is 1, not in doubt.
+    A rate that is -1 under it is finite at the zero, and the run goes on;
+    held in doubt, the rate was not read and the numerator refused the run."""
     model = bngsim.Model.from_antimony_string("species X = 0\nR1: -> X; -1\n")
     model.prepare_pole_guards()
-    numerator = [*shut, _X, (12, 0, 0.0), (GATE, 0, 0.0)]
-    model._core.set_pole_guards([(numerator, _DEN, "'R1'", "a", "1+X", [])])
+    rate = [_ONE, _ONE, (GE, 0, 0.0), (0, 0, -1.0), (GATE, 0, 0.0)]
+    model._core.set_pole_guards([([_ONE], _DEN, "'R1'", "1/(1+X)", "1+X", [rate])])
     assert _species(model)[-1, 0] == pytest.approx(-3.0, abs=1e-5)
+
+
+# --- rate laws main read without their ifs, and ran --------------------------
+
+# S' = -1 + 0.001*f*S*(1 - P/(S*Keq)): the quotient's S is 0 at t = 1, where
+# the law is finite (S*(1 - P/(S*Keq)) = S - P/Keq). No pole; S(3) = -2.00.
+_REMOVABLE = (
+    "species S = 1\nflag = 1; P = 1; Keq = 2; k = 10\n"
+    "{extra}R1: -> S; -1 + 0.001*{f}S*(1 - P/(S*Keq)){more}\n"
+)
+
+
+def _table(n: int) -> str:
+    """A stimulus of ``n`` pieces in the time."""
+    pieces = ", ".join(f"{1 + i % 3}, time < {0.01 * (i + 1)}" for i in range(n))
+    return f"piecewise({pieces}, 1)"
+
+
+@pytest.mark.parametrize(
+    ("f", "more", "extra"),
+    [
+        pytest.param("piecewise(2, flag >= 1, 1)*", "", "", id="a-tie-in-a-factor"),
+        pytest.param("piecewise(2, L <= 0, 1)*", "", "species L = 0\n", id="a-species-at-0"),
+        pytest.param(f"({_table(200)})*({_table(200)})*", "", "", id="two-long-tables"),
+        pytest.param(
+            "",
+            " + 0.001*tanh(k/(2 + S*S*piecewise(1, time < 1, 2)))",
+            "",
+            id="a-jumping-denominator-beside-it",
+        ),
+    ],
+)
+def test_a_zero_that_is_no_pole_still_runs_beside_an_if(f, more, extra):
+    model = bngsim.Model.from_antimony_string(_REMOVABLE.format(f=f, more=more, extra=extra))
+    assert model.prepare_pole_guards() >= 1
+    r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    assert np.asarray(r.species)[-1, 0] == pytest.approx(-2.0, abs=0.02)
+
+
+def test_a_stimulus_beside_the_quotient_is_left_out_of_the_rate():
+    text = _REMOVABLE.format(f=f"({_table(200)})*({_table(200)})*", more="", extra="")
+    (guard,) = pole_guards(bngsim.Model.from_antimony_string(text)._core)
+    (rate,) = guard.rates
+    assert 0 < len(rate) < 100 and GATE not in {op[0] for op in rate}
+
+
+# --- conditions carried through a rule ---------------------------------------
+
+
+def test_a_rule_read_inside_a_branch_carries_the_branchs_condition():
+    """The quotient is in a rule g, and the branch in the rate that reads g,
+    under a tanh the engine has no operation for: the rate is no program and
+    the numerator decides, gated by the condition g is read under."""
+    rule = f"g := {LAW}\n"
+    off = _model("tanh(piecewise(g, time > 5, 0)) - 1", rule)
+    assert [op[0] for op in pole_guards(off._core)[0].numerator][-1] == GATE
+    watched = _species(off)
+    np.testing.assert_array_equal(
+        watched, _species(_unwatched(_model("tanh(piecewise(g, time > 5, 0)) - 1", rule)))
+    )
+    assert watched[-1, 0] == pytest.approx(-3.0, abs=1e-5)
+    # Read under a condition that holds there, the numerator counts.
+    with pytest.raises(bngsim.SimulationError) as info:
+        _species(_model("tanh(piecewise(g, time < 5, 0)) - 1", rule))
+    assert info.value.code == "solver.pole_crossed"
+    with pytest.raises(bngsim.SimulationError) as info:
+        _species(_model("piecewise(g, time < 100, 0) - s", rule))
+    assert info.value.code == "solver.pole_crossed" and "'g'" in str(info.value)
+    assert _refusal_time(info.value) == pytest.approx(T_STAR, abs=5e-3)
+
+
+def test_a_chain_of_rules_each_read_in_both_branches_is_listed_up_to_a_cap():
+    """Each rule doubles the ways the quotient is reached; 2^12 guards, each
+    carrying the rate, are not written out."""
+    rules = "".join(f"g{d} := piecewise(g{d + 1}, time < {d}, 2*g{d + 1})\n" for d in range(1, 13))
+    model = _model("g1 - s", rules + "g13 := k/(3 + X)\n")
+    assert 1 <= model.prepare_pole_guards() <= 64
 
 
 def test_the_engine_refuses_a_program_it_cannot_read():

@@ -1296,10 +1296,12 @@ static double pole_node_error(const PoleGuardWatch &w, const PolePlan::Node &n, 
     switch (n.kind) {
     case PoleGuardOp::Gt:
     case PoleGuardOp::Ge:
-        // A truth is exact where its two sides are further apart than their
-        // rounding, and not known where they are not: 1 is no bound a value
+        // A truth is exact where its two sides are (a parameter at its value,
+        // a species at 0: `flag >= 1` with flag 1 is 1), or are further apart
+        // than their rounding, and not known otherwise: 1 is no bound a value
         // of 0 or 1 is trusted under (pole_crossed).
-        return std::fabs(val[n.a] - val[n.b]) > err[n.a] + err[n.b] ? 0.0 : 1.0;
+        e = err[n.a] + err[n.b];
+        return e == 0.0 || std::fabs(val[n.a] - val[n.b]) > e ? 0.0 : 1.0;
     case PoleGuardOp::Gate:
         // Which branch is not known where the truth is not (a truth, or a
         // product of them, is off by a few ulps or by about 1). The branch

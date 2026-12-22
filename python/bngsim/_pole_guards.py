@@ -35,18 +35,19 @@ bodies, through any number of other functions.
 
 **A quotient in a branch** of an ``if`` (a ``piecewise``) is listed with the
 conditions it is read under (issue #2248), where each is a truth the engine's
-programs say: an ordering of two values (``< <= > >=``) or an ``and``, ``or``
-or ``not`` of those. Its denominator's zero is a pole only where the branch is
+programs say: a comparison of two values (``< <= > >= == !=``) or an ``and``,
+``or`` or ``not`` of those. Its denominator's zero is a pole only where the branch is
 the one taken. The rate law is read with its ``if`` as written, so it grows
 without bound there only then; and the numerator the engine is given is 0
 wherever a condition fails, for where it reads the numerator in a rate's
 place. A condition that turns exactly where the denominator is 0
 (``if(X > -1, k*X/(1 + X), 0)``) leaves a run that the other branch holds at
-the pole unrefused. Not listed: a quotient under an ``==`` or ``!=`` (ExprTk
-holds two values equal within a tolerance of its own) or under a value read as
-a truth; one inside a condition, a comparison or a logical operator; and one
-whose numerator or denominator has an ``if`` or a comparison in it, which
-jumps where the engine looks for a zero by a change of sign.
+the pole unrefused. Not listed: a quotient under a value read as a truth
+(``if(X, a, b)``); one inside a condition, a comparison or a logical operator;
+one whose denominator has an ``if`` or a comparison in it, which jumps where
+the engine looks for a zero by a change of sign; and, where a chain of
+functions each read the next in both branches of an ``if``, those past the
+first _MAX_REACHED ways a rate reaches them.
 
 **What the engine reads.** Each ``N`` and ``D`` is a program for a stack
 machine over the state, the observables, the parameters (their values at
@@ -62,9 +63,9 @@ anything else (a table function, a rate ``rate_of__X``, a function with
 arguments) is not listed, nor is one whose ``D`` reads no state: a pole in
 the time alone, ``1/(time - 5)``, is not watched. Neither is a
 Michaelis-Menten rate law's own quotient: its free substrate is no
-expression a model writes. A rate law is read the same way; one that reads a
-function that is no operation above (a time course by ``tanh``, a table
-function) is read without each term and factor that reads no listed
+expression a model writes. A rate law is read the same way; one that reads an
+``if`` or a comparison, or a function that is no operation above (a stimulus,
+a time course by ``tanh``, a table function) is read without each term and factor that reads no listed
 quotient, which is finite where a denominator is 0 (``_Model.rate_program``).
 
 **What it costs.** A quotient the engine can show keeps its sign wherever
@@ -146,6 +147,7 @@ _FOLDED = {"min": _MIN, "max": _MAX}
 
 # Comparisons as the two the engine has: (operation, whether the sides swap).
 _COMPARE = {">": (_GT, False), ">=": (_GE, False), "<": (_GT, True), "<=": (_GE, True)}
+_EQUALITY = ("==", "!=")
 _AND = ("and", "&")
 _OR = ("or", "|")
 _ONE = ((_CONST, 0, 1.0),)
@@ -154,12 +156,15 @@ _ONE = ((_CONST, 0, 1.0),)
 # the next twice writes out to 2^depth operations.
 _MAX_PROGRAM = 4096
 
-# The ways a rate reaches one function, each a different set of conditions,
-# that are followed: an ``if`` in each of a chain of functions doubles them.
-_MAX_REACHED = 4096
+# The ways one rate reaches its functions inside a branch, each a function
+# under one set of conditions, that are followed: an ``if`` in each of a chain
+# of functions doubles them, and each is a guard that carries the rate. Past
+# this many the rest are not listed. A function read under no condition is
+# always followed.
+_MAX_REACHED = 64
 
 # Built-ins whose arguments decide a truth, not a value the rate is
-# continuous in, and are not walked for quotients, as an if's branches are not.
+# continuous in, and are not walked for quotients, as a condition is not.
 _TRUTH_FUNCTIONS = frozenset(("not", "equal", "not_equal", "inrange", "mand", "mor"))
 
 
@@ -287,6 +292,13 @@ class _Model:
                     out = out + k + op
             elif not _is_truth(n) and not (isinstance(n, If) and _is_truth(n.cond)):
                 return None
+            elif isinstance(n, Compare) and n.op in _EQUALITY:
+                # Equal is at or above both ways (the engine compares the two
+                # doubles, as these do).
+                ge = ((_GE, 0, 0.0),)
+                out = kids[0] + kids[1] + ge + kids[1] + kids[0] + ge + ((_MUL, 0, 0.0),)
+                if n.op == "!=":
+                    out = _not(out)
             elif isinstance(n, Compare):
                 kind, swap = _COMPARE[n.op]
                 a, b = (kids[1], kids[0]) if swap else (kids[0], kids[1])
@@ -342,7 +354,12 @@ class _Model:
                     denominator = base
             if denominator is not None:
                 d = self.program(denominator)
-                if d is not None and _reads_state(d) and not (unlisted and _reads_clock(d)):
+                if (
+                    d is not None
+                    and _plain(d)
+                    and _reads_state(d)
+                    and not (unlisted and _reads_clock(d))
+                ):
                     return True
             if isinstance(n, If) and not unlisted and self._truth(n.cond) is not None:
                 stack.append((n.cond, True))
@@ -362,24 +379,36 @@ class _Model:
         return self.program(cond) if _is_truth(cond) else None
 
     def rate_program(self, node: Node) -> tuple | None:
-        """A rate ``node`` as the engine reads it for a pole: its program, or,
-        where it is no program, the program of what is left of it once each
-        term and factor that reads no watched quotient is dropped (a stimulus
+        """A rate ``node`` as the engine reads it for a pole: its program
+        where that is continuous in what it reads; otherwise the program of
+        what is left of it once each term and factor that reads no watched
+        quotient and is no such program is dropped (a stimulus
         ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*tanh(time)``).
         Those are finite where a quotient's denominator is 0, so the rest grows
-        without bound there where the rate does. None where a watched quotient
-        is read in some other way that is no program."""
+        without bound there where the rate does; and a stimulus that jumps
+        beside the zero, left in, is a rate that neither grows nor holds. An
+        ``if`` that holds a watched quotient is read as written. Where what is
+        left is too long, every term and factor that reads no watched quotient
+        is dropped. None where a watched quotient is read in some other way
+        that is no program."""
         out = self._reading(node)
+        if not isinstance(out, tuple) or len(out) > _MAX_PROGRAM:
+            out = self._reading(node, lean=True)
         return out if isinstance(out, tuple) and len(out) <= _MAX_PROGRAM else None
 
-    def _reading(self, node: Node) -> tuple | object | None:
-        """rate_program's program for ``node``, _DROPPED where it is no program
-        and reads no watched quotient."""
+    def _reading(self, node: Node, lean: bool = False) -> tuple | object | None:
+        """rate_program's program for ``node``, _DROPPED where it reads no
+        watched quotient and is no program continuous in what it reads;
+        ``lean``, wherever it reads none."""
+        if lean and not self.watches(node):
+            return _DROPPED
         program = self.program(node)
-        if program is not None:
+        if program is not None and _plain(program):
             return program
         if not self.watches(node):
             return _DROPPED
+        if program is not None and isinstance(node, If):
+            return program
         fn = self.function_named(node)
         if fn is not None:
             tree = self.tree(fn)
@@ -387,19 +416,21 @@ class _Model:
                 return None
             self._compiling.add(fn)
             try:
-                return self._reading(tree)
+                return self._reading(tree, lean)
             finally:
                 self._compiling.discard(fn)
         if isinstance(node, Neg):
-            inner = self._reading(node.operand)
+            inner = self._reading(node.operand, lean)
             return inner + ((_NEG, 0, 0.0),) if isinstance(inner, tuple) else None
         if isinstance(node, Arith) and node.op in ("+", "-"):
-            return self._joined(node, ("+", "-"), _ADD, _SUB)
+            return self._joined(node, ("+", "-"), _ADD, _SUB, lean)
         if isinstance(node, Arith) and node.op in ("*", "/"):
-            return self._joined(node, ("*", "/"), _MUL, _DIV)
-        return None
+            return self._joined(node, ("*", "/"), _MUL, _DIV, lean)
+        return program
 
-    def _joined(self, node: Node, ops: tuple[str, str], join: int, inverse: int) -> tuple | None:
+    def _joined(
+        self, node: Node, ops: tuple[str, str], join: int, inverse: int, lean: bool = False
+    ) -> tuple | None:
         """A sum (``ops`` ``+ -``) or a product (``* /``) at ``node``, read
         term by term (rate_program), the terms that are _DROPPED left out."""
         terms: list[tuple[Node, bool]] = []
@@ -413,7 +444,7 @@ class _Model:
                 terms.append((n, inverted))
         out: tuple = ()
         for n, inverted in terms:
-            program = self._reading(n)
+            program = self._reading(n, lean)
             if program is None:
                 return None
             if program is _DROPPED:
@@ -458,14 +489,13 @@ class _Model:
 
 
 def _is_truth(n: Node) -> bool:
-    """Whether ``n`` is a truth the engine's program can say, 1 or 0: an
-    ordering of two values, and ``and``, ``or`` and ``not`` of those. ``==``
-    and ``!=`` are not (ExprTk holds two values equal within a tolerance of
-    its own), nor a value read as a truth (``if(X, a, b)``)."""
+    """Whether ``n`` is a truth the engine's program can say, 1 or 0: a
+    comparison of two values, and ``and``, ``or`` and ``not`` of those. A
+    value read as a truth (``if(X, a, b)``) is not."""
     stack = [n]
     while stack:
         m = stack.pop()
-        if isinstance(m, Compare) and m.op in _COMPARE:
+        if isinstance(m, Compare) and (m.op in _COMPARE or m.op in _EQUALITY):
             continue
         if isinstance(m, Logic) and m.op in _AND + _OR:
             stack.extend(m.children)
@@ -570,11 +600,8 @@ def _rate(model: _Model, reaction: Mapping) -> Program:
     function (as _Model.rate_program reads it), times its reactants where the
     reaction multiplies them in (the BNGL convention); ``()`` where it is no
     program."""
-    name = reaction["function_name"]
-    program = model.function_program(name)
-    if program is None:
-        tree = model.tree(name)
-        program = None if tree is None else model.rate_program(tree)
+    tree = model.tree(reaction["function_name"])
+    program = None if tree is None else model.rate_program(tree)
     if program is None:
         return ()
     if reaction.get("apply_species_factor"):
@@ -601,11 +628,13 @@ def pole_guards(core) -> list[PoleGuard]:
     for i, reaction in enumerate(reactions):
         todo: list[tuple[str, Conditions]] = [(reaction["function_name"], ())]
         seen: set[tuple[str, Conditions]] = set()
+        conditional = 0
         while todo:
             reached = todo.pop()
-            if reached in seen or len(seen) >= _MAX_REACHED:
+            if reached in seen or (reached[1] and conditional >= _MAX_REACHED):
                 continue
             seen.add(reached)
+            conditional += bool(reached[1])
             readers.setdefault(reached, []).append(i)
             name, under = reached
             if name not in bodies:
@@ -625,7 +654,7 @@ def pole_guards(core) -> list[PoleGuard]:
             if d is None or not _reads_state(d) or not _plain(d):
                 continue
             n = model.program(numerator)
-            if n is None or not _plain(n):
+            if n is None:
                 continue
             n = _gated(n, (*under, *more))
             if n is None:
