@@ -1581,6 +1581,13 @@ struct SteadyStateResult {
     // returned answer is the retry's, so solver_jacobian_source reads
     // "finite-difference" alongside this.
     bool solver_jacobian_retried = false;
+    // integrator_failed: whether the solve returned ended on a hard failure
+    // of the integrator (CVODE gave up: its step budget, its error or
+    // convergence test at the least step), as against one that ran to
+    // max_time and had not settled (issue #2441). What calls the closed-form
+    // Jacobian off above, reported: the Python layer makes its own second
+    // solve, at coarser absolute tolerances, on the same evidence.
+    bool integrator_failed = false;
     // linear_solver: which direct linear solver the CVODE march factored its
     // Newton matrix with (issue #128) — "klu" (sparse CSC), "dense" (the
     // built-in dense LU) or "lapack-dense" (the GH #84 BLAS factor). The

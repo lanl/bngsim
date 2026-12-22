@@ -2092,6 +2092,9 @@ class SteadyStateResultCore:
     def expression_values(self) -> list[float]:
         ...
     @property
+    def integrator_failed(self) -> bool:
+        ...
+    @property
     def linear_solver(self) -> str:
         ...
     @property

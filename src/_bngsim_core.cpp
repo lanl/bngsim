@@ -5539,6 +5539,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readonly("solver_jacobian_source", &bngsim::SteadyStateResult::solver_jacobian_source)
         .def_readonly("solver_jacobian_retried",
                       &bngsim::SteadyStateResult::solver_jacobian_retried)
+        // Issue #2441 — whether the solve returned ended on a hard failure of
+        // the integrator, not at max_time.
+        .def_readonly("integrator_failed", &bngsim::SteadyStateResult::integrator_failed)
         // Issue #128 — "klu" / "dense" / "lapack-dense" for the march's Newton
         // matrix; the only outward sign of the routing, which changes the cost
         // and not the answer.
