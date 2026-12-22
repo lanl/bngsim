@@ -110,6 +110,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     Step take_step(double target, double horizon, bool ladder, int &standing_still);
     std::optional<Root> root_on(const Step &step);
     std::optional<Root> root_on_the_rest(double root_tol);
+    void screened_to_the_end();
     Root root_at(double t, std::vector<RootHit> hits, double root_tol, const double *x);
     AdvanceResult deliver(Root root, double target);
     AdvanceResult stand_on(Root root);

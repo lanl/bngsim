@@ -3337,7 +3337,9 @@ class Simulator:
         path). Such a run reads every condition itself, so of the conditions
         that only evaluating them places (issue #904) it is handed the stops
         of those on literal time that read none of the Simulator's sensitivity
-        parameters: fixed times of the run, with no jump to make. Every chunk
+        parameters: fixed times of the run, with no jump to make. And, of those
+        an event trigger reads, stops a little past each change, which end a
+        step there so that the event is found as a root. Every chunk
         is asked about the whole set, so every chunk stops at the same times.
 
         Returns the conditions it read, for :meth:`_apply_state_switch_roots`
@@ -3419,9 +3421,11 @@ class Simulator:
             # (issue #714): a window narrower than a step lay wholly inside one,
             # unseen. The stop lands a little past the crossing; to the event
             # sensitivity jump the crossing is one more fixed one on its instant.
+            past = [stop for stop in periodic if stop.past_a_change]
+            periodic = [stop for stop in periodic if not stop.past_a_change]
+            floor = 1.0 if sensitivities else _PLAIN_INSTANT_FLOOR
             stops = merge_crossing_stops(
-                sorted([*crossings, *periodic, *knots], key=lambda stop: stop.time),
-                floor=1.0 if sensitivities else _PLAIN_INSTANT_FLOOR,
+                sorted([*crossings, *periodic, *knots], key=lambda stop: stop.time), floor=floor
             )
             # The stops on smooth bumps join after the instants something
             # switches at are counted (issue #1286). The probes below are handed
@@ -3431,11 +3435,16 @@ class Simulator:
             # switches, the one the event does not commute with lost, returned a
             # sensitivity in place of the #767 refusal. A bump on the instant of
             # a stop is that stop, which keeps the double its resolver chose.
+            # So do the stops past an event trigger's changes, on which nothing
+            # crosses either.
             switch_instants = len(stops)
+            if past:
+                stops = merge_crossing_stops(
+                    sorted([*stops, *past], key=lambda stop: stop.time), floor=floor
+                )
             if pulses:
                 from bngsim._smooth_pulses import apart_from
 
-                floor = 1.0 if sensitivities else _PLAIN_INSTANT_FLOOR
                 stops = merge_crossing_stops(
                     sorted([*stops, *apart_from(pulses, stops, floor)], key=lambda s: s.time),
                     floor=floor,

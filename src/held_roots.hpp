@@ -228,6 +228,19 @@ struct HeldRootRuntime {
         return false;
     }
 
+    // Whether a step that went from the root values `from` to `to` carried any
+    // switch surface further across, to the side that contradicts the branch
+    // held. A state too large for the step to move it stays where it was.
+    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to) const {
+        for (int j = 0; j < n_cvode_roots; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (decode_event_idx(j) < 0 && is_wrong_side(j, to[uj]) &&
+                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])))
+                return true;
+        }
+        return false;
+    }
+
     // Whether a sign-changing crossing of root slot `j` in direction `dir`
     // (+1: neg->pos, -1: pos->neg) leaves or visits a different branch value
     // (or fires/re-arms an event trigger).
@@ -371,6 +384,9 @@ bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
 void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
                                    const std::vector<double> &branches, double t, const double *x,
                                    const std::vector<RootHit> &hits);
+int held_branch_side(const HeldRoot &root, const std::vector<double> &branches);
+bool held_side_is_settled(int side, double speed_own, double speed_far, double speed_t, double band,
+                          double horizon);
 void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,

@@ -786,6 +786,12 @@ with or without sensitivities, because stepping over a discontinuity is not
 correct. It covers rate laws that switch on `time` and on a counter species.
 A counter is landed exactly on its threshold.
 
+An event trigger is covered too when it reads `time`, or a counter species that
+advances at a rate of 1. That includes a trigger with no formula for its times,
+such as `floor((time % 24)/6) >= 2`: the run ends a step just past each change
+of it, so the event fires whatever the output rows. A counter that advances at
+another rate gets no such stops, with or without sensitivities.
+
 A crossing that depends on the state, such as `time() >= 4*S`, cannot be
 placed before the run. Instead, each state comparison in a rate law's `if()`
 is a root the solver looks for in every run, and so is a comparison used as a

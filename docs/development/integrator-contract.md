@@ -149,6 +149,16 @@ time switch (and clock switch, D7)   t* = T(p), worked out from the expression  
 state switch                         g(x(t*), t*, p) = 0                         τ = −(g_p + g_x·s⁻) / ġ⁻
 ```
 
+An event whose trigger reads a switch, as `X > 1 + 0.8*w` reads `w`, can turn
+true because the switch flips and not because the state reaches a surface. Its
+`t*` and `τ` are then the switch's. It fires at the switch's crossing where the
+switch, as written, has flipped there (`time >= 5` at 5), and at the next double
+where it has not (`time > 5`). Where several switches flip at one instant and a
+column moves them apart, `τ` is that of the switch whose flip turns the trigger
+true; the column is refused where that switch differs with the direction the
+column moves them, or where the state reaches the trigger's surface at the same
+instant.
+
 With g oriented so that the state approaches from `g < 0`, `ġ⁻ > 0`, and the
 record says what kind of crossing it is:
 

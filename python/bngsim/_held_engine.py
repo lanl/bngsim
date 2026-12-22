@@ -310,8 +310,6 @@ class HeldEngine:
         self.source = model
         self.held = held
         self._n_events = int(core.n_events)
-        #: Whether an event has a delay, which can put a fire on any crossing.
-        self._delays = any(e["delay"] != 0.0 or e["delay_expr"] for e in core.events_as_written())
         self._event_ids: list[str] | None = None
         self._delayed: frozenset[int] | None = None
         self.schedule = _schedule_of(model, table)
@@ -334,6 +332,7 @@ class HeldEngine:
             self._any_event_moves_schedule,
             self._event_root_gp_for,
         ) = _build_roots(model._core, held, self.schedule, self._slots_of)
+        self._fires_anywhere = _fires_anywhere(self._event_meta, core.events_as_written())
         self._has_roots = bool(self._roots or self._dependents)
         # Only a crossing of a switch that reads a counter clock moves with
         # where the clock starts, so only then do a run's columns need the
@@ -575,18 +574,8 @@ class HeldEngine:
         if n == 0 and not self.schedule.pulses and not self._has_scheduled_events:
             return out
         live = self.held._live
-        ev = self.schedule.evaluate(
-            live,
-            t_start,
-            t_end,
-            t_ref=t_start,
-            state=y,
-            sens_params=columns,
-            include_non_rhs=True,
-            include_triggers=bool(self._n_events),
-            include_touches=True,
-            switch_ids=focus.switch_ids if focus is not None else None,
-        )
+        only = focus.switch_ids if focus is not None else None
+        ev = self._evaluate(live, y, t_start, t_end, t_start, columns, only)
         check()
         self._refuse_over_budget(ev, t_start, t_end)
         out.stops = [float(t) for t in ev.pulses]
@@ -689,8 +678,8 @@ class HeldEngine:
         changes: dict[float, list[tuple[int, float]]] = {}
         # An event at a crossing reads the switch as a row there reads it
         # (#2388), so the read is worked out at each crossing a trigger is
-        # on too, and at every crossing where a delay can put a fire on one.
-        rows = None if self._delays else self._rows
+        # on too, and at every crossing where an event may fire on any.
+        rows = None if self._fires_anywhere else self._rows
         no_rows = self._no_rows = []
         on_lines: Callable[[np.ndarray], np.ndarray] | None = None
         if ne and rows is not None:
@@ -740,7 +729,7 @@ class HeldEngine:
                     b, crossing = t_end, False
                 last = (lambda k=k, a=a: past(k, a)) if clocks and j > 0 and not crossing else None
                 values.append(
-                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
+                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, at, last)
                 )
             start_branches.append(values[0])
             at_start = probe(t_start, k) if rows is None or rows(t_start) else values[0]
@@ -783,7 +772,12 @@ class HeldEngine:
                     # with that column's τ NaN, which the run refuses.
                     changes.setdefault(t, []).append((k, values[j + 1]))
         out.branches = start_branches
-        out.start_row_flips = [HeldFlip(k, v, bool(self._in_rhs[k])) for k, v in start_reads]
+        start_taus: dict[int, list[float]] = {}
+        if start_reads and self._event_roots and (columns or n_ic) and not from_replan:
+            start_taus = self._start_taus(live, y, t_start, columns, n_ic, start)
+        out.start_row_flips = [
+            HeldFlip(k, v, bool(self._in_rhs[k]), start_taus.get(k, [])) for k, v in start_reads
+        ]
 
         # Build scheduled event stops (issue #2056).
         event_changes: dict[float, list[HeldEventStop]] = {}
@@ -824,7 +818,7 @@ class HeldEngine:
                     inside0 = [t_start + (b0 - t_start) * f for f in _READ_AT]
                     inside0 = [pt for pt in inside0 if t_start < pt < b0]
                     if inside0:
-                        first_val = probe(inside0[0], p_idx) > 0.5
+                        first_val = self._holds_on(ei, inside0, p_idx, probe, at, clocks)
                     elif not ts:
                         first_val = probe(t_end, p_idx) > 0.5
                     else:
@@ -878,46 +872,44 @@ class HeldEngine:
                     tau = _tau(ev_taus[ei].get(t)) if (columns or n_ic) else []
                     fires_after = False
                     if is_sched and p_idx >= 0:
-                        if is_touch:
+                        b, b_cross = t_end, False
+                        if j + 1 < len(ts) or bound is not None:
+                            b, b_cross = (ts[j + 1] if j + 1 < len(ts) else bound), True
+                        elif t == t_end:
+                            b = beyond_ev.get(ei, math.nextafter(t_end, math.inf))
+                            b_cross = b > t_end
+                        if (
+                            clocks
+                            and not b_cross
+                            and (
+                                _same_instant(t, t_end) or _within_clock_rounding(at(t), at(t_end))
+                            )
+                        ):
+                            b = self._after_end_events(live, y, t_start, t_end, [ei], line_of).get(
+                                ei, math.nextafter(t_end, math.inf)
+                            )
+                            b_cross = True
+                        before = prev_val
+                        inside = [t + (b - t) * f for f in _READ_AT]
+                        inside = [pt for pt in inside if t < pt < b]
+                        if inside:
+                            fires_after = self._holds_on(ei, inside, p_idx, probe, at, clocks)
+                        elif not b_cross:
+                            fires_after = probe(b, p_idx) > 0.5
+                        elif is_touch:
+                            fires_after = before
+                        elif not is_strict:
                             fires_after = probe(t, p_idx) > 0.5
                         else:
-                            if j + 1 < len(ts):
-                                b = ts[j + 1]
-                                b_cross = True
-                            elif bound is not None:
-                                b = bound
-                                b_cross = True
-                            elif t == t_end:
-                                b = beyond_ev.get(ei, math.nextafter(t_end, math.inf))
-                                b_cross = b > t_end
-                            else:
-                                b = t_end
-                                b_cross = False
-                            if (
-                                clocks
-                                and not b_cross
-                                and (
-                                    _same_instant(t, t_end)
-                                    or _within_clock_rounding(at(t), at(t_end))
-                                )
-                            ):
-                                far = self._after_end_events(
-                                    live, y, t_start, t_end, [ei], line_of
-                                ).get(ei, math.nextafter(t_end, math.inf))
-                                b = far
-                                b_cross = True
-                            inside = [t + (b - t) * f for f in _READ_AT]
-                            inside = [pt for pt in inside if t < pt < b]
-                            if inside:
-                                fires_after = probe(inside[0], p_idx) > 0.5
-                            elif not b_cross:
-                                fires_after = probe(b, p_idx) > 0.5
-                            elif not is_strict:
-                                fires_after = probe(t, p_idx) > 0.5
-                            else:
-                                fires_after = not prev_val
-                            before = prev_val
-                            prev_val = fires_after
+                            fires_after = not before
+                        prev_val = fires_after
+                        at_val = probe(t, p_idx) > 0.5
+                        # An equality's crossing is no touch where the trigger stays as it
+                        # turns there: `min(time, 3) == 3` holds from 3 on.
+                        is_touch = is_touch and fires_after == before
+                        if is_touch:
+                            fires_after = at_val
+                        else:
                             # The trigger at the crossing itself can differ from
                             # the open interval after it: `time > 5` is false at
                             # 5 and fires just after it, so the row at 5 is
@@ -929,7 +921,6 @@ class HeldEngine:
                             # where a replan starts is the crossing the run has
                             # just taken, seen again from the integrated clock:
                             # it keeps its one stop.
-                            at_val = probe(t, p_idx) > 0.5
                             echo = clocks and _within_clock_rounding(at(t), at(t_start))
                             if at_val != fires_after and not echo:
                                 at_stop = HeldEventStop(ei, False, is_strict, False, at_val, tau)
@@ -985,7 +976,7 @@ class HeldEngine:
                         if (
                             t_after <= t_end
                             and (j + 1 >= len(ts) or t_after < ts[j + 1])
-                            and probe(t_after, p_idx) > 0.5
+                            and prev_val
                         ):
                             after_stop = HeldEventStop(
                                 ei,
@@ -1198,7 +1189,7 @@ class HeldEngine:
                 continue
             b = first.get(k)
             out[k] = self._value_on(
-                k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
+                k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe, at
             )
             if row_reads is not None and (
                 self._n_events or self._rows is None or self._rows(t_start)
@@ -1533,6 +1524,37 @@ class HeldEngine:
                 details={"parameters": params, "t": t_start},
             )
 
+    def _evaluate(self, live, y, t_from, t_to, t_ref, columns, switch_ids=None):
+        """The crossings on ``(t_from, t_to]`` from the state ``y`` at ``t_ref``,
+        with their derivatives in ``columns``."""
+        return self.schedule.evaluate(
+            live,
+            t_from,
+            t_to,
+            t_ref=t_ref,
+            state=y,
+            sens_params=columns,
+            include_non_rhs=True,
+            include_triggers=bool(self._n_events),
+            include_touches=True,
+            switch_ids=switch_ids,
+        )
+
+    def _crossings_at_start(self, live, y, t_start, columns) -> list:
+        """The crossings on the start itself, which a plan does not list."""
+        before = math.nextafter(t_start, -math.inf)
+        ev = self._evaluate(live, y, before, t_start, t_start, columns)
+        return [c for c in ev.crossings if float(c.time) == t_start]
+
+    def _start_taus(self, live, y, t_start, columns, n_ic, start) -> dict[int, list[float]]:
+        """The τ of each slot's crossing on the start itself, for an event that
+        reads the slot and so fires just past it."""
+        found: dict[int, list[tuple[float, ...]]] = {}
+        for c in self._crossings_at_start(live, y, t_start, columns):
+            for k in self._slots_of.get(c.switch_id, ()):
+                found.setdefault(k, []).append(_crossing_tau(c, columns, n_ic, start))
+        return {k: _tau(rates) for k, rates in found.items()}
+
     def _replan_start_tau(
         self, live, y, t_start, ei, columns, n_ic, start, *, from_replan=False
     ) -> list[float]:
@@ -1544,23 +1566,12 @@ class HeldEngine:
         own_ids = frozenset(sid for sid, eis in self._switch_to_events.items() if ei in eis)
         if not own_ids:
             return []
-        ev = self.schedule.evaluate(
-            live,
-            math.nextafter(t_start, -math.inf),
-            t_start,
-            t_ref=t_start,
-            state=y,
-            sens_params=columns,
-            include_non_rhs=True,
-            include_triggers=True,
-            include_touches=True,
-        )
         own: list[tuple[float, ...]] = []
         others: list[tuple[float, ...]] = []
-        for c in ev.crossings:
-            if float(c.time) != t_start:
-                continue
+        met: list[tuple[float, ...]] = []
+        for c in self._crossings_at_start(live, y, t_start, columns):
             rate = _crossing_tau(c, columns, n_ic, start)
+            met.append(rate)
             if c.switch_id in own_ids:
                 own.append(rate)
             elif not from_replan or c.switch_id in self._switch_to_events:
@@ -1571,9 +1582,11 @@ class HeldEngine:
                 # starting a fresh run, `last_sched_any` is empty so switches
                 # at `t_start` must stay in `others`.
                 others.append(rate)
-        if not own:
-            return []
         n_cols = len(columns) + n_ic
+        if not own:
+            # It turned with no crossing of its own, as `max(0, time - P) > 0`
+            # does at P: with the switches that cross there.
+            return _tau(met) if met else [math.nan] * n_cols
         full = list(_tau(own)) or [0.0] * n_cols
         for j in range(n_cols):
             if any(not _same(o[j], full[j]) for o in others):
@@ -1800,7 +1813,7 @@ class HeldEngine:
         res.instants = list(instants)
         res.stops = list(plan_new.stops)
 
-    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
+    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, at, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
         slot's probe inside the piece, never on a crossing nor on the run's end.
@@ -1820,16 +1833,20 @@ class HeldEngine:
         from 30 + 3 ulps, crossing 40 a few ulps before t = 10), or both on the
         side before it (from 30 + 1 ulp, where both read 40). The slot holds
         one value until its next crossing after the end, and is read over that
-        span instead."""
+        span instead. A narrow piece elsewhere, as from an event's fire on the
+        crossing to that crossing worked out again from the clock just after it,
+        is one with no double inside where the two reads differ."""
         if past is not None:
             far = past()
             if far is not None:
-                return self._value_on(k, a, far, True, j, values, touches, own, probe)
+                return self._value_on(k, a, far, True, j, values, touches, own, probe, at)
         inside = [a + (b - a) * f for f in _READ_AT]
         inside = [t for t in inside if a < t < b]
         if inside:
             got = [probe(t, k) for t in inside]
-            if not _same(got[0], got[-1]):
+            if _same(got[0], got[-1]):
+                return got[0]
+            if not _within_clock_rounding(at(inside[0]), at(inside[-1])):
                 sw = self.held.table[self.slots[k].switch]
                 raise _refuse(
                     "held.not_supported",
@@ -1840,7 +1857,6 @@ class HeldEngine:
                     switch=sw.id,
                     owner=sw.owner,
                 )
-            return got[0]
         if not crossing:
             # No double inside (a, b], and b is the run's end, not one of the
             # slot's crossings: the slot holds its value there.
@@ -1855,6 +1871,10 @@ class HeldEngine:
                 return values[j - 1]
             if self._two_state[k]:
                 return 1.0 - values[j - 1] if values[j - 1] in (0.0, 1.0) else values[j - 1]
+        elif self._two_state[k]:
+            # A switch its expression holds crosses here, and where that turns
+            # this one is a crossing of its own too: it keeps its side.
+            return values[j - 1]
         sw = self.held.table[self.slots[k].switch]
         why = (
             "the switch takes more than two values"
@@ -1867,6 +1887,27 @@ class HeldEngine:
             f"{sw.where} {sw.owner!r}) takes between its crossings at t = {a!r} and "
             f"t = {b!r}: they are a double apart, and {why}.",
             switch=sw.id,
+        )
+
+    def _holds_on(self, ei, inside, p_idx, probe, at, clocks) -> bool:
+        """Whether line ``ei``'s trigger holds between two of its crossings, read at the
+        points ``inside`` as :meth:`_value_on` reads a slot: they disagree where the
+        schedule missed a crossing, and the event would fire at the wrong time. Points a
+        counter clock's rounding apart can sit on either side of the crossing just taken."""
+        first, last = (probe(t, p_idx) > 0.5 for t in (inside[0], inside[-1]))
+        if first == last or (clocks and _within_clock_rounding(at(inside[0]), at(inside[-1]))):
+            return first
+        whose = (
+            f"event {self._event_label(ei)!r}'s trigger"
+            if ei < self._n_events
+            else "an event trigger a rate law reads"
+        )
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' cannot place every crossing of {whose}: it is "
+            f"{'true' if first else 'false'} at t = {inside[0]!r} and "
+            f"{'true' if last else 'false'} at t = {inside[-1]!r}, with no crossing between them "
+            f"in the schedule. Leave switches out.",
         )
 
     def _next_after_end(self, live, y, t_start, t_end, times) -> list[float]:
@@ -2280,6 +2321,14 @@ def _schedule_of(model: Model, table):
     from ._crossing_schedule import crossing_schedule
 
     return crossing_schedule(model, table=table)
+
+
+def _fires_anywhere(metas, events) -> bool:
+    """Whether an event may fire at any crossing: one with a delay, or one the
+    run locates, whose trigger may read the switch that crosses."""
+    return any(not meta.is_scheduled for meta in metas) or any(
+        e["delay"] != 0.0 or e["delay_expr"] for e in events
+    )
 
 
 def _build_roots(core, held, schedule, slots_of):
@@ -3215,12 +3264,12 @@ def _build_roots(core, held, schedule, slots_of):
                 else []
             )
             moves_sched = bool(em is not None and (em.clocks or em.switches or em.pulses))
-            if moves_sched:
-                any_event_moves = True
+            any_event_moves = any_event_moves or moves_sched
             meta = HeldEventMeta()
             meta.moves_schedule = moves_sched
             meta.is_scheduled = not needs_root
             meta.moved_slots = moved_slots
+            meta.clocks = sorted(frozenset().union(*(s.clocks for s in sws)))
             event_meta.append(meta)
 
     gp_ev_cache: dict[tuple[int, str], tuple[str | None, bool, bool]] = {}
