@@ -289,10 +289,13 @@ Current carry topics:
   which upstream's shim lacks, `rint()` (GH #771), literals read with the
   locale-independent strtod and a subnormal literal respelled (GH #1013,
   #1235), a bracket right after a call refused with the host's message
-  (GH #1415), and ExprTk's loops, `switch` and `return` turned off through the
+  (GH #1415), ExprTk's loops, `switch` and `return` turned off through the
   host's `disable_non_bngl_control_structures()`, as in the host's parsers
   (GH #1489: ExprTk `1e4a80b` frees a `break` or `continue` used as an operand
-  in a loop body twice). Since v2.0.1 upstream's shim has its own copies of most of these
+  in a loop body twice), and the statements ExprTk has no setting for (a `~`
+  block, a `[*]` multi-switch, `var`, an assignment, `null`, `assert`, the
+  statement form of `if`) refused where the host's `statement_form()` names one
+  in the text (GH #2338). Since v2.0.1 upstream's shim has its own copies of most of these
   (`6347f13`, `5a84aa3`, `1a40608`); the carry replaces them with the host's.
   Upstream's check that the expression compiles in brackets as one statement
   (`9e41755`, RuleWorld/nfsim#155) stays, after the host's checks: it also

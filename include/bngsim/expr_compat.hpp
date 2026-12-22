@@ -118,8 +118,8 @@ std::string compute_registration_name(const std::string &name);
 // inside a loop body twice (`while (1 < 0) { -break }` aborts the process,
 // issue #1489); with loops off, no break or continue node is ever built, since
 // one outside a loop is refused as it was. ExprTk has no setting for its `[*]`
-// multi-switch or its `~` statement blocks, so those still compile here; neither
-// builds a loop. Every ExprTk parser bngsim builds,
+// multi-switch or its `~` statement blocks; statement_form() below names those in
+// a text, for the caller to refuse. Every ExprTk parser bngsim builds,
 // the host's and the vendored NFsim shim's, goes through this. A template, so
 // this header still need not include exprtk.hpp: `Parser` is exprtk::parser<T>.
 template <class Parser> void disable_non_bngl_control_structures(Parser &parser) {
@@ -131,6 +131,41 @@ template <class Parser> void disable_non_bngl_control_structures(Parser &parser)
         .disable_control_structure(settings_t::e_ctrl_switch)
         .disable_control_structure(settings_t::e_ctrl_return);
 }
+
+// What in `expr` is one of ExprTk's statements and no part of a BNGL expression,
+// named for an error ("ExprTk's variable declaration"), or "" where there is
+// none. ExprTk compiles all of these, and has no setting that turns them off
+// for one text and leaves them on for the host's own programs (the shared groups
+// of a state switch's residual are `var` declarations):
+//
+//   - an assignment (`:=`, `+=`, `-=`, `*=`, `/=`, `%=`) or a swap (`<=>`,
+//     `swap`): `k := 5` wrote 5 into the model's parameter k at every evaluation;
+//   - a statement separator `;`, a `~` block (`~{1; 2}`, `~(1, 2)`) or a `[*]`
+//     multi-switch, each of which keeps one statement's value of several;
+//   - a `var` or `const` declaration: `~{var v[4] := {1, 2, 3, 4}; v[n - 6]}`
+//     read outside the vector, since no parser here registers a vector access
+//     check;
+//   - `null` and `assert`, which read NaN;
+//   - a special function, `$f00(x, y, z)` and its like, and a shift called as
+//     a function, `shl(x, n)` or `shr(x, n)`: no statements, but ExprTk's
+//     alone, and named here with them;
+//   - the statement form of if, `if (c) x; else y;` or `if (c) x`. BNGL's if()
+//     is the call with three arguments, which is not named here.
+//
+// The text is read with ExprTk's own lexer and its operator joiners, as its
+// parser reads it: a comment is no part of it, `k : = 5` is the assignment, and
+// `[ * ]` the multi-switch. Give it the text ExprTk is to compile, after the
+// reserved-name remap, so that a model's own `var` or `null` (by then `r_var`,
+// `r_null`) is not named. Text ExprTk's lexer refuses reads "": the compile
+// reports that. Under Python bngsim's expression printer refuses every one of
+// these before ExprTk sees a text; this is for the texts the printer does not
+// read first, a BioNetGen XML function in NFsim's shim and any text when bngsim
+// runs without Python.
+std::string statement_form(const std::string &expr);
+
+// The error for an expression `expr` (as written) in which statement_form()
+// named `form`.
+std::string statement_form_error(const std::string &expr, const std::string &form);
 
 } // namespace expr_compat
 } // namespace bngsim
