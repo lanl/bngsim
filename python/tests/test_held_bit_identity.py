@@ -1,0 +1,362 @@
+"""The tool that says whether a change moved a held run must not miss one (#2428).
+
+The held engine's clean-up moves code and may not move a number. What shows that is
+``parity_checks/held_engine/bit_identity.py``: it records what every held run gives, to
+the last bit, in two checkouts, and compares the records. A recorder that wrote down too
+little, or a comparison that looked past a difference, would call any change clean, so
+these tests make small differences of each kind and check that each is seen.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_root import bngsim_source_root  # noqa: E402
+
+_ROOT = bngsim_source_root()
+_TOOL = _ROOT / "parity_checks" / "held_engine" if _ROOT else None
+if _TOOL is None or not (_TOOL / "bit_identity.py").is_file():
+    pytest.skip("parity_checks/held_engine is not in this checkout", allow_module_level=True)
+sys.path.insert(0, str(_TOOL))
+
+import bit_identity as B  # noqa: E402
+import bngsim  # noqa: E402
+import held_recorder as R  # noqa: E402
+
+#: A dose window in time and a switch on the state, so a plan has instants and roots.
+SWITCHES = """model m
+  species A, B, C; A = 1; B = 0; C = 0
+  k = 0.7; on = 1; thr = 0.4
+  J1: -> A; 2*piecewise(1, time >= on && time < on + 1, 0)
+  J2: A -> B; k*A
+  J3: B -> ; k*B
+  J4: -> C; piecewise(1, B > thr, 0.1)
+end"""
+
+#: An event on the state that restarts the clock a rate reads, so each fire replans.
+EVENTS = """model m
+  species X; X = 1; T0 = 0
+  J: -> X; piecewise(1, time < T0 + 1, 0.5)
+  E: at X >= 3: X = 1, T0 = time
+end"""
+
+
+@pytest.fixture
+def record(tmp_path):
+    """Records what ``runs()`` does into a folder, and reads it back."""
+    made = []
+
+    def make(runs, arrays=False) -> dict:
+        folder = tmp_path / f"record{len(made)}"
+        made.append(folder)
+        R._runs.clear()
+        recorder = R.install(folder, arrays)
+        try:
+            runs()
+        finally:
+            recorder.close()
+            R.label("?")
+        build = {"checkout": "here", "commit": str(len(made)), "core": ""}
+        (folder / "about.json").write_text(json.dumps(build))
+        make.folder = folder
+        return B.read_record(folder)
+
+    return make
+
+
+def _switches(columns=(), **params):
+    """A run of the first model, with ``params`` set on the model: Antimony would round
+    them to 15 digits."""
+
+    def go():
+        R.label("switches")
+        model = bngsim.Model.from_antimony_string(SWITCHES)
+        for name, value in params.items():
+            model.set_param(name, value)
+        sim = bngsim.Simulator(model, switches="held", sensitivity_params=list(columns))
+        sim.run(t_span=(0.0, 6.0), n_points=13)
+
+    return go
+
+
+def _events():
+    def go():
+        R.label("events")
+        model = bngsim.Model.from_antimony_string(EVENTS)
+        bngsim.Simulator(model, switches="held").run(t_span=(0.0, 9.0), n_points=19)
+
+    return go
+
+
+def _differ(a: dict, b: dict, ignore=()) -> list[str]:
+    c = B.compare(a, b, ignore)
+    assert not (c.missing or c.extra or c.new)
+    return sorted({f for fields in c.differ.values() for f in fields})
+
+
+# ── What a record holds ──────────────────────────────────────────────────────
+
+
+def test_a_run_and_its_repeat_are_the_same(record):
+    def both():
+        _switches()()
+        _switches(columns=("k", "on"))()
+        _events()()
+
+    a, b = record(both), record(both)
+    c = B.compare(a, b)
+    assert (c.ok, c.same) == (True, 3)
+    assert set(a) == {("switches", 0), ("switches", 1), ("events", 0)}
+    assert a["switches", 0]["columns"] == 0 and a["switches", 1]["columns"] == 2
+    assert a["events", 0]["replans"] > 1 and a["events", 0]["told"]
+    # The parts a plan and a result are made of, each with a digest of its own.
+    assert {"stops", "branches", "roots.gx", "instants.t"} <= set(a["switches", 0]["plan"])
+    result = set(a["switches", 0]["result"])
+    assert {"time", "species_data", "sensitivity_data", "solver_stats.n_steps"} <= result
+
+
+def test_a_rate_one_bit_larger_is_seen_in_what_the_run_gave(record):
+    a, b = record(_switches()), record(_switches(k=math.nextafter(0.7, 1)))
+    fields = _differ(a, b)
+    assert {"result.species_data", "state"} <= set(fields)
+    assert not any(f.startswith("plan") for f in fields)  # the switches are where they were
+
+
+def test_columns_one_bit_apart_are_seen(record):
+    a = record(_switches(columns=("k",)))
+    b = record(_switches(k=math.nextafter(0.7, 1), columns=("k",)))
+    assert "result.sensitivity_data" in _differ(a, b)
+
+
+def test_a_plan_one_bit_apart_is_seen_by_its_part(record):
+    a, b = record(_switches()), record(_switches(on=math.nextafter(1.0, 2)))
+    assert "plan.instants.t" in _differ(a, b)
+
+
+def test_a_replan_that_gives_something_else_is_seen(record, monkeypatch):
+    from bngsim._held_engine import HeldEngine
+
+    a = record(_events())
+    reschedule = HeldEngine._reschedule
+
+    def nudged(self, *args, **kwargs):
+        res = reschedule(self, *args, **kwargs)
+        res.stops = [*res.stops, math.nextafter(9.0, 0)]
+        return res
+
+    monkeypatch.setattr(HeldEngine, "_reschedule", nudged)
+    assert "told.stops" in _differ(a, record(_events()))
+
+
+def test_a_refusal_is_recorded_with_its_words(record, monkeypatch):
+    from bngsim._held_engine import HeldEngine
+
+    a = record(_switches())
+
+    def refused(words):
+        def plan(self, *args, **kwargs):
+            raise bngsim.NotSupportedError(f"{R.ROOT}/m.net: {words}", code="held.slide")
+
+        monkeypatch.setattr(HeldEngine, "plan", plan)
+        with pytest.raises(bngsim.NotSupportedError):
+            _switches()()
+
+    b = record(lambda: refused("it slides"))
+    raised = b["switches", 0]["raised"]
+    assert raised["type"] == "NotSupportedError" and raised["code"] == "held.slide"
+    assert raised["message"].startswith("<checkout>/m.net")  # the same in every checkout
+    assert _differ(b, record(lambda: refused("it slides"))) == []
+    assert _differ(b, record(lambda: refused("it slid"))) == ["raised.message"]
+    # A run that returned and now refuses, and the other way round.
+    assert "raised.code" in _differ(a, b) and "raised.code" in _differ(b, a)
+
+
+def test_a_recorder_that_is_closed_leaves_the_engine_as_it_was(tmp_path):
+    from bngsim._held_engine import HeldEngine
+
+    before = HeldEngine.run_core
+    recorder = R.install(tmp_path)
+    assert HeldEngine.run_core is not before
+    recorder.close()
+    assert HeldEngine.run_core is before
+
+
+def test_a_value_the_digest_does_not_know_is_an_error():
+    """Rather than a digest of its address, or of nothing."""
+    with pytest.raises(TypeError, match="no digest"):
+        R.digest([object()])
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (1.0, math.nextafter(1.0, 2)),
+        (0.0, -0.0),
+        (1, 1.0),
+        (1, True),
+        ("1", 1),
+        ([1, 2], [2, 1]),
+        ([[1], 2], [[1, 2]]),
+        ({"a": 1}, {"a": 2}),
+        (np.zeros((2, 3)), np.zeros((3, 2))),
+        (np.zeros(2), np.zeros(2, dtype=np.float32)),
+        (None, []),
+    ],
+)
+def test_two_values_that_differ_have_two_digests(a, b):
+    assert R.digest(a) != R.digest(b)
+    assert R.digest(a) == R.digest(a)
+
+
+# ── Comparing two records ────────────────────────────────────────────────────
+
+
+def _record(**runs) -> dict:
+    return {
+        (who, n): {"who": who, "n": n, **row}
+        for who, rows in runs.items()
+        for n, row in enumerate(rows)
+    }
+
+
+def _gave(x="1", plan="p", **more) -> dict:
+    return {"result": {"x": x}, "plan": {"stops": plan, "roots.gp": "g"}, **more}
+
+
+def test_a_run_that_is_gone_or_extra_is_a_difference():
+    a = _record(m=[_gave(), _gave()], other=[_gave()])
+    gone = B.compare(a, _record(m=[_gave()], other=[_gave()]))
+    assert (gone.ok, gone.missing) == (False, [("m", 1)])
+    extra = B.compare(a, _record(m=[_gave()] * 3, other=[_gave()]))
+    assert (extra.ok, extra.extra) == (False, [("m", 2)])
+
+
+def test_a_test_or_model_that_only_the_second_record_has_is_no_difference():
+    c = B.compare(_record(m=[_gave()]), _record(m=[_gave()], new=[_gave()]))
+    assert (c.ok, c.new, c.extra) == (True, [("new", 0)], [])
+
+
+def test_the_order_of_the_runs_does_not_matter():
+    a = _record(m=[_gave("1")], other=[_gave("2")])
+    assert B.compare(a, dict(reversed(a.items()))).ok
+
+
+def test_nothing_the_same_is_not_a_pass():
+    assert not B.compare({}, {}).ok
+
+
+def test_only_the_field_that_is_named_is_left_out():
+    a, b = _record(m=[_gave()]), _record(m=[_gave(plan="q")])
+    assert B.compare(a, b).differ == {("m", 0): ["plan.stops"]}
+    assert B.compare(a, b, ["plan.stops"]).ok and B.compare(a, b, ["plan"]).ok
+    assert not B.compare(a, b, ["plan.roots", "plan.stop", "pla"]).ok
+
+
+def test_a_field_only_one_record_has_is_a_difference():
+    b = _record(m=[_gave()])
+    b["m", 0]["plan"]["roots.new"] = "d"
+    assert B.compare(_record(m=[_gave()]), b).differ == {("m", 0): ["plan.roots.new"]}
+
+
+def test_a_run_out_of_time_on_one_side_only_is_a_difference():
+    late = {"raised": {"code": "run.timeout", "type": "SimulationTimeout"}}
+    c = B.compare(_record(m=[late, _gave()]), _record(m=[late, _gave()]))
+    assert (c.ok, c.timed_out) == (True, [("m", 0)])
+    assert not B.compare(_record(m=[late, _gave()]), _record(m=[_gave(), _gave()])).ok
+
+
+def test_not_a_number_is_equal_to_itself_in_a_record(tmp_path):
+    line = json.dumps({"who": "m", "n": 0, "result": {"spacing": math.nan}})
+    (tmp_path / "a.jsonl").write_text(line + "\n")
+    a = B.read_record(tmp_path)
+    assert B.compare(a, B.read_record(tmp_path)).ok
+
+
+def test_a_run_that_is_there_twice_and_an_empty_record_are_errors(tmp_path):
+    with pytest.raises(SystemExit, match="holds no record"):
+        B.read_record(tmp_path)
+    line = json.dumps({"who": "m", "n": 0}) + "\n"
+    (tmp_path / "a.jsonl").write_text(line)
+    (tmp_path / "b.jsonl").write_text(line)
+    with pytest.raises(SystemExit, match="is there twice"):
+        B.read_record(tmp_path)
+
+
+def test_the_gap_between_two_arrays():
+    x = np.array([[1.0, 1e-9], [100.0, 2e-9]])
+    y = x.copy()
+    assert B.gaps({"x": x}, {"x": y}) == {}
+    y[0, 0] += 1e-3
+    assert B.gaps({"x": x}, {"x": y}) == {"x": pytest.approx(1e-5)}  # of the column's 100
+    y[1, 1] = 4e-9
+    assert B.gaps({"x": x}, {"x": y}) == {"x": pytest.approx(0.5)}  # of the other's 4e-9
+    y[0, 0] = math.nan
+    assert B.gaps({"x": x}, {"x": y}) == {"x": math.inf}
+    assert B.gaps({"x": x}, {"x": x[:1]}) == {"x": math.inf}
+    assert B.gaps({"x": x}, {}) == {"x": math.inf}
+
+
+# ── The command ──────────────────────────────────────────────────────────────
+
+
+def test_the_report_says_what_moved_and_by_how_much(record, capsys):
+    record(_switches(), arrays=True)
+    before = record.folder
+    record(_switches(), arrays=True)
+    same = record.folder
+    record(_switches(k=0.7 + 1e-6), arrays=True)
+    moved = record.folder
+    assert B.main(["compare", str(before), str(same)]) == 0
+    assert "1 of 1 are the same to the last bit" in capsys.readouterr().out
+    assert B.main(["compare", str(before), str(moved)]) == 1
+    out = capsys.readouterr().out
+    assert "1 gave something else" in out and "differ in result.species_data" in out
+    gap = float(out.split("as a share of the quantity's largest value:\n")[1].split()[0])
+    assert 1e-8 < gap < 1e-4
+
+
+def test_a_folder_of_models_is_recorded_model_by_model(tmp_path, capsys):
+    """Through the command and its worker processes, plain and with columns. A model that
+    kills its process costs itself alone."""
+    models = tmp_path / "models"
+    models.mkdir()
+    net = (_ROOT / "tests" / "data" / "hill_rewrite.net").read_text(encoding="utf-8")
+    (models / "a.net").write_text(net)
+    (models / "bad.net").write_text("begin parameters\n")
+    out = tmp_path / "out"
+    assert B.main(["record", str(out), "--net", str(models), "--workers", "2"]) == 0
+    assert "2 held runs" in capsys.readouterr().out
+    runs = B.read_record(out)
+    assert runs[f"corpus::{models}/a.net|plain", 0]["columns"] == 0
+    assert runs[f"corpus::{models}/a.net|columns", 0]["columns"] == 6
+    assert runs[f"corpus::{models}/a.net", "job"]["ended"] == {"plain": "ran", "columns": "ran"}
+    assert "ModelError" in runs[f"corpus::{models}/bad.net", "job"]["ended"]["plain"]
+    with pytest.raises(SystemExit, match="not empty"):
+        B.main(["record", str(out), "--net", str(models)])
+
+
+def test_a_lost_job_costs_itself_alone(tmp_path):
+    """One that takes too long, or whose process dies, is a line of the record."""
+    died, slow = "__import__('os')._exit(3)", "__import__('time').sleep(600)"
+    jobs = [("1 + 1",), (died,), (slow,), ("2 + 2",), ("3 + 3",), ("1 / 0",)]
+    lost = B._run_jobs(jobs, tmp_path, workers=2, limit=3.0, run=eval)
+    ended = {r["who"]: r["ended"] for r in lost}
+    assert ended == {died: {"lost": "its process died"}, slow: {"lost": "took over 3 s"}}
+    runs = B.read_record(tmp_path)
+    assert len(runs) == len(jobs)
+    assert [runs[f"{k} + {k}", "job"]["ended"] for k in (1, 2, 3)] == [2, 4, 6]
+    assert "ZeroDivisionError" in runs["1 / 0", "job"]["ended"]["error"]
+
+
+def test_the_command_records_the_files_that_use_the_held_engine():
+    files = B.held_test_files()
+    assert "python/tests/test_held_events.py" in files and len(files) > 10
+    assert all((_ROOT / f).is_file() for f in files)
+    assert "python/tests/test_held_bit_identity.py" not in files
