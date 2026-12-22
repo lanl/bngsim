@@ -1659,7 +1659,9 @@ struct SteadyStateResult {
     //   does, up to ten steps, and this is the move at the last. The move is
     //   the correction the column in hand needs there, its own rounding
     //   included; where that is what moved it, and not the state, the column
-    //   is refined where it is (issue #2434).
+    //   is refined where it is (issue #2434), and this is what the last pass
+    //   of that moved it by. It is no less than what the column leaves of the
+    //   equations it solves, against their terms.
     // sens_root_state_shift: the largest move of a species under that step,
     //   over its scale, and sens_root_state_species the species (0-based). A
     //   state that moves is stepped on as one whose columns move is.

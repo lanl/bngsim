@@ -154,6 +154,15 @@ def test_columns_with_no_error_are_the_solvers_own(tmp_path):
     assert out.sens_root_column_shift < 1e-12 and out.sens_root_hold_shift < 1e-9
 
 
+def _blocks(rows) -> str:
+    return "".join(
+        f"begin {name}\n"
+        + "".join(f"    {i} {row}\n" for i, row in enumerate(lines, 1))
+        + f"end {name}\n"
+        for name, lines in rows.items()
+    )
+
+
 # ── A trace member of an abundant pool ──────────────────────────────────────
 
 POOL_PARAMS = ["n", "e", "d", "a", "b", "k", "h"]
@@ -182,12 +191,7 @@ def _pool_net(values, order, *, sink: bool = False) -> str:
         "species": [f"{name}() {start.get(name, 0)}" for name in species],
         "reactions": reactions,
     }
-    return "".join(
-        f"begin {name}\n"
-        + "".join(f"    {i} {row}\n" for i, row in enumerate(of, 1))
-        + f"end {name}\n"
-        for name, of in rows.items()
-    )
+    return _blocks(rows)
 
 
 def _pool_exact(values):
@@ -256,3 +260,47 @@ def test_a_pool_with_no_trace_member_keeps_its_law(tmp_path):
         sensitivity_params=POOL_PARAMS, tol=1e-13
     )
     assert _pool_off(out, ORDERS[0], values) < 1e-9
+
+
+# ── Beyond what refinement reaches ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("kr3", "order"),
+    [(0.12499939568026926, (2, 3, 1, 0, 4)), (20.0, (1, 0, 4, 3, 2))],
+    ids=["kr3=0.125", "kr3=20"],
+)
+def test_a_column_no_pass_can_correct_is_refused(tmp_path, kr3, order):
+    """X0 <-> X1 <-> X2 <-> X3 <-> X4 with X0 at 1e-34 of the pool. A pass of
+    refinement leaves 1e-32 of the abundant entries in every other, the same at
+    each pass, so that none moves dX0/dT0 from -2.1e-35, where it is 6.6e-36.
+    Its equation is not met, and says so."""
+    pairs = [
+        (4.46430611104423, 5.3e-12),
+        (0.18096012040942022, 4e-22),
+        (5.092408272508035, 2.784565903356776),
+        (27.020485001384806, kr3),
+    ]
+    at = {i: k for k, i in enumerate(order, 1)}
+    rows = {
+        "parameters": ["T0 11.657548180884424"]
+        + [
+            f"k{way}{i} {v!r}" for i, p in enumerate(pairs) for way, v in zip("fr", p, strict=True)
+        ],
+        "species": [f"X{i}() {'T0' if i == 0 else 0}" for i in order],
+        "reactions": [
+            row
+            for i in range(4)
+            for row in (f"{at[i]} {at[i + 1]} kf{i}", f"{at[i + 1]} {at[i]} kr{i}")
+        ],
+    }
+    sim = _simulator(tmp_path, _blocks(rows))
+    with pytest.raises(bngsim.SimulationError, match="does not return dY_ss/dp"):
+        sim.steady_state(sensitivity_params=["T0", "kf0", "kr0"], tol=1e-13)
+
+
+def test_a_column_of_zeros_stays_one(tmp_path):
+    """No column but P's reads h, and one that had no error is not touched."""
+    values = CASES["returned wrong"]
+    out = _simulator(tmp_path, _net(values)).steady_state(sensitivity_params=PARAMS, tol=1e-13)
+    assert np.all(np.asarray(out.sensitivity)[:2, PARAMS.index("h")] == 0.0)
