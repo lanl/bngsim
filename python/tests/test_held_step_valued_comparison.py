@@ -100,6 +100,49 @@ def test_a_flag_on_a_count_of_periods(step, comparison, use):
     )
 
 
+@pytest.mark.parametrize("use", [_EVENT, _RATE], ids=["event", "rate"])
+@pytest.mark.parametrize(
+    "value, comparison",
+    [
+        ("min(floor(time), 2.5)", "w == 2.5"),
+        ("min(floor(time), 2.5)", "w < 2.5"),
+        ("min(ceil(time - 0.65), 1.03)", "w == 1.03"),
+        ("min(ceil(time - 0.65), 4.68 - time)", "w != 4.68 - time"),
+        ("max(floor(time), 2.5)", "w != 2.5"),
+        ("abs(floor(time) - 2.5)", "w == 0.5"),
+        ("max(piecewise(3, time <= 2, 0), 1)", "w == 1"),
+    ],
+)
+def test_a_count_that_steps_over_its_cap(value, comparison, use):
+    """`min(floor(time), 2.5)` changes from the count to the cap at 3, where the count steps
+    from 2 to 3: the two are equal at no time, so no root of their difference marks it."""
+    text = _MODEL.format(value=value, T=1.3) + use.format(comparison=comparison)
+    rows = (0.0, 0.5, 1.5, 2.5, 3.4, 5.2)
+    np.testing.assert_allclose(
+        _x(_run(text, rows=rows)), _x(_run(text, "live", rows=rows)), rtol=1e-8
+    )
+
+
+@pytest.mark.parametrize("trigger", ["w > 0.5", "w == 1", "sin(a*s) >= h"])
+@pytest.mark.parametrize(
+    "a, h", [(1.261, 0.5247), (1.54, 0.648), (1.757, 0.7439), (1.695, 0.7165)]
+)
+def test_an_event_on_a_wave_of_a_clock(a, h, trigger):
+    """After a fire the run works its plan out again from the clock, which can stand a
+    rounding or two before the crossing just taken. That narrow stretch reads on either side
+    of the crossing, and the run was refused for a crossing the plan had missed. With the last
+    pair of values the event fired over and over at one instant."""
+    text = f"""
+    species X = 1, C = 0, s = 0.25; a = {a}; h = {h};
+    J: X => ; 0.3*X; J2: => X; w; Js: => s; 1;
+    w := piecewise(1, sin(a*s) >= h, 0);
+    E: at ({trigger}): C = C + 1, X = X + 1;
+    """
+    rows = (0.0, 7.0, 20.0)
+    held, live = (_run(text, how, rows=rows) for how in ("held", "live"))
+    np.testing.assert_allclose(_x(held), _x(live), rtol=1e-8)
+
+
 @pytest.mark.parametrize(
     "trigger, count",
     [

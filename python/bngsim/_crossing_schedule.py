@@ -26,7 +26,7 @@ import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import islice
+from itertools import combinations, islice
 from types import MappingProxyType
 from typing import cast
 
@@ -104,6 +104,7 @@ _MAX_BRACKET_DEPTH = 16
 # Largest derivative, in nodes, whose zeros are worked out for that. Each derivative of a product
 # of two exponentials is about twice the last: sixteen of them took minutes, and then gave up.
 _MAX_DERIVATIVE_NODES = 2000
+_STEP_FUNCTIONS = ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
 # Smooth-pulse reach factors (issue #1286): exp(-6^2) ~ 2.3e-16, 4*exp(-2*19) ~ 1.2e-16.
 _REACH_EXP = 6.0
 _REACH_HYPERBOLIC = 19.0
@@ -2234,6 +2235,16 @@ def _pieces(site: Node) -> list[tuple[Node, Node]]:
     return pieces
 
 
+def _steps(node: Node) -> bool:
+    """Whether ``node`` holds a condition or a function that steps, so its value can jump."""
+    return any(
+        isinstance(n, (If, Compare))
+        or (isinstance(n, Arith) and n.op == "%")
+        or (isinstance(n, Func) and n.name in _STEP_FUNCTIONS)
+        for n in walk(node)
+    )
+
+
 def _step_residuals(cond: Node, var: str) -> list[tuple[Node, str]]:
     """Each part of the condition ``cond`` that ``var`` can turn, as a residual ``g`` and
     the operator of ``g <op> 0``. The operator says where ``g`` turns it, where ``g`` steps
@@ -2262,8 +2273,9 @@ def _collect_if_jumps(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
 ) -> list[tuple[Node, str, Node, Node, Node | None]] | None:
     """Collect ``(cond_residual, op, expr_then, expr_else, outer_guard)`` for each part of
-    the condition of each ``If`` node split by :func:`_split_branches`, at whose boundary
-    ``node`` may jump (:func:`_step_residuals`). ``None`` where splitting would exceed
+    the condition between two pieces of each node split by :func:`_split_branches`, at whose
+    boundary ``node`` may jump (:func:`_step_residuals`): those of an ``If``, and those of a
+    ``max`` where a value it reads steps. ``None`` where splitting would exceed
     ``max_branches``: the jumps are then not known, and an empty list would say there are
     none."""
     jumps: list[tuple[Node, str, Node, Node, Node | None]] = []
@@ -2277,13 +2289,12 @@ def _collect_if_jumps(
                 next_branches.append((expr, guard))
                 continue
             changed = True
-            if isinstance(site, If):
-                e_then = _replace_node(expr, site, site.then)
-                e_else = _replace_node(expr, site, site.otherwise)
-                for g, op in _step_residuals(site.cond, var):
-                    jumps.append((g, op, e_then, e_else, guard))
-            for val, cond in _pieces(site):
-                next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
+            pieces = [(_replace_node(expr, site, val), cond) for val, cond in _pieces(site)]
+            if _steps(site):
+                for (e_then, cond), (e_else, _) in combinations(pieces, 2):
+                    for g, op in _step_residuals(cond, var):
+                        jumps.append((g, op, e_then, e_else, guard))
+            next_branches += [(piece, _and(guard, cond)) for piece, cond in pieces]
             if len(next_branches) > max_branches:
                 return None
         branches = next_branches
@@ -3673,7 +3684,7 @@ def _collect_poles_and_edges(
             isinstance(n, Func)
             and n.name in ("tan", "cot", "sec", "csc", "asin", "acos", "acosh", "atanh", "tgamma")
             or isinstance(n, Func)
-            and n.name in ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
+            and n.name in _STEP_FUNCTIONS
             or isinstance(n, Arith)
             and n.op == "%"
         ):

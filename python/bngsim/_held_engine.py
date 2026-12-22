@@ -729,7 +729,7 @@ class HeldEngine:
                     b, crossing = t_end, False
                 last = (lambda k=k, a=a: past(k, a)) if clocks and j > 0 and not crossing else None
                 values.append(
-                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, last)
+                    self._value_on(k, a, b, crossing, j, values, touch[k], own[k], probe, at, last)
                 )
             start_branches.append(values[0])
             at_start = probe(t_start, k) if rows is None or rows(t_start) else values[0]
@@ -1189,7 +1189,7 @@ class HeldEngine:
                 continue
             b = first.get(k)
             out[k] = self._value_on(
-                k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe
+                k, t_start, t_end if b is None else b, b is not None, 0, [], {}, set(), probe, at
             )
             if row_reads is not None and (
                 self._n_events or self._rows is None or self._rows(t_start)
@@ -1813,7 +1813,7 @@ class HeldEngine:
         res.instants = list(instants)
         res.stops = list(plan_new.stops)
 
-    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, past=None) -> float:
+    def _value_on(self, k, a, b, crossing, j, values, touches, own, probe, at, past=None) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
         slot's probe inside the piece, never on a crossing nor on the run's end.
@@ -1833,16 +1833,20 @@ class HeldEngine:
         from 30 + 3 ulps, crossing 40 a few ulps before t = 10), or both on the
         side before it (from 30 + 1 ulp, where both read 40). The slot holds
         one value until its next crossing after the end, and is read over that
-        span instead."""
+        span instead. A narrow piece elsewhere, as from an event's fire on the
+        crossing to that crossing worked out again from the clock just after it,
+        is one with no double inside where the two reads differ."""
         if past is not None:
             far = past()
             if far is not None:
-                return self._value_on(k, a, far, True, j, values, touches, own, probe)
+                return self._value_on(k, a, far, True, j, values, touches, own, probe, at)
         inside = [a + (b - a) * f for f in _READ_AT]
         inside = [t for t in inside if a < t < b]
         if inside:
             got = [probe(t, k) for t in inside]
-            if not _same(got[0], got[-1]):
+            if _same(got[0], got[-1]):
+                return got[0]
+            if not _within_clock_rounding(at(inside[0]), at(inside[-1])):
                 sw = self.held.table[self.slots[k].switch]
                 raise _refuse(
                     "held.not_supported",
@@ -1853,7 +1857,6 @@ class HeldEngine:
                     switch=sw.id,
                     owner=sw.owner,
                 )
-            return got[0]
         if not crossing:
             # No double inside (a, b], and b is the run's end, not one of the
             # slot's crossings: the slot holds its value there.
