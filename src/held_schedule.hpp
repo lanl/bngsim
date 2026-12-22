@@ -3,10 +3,13 @@
 #pragma once
 
 #include "bngsim/held.hpp"
+#include "held_engine.hpp"
+#include "held_turns.hpp"
 
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <set>
 #include <vector>
 
 namespace bngsim::held {
@@ -45,8 +48,44 @@ struct StopSchedule {
         if (idx < stops.size())
             ++idx;
     }
-    void replace_after(double t_now, std::vector<HeldInstant> &&new_instants,
-                       const std::vector<double> &new_stops);
+
+    // The plan `rr` the events `fired` at `t_now` gave the rest of the run. It starts from the
+    // clocks as the run integrated them, which can stand a rounding error to either side of a
+    // crossing that is here. What those events do not move keeps to this plan there: the new one
+    // neither leaves out a crossing still due nor has one the run has taken again.
+    void replace_after(double t_now, HeldRescheduleResult &&rr, const std::vector<int> &fired,
+                       const HeldPlan &plan, const Host &host);
+
+    // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
+    // rounding error later, at the next stop. An event whose trigger holds already fires with the
+    // others, as one tied with them. A strict trigger does not hold yet at its crossing (contract
+    // D17), so it waits for its own stop unless another such trigger is read at `t`.
+    const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
+                                                  const Host &host);
+
+    // The run is at `in`, whose switches it has not set yet.
+    void took(const HeldInstant &in, const Host &host) { turned_.add(in, host); }
+
+    // An event has set the switches of `moved`, whatever the plan had them do.
+    void moved(const std::vector<HeldFlip> &moved) { turned_.drop(moved); }
+
+    // The switches that turn at the instant `t` is in, those still to come with those it has set.
+    Turns turns(double t, const Host &host) const;
+
+  private:
+    // Drops from `next` each trigger's crossing a rounding error after `t_now` that this plan does
+    // not have to come: the run has taken it. Those in `moved` are left as they are.
+    void drop_taken(double t_now, std::vector<HeldInstant> &next, const std::set<int> &moved,
+                    const Host &host) const;
+
+    // What this plan has due a rounding error after `t_now` and `next` leaves out: its switches and
+    // its triggers' crossings, less those of `slots` and `triggers`, which the events moved.
+    std::vector<HeldInstant> still_due(double t_now, const std::vector<HeldInstant> &next,
+                                       std::set<int> slots, std::set<int> triggers,
+                                       const Host &host) const;
+
+    std::vector<HeldEventStop> read_;
+    Turns turned_; // the switches the run has set at its last instant
 };
 
 // Checks the clocks an instant lists against the model's `n` species.

@@ -1610,7 +1610,7 @@ void Loop::apply_event_columns_batch(double t_evt, const Stop *sched_stop,
         }
         for (const HeldInstant &in : rr.instants)
             check_clocks(in, n);
-        sched.replace_after(t_evt, std::move(rr.instants), rr.stops);
+        sched.replace_after(t_evt, std::move(rr), moved_events, plan, host);
     }
     host.sync_event_roots();
 
@@ -2259,7 +2259,7 @@ bool Loop::replan_after(double t, const std::vector<int> &moved_events, const do
     const bool moved = flip_replanned(t, rr);
     for (const HeldInstant &in : rr.instants)
         check_clocks(in, n);
-    sched.replace_after(t, std::move(rr.instants), rr.stops);
+    sched.replace_after(t, std::move(rr), moved_events, plan, host);
     return moved;
 }
 
