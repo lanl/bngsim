@@ -92,9 +92,7 @@ def _deadline_error(run, deadline: float, elapsed: float, phase: str) -> dict:
 
 
 def _gone(pid: int) -> bool:
-    # A killed child is reaped by init, not at once, and on a loaded machine
-    # not within 2 s; a child left alive still fails after the 10 s.
-    for _ in range(100):
+    for _ in range(20):  # a killed child is reaped by init, not at once
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -112,7 +110,8 @@ def _until_started(run_with, deadline: float, pidfile: Path):
 
     On a loaded machine a command can use up its whole deadline before the
     patched step begins: no child is started and the test checks nothing
-    (#2419). Such a run is repeated with twice the deadline, twice at most.
+    (#2419). Such a run, which must have ended at its deadline, is repeated
+    with twice the deadline, twice at most.
     """
     for _ in range(3):
         run, elapsed = run_with(deadline)
@@ -120,6 +119,7 @@ def _until_started(run_with, deadline: float, pidfile: Path):
             if pidfile.exists() and pidfile.read_text().strip():
                 return run, elapsed, deadline
             time.sleep(0.1)
+        assert run.returncode == _cli.EXIT_TIMEOUT, (run.returncode, run.stderr)
         deadline *= 2
     pytest.fail(f"no child's pid was written in three runs: {run.returncode} {run.stderr}")
 
@@ -2520,6 +2520,8 @@ import subprocess, time, bngsim
 import bngsim._cli as cli
 from bngsim import _phases
 cli._STOP_WAIT = 1.0
+# The command inherits no child, so its start needs no ps either.
+_phases._children_of = lambda pid, timeout=None: set()
 child = []
 calls = []
 def listing(inherited, timeout=5.0):
