@@ -57,6 +57,9 @@
 
 namespace bngsim::held {
 
+using crossing::sparse_dot_plus;
+using crossing::sparse_dot_plus_scaled;
+
 namespace {
 
 // One place the run stops: an instant of the plan, a smooth-pulse stop, or
@@ -284,7 +287,7 @@ class Jump {
             std::copy(got.begin(), got.end(), s.begin() + static_cast<std::ptrdiff_t>(j * n_));
         }
         if (!at_a_tie.empty() || !no_tau.empty())
-            host_.refuse_columns(t, at_a_tie, no_tau);
+            host_.columns().refuse_columns(t, at_a_tie, no_tau);
         return s;
     }
 
@@ -644,22 +647,6 @@ void slot_values_at_boundary(const HeldRootSlot &sl, double c, double roundn_sca
         return;
     }
     }
-}
-
-// Computes sparse g_x · f + g_t using crossing::dot_plus_scaled.
-crossing::Sum sparse_gdot(const std::vector<int> &sp, const std::vector<double> &gx, double gt,
-                          const std::vector<double> &f, const std::vector<double> &f_scale,
-                          const std::vector<std::size_t> &f_terms) {
-    const std::size_t m = sp.size();
-    std::vector<double> fv(m), fs(m);
-    std::vector<std::size_t> ft(m);
-    for (std::size_t i = 0; i < m; ++i) {
-        const auto s = static_cast<std::size_t>(sp[i]);
-        fv[i] = f[s];
-        fs[i] = f_scale[s];
-        ft[i] = f_terms[s];
-    }
-    return crossing::dot_plus_scaled(gx.data(), fv.data(), fs.data(), ft.data(), m, gt);
 }
 
 // Evaluates flows (with scale) on the current branches at (t, x). When the
@@ -1098,7 +1085,7 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
         double gt_a = 0.0;
         host.eval_root_grad(tk.surface, t + delta, x_ahead.data(), sp_a, gx_a, gt_a);
         const crossing::Sum gd_a = (!sp_a.empty() || gt_a != 0.0)
-                                       ? sparse_gdot(sp_a, gx_a, gt_a, fa, fas, fat)
+                                       ? sparse_dot_plus_scaled(sp_a, gx_a, fa, fas, fat, gt_a)
                                        : crossing::Sum{};
         if (!std::isfinite(gd_a.value) || !std::isfinite(gd_a.scale))
             return 0;
@@ -1111,7 +1098,7 @@ bool classify_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, doub
     auto task_gdot = [&](const SurfaceTask &tk, const std::vector<double> &fv,
                          const std::vector<double> &fs, const std::vector<std::size_t> &ft) {
         if (!tk.sp.empty() || tk.gt != 0.0)
-            return sparse_gdot(tk.sp, tk.gx, tk.gt, fv, fs, ft);
+            return sparse_dot_plus_scaled(tk.sp, tk.gx, fv, fs, ft, tk.gt);
         const double h = 1e-7 * std::max(1.0, std::fabs(t));
         std::vector<double> xp(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i)
@@ -1871,16 +1858,6 @@ bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
 
 // ── Sensitivity helpers for rooted crossings (issue #2055 Part 2) ───────────
 
-// Computes sparse g_x · s_col + g_p[col] using crossing::dot_plus.
-crossing::Sum sparse_col_num(const std::vector<int> &sp, const std::vector<double> &gx,
-                             const double *s_col, double gp_col) {
-    const std::size_t m = sp.size();
-    std::vector<double> sv(m);
-    for (std::size_t i = 0; i < m; ++i)
-        sv[i] = s_col[sp[i]];
-    return crossing::dot_plus(gx.data(), sv.data(), m, gp_col);
-}
-
 // Whether two τ values agree to within rounding.
 bool taus_agree(double a, double b) {
     if (!std::isfinite(a) || !std::isfinite(b))
@@ -1931,7 +1908,7 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     }
     host.eval_root_grad(surface, t, x, out.sp, out.gx, out.gt);
     std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
-    host.eval_root_gp(surface, t, x, gp);
+    host.columns().eval_root_gp(surface, t, x, gp);
     if (static_cast<int>(gp.size()) < nc)
         gp.resize(static_cast<std::size_t>(nc), 0.0);
 
@@ -1944,7 +1921,7 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
         for (int j = 0; j < nc; ++j) {
             const double *sj = s_before.data() + static_cast<std::size_t>(j) * n;
             const crossing::Sum num =
-                sparse_col_num(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
+                sparse_dot_plus(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
             if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
                 out.tau[static_cast<std::size_t>(j)] = std::numeric_limits<double>::quiet_NaN();
         }
@@ -1952,12 +1929,12 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     }
 
     const crossing::Sum gdot =
-        sparse_gdot(out.sp, out.gx, out.gt, f_before, f_before_scale, f_before_terms);
+        sparse_dot_plus_scaled(out.sp, out.gx, f_before, f_before_scale, f_before_terms, out.gt);
     const bool exact_graze = !std::isfinite(gdot.value) || !std::isfinite(gdot.scale) ||
                              crossing::zero_to_within_rounding(gdot);
     bool near_graze = exact_graze;
 
-    const double tol_g = host.root_tol_g(surface, t, x, out.sp, out.gx);
+    const double tol_g = host.columns().root_tol_g(surface, x, out.sp, out.gx);
     if (!exact_graze && std::fabs(gdot.value) > 0.0) {
         out.sigma_t = tol_g / std::fabs(gdot.value);
         // #2055 comment 2 items 1 & 3: probe ġ along the old flow across ±δt
@@ -2009,7 +1986,7 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     for (int j = 0; j < nc; ++j) {
         const double *sj = s_before.data() + static_cast<std::size_t>(j) * n;
         const crossing::Sum num =
-            sparse_col_num(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
+            sparse_dot_plus(out.sp, out.gx, sj, gp[static_cast<std::size_t>(j)]);
         if (near_graze) {
             if (num.terms > 0)
                 out.tau[static_cast<std::size_t>(j)] = std::numeric_limits<double>::quiet_NaN();
@@ -2072,7 +2049,8 @@ void check_moved_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, d
             const double driving = driving_tau(j, ambiguous);
             // The two are read where the run stands, a few roundings off the
             // boundary, so they agree to that and not to the bit.
-            const double off = host.event_jump_rel_tol() * (std::fabs(tau) + std::fabs(driving));
+            const double off =
+                host.columns().event_jump_rel_tol() * (std::fabs(tau) + std::fabs(driving));
             if (rti.grazing ? !std::isfinite(tau) : !(std::fabs(tau - driving) <= off))
                 tie(j);
         }
@@ -2441,26 +2419,26 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
                     continue;
                 std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
-                host.eval_root_gp(ss.surface, t0, integ.state(), gp);
+                host.columns().eval_root_gp(ss.surface, t0, integ.state(), gp);
                 if (static_cast<int>(gp.size()) < nc)
                     gp.resize(static_cast<std::size_t>(nc), 0.0);
                 for (int j = 0; j < nc; ++j) {
                     const double *sj = s0 + static_cast<std::size_t>(j) * n;
                     const crossing::Sum num =
-                        sparse_col_num(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
+                        sparse_dot_plus(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
                     if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
                         add_no_tau(j);
                 }
                 if (ss.parked) {
                     std::vector<int> border_cols;
-                    host.eval_gdot_column_moves(ss.surface, t0, integ.state(), s0, ss.sp, ss.gx,
-                                                ss.gt, border_cols);
+                    host.columns().eval_gdot_column_moves(ss.surface, t0, integ.state(), s0,
+                                                          border_cols);
                     for (int j : border_cols)
                         add_no_tau(j);
                 }
             }
             if (!start_no_tau.empty())
-                host.refuse_columns(t0, {}, start_no_tau);
+                host.columns().refuse_columns(t0, {}, start_no_tau);
         }
         if (has_start_lim)
             integ.set_restart_limit(t0, integ.state(), start_lim.data());
@@ -2547,9 +2525,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 batch.tau.assign(static_cast<std::size_t>(nc), 0.0);
                 batch.fires.resize(t0_records.size());
                 for (std::size_t fi = 0; fi < t0_records.size(); ++fi) {
-                    host.build_event_fire_jacobian(t0, t0_records[fi], t0_x_before, assigned_before,
-                                                   species_moves, /*any_tau_moves=*/false,
-                                                   batch.fires[fi]);
+                    host.columns().build_event_fire_jacobian(t0, t0_records[fi], assigned_before,
+                                                             species_moves, /*any_tau_moves=*/false,
+                                                             batch.fires[fi]);
                     batch.fires[fi].place = fi;
                     for (std::size_t row : batch.fires[fi].rows) {
                         assigned_before[row] = 1;
@@ -2567,27 +2545,26 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
                         continue;
                     std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
-                    host.eval_root_gp(ss.surface, t0, integ.state(), gp);
+                    host.columns().eval_root_gp(ss.surface, t0, integ.state(), gp);
                     if (static_cast<int>(gp.size()) < nc)
                         gp.resize(static_cast<std::size_t>(nc), 0.0);
                     for (int j = 0; j < nc; ++j) {
                         const double *sj = t0_s_after.data() + static_cast<std::size_t>(j) * n;
                         const crossing::Sum num =
-                            sparse_col_num(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
+                            sparse_dot_plus(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
                         if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
                             add_t0_no(j);
                     }
                     if (ss.parked) {
                         std::vector<int> border_cols;
-                        host.eval_gdot_column_moves(ss.surface, t0, integ.state(),
-                                                    t0_s_after.data(), ss.sp, ss.gx, ss.gt,
-                                                    border_cols);
+                        host.columns().eval_gdot_column_moves(ss.surface, t0, integ.state(),
+                                                              t0_s_after.data(), border_cols);
                         for (int j : border_cols)
                             add_t0_no(j);
                     }
                 }
                 if (!t0_no_tau.empty())
-                    host.refuse_columns(t0, {}, t0_no_tau);
+                    host.columns().refuse_columns(t0, {}, t0_no_tau);
             }
             if (!moved_events.empty()) {
                 const double *s_for_resched =
@@ -2649,6 +2626,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
     auto apply_event_columns_batch = [&](double t_evt, const Stop *sched_stop,
                                          const std::vector<RootHit> &all_hits, double root_tol,
                                          const Stop *next_sched_stop) {
+        ColumnsHost &cols = host.columns();
         const bool steps_on = t_evt < t_last;
         const bool has_sched_flips = sched_stop != nullptr && sched_stop->instant != nullptr &&
                                      !sched_stop->instant->flips.empty();
@@ -2722,7 +2700,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             if (h.event_idx < 0 || ev_root_taus.find(h.event_idx) != ev_root_taus.end())
                 continue;
             HeldEventRootTau ert =
-                host.eval_event_root_tau(h.event_idx, t_evt, t_span, x_before.data(),
+                cols.eval_event_root_tau(h.event_idx, t_evt, t_span, x_before.data(),
                                          s_before.data(), f_before, f_before_scale, f_before_terms);
             if (ert.reads_state && ert.sigma_t > max_ev_sigma_t)
                 max_ev_sigma_t = ert.sigma_t;
@@ -2903,7 +2881,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // #1003, #958), as apply_rooted_columns_batch checks them.
         for (const HeldFlip &fl : root_new_flips) {
             if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc))
-                host.check_root_comoving(t_evt, fl.moves);
+                cols.check_root_comoving(t_evt, fl.moves);
         }
 
         // 3. G7 steps 3-5: fire events with step-4 branch re-reads.
@@ -3050,7 +3028,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             for (std::size_t fi = 0; fi < fire_records.size(); ++fi) {
                 step4_assigned_before[fi] = assigned_before;
                 step4_species_moves[fi] = species_moves;
-                host.build_event_fire_jacobian(t_evt, fire_records[fi], x_before, assigned_before,
+                cols.build_event_fire_jacobian(t_evt, fire_records[fi], assigned_before,
                                                species_moves, any_ev_tau_moves, fires[fi]);
                 fires[fi].place = fi;
                 for (std::size_t row : fires[fi].rows) {
@@ -3234,7 +3212,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                 diff.value = h_df - df_k;
                                 diff.scale = std::fabs(h_df) + std::fabs(df_k);
                                 diff.terms = (h_df != 0.0 ? 1 : 0) + (df_k != 0.0 ? 1 : 0);
-                                const double rel_tol = host.event_jump_rel_tol();
+                                const double rel_tol = cols.event_jump_rel_tol();
                                 const bool within_fd =
                                     rel_tol > 0.0 &&
                                     std::fabs(diff.value) <=
@@ -3302,7 +3280,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         if (es.tau.size() == static_cast<std::size_t>(nc))
                             tv = es.tau;
                         std::vector<double> x_sim;
-                        host.eval_events_map(next_sched_stop->t, x_after, {es.event_idx}, x_sim);
+                        cols.eval_events_map(next_sched_stop->t, x_after, {es.event_idx}, x_sim);
                         check_d15_sw_ev(root_orig_flips, root_new_flips, root_hit_surfaces, x_after,
                                         x_sim, tv, {});
                     }
@@ -3432,7 +3410,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         v = std::move(v_next);
                         v_after_fi[fi] = v;
                     }
-                    const double rel_tol = host.event_jump_rel_tol();
+                    const double rel_tol = cols.event_jump_rel_tol();
                     for (int i = 0; i < n; ++i) {
                         const auto ui = static_cast<std::size_t>(i);
                         const double df_after = f01[ui] - f11[ui];
@@ -3559,13 +3537,13 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                             };
                             const std::size_t first_m = m_fire_indices.front();
                             for (std::size_t fi = 0; fi < first_m; ++fi) {
-                                host.eval_event_apply(t_evt, read_state_for(fi),
+                                cols.eval_event_apply(t_evt, read_state_for(fi),
                                                       fire_records[fi].event_idx, x_cur);
                                 x_after_fi[fi] = x_cur;
                             }
                             x_ev_before = x_cur;
                             for (std::size_t fi : m_fire_indices) {
-                                host.eval_event_apply(t_evt, read_state_for(fi),
+                                cols.eval_event_apply(t_evt, read_state_for(fi),
                                                       fire_records[fi].event_idx, x_cur);
                                 x_after_fi[fi] = x_cur;
                             }
@@ -3605,7 +3583,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                         }
 
                         const bool need_ht = (tv_j != 0.0 || !std::isfinite(tv_j));
-                        const double rel_tol = host.event_jump_rel_tol();
+                        const double rel_tol = cols.event_jump_rel_tol();
 
                         for (const SwGroup &sg : sw_groups) {
                             std::vector<HeldFlip> g_orig, g_new;
@@ -3651,9 +3629,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                     bool dep_rhs = false;
                                     host.update_dependents(t_evt, x_ev_before.data(), dep_rhs);
                                     integ.parameters_changed();
-                                    host.eval_event_triggers(t_evt, x_before, trig_before);
+                                    cols.eval_event_triggers(t_evt, x_before, trig_before);
                                     std::vector<char> trig_prev;
-                                    host.eval_event_triggers(t_evt, x_ev_before, trig_prev);
+                                    cols.eval_event_triggers(t_evt, x_ev_before, trig_prev);
                                     rose_any.assign(trig_prev.size(), 0);
                                     x_out = x_ev_before;
                                     std::map<std::size_t, std::vector<double>> x_after_fi;
@@ -3670,12 +3648,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                                 xr_ptr = &x_before;
                                             }
                                         }
-                                        host.eval_event_apply(t_evt, *xr_ptr,
+                                        cols.eval_event_apply(t_evt, *xr_ptr,
                                                               fire_records[fi].event_idx, x_out);
                                         x_after_fi[fi] = x_out;
                                         bool dep_rhs = false;
                                         host.update_dependents(t_evt, x_out.data(), dep_rhs);
-                                        host.eval_event_triggers(t_evt, x_out, trig_cur);
+                                        cols.eval_event_triggers(t_evt, x_out, trig_cur);
                                         for (std::size_t ei = 0; ei < trig_cur.size(); ++ei) {
                                             if (!trig_prev[ei] && trig_cur[ei])
                                                 rose_any[ei] = 1;
@@ -3740,13 +3718,13 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                         bool dep_rhs = false;
                                         host.update_dependents(
                                             t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
-                                        const double p_old = host.eval_event_priority(
+                                        const double p_old = cols.eval_event_priority(
                                             t_evt, fire_records[fi].x_at_read,
                                             fire_records[fi].event_idx);
                                         host.flip(g_new);
                                         host.update_dependents(
                                             t_evt, fire_records[fi].x_at_read.data(), dep_rhs);
-                                        const double p_new = host.eval_event_priority(
+                                        const double p_new = cols.eval_event_priority(
                                             t_evt, fire_records[fi].x_at_read,
                                             fire_records[fi].event_idx);
                                         if (!vals_match(p_old, p_new, 0.0))
@@ -3826,10 +3804,9 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                                         }
                                         crossing::Fire fire_old;
                                         try {
-                                            host.build_event_fire_jacobian(
-                                                t_evt, info_old, x_before,
-                                                step4_assigned_before[fi], step4_species_moves[fi],
-                                                need_ht, fire_old);
+                                            cols.build_event_fire_jacobian(
+                                                t_evt, info_old, step4_assigned_before[fi],
+                                                step4_species_moves[fi], need_ht, fire_old);
                                         } catch (const std::exception &) {
                                             commutes = false;
                                             break;
@@ -4043,7 +4020,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                 order_down.insert(order_down.end(), it->primary_events.begin(),
                                   it->primary_events.end());
             if (order_up.size() >= 2 && order_up != order_down &&
-                !host.eval_event_orders_commute(t_evt, x_before, order_up, order_down)) {
+                !cols.eval_event_orders_commute(t_evt, x_before, order_up, order_down)) {
                 add_unique(at_a_tie, j);
                 continue;
             }
@@ -4087,7 +4064,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     }
                     std::vector<double> x_next = x_cur;
                     if (!g.primary_events.empty()) {
-                        host.eval_events_map(t_evt, x_cur, g.primary_events, x_next);
+                        cols.eval_events_map(t_evt, x_cur, g.primary_events, x_next);
                         if (!ev_step4_new.empty()) {
                             host.flip(ev_step4_new);
                             bool dep_rhs = false;
@@ -4163,7 +4140,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     break;
                 }
             }
-            const double rel_tol = fires.empty() ? 0.0 : host.event_jump_rel_tol();
+            const double rel_tol = fires.empty() ? 0.0 : cols.event_jump_rel_tol();
             for (std::size_t i = 0; agrees && i < static_cast<std::size_t>(n); ++i) {
                 crossing::Sum diff;
                 diff.value = s_up[i] - s_down[i];
@@ -4193,7 +4170,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
                 continue;
             std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
-            host.eval_root_gp(ss.surface, t_evt, x_after.data(), gp);
+            cols.eval_root_gp(ss.surface, t_evt, x_after.data(), gp);
             if (static_cast<int>(gp.size()) < nc)
                 gp.resize(static_cast<std::size_t>(nc), 0.0);
             for (int j = 0; j < nc; ++j) {
@@ -4206,21 +4183,21 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
                     Dj[static_cast<std::size_t>(i)] =
                         sj[i] + f_after[static_cast<std::size_t>(i)] * tau_ev;
                 const double c_term = gp[static_cast<std::size_t>(j)] + ss.gt * tau_ev;
-                const crossing::Sum num = sparse_col_num(ss.sp, ss.gx, Dj.data(), c_term);
+                const crossing::Sum num = sparse_dot_plus(ss.sp, ss.gx, Dj.data(), c_term);
                 if (num.terms > 0 && !crossing::zero_to_within_rounding(num))
                     add_unique(no_tau, j);
             }
             if (ss.parked) {
                 std::vector<int> border_cols;
-                host.eval_gdot_column_moves(ss.surface, t_evt, x_after.data(), s_after.data(),
-                                            ss.sp, ss.gx, ss.gt, border_cols);
+                cols.eval_gdot_column_moves(ss.surface, t_evt, x_after.data(), s_after.data(),
+                                            border_cols);
                 for (int j : border_cols)
                     add_unique(no_tau, j);
             }
         }
 
         if (!at_a_tie.empty() || !no_tau.empty())
-            host.refuse_columns(t_evt, at_a_tie, no_tau);
+            cols.refuse_columns(t_evt, at_a_tie, no_tau);
 
         // 9. G7 step 7: reschedule future with s⁺, sync roots, check flows, restart once.
         if (!moved_events.empty()) {
@@ -4491,7 +4468,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
             // Only grazing_near_miss hits arrived: refuse moving columns if any,
             // otherwise continue without flipping or restarting.
             if (!extra_no_tau.empty())
-                host.refuse_columns(t_evt, {}, extra_no_tau);
+                host.columns().refuse_columns(t_evt, {}, extra_no_tau);
             return;
         }
         if (!has_sched && has_real_hit)
@@ -4682,7 +4659,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         // Check comoving-frame requirements on moving rooted jumps/bends.
         for (const HeldFlip &fl : root_new_flips) {
             if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(nc))
-                host.check_root_comoving(t_evt, fl.moves);
+                host.columns().check_root_comoving(t_evt, fl.moves);
         }
 
         // 6. Same-instant one-way coupling & D15 near-tie checks.
@@ -4802,7 +4779,7 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
         if (jumps) {
             if (batch.flips.empty()) {
-                host.refuse_columns(t_evt, extra_at_a_tie, extra_no_tau);
+                host.columns().refuse_columns(t_evt, extra_at_a_tie, extra_no_tau);
             }
             s_after = jump.after(t_evt, integ.state(), f, extra_at_a_tie, extra_no_tau);
         }

@@ -1,6 +1,6 @@
 // What the default engine (src/cvode_simulator.cpp) and the held engine
 // (src/held_roots.hpp, src/held_screen.hpp, src/held_columns.hpp,
-// src/held_integrator.hpp, src/held_events.hpp, src/held_hosts.hpp, src/held_run.cpp) both read:
+// src/held_integrator.hpp, src/held_events.hpp, src/held_host.hpp, src/held_run.cpp) both read:
 // CvodeSimulator::Impl, the data CVODES' callbacks are given, and the constants and helpers of
 // both. Not a public header.
 
@@ -1801,16 +1801,28 @@ struct CvodeSimulator::Impl {
     class HeldColumns;
     class CvodesIntegrator;
     class HeldEventRuntime;
+    class HeldRows;
+    class HeldPlainRows;
+    class HeldColumnRows;
+    class HeldColumnsHost;
     class HeldHost;
+    class HeldRunParts;
     HeldRootRuntime compile_held_roots(const HeldPlan &plan);
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
                     bool use_sparse);
     // A held run with forward-sensitivity columns: run()'s own setup, rows
     // and teardown for a sensitivity run, with the held loop between them over
     // CVODES and its columns. Defined beside run(), whose steps it shares.
-    class HeldColumnsHost;
     Result run_held_columns(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
                             bool use_sparse);
+    // Its steps: the records an earlier run kept, cleared; the columns refused ahead of
+    // the run; and the state, the columns and the events left for the next run.
+    void begin_held_columns_records(const double *y_start, int ns);
+    void refuse_held_columns_ahead(SensitivityState &sens, const HeldPlan &plan, double t_start,
+                                   double *y, CvodeUserData &user_data);
+    void leave_held_columns_at(const TimeSpec &times, const SolverOptions &opts,
+                               const double *last_row, const CvodeUserData &user_data,
+                               SensitivityState &sens, HeldRunParts &parts);
     // What every cold run clears of the records an earlier run kept, and the
     // largest the species have been, from the start (issue #1025).
     void begin_run_records(const double *y_start, int ns);

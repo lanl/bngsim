@@ -1,0 +1,689 @@
+// What held::run asks of a run that carries forward-sensitivity columns.
+
+#include "held_columns_host.hpp"
+
+#include "crossing_record.hpp"
+#include "value_difference.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace bngsim {
+
+namespace {
+
+// The step of a central difference in a value of size `value`.
+double difference_step(double value, double fraction) {
+    const double h = fraction * std::fabs(value);
+    return h == 0.0 ? 1e-9 : h;
+}
+
+double finite_or_zero(double d) { return std::isfinite(d) ? d : 0.0; }
+
+} // namespace
+
+// Updates Species::volume_factor from the current parameter values without touching
+// initial_conc / concentration.
+void CvodeSimulator::Impl::HeldColumnsHost::refresh_volume_factors() {
+    const auto &params = impl_.model.parameters();
+    auto &species = const_cast<std::vector<Species> &>(impl_.model.species());
+    for (auto &sp : species) {
+        if (sp.volume_param_idx0 >= 0 &&
+            static_cast<std::size_t>(sp.volume_param_idx0) < params.size()) {
+            sp.volume_factor = params[static_cast<std::size_t>(sp.volume_param_idx0)].value;
+        }
+    }
+}
+
+// The slots are set again last: one may have been flipped since parameters_changed() last
+// copied them into the values the run holds as nominal.
+void CvodeSimulator::Impl::HeldColumnsHost::restore_nominal() {
+    impl_.restore_nominal_params(sens_);
+    refresh_volume_factors();
+    if (!branches_.empty())
+        impl_.model.set_branch_values(branches_);
+}
+
+// Contract D12 (a): the narrowest class, so that the other columns may run without these
+// (compute_all_sensitivities retries one at a time).
+void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
+                                                           const std::vector<int> &at_a_tie,
+                                                           const std::vector<int> &no_tau) {
+    auto listed = [this](const std::vector<int> &which) {
+        std::string out;
+        for (std::size_t k = 0; k < which.size(); ++k) {
+            if (k > 0)
+                out += k + 1 == which.size() ? " and " : ", ";
+            out += names_[static_cast<std::size_t>(which[k])];
+        }
+        return out;
+    };
+    std::ostringstream msg;
+    msg << std::setprecision(17) << "Forward sensitivity is refused at t = " << t
+        << " for the column" << (at_a_tie.size() + no_tau.size() > 1 ? "s" : "") << " of ";
+    if (!at_a_tie.empty()) {
+        msg << listed(at_a_tie)
+            << ": switches cross together there, and which crosses first changes the "
+               "result, so the solution has no derivative with respect to "
+            << (at_a_tie.size() > 1 ? "them" : "it") << " there";
+        if (!no_tau.empty())
+            msg << "; and of ";
+    }
+    if (!no_tau.empty()) {
+        msg << listed(no_tau) << ": the time a switch crosses there has no derivative "
+            << "with respect to " << (no_tau.size() > 1 ? "them" : "it");
+    }
+    msg << ". The other columns may be run without "
+        << (at_a_tie.size() + no_tau.size() > 1 ? "these" : "this one") << ".";
+    throw SensitivityRefusedForParameters(msg.str());
+}
+
+// ─── Rooted surfaces ────────────────────────────────────────────────────────
+
+void CvodeSimulator::Impl::HeldColumnsHost::difference_in_parameters(
+    double t, const double *x, const std::function<double()> &value, std::vector<double> &gp) {
+    for (int c = 0; c < sens_.n_p; ++c) {
+        const int idx = sens_.param_indices[static_cast<std::size_t>(c)];
+        const double p0 = parameter(idx);
+        const double h = difference_step(p0, 1e-6);
+        const auto value_at = [&](double p) {
+            parameter(idx) = p;
+            follow_parameter(idx);
+            impl_.sync_model_at(t, x, n_);
+            return value();
+        };
+        const double hi = value_at(p0 + h);
+        const double lo = value_at(p0 - h);
+        restore_nominal();
+        gp[static_cast<std::size_t>(c)] = finite_or_zero((hi - lo) / (2.0 * h));
+    }
+    impl_.sync_model_at(t, x, n_);
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::eval_root_gp(int r, double t, const double *x,
+                                                         std::vector<double> &gp) {
+    gp.assign(static_cast<std::size_t>(sens_.n_total), 0.0);
+    if (!has_surface(r))
+        return;
+    restore_nominal();
+    NetworkModel &model = impl_.model;
+    const HeldRoot &root = roots_->plan->roots[static_cast<std::size_t>(r)];
+    if (!root.gp_complete) {
+        // A residual whose ∂g/∂p could not be differentiated symbolically (SBML `rateOf(S)`,
+        // `tgamma`, or the volume of a compartment of several species given as amounts).
+        difference_in_parameters(
+            t, x, [&] { return held_eval_root(model, roots_, r, t, x); }, gp);
+        return;
+    }
+    if (root.gp.empty())
+        return;
+    model.set_current_time(t);
+    model.update_observables(x);
+    model.evaluate_functions(t, /*with_deferred=*/false);
+    if (model.uses_rateof()) {
+        model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+    const auto &ids = roots_->roots[static_cast<std::size_t>(r)].gp_ids;
+    for (std::size_t k = 0; k < root.gp.size(); ++k) {
+        const int col = root.gp[k].column;
+        if (col >= 0 && col < sens_.n_p)
+            gp[static_cast<std::size_t>(col)] = model.evaluator().evaluate(ids[k]);
+    }
+}
+
+double CvodeSimulator::Impl::HeldColumnsHost::root_tol_g(int r, const double *x,
+                                                         const std::vector<int> &species,
+                                                         const std::vector<double> &gx) const {
+    if (!has_surface(r))
+        return 0.0;
+    return held_root_tol_g(roots_->plan->roots[static_cast<std::size_t>(r)], solver_.rtol,
+                           solver_.atol, solver_.atol_v, x, species, gx);
+}
+
+// By a difference along each column: the state moves with it, and its parameter.
+void CvodeSimulator::Impl::HeldColumnsHost::eval_gdot_column_moves(int r, double t, const double *x,
+                                                                   const double *s,
+                                                                   std::vector<int> &moving_cols) {
+    moving_cols.clear();
+    if (!has_surface(r))
+        return;
+    restore_nominal();
+    std::vector<double> f(static_cast<std::size_t>(n_), 0.0);
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    const auto gdot_at = [&](const std::vector<double> &at) {
+        impl_.model.compute_derivs(t, at.data(), f.data());
+        held_eval_root_grad(impl_.model, roots_, r, t, at.data(), sp, gx, gt);
+        double gdot = gt;
+        for (std::size_t k = 0; k < sp.size(); ++k)
+            gdot += gx[k] * f[static_cast<std::size_t>(sp[k])];
+        return gdot;
+    };
+    std::vector<double> moved(static_cast<std::size_t>(n_));
+    for (int c = 0; c < sens_.n_total; ++c) {
+        const double *sc = s + static_cast<std::size_t>(c) * n_;
+        const int idx = c < sens_.n_p ? sens_.param_indices[static_cast<std::size_t>(c)] : -1;
+        const double p0 = idx >= 0 ? parameter(idx) : 0.0;
+        double size = 1.0;
+        if (idx >= 0) {
+            size = std::max(size, std::fabs(p0));
+        } else {
+            for (int i = 0; i < n_; ++i)
+                if (sc[i] != 0.0)
+                    size = std::max(size, std::fabs(x[i]));
+        }
+        const double h = 1e-6 * size;
+        const auto probe = [&](double dir) {
+            for (int i = 0; i < n_; ++i)
+                moved[static_cast<std::size_t>(i)] = x[i] + dir * h * sc[i];
+            if (idx >= 0) {
+                parameter(idx) = p0 + dir * h;
+                follow_parameter(idx);
+                impl_.sync_model_at(t, moved.data(), n_);
+            }
+            return gdot_at(moved);
+        };
+        const double hi = probe(+1.0);
+        const double lo = probe(-1.0);
+        restore_nominal();
+        impl_.sync_model_at(t, x, n_);
+        const double rounding = std::max(1.0, std::fabs(hi) + std::fabs(lo)) *
+                                std::sqrt(std::numeric_limits<double>::epsilon());
+        if (!std::isfinite(hi) || !std::isfinite(lo) || std::fabs((hi - lo) / (2.0 * h)) > rounding)
+            moving_cols.push_back(c);
+    }
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::check_root_comoving(double t,
+                                                                const std::vector<double> &tau) {
+    impl_.comoving_refuse_without_a_case(sens_, t, tau);
+    // Issue #958: with the frames off for the model's events, a column that would have
+    // entered one here is refused, as run()'s comoving_enter refuses it at a state crossing.
+    if (sens_.comoving.off_for_events)
+        impl_.comoving_refuse_without_a_frame(sens_, t, tau, kComovingStateSwitchRelTol);
+}
+
+// ─── The time a rooted trigger crosses at ───────────────────────────────────
+
+CvodeSimulator::Impl::HeldColumnsHost::TriggerPartials
+CvodeSimulator::Impl::HeldColumnsHost::trigger_partials(std::size_t event_root, double t,
+                                                        const double *x) {
+    const auto &planned = plan_.event_roots[event_root];
+    const auto &compiled = roots_->event_roots[event_root];
+    auto &eval = impl_.model.evaluator();
+    TriggerPartials out;
+    if (planned.grad_complete) {
+        for (std::size_t k = 0; k < planned.gx.size(); ++k) {
+            out.species.push_back(planned.gx[k].species);
+            out.gx.push_back(eval.evaluate(compiled.gx_ids[k]));
+        }
+        out.gt = compiled.gt_id >= 0 ? eval.evaluate(compiled.gt_id) : 0.0;
+    } else {
+        const auto residual_at = [&](double at, const double *state) {
+            impl_.sync_model_at(at, state, n_);
+            return eval.evaluate(compiled.residual_id);
+        };
+        std::vector<double> moved(x, x + n_);
+        for (int j = 0; j < n_; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const double h = difference_step(x[j], 1e-6);
+            moved[uj] = x[j] + h;
+            const double hi = residual_at(t, moved.data());
+            moved[uj] = x[j] - h;
+            const double lo = residual_at(t, moved.data());
+            moved[uj] = x[j];
+            const double d = (hi - lo) / (2.0 * h);
+            if (std::isfinite(d) && d != 0.0) {
+                out.species.push_back(j);
+                out.gx.push_back(d);
+            }
+        }
+        const double ht = std::max(1e-6 * std::fabs(t), 1e-12);
+        const double hi = residual_at(t + ht, x);
+        const double lo = residual_at(t - ht, x);
+        out.gt = finite_or_zero((hi - lo) / (2.0 * ht));
+        impl_.sync_model_at(t, x, n_);
+    }
+    out.gp.assign(static_cast<std::size_t>(sens_.n_total), 0.0);
+    if (planned.gp_complete) {
+        for (std::size_t k = 0; k < planned.gp.size(); ++k) {
+            const int col = planned.gp[k].column;
+            if (col >= 0 && col < sens_.n_p)
+                out.gp[static_cast<std::size_t>(col)] = eval.evaluate(compiled.gp_ids[k]);
+        }
+    } else {
+        difference_in_parameters(
+            t, x, [&] { return eval.evaluate(compiled.residual_id); }, out.gp);
+    }
+    return out;
+}
+
+held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_tau(
+    int event_idx, double t, double t_span, const double *x, const double *s,
+    const std::vector<double> &f_before, const std::vector<double> &f_scale,
+    const std::vector<std::size_t> &f_terms) {
+    held::HeldEventRootTau out;
+    const auto nc = static_cast<std::size_t>(sens_.n_total);
+    const auto n = static_cast<std::size_t>(n_);
+    out.tau.assign(nc, 0.0);
+    if (roots_ == nullptr || nc == 0)
+        return out;
+    const auto &compiled = roots_->event_roots;
+    const auto root = std::find_if(compiled.begin(), compiled.end(),
+                                   [&](const auto &er) { return er.event_idx == event_idx; });
+    if (root == compiled.end())
+        return out;
+    const auto at = static_cast<std::size_t>(root - compiled.begin());
+    restore_nominal();
+    out.reads_state = plan_.event_roots[at].reads_state;
+    if (!root->has_residual || root->residual_id < 0) {
+        const std::vector<double> xm(x, x + n);
+        std::vector<std::vector<double>> sm;
+        for (std::size_t c = 0; c < nc; ++c)
+            sm.emplace_back(s + c * n, s + (c + 1) * n);
+        std::vector<double> tau;
+        if (impl_.state_trigger_dtstar(event_idx, t, n_, xm, f_before, sm, sens_, tau) &&
+            tau.size() == nc)
+            out.tau = std::move(tau);
+        return out;
+    }
+    impl_.sync_model_at(t, x, n_);
+    const TriggerPartials g = trigger_partials(at, t, x);
+    const crossing::Sum gdot =
+        crossing::sparse_dot_plus_scaled(g.species, g.gx, f_before, f_scale, f_terms, g.gt);
+    const double tol_g =
+        held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x, g.species, g.gx);
+    out.grazing =
+        crossing::zero_to_within_rounding(gdot) ||
+        (out.reads_state && tol_g > 0.0 && std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
+    if (!out.grazing && std::fabs(gdot.value) > 0.0)
+        out.sigma_t = tol_g / std::fabs(gdot.value);
+    for (std::size_t j = 0; j < nc; ++j) {
+        const crossing::Sum moves = crossing::sparse_dot_plus(g.species, g.gx, s + j * n, g.gp[j]);
+        if (!out.grazing)
+            out.tau[j] = -moves.value / gdot.value;
+        else if (moves.terms > 0 && !crossing::zero_to_within_rounding(moves))
+            out.tau[j] = std::numeric_limits<double>::quiet_NaN();
+    }
+    return out;
+}
+
+// ─── The derivative of what an event assigns ────────────────────────────────
+
+// By differences, as run() takes them (issues #767, #915), about the state and the branches
+// the fire's values were read at, which the model is left off until restore().
+class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
+  public:
+    FireDerivative(HeldColumnsHost &host, const Event &event, const held::HeldEventFireInfo &info,
+                   double t)
+        : host_(host), model_(host.impl_.model), event_(event), info_(info), t_(t),
+          x_(info.x_at_read) {
+        host_.restore_nominal();
+        if (!info.b_at_read.empty() && info.b_at_read.size() == host_.branches_.size())
+            model_.set_branch_values(info.b_at_read);
+        sync(t_);
+    }
+
+    // Puts the model back on the run's own values, at the state the fire read.
+    void restore() {
+        host_.restore_nominal();
+        host_.impl_.sync_model_at(t_, info_.x_at_read.data(), host_.n_);
+    }
+
+    // The assignments to differentiate, one to a species: the last where an event assigns
+    // one twice, in the first one's place.
+    std::vector<std::size_t> assignments() const;
+
+    // Row `r` of `out`: assignment `a`.
+    void add_row(std::size_t r, std::size_t a, const std::vector<char> &assigned_before,
+                 const std::vector<char> &species_moves, bool any_tau_moves, crossing::Fire &out);
+
+  private:
+    // The value being differentiated, with the largest of it and of everything it reads.
+    struct Value {
+        int species;
+        int expr;
+        double here;
+        double reach;
+    };
+    // A difference of it, and whether the value is smooth across the step.
+    struct Difference {
+        double d;
+        bool smooth;
+    };
+
+    double evaluate(const Value &v) { return model_.evaluator().evaluate(v.expr); }
+    // The model at the read state, at time `t`.
+    void sync(double t);
+    void sync_moved_parameter(int idx) {
+        sync(t_);
+        host_.follow_parameter(idx);
+        sync(t_);
+    }
+    Difference difference(const Value &v, const std::function<double(double)> &value_at, double h,
+                          double moved, bool check, bool widen) const;
+    Difference in_species(const Value &v, int j, bool check);
+    Difference in_parameter(const Value &v, int idx);
+    Difference in_time(const Value &v);
+
+    void refuse_a_second_resize(std::size_t a, const std::vector<char> &assigned_before);
+    [[noreturn]] void refuse_not_smooth(const Value &v, const std::string &in);
+
+    HeldColumnsHost &host_;
+    NetworkModel &model_;
+    const Event &event_;
+    const held::HeldEventFireInfo &info_;
+    const double t_;
+    // The read state, one species moved at a time.
+    std::vector<double> x_;
+};
+
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::sync(double t) {
+    host_.impl_.sync_model_at(t, x_.data(), host_.n_);
+}
+
+std::vector<std::size_t>
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::assignments() const {
+    std::vector<std::size_t> order;
+    std::vector<int> row_of(static_cast<std::size_t>(host_.n_), -1);
+    for (std::size_t a = 0; a < event_.assignments.size(); ++a) {
+        const int k = event_.assignments[a].first;
+        if (k < 0 || k >= host_.n_)
+            continue;
+        int &row = row_of[static_cast<std::size_t>(k)];
+        if (row >= 0) {
+            order[static_cast<std::size_t>(row)] = a;
+        } else {
+            row = static_cast<int>(order.size());
+            order.push_back(a);
+        }
+    }
+    return order;
+}
+
+// A resize's rescale was formed from the compartment's size before and after the fire (issue
+// #936). Its expression reads the same value only when no earlier fire of the batch moved
+// that size or what the new size reads; the derivative of the composition is not implemented.
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::refuse_a_second_resize(
+    std::size_t a, const std::vector<char> &assigned_before) {
+    if (!is_resize_rescale(event_, a) || a >= info_.values.size())
+        return;
+    const auto [k, expr] = event_.assignments[a];
+    bool moved = false;
+    if (info_.from_trigger_time) {
+        std::vector<int> reads;
+        const bool own = event_.assignment_rescale_base[a] >= 0;
+        model_.expression_support(own ? event_.assignment_rescale_size_expr[a] : expr, &reads,
+                                  nullptr);
+        for (int j : reads)
+            if (j >= 0 && j < host_.n_ && static_cast<std::size_t>(j) < assigned_before.size() &&
+                assigned_before[static_cast<std::size_t>(j)] != 0 && (own || j != k))
+                moved = true;
+    }
+    const double now = model_.evaluator().evaluate(expr);
+    const double was = info_.values[a];
+    if (!moved && std::fabs(now - was) <= 1e-9 * std::max({1.0, std::fabs(was), std::fabs(now)}))
+        return;
+    restore();
+    const std::string id = event_.id.empty() ? std::to_string(info_.event_idx) : event_.id;
+    throw SensitivityUnsupported(
+        "Forward sensitivity (held engine): event '" + id +
+        "' resizes a compartment after an earlier same-instant held event "
+        "changed the compartment's size or what its new size reads, and the "
+        "derivative of that composition is not implemented. The trajectory itself "
+        "is unaffected; run without sensitivities, or give the events different "
+        "times.");
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::refuse_not_smooth(
+    const Value &v, const std::string &in) {
+    restore();
+    throw SensitivityRefusedForParameters(
+        "Forward sensitivity: the value event '" + event_.id + "' assigns to '" +
+        model_.species()[static_cast<std::size_t>(v.species)].name +
+        "' at t=" + std::to_string(t_) + " is not smooth in " + in +
+        " where it is read: it steps, bends or turns within a part in a million of "
+        "that point, is not finite there, or rounds by more than a part in 1e3 of "
+        "what it moves by there, so the derivative the sensitivity needs is not "
+        "defined, or is not what a difference across it gives. Move the step away "
+        "from the event, or drop the parameters that reach it from "
+        "sensitivity_params.");
+}
+
+// `value_at(offset)` evaluates the value with what is moved, of size `moved`, that far off.
+// Without `check` it is taken as smooth, unread.
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::difference(
+    const Value &v, const std::function<double(double)> &value_at, double h, double moved,
+    bool check, bool widen) const {
+    const double hi = value_at(h);
+    const double lo = value_at(-h);
+    double d = (hi - lo) / (2.0 * h);
+    const bool smooth = !check || smooth_across(value_at, h, lo, v.here, hi, v.reach, moved);
+    if (widen) {
+        const double size = std::max(std::fabs(hi), std::fabs(lo));
+        double rounding = 2.0 * std::numeric_limits<double>::epsilon() * size / h;
+        widen_difference(value_at, h, v.here, size, d, rounding);
+    }
+    return {finite_or_zero(d), smooth};
+}
+
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v, int j,
+                                                                  bool check) {
+    double &xj = x_[static_cast<std::size_t>(j)];
+    const double was = xj;
+    const auto value_at = [&](double offset) {
+        xj = was + offset;
+        sync(t_);
+        return evaluate(v);
+    };
+    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
+                                    std::fabs(was), check, /*widen=*/true);
+    xj = was;
+    return d;
+}
+
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_parameter(const Value &v, int idx) {
+    const double was = host_.parameter(idx);
+    const auto value_at = [&](double offset) {
+        host_.parameter(idx) = was + offset;
+        sync_moved_parameter(idx);
+        return evaluate(v);
+    };
+    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
+                                    std::fabs(was), /*check=*/true, /*widen=*/true);
+    host_.parameter(idx) = was;
+    sync_moved_parameter(idx);
+    return d;
+}
+
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_time(const Value &v) {
+    const auto value_at = [&](double offset) {
+        sync(t_ + offset);
+        return evaluate(v);
+    };
+    const Difference d =
+        difference(v, value_at, std::max(kAssignedDifferenceStep * std::fabs(t_), 1e-12),
+                   std::fabs(t_), /*check=*/true, /*widen=*/false);
+    sync(t_);
+    return d;
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(
+    std::size_t r, std::size_t a, const std::vector<char> &assigned_before,
+    const std::vector<char> &species_moves, bool any_tau_moves, crossing::Fire &out) {
+    const auto [k, expr] = event_.assignments[a];
+    out.rows.push_back(static_cast<std::size_t>(k));
+    refuse_a_second_resize(a, assigned_before);
+
+    std::vector<int> reads, reads_parameters;
+    model_.expression_support(expr, &reads, &reads_parameters);
+    const std::unordered_set<int> has_parameter(reads_parameters.begin(), reads_parameters.end());
+    Value v{k, expr, model_.evaluator().evaluate(expr), 0.0};
+    v.reach = std::fabs(v.here);
+    for (int j : reads)
+        v.reach = std::max(v.reach, std::fabs(x_[static_cast<std::size_t>(j)]));
+    for (int idx : reads_parameters)
+        v.reach = std::max(v.reach, std::fabs(host_.parameter(idx)));
+
+    for (int j : reads) {
+        if (j < 0 || j >= host_.n_)
+            continue;
+        const auto uj = static_cast<std::size_t>(j);
+        // Smoothness matters only where a column carries something through the species.
+        const Difference d =
+            in_species(v, j, /*check=*/uj >= species_moves.size() || species_moves[uj] != 0);
+        if (!d.smooth)
+            refuse_not_smooth(v, "the species '" + model_.species()[uj].name + "'");
+        out.h_x[r * static_cast<std::size_t>(host_.n_) + uj] = d.d;
+    }
+    sync(t_);
+    for (std::size_t col = 0; col < static_cast<std::size_t>(host_.sens_.n_p); ++col) {
+        const int idx = host_.sens_.param_indices[col];
+        if (has_parameter.count(idx) == 0)
+            continue;
+        const Difference d = in_parameter(v, idx);
+        if (!d.smooth)
+            refuse_not_smooth(v, "the parameter '" +
+                                     model_.parameters()[static_cast<std::size_t>(idx)].name + "'");
+        out.h_p[r * static_cast<std::size_t>(host_.sens_.n_total) + col] = d.d;
+    }
+    sync(t_);
+    // Only where a column moves the time the event fires at.
+    if (any_tau_moves) {
+        const Difference d = in_time(v);
+        if (!d.smooth)
+            refuse_not_smooth(v, "the time");
+        out.h_t[r] = d.d;
+    }
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian(
+    double t, const held::HeldEventFireInfo &info, const std::vector<char> &assigned_before,
+    const std::vector<char> &species_moves, bool any_tau_moves, crossing::Fire &out) {
+    out = {};
+    out.reads_trigger_time = info.from_trigger_time;
+    // Where the fire's values were read at its trigger, the sensitivities they read are
+    // those the last fire before that read left.
+    out.armed_by = info.from_trigger_time ? info.read_after : info.armed_by;
+    out.priority = info.priority;
+    const auto &events = impl_.model.events();
+    if (info.event_idx < 0 || static_cast<std::size_t>(info.event_idx) >= events.size())
+        return;
+    FireDerivative fire(*this, events[static_cast<std::size_t>(info.event_idx)], info, t);
+    const std::vector<std::size_t> assignments = fire.assignments();
+    const std::size_t m = assignments.size();
+    out.rows.reserve(m);
+    out.h_x.assign(m * static_cast<std::size_t>(n_), 0.0);
+    out.h_p.assign(m * static_cast<std::size_t>(sens_.n_total), 0.0);
+    out.h_t.assign(m, 0.0);
+    for (std::size_t r = 0; r < m; ++r)
+        fire.add_row(r, assignments[r], assigned_before, species_moves, any_tau_moves, out);
+    fire.restore();
+}
+
+// ─── An event's writes, triggers and priority, tried out for the order tests ─
+
+void CvodeSimulator::Impl::HeldColumnsHost::write_assignments(int event_idx, double t,
+                                                              const std::vector<double> &x_read,
+                                                              std::vector<double> &x_target) {
+    impl_.sync_model_at(t, x_read.data(), n_);
+    const auto &assignments = impl_.model.events()[static_cast<std::size_t>(event_idx)].assignments;
+    // Every value is read before any is written: `x_target` may be `x_read`.
+    std::vector<double> values;
+    values.reserve(assignments.size());
+    for (const auto &assignment : assignments)
+        values.push_back(impl_.model.evaluator().evaluate(assignment.second));
+    for (std::size_t a = 0; a < assignments.size(); ++a) {
+        const int k = assignments[a].first;
+        if (k >= 0 && k < n_)
+            x_target[static_cast<std::size_t>(k)] = values[a];
+    }
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::eval_events_map(double t,
+                                                            const std::vector<double> &x_in,
+                                                            const std::vector<int> &event_indices,
+                                                            std::vector<double> &x_out) {
+    x_out = x_in;
+    if (event_indices.empty())
+        return;
+    restore_nominal();
+    for (int ei : event_indices)
+        if (ei >= 0 && static_cast<std::size_t>(ei) < impl_.model.events().size())
+            write_assignments(ei, t, x_out, x_out);
+    impl_.sync_model_at(t, x_in.data(), n_);
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::eval_event_apply(double t,
+                                                             const std::vector<double> &x_read,
+                                                             int event_idx,
+                                                             std::vector<double> &x_target) {
+    if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= impl_.model.events().size())
+        return;
+    restore_nominal();
+    write_assignments(event_idx, t, x_read, x_target);
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::eval_event_triggers(double t,
+                                                                const std::vector<double> &x,
+                                                                std::vector<char> &truths) {
+    const auto &events = impl_.model.events();
+    truths.assign(events.size(), 0);
+    if (events.empty())
+        return;
+    restore_nominal();
+    impl_.sync_model_at(t, x.data(), n_);
+    auto &eval = impl_.model.evaluator();
+    for (std::size_t ei = 0; ei < events.size(); ++ei) {
+        if (events[ei].trigger_expr_idx >= 0)
+            truths[ei] = eval.evaluate(events[ei].trigger_expr_idx) > 0.5 ? 1 : 0;
+    }
+}
+
+double CvodeSimulator::Impl::HeldColumnsHost::eval_event_priority(double t,
+                                                                  const std::vector<double> &x,
+                                                                  int event_idx) {
+    const auto &events = impl_.model.events();
+    if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= events.size())
+        return 0.0;
+    const Event &event = events[static_cast<std::size_t>(event_idx)];
+    if (event.priority_expr_idx < 0)
+        return static_cast<double>(event.priority);
+    restore_nominal();
+    impl_.sync_model_at(t, x.data(), n_);
+    return impl_.model.evaluator().evaluate(event.priority_expr_idx);
+}
+
+bool CvodeSimulator::Impl::HeldColumnsHost::eval_event_orders_commute(
+    double t, const std::vector<double> &x_before, const std::vector<int> &order_a,
+    const std::vector<int> &order_b) {
+    std::vector<double> xa, xb;
+    eval_events_map(t, x_before, order_a, xa);
+    eval_events_map(t, x_before, order_b, xb);
+    for (std::size_t i = 0; i < xa.size(); ++i) {
+        if (!std::isfinite(xa[i]) || !std::isfinite(xb[i]))
+            return false;
+        crossing::Sum diff;
+        diff.value = xa[i] - xb[i];
+        diff.scale = std::fabs(xa[i]) + std::fabs(xb[i]);
+        diff.terms = (xa[i] != 0.0 ? 1 : 0) + (xb[i] != 0.0 ? 1 : 0);
+        if (!crossing::zero_to_within_rounding(diff))
+            return false;
+    }
+    return true;
+}
+
+} // namespace bngsim

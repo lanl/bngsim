@@ -2,7 +2,7 @@
 // and hands the run to held::run (src/held_engine.cpp).
 
 #include "held_events.hpp"
-#include "held_hosts.hpp"
+#include "held_host.hpp"
 #include "held_integrator.hpp"
 
 #include <algorithm>
@@ -18,6 +18,126 @@
 #include <vector>
 
 namespace bngsim {
+
+// The last instant of the plan whose time a column moves; -inf where none does. run()
+// leaves its ladder alone while one lies ahead (see HeldColumns).
+static double last_instant_a_column_moves(const HeldPlan &plan) {
+    const auto moves = [](const std::vector<double> &tau) {
+        return std::any_of(tau.begin(), tau.end(), [](double v) { return v != 0.0; });
+    };
+    double last = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants) {
+        const bool moved =
+            std::any_of(in.flips.begin(), in.flips.end(),
+                        [&](const HeldFlip &f) { return f.in_rhs && moves(f.tau); }) ||
+            std::any_of(in.event_stops.begin(), in.event_stops.end(),
+                        [&](const HeldEventStop &e) { return moves(e.tau); });
+        if (moved)
+            last = std::max(last, in.t);
+    }
+    return last;
+}
+
+// The parts of a held run above CVODES, the same in a plain run and in one with columns:
+// the branch slots, the compiled root functions, the events, the host and the integrator,
+// each given the others it reads. The root functions are CVODES' own until this ends.
+class CvodeSimulator::Impl::HeldRunParts {
+  public:
+    // `sens` is null in a plain run; `names` are its columns, for the refusals.
+    HeldRunParts(Impl &impl, const HeldSolver &solver, const HeldPlan &plan,
+                 const SolverOptions &opts, double t_start, const std::vector<double> &t_out,
+                 WallClockBudget &budget, HeldRows &rows, SensitivityState *sens = nullptr,
+                 std::vector<std::string> names = {});
+
+    void run(const std::vector<double> &t_out) { held::run(*integ_, *host_, plan_, t_out); }
+    CvodesIntegrator &integrator() { return *integ_; }
+    // Leaves the events' state for a run that goes on from `t`. False: there are no events.
+    bool publish_event_carry(double t) {
+        if (events_.has_value())
+            events_->publish_carry(t);
+        return events_.has_value();
+    }
+
+  private:
+    // Takes the root functions out of CVODES.
+    struct RootsInCvodes {
+        const HeldSolver &solver;
+        bool installed = false;
+        ~RootsInCvodes() {
+            solver.data.held_roots = nullptr;
+            solver.data.held_restart_limit = nullptr;
+            if (installed)
+                CVodeRootInit(solver.mem, 0, nullptr);
+        }
+    };
+    void put_roots_in_cvodes(bool columns);
+
+    const HeldSolver solver_;
+    const HeldPlan &plan_;
+    std::vector<double> branches_;
+    std::optional<HeldRootRuntime> roots_;
+    std::optional<HeldEventRuntime> events_;
+    std::optional<HeldColumnsHost> columns_;
+    std::optional<HeldHost> host_;
+    std::optional<CvodesIntegrator> integ_;
+    RootsInCvodes in_cvodes_{solver_};
+};
+
+CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &solver,
+                                                 const HeldPlan &plan, const SolverOptions &opts,
+                                                 double t_start, const std::vector<double> &t_out,
+                                                 WallClockBudget &budget, HeldRows &rows,
+                                                 SensitivityState *sens,
+                                                 std::vector<std::string> names)
+    : solver_(solver), plan_(plan), branches_(plan.branches) {
+    HeldRootRuntime *roots = nullptr;
+    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
+        !plan.refusals.empty()) {
+        roots = &roots_.emplace(impl.compile_held_roots(plan));
+        roots->branches = &branches_;
+    }
+    HeldEventRuntime *events = nullptr;
+    if (impl.model.n_events() > 0) {
+        events = &events_.emplace(impl, solver.mem, solver.ctx, plan, opts, t_start, t_out.back(),
+                                  solver.rtol, solver.atol, solver.atol_v,
+                                  /*sens_active=*/sens != nullptr);
+        events->attach_roots(roots);
+        if (sens != nullptr)
+            events->attach_branches(&branches_);
+    }
+    HeldColumnsHost *columns = nullptr;
+    if (sens != nullptr)
+        columns = &columns_.emplace(impl, solver, *sens, plan, branches_, std::move(names), roots);
+    host_.emplace(impl, solver, plan, budget, branches_, rows, roots, events, columns);
+    host_->sync_root_cells(t_start, N_VGetArrayPointer(solver.y));
+    std::unique_ptr<HeldColumns> cvodes_columns;
+    if (sens != nullptr)
+        cvodes_columns = std::make_unique<HeldColumns>(impl, solver, *sens, plan, t_start,
+                                                       sens_floor_ladder(*sens, t_start, t_out),
+                                                       last_instant_a_column_moves(plan));
+    integ_.emplace(impl, solver, budget, t_start, t_out.back(), roots, &branches_,
+                   std::move(cvodes_columns));
+    put_roots_in_cvodes(sens != nullptr);
+}
+
+void CvodeSimulator::Impl::HeldRunParts::put_roots_in_cvodes(bool columns) {
+    const bool any = roots_.has_value() && roots_->n_cvode_roots > 0;
+    // With columns and no root, the right-hand side does not read the restart's limit
+    // (HeldColumnStart::wired): D8 refuses the run.
+    if (any || !columns)
+        solver_.data.held_restart_limit = integ_->restart_limit_ptr();
+    if (!any)
+        return;
+    solver_.data.held_roots = &*roots_;
+    const int flag = CVodeRootInit(solver_.mem, roots_->n_cvode_roots, cvode_held_root_fn);
+    if (flag != CV_SUCCESS)
+        throw std::runtime_error("CVodeRootInit failed on the held engine: flag " +
+                                 std::to_string(flag));
+    in_cvodes_.installed = true;
+    CVodeSetNoInactiveRootWarn(solver_.mem);
+    roots_->cvode_mem = solver_.mem;
+    roots_->sync_directions();
+}
 
 // A held run on the warm cache (issues #2052, #2055). Its steps are run_warm's,
 // shared with it (prepare_warm, begin_warm_run, WarmRows, watch_poles,
@@ -50,24 +170,6 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
                                     w.rtol,      w.atol,  w.atol_vec,  ns};
     watch_poles(pole_watch, pole_watch_off);
 
-    std::optional<HeldRootRuntime> root_rt;
-    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
-        !plan.refusals.empty()) {
-        root_rt = compile_held_roots(plan);
-    }
-    HeldRootRuntime *rt_ptr = root_rt.has_value() ? &(*root_rt) : nullptr;
-    std::optional<HeldEventRuntime> event_rt;
-    if (model.n_events() > 0) {
-        event_rt.emplace(*this, w.cvode_mem, w.ctx, plan, opts, times.t_start, t_out.back(),
-                         settings.rtol, settings.atol, *settings.atol_v);
-        event_rt->attach_roots(rt_ptr);
-    }
-    HeldEventRuntime *ev_ptr = event_rt.has_value() ? &(*event_rt) : nullptr;
-    HeldHost host(*this, w, rows, settings, plan, budget, rt_ptr, ev_ptr);
-    if (rt_ptr != nullptr) {
-        rt_ptr->sync_cells(model, times.t_start, w.y.data());
-    }
-
     const HeldSolver solver{w.cvode_mem,
                             w.ctx,
                             w.y,
@@ -77,37 +179,13 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
                             w.atol,
                             w.atol_vec,
                             std::max(1, w.max_steps)};
-    CvodesIntegrator integ(*this, solver, budget, times.t_start, t_out.back(), rt_ptr,
-                           host.branches_ptr(), nullptr);
-    struct HeldRootsGuard {
-        WarmCache &w;
-        bool installed = false;
-        ~HeldRootsGuard() {
-            w.user_data.held_roots = nullptr;
-            w.user_data.held_restart_limit = nullptr;
-            if (installed)
-                CVodeRootInit(w.cvode_mem, 0, nullptr);
-        }
-    } roots_guard{w, false};
-    w.user_data.held_restart_limit = integ.restart_limit_ptr();
-    if (rt_ptr != nullptr && rt_ptr->n_cvode_roots > 0) {
-        w.user_data.held_roots = rt_ptr;
-        const int rf = CVodeRootInit(w.cvode_mem, rt_ptr->n_cvode_roots, cvode_held_root_fn);
-        if (rf != CV_SUCCESS)
-            throw std::runtime_error("CVodeRootInit failed on the held engine: flag " +
-                                     std::to_string(rf));
-        CVodeSetNoInactiveRootWarn(w.cvode_mem);
-        rt_ptr->cvode_mem = w.cvode_mem;
-        rt_ptr->sync_directions();
-        roots_guard.installed = true;
-    }
-
-    held::run(integ, host, plan, t_out);
+    HeldPlainRows held_rows(*this, w, rows);
+    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, held_rows);
+    parts.run(t_out);
 
     record_solver_stats(w.cvode_mem, w.LS, result);
-    leave_warm_model_at(times.t_end, host.last_row(), ns);
-    if (event_rt.has_value())
-        event_rt->publish_carry(times.t_end);
+    leave_warm_model_at(times.t_end, held_rows.last(), ns);
+    parts.publish_event_carry(times.t_end);
     w.valid = true;
     return result;
 }
@@ -305,23 +383,73 @@ static void require_the_plans_start(const NetworkModel &model, const HeldPlan &p
     }
 }
 
-// The last instant of the plan whose time a column moves; -inf where none does. run()
-// leaves its ladder alone while one lies ahead (see HeldColumns).
-static double last_instant_a_column_moves(const HeldPlan &plan) {
-    const auto moves = [](const std::vector<double> &tau) {
-        return std::any_of(tau.begin(), tau.end(), [](double v) { return v != 0.0; });
-    };
-    double last = -std::numeric_limits<double>::infinity();
-    for (const HeldInstant &in : plan.instants) {
-        const bool moved =
-            std::any_of(in.flips.begin(), in.flips.end(),
-                        [&](const HeldFlip &f) { return f.in_rhs && moves(f.tau); }) ||
-            std::any_of(in.event_stops.begin(), in.event_stops.end(),
-                        [&](const HeldEventStop &e) { return moves(e.tau); });
-        if (moved)
-            last = std::max(last, in.t);
+// The records an earlier run kept: the run registers no switch, root or event, so all of
+// them are empty.
+void CvodeSimulator::Impl::begin_held_columns_records(const double *y_start, int ns) {
+    state_switch_rxns.clear();
+    state_switch_all.clear();
+    state_switch_consumed.clear();
+    clock_instants.clear();
+    clock_instant_moves.clear();
+    clock_instant_species.clear();
+    clock_instant_threshold.clear();
+    begin_run_records(y_start, ns);
+    held_equalities.clear();
+    last_fixed_restart_t = std::numeric_limits<double>::quiet_NaN();
+    last_moving_restart_t = std::numeric_limits<double>::quiet_NaN();
+    rate_constant.clear();
+    exact_species.clear();
+    residual_plan_set = false;
+}
+
+// As today's engine refuses them: a column that moves the edge of a
+// singular power and has no case for it (issue #1003), at every crossing
+// of the plan, ahead of the run as run() does for a crossing of the time
+// and at the crossing as its event path does for one of a clock (whose
+// initial-value columns move it too); and a column that moves a counter
+// under a singular power from the start (issue #948).
+void CvodeSimulator::Impl::refuse_held_columns_ahead(SensitivityState &sens, const HeldPlan &plan,
+                                                     double t_start, double *y,
+                                                     CvodeUserData &user_data) {
+    for (const HeldInstant &in : plan.instants)
+        for (const HeldFlip &fl : in.flips)
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total)) {
+                comoving_refuse_without_a_case(sens, in.t, fl.moves);
+                // Issue #958: with the frames off for the model's events, a
+                // column that would have entered one at this switch time is
+                // refused ahead of the run, as run() refuses it.
+                if (sens.comoving.off_for_events)
+                    comoving_refuse_without_a_frame(sens, in.t, fl.moves, 1e-9);
+            }
+    held_refuse_a_frame_that_keeps_a_power(sens, plan);
+    if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
+        comoving_refuse_counters_moved_at_start(sens, model.n_species(), t_start, y, user_data);
+}
+
+void CvodeSimulator::Impl::leave_held_columns_at(const TimeSpec &times, const SolverOptions &opts,
+                                                 const double *last_row,
+                                                 const CvodeUserData &user_data,
+                                                 SensitivityState &sens, HeldRunParts &parts) {
+    const double final_t = times.t_end;
+    const int ns = model.n_species();
+    std::vector<double> y_final(last_row, last_row + ns);
+    comoving_finish(sens, ns, final_t, y_final.data());
+    write_final_state_back(opts, ns, y_final.data(), final_t, sens);
+    // Issue #1298, as run() carries them.
+    if (sens.n_p > 0) {
+        const bool kept =
+            user_data.keep_put_below && user_data.put_below.size() == static_cast<std::size_t>(ns);
+        model.add_carried_marks(y_final, kept ? user_data.put_below : std::vector<char>{});
     }
-    return last;
+    if (!parts.publish_event_carry(final_t)) {
+        // ...and the event state that goes with it (issue #693): none, as run()
+        // publishes for a model with no events.
+        NetworkModel::EventCarry carry;
+        carry.valid = true;
+        carry.t = final_t;
+        const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
+        model.publish_event_carry(std::move(carry), continued);
+    }
 }
 
 // A held run with forward-sensitivity columns (issue #2052): run()'s setup
@@ -378,24 +506,9 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     allocate_run_result(result, opts, n_out, sens.n_p, sens.n_ic);
     OutputSensitivities outputs(model, result, user_data, sens, n_out);
 
-    // The records an earlier run kept: the run registers no switch, root or
-    // event, so all of them are empty here.
     user_data.event_dormant = nullptr;
-    state_switch_rxns.clear();
-    state_switch_all.clear();
-    state_switch_consumed.clear();
-    clock_instants.clear();
-    clock_instant_moves.clear();
-    clock_instant_species.clear();
-    clock_instant_threshold.clear();
-    begin_run_records(y_start.data(), ns);
-    held_equalities.clear();
-    last_fixed_restart_t = std::numeric_limits<double>::quiet_NaN();
-    last_moving_restart_t = std::numeric_limits<double>::quiet_NaN();
+    begin_held_columns_records(y_start.data(), ns);
     setup_comoving_frames(sens, ns, model.n_events(), user_data);
-    rate_constant.clear();
-    exact_species.clear();
-    residual_plan_set = false;
 
     // Issue #1339, as run() watches it.
     PoleGuardWatch pole_watch;
@@ -410,44 +523,8 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     for (const std::string &sp : opts.sensitivity.ic_species_names)
         columns.push_back("the initial value of " + sp);
 
-    // As today's engine refuses them: a column that moves the edge of a
-    // singular power and has no case for it (issue #1003), at every crossing
-    // of the plan, ahead of the run as run() does for a crossing of the time
-    // and at the crossing as its event path does for one of a clock (whose
-    // initial-value columns move it too); and a column that moves a counter
-    // under a singular power from the start (issue #948).
-    for (const HeldInstant &in : plan.instants)
-        for (const HeldFlip &fl : in.flips)
-            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total)) {
-                comoving_refuse_without_a_case(sens, in.t, fl.moves);
-                // Issue #958: with the frames off for the model's events, a
-                // column that would have entered one at this switch time is
-                // refused ahead of the run, as run() refuses it.
-                if (sens.comoving.off_for_events)
-                    comoving_refuse_without_a_frame(sens, in.t, fl.moves, 1e-9);
-            }
-    held_refuse_a_frame_that_keeps_a_power(sens, plan);
-    if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
-        comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
+    refuse_held_columns_ahead(sens, plan, times.t_start, y.data(), user_data);
 
-    std::optional<HeldRootRuntime> col_root_rt;
-    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
-        !plan.refusals.empty())
-        col_root_rt = compile_held_roots(plan);
-    HeldRootRuntime *rt_ptr = col_root_rt.has_value() ? &(*col_root_rt) : nullptr;
-    std::optional<HeldEventRuntime> col_event_rt;
-    if (model.n_events() > 0) {
-        col_event_rt.emplace(*this, cvode_mem, ctx, plan, opts, times.t_start, t_out.back(),
-                             rtol_run, atol_run, atol_v, /*sens_active=*/true);
-        col_event_rt->attach_roots(rt_ptr);
-    }
-    HeldEventRuntime *ev_ptr = col_event_rt.has_value() ? &(*col_event_rt) : nullptr;
-    HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan, rtol_run,
-                         atol_run, atol_v, budget, std::move(columns), rt_ptr, ev_ptr);
-    if (rt_ptr != nullptr) {
-        restore_nominal_params(sens);
-        rt_ptr->sync_cells(model, times.t_start, y.data());
-    }
     const HeldSolver solver{cvode_mem,
                             ctx,
                             y,
@@ -457,60 +534,15 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
                             atol_run,
                             atol_v,
                             std::max(1, max_steps_run)};
-    CvodesIntegrator integ(
-        *this, solver, budget, times.t_start, t_out.back(), rt_ptr, host.branches_ptr(),
-        std::make_unique<HeldColumns>(*this, solver, sens, plan, times.t_start,
-                                      sens_floor_ladder(sens, times.t_start, t_out),
-                                      last_instant_a_column_moves(plan)));
-    require_the_plans_start(model, plan, sens, integ.sensitivities());
-    struct HeldColumnsRootsGuard {
-        CvodeUserData &data;
-        void *mem;
-        bool installed = false;
-        ~HeldColumnsRootsGuard() {
-            data.held_roots = nullptr;
-            data.held_restart_limit = nullptr;
-            if (installed && mem != nullptr)
-                CVodeRootInit(mem, 0, nullptr);
-        }
-    } roots_guard{user_data, cvode_mem, false};
-    if (rt_ptr != nullptr && rt_ptr->n_cvode_roots > 0) {
-        user_data.held_roots = rt_ptr;
-        user_data.held_restart_limit = integ.restart_limit_ptr();
-        rt_ptr->cvode_mem = cvode_mem;
-        const int rflag = CVodeRootInit(cvode_mem, rt_ptr->n_cvode_roots, cvode_held_root_fn);
-        if (rflag != CV_SUCCESS)
-            throw std::runtime_error("CVodeRootInit failed for held sensitivity roots: flag " +
-                                     std::to_string(rflag));
-        CVodeSetNoInactiveRootWarn(cvode_mem);
-        roots_guard.installed = true;
-        rt_ptr->sync_directions();
-    }
-    held::run(integ, host, plan, t_out);
-    integ.finish();
+    HeldColumnRows rows(*this, solver, sens, result, outputs);
+    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, rows, &sens,
+                       std::move(columns));
+    require_the_plans_start(model, plan, sens, parts.integrator().sensitivities());
+    parts.run(t_out);
+    parts.integrator().finish();
 
     record_solver_stats(cvode_mem, LS_guard, result);
-    const double final_t = times.t_end;
-    std::vector<double> y_final(host.last_row(), host.last_row() + ns);
-    comoving_finish(sens, ns, final_t, y_final.data());
-    write_final_state_back(opts, ns, y_final.data(), final_t, sens);
-    // Issue #1298, as run() carries them.
-    if (sens.n_p > 0) {
-        const bool kept =
-            user_data.keep_put_below && user_data.put_below.size() == static_cast<std::size_t>(ns);
-        model.add_carried_marks(y_final, kept ? user_data.put_below : std::vector<char>{});
-    }
-    if (col_event_rt.has_value()) {
-        col_event_rt->publish_carry(final_t);
-    } else {
-        // ...and the event state that goes with it (issue #693): none, as run()
-        // publishes for a model with no events.
-        NetworkModel::EventCarry carry;
-        carry.valid = true;
-        carry.t = final_t;
-        const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
-        model.publish_event_carry(std::move(carry), continued);
-    }
+    leave_held_columns_at(times, opts, rows.last(), user_data, sens, parts);
     return result;
 }
 
