@@ -94,8 +94,10 @@ def test_it_reads_the_six_workflows_issue_1764_names():
     assert {"mir.yml", "windows-klu.yml", "windows-nfsim.yml", "windows-tail.yml"} <= listed
     assert {"forced-jit.yml", "sanitizers.yml"} <= whole
     assert "python-tests.yml" not in wfs
-    # On a pull request that changes nothing, none of them runs.
-    assert all(w.fires is False for w in wfs.values())
+    # On a pull request that changes nothing, none of them runs but the one with
+    # no paths filter, which has the tests of bngsim.pysb.
+    assert {name for name, w in wfs.items() if w.fires is not False} == {"golden-verify.yml"}
+    assert wfs["golden-verify.yml"].names("python/tests/test_pysb.py")
 
 
 @pytest.mark.parametrize("wf", _workflows_with_pytest(), ids=lambda p: p.name)
