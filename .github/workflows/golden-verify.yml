@@ -21,6 +21,12 @@ name: golden-verify
 # `pip install numpy` in it, hence the two-step provisioning and the pip below.
 # BNG2.pl comes bundled with it. The nine models run in seconds; the bngsim
 # build is the cost.
+#
+# bngsim.pysb is tested here too, because this is the pull-request job that has
+# BNG2.pl, which PySB needs for every model. The tests run twice: on the commit
+# of PySB the `pysb` group pins, with the lock's sympy, and on PySB's newest
+# release, which a user's `pip install` gets, with the older sympy it needs. No
+# test may skip here; everywhere else in CI they all do.
 
 on:
   push:
@@ -64,7 +70,7 @@ jobs:
           if command -v ccache >/dev/null; then export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache; fi
           uv sync --extra dev --python 3.12
           uv pip install --python .venv/bin/python pip
-          uv sync --extra dev --group parity --python 3.12
+          uv sync --extra dev --group parity --group pysb --python 3.12
 
       # libroadrunner's wheel links libpython by name; ubuntu-26.04 has no system
       # 3.12 to satisfy it. See ci/libpython_on_loader_path.sh.
@@ -75,3 +81,26 @@ jobs:
         run: |
           uv run --no-sync python parity_checks/bng_parity/parity_golden.py \
             --verify --gate --workers 4 --sweep-out "$RUNNER_TEMP/golden-sweep"
+
+      - name: Find BNG2.pl for PySB
+        run: |
+          root=$(uv run --no-sync python -c "from bngsim._bngpath import resolve_bng; print(resolve_bng().root)")
+          test -f "$root/BNG2.pl"
+          echo "BNGPATH=$root" >> "$GITHUB_ENV"
+
+      - name: bngsim.pysb on the pinned PySB commit
+        shell: bash
+        run: |
+          uv run --no-sync python -m pytest -n 4 -rs python/tests/test_pysb.py | tee "$RUNNER_TEMP/pysb.txt"
+          uv run --no-sync python -m pytest -rs python/tests/test_docs_api_examples.py -k pysb | tee -a "$RUNNER_TEMP/pysb.txt"
+          if grep -E "[0-9]+ skipped" "$RUNNER_TEMP/pysb.txt"; then echo "::error::a bngsim.pysb test was skipped"; exit 1; fi
+
+      # Last, because it changes the environment. The version check is for a
+      # resolver that finds the pinned commit's version good enough and keeps it.
+      - name: bngsim.pysb on PySB's newest release
+        shell: bash
+        run: |
+          uv pip install --python .venv/bin/python --reinstall-package pysb "pysb==1.17.0" "sympy<1.12"
+          uv run --no-sync python -c "import pysb, sympy; print(pysb.__version__, sympy.__version__); assert pysb.__version__ == '1.17.0'"
+          uv run --no-sync python -m pytest -n 4 -rs python/tests/test_pysb.py | tee "$RUNNER_TEMP/pysb-release.txt"
+          if grep -E "[0-9]+ skipped" "$RUNNER_TEMP/pysb-release.txt"; then echo "::error::a bngsim.pysb test was skipped"; exit 1; fi

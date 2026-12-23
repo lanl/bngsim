@@ -198,6 +198,17 @@ a git pin. For a fully isolated parity/benchmark environment (rather than adding
 PyBioNetGen to your dev venv), use
 `parity_checks/bng_parity/bootstrap_parity_env.py` instead.
 
+### PySB for `bngsim.pysb`
+
+```bash
+uv sync --extra dev --group parity --group pysb
+uv run --no-sync python -m pytest python/tests/test_pysb.py
+```
+
+It is a group rather than an extra because the pin is a commit: no PySB release
+takes the lock's sympy yet. `golden-verify.yml` runs the tests on that commit and
+on PySB's newest release, and fails if one is skipped. Elsewhere in CI they skip.
+
 ### AMICI for `parity_checks/amici_parity/`
 
 AMICI is the second reference engine — the SBML/CVODES oracle `amici_parity`

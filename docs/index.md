@@ -84,6 +84,7 @@ user-guide/conservation-laws
 user-guide/evaluators
 user-guide/interchange
 user-guide/pybnf
+user-guide/pysb
 ```
 
 ```{toctree}

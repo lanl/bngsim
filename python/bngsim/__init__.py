@@ -192,8 +192,11 @@ def _has_module(name: str) -> bool:
 # Optional Python dependency flags. libsbml is needed for any SBML- or
 # Antimony-loaded model; antimony is additionally needed for .ant input.
 # vivarium-core powers the optional bngsim.vivarium process shell (GH #102).
+# PySB powers the optional bngsim.pysb simulator, and its own simulators need
+# python-dateutil, which it does not declare.
 HAS_ANTIMONY: bool = _has_module("antimony")
 HAS_VIVARIUM: bool = _has_module("vivarium")
+HAS_PYSB: bool = _has_module("pysb") and _has_module("dateutil")
 
 
 def _libsbml_status() -> str | None:
@@ -521,6 +524,7 @@ __all__ = [
     "HAS_MIR",
     "HAS_ANTIMONY",
     "HAS_VIVARIUM",
+    "HAS_PYSB",
     # Lazy (see __getattr__ above), neither paid for at import: a runtime probe
     # for BNG2.pl + perl, not a module check; and an import of libsbml, which can
     # be installed and still not load (issue #1760).
@@ -638,8 +642,8 @@ def capabilities() -> dict[str, Any]:
 
         ``"features"`` always contains the same keys regardless of build:
         ``nfsim``, ``rulemonkey``, ``klu``, ``lapack_dense``, ``mir``,
-        ``libsbml``, ``antimony``, ``vivarium``, ``bngl``, ``sbml_import``,
-        ``sbml_ssa``, ``sbml_psa``, ``antimony_import``, ``codegen``,
+        ``libsbml``, ``antimony``, ``vivarium``, ``pysb``, ``bngl``,
+        ``sbml_import``, ``sbml_ssa``, ``sbml_psa``, ``antimony_import``, ``codegen``,
         ``output_sensitivities``, ``effective_ic_sensitivity``,
         ``event_sensitivities``, ``cross_compartment_sensitivities``,
         ``per_species_atol``, ``tracking_atol``.
@@ -754,6 +758,7 @@ def capabilities() -> dict[str, Any]:
         "libsbml": has_libsbml,
         "antimony": HAS_ANTIMONY,
         "vivarium": HAS_VIVARIUM,
+        "pysb": HAS_PYSB,
         "bngl": _bngl_available(),
         "sbml_import": has_libsbml,
         "sbml_ssa": has_libsbml,
@@ -839,6 +844,12 @@ def capabilities() -> dict[str, Any]:
         missing["vivarium"] = (
             "optional dependency 'vivarium-core' not installed. Only the "
             "bngsim.vivarium process shell needs it: pip install 'bngsim[vivarium]'"
+        )
+    if not HAS_PYSB:
+        missing["pysb"] = (
+            "optional dependency 'pysb', or the 'python-dateutil' it needs, not "
+            "installed. Only bngsim.pysb, which runs PySB models, needs them: "
+            "pip install pysb python-dateutil"
         )
     if not features["bngl"]:
         # The resolver's own trail, not a generic "install the extra": on a box

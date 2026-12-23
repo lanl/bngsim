@@ -851,14 +851,14 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
         (
             "ScipyOdeSimulator(model, tspan=t).run()",
             "bngsim.Simulator(model).run(sample_times=t)",
-            "Export the PySB model first: pysb.export.export(model, 'bngl') returns BNGL text, "
-            "which bngsim.Model.from_bngl(path) reads from a file.",
+            "Or give the PySB model to bngsim.pysb.BngsimSimulator, a PySB simulator. Else export "
+            "it: pysb.export.export(model, 'bngl') is BNGL text, and bngsim.Model.from_bngl(path) "
+            "reads a file.",
         ),
         (
             "ScipyOdeSimulator(model).run(param_values={...})",
             "model.set_params({name: value, ...})",
-            "Set the parameters on the Model, then run. PySB's values hold for that run only; "
-            "the Model keeps these.",
+            "Before the run. The Model keeps them; PySB's hold for one run.",
         ),
         (
             'BngSimulator(model).run(method="ssa", n_runs=n)',

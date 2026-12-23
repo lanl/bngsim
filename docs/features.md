@@ -82,7 +82,8 @@ and PSA. Network-free simulation uses NFsim and RuleMonkey.
 [PyBioNetGen](https://github.com/RuleWorld/PyBioNetGen) and
 [PyBNF](https://github.com/lanl/PyBNF) use BNGsim. PyBNF uses it for
 parameterization, uncertainty quantification, and model checking
-([guide](user-guide/pybnf.md)).
+([guide](user-guide/pybnf.md)). [PySB](https://pysb.org) models run on BNGsim
+through `bngsim.pysb` ([guide](user-guide/pysb.md)).
 
 ## What sets it apart
 
