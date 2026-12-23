@@ -100,7 +100,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
     if (impl.model.n_events() > 0) {
         events = &events_.emplace(impl, solver.mem, solver.ctx, plan, opts, t_start, t_out.back(),
                                   solver.rtol, solver.atol, solver.atol_v,
-                                  /*sens_active=*/sens != nullptr);
+                                  /*with_columns=*/sens != nullptr);
         events->attach_roots(roots);
         if (sens != nullptr)
             events->attach_branches(&branches_);
@@ -213,6 +213,123 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
 // pulse's stop between the two ends it. A power is on the side of its edge
 // bngsim_codegen_slot_power() gives: a window's closing power before the
 // instant, its opening power after it.
+
+namespace {
+
+// What the generated code says of the frames of a run's columns, and the frame each is in.
+class FramesOfColumns {
+  public:
+    // The sides of an instant a singular power is on, as bngsim_codegen_slot_power() gives them.
+    enum : int { kBefore = 1, kAfter = 2 };
+
+    // The frames of one column at an instant, by their c, NaN where there is none.
+    struct AtInstant {
+        double after; // entered there
+        double ahead; // entered ahead of it
+        double prior; // entered at the instant before, and running on to this one
+    };
+
+    FramesOfColumns(const ComovingFrames &frames, const std::vector<int> &plist, int n_p,
+                    CodegenComovingCaseFn case_fn, CodegenComovingApproachFn approach_fn)
+        : frames_(frames), plist_(plist), case_fn_(case_fn), approach_fn_(approach_fn),
+          entered_(static_cast<size_t>(std::max(n_p, 0)), none()) {}
+
+    static double moves(const HeldFlip &fl, int c) {
+        return fl.in_rhs && !fl.moves.empty() ? fl.moves[static_cast<size_t>(c)] : 0.0;
+    }
+    static bool same_rate(double shift, double m) {
+        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
+    }
+
+    void leave_all() { std::fill(entered_.begin(), entered_.end(), none()); }
+
+    // The frames of column `c` at `in`, which it then has entered its frame at.
+    AtInstant at(const HeldInstant &in, int c) {
+        AtInstant out{none(), none(), entered_[static_cast<size_t>(c)]};
+        // As entries_at() and ahead_of() pick them: the first of the
+        // instant's crossings the column moves at the c of a case of its
+        // parameter, that case not idle (after) or approached (ahead).
+        for (const HeldFlip &fl : in.flips) {
+            const double m = moves(fl, c);
+            if (m == 0.0 || !std::isfinite(m)) {
+                continue;
+            }
+            pick(plist_[static_cast<size_t>(c)], m, out);
+            if (!std::isnan(out.after) && !std::isnan(out.ahead)) {
+                break;
+            }
+        }
+        // The frame entered at the instant before runs on to this one only
+        // where it owns it (frames_own()): its c is the rate the column
+        // moves one of this instant's crossings at. Else it is left at a
+        // stop ahead of the instant, or the restart is refused as too soon
+        // after its entry (comoving_check_age()).
+        if (!std::isnan(out.prior) &&
+            std::none_of(in.flips.begin(), in.flips.end(),
+                         [&](const HeldFlip &fl) { return same_rate(out.prior, moves(fl, c)); })) {
+            out.prior = none();
+        }
+        entered_[static_cast<size_t>(c)] = out.after;
+        return out;
+    }
+
+    // Whether a power on `sides` of the instant, whose edge a column moves at the rate `m`, is
+    // left in the forcing of one of the column's `frames`.
+    static bool keep(const AtInstant &frames, int sides, double m) {
+        const auto keeps = [&](double shift) { return !std::isnan(shift) && !same_rate(shift, m); };
+        return ((sides & kAfter) != 0 && keeps(frames.after)) ||
+               ((sides & kBefore) != 0 && (keeps(frames.ahead) || keeps(frames.prior)));
+    }
+
+  private:
+    static double none() { return std::numeric_limits<double>::quiet_NaN(); }
+
+    // Of the cases of `param`, those at the rate `m`.
+    void pick(int param, double m, AtInstant &out) const {
+        for (int k = 0; k < 64; ++k) {
+            double shift = 0.0;
+            const int case_idx = case_fn_(param, k, frames_.param_values, &shift);
+            if (case_idx < 0) {
+                return;
+            }
+            if (!same_rate(shift, m)) {
+                continue;
+            }
+            const int doing =
+                approach_fn_ != nullptr ? approach_fn_(case_idx, frames_.param_values) : 0;
+            if (std::isnan(out.after) && (doing & kComovingIdle) == 0) {
+                out.after = shift;
+            }
+            if (std::isnan(out.ahead) && (doing & kComovingApproached) != 0) {
+                out.ahead = shift;
+            }
+        }
+    }
+
+    const ComovingFrames &frames_;
+    const std::vector<int> &plist_;
+    const CodegenComovingCaseFn case_fn_;
+    const CodegenComovingApproachFn approach_fn_;
+    std::vector<double> entered_;
+};
+
+[[noreturn]] void refuse_a_kept_power(const std::string &name, double t) {
+    std::ostringstream msg;
+    msg << "Forward sensitivity: the column of parameter '" << name
+        << "' is carried across the switch time at t=" << std::setprecision(17) << t
+        << " in a frame that moves with one of the switches there: the edge of a "
+           "rate law's power that is singular at this run's values (an exponent "
+           "under 1). Another switch at the same time is the edge of such a power "
+           "too, on the side of it the frame runs on, and the column moves that one "
+           "at another rate. No single frame takes both powers out of the column, "
+           "and its forcing is unbounded at the edge. Separate the two times, or "
+           "drop '"
+        << name << "' from sensitivity_params.";
+    throw SensitivityRefusedForParameters(msg.str());
+}
+
+} // namespace
+
 void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens,
                                                                   const HeldPlan &plan) {
     const ComovingFrames &frames = sens.comoving;
@@ -220,24 +337,9 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
         codegen_comoving_case_fn == nullptr || frames.param_values == nullptr) {
         return;
     }
-    // The bits bngsim_codegen_slot_power() gives: the sides of the instant
-    // a singular power is on.
-    enum : int { kBefore = 1, kAfter = 2 };
     const std::vector<int> &slots = model.branch_parameters();
-    const auto moves = [](const HeldFlip &fl, int c) {
-        return fl.in_rhs && !fl.moves.empty() ? fl.moves[static_cast<size_t>(c)] : 0.0;
-    };
-    const auto same_rate = [](double shift, double m) {
-        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
-    };
-    const auto approach = [this, &frames](int case_idx) {
-        return codegen_comoving_approach_fn != nullptr
-                   ? codegen_comoving_approach_fn(case_idx, frames.param_values)
-                   : 0;
-    };
-    const double none = std::numeric_limits<double>::quiet_NaN();
-    // The c of the frame each column entered at the instant before.
-    std::vector<double> entered(static_cast<size_t>(std::max(sens.n_p, 0)), none);
+    FramesOfColumns columns(frames, sens.plist, sens.n_p, codegen_comoving_case_fn,
+                            codegen_comoving_approach_fn);
     // A smooth pulse's stop restarts the run too, and leaves every frame
     // (restart() enters none there, and plan_frame_stop() leaves them short of
     // it): no frame runs on across one.
@@ -255,7 +357,7 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
         // instant's restart.
         const auto stop = std::upper_bound(pulse_stops.begin(), pulse_stops.end(), last);
         if (stop != pulse_stops.end() && *stop < in.t) {
-            std::fill(entered.begin(), entered.end(), none);
+            columns.leave_all();
         }
         last = in.t;
         // The instant's switches that are the edge of a singular power, and
@@ -271,77 +373,17 @@ void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const Sensitiv
             }
         }
         for (int c = 0; c < sens.n_p; ++c) {
-            const int param = sens.plist[static_cast<size_t>(c)];
-            // As entries_at() and ahead_of() pick them: the first of the
-            // instant's crossings the column moves at the c of a case of its
-            // parameter, that case not idle (after) or approached (ahead).
-            double after = none;
-            double ahead = none;
-            for (const HeldFlip &fl : in.flips) {
-                const double m = moves(fl, c);
-                if (m == 0.0 || !std::isfinite(m)) {
-                    continue;
-                }
-                for (int k = 0; k < 64; ++k) {
-                    double shift = 0.0;
-                    const int case_idx =
-                        codegen_comoving_case_fn(param, k, frames.param_values, &shift);
-                    if (case_idx < 0) {
-                        break;
-                    }
-                    if (!same_rate(shift, m)) {
-                        continue;
-                    }
-                    const int doing = approach(case_idx);
-                    if (std::isnan(after) && (doing & kComovingIdle) == 0) {
-                        after = shift;
-                    }
-                    if (std::isnan(ahead) && (doing & kComovingApproached) != 0) {
-                        ahead = shift;
-                    }
-                }
-                if (!std::isnan(after) && !std::isnan(ahead)) {
-                    break;
-                }
-            }
-            // The frame entered at the instant before runs on to this one only
-            // where it owns it (frames_own()): its c is the rate the column
-            // moves one of this instant's crossings at. Else it is left at a
-            // stop ahead of the instant, or the restart is refused as too soon
-            // after its entry (comoving_check_age()).
-            double prior = entered[static_cast<size_t>(c)];
-            if (!std::isnan(prior) &&
-                std::none_of(in.flips.begin(), in.flips.end(),
-                             [&](const HeldFlip &fl) { return same_rate(prior, moves(fl, c)); })) {
-                prior = none;
-            }
-            const double before[2] = {ahead, prior};
-            entered[static_cast<size_t>(c)] = after;
+            const FramesOfColumns::AtInstant at = columns.at(in, c);
             for (const auto &[edge, sides] : edges) {
-                const double m = moves(*edge, c);
-                bool keeps = (sides & kAfter) != 0 && !std::isnan(after) && !same_rate(after, m);
-                for (const double b : before) {
-                    keeps = keeps || ((sides & kBefore) != 0 && !std::isnan(b) && !same_rate(b, m));
-                }
-                if (!keeps) {
+                if (!FramesOfColumns::keep(at, sides, FramesOfColumns::moves(*edge, c))) {
                     continue;
                 }
+                const int param = sens.plist[static_cast<size_t>(c)];
                 const auto &params = model.parameters();
-                const std::string name = param >= 0 && static_cast<size_t>(param) < params.size()
-                                             ? params[static_cast<size_t>(param)].name
-                                             : std::string("?");
-                std::ostringstream msg;
-                msg << "Forward sensitivity: the column of parameter '" << name
-                    << "' is carried across the switch time at t=" << std::setprecision(17) << in.t
-                    << " in a frame that moves with one of the switches there: the edge of a "
-                       "rate law's power that is singular at this run's values (an exponent "
-                       "under 1). Another switch at the same time is the edge of such a power "
-                       "too, on the side of it the frame runs on, and the column moves that one "
-                       "at another rate. No single frame takes both powers out of the column, "
-                       "and its forcing is unbounded at the edge. Separate the two times, or "
-                       "drop '"
-                    << name << "' from sensitivity_params.";
-                throw SensitivityRefusedForParameters(msg.str());
+                refuse_a_kept_power(param >= 0 && static_cast<size_t>(param) < params.size()
+                                        ? params[static_cast<size_t>(param)].name
+                                        : std::string("?"),
+                                    in.t);
             }
         }
     }

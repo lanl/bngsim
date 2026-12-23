@@ -3,6 +3,7 @@
 #include "held_columns_batch.hpp"
 #include "held_event_jump.hpp"
 #include "held_replay.hpp"
+#include "held_surfaces.hpp"
 #include "held_tied_fires.hpp"
 
 #include <algorithm>

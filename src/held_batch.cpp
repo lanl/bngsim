@@ -86,21 +86,17 @@ bool Loop::flip_plain(const HeldInstant &in, std::vector<double> &u_arrived, Cha
 
 void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
                   Changes &out) {
-    bool rhs = false;
-    bool cells = false;
-    std::vector<double> lim;
-    bool has_lim = false;
     RootSettleInfo info;
-    settle_roots(integ, host, plan, t, integ.state(), hits, rhs, cells, lim, has_lim,
-                 /*allow_second_order_cascade=*/true, nc > 0 ? &info : nullptr, u_arrived);
-    out.rhs = out.rhs || rhs;
-    out.cells = out.cells || cells;
+    SettledRoots got = settle_roots(integ, host, plan, t, integ.state(), hits,
+                                    /*second_order=*/true, nc > 0 ? &info : nullptr, u_arrived);
+    out.rhs = out.rhs || got.rhs;
+    out.cells = out.cells || got.roots;
     for (SettledSurface &ss : info.surfaces)
         out.settled.push_back(std::move(ss));
     for (std::size_t k = 0; k < info.changed_flips.size(); ++k)
         out.flips.add(std::move(info.changed_flips[k]), info.changed_old[k]);
-    if (has_lim) {
-        out.lim = std::move(lim);
+    if (got.has_limit) {
+        out.lim = std::move(got.limit);
         out.has_lim = true;
     }
 }

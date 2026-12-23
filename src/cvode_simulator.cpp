@@ -3480,21 +3480,6 @@ static int cvode_codegen_rhs(sunrealtype t, N_Vector y, N_Vector ydot, void *use
 
 // ─── A held slide's two sides (StateSwitchHold::HeldSlide) ───────────────────
 
-// The model at (t, x), as Impl::sync_model_at puts it there.
-static void held_slide_sync(NetworkModel *mdl, double t, const double *x) {
-    auto &sp_vec = const_cast<std::vector<Species> &>(mdl->species());
-    const int nsp = mdl->n_species();
-    for (int i = 0; i < nsp; ++i) {
-        sp_vec[i].concentration = x[i];
-    }
-    mdl->update_observables(x);
-    mdl->evaluate_functions(t);
-    if (mdl->uses_rateof()) {
-        mdl->refresh_rateof_derivs(t, x);
-        mdl->evaluate_functions(t);
-    }
-}
-
 // dg/dt on the two sides of the surface of slide `s` at (t, x): on the side
 // where g < 0 into *a_lo and the other into *a_hi, each read with the rate law
 // at x's projection onto the surface moved `reach` offsets to that side along
@@ -3505,12 +3490,12 @@ static int held_slide_flows(CvodeUserData *data, const StateSwitchHold::HeldSlid
     NetworkModel *mdl = data->model;
     const int nsp = mdl->n_species();
     auto &eval = mdl->evaluator();
-    held_slide_sync(mdl, t, x);
+    sync_model(*mdl, t, x, nsp);
     const double g0 = eval.evaluate(s.g_idx);
     double g_t = 0.0;
     if (s.reads_time) {
         const double dt = 1e-7 * std::max(std::fabs(t), 1.0);
-        held_slide_sync(mdl, t + dt, x);
+        sync_model(*mdl, t + dt, x, nsp);
         g_t = (eval.evaluate(s.g_idx) - g0) / dt;
     }
     *g = g0;
@@ -8855,7 +8840,7 @@ bool CvodeSimulator::Impl::state_trigger_dtstar(int event_idx0, double t_evt, in
     return true;
 }
 
-void CvodeSimulator::Impl::sync_model_at(double t, const double *x, int ns) {
+void sync_model(NetworkModel &model, double t, const double *x, int ns) {
     auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
     for (int i = 0; i < ns; ++i) {
         sp_vec[i].concentration = x[i];

@@ -1,6 +1,5 @@
-// What the default engine (src/cvode_simulator.cpp) and the held engine
-// (src/held_roots.hpp, src/held_screen.hpp, src/held_columns.hpp,
-// src/held_integrator.hpp, src/held_events.hpp, src/held_host.hpp, src/held_run.cpp) both read:
+// What the default engine (src/cvode_simulator.cpp) and the held engine (the src/held_* files that
+// step a model through CVODES; docs/development/held-engine.md lists them) both read:
 // CvodeSimulator::Impl, the data CVODES' callbacks are given, and the constants and helpers of
 // both. Not a public header.
 
@@ -1397,6 +1396,10 @@ std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_sta
 #pragma GCC visibility pop
 #endif
 
+// Puts the model at (t, x): the species' concentrations, the observables, the functions, and the
+// rateOf buffer a trigger may read (GH #106).
+void sync_model(NetworkModel &model, double t, const double *x, int ns);
+
 // ─── CvodeSimulator::Impl ───────────────────────────────────────────────────
 
 struct CvodeSimulator::Impl {
@@ -2092,7 +2095,7 @@ struct CvodeSimulator::Impl {
     // observables, functions, and the rateOf buffer a trigger may read (GH
     // #106). Every finite difference of a trigger residual is taken through
     // this, so all of them see the same picture of the model.
-    void sync_model_at(double t, const double *x, int ns);
+    void sync_model_at(double t, const double *x, int ns) { sync_model(model, t, x, ns); }
     // Issue #1623: (t, x) synced only as far as the state switches' residuals
     // read it (residual_plan): the species, and the observables and function
     // groups the residuals read. Every other slot keeps what it had, so a

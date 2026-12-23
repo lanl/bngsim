@@ -1,0 +1,138 @@
+// The events that fire at one instant of a held run (issue #2056): SBML L3's order of priorities,
+// with its random draw among equals, delays, persistence, and events that arm each other.
+
+#pragma once
+
+#include "held_crossing_sides.hpp"
+#include "held_engine.hpp"
+#include "held_execution.hpp"
+#include "held_pending_events.hpp"
+#include "held_repeat_guard.hpp"
+#include "held_size_jumps.hpp"
+#include "held_strict_twins.hpp"
+#include "held_triggers.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <random>
+#include <vector>
+
+namespace bngsim::held {
+
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+
+// What the events of a held run keep from one instant to the next.
+struct EventRun {
+    EventRun(NetworkModel &m, const SolverSteps &steps, const HeldPlan &plan, std::uint64_t seed,
+             double t_start, double t_end, const Tolerances &tol, bool columns)
+        : model(m), solver(steps), triggers(model, plan, solver, t_start, columns),
+          roots(plan, model.n_events), sides(model.n_events), jumps(model),
+          repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
+          draw_binding(m, draws) {}
+    EventRun(const EventRun &) = delete;
+    EventRun &operator=(const EventRun &) = delete;
+
+    EventModel model;
+    SolverSteps solver;
+    Triggers triggers;
+    EventRoots roots;
+    CrossingSides sides;
+    PendingEvents pending;
+    SizeJumps jumps;
+    RepeatGuard repeats;
+    // The values the branch slots hold, for the record of each fire; null in a plain run.
+    const std::vector<double> *branches = nullptr;
+    const bool with_columns;
+    // A draw in an event assignment takes its number from `draws`, as on run()'s loop (issue
+    // #2351), for as long as this lives: the whole of a held run, plain or with columns. Declared
+    // after it, so it is bound to a stream that exists and let go before the stream is.
+    std::mt19937_64 draws;
+    EventRngBinding draw_binding;
+};
+
+// What the run asks of its events at an instant (Host::fire_events).
+struct EventInstant {
+    double t;
+    double *x;
+    const std::vector<HeldEventStop> &stops;
+    const std::vector<RootHit> &hits;
+    const std::vector<int> &risers; // the events that turn true there, where the run knows them
+    double root_tol;
+    bool on_crossing;
+    const std::function<void(int)> &on_after_fire;
+    std::vector<int> &fired;
+    std::vector<HeldEventFireInfo> *records; // null in a plain run
+};
+
+class Firing {
+  public:
+    Firing(EventRun &run, const EventInstant &at);
+
+    // Fires them, and returns whether one wrote its values.
+    bool fire();
+
+  private:
+    // ── Which turn true ─────────────────────────────────────────────────────
+    void take_sides_of_the_hits();
+    std::vector<int> read_triggers();
+    bool read_at_its_stop(int ei, const HeldEventStop &stop);
+    bool read(int ei, bool held, bool hit);
+
+    // ── The queue ───────────────────────────────────────────────────────────
+    std::optional<std::size_t> last_record() const;
+    Execution execution(int ei, std::optional<std::size_t> armed_by = {}, bool is_cascade = false);
+    double delay_of(int ei);
+    void queue_the_risers(const std::vector<int> &risers);
+    void queue_those_due();
+    bool queue_the_strict_twins();
+    void refuse_a_second_jump(int strict, int twin);
+    void take_values_after_the_jumps();
+
+    // ── One of them ─────────────────────────────────────────────────────────
+    bool step();
+    double priority_of(const Execution &one);
+    std::vector<std::size_t> next_in_order(bool a_jump_is_left);
+    std::size_t draw(std::vector<std::size_t> equals);
+    bool lapsed(const Execution &one);
+    void postpone(const Execution &one);
+    std::vector<double> values_of(const Execution &one);
+    void execute(const Execution &one);
+    void record(const Execution &one, const std::vector<double> &values, std::vector<double> x,
+                std::vector<double> branches);
+
+    // ── What it changes ─────────────────────────────────────────────────────
+    void read_again_after(int fired);
+    bool reads_after(int ei, int fired);
+    bool reads_what_was_written(int ei) const;
+    void arm(int ei, bool awaits_jumps);
+    void disarm(int ei);
+    void settle_the_triggers();
+
+    EventRun &run_;
+    EventModel &m_;
+    Triggers &triggers_;
+    const EventInstant &at_;
+    const double t_;
+    double *const x_;
+    std::vector<const HeldEventStop *> stop_of_; // by event; null for none
+    std::vector<int> hit_of_;                    // by event: the direction of its hit, 0 for none
+    EventResiduals residuals_;
+
+    std::vector<bool> holds_; // the triggers, as the fires so far leave them
+    std::vector<Execution> queue_;
+    StrictTwins twins_;
+    std::vector<char> written_; // by species
+    double priority_ = 0.0;     // of the last one taken from the queue
+    int taken_ = 0;
+    bool wrote_ = false;
+};
+
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
+
+} // namespace bngsim::held

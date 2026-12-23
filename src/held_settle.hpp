@@ -4,11 +4,11 @@
 #pragma once
 
 #include "bngsim/held.hpp"
+#include "held_classify.hpp"
 #include "held_engine.hpp"
+#include "held_surfaces.hpp"
 #include "integrator.hpp"
 
-#include <algorithm>
-#include <cmath>
 #include <vector>
 
 namespace bngsim::held {
@@ -16,32 +16,6 @@ namespace bngsim::held {
 #if defined(__GNUC__)
 #pragma GCC visibility push(hidden)
 #endif
-
-// Whether every value of `v` is finite.
-inline bool all_finite(const std::vector<double> &v) {
-    return std::all_of(v.begin(), v.end(), [](double z) { return std::isfinite(z); });
-}
-
-inline bool same_value(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
-
-struct SettledSurface {
-    int surface = -1;
-    bool exact_on = false;
-    bool from_hit = false;
-    bool from_parked_cascade = false;
-    bool flipped = false;
-    bool has_rhs_jump = false;
-    bool rhs_jump_flipped = false;
-    bool parked = false;
-    bool more_than_one_solution = false;
-    bool was_coupled = false;
-    bool flow_jumps_on_surface = false;
-    int chosen_side = 0;
-    std::vector<int> sp;
-    std::vector<double> gx;
-    double gt = 0.0;
-    std::vector<int> scc_surfaces; // other surface indices in the same coupled SCC
-};
 
 struct RootSettleInfo {
     std::vector<SettledSurface> surfaces;
@@ -52,11 +26,14 @@ struct RootSettleInfo {
     std::vector<int> moved_onto;         // surfaces another's flip moved onto a boundary
 };
 
-// Value a rooted slot holds at an off-surface residual value `u`.
-double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale);
-
-// The surface of `root` nearest the residual `u`: false where it has none.
-bool nearest_surface(const HeldRoot &root, double u, double &boundary_val);
+// What settling the surfaces at one instant changed.
+struct SettledRoots {
+    bool rhs = false;   // a slot a rate law reads
+    bool roots = false; // a rooted slot, so the cells the integrator watches
+    // The rates by their one-sided limits, where a rate is not to be read on a surface itself.
+    bool has_limit = false;
+    std::vector<double> limit;
+};
 
 // Re-evaluates all rooted surfaces after a flip (or at the start of the run):
 // off-surface roots whose slots no longer match `u` update immediately; roots
@@ -64,11 +41,13 @@ bool nearest_surface(const HeldRoot &root, double u, double &boundary_val);
 // whose residual another's flip moves is read again where it then stands (G7
 // step 4): `u_arrived`, where given, holds the residuals before the scheduled
 // flips already made at this instant.
-bool settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
-                  const std::vector<RootHit> &hits, bool &rhs_changed, bool &root_changed,
-                  std::vector<double> &limit_f, bool &has_limit,
-                  bool allow_second_order_cascade = false, RootSettleInfo *info_out = nullptr,
-                  const std::vector<double> *u_arrived = nullptr);
+//
+// `second_order` also moves a parked switch off its surface where the flow
+// carries it off a little later. `info`, where given, is for the columns.
+SettledRoots settle_roots(Integrator &integ, Host &host, const HeldPlan &plan, double t,
+                          const double *x, const std::vector<RootHit> &hits, bool second_order,
+                          RootSettleInfo *info = nullptr,
+                          const std::vector<double> *u_arrived = nullptr);
 
 #if defined(__GNUC__)
 #pragma GCC visibility pop
