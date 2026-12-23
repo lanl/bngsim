@@ -704,6 +704,10 @@ class NetworkModel:
         """
         Evaluate dy/dt at (t, conc), leaving the model as it was. Test/diagnostic hook.
         """
+    def _evaluate_at(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        Evaluate the observables and functions at (t, conc), and leave them so.
+        """
     def _evaluate_probes(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> list[float]:
         """
         The probes' values at (t, conc), leaving the model as it was.
