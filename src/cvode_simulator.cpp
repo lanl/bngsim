@@ -412,6 +412,32 @@ void refuse_a_clock_past_the_doubles(void *cvode_mem) {
 static std::string nonfinite_witness_suffix(CvodeUserData &data); // defined below
 static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &data); // likewise
 
+// Retry a CV_TOO_MUCH_WORK return, but only while the integrator is still
+// getting somewhere (issue #54).
+//
+// CV_TOO_MUCH_WORK is ordinarily recoverable: CVODE spent its per-output-point
+// step budget (max_steps) without reaching t_target, but t, y, the step size and
+// the order are all intact, so calling CVode again just continues. That is why
+// max_steps is documented as a batch size per output point rather than a ceiling
+// on the whole run.
+//
+// It stops being recoverable when the step size collapses at a discontinuity —
+// an `if(t >= sigma)` rate jump drives h to ~1e-15 until t + h == t, and every
+// retry then buys zero progress. The loop had no exit for that: `max_steps`
+// bounded a batch and never the number of batches, so raising it to 1,000,000
+// changed nothing and only the wall-clock `timeout` ever ended the run. In a fit
+// that spends the caller's entire per-trial budget before scoring the trial inf.
+//
+// A batch that advances t by nothing is that stall and no other case: a model
+// that legitimately needs many steps advances every batch, however slowly. So
+// retry while t moves and raise a diagnosable error the moment it does not,
+// naming the t and h CVODE wedged at.
+//
+// A collapsed step is also what a nan in the right-hand side looks like from
+// out here, so the message ends with whatever non-finite witness this run left
+// (GH #336) — the discontinuity story below is the common cause, not the only
+// one, and a run that names a rate law should say so rather than send the user
+// looking for an `if()` that is not there.
 //
 // `handled`, where given, is asked after every batch that ends the same way,
 // with the time the batch started at. If it answers true the caller has dealt
@@ -17476,8 +17502,8 @@ void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
 // name before a run reaches here (bngsim._held_engine); this is the backstop,
 // so that a caller of the core cannot step over a switch or hand the run to
 // run()'s machinery for one.
-static void refuse_on_the_held_engine(const NetworkModel &model, const SolverOptions &opts,
-                                      const HeldPlan &plan) {
+static void held_require_supported(const NetworkModel &model, const SolverOptions &opts,
+                                   const HeldPlan &plan) {
     const char *what = nullptr;
     // A loader's discontinuity triggers (SBML marks its time conditions so)
     // are left alone: the held engine registers no root, and its plan holds
@@ -17513,7 +17539,7 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     impl_->last_run_roundoff_first_row = -1;
     impl_->last_run_roundoff_spacing = 0.0;
     const int ns = model.n_species();
-    refuse_on_the_held_engine(model, opts, plan);
+    held_require_supported(model, opts, plan);
     model.ssa_counts_to_concentrations(times.t_start);
     if (opts.force_dense_linear_solver && opts.force_sparse_linear_solver) {
         throw std::invalid_argument(

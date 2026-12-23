@@ -485,8 +485,8 @@ does not read.
 
 Phase 3 builds its engine in new files (#1781), and each number that engine
 needs is a row here, with its derivation and its test. They are not among the
-107, which count `src/cvode_simulator.cpp` alone, and today's engine reads none
-of them.
+107, which count `src/cvode_simulator.cpp` and `src/cvode_impl.hpp`, and today's
+engine reads none of them.
 
 | constant (file) | value and scale | what it guards | how it was set | first needed by | pinned by | phase 3 |
 |---|---|---|---|---|---|---|
