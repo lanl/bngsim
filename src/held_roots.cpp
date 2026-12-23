@@ -290,7 +290,7 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
     }
 }
 
-// ── Shared rooted-surface helpers for HeldHost and HeldColumnsHost (#2055) ──
+// ── What the held host reads of a rooted surface (#2055) ───────────────────
 
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x) {
@@ -733,11 +733,9 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
     throw SolverFailure(msg.str(), "branch_not_unique");
 }
 
-double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
-                       const std::vector<double> &atol_v, const double *x,
-                       const std::vector<int> &species, const std::vector<double> &gx) {
-    if (!root.reads_state || species.empty())
-        return 0.0;
+double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
+                        const double *x, const std::vector<int> &species,
+                        const std::vector<double> &gx) {
     double sum_sq = 0.0;
     for (std::size_t k = 0; k < species.size(); ++k) {
         const int j = species[k];
@@ -747,6 +745,14 @@ double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
         sum_sq += c * c;
     }
     return std::sqrt(sum_sq);
+}
+
+double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
+                       const std::vector<double> &atol_v, const double *x,
+                       const std::vector<int> &species, const std::vector<double> &gx) {
+    if (!root.reads_state || species.empty())
+        return 0.0;
+    return held_state_tol_g(rtol, atol, atol_v, x, species, gx);
 }
 
 // The time a held run with roots to find sizes CVODE's first step after a

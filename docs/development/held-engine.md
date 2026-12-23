@@ -851,7 +851,9 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
-| `src/held_hosts.hpp` | the model behind `held::run`'s questions |
+| `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
+| `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
+| `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the default engine makes too |
 | `src/held_run.cpp` | sets CVODES up for a run and hands it to `held::run` |
 | `src/cvode_impl.hpp` | what these files share with the default engine in `src/cvode_simulator.cpp` |
 

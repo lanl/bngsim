@@ -33,13 +33,12 @@ import pytest
 TIMES = [0.0, 1.5, 3.0, 4.5, 6.0]
 
 
-def _end_sens(text, params, species="X", **values):
+def _end_sens(text, params, species="X", switches="live", **values):
     model = bngsim.Model.from_antimony_string(text)
     for name, value in values.items():
         model.set_param(name, value)
-    run = bngsim.Simulator(model, method="ode", sensitivity_params=params).run(
-        sample_times=TIMES, rtol=1e-10, atol=1e-14
-    )
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=params, switches=switches)
+    run = sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-14)
     row = list(run.species_names).index(species)
     return np.asarray(run.species)[-1, row], np.asarray(run.sensitivities)[-1, row, :]
 
@@ -221,6 +220,7 @@ READ = (
 )
 
 
+@pytest.mark.parametrize("switches", ["live", "held"])
 @pytest.mark.parametrize(
     ("value", "x0", "D"),
     [
@@ -246,7 +246,7 @@ READ = (
         "deadband-of-84-ulp",
     ],
 )
-def test_a_staircase_or_an_odd_term_is_not_taken_for_a_slope(value, x0, D):
+def test_a_staircase_or_an_odd_term_is_not_taken_for_a_slope(value, x0, D, switches):
     """Control. X is constant at x0, so dZ/dx0 is ∂Z/∂X, which is 0 to nine
     digits in each of these. Taken from the widest step down, a staircase is
     straight across that step and agrees with a narrow difference that kept no
@@ -260,7 +260,7 @@ def test_a_staircase_or_an_odd_term_is_not_taken_for_a_slope(value, x0, D):
     84 ulp of D, came back 1 from a later cut. So did a tread of 64 ulp, and a
     deadband. The slope kept is asked at the finest steps it can show at, and
     a tread wider than about 16 ulp of the value does not show there."""
-    _z, s = _end_sens(READ.format(value=value, x0=x0, D=D), ["x0"], "Z")
+    _z, s = _end_sens(READ.format(value=value, x0=x0, D=D), ["x0"], "Z", switches)
     assert s[0] == pytest.approx(0.0, abs=1e-6)
 
 

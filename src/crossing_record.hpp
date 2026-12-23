@@ -98,6 +98,31 @@ inline Sum dot_plus_scaled(const double *a, const double *b, const double *b_sca
     return s;
 }
 
+/// a·b + c, where a[i] is the entry of `a` at index[i] of b, and `a` is 0 at every other.
+inline Sum sparse_dot_plus(const std::vector<int> &index, const std::vector<double> &a,
+                           const double *b, double c) {
+    std::vector<double> at(index.size());
+    for (std::size_t i = 0; i < index.size(); ++i)
+        at[i] = b[index[i]];
+    return dot_plus(a.data(), at.data(), at.size(), c);
+}
+
+/// dot_plus_scaled, with `a` given as sparse_dot_plus takes it.
+inline Sum sparse_dot_plus_scaled(const std::vector<int> &index, const std::vector<double> &a,
+                                  const std::vector<double> &b, const std::vector<double> &b_scale,
+                                  const std::vector<std::size_t> &b_terms, double c) {
+    const std::size_t m = index.size();
+    std::vector<double> value(m), scale(m);
+    std::vector<std::size_t> terms(m);
+    for (std::size_t i = 0; i < m; ++i) {
+        const auto at = static_cast<std::size_t>(index[i]);
+        value[i] = b[at];
+        scale[i] = b_scale[at];
+        terms[i] = b_terms[at];
+    }
+    return dot_plus_scaled(a.data(), value.data(), scale.data(), terms.data(), m, c);
+}
+
 /// What a sum's rounding can be: (terms + kTermEps)·ε·scale.
 inline double rounding_bound(const Sum &s) {
     return (static_cast<double>(s.terms) + kTermEps) * std::numeric_limits<double>::epsilon() *
