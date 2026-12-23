@@ -61,10 +61,22 @@ class HeldEventMeta:
     def __init__(self) -> None:
         ...
     @property
+    def clocks(self) -> list[int]:
+        ...
+    @clocks.setter
+    def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
     def moved_slots(self) -> list[int]:
         ...
     @moved_slots.setter
     def moved_slots(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def moved_triggers(self) -> list[int]:
+        ...
+    @moved_triggers.setter
+    def moved_triggers(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
 class HeldEventRoot:
     gp_complete: bool
@@ -125,13 +137,19 @@ class HeldFlip:
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def __init__(self, slot: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, in_rhs: bool = True, tau: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], moves: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], rounding: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
     @property
     def moves(self) -> list[float]:
         ...
     @moves.setter
     def moves(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def rounding(self) -> int:
+        ...
+    @rounding.setter
+    def rounding(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def slot(self) -> int:
@@ -326,6 +344,12 @@ class HeldPlan:
         ...
     @roots.setter
     def roots(self, arg0: collections.abc.Sequence[HeldRoot]) -> None:
+        ...
+    @property
+    def start_over(self) -> float:
+        ...
+    @start_over.setter
+    def start_over(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def start_row_flips(self) -> list[HeldFlip]:
@@ -679,6 +703,10 @@ class NetworkModel:
     def _eval_rhs(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> list[float]:
         """
         Evaluate dy/dt at (t, conc), leaving the model as it was. Test/diagnostic hook.
+        """
+    def _evaluate_at(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        Evaluate the observables and functions at (t, conc), and leave them so.
         """
     def _evaluate_probes(self, t: typing.SupportsFloat | typing.SupportsIndex, conc: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> list[float]:
         """

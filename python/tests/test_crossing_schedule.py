@@ -9,7 +9,9 @@ import tempfile
 from pathlib import Path
 
 import bngsim
+import numpy as np
 import pytest
+from bngsim import _crossing_schedule
 from bngsim._crossing_schedule import (
     CrossingSchedule,
     build_schedule,
@@ -671,6 +673,30 @@ end reactions
 
 
 # ─── Event-moved schedules (#2056) ───────────────────────────────────────────
+
+
+def test_a_product_of_two_exponentials_is_planned_from_small_derivatives(monkeypatch) -> None:
+    """The zeros of a product of two exponentials are sought through its derivatives, and each is
+    about twice as long as the last. Building a simulator for `(1 - exp(-t))*(1 - exp(-0.3*t)) > c`
+    took minutes. The search now stops at a derivative that is too long, and the run finds the
+    crossing itself."""
+    longest = [0]
+    diff = _crossing_schedule._try_diff
+
+    def measured(expr, *args):
+        longest[0] = max(longest[0], sum(1 for _ in _crossing_schedule.walk(expr)))
+        assert longest[0] < 10_000
+        return diff(expr, *args)
+
+    monkeypatch.setattr(_crossing_schedule, "_try_diff", measured)
+    model = bngsim.Model.from_antimony_string(
+        "species X = 0; c = 0.3;\nE: at ((1 - exp(-time))*(1 - exp(-0.3*time)) > c): X = X + 1;\n"
+    )
+    assert crossing_schedule(model).by_switch[0].form == "root_on_t"
+    assert longest[0] > 100
+    run = bngsim.Simulator(model, method="ode", switches="held").run(sample_times=[0, 1.5, 2, 8])
+    # The product passes 0.3 at 1.581.
+    assert run.species[:, 0].tolist() == [0, 0, 1, 1]
 
 
 def test_event_moves_clock_rate_and_held_value() -> None:
@@ -1717,22 +1743,70 @@ def test_a_residual_past_the_branch_cap_is_a_root_not_a_partial_schedule() -> No
     assert times == pytest.approx([340.3, 365.0, 703.6], rel=1e-12)
 
 
-def test_jumps_not_collected_past_the_branch_cap_make_a_root(monkeypatch) -> None:
-    """Past the cap, ``_collect_if_jumps`` says the jumps are not known
-    (``None``), not that there are none (an empty list), and a switch whose
-    jumps are not known is a root. The two splits count branches alike, so
-    within the cap of the first the second never gives up; this guards a
-    change to one of them."""
+def test_each_place_a_residual_may_jump_is_listed_once() -> None:
+    """Whatever the other parts of the residual are. A `max` of `n` piecewise terms was split into
+    every choice of their pieces to find where it jumps, 2^n of them: 381 terms to solve at
+    n = 8, and a model with a handful of overlapping dose windows took minutes to set up."""
     from bngsim import _crossing_schedule as cs
     from bngsim._expr_tree import parse
 
     t = cs._T_VAR
-    node = parse(f"if({t}<10,1,if({t}<20,2,3)) - {t}")
-    assert cs._collect_if_jumps(node, t) is not None
-    assert cs._collect_if_jumps(node, t, max_branches=2) is None
+    for n in (2, 4, 8, 15):
+        node = parse("max(" + ", ".join(f"if({t}>{i},{i + 1},0)" for i in range(n)) + ")")
+        found = [to_exprtk(g) for g, _, _, _ in cs._boundaries(node, t)]
+        assert len([g for g in found if "if" not in g]) == n
+        assert len(found) == len(set(found)) == n + n * (n - 1) // 2
 
-    model = _load_net(_yearly_window(deep=False))
-    monkeypatch.setattr(cs, "_collect_if_jumps", lambda *args, **kwargs: None)
-    (sw,) = [s for s in crossing_schedule(model).switches if s.owner == "w"]
-    assert sw.form == "root_on_t"
-    assert "branch combinations" in sw.reason
+
+def test_a_max_of_many_windows_is_scheduled_in_few_solves(monkeypatch) -> None:
+    from bngsim import _crossing_schedule as cs
+
+    calls = 0
+    solve = cs._solve_single_branch
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return solve(*args, **kwargs)
+
+    monkeypatch.setattr(cs, "_solve_single_branch", counted)
+    solves = {}
+    for n in (4, 8, 12):
+        doses = ", ".join(f"piecewise({i + 1}, time > {i}, 0)" for i in range(n))
+        model = bngsim.Model.from_antimony_string(
+            f"species X; X = 1; k = 0.4; w := max({doses})\n"
+            "J: X -> ; k*X\nR: -> X; piecewise(0.7, w >= 2, 0.1)\n"
+        )
+        calls = 0
+        for sw in crossing_schedule(model).switches:
+            assert sw.form != "root_on_t"
+            assert len(sw.terms) <= n
+        solves[n] = calls
+        run = bngsim.Simulator(model, method="ode", switches="held").run(sample_times=[0, 1, 20])
+        x1 = 0.25 + 0.75 * math.exp(-0.4)
+        end = 1.75 + (x1 - 1.75) * math.exp(-0.4 * 19)
+        np.testing.assert_allclose(run.species[1:, 0], [x1, end], rtol=1e-6)
+    assert solves[12] < 40 * solves[4], solves
+
+
+def test_reading_a_clocks_schedule_leaves_the_model_as_it_was():
+    """The crossings and the rates of a clock are read at a state that is not the model's: its
+    functions and its time are after as they were before, also where the read fails."""
+    model = _load_antimony(
+        "species c, X; c = 1; X = 0; k = 2; T = 5\n"
+        "c' = k; X' = piecewise(1, c > T, 0); h := 10*c + time\n"
+    )
+    core, sched = model._core, crossing_schedule(model)
+    core._evaluate_at(0.0, core.get_state())
+    before = {n: core.get_param(n) for n in core.function_names}
+    assert before["h"] == 10.0
+    ev = sched.evaluate(model, 3.0, 9.0, state=[2.0, 0.0])
+    assert [c.time for c in ev.crossings] == [4.5]
+    assert list(sched.clock_rates(model, 3.0, [2.0, 0.0]).values()) == [2.0]
+    assert {n: core.get_param(n) for n in core.function_names} == before
+    assert core.current_time == 0.0
+    with pytest.raises(ValueError, match="species values"):
+        sched.evaluate(model, 3.0, 9.0, state=[2.0])
+    with pytest.raises(TypeError):
+        sched.evaluate(model, 3.0, 9.0, state=[2.0, 0.0], sens_params=1)
+    assert {n: core.get_param(n) for n in core.function_names} == before

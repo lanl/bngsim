@@ -42,6 +42,7 @@ plan after the fire with what a full replan would keep (:func:`compare_kept`).
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import struct
@@ -61,6 +62,13 @@ CHECK_ENV = "BNGSIM_HELD_CHECK_REPLANS"
 
 _INF = math.inf
 
+#: Where in a piece the plan reads a slot's value: two points at fractions of
+#: the piece no switch singles out (2 - phi and phi - 1). A switch can differ at
+#: a single time the schedule places no crossing on, and such times are round
+#: (a whole day, a half): a piece's middle or end can be one, these two are not.
+#: Two reads that differ say the schedule missed a crossing inside the piece.
+_READ_AT = (0.3819660112501051, 0.6180339887498949)
+
 
 def checking() -> bool:
     """Whether ``BNGSIM_HELD_CHECK_REPLANS`` asks for each replan to be
@@ -68,12 +76,25 @@ def checking() -> bool:
     return os.environ.get(CHECK_ENV, "") not in ("", "0")
 
 
+@functools.cache
+def _instant_at_one() -> float:
+    """How far one instant reaches about 1. Read once: a replan asks for it many times, and
+    the import alone costs more than what it is asked for."""
+    from ._switch_sensitivity import _EPS, _INSTANT_ULPS
+
+    return (_INSTANT_ULPS + 4.0) * _EPS
+
+
 def _reach(v: float) -> float:
     """How far one instant reaches about ``v``
     (``_switch_sensitivity._same_instant``)."""
-    from ._switch_sensitivity import _EPS, _INSTANT_ULPS
+    return _instant_at_one() * max(abs(v), 1.0)
 
-    return (_INSTANT_ULPS + 4.0) * _EPS * max(abs(v), 1.0)
+
+def _same_instant(a: float, b: float) -> bool:
+    """Whether two times, or two values of one counter clock, are one instant, as
+    ``_switch_sensitivity._same_instant`` has it."""
+    return abs(a - b) <= _instant_at_one() * max(abs(a), abs(b), 1.0)
 
 
 def _window(t_now: float, moving, y) -> float:
@@ -88,10 +109,8 @@ def _window(t_now: float, moving, y) -> float:
 
 def _wide(a: float, b: float) -> bool:
     """Whether the piece ``(a, b)`` has a point the plan reads a side at
-    inside it (``_held_engine._READ_AT``): its side is read there, and not
+    inside it (:data:`_READ_AT`): its side is read there, and not
     carried from the piece before."""
-    from ._held_engine import _READ_AT
-
     return any(a < a + (b - a) * f < b for f in _READ_AT)
 
 
@@ -602,7 +621,7 @@ class _Update(_Focus):
         # A row on a crossing an event line has moved to or from reads the
         # slot there as the event does (#2388): such a slot is worked out
         # again from the kept crossings.
-        if eng._n_events and not eng._delays and eng._rows is not None:
+        if eng._n_events and not eng._fires_anywhere and eng._rows is not None:
             t_now = self.t_now
             for t in changed:
                 if t > t_now:
@@ -717,6 +736,7 @@ def _flip(f) -> tuple:
         bool(f.in_rhs),
         tuple(map(_bits, f.tau)),
         tuple(map(_bits, f.moves)),
+        int(f.rounding),
     )
 
 

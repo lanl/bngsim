@@ -513,6 +513,19 @@ def test_fire_that_moves_every_track_has_the_plan_worked_out_in_full(monkeypatch
 # ── The planning work grows with the fires ────────────────────────────────────
 
 
+def test_the_planner_has_one_instant_as_the_sensitivities_have_it():
+    """The planner keeps its own copy of the rule, which it reads at each fire
+    (``_switch_sensitivity._same_instant``)."""
+    from bngsim import _held_replan, _switch_sensitivity
+
+    for a in (0.0, 1e-300, 0.3, 1.0, 5.0, 1e6, -40.0):
+        for ulps in (0, 1, 60, 67, 68, 69, 70, 136, 200):
+            b = a + ulps * 2.0**-52 * max(abs(a), 1.0)
+            want = _switch_sensitivity._same_instant(a, b)
+            assert _held_replan._same_instant(a, b) == want, (a, ulps)
+            assert _held_replan._same_instant(b, a) == want, (a, ulps)
+
+
 def _planning_work(monkeypatch, periods: int) -> int:
     """The crossings the schedule works out, and the times the plan reads the
     probes at, over a held run whose event fires once each period. A time

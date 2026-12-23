@@ -101,33 +101,32 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: added.
 OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     "src/held_engine.cpp": {
-        "run": 2590,
-        "run::apply_event_columns_batch": 1519,
+        "run": 2546,
+        "run::apply_event_columns_batch": 1510,
         "classify_surfaces": 593,
-        "run::apply_rooted_columns_batch": 355,
+        "run::apply_rooted_columns_batch": 309,
         "settle_roots": 203,
         "check_d15_pair": 139,
         "run::apply_plain_event_batch": 118,
         "run::apply_event_columns_batch::check_d15_sw_ev": 106,
     },
     "src/cvode_simulator.cpp": {
-        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 927,
+        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 916,
         "CvodeSimulator::Impl::CvodesIntegrator::advance": 333,
         "CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian": 317,
         "CvodeSimulator::Impl::CvodesColumnsIntegrator::step_to_rooted": 312,
         "CvodeSimulator::Impl::CvodesColumnsIntegrator::screen_step": 269,
         "CvodeSimulator::Impl::CvodesIntegrator::screen_step": 183,
         "held_check_rest": 180,
-        "CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_tau": 166,
+        "CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_tau": 163,
         "CvodeSimulator::Impl::run_held_columns": 155,
         "CvodeSimulator::Impl::compile_held_roots": 123,
         "maybe_refuse_d8_branch": 122,
         "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power": 113,
     },
     "python/bngsim/_held_engine.py": {
-        "_build_roots": 873,
-        "HeldEngine._work_out": 465,
-        "HeldEngine.__init__": 116,
+        "_build_roots": 863,
+        "HeldEngine._work_out": 432,
     },
 }
 
