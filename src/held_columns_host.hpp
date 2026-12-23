@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,17 +60,12 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
                                    const std::vector<char> &assigned_before,
                                    const std::vector<char> &species_moves, bool any_tau_moves,
                                    crossing::Fire &out) override;
-    void eval_events_map(double t, const std::vector<double> &x_in,
-                         const std::vector<int> &event_indices,
-                         std::vector<double> &x_out) override;
     void eval_event_apply(double t, const std::vector<double> &x_read, int event_idx,
                           std::vector<double> &x_target) override;
     void eval_event_triggers(double t, const std::vector<double> &x,
                              std::vector<char> &truths) override;
+    bool events_move_triggers() override;
     double eval_event_priority(double t, const std::vector<double> &x, int event_idx) override;
-    bool eval_event_orders_commute(double t, const std::vector<double> &x_before,
-                                   const std::vector<int> &order_a,
-                                   const std::vector<int> &order_b) override;
 
   private:
     // One fire's assignments, differentiated where their values were read.
@@ -94,9 +90,6 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     // the model left there. `value` reads the model as it stands.
     void difference_in_parameters(double t, const double *x, const std::function<double()> &value,
                                   std::vector<double> &gp);
-    // Writes what event `event_idx` assigns, read at (t, x_read), into `x_target`.
-    void write_assignments(int event_idx, double t, const std::vector<double> &x_read,
-                           std::vector<double> &x_target);
 
     // The partials of an event's trigger residual at (t, x), where the model stands.
     struct TriggerPartials {
@@ -115,6 +108,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     const std::vector<std::string> names_;
     HeldRootRuntime *roots_;
     int n_;
+    std::optional<bool> events_move_triggers_; // once asked
 };
 
 } // namespace bngsim

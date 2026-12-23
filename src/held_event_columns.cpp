@@ -2,6 +2,7 @@
 
 #include "held_columns_batch.hpp"
 #include "held_event_jump.hpp"
+#include "held_replay.hpp"
 #include "held_tied_fires.hpp"
 
 #include <algorithm>
@@ -103,6 +104,7 @@ void ColumnsBatch::apply_with_events() {
 
 void ColumnsBatch::fire() {
     static const std::vector<HeldEventStop> none;
+    held_before = host.triggers_held();
     any_fired = loop.as_written.fire(
         at.t, instant != nullptr ? instant->event_stops : none, event_hits, {}, root_tol,
         /*on_crossing=*/true, [this](int ei) { loop.after_fire(at.t, ei, after); }, fired,
@@ -307,18 +309,44 @@ std::vector<int> ColumnsBatch::events_fired() const {
 }
 
 // Whether event `event`, fired here, would have fired had `earlier` left the state alone: one they
-// brought to its threshold cannot come before them.
+// brought to its threshold cannot come before them, nor one that they had fall and that rises again
+// here (`at (X < s)`, below s all along but for a refill that sets X to s).
 bool ColumnsBatch::fires_without(int event, const RecentEvents &earlier) const {
+    const auto ei = static_cast<std::size_t>(event);
+    if (earlier.held[ei] != 0)
+        return false;
+    std::vector<char> holds;
+    cols.eval_event_triggers(at.t, at.x, holds);
+    if (holds[ei] == 0)
+        return true; // one a root search found may stand just short
     std::vector<double> x = at.x;
     for (std::size_t i = 0; i < x.size(); ++i)
         if (earlier.x_before[i] != earlier.x_after[i])
             x[i] = earlier.x_before[i];
-    std::vector<char> with;
-    std::vector<char> without;
-    cols.eval_event_triggers(at.t, at.x, with);
-    cols.eval_event_triggers(at.t, x, without);
-    const auto ei = static_cast<std::size_t>(event);
-    return with[ei] == 0 || without[ei] != 0; // one a root search found may stand just short
+    cols.eval_event_triggers(at.t, x, holds);
+    return holds[ei] != 0;
+}
+
+// Whether the events of `last` and these leave one state, and set off the same others, whichever
+// come first.
+bool ColumnsBatch::fires_commute(const RecentEvents &last) const {
+    const auto after = [&](const std::vector<HeldEventFireInfo> &one,
+                           const std::vector<HeldEventFireInfo> &other) {
+        const Replay first = fire_again(host, at.t, one, all_of(one), last.x_before, last.x_before);
+        Replay both = fire_again(host, at.t, other, all_of(other), first.x, first.x);
+        add_rises(both.rose, first.rose);
+        return both;
+    };
+    Replay up = after(last.records, records);
+    Replay down = after(records, last.records);
+    drop_first_events(last.records, up.rose, down.rose);
+    drop_first_events(records, up.rose, down.rose);
+    if (up.rose != down.rose)
+        return false;
+    for (std::size_t i = 0; i < up.x.size(); ++i)
+        if (!orders_agree(up.x[i], down.x[i], last.x_before[i]))
+            return false;
+    return true;
 }
 
 // Events just before these, as where one waits for `time >= 3` and a switch at `time > 3` sets off
@@ -345,11 +373,9 @@ void ColumnsBatch::check_fired_after(const RecentEvents &last) {
         return;
     if (std::none_of(here.begin(), here.end(), [&](int ei) { return fires_without(ei, last); }))
         return;
-    std::vector<int> as_fired = last.events;
-    as_fired.insert(as_fired.end(), here.begin(), here.end());
-    std::vector<int> swapped = here;
-    swapped.insert(swapped.end(), last.events.begin(), last.events.end());
-    if (!cols.eval_event_orders_commute(at.t, last.x_before, as_fired, swapped))
+    const bool commute = fires_commute(last);
+    set_back();
+    if (!commute)
         for (const int j : apart)
             add_unique(at_a_tie, j);
 }

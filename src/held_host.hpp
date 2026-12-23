@@ -199,6 +199,9 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         restore_nominal();
         return events_ != nullptr ? events_->read_triggers(t, x) : std::vector<char>{};
     }
+    std::vector<char> triggers_held() const override {
+        return events_ != nullptr ? events_->triggers_held() : std::vector<char>{};
+    }
     void hold_triggers(std::vector<signed char> sides) override {
         if (events_ != nullptr)
             events_->hold_triggers(std::move(sides));

@@ -3,6 +3,7 @@
 #include "held_event_jump.hpp"
 
 #include "held_columns_batch.hpp"
+#include "held_replay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -97,8 +98,7 @@ void EventJump::jump_apart(int j) {
                 std::vector<std::size_t>(n_, 0)};
     End up;
     End down;
-    bool same =
-        events_commute(groups) && jump_in_order(j, groups, terms, up) && as_fired(groups, up.x);
+    bool same = jump_in_order(j, groups, terms, up) && as_fired(groups, up);
     if (same) {
         std::reverse(groups.begin(), groups.end());
         same = jump_in_order(j, groups, terms, down) && same_end(j, up, down, terms);
@@ -115,7 +115,7 @@ std::vector<EventJump::Group> EventJump::groups_in(int j) {
         for (Group &g : groups)
             if (taus_agree(g.tau, tau))
                 return g;
-        groups.push_back(Group{tau, {}, {}, {}});
+        groups.push_back(Group{tau, {}, {}});
         return groups.back();
     };
     for (std::size_t k = 0; k < b_.all.after.size(); ++k)
@@ -125,54 +125,51 @@ std::vector<EventJump::Group> EventJump::groups_in(int j) {
         const int began = b_.records[b_.primary[fi]].event_idx;
         Group &g = of(b_.tau_of_event(began)[static_cast<std::size_t>(j)]);
         g.fires.push_back(fi);
-        if (!b_.records[fi].is_cascade)
-            g.first_events.push_back(b_.records[fi].event_idx);
     }
     std::sort(groups.begin(), groups.end(),
               [](const Group &a, const Group &b) { return a.tau < b.tau; });
     return groups;
 }
 
-bool EventJump::events_commute(const std::vector<Group> &groups) const {
-    std::vector<int> up;
-    std::vector<int> down;
-    for (const Group &g : groups)
-        up.insert(up.end(), g.first_events.begin(), g.first_events.end());
-    for (auto g = groups.rbegin(); g != groups.rend(); ++g)
-        down.insert(down.end(), g->first_events.begin(), g->first_events.end());
-    return up.size() < 2 || up == down ||
-           b_.cols.eval_event_orders_commute(b_.at.t, b_.at.x, up, down);
-}
-
 // Two events that each add a dose to what they read when they were triggered leave one dose where
 // they fire together, and two however little apart: a jump in the state, not only in its columns.
-bool EventJump::as_fired(const std::vector<Group> &groups, const std::vector<double> &x) const {
-    const auto fire_events = [](const Group &g) { return !g.first_events.empty(); };
-    const bool cascade = std::any_of(b_.records.begin(), b_.records.end(),
-                                     [](const HeldEventFireInfo &of) { return of.is_cascade; });
-    if (cascade || std::count_if(groups.begin(), groups.end(), fire_events) < 2)
+// So may two that set off a third.
+bool EventJump::as_fired(const std::vector<Group> &groups, const End &apart) {
+    const auto fire_events = [](const Group &g) { return !g.fires.empty(); };
+    if (std::count_if(groups.begin(), groups.end(), fire_events) < 2)
         return true;
     for (const crossing::Fire &fire : b_.fires)
         for (const std::size_t row : fire.rows)
-            if (!orders_agree(x[row], b_.x_after[row], b_.at.x[row]))
+            if (!orders_agree(apart.x[row], b_.x_after[row], b_.at.x[row]))
                 return false;
-    return true;
+    if (!b_.cols.events_move_triggers())
+        return true;
+    if (!b_.slots_moved.empty())
+        b_.set_slots(b_.slots_moved.before, b_.at.x);
+    if (!b_.all.empty())
+        b_.set_slots(b_.all.after, b_.at.x);
+    Replay together =
+        fire_again(b_.host, b_.at.t, b_.records, all_of(b_.records), b_.at.x, b_.at.x);
+    b_.set_back();
+    std::vector<int> rose = apart.rose;
+    drop_first_events(b_.records, together.rose, rose);
+    return together.rose == rose;
 }
 
-std::vector<double> EventJump::state_after(const Group &g, const std::vector<double> &x) {
+void EventJump::go_past(const Group &g, End &end) {
     if (!g.flips.empty()) {
         std::vector<HeldFlip> flips;
         for (const std::size_t k : g.flips)
             flips.push_back(b_.all.after[k]);
-        b_.set_slots(flips, x);
+        b_.set_slots(flips, end.x);
     }
-    std::vector<double> next = x;
-    if (!g.first_events.empty()) {
-        b_.cols.eval_events_map(b_.at.t, x, g.first_events, next);
-        if (!b_.after.flips.empty())
-            b_.set_slots(b_.after.flips.after, next);
-    }
-    return next;
+    if (g.fires.empty())
+        return;
+    Replay fired = fire_again(b_.host, b_.at.t, b_.records, g.fires, end.x, end.x);
+    end.x = std::move(fired.x);
+    add_rises(end.rose, fired.rose);
+    if (!b_.after.flips.empty())
+        b_.set_slots(b_.after.flips.after, end.x);
 }
 
 std::vector<crossing::Fire> EventJump::fires_in(int j, const Group &g) const {
@@ -209,15 +206,16 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
     const double *s = b_.at.s.data() + static_cast<std::size_t>(j) * n_;
     end.s.assign(s, s + n_);
     end.x = b_.at.x;
+    end.rose.assign(b_.plan.event_meta.size(), 0);
     std::vector<double> f = b_.at.f;
     if (!b_.slots_moved.empty())
         b_.set_slots(b_.slots_moved.before, end.x);
     for (std::size_t k = 0; k < groups.size(); ++k) {
         const Group &g = groups[k];
-        std::vector<double> x_next = state_after(g, end.x);
+        go_past(g, end);
         std::vector<double> f_next = b_.f_after;
         if (k + 1 < groups.size()) {
-            b_.integ.flows(b_.at.t, x_next.data(), f_next.data());
+            b_.integ.flows(b_.at.t, end.x.data(), f_next.data());
             if (!all_finite(f_next)) {
                 b_.set_back();
                 return false;
@@ -241,7 +239,6 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
         batch.tau = {g.tau};
         batch.fires = std::move(fires);
         end.s = crossing::batch_jump(batch);
-        end.x = std::move(x_next);
         f = std::move(f_next);
     }
     b_.set_back();
@@ -250,6 +247,11 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
 
 bool EventJump::same_end(int j, const End &a, const End &b, const Terms &terms) const {
     const double *s = b_.at.s.data() + static_cast<std::size_t>(j) * n_;
+    std::vector<int> rose_a = a.rose;
+    std::vector<int> rose_b = b.rose;
+    drop_first_events(b_.records, rose_a, rose_b);
+    if (rose_a != rose_b)
+        return false;
     for (std::size_t i = 0; i < n_; ++i)
         if (!orders_agree(a.x[i], b.x[i], b_.at.x[i]))
             return false;

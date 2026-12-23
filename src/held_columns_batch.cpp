@@ -361,7 +361,7 @@ void ColumnsBatch::remember() {
     if (!records.empty())
         remember_instant(loop.recent_events,
                          RecentEvents{at.t, band(event_sigma_t), std::move(at.x), x_after,
-                                      first_tau, events_fired()});
+                                      first_tau, std::move(records), std::move(held_before)});
     if (!loop.has_roots && !loop.has_events)
         return;
     if (roots_flipped())

@@ -50,7 +50,8 @@ struct RecentEvents {
     std::vector<double> x_before;
     std::vector<double> x_after;
     std::vector<double> tau; // length nc
-    std::vector<int> events; // those no other set off
+    std::vector<HeldEventFireInfo> records;
+    std::vector<char> held; // each event's trigger, before them
 };
 
 // How many instants of a kind a run remembers: one near tie may hide behind the next.

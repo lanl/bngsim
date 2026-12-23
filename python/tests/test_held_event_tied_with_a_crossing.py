@@ -224,3 +224,84 @@ def test_a_crossing_before_another_and_an_event_is_not_forgotten(rtol):
         return
     column = np.asarray(run.sensitivities)[-1, list(run.species_names).index("W"), 0]
     assert column == pytest.approx(-3.15, rel=1e-4)
+
+
+REFILL = """
+    species X, N
+    X = 1; N = 0
+    J1: X -> ; k*X
+    low: at (X < s): X = X + 0.01, N = N + 1
+    refill: at (time >= T): X = s
+    k = 0.3; s = 1.5; T = 2
+"""
+
+RESET_TO_THRESHOLD = """
+    species X, Z
+    X = 1; Z = 0
+    J1: X -> ; k*X
+    JZ: -> Z; g*X
+    E0: at (X < c): Z = Z + 0.5*X
+    E1: at (Z >= c): X = c
+    k = 0.3; g = 0.7; c = 1.5
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [(REFILL, n) for n in ("k", "s", "T")] + [(RESET_TO_THRESHOLD, n) for n in ("k", "g", "c")],
+)
+def test_an_event_that_sets_what_another_waits_on_to_its_threshold(text, name):
+    """`X < s` held until the refill set X to s, and holds again a double later: it could not have
+    come first. The column was refused."""
+    below, above = _slopes(text, name)
+    np.testing.assert_allclose(below, above, atol=3e-3, rtol=3e-3)
+    np.testing.assert_allclose(_column(text, name), above, atol=3e-3, rtol=3e-3)
+
+
+DOSES_AND_A_CASCADE = """
+    species Z, Y
+    Z = 0; Y = 0
+    E1: at (time >= T1): Z = Z + D
+    E2: at (time >= T2): Z = Z + D
+    E3: at (time >= 5): Y = Y + 1
+    E4: at (Y >= 1): Y = 0
+    D = 3; T1 = 5; T2 = 5
+"""
+
+# The dose of E2 sets E1 off a second time where it comes later.
+SET_OFF_TWICE = """
+    species Z
+    Z = 0
+    J2: -> Z; K
+    E0: at (time >= T1): Z = Z + 1
+    E1: at (Z >= 1): Z = 0.2
+    E2: at (time >= 1): Z = Z + 0.5
+    K = 0.7; T1 = 1
+"""
+
+
+@pytest.mark.parametrize("text", [DOSES_AND_A_CASCADE, SET_OFF_TWICE])
+def test_two_events_where_one_sets_off_a_third(text):
+    """The check that the events leave together what they leave apart was skipped wherever one of
+    the instant had set off another, and the column came back 0."""
+    below, above = _slopes(text, "T1")
+    assert not np.allclose(below, above, atol=1.0)
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        _column(text, "T1")
+
+
+def test_two_events_that_each_set_off_their_own_keep_their_columns():
+    text = """
+        species A, B, C
+        A = 1; B = 1; C = 0
+        J1: A -> ; k*A
+        J2: B -> ; k*B
+        E0: at (time >= T): A = A + 1
+        E1: at (time >= U): B = B + 1
+        E2: at (A > 1.2): C = C + A
+        k = 0.1; T = 2; U = 2
+    """
+    for name in ("k", "T", "U"):
+        below, above = _slopes(text, name)
+        np.testing.assert_allclose(below, above, atol=3e-3, rtol=3e-3)
+        np.testing.assert_allclose(_column(text, name), above, atol=3e-3, rtol=3e-3)

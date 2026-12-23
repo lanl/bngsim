@@ -69,6 +69,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_events.hpp",
     "src/held_followers.cpp",
     "src/held_followers.hpp",
+    "src/held_replay.cpp",
+    "src/held_replay.hpp",
     "src/held_host.cpp",
     "src/held_host.hpp",
     "src/held_integrator.cpp",

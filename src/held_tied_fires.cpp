@@ -19,24 +19,6 @@
 
 namespace bngsim::held {
 
-namespace {
-
-// What a fire reads: `now`, or where its values are those of its trigger's time, what the fire
-// `after` left (of those in `left`), and `start` where there is none.
-const std::vector<double> &read_by(bool from_trigger_time, const std::optional<std::size_t> &after,
-                                   const std::map<std::size_t, std::vector<double>> &left,
-                                   const std::vector<double> &now,
-                                   const std::vector<double> &start) {
-    if (!from_trigger_time)
-        return now;
-    if (after.has_value())
-        if (const auto it = left.find(*after); it != left.end())
-            return it->second;
-    return start;
-}
-
-} // namespace
-
 TiedFires::TiedFires(ColumnsBatch &batch) : b_(batch), n_(static_cast<std::size_t>(batch.n)) {
     for (const HeldFlip &fl : batch.after.flips.after)
         slots_moved_.insert(fl.slot);
@@ -273,34 +255,11 @@ bool TiedFires::carried_flow_matches(const Tied &tied, const CornerFlows &at) co
     return true;
 }
 
-TiedFires::Replay TiedFires::replay(const Tied &tied, const std::vector<HeldFlip> &flips) {
-    const double t = b_.at.t;
-    Replay out;
+Replay TiedFires::replay(const Tied &tied, const std::vector<HeldFlip> &flips,
+                         std::vector<char> &true_before) {
     set_before(flips, tied.x_before);
-    b_.cols.eval_event_triggers(t, b_.at.x, out.true_before);
-    std::vector<char> last;
-    b_.cols.eval_event_triggers(t, tied.x_before, last);
-    out.rose.assign(last.size(), 0);
-    out.x = tied.x_before;
-    std::map<std::size_t, std::vector<double>> left;
-    std::vector<char> now;
-    for (const std::size_t fi : tied.fires) {
-        const HeldEventFireInfo &of = b_.records[fi];
-        // One whose values wait on a fire not among these reads the state these begin from.
-        const std::vector<double> read =
-            read_by(of.from_trigger_time, of.read_after, left, out.x,
-                    of.read_after.has_value() ? tied.x_before : b_.at.x);
-        b_.cols.eval_event_apply(t, read, of.event_idx, out.x);
-        left[fi] = out.x;
-        bool dep_rhs = false;
-        b_.host.update_dependents(t, out.x.data(), dep_rhs);
-        b_.cols.eval_event_triggers(t, out.x, now);
-        for (std::size_t ei = 0; ei < now.size(); ++ei)
-            if (last[ei] == 0 && now[ei] != 0)
-                out.rose[ei] = 1;
-        last = now;
-    }
-    return out;
+    b_.cols.eval_event_triggers(b_.at.t, b_.at.x, true_before);
+    return fire_again(b_.host, b_.at.t, b_.records, tied.fires, tied.x_before, b_.at.x);
 }
 
 double TiedFires::priority(std::size_t fi, const std::vector<HeldFlip> &flips) {
@@ -310,8 +269,10 @@ double TiedFires::priority(std::size_t fi, const std::vector<HeldFlip> &flips) {
 }
 
 bool TiedFires::events_do_the_same(const Tied &tied, const Flips &switches) {
-    const Replay before = replay(tied, switches.before);
-    const Replay after = replay(tied, switches.after);
+    std::vector<char> true_before;
+    std::vector<char> true_after;
+    const Replay before = replay(tied, switches.before, true_before);
+    const Replay after = replay(tied, switches.after, true_after);
     for (std::size_t i = 0; i < n_; ++i) {
         if (!std::isfinite(before.x[i]) || !std::isfinite(after.x[i]))
             return false;
@@ -322,8 +283,8 @@ bool TiedFires::events_do_the_same(const Tied &tied, const Flips &switches) {
         return false;
     for (const std::size_t fi : tied.fires) {
         const auto ei = static_cast<std::size_t>(b_.records[fi].event_idx);
-        if (!b_.records[fi].is_cascade && ei < before.true_before.size() &&
-            before.true_before[ei] != after.true_before[ei])
+        if (!b_.records[fi].is_cascade && ei < true_before.size() &&
+            true_before[ei] != true_after[ei])
             return false;
     }
     if (b_.records.size() < 2)

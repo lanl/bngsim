@@ -137,19 +137,6 @@ class ColumnsHost {
     // (kEventJumpRelTol in docs/development/tolerance-table.md).
     virtual double event_jump_rel_tol() const = 0;
 
-    // Whether applying two ordered subsets of primary events in opposite orders
-    // from `x_before` leaves the same final state `x` to within rounding (used
-    // for D12 multi-event tie value-commutation checks, e.g. event_touch_tie).
-    virtual bool eval_event_orders_commute(double t, const std::vector<double> &x_before,
-                                           const std::vector<int> &order_a,
-                                           const std::vector<int> &order_b) = 0;
-
-    // Evaluates the state after executing the events in `event_indices` from
-    // `x_in` on the currently held branches (for switch+event tie order tests).
-    virtual void eval_events_map(double t, const std::vector<double> &x_in,
-                                 const std::vector<int> &event_indices,
-                                 std::vector<double> &x_out) = 0;
-
     // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
     // held branches and writes the assigned species into `x_target` (leaving
     // unassigned species untouched).
@@ -160,6 +147,9 @@ class ColumnsHost {
     // on the currently held branches.
     virtual void eval_event_triggers(double t, const std::vector<double> &x,
                                      std::vector<char> &truths) = 0;
+
+    // Whether what an event writes can move the trigger of one.
+    virtual bool events_move_triggers() = 0;
 
     // Evaluates `event_idx`'s priority at `(t, x)` on the currently held
     // branches.
@@ -294,6 +284,9 @@ class Host {
     // Whether each event's trigger holds at (t, x) on the branches set, for those that read the
     // state; false for the others.
     virtual std::vector<char> read_triggers(double t, const double *x) = 0;
+
+    // Whether each event's trigger held when the run last read it.
+    virtual std::vector<char> triggers_held() const = 0;
 
     // Per event, the side fire_events is not to read its trigger as leaving (1: true, 0: false; -1:
     // it reads what it reads), or empty for none.

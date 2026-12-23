@@ -105,6 +105,7 @@ class ColumnsBatch {
     void check_fired_after(const RecentEvents &last);
     std::vector<int> events_fired() const; // those no other set off
     bool fires_without(int event, const RecentEvents &earlier) const;
+    bool fires_commute(const RecentEvents &last) const;
     // Whether what the surfaces `surfaces` read differs between two states.
     bool moved_by(const std::vector<int> &surfaces, const std::vector<double> &x0,
                   const std::vector<double> &x1) const;
@@ -149,6 +150,7 @@ class ColumnsBatch {
     std::vector<Flips> crossings_ahead;
     std::vector<int> fired;
     std::vector<HeldEventFireInfo> records;
+    std::vector<char> held_before; // each event's trigger, before them
     bool any_fired = false;
     Changes after;
     Flips sources; // the switches whose own crossings are here or just before

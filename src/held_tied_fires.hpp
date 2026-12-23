@@ -5,6 +5,7 @@
 #include "crossing_record.hpp"
 #include "held_engine.hpp"
 #include "held_order.hpp"
+#include "held_replay.hpp"
 
 #include <cstddef>
 #include <set>
@@ -42,12 +43,6 @@ class TiedFires {
         std::vector<double> x_before;
         std::vector<double> x_after;
     };
-    // What those fires do on one setting of the switches.
-    struct Replay {
-        std::vector<double> x;
-        std::vector<char> true_before; // each event's trigger before the batch
-        std::vector<char> rose;        // and whether it rose in it
-    };
 
     // The first fires of the batch, but for the cascades: those by an event moved past its crossing
     // (`moved`), or by one on it.
@@ -62,7 +57,9 @@ class TiedFires {
     bool flows_commute(const Tied &tied, const Flips &rhs);
     bool carried_flow_matches(const Tied &tied, const CornerFlows &at) const;
     bool events_do_the_same(const Tied &tied, const Flips &switches);
-    Replay replay(const Tied &tied, const std::vector<HeldFlip> &flips);
+    // Those fires on one setting of the switches, and each event's trigger there before the batch.
+    Replay replay(const Tied &tied, const std::vector<HeldFlip> &flips,
+                  std::vector<char> &true_before);
     double priority(std::size_t fi, const std::vector<HeldFlip> &flips);
     bool partials_match(int j, const Tied &tied, const Flips &switches);
     // Fire `fi` differentiated with the switches as `side` has them; false where it cannot be.

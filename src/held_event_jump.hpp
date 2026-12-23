@@ -47,12 +47,12 @@ class EventJump {
         double tau = 0.0;
         std::vector<std::size_t> flips; // of batch.all
         std::vector<std::size_t> fires;
-        std::vector<int> first_events; // those of them no other fired
     };
     // What one order of the groups leaves.
     struct End {
         std::vector<double> x;
         std::vector<double> s;
+        std::vector<int> rose; // Replay::rose, of every group
     };
     // The size of the terms a column was summed from, for its rounding, and of those a difference
     // of the model's functions enters.
@@ -67,14 +67,13 @@ class EventJump {
     void jump_together(int j, double tau);
     void jump_apart(int j);
     std::vector<Group> groups_in(int j);
-    // Whether the first events write the same state in both orders of the groups.
-    bool events_commute(const std::vector<Group> &groups) const;
     // Jumps column `j` over `groups` in the order given; false where a flow between them is not
     // finite.
     bool jump_in_order(int j, const std::vector<Group> &groups, Terms &terms, End &end);
-    std::vector<double> state_after(const Group &g, const std::vector<double> &x);
-    // Whether the events taken one after another, which leave `x`, leave what they did together.
-    bool as_fired(const std::vector<Group> &groups, const std::vector<double> &x) const;
+    // Takes `end.x` past group `g`.
+    void go_past(const Group &g, End &end);
+    // Whether the events taken one after another, which leave `apart`, do what they did together.
+    bool as_fired(const std::vector<Group> &groups, const End &apart);
     bool same_end(int j, const End &a, const End &b, const Terms &terms) const;
     // Fire `fi` for column `j` alone.
     crossing::Fire fire_in(int j, std::size_t fi) const;
