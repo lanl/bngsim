@@ -189,7 +189,8 @@ struct StopSchedule {
     std::size_t idx = 0;
 
     StopSchedule(const HeldPlan &plan, double t_start)
-        : stops(build_stops(plan.instants, plan.stops, t_start, /*strict_ascending=*/true)) {}
+        : stops(build_stops(plan.instants, plan.stops, t_start, /*strict_ascending=*/true)),
+          start_over_(plan.start_over) {}
 
     bool has_next() const { return idx < stops.size(); }
     const Stop *peek() const { return idx < stops.size() ? &stops[idx] : nullptr; }
@@ -213,7 +214,11 @@ struct StopSchedule {
             slots.insert(meta.moved_slots.begin(), meta.moved_slots.end());
             triggers.insert(meta.moved_triggers.begin(), meta.moved_triggers.end());
         }
-        drop_taken(t_now, rr.instants, triggers, host);
+        for (const int k : slots)
+            taken_.erase(k);
+        for (const int ei : triggers)
+            taken_.erase(trigger_key(ei));
+        drop_taken(rr.instants);
         for (const HeldInstant &due : still_due(t_now, rr.instants, slots, triggers, host))
             merge(due, rr.instants);
         dyn_instants = std::move(rr.instants);
@@ -224,12 +229,13 @@ struct StopSchedule {
     // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
     // rounding error later, at the next stop. An event whose trigger holds already fires with the
     // others, as one tied with them. A strict trigger does not hold yet at its crossing (contract
-    // D17), so it waits for its own stop unless another such trigger is read at `t`.
+    // D17), so it waits for its own stop unless another such trigger is read at `t`. So does one
+    // that the last run ended on: its clock may read either side here.
     const std::vector<HeldEventStop> &event_stops(const std::vector<HeldEventStop> &at_t, double t,
                                                   const Host &host) {
         const Stop *next = peek();
         if (next == nullptr || next->instant == nullptr || next->instant->event_stops.empty() ||
-            !host.one_instant(t, next->t))
+            next->t <= start_over_ || !host.one_instant(t, next->t))
             return at_t;
         const bool past_a_crossing =
             std::any_of(at_t.begin(), at_t.end(),
@@ -245,7 +251,13 @@ struct StopSchedule {
     }
 
     // The run is at `in`, whose switches it has not set yet.
-    void took(const HeldInstant &in, const Host &host) { turned_.add(in, host); }
+    void took(const HeldInstant &in, const Host &host) {
+        turned_.add(in, host);
+        for (const HeldFlip &fl : in.flips)
+            taken_[fl.slot] = in.t;
+        for (const HeldEventStop &st : in.event_stops)
+            taken_[trigger_key(st.event_idx)] = in.t;
+    }
 
     // An event has set the switches of `moved`, whatever the plan had them do.
     void moved(const std::vector<HeldFlip> &moved) { turned_.drop(moved); }
@@ -264,28 +276,42 @@ struct StopSchedule {
         list.erase(std::remove_if(list.begin(), list.end(), left_out), list.end());
     }
 
-    // Drops from `next` each trigger's crossing a rounding error after `t_now` that this plan does
-    // not have to come: the run has taken it. Those in `moved` are left as they are.
-    void drop_taken(double t_now, std::vector<HeldInstant> &next, const std::set<int> &moved,
-                    const Host &host) const {
-        const auto has_yet = [&](int ei, double t) {
-            for (std::size_t i = idx; i < stops.size(); ++i) {
-                if (stops[i].t > t && !host.one_instant(t, stops[i].t))
-                    return false;
-                if (stops[i].instant == nullptr || !host.one_instant(t, stops[i].t))
-                    continue;
-                for (const HeldEventStop &st : stops[i].instant->event_stops)
-                    if (st.event_idx == ei)
-                        return true;
+    // A switch's key in `taken_` is its slot, and a trigger's -1 less its event's index.
+    static int trigger_key(int event_idx) { return -1 - event_idx; }
+
+    static bool crosses(const HeldInstant &in, int key) {
+        return key >= 0 ? sets(in.flips, key)
+                        : std::any_of(in.event_stops.begin(), in.event_stops.end(),
+                                      [&](const HeldEventStop &st) {
+                                          return trigger_key(st.event_idx) == key;
+                                      });
+    }
+
+    // Drops from `next` each crossing the run has taken. A plan that starts from a clock as the run
+    // integrated it has the crossing again where the clock stands short of it, by the rounding of
+    // every step: beside a fast species that is thousands of doubles, not one instant's. It is
+    // the one nearer to when the run took it than to the next one this plan has.
+    void drop_taken(std::vector<HeldInstant> &next) {
+        for (auto it = taken_.begin(); it != taken_.end();) {
+            const auto [key, t_taken] = *it;
+            const auto has = [key = key](const HeldInstant &in) { return crosses(in, key); };
+            const auto again = std::find_if(next.begin(), next.end(), has);
+            const auto due = std::find_if(
+                stops.begin() + static_cast<std::ptrdiff_t>(idx), stops.end(),
+                [&](const Stop &s) { return s.instant != nullptr && has(*s.instant); });
+            if (again == next.end() ||
+                (due != stops.end() && again->t - t_taken >= std::fabs(due->t - again->t))) {
+                it = taken_.erase(it); // its clocks are past it, and stay so
+                continue;
             }
-            return false;
-        };
-        for (HeldInstant &in : next) {
-            if (!host.one_instant(t_now, in.t))
-                return;
-            drop(in.event_stops, [&](const HeldEventStop &st) {
-                return moved.count(st.event_idx) == 0 && !has_yet(st.event_idx, in.t);
-            });
+            const auto of_slot = [key = key](const HeldFlip &fl) { return fl.slot == key; };
+            drop(again->flips, of_slot);
+            drop(again->row_flips, of_slot);
+            drop(again->event_stops,
+                 [key = key](const HeldEventStop &st) { return trigger_key(st.event_idx) == key; });
+            if (again->flips.empty() && again->event_stops.empty())
+                next.erase(again);
+            ++it;
         }
     }
 
@@ -345,8 +371,11 @@ struct StopSchedule {
         }
     }
 
+    double start_over_; // HeldPlan::start_over
     std::vector<HeldEventStop> read_;
     Turns turned_; // the switches the run has set at its last instant
+    // When the run took the last crossing of each switch and trigger, until a plan has it past.
+    std::map<int, double> taken_;
 };
 
 // Whether every value of `v` is finite.
@@ -2816,6 +2845,18 @@ void hold_between_turns(Integrator &integ, Host &host, const HeldPlan &plan, con
     host.hold_triggers(std::move(sides));
 }
 
+// Whether a switch holds another value at the start `t0` than past it. Then it tells the host the
+// events that read the state and are not to be read as turned at `t0`: one that reads just past it,
+// on the branches set, as the run this one goes on from left it. That run ended on the switch and
+// has taken its turn (`cos(2*pi*time/12) > -0.5` turns on at 8, and is false at 8 by rounding).
+bool hold_as_past_the_start(Integrator &integ, Host &host, const HeldPlan &plan, double t0) {
+    if (plan.start_row_flips.empty())
+        return false;
+    const std::vector<char> past = host.read_triggers(just_after(t0), integ.state());
+    host.hold_triggers({past.begin(), past.end()});
+    return true;
+}
+
 // Leaves out of `flips` those of the slots of `moved`.
 void drop_slots(std::vector<HeldFlip> &flips, const std::vector<HeldFlip> &moved) {
     flips.erase(std::remove_if(flips.begin(), flips.end(),
@@ -3071,12 +3112,12 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
         std::vector<double> t0_s_after;
         // Each trigger is read as written at the start too, and once more past it.
         const auto read_at_start = [&](const std::function<bool()> &read) {
-            const bool set = !plan.start_row_flips.empty() && read_as_written(t0, integ.state());
+            const bool set =
+                hold_as_past_the_start(integ, host, plan, t0) && read_as_written(t0, integ.state());
             const bool any = read();
             if (set)
                 put_back();
-            if (flips_t == t0)
-                read_again_at = just_after(t0);
+            read_again_at = flips_t == t0 ? just_after(t0) : read_again_at;
             return any;
         };
         if (read_at_start(
