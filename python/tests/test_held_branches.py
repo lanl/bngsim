@@ -384,6 +384,25 @@ def test_probes_that_do_not_compile_are_refused(tmp_path):
         core._set_probes(["Xobs >", "1"])
 
 
+def test_a_probe_reads_the_state_given_and_leaves_the_model_as_it_was():
+    """An expression, a function that reads a clock, and a rate of change, at a
+    state and a time that are not the model's."""
+    core = bngsim.Model.from_antimony_string(
+        "species X, Y, c; X = 2; Y = 0; c = 1; k = 0.5\n"
+        "J0: X -> Y; k*X\n"
+        "c' = 1; r := rateOf(X); h := c*X + time\n"
+    )._core
+    core._set_probes(["r", "h", "X - c > 0"])
+    core._evaluate_at(0.0, core.get_state())
+    assert core.get_param("h") == 2.0
+    assert core._evaluate_probes(1.0, [4.0, 0.0, 3.0]) == [-2.0, 13.0, 1.0]
+    assert core.get_param("h") == 2.0
+    assert core.current_time == 0.0
+    assert core._evaluate_probes(1.0, [4.0, 0.0, 5.0])[1:] == [21.0, 0.0]
+    with pytest.raises(ValueError, match="expected 3 species values, got 2"):
+        core._evaluate_at(0.0, [1.0, 2.0])
+
+
 def test_a_model_the_held_copy_cannot_build_says_why(tmp_path):
     """A residual not affine in what it reads cannot be projected on."""
     model = _load(tmp_path, _net("if(Xobs*Yobs > c, sqrt(Xobs*Yobs - c), 0)"))

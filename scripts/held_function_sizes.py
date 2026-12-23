@@ -126,7 +126,7 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     },
     "python/bngsim/_held_engine.py": {
         "_build_roots": 863,
-        "HeldEngine._work_out": 448,
+        "HeldEngine._work_out": 432,
     },
 }
 
