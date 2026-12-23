@@ -41,6 +41,7 @@ What is pinned here:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
@@ -350,8 +351,28 @@ def _no_build_tree_skips() -> tuple[str, ...]:
     return ()
 
 
+#: What a module says that skips whole where a package is missing, verbatim, if
+#: not in ``pytest.importorskip``'s own words.
+_MISSING_PACKAGE = {
+    "PySB not installed (optional; no bngsim extra brings it)": "pysb",
+    "vivarium-core not installed (optional extra)": "vivarium",
+}
+
+
+def _missing_package_skip(reason: str) -> bool:
+    """Whether ``reason`` blames a package that this interpreter does not have.
+
+    The script runs the same interpreter, so the stand-in did not cause it. Such
+    a module skips as it is collected, so every ``-k`` run counts it.
+    """
+    own_words = re.fullmatch(r"could not import '([^']+)': No module named '\1'", reason)
+    package = own_words[1] if own_words else _MISSING_PACKAGE.get(reason)
+    return package is not None and importlib.util.find_spec(package) is None
+
+
 def _unexcused_skips(out: str, summary: str) -> list[str]:
-    """The ``-rs`` skip lines in ``out`` that ``_no_build_tree_skips`` does not excuse.
+    """The ``-rs`` skip lines in ``out`` that neither ``_no_build_tree_skips``
+    nor ``_missing_package_skip`` excuses.
 
     Every skip the summary counts must be accounted for by a reported line, so
     one that reports no reason cannot slip past.
@@ -360,7 +381,11 @@ def _unexcused_skips(out: str, summary: str) -> list[str]:
     counted = re.search(r"(\d+) skipped", summary)
     n_skipped = int(counted.group(1)) if counted else 0
     reported = re.findall(r"^SKIPPED \[(\d+)\] [^\n]*?:\d+: (.*)$", out, re.MULTILINE)
-    unexcused = [f"[{n}] {reason}" for n, reason in reported if reason.strip() not in excused]
+    unexcused = [
+        f"[{n}] {reason}"
+        for n, reason in reported
+        if reason.strip() not in excused and not _missing_package_skip(reason.strip())
+    ]
     n_reported = sum(int(n) for n, _ in reported)
     if n_reported != n_skipped:
         unexcused.append(f"{n_skipped} skipped, but {n_reported} reported with a reason")
@@ -465,6 +490,19 @@ class TestProbeSkipAccounting:
         monkeypatch.setattr(sys.modules[__name__], "_ROOT", tmp_path)
         assert _unexcused_skips(*_probe_output((1, reason))) == [f"[1] {reason}"]
 
+    @pytest.mark.parametrize("installed", [False, True])
+    @pytest.mark.parametrize(
+        "reason", [*_MISSING_PACKAGE, "could not import 'some_pkg': No module named 'some_pkg'"]
+    )
+    def test_a_missing_package_is_excused_only_where_it_is_missing(
+        self, monkeypatch, reason, installed
+    ):
+        monkeypatch.setattr(
+            importlib.util, "find_spec", lambda name: object() if installed else None
+        )
+        expected = [f"[1] {reason}"] if installed else []
+        assert _unexcused_skips(*_probe_output((1, reason))) == expected
+
     def test_a_source_tree_skip_is_never_excused(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sys.modules[__name__], "_ROOT", tmp_path)
         reason = "scripts/ is not in this checkout (installed package)"
@@ -494,8 +532,6 @@ def _resolver_from(tmp_path: Path):
     Importing the in-tree module would let its own `__file__` walk-up answer
     every question, which is precisely the route the env vars exist to replace.
     """
-    import importlib.util
-
     shutil.copy2(_TESTS_DIR / "_source_root.py", tmp_path / "_source_root_copy.py")
     spec = importlib.util.spec_from_file_location(
         "_source_root_copy", tmp_path / "_source_root_copy.py"
