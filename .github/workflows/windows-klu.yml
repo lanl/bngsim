@@ -103,6 +103,10 @@ on:
       # The resolve side: both call sites that pull the symbol out of the built
       # DLL by name, the interpreted assembly the compiled emit mirrors, and the
       # header the two halves agree on.
+      # Issue #2428 — cvode_simulator.cpp's shared declarations, and the held
+      # engine's files, most of which came out of it.
+      - "src/cvode_impl.hpp"
+      - "src/held_*"
       - "src/cvode_simulator.cpp"
       - "src/steady_state.cpp"
       - "src/model.cpp"

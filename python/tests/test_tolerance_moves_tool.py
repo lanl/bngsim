@@ -5,8 +5,8 @@ of the tolerance table reads its value from the environment and counts its
 reads; ``moves.py`` moves each one and runs the tests that read it. The table's
 pins were measured that way, and "Keeping it current" sends the next
 measurement there. A rewriter that misses a constant would measure a table with
-a hole in it, silently, so these tests hold it to the ratchet's own count of
-``src/cvode_simulator.cpp``. They rewrite text in memory; nothing is built.
+a hole in it, silently, so these tests hold it to the ratchet's own count of the
+solver's files. They rewrite text in memory; nothing is built.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from collections import Counter
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _solver_sources import SOLVER_SOURCES  # noqa: E402
 from _source_root import bngsim_source_root  # noqa: E402
 
 ROOT = bngsim_source_root()
@@ -33,7 +34,7 @@ import knobs  # noqa: E402
 import moves  # noqa: E402
 import test_tolerance_table_ratchet as ratchet  # noqa: E402
 
-CPP = (ROOT / knobs.CPP_REL).read_text()
+CPP = knobs.read_solver(ROOT)
 
 
 @pytest.fixture(scope="module")
@@ -41,13 +42,38 @@ def rewritten():
     return knobs.rewrite_cpp(CPP, probes=True)
 
 
+def test_the_rewriter_reads_every_file_of_the_solver():
+    assert sorted(rel.as_posix() for rel in knobs.CPP_RELS) == sorted(SOLVER_SOURCES)
+
+
+def test_only_the_lines_that_hold_a_constant_are_rewritten(rewritten):
+    """The files are rewritten as one text and parted again, so none may gain a line of
+    another, or lose one of its own."""
+    texts, meta, _ = rewritten
+    assert list(texts) == list(knobs.CPP_RELS)
+    events = {m["id"] for m in meta if m["type"] == "event"}
+    for rel, text in texts.items():
+        # The first file also takes the code that reads the environment, and a probe adds
+        # lines of its own.
+        kept = [line for line in text.split("\n") if "bngsim_tune" not in line]
+        was = CPP[rel].split("\n")
+        assert set(was) - set(text.split("\n")) <= {
+            line for line in was if re.search(r"\bk[A-Z]|_LIMIT|_FACTOR|ladder_|floor_unres", line)
+        }
+        if rel != knobs.CPP_RELS[0] and not any(f"({n})" in text for n in events):
+            assert set(kept) <= set(was), rel
+    assert "bngsim_tune_env" in texts[knobs.CPP_RELS[0]]
+
+
 def test_every_constant_the_ratchet_counts_becomes_a_knob(rewritten):
     _, meta, _ = rewritten
-    counted = Counter(ratchet.named_constants(ratchet.strip_cpp(CPP)))
+    counted = Counter(
+        name for text in CPP.values() for name in ratchet.named_constants(ratchet.strip_cpp(text))
+    )
     knobs_made = Counter(
         m["name"] for m in meta if m["type"] != "event" and m["name"].startswith("k")
     )
-    # kMinAtolS and kClampNoiseAtols are not `constexpr` in this file; the
+    # kMinAtolS and kClampNoiseAtols are not `constexpr` in these files; the
     # ratchet does not count them, and the rewriter adds them by name.
     knobs_made -= Counter({"kMinAtolS": 1, "kClampNoiseAtols": 1})
     assert knobs_made == counted
@@ -68,7 +94,8 @@ def test_each_shipped_value_reads_as_a_number(rewritten):
 
 
 def test_every_read_is_counted_and_no_literal_is_touched(rewritten):
-    text, meta, _ = rewritten
+    texts, meta, _ = rewritten
+    text = "\n".join(texts.values())
     # The declared constants: each use counts. (A runtime default counts where
     # it is set, and kClampNoiseAtols through its header's macro.)
     names = {m["name"] for m in meta if m["type"] != "event" and m["line"] is not None}

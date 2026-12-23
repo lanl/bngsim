@@ -1,0 +1,491 @@
+// A run on the held engine, plain and with forward-sensitivity columns: sets CVODES up,
+// and hands the run to held::run (src/held_engine.cpp).
+
+#include "held_events.hpp"
+#include "held_hosts.hpp"
+#include "held_integrators.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace bngsim {
+
+// A held run on the warm cache (issues #2052, #2055). Its steps are run_warm's,
+// shared with it (prepare_warm, begin_warm_run, WarmRows, watch_poles,
+// leave_warm_model_at), so a plan with no instants, no stops and no roots runs
+// as run_warm runs, to the bit; between them the loop is held::run.
+Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions &opts,
+                                      const HeldPlan &plan, bool use_sparse) {
+    const int ns = model.n_species();
+    // The branches just after the start, before the cache reads the
+    // parameters.
+    if (!plan.branches.empty())
+        model.set_branch_values(plan.branches);
+
+    const WarmSettings settings = prepare_warm(times, opts, use_sparse);
+    WarmCache &w = *warm;
+    begin_warm_run(times, opts, settings);
+    KeepWarmRoundoffSteps keep_roundoff_steps_on_exit{*this, w};
+    KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
+
+    WallClockBudget budget(opts.timeout_seconds);
+    w.user_data.budget = budget;
+    w.user_data.rhs_calls = 0;
+
+    const std::vector<double> t_out = times.output_times();
+    Result result;
+    WarmRows rows(model, w, result, opts, static_cast<int>(t_out.size()));
+
+    PoleGuardWatch pole_watch;
+    WarmPoleWatchOff pole_watch_off{w.user_data, w.valid, w.cvode_mem, w.ctx,
+                                    w.rtol,      w.atol,  w.atol_vec,  ns};
+    watch_poles(pole_watch, pole_watch_off);
+
+    std::optional<HeldRootRuntime> root_rt;
+    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
+        !plan.refusals.empty()) {
+        root_rt = compile_held_roots(plan);
+    }
+    HeldRootRuntime *rt_ptr = root_rt.has_value() ? &(*root_rt) : nullptr;
+    std::optional<HeldEventRuntime> event_rt;
+    if (model.n_events() > 0) {
+        event_rt.emplace(*this, w.cvode_mem, w.ctx, plan, opts, times.t_start, t_out.back(),
+                         settings.rtol, settings.atol, *settings.atol_v);
+        event_rt->attach_roots(rt_ptr);
+    }
+    HeldEventRuntime *ev_ptr = event_rt.has_value() ? &(*event_rt) : nullptr;
+    HeldHost host(*this, w, rows, settings, plan, budget, rt_ptr, ev_ptr);
+    if (rt_ptr != nullptr) {
+        rt_ptr->sync_cells(model, times.t_start, w.y.data());
+    }
+
+    CvodesIntegrator integ(*this, w, times.t_start, t_out.back(), w.max_steps, budget, rt_ptr,
+                           host.branches_ptr());
+    struct HeldRootsGuard {
+        WarmCache &w;
+        bool installed = false;
+        ~HeldRootsGuard() {
+            w.user_data.held_roots = nullptr;
+            w.user_data.held_restart_limit = nullptr;
+            if (installed)
+                CVodeRootInit(w.cvode_mem, 0, nullptr);
+        }
+    } roots_guard{w, false};
+    w.user_data.held_restart_limit = integ.restart_limit_ptr();
+    if (rt_ptr != nullptr && rt_ptr->n_cvode_roots > 0) {
+        w.user_data.held_roots = rt_ptr;
+        const int rf = CVodeRootInit(w.cvode_mem, rt_ptr->n_cvode_roots, cvode_held_root_fn);
+        if (rf != CV_SUCCESS)
+            throw std::runtime_error("CVodeRootInit failed on the held engine: flag " +
+                                     std::to_string(rf));
+        CVodeSetNoInactiveRootWarn(w.cvode_mem);
+        rt_ptr->cvode_mem = w.cvode_mem;
+        rt_ptr->sync_directions();
+        roots_guard.installed = true;
+    }
+
+    held::run(integ, host, plan, t_out);
+
+    record_solver_stats(w.cvode_mem, w.LS, result);
+    leave_warm_model_at(times.t_end, host.last_row(), ns);
+    if (event_rt.has_value())
+        event_rt->publish_carry(times.t_end);
+    w.valid = true;
+    return result;
+}
+
+// ─── A frame that keeps another switch's singular power (issue #2054) ───────
+//
+// A column in its frame moves the clock with its parameter at the frame's c,
+// and that removes from its forcing the singular powers whose edge moves at
+// that c. A power whose edge is crossed on the same instant, on the side of it
+// the frame runs on, and that moves at another rate, is not removed: its
+// unbounded derivative is the frame's forcing up to the instant, or after it.
+// Two windows closing at t = 7 as (1 - s)^0.1, each with parameters of its
+// own, gave dX/dD2 = -0.04 for 0.38 with no error. A column that would be in
+// such a frame is refused, ahead of the run. Today's engine refuses every
+// column in a frame at a closing edge that shares its instant with another
+// switch; a column with no case at the instant's rates is in no frame there,
+// and is given.
+//
+// The frames are those CvodesColumnsIntegrator enters. After an instant, a
+// column runs in the frame entries_at() picks there. Before it, in the frame
+// ahead_of() picks for it, or in the one it entered at the last instant it
+// restarted at, where that runs on to this one; it is counted wherever it
+// might. It restarts only at an instant with a flip the system reads: one
+// whose flips only an output reads, it runs straight through. A smooth
+// pulse's stop between the two ends it. A power is on the side of its edge
+// bngsim_codegen_slot_power() gives: a window's closing power before the
+// instant, its opening power after it.
+void CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power(const SensitivityState &sens,
+                                                                  const HeldPlan &plan) {
+    const ComovingFrames &frames = sens.comoving;
+    if (!frames.enabled || codegen_slot_power_fn == nullptr ||
+        codegen_comoving_case_fn == nullptr || frames.param_values == nullptr) {
+        return;
+    }
+    // The bits bngsim_codegen_slot_power() gives: the sides of the instant
+    // a singular power is on.
+    enum : int { kBefore = 1, kAfter = 2 };
+    const std::vector<int> &slots = model.branch_parameters();
+    const auto moves = [](const HeldFlip &fl, int c) {
+        return fl.in_rhs && !fl.moves.empty() ? fl.moves[static_cast<size_t>(c)] : 0.0;
+    };
+    const auto same_rate = [](double shift, double m) {
+        return std::fabs(shift - m) <= 1e-9 * std::max(1.0, std::fabs(shift));
+    };
+    const auto approach = [this, &frames](int case_idx) {
+        return codegen_comoving_approach_fn != nullptr
+                   ? codegen_comoving_approach_fn(case_idx, frames.param_values)
+                   : 0;
+    };
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    // The c of the frame each column entered at the instant before.
+    std::vector<double> entered(static_cast<size_t>(std::max(sens.n_p, 0)), none);
+    // A smooth pulse's stop restarts the run too, and leaves every frame
+    // (restart() enters none there, and plan_frame_stop() leaves them short of
+    // it): no frame runs on across one.
+    std::vector<double> pulse_stops(plan.stops);
+    std::sort(pulse_stops.begin(), pulse_stops.end());
+    double last = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants) {
+        // The integrator restarts only at an instant with a flip the system
+        // reads (crossings_): at any other, its frames run straight through.
+        if (std::none_of(in.flips.begin(), in.flips.end(),
+                         [](const HeldFlip &fl) { return fl.in_rhs; })) {
+            continue;
+        }
+        // A stop on the double of this instant, or of the one before, is that
+        // instant's restart.
+        const auto stop = std::upper_bound(pulse_stops.begin(), pulse_stops.end(), last);
+        if (stop != pulse_stops.end() && *stop < in.t) {
+            std::fill(entered.begin(), entered.end(), none);
+        }
+        last = in.t;
+        // The instant's switches that are the edge of a singular power, and
+        // the sides of the instant such powers are on.
+        std::vector<std::pair<const HeldFlip *, int>> edges;
+        for (const HeldFlip &fl : in.flips) {
+            if (fl.in_rhs && fl.slot >= 0 && static_cast<size_t>(fl.slot) < slots.size()) {
+                const int sides = codegen_slot_power_fn(slots[static_cast<size_t>(fl.slot)], in.t,
+                                                        frames.param_values);
+                if (sides != 0) {
+                    edges.emplace_back(&fl, sides);
+                }
+            }
+        }
+        for (int c = 0; c < sens.n_p; ++c) {
+            const int param = sens.plist[static_cast<size_t>(c)];
+            // As entries_at() and ahead_of() pick them: the first of the
+            // instant's crossings the column moves at the c of a case of its
+            // parameter, that case not idle (after) or approached (ahead).
+            double after = none;
+            double ahead = none;
+            for (const HeldFlip &fl : in.flips) {
+                const double m = moves(fl, c);
+                if (m == 0.0 || !std::isfinite(m)) {
+                    continue;
+                }
+                for (int k = 0; k < 64; ++k) {
+                    double shift = 0.0;
+                    const int case_idx =
+                        codegen_comoving_case_fn(param, k, frames.param_values, &shift);
+                    if (case_idx < 0) {
+                        break;
+                    }
+                    if (!same_rate(shift, m)) {
+                        continue;
+                    }
+                    const int doing = approach(case_idx);
+                    if (std::isnan(after) && (doing & kComovingIdle) == 0) {
+                        after = shift;
+                    }
+                    if (std::isnan(ahead) && (doing & kComovingApproached) != 0) {
+                        ahead = shift;
+                    }
+                }
+                if (!std::isnan(after) && !std::isnan(ahead)) {
+                    break;
+                }
+            }
+            // The frame entered at the instant before runs on to this one only
+            // where it owns it (frames_own()): its c is the rate the column
+            // moves one of this instant's crossings at. Else it is left at a
+            // stop ahead of the instant, or the restart is refused as too soon
+            // after its entry (comoving_check_age()).
+            double prior = entered[static_cast<size_t>(c)];
+            if (!std::isnan(prior) &&
+                std::none_of(in.flips.begin(), in.flips.end(),
+                             [&](const HeldFlip &fl) { return same_rate(prior, moves(fl, c)); })) {
+                prior = none;
+            }
+            const double before[2] = {ahead, prior};
+            entered[static_cast<size_t>(c)] = after;
+            for (const auto &[edge, sides] : edges) {
+                const double m = moves(*edge, c);
+                bool keeps = (sides & kAfter) != 0 && !std::isnan(after) && !same_rate(after, m);
+                for (const double b : before) {
+                    keeps = keeps || ((sides & kBefore) != 0 && !std::isnan(b) && !same_rate(b, m));
+                }
+                if (!keeps) {
+                    continue;
+                }
+                const auto &params = model.parameters();
+                const std::string name = param >= 0 && static_cast<size_t>(param) < params.size()
+                                             ? params[static_cast<size_t>(param)].name
+                                             : std::string("?");
+                std::ostringstream msg;
+                msg << "Forward sensitivity: the column of parameter '" << name
+                    << "' is carried across the switch time at t=" << std::setprecision(17) << in.t
+                    << " in a frame that moves with one of the switches there: the edge of a "
+                       "rate law's power that is singular at this run's values (an exponent "
+                       "under 1). Another switch at the same time is the edge of such a power "
+                       "too, on the side of it the frame runs on, and the column moves that one "
+                       "at another rate. No single frame takes both powers out of the column, "
+                       "and its forcing is unbounded at the edge. Separate the two times, or "
+                       "drop '"
+                    << name << "' from sensitivity_params.";
+                throw SensitivityRefusedForParameters(msg.str());
+            }
+        }
+    }
+}
+
+// The plan's τ of a crossing on a counter clock read the clock's rows of the
+// columns where the run starts (HeldPlan::start_rows). They are worked out in
+// Python from what the run seeds its columns with, so the two are held to
+// agree here, before a step: a τ read off other rows would be a jump of the
+// wrong size, with nothing else to show it.
+static void require_the_plans_start(const NetworkModel &model, const HeldPlan &plan,
+                                    const SensitivityState &sens, const double *cols) {
+    const auto nc = static_cast<std::size_t>(sens.n_total);
+    const int ns = model.n_species();
+    if (plan.start_rows.size() != plan.start_species.size() * nc)
+        throw std::invalid_argument("run_held: the plan has " +
+                                    std::to_string(plan.start_rows.size()) + " start rows for " +
+                                    std::to_string(plan.start_species.size()) + " species and " +
+                                    std::to_string(nc) + " columns");
+    for (std::size_t k = 0; k < plan.start_species.size(); ++k) {
+        const int i = plan.start_species[k];
+        if (i < 0 || i >= ns)
+            throw std::invalid_argument("run_held: the plan's start rows name species " +
+                                        std::to_string(i) + " of " + std::to_string(ns));
+        for (std::size_t j = 0; j < nc; ++j) {
+            const double planned = plan.start_rows[k * nc + j];
+            const double seeded =
+                cols[j * static_cast<std::size_t>(ns) + static_cast<std::size_t>(i)];
+            if (std::fabs(planned - seeded) <=
+                1e-12 * std::max({1.0, std::fabs(planned), std::fabs(seeded)}))
+                continue;
+            std::ostringstream msg;
+            msg << std::setprecision(17) << "run_held: the plan's jumps read the start of column "
+                << j << " at species '" << model.species()[static_cast<std::size_t>(i)].name
+                << "' as " << planned << ", and the run seeds it with " << seeded
+                << ". The two must agree; this is a bug in bngsim.";
+            throw std::logic_error(msg.str());
+        }
+    }
+}
+
+// A held run with forward-sensitivity columns (issue #2052): run()'s setup
+// for a sensitivity run, its row 0, and its teardown, in run()'s order and by
+// its own steps, with held::run between them. A plan with no instants and no
+// stops runs as run() runs the model, to the bit.
+Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const SolverOptions &opts,
+                                              const HeldPlan &plan, bool use_sparse) {
+    const int ns = model.n_species();
+    // The branches just after the start, before the run reads the parameters.
+    if (!plan.branches.empty())
+        model.set_branch_values(plan.branches);
+
+    WallClockBudget budget(opts.timeout_seconds);
+    const double rtol_run = run_rtol;
+    const double atol_run = run_atol;
+    const std::vector<double> &atol_v = resolve_atol_vec(opts);
+    const int max_steps_run = (opts.max_steps > 0) ? opts.max_steps : max_steps;
+    const std::vector<double> t_out = times.output_times();
+    const int n_out = static_cast<int>(t_out.size());
+
+    // As run() builds it: the declaration order is the teardown order,
+    // reversed, and codegen_param_buf outlives the loop.
+    SunContextGuard ctx;
+    NVectorGuard y;
+    CvodeMemGuard cvode_mem;
+    CvodeUserData user_data{&model};
+    std::vector<double> codegen_param_buf;
+    create_cvode_core(times, opts, ns, rtol_run, atol_run, atol_v, max_steps_run, ctx, y, cvode_mem,
+                      user_data, codegen_param_buf);
+    user_data.budget = budget;
+    start_clamp_kept(opts, user_data);
+    KeepClampKept keep_clamp_kept_on_exit{*this, user_data};
+    const std::vector<double> y_start(y.data(), y.data() + ns);
+    run_cvode_mem = cvode_mem;
+    struct KeepRoundoffSteps {
+        Impl &impl;
+        void *cvode_mem;
+        ~KeepRoundoffSteps() { impl.keep_roundoff_steps(cvode_mem); }
+    } keep_roundoff_steps_on_exit{*this, cvode_mem};
+
+    validate_jacobian_option(opts, user_data);
+    SUNMatrixGuard A_guard;
+    SUNLinSolGuard LS_guard;
+    const int desired_linear_solver = choose_linear_solver_kind(use_sparse, opts, ns);
+    setup_linsol_and_jac(cvode_mem, ctx, y, A_guard, LS_guard, opts, user_data, use_sparse, ns,
+                         desired_linear_solver);
+
+    SensitivityState sens;
+    setup_forward_sensitivities(times, opts, ns, rtol_run, atol_run, atol_v, y, cvode_mem,
+                                user_data, sens);
+
+    Result result;
+    allocate_run_result(result, opts, n_out, sens.n_p, sens.n_ic);
+    OutputSensitivities outputs(model, result, user_data, sens, n_out);
+
+    // The records an earlier run kept: the run registers no switch, root or
+    // event, so all of them are empty here.
+    user_data.event_dormant = nullptr;
+    state_switch_rxns.clear();
+    state_switch_all.clear();
+    state_switch_consumed.clear();
+    clock_instants.clear();
+    clock_instant_moves.clear();
+    clock_instant_species.clear();
+    clock_instant_threshold.clear();
+    begin_run_records(y_start.data(), ns);
+    held_equalities.clear();
+    last_fixed_restart_t = std::numeric_limits<double>::quiet_NaN();
+    last_moving_restart_t = std::numeric_limits<double>::quiet_NaN();
+    setup_comoving_frames(sens, ns, model.n_events(), user_data);
+    rate_constant.clear();
+    exact_species.clear();
+    residual_plan_set = false;
+
+    // Issue #1339, as run() watches it.
+    PoleGuardWatch pole_watch;
+    if (!model.pole_guards().empty())
+        pole_watch_install(pole_watch, pole_plan_now(), user_data, cvode_mem, y, rtol_run, atol_run,
+                           atol_v);
+
+    // The columns by name, for the refusals.
+    std::vector<std::string> columns;
+    for (const std::string &p : opts.sensitivity.param_names)
+        columns.push_back(p);
+    for (const std::string &sp : opts.sensitivity.ic_species_names)
+        columns.push_back("the initial value of " + sp);
+
+    // run() leaves its ladder alone while a switch time a column moves lies
+    // ahead (see CvodesColumnsIntegrator::advance).
+    double last_moving_instant = -std::numeric_limits<double>::infinity();
+    for (const HeldInstant &in : plan.instants) {
+        for (const HeldFlip &fl : in.flips)
+            if (fl.in_rhs &&
+                std::any_of(fl.tau.begin(), fl.tau.end(), [](double v) { return v != 0.0; }))
+                last_moving_instant = std::max(last_moving_instant, in.t);
+        for (const HeldEventStop &es : in.event_stops)
+            if (std::any_of(es.tau.begin(), es.tau.end(), [](double v) { return v != 0.0; }))
+                last_moving_instant = std::max(last_moving_instant, in.t);
+    }
+
+    // As today's engine refuses them: a column that moves the edge of a
+    // singular power and has no case for it (issue #1003), at every crossing
+    // of the plan, ahead of the run as run() does for a crossing of the time
+    // and at the crossing as its event path does for one of a clock (whose
+    // initial-value columns move it too); and a column that moves a counter
+    // under a singular power from the start (issue #948).
+    for (const HeldInstant &in : plan.instants)
+        for (const HeldFlip &fl : in.flips)
+            if (fl.in_rhs && fl.moves.size() == static_cast<std::size_t>(sens.n_total)) {
+                comoving_refuse_without_a_case(sens, in.t, fl.moves);
+                // Issue #958: with the frames off for the model's events, a
+                // column that would have entered one at this switch time is
+                // refused ahead of the run, as run() refuses it.
+                if (sens.comoving.off_for_events)
+                    comoving_refuse_without_a_frame(sens, in.t, fl.moves, 1e-9);
+            }
+    held_refuse_a_frame_that_keeps_a_power(sens, plan);
+    if (sens.n_total > 0 && !sens.comoving.counters_under_a_power.empty())
+        comoving_refuse_counters_moved_at_start(sens, ns, times.t_start, y.data(), user_data);
+
+    std::optional<HeldRootRuntime> col_root_rt;
+    if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
+        !plan.refusals.empty())
+        col_root_rt = compile_held_roots(plan);
+    HeldRootRuntime *rt_ptr = col_root_rt.has_value() ? &(*col_root_rt) : nullptr;
+    std::optional<HeldEventRuntime> col_event_rt;
+    if (model.n_events() > 0) {
+        col_event_rt.emplace(*this, cvode_mem, ctx, plan, opts, times.t_start, t_out.back(),
+                             rtol_run, atol_run, atol_v, /*sens_active=*/true);
+        col_event_rt->attach_roots(rt_ptr);
+    }
+    HeldEventRuntime *ev_ptr = col_event_rt.has_value() ? &(*col_event_rt) : nullptr;
+    HeldColumnsHost host(*this, cvode_mem, ctx, user_data, sens, result, outputs, plan, rtol_run,
+                         atol_run, atol_v, budget, std::move(columns), rt_ptr, ev_ptr);
+    if (rt_ptr != nullptr) {
+        restore_nominal_params(sens);
+        rt_ptr->sync_cells(model, times.t_start, y.data());
+    }
+    CvodesColumnsIntegrator integ(
+        *this, cvode_mem, ctx, y, user_data, sens, codegen_param_buf, budget, times.t_start,
+        t_out.back(), max_steps_run, sens_floor_ladder(sens, times.t_start, t_out),
+        last_moving_instant, rtol_run, atol_run, atol_v, plan, rt_ptr, host.branches_ptr());
+    require_the_plans_start(model, plan, sens, integ.sensitivities());
+    struct HeldColumnsRootsGuard {
+        CvodeUserData &data;
+        void *mem;
+        bool installed = false;
+        ~HeldColumnsRootsGuard() {
+            data.held_roots = nullptr;
+            data.held_restart_limit = nullptr;
+            if (installed && mem != nullptr)
+                CVodeRootInit(mem, 0, nullptr);
+        }
+    } roots_guard{user_data, cvode_mem, false};
+    if (rt_ptr != nullptr && rt_ptr->n_cvode_roots > 0) {
+        user_data.held_roots = rt_ptr;
+        user_data.held_restart_limit = integ.restart_limit_ptr();
+        rt_ptr->cvode_mem = cvode_mem;
+        const int rflag = CVodeRootInit(cvode_mem, rt_ptr->n_cvode_roots, cvode_held_root_fn);
+        if (rflag != CV_SUCCESS)
+            throw std::runtime_error("CVodeRootInit failed for held sensitivity roots: flag " +
+                                     std::to_string(rflag));
+        CVodeSetNoInactiveRootWarn(cvode_mem);
+        roots_guard.installed = true;
+        rt_ptr->sync_directions();
+    }
+    held::run(integ, host, plan, t_out);
+    integ.finish();
+
+    record_solver_stats(cvode_mem, LS_guard, result);
+    const double final_t = times.t_end;
+    std::vector<double> y_final(host.last_row(), host.last_row() + ns);
+    comoving_finish(sens, ns, final_t, y_final.data());
+    write_final_state_back(opts, ns, y_final.data(), final_t, sens);
+    // Issue #1298, as run() carries them.
+    if (sens.n_p > 0) {
+        const bool kept =
+            user_data.keep_put_below && user_data.put_below.size() == static_cast<std::size_t>(ns);
+        model.add_carried_marks(y_final, kept ? user_data.put_below : std::vector<char>{});
+    }
+    if (col_event_rt.has_value()) {
+        col_event_rt->publish_carry(final_t);
+    } else {
+        // ...and the event state that goes with it (issue #693): none, as run()
+        // publishes for a model with no events.
+        NetworkModel::EventCarry carry;
+        carry.valid = true;
+        carry.t = final_t;
+        const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
+        model.publish_event_carry(std::move(carry), continued);
+    }
+    return result;
+}
+
+} // namespace bngsim

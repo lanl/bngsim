@@ -68,6 +68,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _solver_sources import SOLVER_SOURCES  # noqa: E402
 from _source_root import bngsim_source_root  # noqa: E402
 
 _FOUND = bngsim_source_root()
@@ -76,12 +77,12 @@ if _FOUND is None or not (_FOUND / "src" / "cvode_simulator.cpp").is_file():
 ROOT: Path = _FOUND
 TABLE = ROOT / "docs" / "development" / "tolerance-table.md"
 
-#: The files whose ``constexpr`` constants named ``k…`` each need a row: today's
-#: engine, phase 3's engine (the crossing record, #2049, is its first file), and
+#: The files whose ``constexpr`` constants named ``k…`` each need a row: the CVODE
+#: solver's, phase 3's engine (the crossing record, #2049, is its first file), and
 #: the one header whose constant the table lists from outside
 #: ``cvode_simulator.cpp``. Each new file of phase 3's engine joins this list.
 INTEGRATOR_SOURCES: tuple[str, ...] = (
-    "src/cvode_simulator.cpp",
+    *SOLVER_SOURCES,
     "src/crossing_record.hpp",
     "include/bngsim/nonneg_clamp.hpp",
     # The held engine (#2052): its run loop, the integrator interface it is
@@ -712,9 +713,10 @@ def test_a_row_whose_named_test_does_not_exist_fails(old, new):
 
 def test_a_removed_constant_keeps_its_row_marked_removed():
     integrator, elsewhere = _tree()
-    source = integrator["src/cvode_simulator.cpp"]
-    without = "\n".join(ln for ln in source.splitlines() if "kHeldProbeDoublings" not in ln)
-    gone = dict(integrator, **{"src/cvode_simulator.cpp": without})
+    gone = {
+        path: "\n".join(ln for ln in text.splitlines() if "kHeldProbeDoublings" not in ln)
+        for path, text in integrator.items()
+    }
     md = TABLE.read_text(encoding="utf-8")
     left = audit(gone, elsewhere, md, not_yet_pinned=NOT_YET_PINNED - {"kHeldProbeDoublings"})
     assert (

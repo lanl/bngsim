@@ -107,6 +107,10 @@ on:
       # Issue #1235 — c2mir reads literals with strtod, so mir_jit.hpp compiles
       # under the per-thread "C" scope this header defines.
       - "include/bngsim/c_locale_numbers.hpp"
+      # Issue #2428 — cvode_simulator.cpp's shared declarations, and the held
+      # engine's files, most of which came out of it.
+      - "src/cvode_impl.hpp"
+      - "src/held_*"
       - "src/cvode_simulator.cpp"
       # Issue #75 — steady_state.cpp now resolves bngsim_codegen_output_sens off
       # the JIT too, so it is a second place a #85-class prelude bug can surface.

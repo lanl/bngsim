@@ -5563,7 +5563,7 @@ compute_species_factor_ssa(const std::vector<std::pair<int, int>> &multiplicitie
 // the whole run with nothing reporting it. ModelBuilder::build() refuses such a
 // model, so a built one cannot get here; this is the backstop for any path that
 // does. It is safe to throw on the ODE path because every CVODE callback that
-// reaches this runs under guard_cvode_callback (src/cvode_simulator.cpp), which
+// reaches this runs under guard_cvode_callback (src/cvode_impl.hpp), which
 // keeps the exception out of SUNDIALS' C frames and rethrows it afterwards.
 [[noreturn]] static void throw_unresolved_rate_param(const Reaction &rxn, int param_idx0,
                                                      size_t n_params) {
