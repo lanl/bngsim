@@ -98,3 +98,55 @@ def test_a_column_that_moves_neither_is_kept():
     """The refusal is for the columns that move the two apart, not for the run."""
     text = _text(STATE, "D*p", "X = 0.6", 5.0)
     np.testing.assert_allclose(_column(text, "D"), _slopes(text, "D")[1], atol=3e-3, rtol=3e-3)
+
+
+def test_an_event_that_barely_moves_another_speed_does_not_decide():
+    """X comes into Z's rate at saturation: the event changes that rate by one part in 1e10."""
+    text = """
+        species X, Z, Y
+        X = 0; Z = 0; Y = 0
+        JX: -> X; k
+        JZ: -> Z; k*X/(X + 1e-9)
+        p := piecewise(1, X > a, 0)
+        q := piecewise(2, Z > b, 0)
+        JY: -> Y; q
+        E0: at (time > e0): X = X + 0.1
+        k = 0.2; a = 1; b = 0.99999999999; e0 = 5.000000001
+    """
+    below, above = _slopes(text, "k")
+    np.testing.assert_allclose(below, above, atol=3e-3, rtol=3e-3)
+    np.testing.assert_allclose(_column(text, "k"), above, atol=3e-3, rtol=3e-3)
+
+
+@pytest.mark.parametrize("name", ["e0", "T"])
+@pytest.mark.parametrize(("switch", "dose"), [(">", ">"), (">", ">="), (">=", ">"), (">=", ">=")])
+def test_an_event_tied_with_one_a_switch_sets_off(switch, dose, name):
+    """`time > 3` turns a double after `time >= 3`: the two events are then not of one instant."""
+    text = f"""
+        species X, Y
+        X = 1; Y = 0
+        w := piecewise(0, time {switch} T, 1)
+        JX: -> X; k*w
+        E0: at (X >= thr + g*w): X = 0.5*X
+        E1: at (time {dose} e0): X = X + D
+        k = 0.2; D = 1.5; T = 3; thr = 1.15; g = 2; e0 = 3
+    """
+    below, above = _slopes(text, name)
+    assert not np.allclose(below, above, atol=1.0)
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        _column(text, name)
+
+
+def test_an_event_that_another_brings_to_its_threshold_keeps_its_column():
+    """E1 puts X on the threshold of E0, which fires a double later: E0 cannot come first."""
+    text = """
+        species X, Y
+        X = 0.5; Y = 1.25
+        JX: -> X; k*X
+        E0: at (X > 1.875): Y = Y + D
+        E1: at (X >= 0.8): X = Y*D
+        k = 0.3; D = 1.5
+    """
+    below, above = _slopes(text, "D")
+    np.testing.assert_allclose(below, above, rtol=1e-3)
+    np.testing.assert_allclose(_column(text, "D"), above, rtol=1e-3)

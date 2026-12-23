@@ -358,7 +358,8 @@ void ColumnsBatch::finish(bool changed) {
 
 void ColumnsBatch::remember() {
     if (!records.empty())
-        loop.last_event = {true, at.t, band(event_sigma_t), std::move(at.x), x_after, first_tau};
+        loop.last_event = {true,    at.t,      band(event_sigma_t), std::move(at.x),
+                           x_after, first_tau, events_fired()};
     if (!loop.has_roots && !loop.has_events)
         return;
     if (roots_flipped())

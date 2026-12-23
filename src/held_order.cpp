@@ -118,7 +118,8 @@ std::vector<HeldFlip> as_held(const Host &host, const std::vector<HeldFlip> &fli
 }
 
 bool flow_changes_surface(Host &host, double t, const double *x, const std::vector<int> &surfaces,
-                          const std::vector<double> &fa, const std::vector<double> &fb) {
+                          const std::vector<double> &fa, const std::vector<double> &fb,
+                          double rel_tol) {
     for (const int r : surfaces) {
         if (r < 0 || r >= host.n_roots())
             continue;
@@ -135,7 +136,8 @@ bool flow_changes_surface(Host &host, double t, const double *x, const std::vect
             diff.scale += std::fabs(ta) + std::fabs(tb);
             diff.terms += (ta != 0.0 ? 1 : 0) + (tb != 0.0 ? 1 : 0);
         }
-        if (!crossing::zero_to_within_rounding(diff))
+        if (!crossing::zero_to_within_rounding(diff) &&
+            std::fabs(diff.value) > rel_tol * diff.scale)
             return true;
     }
     return false;

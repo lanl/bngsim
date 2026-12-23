@@ -85,6 +85,7 @@ void ColumnsBatch::apply_with_events() {
     read_flows_after_fires();
     check_order_here();
     check_order_nearby();
+    check_fires_nearby();
     TiedFires(*this).check();
     EventJump(*this).apply();
     loop.columns_off_surfaces(at.t, after.settled, s_after.data(), &f_after, &first_tau, at_a_tie,
@@ -289,6 +290,57 @@ void ColumnsBatch::check_events_nearby() {
     const std::vector<double> with = flows_on(root.after);
     set_back();
     if (!flows_agree(without, with))
+        for (const int j : apart)
+            add_unique(at_a_tie, j);
+}
+
+std::vector<int> ColumnsBatch::events_fired() const {
+    std::vector<int> out;
+    for (const HeldEventFireInfo &fire : records)
+        if (!fire.is_cascade)
+            out.push_back(fire.event_idx);
+    return out;
+}
+
+// Whether event `event`, fired here, would have fired had `earlier` left the state alone: one they
+// brought to its threshold cannot come before them.
+bool ColumnsBatch::fires_without(int event, const RecentEvents &earlier) const {
+    std::vector<double> x = at.x;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (earlier.x_before[i] != earlier.x_after[i])
+            x[i] = earlier.x_before[i];
+    std::vector<char> with;
+    std::vector<char> without;
+    cols.eval_event_triggers(at.t, at.x, with);
+    cols.eval_event_triggers(at.t, x, without);
+    const auto ei = static_cast<std::size_t>(event);
+    return with[ei] == 0 || without[ei] != 0; // one a root search found may stand just short
+}
+
+// Events just before these, as where one waits for `time >= 3` and a switch at `time > 3` sets off
+// the other a double later.
+void ColumnsBatch::check_fires_nearby() {
+    const RecentEvents &last = loop.last_event;
+    if (records.empty() || !last.valid || at.t <= last.t ||
+        (just_after(last.t) != at.t && at.t - last.t > std::max(band(event_sigma_t), last.band)))
+        return;
+    std::vector<int> apart;
+    const std::vector<int> here = events_fired();
+    for (int j = 0; j < nc; ++j)
+        if (std::any_of(here.begin(), here.end(), [&](int ei) {
+                const auto uj = static_cast<std::size_t>(j);
+                return !taus_agree(tau_of_event(ei)[uj], last.tau[uj]);
+            }))
+            apart.push_back(j);
+    if (apart.empty())
+        return;
+    if (std::none_of(here.begin(), here.end(), [&](int ei) { return fires_without(ei, last); }))
+        return;
+    std::vector<int> as_fired = last.events;
+    as_fired.insert(as_fired.end(), here.begin(), here.end());
+    std::vector<int> swapped = here;
+    swapped.insert(swapped.end(), last.events.begin(), last.events.end());
+    if (!cols.eval_event_orders_commute(at.t, last.x_before, as_fired, swapped))
         for (const int j : apart)
             add_unique(at_a_tie, j);
 }

@@ -52,6 +52,7 @@ struct RecentEvents {
     std::vector<double> x_before;
     std::vector<double> x_after;
     std::vector<double> tau; // length nc
+    std::vector<int> events; // those no other set off
 };
 
 inline bool contains(const std::vector<int> &v, int j) {
@@ -107,9 +108,11 @@ bool flows_agree(const std::vector<double> &a, const std::vector<double> &b);
 // `flips` at the values their slots hold now.
 std::vector<HeldFlip> as_held(const Host &host, const std::vector<HeldFlip> &flips);
 
-// Whether a surface of `surfaces` is approached at another speed by the flow `fb` than `fa`.
+// Whether a surface of `surfaces` is approached at another speed by the flow `fb` than `fa`: one
+// that differs by more than rounding, and than `rel_tol` of the terms it is summed from.
 bool flow_changes_surface(Host &host, double t, const double *x, const std::vector<int> &surfaces,
-                          const std::vector<double> &fa, const std::vector<double> &fb);
+                          const std::vector<double> &fa, const std::vector<double> &fb,
+                          double rel_tol = 0.0);
 
 // Tests whether flipping two disjoint sets of switches commutes in f(t, x) and does not couple
 // into each other's surface normal speeds. Adds order-dependent columns to `at_a_tie`.

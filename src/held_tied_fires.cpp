@@ -223,7 +223,8 @@ bool TiedFires::flows_commute(const Tied &tied, const Flips &rhs) {
                     [&](const HeldFlip &fl) {
                         return tied.slots.count(fl.slot) > 0 || slots_moved_.count(fl.slot) > 0;
                     }) ||
-        flow_changes_surface(b_.host, b_.at.t, tied.x_after.data(), rhs.surfaces, at.f00, at.f01);
+        flow_changes_surface(b_.host, b_.at.t, tied.x_after.data(), rhs.surfaces, at.f00, at.f01,
+                             b_.cols.event_jump_rel_tol());
     set_back();
     return (!moved || flows_agree(at.f01, at.f11)) && carried_flow_matches(tied, at);
 }
