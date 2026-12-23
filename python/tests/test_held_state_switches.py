@@ -881,7 +881,7 @@ end groups
 """,
     )
     sim = _sim(model)
-    assert len(sim._held._roots) == 1
+    assert len(sim._held._tables.roots) == 1
     # 5 full crests inside [0, 2] plus the rising partial crest at t=2 (sin(32)=0.5514 > 0.5):
     crest_width = (math.pi - 2.0 * math.asin(0.5)) / 16.0
     t6_start = (math.asin(0.5) + 10.0 * math.pi) / 16.0
@@ -1276,8 +1276,8 @@ end
 """
     )
     sim = _sim(model)
-    assert len(sim._held._roots) == 1
-    assert len(sim._held._dependents) == 1
+    assert len(sim._held._tables.roots) == 1
+    assert len(sim._held._tables.dependents) == 1
     held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
     live = bngsim.Simulator(model, method="ode").run(
         t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
@@ -1303,7 +1303,7 @@ end
 """
     )
     sim = _sim(model)
-    assert len(sim._held._roots) == 1
+    assert len(sim._held._tables.roots) == 1
     held = sim.run(t_span=(0.0, 3.0), n_points=11, **TIGHT)
     live = bngsim.Simulator(model, method="ode").run(
         t_span=(0.0, 3.0), n_points=11, start="initial", **TIGHT
@@ -1333,7 +1333,7 @@ end
     )
     sim = _sim(model)
     # Dependents must be ordered inner -> outer: f1 before f2 before f3.
-    probes = [d.probe_expr for d in sim._held._dependents]
+    probes = [d.probe_expr for d in sim._held._tables.dependents]
     assert len(probes) == 3
     assert "f1" in probes[0] and "f2" in probes[1] and "f3" in probes[2]
     held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)

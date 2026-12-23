@@ -800,7 +800,7 @@ end groups
     times = np.array([0.0, 6.0])
 
     # Reuse the SAME Simulator across attached -> pinned -> unpinned so
-    # `_refresh_schedule()` invalidation of `_root_gp_for` is exercised.
+    # `_refresh_schedule()` invalidation of `_tables` is exercised.
     sim = _sim(model, sensitivity_params=["a", "c"])
 
     # Unpinned: c = 2*a = 2.0, dt*/da = (dc/da) * (-1/(k*c)) = 2 * (-1/(0.5*2)) = -2.0
@@ -1026,7 +1026,7 @@ import sys, bngsim
 from bngsim._held_engine import HeldEngine
 m = bngsim.Model.from_net({str(net)!r})
 he = HeldEngine(m, "ode")
-roots = he._roots_for_columns(["k", "th", "w", "c"])
+roots = he._tables.roots_for(["k", "th", "w", "c"])
 assert len(roots) == 2
 assert all(r.gp_complete for r in roots)
 assert "sympy" not in sys.modules, "SymPy was imported during held root g_p planning"
@@ -1422,7 +1422,7 @@ def test_amount_valued_compartment_volumes_symbolic_and_fd_fallback(tmp_path):
     p_tg.write_text(sbml_tgamma)
     m_tg = bngsim.Model.from_sbml(str(p_tg))
     he_tg = HeldEngine(m_tg, "ode")
-    roots_tg = he_tg._roots_for_columns(["V"])
+    roots_tg = he_tg._tables.roots_for(["V"])
     assert len(roots_tg) == 1 and not roots_tg[0].gp_complete
     res_tg = _sim(m_tg, sensitivity_params=["V"]).run(sample_times=times, **TIGHT)
     h_tg = 1e-6 * 2.0
@@ -1438,7 +1438,7 @@ def test_amount_valued_compartment_volumes_symbolic_and_fd_fallback(tmp_path):
     # Also test a true multi-species amount-valued observable (triggers gp_complete = False)
     # via the Python-level amount_valued + multi-species group check:
     he_s = HeldEngine(ms, "ode")
-    roots_s = he_s._roots_for_columns(["V"])
+    roots_s = he_s._tables.roots_for(["V"])
     assert len(roots_s) == 1 and roots_s[0].gp_complete
 
 

@@ -27,7 +27,7 @@ trigger, or a trigger slot's line):
   crossing (#2386), the NaN τ of a fire moved past its crossing, a trigger
   slot's line, the trigger slots' sides at the start, and each moving clock's
   value at an instant the right-hand side flips on. These are worked out by
-  the plan's own code (``HeldEngine._work_out``), over the instants anything
+  the plan's own code (``_held_plan.Planner``), over the instants anything
   above changed.
 
 Where the fires move every track, keeping the plan saves nothing, and on a
@@ -42,15 +42,24 @@ plan after the fire with what a full replan would keep (:func:`compare_kept`).
 
 from __future__ import annotations
 
-import functools
 import math
 import os
 import struct
 from bisect import bisect_left, bisect_right, insort
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+
+from ._held_plan import (
+    _READ_AT,
+    NO_LINE_CROSSINGS,
+    NO_SLOT_CROSSINGS,
+    Entries,
+    LineCrossings,
+    SlotCrossings,
+    _reach,
+)
 
 #: Whether a run keeps its plan between fires. Off, each fire that moves the
 #: schedule works out the rest of the run again, as before issue #2409.
@@ -62,39 +71,11 @@ CHECK_ENV = "BNGSIM_HELD_CHECK_REPLANS"
 
 _INF = math.inf
 
-#: Where in a piece the plan reads a slot's value: two points at fractions of
-#: the piece no switch singles out (2 - phi and phi - 1). A switch can differ at
-#: a single time the schedule places no crossing on, and such times are round
-#: (a whole day, a half): a piece's middle or end can be one, these two are not.
-#: Two reads that differ say the schedule missed a crossing inside the piece.
-_READ_AT = (0.3819660112501051, 0.6180339887498949)
-
 
 def checking() -> bool:
     """Whether ``BNGSIM_HELD_CHECK_REPLANS`` asks for each replan to be
     checked against a full one."""
     return os.environ.get(CHECK_ENV, "") not in ("", "0")
-
-
-@functools.cache
-def _instant_at_one() -> float:
-    """How far one instant reaches about 1. Read once: a replan asks for it many times, and
-    the import alone costs more than what it is asked for."""
-    from ._switch_sensitivity import _EPS, _INSTANT_ULPS
-
-    return (_INSTANT_ULPS + 4.0) * _EPS
-
-
-def _reach(v: float) -> float:
-    """How far one instant reaches about ``v``
-    (``_switch_sensitivity._same_instant``)."""
-    return _instant_at_one() * max(abs(v), 1.0)
-
-
-def _same_instant(a: float, b: float) -> bool:
-    """Whether two times, or two values of one counter clock, are one instant, as
-    ``_switch_sensitivity._same_instant`` has it."""
-    return abs(a - b) <= _instant_at_one() * max(abs(a), abs(b), 1.0)
 
 
 def _window(t_now: float, moving, y) -> float:
@@ -121,29 +102,18 @@ def _line(ei: int) -> int:
 
 class KeptPlan:
     """A held run's plan between fires, by track, as the plan works it out
-    before it joins the tracks at their instants (``HeldEngine._work_out``):
+    before it joins the tracks at their instants (``_held_plan.Planner``):
     each track's crossings, each slot's flips and row reads, each line's stops,
     by time and in the order a full plan lists them; and the instants built
     from them. One run keeps one, from its first replan to its end."""
 
-    # By slot k: its crossings, which of them only touch, their τ and moves,
-    # which are its own switch's, and the times it has flips or row reads at.
-    s_times: list[list[float]]
-    s_touch: list
-    s_taus: list
-    s_moves: list
-    s_own: list
-    s_at: list[list[float]]
-    # By event line: its crossings, which only touch or are strict, their τ,
-    # which read only the time, and the times it has stops at.
-    e_times: list[list[float]]
-    e_touch: list
-    e_strict: list
-    e_taus: list
-    e_time_only: list
-    e_at: list[list[float]]
+    # Each slot's crossings and each line's, and the times each has entries at.
+    slots: list[SlotCrossings]
+    lines: list[LineCrossings]
+    slot_at: list[list[float]]
+    line_at: list[list[float]]
     # The entries by time, as the plan works them out before it joins them.
-    changes: dict[float, list]
+    flips: dict[float, list]
     row_reads: dict[float, list]
     stops: dict[float, list]
     held: dict[float, list]
@@ -159,11 +129,9 @@ class KeptPlan:
     inst: list
     # What the model gives: its events, trigger slots' lines, which switches
     # each slot, line and clock is read by, and which lines are scheduled.
-    n_events: int
-    trig: list
-    line_of: dict[int, Any]
-    slots_of: dict[int, Any]
-    sched: list[bool]
+    line_of: Mapping[int, Sequence[int]]
+    slots_of: Mapping[int, Sequence[int]]
+    scheduled: Sequence[bool]
     slot_switches: dict[int, set[int]]
     line_switches: dict[int, set[int]]
     clock_switches: dict[int, set[int]]
@@ -222,20 +190,15 @@ class KeptPlan:
         slot, line and clock is read by, and which lines are scheduled."""
         if self.learned:
             return
-        trig, line_of = eng._trigger_lines()
-        self.n_events = eng._n_events
-        self.trig = trig
-        self.line_of = line_of
+        self.line_of = eng._lines.of_switch
         self.slots_of = eng._slots_of
-        self.sched = [eng._event_meta[ei].is_scheduled for ei in range(self.n_events)] + [
-            True
-        ] * len(trig)
+        self.scheduled = eng._lines.scheduled
         self.slot_switches = {}
         for sid, ks in eng._slots_of.items():
             for k in ks:
                 self.slot_switches.setdefault(k, set()).add(sid)
         self.line_switches = {}
-        for sid, eis in line_of.items():
+        for sid, eis in self.line_of.items():
             for ei in eis:
                 self.line_switches.setdefault(ei, set()).add(sid)
         self.clock_switches = {}
@@ -245,9 +208,9 @@ class KeptPlan:
         #: The slots a replan works out crossings of, less those it always
         #: works out (the trigger slots); and how many lines it has.
         self.crossing_slots = (
-            frozenset(range(len(eng.slots))) - eng._rooted_slots - eng._trigger_slots
+            frozenset(range(len(eng.slots))) - eng._tables.rooted_slots - eng._trigger_slots
         )
-        self.n_lines = self.n_events + len(trig)
+        self.n_lines = len(self.scheduled)
         self.learned = True
 
     # ── The index of the times each track has a crossing or an entry at ───
@@ -284,10 +247,10 @@ class KeptPlan:
 
     def _drop_slot(self, k: int, cut: float, touched: set[float]) -> None:
         """Slot ``k``'s flips and row reads at times up to ``cut``."""
-        at = self.s_at[k]
+        at = self.slot_at[k]
         i = bisect_right(at, cut)
         for t in at[:i]:
-            for d in (self.changes, self.row_reads):
+            for d in (self.flips, self.row_reads):
                 lst = d.get(t)
                 if lst is not None:
                     kept = [e for e in lst if e[0] != k]
@@ -301,7 +264,7 @@ class KeptPlan:
 
     def _drop_line(self, ei: int, cut: float, touched: set[float]) -> None:
         """Line ``ei``'s stops at times up to ``cut``."""
-        at = self.e_at[ei]
+        at = self.line_at[ei]
         i = bisect_right(at, cut)
         for t in at[:i]:
             for d in (self.stops, self.held):
@@ -323,38 +286,38 @@ class KeptPlan:
             self._ix_del(t, _line(ei))
         del at[:i]
 
-    def _add_entries(self, changes, row_reads, event_changes, held_at_crossing, moved_fires):
+    def _add_entries(self, new: Entries) -> set[float]:
         """The entries a plan worked out, into the kept ones, each in its
         place at its time; the times they are at."""
         s_new: dict[int, set[float]] = {}
         e_new: dict[int, set[float]] = {}
         by_k = lambda e: e[0]  # noqa: E731
         by_ei = lambda s: s.event_idx  # noqa: E731
-        for d_from, d_to in ((changes, self.changes), (row_reads, self.row_reads)):
+        for d_from, d_to in ((new.flips, self.flips), (new.row_reads, self.row_reads)):
             for t, lst in d_from.items():
                 for e in lst:
                     insort(d_to.setdefault(t, []), e, key=by_k)
                     s_new.setdefault(e[0], set()).add(t)
-        for t, lst in event_changes.items():
-            for st in lst:
+        for t, stops in new.stops.items():
+            for st in stops:
                 insort(self.stops.setdefault(t, []), st, key=by_ei)
                 e_new.setdefault(st.event_idx, set()).add(t)
-        for t, st in held_at_crossing:
+        for t, st in new.held:
             insort(self.held.setdefault(t, []), st, key=by_ei)
             e_new.setdefault(st.event_idx, set()).add(t)
-        for t, st in moved_fires:
+        for t, st in new.moved:
             insort(self.moved.setdefault(t, []), (st, list(st.tau)), key=lambda e: e[0].event_idx)
             e_new.setdefault(st.event_idx, set()).add(t)
         out: set[float] = set()
         for k, ts in s_new.items():
             fresh = sorted(ts)
-            self.s_at[k][:0] = fresh
+            self.slot_at[k][:0] = fresh
             for t in fresh:
                 self._ix_add(t, k)
             out.update(fresh)
         for ei, ts in e_new.items():
             fresh = sorted(ts)
-            self.e_at[ei][:0] = fresh
+            self.line_at[ei][:0] = fresh
             for t in fresh:
                 self._ix_add(t, _line(ei))
             out.update(fresh)
@@ -362,22 +325,23 @@ class KeptPlan:
 
     # ── Crossings ───────────────────────────────────────────────────────────
 
-    def _set_slot_crossings(self, k, times, touch, taus, moves, own) -> None:
-        for t in self.s_times[k]:
+    def _set_slot_crossings(self, k: int, new: SlotCrossings) -> None:
+        for t in self.slots[k].times:
             self._ix_del(t, k)
             c = self.slot_cross[t]
             c.discard(k)
             if not c:
                 del self.slot_cross[t]
-        self.s_times[k], self.s_touch[k], self.s_taus[k] = times, touch, taus
-        self.s_moves[k], self.s_own[k] = moves, own
-        for t in times:
+        self.slots[k] = new
+        for t in new.times:
             self._ix_add(t, k)
             self.slot_cross.setdefault(t, set()).add(k)
 
-    def _set_line_crossings(self, ei, times, touch, strict, taus, time_only, changed) -> None:
+    def _set_line_crossings(self, ei: int, new: LineCrossings, changed: set[float]) -> None:
+        """Line ``ei``'s crossings, and in ``changed`` each time some line crosses at now and none
+        did, or the other way round."""
         count = self.line_count
-        for t in self.e_times[ei]:
+        for t in self.lines[ei].times:
             self._ix_del(t, _line(ei))
             c = count[t] - 1
             if c:
@@ -385,9 +349,8 @@ class KeptPlan:
             else:
                 del count[t]
                 changed.symmetric_difference_update((t,))
-        self.e_times[ei], self.e_touch[ei], self.e_strict[ei] = times, touch, strict
-        self.e_taus[ei], self.e_time_only[ei] = taus, time_only
-        for t in times:
+        self.lines[ei] = new
+        for t in new.times:
             self._ix_add(t, _line(ei))
             c = count.get(t, 0)
             count[t] = c + 1
@@ -417,7 +380,7 @@ class _Moved:
     """The tracks the fires at ``t_now`` move, which a replan works out again
     in full: each one of whose switches a fire moves
     (``CrossingSchedule.event_moves``), and each that reads a counter clock
-    with a rate other than 0 (``moving``, ``HeldEngine._moving_clocks``)."""
+    with a rate other than 0 (``moving``, :func:`bngsim._held_plan.moving_clocks`)."""
 
     def __init__(self, kp: KeptPlan, eng, fired_events, moving) -> None:
         self.moving = moving
@@ -438,7 +401,7 @@ class _Moved:
 
 
 class _Focus:
-    """What a replan works out (``HeldEngine._work_out``'s ``focus``)."""
+    """What a replan works out (``Planner``'s ``focus``)."""
 
     #: Whether the replan works out everything, as without a kept plan.
     full = False
@@ -469,55 +432,25 @@ class _Capture(_Focus):
         super().__init__(kept, eng, t_now)
         self.key = key
 
-    def collected(
-        self, times, touch, taus, moves, own, ev_times, ev_touch, ev_strict, ev_taus, ev_time_only
-    ) -> None:
+    def collected(self, slots: list[SlotCrossings], lines: list[LineCrossings]) -> None:
         kp = self.kept
-        n, n_lines = len(times), len(ev_times)
-        kp.s_times = [list() for _ in range(n)]
-        kp.s_touch, kp.s_taus, kp.s_moves, kp.s_own = touch, taus, moves, own
-        kp.e_times = [list() for _ in range(n_lines)]
-        kp.e_touch, kp.e_strict, kp.e_taus, kp.e_time_only = (
-            ev_touch,
-            ev_strict,
-            ev_taus,
-            ev_time_only,
-        )
+        kp.slots = [NO_SLOT_CROSSINGS] * len(slots)
+        kp.lines = [NO_LINE_CROSSINGS] * len(lines)
         kp.ix, kp.ix_keys = {}, []
         kp.slot_cross, kp.line_count = {}, {}
-        for k in range(n):
-            kp._set_slot_crossings(k, times[k], touch[k], taus[k], moves[k], own[k])
-        changed: set[float] = set()
-        for ei in range(n_lines):
-            kp._set_line_crossings(
-                ei,
-                ev_times[ei],
-                ev_touch[ei],
-                ev_strict[ei],
-                ev_taus[ei],
-                ev_time_only[ei],
-                changed,
-            )
+        for k, slot in enumerate(slots):
+            kp._set_slot_crossings(k, slot)
+        for ei, line in enumerate(lines):
+            kp._set_line_crossings(ei, line, set())
 
-    def seam(
-        self,
-        t_start,
-        changes,
-        event_changes,
-        row_reads,
-        held_at_crossing,
-        moved_fires,
-        taus,
-        moves,
-        moving,
-    ):
+    def seam(self, t_start: float, new: Entries, moving) -> Entries:
         kp = self.kept
-        kp.changes, kp.row_reads, kp.stops, kp.held, kp.moved = {}, {}, {}, {}, {}
-        kp.s_at = [[] for _ in range(len(kp.s_times))]
-        kp.e_at = [[] for _ in range(len(kp.e_times))]
-        kp._add_entries(changes, row_reads, event_changes, held_at_crossing, moved_fires)
+        kp.flips, kp.row_reads, kp.stops, kp.held, kp.moved = {}, {}, {}, {}, {}
+        kp.slot_at = [[] for _ in kp.slots]
+        kp.line_at = [[] for _ in kp.lines]
+        kp._add_entries(new)
         kp.moving_ids = frozenset(i for i, _ in moving)
-        return changes, event_changes, row_reads, held_at_crossing, moved_fires
+        return new
 
     def done(self, all_times, instants) -> None:
         kp = self.kept
@@ -553,10 +486,10 @@ class _Update(_Focus):
         #: kept ones, and the last entry time it replaces.
         self.pre: dict[int, tuple[int, int, float]] = {}
         for k in p_slots:
-            self._prefix(k, kp.s_times[k], None, hi)
+            self._prefix(k, kp.slots[k].times, None, hi)
         for ei in p_lines:
-            touch = kp.e_touch[ei] if kp.sched[ei] else None
-            self._prefix(_line(ei), kp.e_times[ei], touch, hi)
+            touch = kp.lines[ei].touch if kp.scheduled[ei] else None
+            self._prefix(_line(ei), kp.lines[ei].times, touch, hi)
         sids: set[int] = set()
         for k in r_slots:
             sids.update(kp.slot_switches.get(k, ()))
@@ -592,79 +525,41 @@ class _Update(_Focus):
             self.pre[track] = (i0, m + 1, math.nextafter(ts[m], _INF))
             self.bound_ev[-1 - track] = b
 
-    def collected(
-        self, times, touch, taus, moves, own, ev_times, ev_touch, ev_strict, ev_taus, ev_time_only
-    ) -> None:
-        """The crossings each track worked out has: fresh, for one the fire
-        moved; kept, from the fire on, for one worked out near it. Each other
-        track's are left out, and its τ are the kept ones."""
-        kp, eng = self.kept, self.eng
+    def collected(self, slots: list[SlotCrossings], lines: list[LineCrossings]) -> None:
+        """The crossings each track has: fresh, for one the fire moved, and those kept for each
+        other; for one worked out near the fire, from the fire on to where that ends."""
+        kp, eng, t_now = self.kept, self.eng, self.t_now
         changed: set[float] = set()
-        for ei in range(len(ev_times)):
-            if ei in self.r_lines:
-                kp._set_line_crossings(
-                    ei,
-                    ev_times[ei],
-                    ev_touch[ei],
-                    ev_strict[ei],
-                    ev_taus[ei],
-                    ev_time_only[ei],
-                    changed,
-                )
-            elif ei in self.p_lines:
-                i0, i1, _ = self.pre[_line(ei)]
-                ev_times[ei] = kp.e_times[ei][i0:i1]
-                ev_touch[ei], ev_strict[ei] = kp.e_touch[ei], kp.e_strict[ei]
-                ev_taus[ei], ev_time_only[ei] = kp.e_taus[ei], kp.e_time_only[ei]
-            else:
-                ev_times[ei] = []
+        for ei in self.r_lines:
+            kp._set_line_crossings(ei, lines[ei], changed)
         # A row on a crossing an event line has moved to or from reads the
         # slot there as the event does (#2388): such a slot is worked out
         # again from the kept crossings.
         if eng._n_events and not eng._fires_anywhere and eng._rows is not None:
-            t_now = self.t_now
             for t in changed:
                 if t > t_now:
                     for k in kp.slot_cross.get(t, ()):
                         if k not in self.r_slots:
                             self.p_slots.add(k)
                             self.worked.add(k)
-                            ts = kp.s_times[k]
+                            ts = kp.slots[k].times
                             self.pre[k] = (bisect_right(ts, t_now), len(ts), _INF)
                             self.bound.pop(k, None)
-        for k in range(len(times)):
-            if k in self.r_slots:
-                kp._set_slot_crossings(k, times[k], touch[k], taus[k], moves[k], own[k])
-            elif k in self.p_slots:
-                i0, i1, _ = self.pre[k]
-                times[k] = kp.s_times[k][i0:i1]
-                touch[k], taus[k], moves[k], own[k] = (
-                    kp.s_touch[k],
-                    kp.s_taus[k],
-                    kp.s_moves[k],
-                    kp.s_own[k],
-                )
-            else:
-                times[k] = []
-                taus[k], moves[k] = kp.s_taus[k], kp.s_moves[k]
+        for k in self.r_slots:
+            kp._set_slot_crossings(k, slots[k])
+        slots[:] = kp.slots
+        lines[:] = kp.lines
+        for k in self.p_slots:
+            slots[k] = kp.slots[k].part(*self.pre[k][:2])
+        for ei in self.p_lines:
+            lines[ei] = kp.lines[ei].part(*self.pre[_line(ei)][:2])
 
     def on_lines(self, ts_k: np.ndarray) -> np.ndarray:
         """Whether an event line has a crossing at each of ``ts_k``."""
         count = self.kept.line_count
         return np.fromiter((t in count for t in ts_k.tolist()), dtype=bool, count=len(ts_k))
 
-    def seam(
-        self,
-        t_start,
-        changes,
-        event_changes,
-        row_reads,
-        held_at_crossing,
-        moved_fires,
-        taus,
-        moves,
-        moving,
-    ):
+    def seam(self, t_start: float, new: Entries, moving) -> Entries:
         """The kept entries of the tracks worked out, replaced by theirs; the
         entries at each instant that changed, in the order a full plan lists
         them, for the plan to join and build its instants from."""
@@ -679,9 +574,7 @@ class _Update(_Focus):
             kp._drop_line(ei, _INF, touched)
         for ei in self.p_lines:
             kp._drop_line(ei, self.pre[_line(ei)][2], touched)
-        touched |= kp._add_entries(
-            changes, row_reads, event_changes, held_at_crossing, moved_fires
-        )
+        touched |= kp._add_entries(new)
         # The trigger slots' sides at the start are set a double after it.
         touched.add(math.nextafter(t_start, _INF))
         # Each moving clock's value at an instant the right-hand side flips on
@@ -689,7 +582,7 @@ class _Update(_Focus):
         moving_ids = frozenset(i for i, _ in moving)
         if moving_ids or kp.moving_ids:
             in_rhs = self.eng._in_rhs
-            for t, lst in kp.changes.items():
+            for t, lst in kp.flips.items():
                 if t > t_now and any(in_rhs[k] for k, _ in lst):
                     touched.add(t)
         kp.moving_ids = moving_ids
@@ -705,17 +598,17 @@ class _Update(_Focus):
                     tset.add(u)
                     todo.append(u)
         self.touched = tset
-        chg = {t: list(kp.changes[t]) for t in tset if t in kp.changes}
-        evs = {t: list(kp.stops[t]) for t in tset if t in kp.stops}
-        rws = {t: list(kp.row_reads[t]) for t in tset if t in kp.row_reads}
+        out = Entries()
+        out.flips = {t: list(kp.flips[t]) for t in tset if t in kp.flips}
+        out.stops = {t: list(kp.stops[t]) for t in tset if t in kp.stops}
+        out.row_reads = {t: list(kp.row_reads[t]) for t in tset if t in kp.row_reads}
         # Each instant's held and moved stops, in the order of their events.
-        hac = [(t, st) for t in tset for st in kp.held.get(t, ())]
-        mf = []
+        out.held = [(t, st) for t in tset for st in kp.held.get(t, ())]
         for t in tset:
             for st, raw in kp.moved.get(t, ()):
                 st.tau = raw
-                mf.append((t, st))
-        return chg, evs, rws, hac, mf
+                out.moved.append((t, st))
+        return out
 
     def done(self, all_times, instants) -> None:
         self.result = self.kept._splice(self.t_now, self.touched, all_times, instants)
@@ -805,8 +698,8 @@ def compare_kept(t_now: float, kept: KeptPlan, fresh: KeptPlan) -> None:
     def after(d: dict, read) -> dict:
         return {_bits(t): tuple(map(read, v)) for t, v in d.items() if t > t_now}
 
-    def crossings(tracks: list[list[float]]) -> list:
-        return [tuple(_bits(t) for t in ts if t > t_now) for ts in tracks]
+    def crossings(tracks: Sequence[SlotCrossings] | Sequence[LineCrossings]) -> list:
+        return [tuple(_bits(t) for t in track.times if t > t_now) for track in tracks]
 
     def pair(e) -> tuple:
         return (int(e[0]), _bits(e[1]))
@@ -815,9 +708,9 @@ def compare_kept(t_now: float, kept: KeptPlan, fresh: KeptPlan) -> None:
         return (_stop(e[0]), tuple(map(_bits, e[1])))
 
     parts = (
-        ("slot crossings", lambda p: crossings(p.s_times)),
-        ("line crossings", lambda p: crossings(p.e_times)),
-        ("flips", lambda p: after(p.changes, pair)),
+        ("slot crossings", lambda p: crossings(p.slots)),
+        ("line crossings", lambda p: crossings(p.lines)),
+        ("flips", lambda p: after(p.flips, pair)),
         ("row reads", lambda p: after(p.row_reads, pair)),
         ("event stops", lambda p: after(p.stops, _stop)),
         ("stops held at their crossings", lambda p: after(p.held, _stop)),

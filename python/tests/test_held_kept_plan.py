@@ -516,14 +516,14 @@ def test_fire_that_moves_every_track_has_the_plan_worked_out_in_full(monkeypatch
 def test_the_planner_has_one_instant_as_the_sensitivities_have_it():
     """The planner keeps its own copy of the rule, which it reads at each fire
     (``_switch_sensitivity._same_instant``)."""
-    from bngsim import _held_replan, _switch_sensitivity
+    from bngsim import _held_plan, _switch_sensitivity
 
     for a in (0.0, 1e-300, 0.3, 1.0, 5.0, 1e6, -40.0):
         for ulps in (0, 1, 60, 67, 68, 69, 70, 136, 200):
             b = a + ulps * 2.0**-52 * max(abs(a), 1.0)
             want = _switch_sensitivity._same_instant(a, b)
-            assert _held_replan._same_instant(a, b) == want, (a, ulps)
-            assert _held_replan._same_instant(b, a) == want, (a, ulps)
+            assert _held_plan._same_instant(a, b) == want, (a, ulps)
+            assert _held_plan._same_instant(b, a) == want, (a, ulps)
 
 
 def _planning_work(monkeypatch, periods: int) -> int:
@@ -533,7 +533,7 @@ def _planning_work(monkeypatch, periods: int) -> int:
     trigger slot of a second event that crosses more often still (a
     comparison of a clock that stands still, in a trigger that reads the
     state)."""
-    from bngsim import _held_engine
+    from bngsim import _held_plan
     from bngsim._crossing_schedule import CrossingSchedule
 
     w = 20.0
@@ -554,7 +554,7 @@ def _planning_work(monkeypatch, periods: int) -> int:
     work = {"n": 0}
     monkeypatch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
     evaluate = CrossingSchedule.evaluate
-    probe_reader = _held_engine._probe_reader
+    probe_reader = _held_plan._probe_reader
 
     def counted_evaluate(self, *args, **kwargs):
         ev = evaluate(self, *args, **kwargs)
@@ -569,7 +569,7 @@ def _planning_work(monkeypatch, periods: int) -> int:
         return probe_reader(live, counted_at)
 
     monkeypatch.setattr(CrossingSchedule, "evaluate", counted_evaluate)
-    monkeypatch.setattr(_held_engine, "_probe_reader", counted_probe_reader)
+    monkeypatch.setattr(_held_plan, "_probe_reader", counted_probe_reader)
     res = _run(bngsim.Model.from_antimony_string(text), t_end, n_points=11)
     assert res.species["Z"][-1] > periods - 1  # each switch was crossed
     return work["n"]

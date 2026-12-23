@@ -97,9 +97,9 @@ the run, below.
 
 ## The plan
 
-Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
-(`bngsim._bngsim_core.HeldPlan`) from the schedule, over the run's
-(t_start, t_end] and from its starting state:
+Before each run, `bngsim._held_engine.HeldEngine.plan` gives the run's plan
+(`bngsim._bngsim_core.HeldPlan`). `bngsim._held_plan.Planner` works it out from
+the schedule, over the run's (t_start, t_end] and from its starting state:
 
 - **branches**: the value of every slot on the run's first stretch, the side
   that holds just after the start (contract D1 (a)); a slot whose condition
@@ -715,7 +715,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    judged again at the first point of the screen that shows it.
 5. **Forward-sensitivity columns (#2055 Part 2)**:
    - **Exact `∂g/∂p` without SymPy**: for each requested sensitivity parameter,
-     `_held_engine._root_gp_for` symbolically differentiates the root residual
+     `_held_roots` (`RootTables.root_partial`) symbolically differentiates the root residual
      through held functions, attached derived parameters (respecting
      `param_is_expression` pinning), and single-species `amount_valued`
      compartment volumes; ops outside the symbolic table (`rateOf(S)`,
@@ -843,7 +843,11 @@ The plan is worked out in Python, and the run is C++:
 
 | file | what it holds |
 |---|---|
-| `python/bngsim/_held_engine.py`, `_held.py`, `_held_replan.py` | the plan and its refusals, and the replans during a run |
+| `python/bngsim/_held.py` | the held copy of a model |
+| `python/bngsim/_held_engine.py` | what a model's plans share, which plan a run is given, and the run |
+| `python/bngsim/_held_plan.py` | one plan, worked out, and its refusals |
+| `python/bngsim/_held_replan.py` | the plan a run keeps between the events that move the schedule |
+| `python/bngsim/_held_roots.py` | the surfaces and triggers the run finds as it goes, with their partials |
 | `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, from one row to the next, its types, and the interface it asks the model through |
 | `src/held_loop.hpp` | what `held::run` keeps during a run, and the list of its steps |
 | `src/held_start.cpp` | the start of the run: the side each switch is on, and the events there |

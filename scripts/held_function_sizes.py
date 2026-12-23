@@ -18,10 +18,11 @@ step costs nothing. A lambda or a nested function has a size of its own and also
 counts in the function around it, so a long function does not get shorter by being
 cut into lambdas.
 
-``OVER_THE_LIMIT`` holds the functions that were already over the limit when it
-was set, each with its size. A number there only goes down. When a change makes one
-of them shorter, the check asks for the new number, and a function that comes under
-the limit leaves the list. #2428 is done when the list is empty.
+``OVER_THE_LIMIT`` held the functions that were over the limit when it was set, each
+with its size, and #2428 emptied it. Split a function that grows over the limit; do
+not add it there. For a function that is in the list the number only goes down: when
+a change makes it shorter, the check asks for the new number, and at the limit it
+leaves the list.
 
 The C++ is read as text, without a compiler. The reader knows comments, strings,
 raw strings and preprocessor branches, tells a function's braces from a class's, a
@@ -116,7 +117,9 @@ HELD_FILES: tuple[str, ...] = (
     "src/integrator.hpp",
     "python/bngsim/_held.py",
     "python/bngsim/_held_engine.py",
+    "python/bngsim/_held_plan.py",
     "python/bngsim/_held_replan.py",
+    "python/bngsim/_held_roots.py",
 )
 
 #: What code of the held engine is written with. A file that uses one of these names is
@@ -143,12 +146,7 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: The functions that are over the limit, with their size: by file, then by name.
 #: Numbers only go down, and a name leaves once it is under the limit. Nothing is
 #: added.
-OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
-    "python/bngsim/_held_engine.py": {
-        "_build_roots": 863,
-        "HeldEngine._work_out": 432,
-    },
-}
+OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {}
 
 
 # ── Reading C++ ──────────────────────────────────────────────────────────────
