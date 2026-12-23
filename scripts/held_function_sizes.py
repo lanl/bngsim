@@ -50,14 +50,19 @@ LIMIT = 100
 HELD_FILES: tuple[str, ...] = (
     "include/bngsim/held.hpp",
     "src/crossing_record.hpp",
+    "src/held_columns.cpp",
+    "src/held_columns.hpp",
     "src/held_engine.cpp",
     "src/held_engine.hpp",
     "src/held_events.hpp",
     "src/held_hosts.hpp",
-    "src/held_integrators.hpp",
+    "src/held_integrator.cpp",
+    "src/held_integrator.hpp",
     "src/held_roots.cpp",
     "src/held_roots.hpp",
     "src/held_run.cpp",
+    "src/held_screen.cpp",
+    "src/held_screen.hpp",
     "src/integrator.hpp",
     "python/bngsim/_held.py",
     "python/bngsim/_held_engine.py",
@@ -105,12 +110,6 @@ OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
     "src/held_hosts.hpp": {
         "CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian": 317,
         "CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_tau": 163,
-    },
-    "src/held_integrators.hpp": {
-        "CvodeSimulator::Impl::CvodesIntegrator::advance": 333,
-        "CvodeSimulator::Impl::CvodesColumnsIntegrator::step_to_rooted": 312,
-        "CvodeSimulator::Impl::CvodesColumnsIntegrator::screen_step": 269,
-        "CvodeSimulator::Impl::CvodesIntegrator::screen_step": 183,
     },
     "src/held_roots.cpp": {
         "held_check_rest": 180,

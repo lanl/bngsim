@@ -1308,8 +1308,8 @@ phase 3 is judged against this record".
 **D11. A time condition the pass cannot solve** (G2). A time condition with no
 crossing time in closed form, or one whose crossings the pass cannot all
 bracket. Options:
-- (a) a root on t, owed what a state crossing is owed (G3): located to the root
-  finder's tolerance, and a pair of crossings inside one step can be missed;
+- (a) a root on t, owed what a state crossing is owed (G3): a pair of crossings
+  inside one step can be missed;
 - (b) a numerical solve before the run, to the double, where the pass can
   bracket every crossing (a periodic condition, a monotone piece), and (a)
   elsewhere;
@@ -1319,7 +1319,15 @@ bracket. Options:
 and is refused today for no reason a parameter gives (#1805). `kepler_time` is
 (b)'s case and `quasi_time` (a)'s (#2046). Since D14, (a)'s roots on t are
 screened after every step as every root is, so the pair of crossings (a) can
-miss is only one D14 concedes.
+miss is only one D14 concedes. A root on t is not left at the root finder's
+tolerance: the bracket is narrowed until its two ends are neighbouring doubles,
+and the crossing is the later one, the first at which the condition has changed
+(decided in #2428). `floor((time() % 24)/6) >= 2` turns true at 12, not up to
+1e-13 after it, so a row or the end of a run at 12 sees it. This holds too
+where the function of the condition is flat: `floor(..) - 2` is exactly 0 from
+12 on, and CVODES, which looks for a change of sign, then reports a root at the
+end of its step instead. The crossing owed is where the function first reached
+0.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a

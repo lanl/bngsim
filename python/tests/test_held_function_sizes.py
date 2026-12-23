@@ -68,7 +68,7 @@ def test_the_count_sees_the_whole_engine(functions):
     assert set(by_file) >= {
         "src/held_engine.cpp",
         "src/held_events.hpp",
-        "src/held_integrators.hpp",
+        "src/held_integrator.cpp",
         "python/bngsim/_held_engine.py",
         "python/bngsim/_held_replan.py",
     }

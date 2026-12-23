@@ -664,13 +664,14 @@ On a rooted run, `CvodesIntegrator` installs `CVodeRootInit` (with
 `CVodeSetRootDirection` aimed at the leaving direction so stale 1-ulp bounces
 do not re-trigger) and steps in `CV_ONE_STEP` mode using the next scheduled
 stop or the run horizon `t_end` (never an intermediate output row, preserving
-G6). After each internal step `[t_a, t_b]`, `screen_step` screens every root on
-the CVODES interpolant at `kHeldScreenPoints` (= 15) evenly spaced interior
-points, refines local minima of `|g|` with `kHeldScreenGolden` (= 24)
-golden-section iterations (D14), and bisects any interior crossing or parked
-root exit to `kHeldRootTolUlps` (= 100) unit roundoffs of `|t| + |h|`. Roots
-that fall after the current output row are queued and delivered after that row
-is recorded.
+G6). After each internal step `[t_a, t_b]`, `HeldStepScreen::screen`
+(`src/held_screen.cpp`) screens every root on the CVODES interpolant at
+`kHeldScreenPoints` (= 15) evenly spaced interior points, refines local minima
+of `|g|` with `kHeldScreenGolden` (= 24) golden-section iterations (D14), and
+bisects any interior crossing or parked root exit to `kHeldRootTolUlps` (= 100)
+unit roundoffs of `|t| + |h|`, or, for a root on t, to the first double past it
+(D11). Roots that fall after the current output row are queued and delivered
+after that row is recorded.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
@@ -720,7 +721,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      compartment volumes; ops outside the symbolic table (`rateOf(S)`,
      `tgamma`, etc.) mark `grad_complete` / `gp_complete = false` and fall back
      to central finite differences at the crossing.
-   - **Unified G7 batch saltation jump**: `CvodesColumnsIntegrator::step_to_rooted`
+   - **Unified G7 batch saltation jump**: `CvodesIntegrator::step_to_rooted`
      interpolates both state (`CVodeGetDky`) and columns (`CVodeGetSensDky`) at
      every root and applies scheduled stops, rooted crossings, and cascaded
      flips (including second-order parked exits such as `parked_zero_window`
@@ -740,7 +741,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
 and nothing else, so that CVODES and IDAS can both sit under it. Today
-`CvodesIntegrator`, in `src/held_integrators.hpp`, puts CVODES there.
+`CvodesIntegrator`, in `src/held_integrator.cpp`, puts CVODES there, in a plain run
+and in one with sensitivity columns.
 
 | call | what it does |
 |---|---|
@@ -844,7 +846,9 @@ The plan is worked out in Python, and the run is C++:
 | `python/bngsim/_held_engine.py`, `_held.py`, `_held_replan.py` | the plan and its refusals, and the replans during a run |
 | `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, its types and the interface it asks the model through |
 | `src/integrator.hpp` | the interface it steps the solver through |
-| `src/held_integrators.hpp` | CVODES behind that interface, in a plain run and with sensitivity columns |
+| `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
+| `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |
+| `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
 | `src/held_hosts.hpp` | the model behind `held::run`'s questions |

@@ -883,6 +883,9 @@ set(BNGSIM_SOURCES
     src/held_engine.cpp
     src/held_roots.cpp
     src/held_run.cpp
+    src/held_integrator.cpp
+    src/held_columns.cpp
+    src/held_screen.cpp
     src/ssa_simulator.cpp
     src/result.cpp
     src/bngsim_api.cpp

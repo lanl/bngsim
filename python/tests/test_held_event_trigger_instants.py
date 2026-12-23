@@ -81,6 +81,75 @@ def test_a_run_that_ends_on_a_strict_time_trigger_does_not_fire_it():
         assert _run(text, switches, [0.0, 5.0]).species[-1, 0] == 0.0, switches
 
 
+@pytest.mark.parametrize("params", [None, ["dose"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("trigger", ["{} >= 2", "{} > 1", "{} == 2"])
+def test_a_time_trigger_found_by_a_root_search_fires_at_its_own_double(trigger, params):
+    """Contract D11, issue #2428. The planner cannot list the crossings of a floor of a
+    remainder, so they are found while the run steps. The first is at 12, and it was
+    placed up to 1e-13 late: a run that ended at 12 never fired it."""
+    text = (
+        "species A, S; A = 0; S = 0; dose = 2\nJ0: A -> ; 0.1*A\n"
+        f"E1: at ({trigger.format('floor((time % 24)/6)')}): A = A + dose, S = time\n"
+    )
+    for times in ([0.0, 12.0], [0.0, 7.0, 12.0, 30.0], [0.0, 30.0]):
+        # The live engine's runs with columns step over the event with no row at 12.
+        for switches in ("held", "live") if 12.0 in times else ("held",):
+            got = _run(text, switches, times, params)
+            names = list(got.species_names)
+            assert got.species[-1, names.index("S")] == 12.0, (switches, times)
+            if 12.0 in times:
+                row = times.index(12.0)
+                assert got.species[row, names.index("A")] == 2.0, (switches, times)
+                if params is not None:
+                    slope = got.sensitivities[row, names.index("A"), 0]
+                    assert slope == pytest.approx(1.0, rel=1e-8), (switches, times)
+
+
+_STAIRCASES = {
+    # A flight of four steps a day; the first time it is at 2 or more is 12.
+    "floor((time % 24)/6) >= 2": 12.0,
+    "ceil((time % 24)/6) >= 3": 12.0,
+    "min(floor((time % 24)/6), 2) >= 2": 12.0,
+    # No period; it turns at 8.8993, which the test works out to the double.
+    "floor(time*sqrt(time + 1)) >= 28": None,
+}
+
+
+@pytest.mark.parametrize("params", [None, ["k"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("trigger", _STAIRCASES)
+def test_a_staircase_event_fires_at_its_own_time_wherever_the_steps_end(trigger, params):
+    """Contract D11, issue #2428. ``floor(..) - 2`` is exactly 0 from the instant the
+    trigger turns true, and CVODES takes a zero at the end of its step for a root there.
+    An event whose condition turned true in the last stretch of a step so fired up to
+    0.07 late, and not at all where the run ended first. Where the steps end depends on
+    the rate and the tolerance, so there are several of each."""
+    want = _STAIRCASES[trigger]
+    if want is None:
+        lo, hi = 0.0, 20.0
+        while math.nextafter(lo, hi) < hi:
+            mid = 0.5 * (lo + hi)
+            lo, hi = (lo, mid) if math.floor(mid * math.sqrt(mid + 1)) >= 28 else (mid, hi)
+        want = hi
+    text = (
+        "species X, S; X = 10; S = 0; k = 0.05\nJ0: X -> ; k*X\n"
+        f"E1: at ({trigger}): X = X + 1, S = time\n"
+    )
+    late = {}
+    for k in (0.05, 0.1, 0.2, 0.5, 1.0):
+        for rtol in (1e-6, 1e-8, 1e-10):
+            for end in (want + 1e-3, want + 1.0):
+                model = bngsim.Model.from_antimony_string(text)
+                model.set_param("k", k)
+                sim = bngsim.Simulator(
+                    model, method="ode", switches="held", sensitivity_params=params
+                )
+                got = sim.run(sample_times=[0.0, end], rtol=rtol, atol=1e-12)
+                fired = got.species[-1, list(got.species_names).index("S")]
+                if abs(fired - want) > 1e-12:
+                    late[k, rtol, end] = fired
+    assert not late
+
+
 def test_a_delay_from_a_strict_time_trigger_lands_after_the_row_at_its_due_time():
     """``at 2 after (time > 10)`` (BIOMD 1006's shape): the trigger turns just
     after 10, so the assignment is due just after 12, and the row at 12 shows

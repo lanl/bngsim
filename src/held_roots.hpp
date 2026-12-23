@@ -101,6 +101,19 @@ struct HeldRootRuntime {
         return -1;
     }
 
+    // Whether root slot `j` reads no state: a condition on the time whose crossings the
+    // planner could not list before the run (contract D11).
+    bool reads_time_alone(int j) const {
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            return eri >= 0 && !plan->event_roots[static_cast<std::size_t>(eri)].reads_state;
+        }
+        int surface = -1, boundary = 0;
+        decode_cvode_slot(j, surface, boundary);
+        return surface >= 0 && !plan->roots[static_cast<std::size_t>(surface)].reads_state;
+    }
+
     // Evaluates all CVODES root values at (t, x) into `gout` (length n_cvode_roots).
     void eval_all_cvode(NetworkModel &model, double t, const double *x, double *gout) const {
         if (!event_roots.empty()) {
@@ -226,34 +239,6 @@ struct HeldRootRuntime {
                 return true;
         }
         return false;
-    }
-
-    // Of a root slot that starts a step across its threshold, as a restart a rounding error short
-    // does (an event's strict `>` fired at g == -1e-16, a switch that kept its branch at a root):
-    // the first of the step's points 1 to `last` where it leaves its own side again, having come
-    // back to it, or 0. `further` where a switch on a `new_step` only goes further across, and so
-    // is judged again there. (On the rest of the step that found the root, the step is taken again
-    // instead: see goes_on_across.)
-    template <class Values>
-    int first_exit(int j, int last, bool new_step, const Values &g_at, bool &further) const {
-        bool saw_right = false;
-        further = false;
-        for (int p = 1; p <= last; ++p) {
-            const double gp = g_at(p, static_cast<std::size_t>(j));
-            if (!std::isfinite(gp))
-                continue;
-            if (saw_right) {
-                if (is_wrong_side(j, gp) || gp == 0.0)
-                    return p;
-            } else if (!is_wrong_side(j, gp)) {
-                saw_right = gp != 0.0;
-            } else if (new_step && decode_event_idx(j) < 0 &&
-                       std::fabs(gp) > std::fabs(g_at(p - 1, static_cast<std::size_t>(j)))) {
-                further = true;
-                return p;
-            }
-        }
-        return 0;
     }
 
     // Whether a sign-changing crossing of root slot `j` in direction `dir`

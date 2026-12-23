@@ -13,11 +13,16 @@ from pathlib import Path
 SOLVER_SOURCES: tuple[str, ...] = (
     "src/cvode_impl.hpp",
     "src/held_roots.hpp",
-    "src/held_integrators.hpp",
+    "src/held_screen.hpp",
+    "src/held_columns.hpp",
+    "src/held_integrator.hpp",
     "src/held_events.hpp",
     "src/held_hosts.hpp",
     "src/held_roots.cpp",
     "src/held_run.cpp",
+    "src/held_screen.cpp",
+    "src/held_columns.cpp",
+    "src/held_integrator.cpp",
     "src/cvode_simulator.cpp",
 )
 
