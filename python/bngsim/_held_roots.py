@@ -1,0 +1,1140 @@
+"""The surfaces a held run finds as it goes (issue #2055).
+
+A switch on the state, or on a time no formula gives, has no crossing the
+schedule can place, so the run finds it: each step looks for a sign change of
+the switch's residual. This module works out what the run needs for that, once
+per model: the surfaces with their exact partials, the slots read off each,
+the slots that follow from other slots alone, the triggers of the events the
+run finds in the same way, and how large the terms of each flow are.
+
+It reads the held copy's texts as trees and writes trees back as text. It uses
+no SymPy. ``docs/development/held-engine.md`` says how the run uses them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Generic, NamedTuple, TypeVar
+
+from ._bngsim_core import (
+    HeldDependent,
+    HeldEventMeta,
+    HeldEventRoot,
+    HeldHolds,
+    HeldParamPartial,
+    HeldPartial,
+    HeldRefusal,
+    HeldRoot,
+    HeldRootSlot,
+    HeldSurfaceKind,
+)
+from ._crossing_schedule import (
+    _ONE,
+    _ZERO,
+    _add,
+    _contains_time,
+    _div,
+    _is_num,
+    _mul,
+    _normalize_node,
+    _num,
+    _sub,
+    _subst,
+    _try_diff,
+)
+from ._expr_tree import (
+    Arith,
+    Call,
+    Compare,
+    Func,
+    If,
+    Neg,
+    Node,
+    Num,
+    Sym,
+    TableFunction,
+    Time,
+    parse,
+    to_exprtk,
+)
+from ._switch_table import _RATE_OF_PREFIX, ModelText
+
+#: A partial by a parameter: its text, or ``None`` where it is 0 or not known; whether it is
+#: exact; and whether it calls a function.
+Partial = tuple["str | None", bool, bool]
+
+
+@dataclass(frozen=True)
+class RootTables:
+    """What :func:`root_tables` works out for a model."""
+
+    roots: tuple = ()
+    dependents: tuple = ()
+    refusals: tuple = ()
+    flow_scales: tuple = ()
+    rooted_slots: frozenset[int] = frozenset()
+    #: The partial of a root's residual by a parameter, from the root's index and the name.
+    root_partial: Callable[[int, str], Partial] | None = None
+    event_roots: tuple = ()
+    event_meta: tuple = ()
+    #: By switch, the events whose triggers read it.
+    switch_to_events: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    has_scheduled_events: bool = False
+    any_event_moves_schedule: bool = False
+    #: The same as ``root_partial`` for ``event_roots``.
+    event_root_partial: Callable[[int, str], Partial] | None = None
+
+    @property
+    def finds_surfaces(self) -> bool:
+        """Whether a run has a slot to read off a surface as it goes."""
+        return bool(self.roots or self.dependents)
+
+    def roots_for(self, columns: Sequence[str]) -> list:
+        """The roots of a run with the parameter columns ``columns``."""
+        return _with_partials(self.roots, columns, self.root_partial)
+
+    def fill(self, plan, columns: Sequence[str]) -> None:
+        """Gives a run's ``plan`` what it needs of these tables, with the partials by the
+        parameters of ``columns``."""
+        if self.finds_surfaces:
+            plan.roots = self.roots_for(columns)
+            plan.dependents = list(self.dependents)
+            plan.flow_scales = list(self.flow_scales)
+        if self.event_roots:
+            plan.event_roots = _with_partials(self.event_roots, columns, self.event_root_partial)
+        if self.event_meta:
+            plan.event_meta = list(self.event_meta)
+        if self.refusals:
+            plan.refusals = list(self.refusals)
+
+
+def root_tables(core, held, schedule, slots_of) -> RootTables:
+    """The tables of the model of ``core``, whose held copy is ``held`` and whose crossing
+    schedule is ``schedule``. ``slots_of``: by switch, the slots its crossing can change."""
+    refusals = _refusals(held)
+    time_roots = {sw.switch_id for sw in schedule.switches if sw.form == "root_on_t"}
+    rooted: set[int] = set()
+    for sid in {s.id for s in held.table if s.reads == "state"} | time_roots:
+        rooted.update(slots_of.get(sid, ()))
+    if not rooted and not core.n_events:
+        return RootTables(refusals=refusals)
+
+    names = _Names(core, held)
+    partials = _Partials(names)
+    surfaces, probes = _surfaces(held, sorted(rooted), names, partials)
+    reads = _SlotReads(names, held.slots, probes)
+    roots = _roots(surfaces, reads)
+    watched = {gp.species for root in roots for gp in root.gx}
+    events = _Events(schedule, held, slots_of, rooted, time_roots, names, partials, reads)
+    events.work_out(core.n_events)
+    return RootTables(
+        roots=roots,
+        dependents=_dependents(probes, held, names, reads),
+        refusals=refusals,
+        flow_scales=_flow_scales(names, watched) if watched else (),
+        rooted_slots=frozenset(rooted),
+        root_partial=_ByParameter([s.node for s in surfaces], names, partials),
+        event_roots=tuple(events.roots),
+        event_meta=tuple(events.meta),
+        switch_to_events=events.of_switch,
+        has_scheduled_events=events.any_scheduled,
+        any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
+        event_root_partial=(
+            _ByParameter(events.residuals, names, partials) if events.roots else None
+        ),
+    )
+
+
+#: What a root has whatever the run's columns are.
+_PLAIN = {
+    HeldRoot: (
+        "residual_expr",
+        "gt_expr",
+        "gx",
+        "surface_kind",
+        "knots",
+        "slots",
+        "reads_slots",
+        "reads_state",
+        "has_jump",
+        "reads_functions",
+        "grad_complete",
+    ),
+    HeldEventRoot: (
+        "event_idx",
+        "residual_expr",
+        "gt_expr",
+        "gx",
+        "has_residual",
+        "reads_state",
+        "reads_functions",
+        "grad_complete",
+        "is_equality",
+    ),
+}
+
+
+def _with_partials(roots, columns: Sequence[str], partial_of) -> list:
+    """``roots``, or where a run has parameter columns a copy of each with its partials by them.
+    A root with a column whose partial is not known has none, and ``gp_complete`` is false. So
+    has an event's root that has no residual."""
+    if not columns:
+        return list(roots)
+    out = []
+    for i, root in enumerate(roots):
+        own = type(root)()
+        for name in _PLAIN[type(root)]:
+            setattr(own, name, getattr(root, name))
+        out.append(own)
+        gp = []
+        own.gp_complete = getattr(root, "has_residual", True)
+        for j, param in enumerate(columns if own.gp_complete else ()):
+            text, exact, calls_function = partial_of(i, param)
+            if not exact:
+                own.gp_complete = False
+                break
+            if text is not None:
+                gp.append(HeldParamPartial(j, text))
+                own.reads_functions |= calls_function
+        own.gp = gp if own.gp_complete else []
+    return out
+
+
+def reads_any(switches, readers) -> list[int]:
+    """Each of ``readers``, which gives what reads each switch by its id, that
+    reads one of ``switches``, in order."""
+    return sorted({r for sid in switches for r in readers.get(sid, ())})
+
+
+def walk_once(tree):
+    """Every node of ``tree``, a subtree it holds more than once read once:
+    an inlined tree shares its subtrees, and is walked in time linear in its
+    nodes."""
+    seen: set[int] = set()
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        stack.extend(node.children)
+
+
+def _refusals(held) -> tuple:
+    """The branches that are undefined on their own surface (contract D8), of the rooted switches
+    and of the scheduled ones."""
+    out = []
+    for ref in held.refusals:
+        s = held.table[ref.switch]
+        hr = HeldRefusal()
+        hr.switch_id = ref.switch
+        hr.slot = ref.slot
+        hr.side = ref.side
+        hr.on_surface = ref.on_surface
+        hr.holds = HeldHolds.Ge if ref.holds == ">=" else HeldHolds.Gt
+        hr.residual_expr = to_exprtk(held.held_residuals.get(s.id, s.residual))
+        hr.owner = ref.owner
+        hr.op_text = ref.text
+        out.append(hr)
+    return tuple(out)
+
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+class _Once(Generic[K, V]):
+    """What ``work_out`` gives for a key, worked out once. Those of ``reads(key)``, which it asks
+    for, are worked out before it, so a long chain of rules takes no deep recursion. ``in_a_loop``
+    gives the value of a key that is asked for while it is worked out itself."""
+
+    def __init__(
+        self,
+        work_out: Callable[[K], V],
+        reads: Callable[[K], Iterable[K]],
+        in_a_loop: Callable[[], V],
+    ) -> None:
+        self._work_out = work_out
+        self._reads = reads
+        self._in_a_loop = in_a_loop
+        self._known: dict[K, V] = {}
+        self._open: set[K] = set()
+
+    def __call__(self, key: K) -> V:
+        if key not in self._known:
+            if key in self._open:
+                return self._in_a_loop()
+            self._work_out_with_reads(key)
+        return self._known[key]
+
+    def _work_out_with_reads(self, key: K) -> None:
+        todo = [(key, False)]
+        try:
+            while todo:
+                k, reads_known = todo.pop()
+                if reads_known:
+                    self._known[k] = self._work_out(k)
+                    self._open.discard(k)
+                elif k not in self._known and k not in self._open:
+                    self._open.add(k)
+                    todo.append((k, True))
+                    todo.extend((inner, False) for inner in self._reads(k))
+        except BaseException:
+            self._open.clear()
+            raise
+
+
+# ── Names ────────────────────────────────────────────────────────────────
+
+
+def _names_in(node: Node) -> set[str]:
+    """The names ``node`` reads."""
+    return {
+        n.name
+        for n in walk_once(node)
+        if isinstance(n, Sym) or (isinstance(n, Call) and not n.args)
+    }
+
+
+class _Names:
+    """What each name in the held copy's expressions stands for."""
+
+    def __init__(self, core, held) -> None:
+        text = self.text = ModelText.of(held.model._core)
+        self.source = ModelText.of(core)
+        self.data = core.codegen_data()
+        self.source_params = [p["name"] for p in self.data["parameters"]]
+        self.params = frozenset(n for n, _ in text.parameters)
+        self.functions = frozenset(n for n, _ in text.functions)
+        observables = frozenset(n for n, _ in text.observables)
+        self.symbols = self.params | observables | self.functions
+        self.tables = {
+            name: t
+            for of in (self.source, text)
+            for t in of.tables
+            for name in (f"tfun_{t.name}", t.name)
+        }
+        #: The functions' and the derived parameters' expressions.
+        self.bodies = {n: parse(e, symbols=self.symbols) for n, e in text.functions if e}
+        self.derived = {
+            n: parse(e, symbols=self.symbols)
+            for n, e in text.parameters
+            if e and n not in self.bodies
+        }
+        #: The derived parameters that follow their expressions as the model stands.
+        self.attached = {
+            n: self.derived[n]
+            for n, follows in zip(self.source_params, core.param_is_expression, strict=False)
+            if follows and n in self.derived
+        }
+        self._read_volumes()
+        self._read_observables()
+        self.species = {
+            n: i
+            for i, n in enumerate(text.species)
+            if n not in self.params and n not in observables and n not in self.functions
+        }
+        self._followed: _Once[str, set[str]] = _Once(self._follow, self.rules_in, set)
+        self._on_time = _Once(self._reads_time_through, self.rules_in, lambda: False)
+
+    def _read_volumes(self) -> None:
+        """By species: ``volumes``, the compartment's volume, ``None`` where it is 1; and
+        ``amounts_in``, the volume an amount-valued species is an amount in, ``None`` for
+        another."""
+        self.volumes: list[Node | None] = []
+        self.amounts_in: list[Node | None] = []
+        for sp in self.data["species"]:
+            at = int(sp.get("volume_param_idx0", -1))
+            factor = float(sp.get("volume_factor", 1.0))
+            volume: Node | None = None
+            if at >= 0:
+                volume = Sym(self.source_params[at])
+            elif factor != 1.0:
+                volume = _num(factor)
+            self.volumes.append(volume)
+            amount = bool(sp.get("amount_valued", False))
+            self.amounts_in.append(None if not amount else _num(1.0) if volume is None else volume)
+
+    def _read_observables(self) -> None:
+        """``observables``: each one's species, with the weight of each. ``observable_of``: by
+        species, the first observable of it alone, and its weight."""
+        self.observables: dict[str, list[tuple[int, Node]]] = {}
+        self.observable_of: dict[int, tuple[str, Node]] = {}
+        for name, entries in self.text.observables:
+            weighted = []
+            for i, multiple in entries:
+                weight = _num(float(multiple))
+                volume = self.amount_in(i)
+                weighted.append((i, weight if volume is None else _mul(weight, volume)))
+            self.observables[name] = weighted
+            if len(weighted) == 1 and name not in self.params:
+                i, weight = weighted[0]
+                self.observable_of.setdefault(i, (name, weight))
+
+    def amount_in(self, i: int) -> Node | None:
+        return self.amounts_in[i] if i < len(self.amounts_in) else None
+
+    def _body(self, name: str) -> Node | None:
+        return self.bodies.get(name) or self.derived.get(name)
+
+    def rules_in(self, name: str) -> list[str]:
+        """The functions and derived parameters the expression of ``name`` reads."""
+        body = self._body(name)
+        return [] if body is None else [n for n in _names_in(body) if self._body(n) is not None]
+
+    def _follow(self, name: str) -> set[str]:
+        out = {name}
+        body = self._body(name)
+        if body is not None:
+            for inner in _names_in(body):
+                out.update(self._followed(inner))
+        return out
+
+    def followed(self, node: Node) -> set[str]:
+        """The names ``node`` reads, and those they read through functions and derived
+        parameters."""
+        out: set[str] = set()
+        for name in _names_in(node):
+            out.update(self._followed(name))
+        return out
+
+    def _reads_time_through(self, name: str) -> bool:
+        body = self._body(name)
+        return body is not None and self.reads_time(body)
+
+    def reads_time(self, node: Node) -> bool:
+        """Whether ``node`` reads the time, itself or through a name."""
+        return _contains_time(node) or any(self._on_time(name) for name in _names_in(node))
+
+    def calls_functions(self, nodes: Iterable[Node]) -> bool:
+        return any(_names_in(node) & self.bodies.keys() for node in nodes)
+
+    def external(self, name: str) -> bool:
+        """Whether ``name`` is neither a parameter nor a function: it stands for the state, or
+        for something of the solver's (SBML's ``rateOf``)."""
+        return name not in self.params and name not in self.functions
+
+
+# ── Partials ─────────────────────────────────────────────────────────────
+
+
+class Gradient(NamedTuple):
+    """The partials of an expression, by species and by the time."""
+
+    by_species: dict[int, Node]
+    by_time: Node
+
+    def terms(self) -> list[Node]:
+        return [self.by_time, *self.by_species.values()]
+
+
+class _Partials:
+    """Exact partials of the held copy's expressions, through its functions, its observables and
+    its derived parameters. An expression with a part that has none (``tgamma(X)``, SBML's
+    ``rateOf(S)``) has ``None``: the run then takes the partial by a difference, and never one
+    that leaves the part out."""
+
+    def __init__(self, names: _Names) -> None:
+        self._names = names
+        self._of_function = _Once(
+            lambda name: self.gradient(names.bodies[name]),
+            lambda name: [n for n in names.rules_in(name) if n in names.bodies],
+            lambda: None,
+        )
+        self._of_rule = _Once(
+            self._rule_by_parameter,
+            lambda key: [(n, key[1]) for n in names.rules_in(key[0]) if self._is_rule(n)],
+            lambda: None,
+        )
+
+    def _is_rule(self, name: str) -> bool:
+        return name in self._names.bodies or name in self._names.attached
+
+    def gradient(self, raw: Node) -> Gradient | None:
+        node = _normalize_node(raw)
+        by_time = self._explicit_time(node)
+        if by_time is None:
+            return None
+        by_species: dict[int, Node] = {}
+        for name in sorted(_names_in(node)):
+            inner = self._inner(name)
+            if inner is None:
+                return None
+            of_species, of_time = inner
+            if not of_species and _is_num(of_time, 0.0):
+                continue
+            outer = _try_diff(node, name)
+            if outer is None:
+                return None
+            if _is_num(outer, 0.0):
+                continue
+            for i, partial in of_species:
+                term = _mul(outer, partial)
+                if not _is_num(term, 0.0):
+                    by_species[i] = _add(by_species[i], term) if i in by_species else term
+            if not _is_num(of_time, 0.0):
+                by_time = _add(by_time, _mul(outer, of_time))
+        return Gradient({i: e for i, e in by_species.items() if not _is_num(e, 0.0)}, by_time)
+
+    def _explicit_time(self, node: Node) -> Node | None:
+        """The partial by the time as ``node`` itself reads it."""
+        if not _contains_time(node):
+            return _ZERO
+        name = "__bngsim_held_time__"
+        while name in self._names.symbols:
+            name += "_"
+        partial = _try_diff(_subst(node, {}, time_repl=Sym(name)), name)
+        return None if partial is None else _subst(partial, {name: Time()})
+
+    def _inner(self, name: str) -> tuple[Iterable[tuple[int, Node]], Node] | None:
+        """The partials of what ``name`` stands for."""
+        names = self._names
+        if name in names.bodies:
+            found = self._of_function(name)
+            return None if found is None else (list(found.by_species.items()), found.by_time)
+        if name in names.observables:
+            return names.observables[name], _ZERO
+        if name in names.species:
+            return [(names.species[name], _ONE)], _ZERO
+        return None if names.external(name) else ((), _ZERO)
+
+    def by_parameter(self, raw: Node, param: str) -> Node | None:
+        """The partial of ``raw`` by the parameter ``param``."""
+        node = _normalize_node(raw)
+        total: Node = _ZERO
+        for name in sorted(_names_in(node)):
+            inner = _ONE if name == param else self._inner_by_parameter(name, param)
+            if inner is None:
+                return None
+            if _is_num(inner, 0.0):
+                continue
+            outer = _try_diff(node, name)
+            if outer is None:
+                return None
+            if not _is_num(outer, 0.0):
+                total = _add(total, _mul(outer, inner))
+        return _normalize_node(total)
+
+    def _inner_by_parameter(self, name: str, param: str) -> Node | None:
+        names = self._names
+        if self._is_rule(name):
+            return self._of_rule((name, param))
+        if name in names.observables:
+            return self._observable_by_parameter(name, param)
+        return None if names.external(name) and name not in names.species else _ZERO
+
+    def _rule_by_parameter(self, key: tuple[str, str]) -> Node | None:
+        name, param = key
+        names = self._names
+        return self.by_parameter(names.bodies.get(name) or names.attached[name], param)
+
+    def _observable_by_parameter(self, name: str, param: str) -> Node | None:
+        """An observable of amounts moves with the volumes they are amounts in. ``None`` where
+        ``param`` moves the volume of one of several species."""
+        volumes = [self._names.amount_in(i) for i, _ in self._names.observables[name]]
+        for volume in volumes:
+            if volume is None:
+                continue
+            moved = self.by_parameter(volume, param)
+            if moved is None:
+                return None
+            if not _is_num(moved, 0.0):
+                return _mul(_div(Sym(name), volume), moved) if len(volumes) == 1 else None
+        return _ZERO
+
+
+class _ByParameter:
+    """The partials of ``nodes`` by the parameters, each worked out where a run first asks for it.
+    A node of ``None`` has none."""
+
+    def __init__(self, nodes: Sequence[Node | None], names: _Names, partials: _Partials) -> None:
+        self._nodes = nodes
+        self._names = names
+        self._partials = partials
+        self._known: dict[tuple[int, str], Partial] = {}
+
+    def __call__(self, i: int, param: str) -> Partial:
+        key = (i, param)
+        if key not in self._known:
+            self._known[key] = self._work_out(self._nodes[i], param)
+        return self._known[key]
+
+    def _work_out(self, node: Node | None, param: str) -> Partial:
+        partial = None if node is None else self._partials.by_parameter(node, param)
+        if partial is None:
+            return None, False, False
+        if _is_num(partial, 0.0):
+            return None, True, False
+        return to_exprtk(partial), True, self._names.calls_functions([partial])
+
+
+# ── Surfaces ─────────────────────────────────────────────────────────────
+
+_COMPARISONS = {
+    ">": HeldHolds.Gt,
+    ">=": HeldHolds.Ge,
+    "==": HeldHolds.Eq,
+    "!=": HeldHolds.Ne,
+}
+#: The constructs read off the sign of their residual, by the comparison the table gives.
+_BY_SIGN = frozenset(("max", "min", "abs", "clamp", "inrange", "iclamp"))
+#: The others: where they step, and how a slot is read there.
+_BY_CONSTRUCT = {
+    "equal": (HeldSurfaceKind.Zero, HeldHolds.Eq),
+    "not_equal": (HeldSurfaceKind.Zero, HeldHolds.Ne),
+    "truth": (HeldSurfaceKind.Zero, HeldHolds.Ne),
+    "sgn": (HeldSurfaceKind.Zero, HeldHolds.Sgn),
+    "sign": (HeldSurfaceKind.Zero, HeldHolds.Sgn),
+    "floor": (HeldSurfaceKind.Floor, HeldHolds.Gt),
+    "ceil": (HeldSurfaceKind.Ceil, HeldHolds.Gt),
+    "trunc": (HeldSurfaceKind.Trunc, HeldHolds.Gt),
+    "frac": (HeldSurfaceKind.Trunc, HeldHolds.Gt),
+    "mod": (HeldSurfaceKind.Trunc, HeldHolds.Gt),
+    "round": (HeldSurfaceKind.HalfIntegers, HeldHolds.Gt),
+    "rint": (HeldSurfaceKind.HalfIntegers, HeldHolds.Gt),
+    "roundn": (HeldSurfaceKind.HalfIntegers, HeldHolds.Gt),
+    "table": (HeldSurfaceKind.Knots, HeldHolds.Gt),
+}
+
+
+def _kind_and_side(s) -> tuple[Any, Any]:
+    """Where the switch ``s`` steps in its residual, and how its slot is read there."""
+    if s.construct == "compare":
+        return HeldSurfaceKind.Zero, _COMPARISONS[s.holds]
+    if s.construct in _BY_SIGN:
+        return HeldSurfaceKind.Zero, HeldHolds.Ge if s.holds == ">=" else HeldHolds.Gt
+    return _BY_CONSTRUCT.get(s.construct, (HeldSurfaceKind.Zero, HeldHolds.Gt))
+
+
+def _knots(s, tables) -> list[float]:
+    if s.construct != "table":
+        return []
+    xs = s.node.xs if isinstance(s.node, TableFunction) else tables[s.node.name].xs
+    return [float(x) for x in xs]
+
+
+def _round_scale(s, residual: Node) -> str:
+    """The text of ``roundn``'s scale, empty for another construct."""
+    if s.construct != "roundn":
+        return ""
+    return to_exprtk(residual.right) if isinstance(residual, Arith) else "1"
+
+
+@dataclass
+class _Surface:
+    """A residual the run watches, with the slots read off it."""
+
+    node: Node
+    text: str
+    kind: Any
+    knots: list[float]
+    gradient: Gradient | None
+    reads_state: bool
+    reads_functions: bool
+    has_jump: bool = False
+    slots: list = field(default_factory=list)
+
+    def partials(self) -> tuple[list, str]:
+        """The partials by species and by the time, for the run."""
+        if self.gradient is None:
+            return [], "0"
+        by_species = [
+            HeldPartial(i, to_exprtk(e)) for i, e in sorted(self.gradient.by_species.items())
+        ]
+        return by_species, _text_or_zero(self.gradient.by_time)
+
+
+def _text_or_zero(node: Node) -> str:
+    return "0" if _is_num(node, 0.0) else to_exprtk(node)
+
+
+def _canonical_zero(residual: Node) -> tuple[Node, int]:
+    """``residual``, or its negative, whichever a residual and its negative share, and the sign
+    between the two: ``X - a`` and ``a - X`` are one surface."""
+    sign = 1
+    node = residual
+    while isinstance(node, Neg):
+        node = node.operand
+        sign = -sign
+    if isinstance(node, Arith) and node.op == "-" and to_exprtk(node.left) < to_exprtk(node.right):
+        return Arith("-", node.right, node.left), -sign
+    return node, sign
+
+
+def _surfaces(
+    held, rooted: Sequence[int], names: _Names, partials: _Partials
+) -> tuple[list[_Surface], dict[int, tuple[bool, Node]]]:
+    """The surfaces of the slots ``rooted``, in the order of their first slots. And the slots
+    among them that read neither the state nor the time, but other slots or parameters alone: by
+    slot, whether the right-hand side reads it, and what it reads."""
+    found: dict[tuple, _Surface] = {}
+    probes: dict[int, tuple[bool, Node]] = {}
+    for k in rooted:
+        s = held.table[held.slots[k].switch]
+        residual = held.held_residuals.get(s.id, s.residual)
+        gradient = partials.gradient(residual)
+        # A switch on `v := rateOf(X)` or on `tgamma(X)` has no partial, but moves with the state.
+        external = any(names.external(name) for name in names.followed(residual))
+        if not (gradient and gradient.by_species) and not external:
+            on_time = gradient is not None and not _is_num(gradient.by_time, 0.0)
+            if not on_time and not names.reads_time(residual):
+                probes[k] = (bool(s.in_rhs), _probe(s, residual, held, names))
+                continue
+        surface, sign = _surface_of(found, s, residual, gradient, external, names, partials)
+        _add_slot(surface, k, s, residual, sign, names)
+    return list(found.values()), probes
+
+
+def _surface_of(
+    found: dict[tuple, _Surface], s, residual, gradient, external, names: _Names, partials
+) -> tuple[_Surface, int]:
+    """The surface of the switch ``s`` in ``found``, added where it is not there yet, and the sign
+    of its residual to the switch's."""
+    kind, _ = _kind_and_side(s)
+    knots = _knots(s, names.tables)
+    node, sign = residual, 1
+    if kind == HeldSurfaceKind.Zero:
+        node, sign = _canonical_zero(residual)
+    text = to_exprtk(node)
+    key = (kind, tuple(knots), text)
+    if key not in found:
+        if sign == -1 and gradient is not None:
+            gradient = partials.gradient(node)
+        terms = [node] if gradient is None else [node, *gradient.terms()]
+        found[key] = _Surface(
+            node=node,
+            text=text,
+            kind=kind,
+            knots=knots,
+            gradient=gradient,
+            reads_state=external or bool(gradient and gradient.by_species),
+            reads_functions=external or names.calls_functions(terms),
+        )
+    return found[key], sign
+
+
+def _add_slot(surface: _Surface, k: int, s, residual, sign: int, names: _Names) -> None:
+    scale = _round_scale(s, residual)
+    if scale and isinstance(residual, Arith) and names.calls_functions([residual.right]):
+        surface.reads_functions = True
+    jumps = s.kind == "jump"
+    surface.has_jump = surface.has_jump or jumps
+    slot = HeldRootSlot()
+    slot.slot = k
+    slot.switch_id = s.id
+    slot.in_rhs = bool(s.in_rhs)
+    slot.is_jump = jumps
+    slot.sign = sign
+    slot.surface_kind, slot.holds = _kind_and_side(s)
+    slot.is_rint = s.construct == "rint"
+    slot.roundn_scale_expr = scale
+    slot.knots = list(surface.knots)
+    surface.slots.append(slot)
+
+
+def _probe(s, residual: Node, held, names: _Names) -> Node:
+    """What the slot of the switch ``s`` holds, as an expression of its residual."""
+    c = s.construct
+    if s.id in held.held_probes:
+        return held.held_probes[s.id]
+    if c == "compare" or c in _BY_SIGN:
+        return If(Compare(s.holds, residual, _ZERO), _ONE, _ZERO)
+    if c == "truth":
+        return If(Compare("!=", residual, _ZERO), _ONE, _ZERO)
+    if c in ("floor", "ceil", "trunc", "round", "rint", "sgn", "sign"):
+        return Func(c, (residual,))
+    if c == "frac":
+        return Func("trunc", (residual,))
+    if c == "roundn":
+        scale = residual.right if isinstance(residual, Arith) else _ONE
+        return Arith("/", Func("round", (residual,)), scale)
+    if c == "table":
+        return _piece_of_table(s, residual, names.tables)
+    return If(Compare(">", residual, _ZERO), _ONE, _ZERO)
+
+
+def _piece_of_table(s, residual: Node, tables) -> Node:
+    """Which piece of a table ``residual`` is on: how many of its knots it has passed."""
+    xs: list[Node]
+    if isinstance(s.node, TableFunction):
+        xs = [Num(t) if not t.startswith("-") else Neg(Num(t[1:])) for t in s.node.xs]
+    else:
+        xs = [_num(float(v)) for v in tables[s.node.name].xs]
+    count: Node = Compare(">", residual, xs[0])
+    for knot in xs[1:]:
+        count = Arith("+", count, Compare(">=", residual, knot))
+    return If(Compare("==", residual, residual), count, residual)
+
+
+def _roots(surfaces: list[_Surface], reads: _SlotReads) -> tuple:
+    """The surfaces as the run takes them."""
+    direct = [reads.in_residual(s.node) for s in surfaces]
+    of_slot = {rs.slot: d for s, d in zip(surfaces, direct, strict=True) for rs in s.slots}
+    out = []
+    for s, own in zip(surfaces, direct, strict=True):
+        root = HeldRoot()
+        root.residual_expr = s.text
+        root.gx, root.gt_expr = s.partials()
+        root.surface_kind = s.kind
+        root.knots = s.knots
+        root.reads_state = s.reads_state
+        root.has_jump = s.has_jump
+        root.reads_functions = s.reads_functions
+        root.grad_complete = s.gradient is not None
+        for rs in s.slots:
+            rs.affects = sorted(reads.moves.get(rs.slot, ()))
+        root.slots = s.slots
+        root.reads_slots = sorted(_closure(own, of_slot) - {rs.slot for rs in s.slots})
+        out.append(root)
+    return tuple(out)
+
+
+def _closure(start: Iterable[int], after: Mapping[int, Iterable[int]]) -> set[int]:
+    found: set[int] = set()
+    todo = list(start)
+    while todo:
+        k = todo.pop()
+        if k not in found:
+            found.add(k)
+            todo.extend(after.get(k, ()))
+    return found
+
+
+# ── What reads the slots ─────────────────────────────────────────────────
+
+
+def _net_changes(rxn) -> dict[int, int]:
+    """By species, how many ``rxn`` makes less how many it takes, where that is not 0."""
+    net: dict[int, int] = {}
+    for i in rxn.products:
+        net[i] = net.get(i, 0) + 1
+    for i in rxn.reactants:
+        net[i] = net.get(i, 0) - 1
+    return {i: change for i, change in net.items() if change != 0}
+
+
+class _SlotReads:
+    """Which slots each name reads, and which species each slot moves (contract G9, D16)."""
+
+    def __init__(self, names: _Names, slots, probes: Mapping[int, tuple[bool, Node]]) -> None:
+        self.index = {slot.name: k for k, slot in enumerate(slots)}
+        self._names = names
+        self._bodies = {**names.bodies, **names.derived}
+        self._bodies.update({slots[k].name: node for k, (_, node) in probes.items()})
+        self._of: _Once[str, set[int]] = _Once(self._read_by, self._rules_in, set)
+        self.moves: dict[int, set[int]] = {}
+        for rxn in names.text.reactions:
+            changed = _net_changes(rxn)
+            if changed:
+                for k in {k for name in rxn.rate for k in self._of(name)}:
+                    self.moves.setdefault(k, set()).update(changed)
+
+    def _rules_in(self, name: str) -> list[str]:
+        body = self._bodies.get(name)
+        return [] if body is None else [n for n in _names_in(body) if n in self._bodies]
+
+    def _read_by(self, name: str) -> set[int]:
+        found = {self.index[name]} if name in self.index else set()
+        body = self._bodies.get(name)
+        if body is not None:
+            for inner in _names_in(body):
+                if inner in self.index:
+                    found.add(self.index[inner])
+                if inner in self._bodies:
+                    found.update(self._of(inner))
+        return found
+
+    def in_residual(self, node: Node) -> set[int]:
+        """The slots ``node`` reads. A rate of change (SBML's ``rateOf``) reads every slot a rate
+        law does."""
+        found: set[int] = set()
+        for name in _names_in(node):
+            found |= self._of(name)
+        if any(name.startswith(_RATE_OF_PREFIX) for name in self._names.followed(node)):
+            found.update(self.moves)
+        return found
+
+
+def _dependents(
+    probes: Mapping[int, tuple[bool, Node]], held, names: _Names, reads: _SlotReads
+) -> tuple:
+    """The slots of ``probes`` as the run takes them, each after those it reads."""
+    order: list[int] = []
+    visited: set[int] = set()
+
+    def visit(k: int) -> None:
+        if k in visited:
+            return
+        visited.add(k)
+        for name in sorted(names.followed(probes[k][1])):
+            other = reads.index.get(name)
+            if other is not None and other in probes:
+                visit(other)
+        order.append(k)
+
+    for k in sorted(probes):
+        visit(k)
+    out = []
+    for k in order:
+        in_rhs, node = probes[k]
+        d = HeldDependent()
+        d.slot = k
+        d.in_rhs = in_rhs
+        d.probe_expr = to_exprtk(node)
+        out.append(d)
+    return tuple(out)
+
+
+# ── The size of a flow's terms ───────────────────────────────────────────
+
+
+def _flow_scales(names: _Names, watched: set[int]) -> tuple:
+    """By species of ``watched``, the sum of the sizes of the terms of its flow, where a rate law
+    is a sum (``k1 - k2*X``): what the flow is rounded to where the terms cancel."""
+    totals: dict[int, Node] = {}
+    for r, rxn in enumerate(names.text.reactions):
+        if rxn.rate_law != "functional" or not rxn.rate:
+            continue
+        net = {i: change for i, change in _net_changes(rxn).items() if i in watched}
+        if not net:
+            continue
+        data = names.data["reactions"][r] if r < len(names.data["reactions"]) else {}
+        size = _size_of_rate(names, rxn, data)
+        if size is None:
+            continue
+        for i, change in net.items():
+            term = size if abs(change) == 1 else Arith("*", _num(float(abs(change))), size)
+            volume = names.volumes[i] if i < len(names.volumes) else None
+            if volume is not None and data.get("per_species_volume_scaling", False):
+                term = Arith("/", term, Func("abs", (volume,)))
+            totals[i] = Arith("+", totals[i], term) if i in totals else term
+    return tuple(HeldPartial(i, to_exprtk(node)) for i, node in sorted(totals.items()))
+
+
+def _size_of_rate(names: _Names, rxn, data) -> Node | None:
+    """The sum of the sizes of the terms of ``rxn``'s rate, ``None`` where it is one term."""
+    body = names.bodies.get(rxn.rate[0])
+    if body is None:
+        return None
+    size, is_sum = _sizes(names, body, frozenset({rxn.rate[0]}))
+    if not is_sum:
+        return None
+    if rxn.whole_flux or not rxn.reactants:
+        return size
+    # The rate is the law times the reactants' concentrations.
+    for i in rxn.reactants:
+        if i not in names.observable_of:
+            return None
+        name, weight = names.observable_of[i]
+        factor: Node = Func("abs", (Sym(name),))
+        if not _is_num(weight, 1.0):
+            factor = Arith("/", factor, Func("abs", (weight,)))
+        size = Arith("*", size, factor)
+    factor_of_rate = float(data.get("stat_factor", 1.0))
+    return size if factor_of_rate == 1.0 else Arith("*", _num(abs(factor_of_rate)), size)
+
+
+def _sizes(names: _Names, node: Node, seen: frozenset[str]) -> tuple[Node, bool]:
+    """The sum of the sizes of ``node``'s terms, and whether it has more than one. The functions
+    it calls are read through, but for those of ``seen``."""
+    if isinstance(node, Neg):
+        return _sizes(names, node.operand, seen)
+    if isinstance(node, Sym) or (isinstance(node, Call) and not node.args):
+        if node.name in names.bodies and node.name not in seen:
+            return _sizes(names, names.bodies[node.name], seen | {node.name})
+    elif isinstance(node, If):
+        then, sum_then = _sizes(names, node.then, seen)
+        otherwise, sum_otherwise = _sizes(names, node.otherwise, seen)
+        if sum_then or sum_otherwise:
+            return If(node.cond, then, otherwise), True
+    elif isinstance(node, Arith) and node.op in ("+", "-"):
+        terms = [_sizes(names, term, seen)[0] for term in _terms(node)]
+        total = terms[0]
+        for term in terms[1:]:
+            total = Arith("+", total, term)
+        return total, len(terms) >= 2
+    elif isinstance(node, Arith) and node.op == "*":
+        left, sum_left = _sizes(names, node.left, seen)
+        right, sum_right = _sizes(names, node.right, seen)
+        if sum_left or sum_right:
+            return Arith("*", left, right), True
+    elif isinstance(node, Arith) and node.op == "/":
+        above, sum_above = _sizes(names, node.left, seen)
+        if sum_above:
+            return Arith("/", above, Func("abs", (node.right,))), True
+    return Func("abs", (node,)), False
+
+
+def _terms(node: Node) -> list[Node]:
+    """The terms of a sum, in order, without their signs."""
+    out: list[Node] = []
+    stack = [node]
+    while stack:
+        term = stack.pop()
+        if isinstance(term, Neg):
+            stack.append(term.operand)
+        elif isinstance(term, Arith) and term.op in ("+", "-"):
+            stack.extend((term.right, term.left))
+        else:
+            out.append(term)
+    return out
+
+
+# ── Events ───────────────────────────────────────────────────────────────
+
+
+class _Events:
+    """The events' triggers (issue #2056): those the run finds, with their residuals; what each
+    event moves of the schedule; and which events read each switch."""
+
+    def __init__(
+        self, schedule, held, slots_of, rooted, time_roots, names: _Names, partials, reads
+    ) -> None:
+        self._schedule = schedule
+        self._table = held.table
+        self._slots_of = slots_of
+        self._rooted = rooted
+        self._time_roots = time_roots
+        self._names = names
+        self._partials: _Partials = partials
+        self._slot_index = reads.index
+        self.roots: list[Any] = []
+        self.residuals: list[Node | None] = []
+        self.meta: list[Any] = []
+        self.of_switch: dict[int, tuple[int, ...]] = {}
+        self.any_scheduled = False
+
+    def work_out(self, n_events: int) -> None:
+        if not n_events:
+            return
+        events = self._names.source.events
+        switches = self._switches_of(events)
+        for ei, ev in enumerate(events):
+            trigger = parse(ev.trigger, symbols=self._names.symbols) if ev.trigger else None
+            is_found = self._is_found(trigger, switches[ei])
+            if is_found and trigger is not None:
+                self._add_root(ei, trigger, switches[ei])
+            self.meta.append(self._moves(ei, switches[ei], is_found))
+
+    def _switches_of(self, events) -> list[list[Any]]:
+        """Each event's switches. Two events can share a name, and so their switches."""
+        by_name: dict[str, list[int]] = {}
+        for ei, ev in enumerate(events):
+            by_name.setdefault(ev.id or f"event {ei}", []).append(ei)
+        out: list[list[Any]] = [[] for _ in events]
+        for s in self._table:
+            readers = tuple(by_name.get(s.owner, ())) if s.where == "event trigger" else ()
+            if not readers:
+                continue
+            self.of_switch[s.id] = readers
+            for ei in readers:
+                out[ei].append(s)
+            scheduled = self._schedule.by_switch.get(s.id)
+            if scheduled is not None and scheduled.form not in ("constant", "root_on_t"):
+                self.any_scheduled = True
+        return out
+
+    def _is_found(self, trigger: Node | None, switches) -> bool:
+        """Whether the run finds the crossings of ``trigger``, for the schedule cannot place
+        them."""
+        if self._reads_state(trigger, switches) or any(s.id in self._time_roots for s in switches):
+            return True
+        # A trigger that reads the time with no switch of its own (`at (sin(time))`).
+        return (
+            trigger is not None
+            and not switches
+            and self._names.reads_time(trigger)
+            and not any(name in self._slot_index for name in self._names.followed(trigger))
+        )
+
+    def _reads_state(self, trigger: Node | None, switches) -> bool:
+        return any(s.reads == "state" for s in switches) or (
+            trigger is not None
+            and any(self._is_state(name) for name in self._names.followed(trigger))
+        )
+
+    def _is_state(self, name: str) -> bool:
+        """Whether ``name`` moves with the state: more than a counter clock does."""
+        names = self._names
+        if self._slot_index.get(name) in self._rooted:
+            return True
+        if name in names.observables or name in names.species:
+            return self._moves_off_clocks(name)
+        if name in names.tables:
+            index = names.tables[name].index
+            return index is not None and self._moves_off_clocks(index)
+        return names.external(name)
+
+    def _moves_off_clocks(self, name: str) -> bool:
+        """Whether ``name`` is an observable or a species that is no counter clock's."""
+        names = self._names
+        clocks = self._schedule.clocks
+        if name in names.observables and any(i not in clocks for i, _ in names.observables[name]):
+            return True
+        return name in names.species and names.species[name] not in clocks
+
+    def _add_root(self, ei: int, trigger: Node, switches) -> None:
+        residual = _event_residual(trigger)
+        root = HeldEventRoot()
+        root.event_idx = ei
+        root.reads_state = self._reads_state(trigger, switches)
+        root.is_equality = False
+        root.has_residual = residual is not None
+        root.reads_functions = True
+        root.grad_complete = False
+        if residual is None:
+            root.gp_complete = False
+        else:
+            gradient = self._partials.gradient(residual)
+            root.residual_expr = to_exprtk(residual)
+            root.gt_expr = "0"
+            if gradient is not None:
+                root.grad_complete = True
+                root.gt_expr = _text_or_zero(gradient.by_time)
+                root.gx = [
+                    HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())
+                ]
+            root.reads_functions = self._calls_functions(residual, gradient)
+        self.roots.append(root)
+        self.residuals.append(residual)
+
+    def _calls_functions(self, residual: Node, gradient: Gradient | None) -> bool:
+        names = self._names
+        followed = names.followed(residual)
+        if followed & names.bodies.keys():
+            return True
+        if any(
+            names.external(n) and n not in names.observables and n not in names.species
+            for n in followed
+        ):
+            return True
+        return gradient is not None and names.calls_functions(gradient.terms())
+
+    def _moves(self, ei: int, switches, is_found: bool):
+        """What event ``ei`` moves of the schedule."""
+        moves = self._schedule.event_moves
+        em = moves[ei] if ei < len(moves) else None
+        moved = em.switches if em is not None else ()
+        meta = HeldEventMeta()
+        meta.moves_schedule = bool(em is not None and (em.clocks or em.switches or em.pulses))
+        meta.is_scheduled = not is_found
+        meta.moved_slots = [k for k in reads_any(moved, self._slots_of) if k not in self._rooted]
+        meta.moved_triggers = reads_any(moved, self.of_switch)
+        meta.clocks = sorted(frozenset().union(*(s.clocks for s in switches)))
+        return meta
+
+
+def _event_residual(trigger: Node) -> Node | None:
+    """What a trigger's crossing is the zero of: the difference of the two sides of a bare
+    inequality. ``None`` for another trigger, which the run reads itself, as the default engine
+    does (model.cpp declines a residual for a logical word too). An equality of integrated state
+    (``x == 2``) is one of those: it almost never holds at a double, and the events guide says
+    that it does not fire where x passes 2, as it would off a residual."""
+    if isinstance(trigger, Compare):
+        if trigger.op in (">", ">="):
+            return _sub(trigger.left, trigger.right)
+        if trigger.op in ("<", "<="):
+            return _sub(trigger.right, trigger.left)
+    return None
