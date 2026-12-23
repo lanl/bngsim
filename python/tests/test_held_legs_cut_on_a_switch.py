@@ -3,7 +3,9 @@
 ``w := cos(2*pi*time/12) > -0.5`` turns off at 4, 16, 28, ... and on at 8, 20, 32, ... Arithmetic
 has it on from 7.999999999999999 and reads it off at 8 itself, where the cosine comes out as
 -0.5000000000000004. A leg that ends at 8 takes the turn, and the next one read the switch off
-again at its start: an event on ``w < 0.5`` fired there once more, a dose too many.
+again at its start: an event on ``w < 0.5`` fired there once more, a dose too many. A counter
+clock does the same where the run's steps have rounded it: it stands short of the crossing the last
+leg took, or past one that leg did not come to.
 
 Every expected value is a count of the trigger's turns, or the trajectory they give in closed form.
 """
@@ -113,3 +115,84 @@ def test_what_is_set_between_two_legs_is_read_as_set(reads):
     model.set_param("p", 0.5)
     res = sim.run(sample_times=[8.0, 9.0], start="live", rtol=RTOL, atol=ATOL)
     assert res.species["C"][-1] == 2.0
+
+
+# A counter clock S = RATE*t, beside a species that turns fast enough for some thousand steps, each
+# of which rounds S: by the time S is to cross AT, it can stand hundreds of doubles off that time.
+AT = 12.0
+RATES = [0.1, 1 / 3, 0.7, 1.0, 3.3]
+_rates = pytest.mark.parametrize("rate", RATES, ids=lambda rate: f"{rate:.2g}")
+_cut = pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut on the crossing"])
+
+
+def _counter(rate, law, event=""):
+    return bngsim.Model.from_antimony_string(
+        f"species S, X, C, U, V; S = 0; X = 1; C = 0; U = 1; V = 0; r = {rate!r}; k = {K}\n"
+        f"w := piecewise(1, S >= {AT}, 0)\n"
+        f"R: -> S; r\nJ: X -> ; {law}\nA: -> U; -5*V\nB: -> V; 5*U\n{event}\n"
+    )
+
+
+def _counter_legs(rate, cut, model, **how):
+    """X and C at twice the time S takes to AT, in one run or in two, and X's derivatives."""
+    t = AT / rate
+    res = _legs(model, [0.0, *([t] if cut else []), 2 * t], **how)
+    dx = np.asarray(res.sensitivities)[-1, 1] if how else None
+    return res.species["X"][-1], res.species["C"][-1], dx
+
+
+@_cut
+@_rates
+@pytest.mark.parametrize(
+    "trigger", [f"S >= {AT}", f"S > {AT}", f"S >= {AT} && X > -1", "w > 0.5", "w > 0.5 && X > -1"]
+)
+def test_an_event_on_a_counter_fires_once_however_far_its_steps_have_rounded_it(
+    trigger, rate, cut
+):
+    model = _counter(rate, "k*X", f"E: at ({trigger}), t0=false: C = C + 1, X = X + {DOSE}")
+    x, fires, _ = _counter_legs(rate, cut, model)
+    assert fires == 1.0
+    assert x == pytest.approx(_exact([AT / rate], 2 * AT / rate), rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "trigger, start, rate, rtol",
+    [("w > 0.5", 0, 0.7, 1e-8), ("w > 0.5 && X > -1", -100, 3.3, 1e-6)],
+    ids=["a flag", "a flag and a state"],
+)
+def test_a_run_that_plans_again_does_not_take_a_crossing_twice(trigger, start, rate, rtol):
+    """The event is on a flag, so the run plans the rest again where it fires, from a counter that
+    its steps have left short of the crossing it took."""
+    model = bngsim.Model.from_antimony_string(
+        f"species S, X, C, U, V; S = {start}; X = 1; C = 0; U = 1; V = 0; r = {rate}\n"
+        f"w := piecewise(1, S > {AT}, 0)\n"
+        "R: -> S; r\nJ: X -> ; 0.0125*X\nA: -> U; -5*V\nB: -> V; 5*U\n"
+        f"E: at ({trigger}), t0=false: C = C + 1\n"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    end = (30 - start) / rate
+    res = sim.run(sample_times=[0.0, end], rtol=rtol, atol=rtol * 1e-3)
+    assert res.species["C"][-1] == 1.0
+
+
+@_cut
+@_rates
+@pytest.mark.parametrize("trigger", [f"S >= {AT}", f"S > {AT}", "w > 0.5"])
+def test_the_columns_jump_once_where_an_event_on_a_counter_fires(trigger, rate, cut):
+    """A higher rate brings the dose forward, by AT/rate**2."""
+    model = _counter(rate, "k*X", f"E: at ({trigger}), t0=false: X = X + {DOSE}")
+    t = AT / rate
+    _, _, dx = _counter_legs(rate, cut, model, sensitivity_params=["r"])
+    assert dx[0] == pytest.approx(-K * DOSE * math.exp(-K * t) * t / rate, rel=1e-5)
+
+
+@_cut
+@_rates
+@pytest.mark.parametrize("event", ["", "E: at (X < 0.5): C = C + 1"], ids=["alone", "an event"])
+def test_the_columns_jump_once_where_a_rate_law_turns_on_a_counter(event, rate, cut):
+    """X decays until S is AT, so a higher rate ends the decay sooner."""
+    t, k = AT / rate, 0.1
+    model = _counter(rate, f"{k}*X*piecewise(1, S < {AT}, 0)", event)
+    x, _, dx = _counter_legs(rate, cut, model, sensitivity_params=["r"])
+    assert x == pytest.approx(math.exp(-k * t), rel=1e-6)
+    assert dx[0] == pytest.approx(k * t / rate * math.exp(-k * t), rel=1e-5)

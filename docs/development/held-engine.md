@@ -188,7 +188,35 @@ The switch `cos(2*pi*time/12) > -0.5` turns on at 8, and still reads false at
 8 is on the side before the turn. A trigger that reads just past the start as
 the last leg left it keeps that value (`hold_as_past_the_start`). So does one
 whose crossing the schedule has within one instant of the start
-(`turns_back_at_once`).
+(`turns_at_once`).
+
+A leg that starts on a counter clock's crossing takes that crossing exactly
+once. The last leg placed it at a planned time, but the clock it hands on is
+the integrated one, short of the threshold or past it by the rounding of every
+step, up to about 1e-7 of its size after a long leg. So the engine keeps, where
+a leg ends, the side every slot with a clock stands on (`_note_leg_end`), and
+the next leg's plan compares the sides it would start on with those
+(`_as_left`):
+
+- The clock is short of a crossing the last leg took. The new plan has the
+  crossing again. The slot starts on the side it was left on, and that crossing
+  is taken out (`_drop_turned`): otherwise its event fired again, and the
+  columns jumped twice.
+- The clock is past a crossing the last leg had not come to. No leg would take
+  it, so the event fired as one that holds from the start does, and the columns
+  never jumped. The plan starts from the clock moved back to just before the
+  crossing, which then is an ordinary one, with its τ.
+
+A side that moving the clock by up to 1e-6 of its size does not explain was
+changed by something else, such as a threshold set between the legs, and is
+read as it is.
+
+Within a run, a plan worked out again after an event has the same choice to
+make. It starts from the integrated clock, so it can have a crossing again that
+the run has taken. The stop schedule keeps when each slot and each trigger was
+last taken (`StopSchedule::took`) and takes out of the new plan the crossing
+nearer to that time than to the next one the old plan had (`drop_taken`). A
+switch or a trigger that the event itself moves starts afresh.
 
 An event whose trigger reads only clocks, time and parameters
 (`HeldEventMeta.is_scheduled`) has every crossing on the schedule. At an

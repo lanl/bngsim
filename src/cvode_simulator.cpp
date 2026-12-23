@@ -10809,8 +10809,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             else if (!event_is_scheduled_[ui])
                 now[ui] = kept(i, eval.evaluate(events[ui].trigger_expr_idx) > 0.5, held);
             else
-                now[ui] =
-                    turns_back_at_once(i, t0, held) ? held : read_scheduled_trigger(i, t0, x, held);
+                now[ui] = turns_at_once(i, t0) ? held : read_scheduled_trigger(i, t0, x, held);
         }
         if (carry != nullptr && !pending_events_.empty()) {
             pending_changed_ = true;
@@ -10848,9 +10847,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
             impl_.sync_model_at(t0, x, ns_);
             for (int ei = 0; ei < n_events_; ++ei) {
                 const auto ui = static_cast<std::size_t>(ei);
-                trigger_was_true[ui] = event_is_scheduled_[ui]
-                                           ? read_scheduled_trigger(ei, t0, x, trigger_was_true[ui])
-                                           : eval.evaluate(events[ui].trigger_expr_idx) > 0.5;
+                const bool was = trigger_was_true[ui];
+                trigger_was_true[ui] =
+                    event_is_scheduled_[ui]
+                        ? read_scheduled_trigger(ei, t0, x, was)
+                        : kept(ei, eval.evaluate(events[ui].trigger_expr_idx) > 0.5, was);
             }
             if (!pending_events_.empty()) {
                 pending_changed_ = true;
@@ -12037,15 +12038,15 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return held;
     }
 
-    // Whether the schedule has trigger `ei` turn to `held` a rounding error past the start `t0`.
-    // Where the last leg left it there, that leg has taken the crossing it ended on, which this
-    // one's rounding places a little later.
-    bool turns_back_at_once(int ei, double t0, bool held) const {
+    // Whether the schedule has trigger `ei` turn a rounding error past the start `t0`. It is read
+    // there, and stands at `t0` as the last leg left it: that leg took the crossing it ended on,
+    // which this one's rounding places a little later, or ended a rounding error before it.
+    bool turns_at_once(int ei, double t0) const {
         for (const HeldInstant &in : plan_.instants) {
-            if (!one_switch_instant(in.t, t0))
+            if (!one_switch_instant(in.t, t0) && in.t > plan_.start_over)
                 return false;
             for (const HeldEventStop &st : in.event_stops)
-                if (st.event_idx == ei && !st.touch && st.fires_after == held)
+                if (st.event_idx == ei && !st.touch)
                     return true;
         }
         return false;
