@@ -115,6 +115,40 @@ def nonfinite_cells(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return same_blowup, touched & ~same_blowup
 
 
+def nonfinite_share_z(counts_a, counts_b) -> np.ndarray:
+    """Per cell, the largest z between two ensembles' shares of replicates that
+    are NaN, that are ``+inf`` and that are ``-inf`` (issue #2314).
+
+    ``counts_*`` are ``oracles.NonfiniteCounts``. Each share is compared as two
+    proportions with a pooled standard error, ``|pa - pb| / sqrt(p (1 - p)
+    (1/na + 1/nb))`` with ``p`` the share in both ensembles together: the test
+    :func:`ensemble_verdict` gives the means, for a quantity that is 0 or 1 in
+    a replicate. Where no replicate of either ensemble is of a kind, or every
+    one is, the shares are equal and z is 0; where every replicate of one is
+    and none of the other, z is inf.
+    """
+    na, nb = int(counts_a.n), int(counts_b.n)
+    worst = np.zeros(np.shape(counts_a.nan), dtype=float)
+    if not na or not nb:
+        return worst
+    for kind in ("nan", "posinf", "neginf"):
+        ca = np.asarray(getattr(counts_a, kind), dtype=float)
+        cb = np.asarray(getattr(counts_b, kind), dtype=float)
+        if ca.shape != cb.shape:
+            raise ValueError("count shape mismatch")
+        pooled = (ca + cb) / (na + nb)
+        se = np.sqrt(pooled * (1.0 - pooled) * (1.0 / na + 1.0 / nb))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            z = np.abs(ca / na - cb / nb) / se
+        z = np.where(se > 0, z, 0.0)
+        # Every replicate of one ensemble and none of the other: no sample is
+        # too small to say so (the pooled z of two ensembles of n is sqrt(2 n),
+        # under 3 for n up to 4).
+        opposite = ((ca == na) & (cb == 0)) | ((ca == 0) & (cb == nb))
+        worst = np.maximum(worst, np.where(opposite, np.inf, z))
+    return worst
+
+
 def deterministic_verdict(
     a: np.ndarray,
     b: np.ndarray,
@@ -437,6 +471,8 @@ def ensemble_verdict(
     sem_b: np.ndarray,
     *,
     k: float = ENSEMBLE_K,
+    counts_a=None,
+    counts_b=None,
 ) -> dict:
     """Verdict for two aligned sampled ensembles via the K-sigma frac-pass test.
 
@@ -459,24 +495,53 @@ def ensemble_verdict(
     near-zero skip and the floors use is the largest finite mean, so an infinite
     mean does not make every finite cell read as near zero.
 
+    With ``counts_a`` and ``counts_b`` (``oracles.ensemble_stats_finite``'s, with
+    its means and standard errors, which are those of each cell's finite
+    replicates), such a cell is decided from the replicates and not from the
+    mean (issue #2314). The share of replicates that are NaN, that are ``+inf``
+    and that are ``-inf`` is compared between the two ensembles, each by the
+    same K-sigma test on two proportions (:func:`nonfinite_share_z`), and the
+    cell fails where one of the three differs. Where they agree the cell is
+    judged by the means of its finite replicates as any cell is, and passes
+    where a side has none. So two samples of one process that blow up alike
+    agree, and an engine that blows up where the other does not fails once it
+    does so in enough replicates for the shares to differ.
+
     Returns ``passed``, ``frac_pass``, ``max_z`` (worst per-cell z, for the
     report), ``max_abs_mean_diff``, ``n_cells``, ``n_pass`` and
-    ``n_nonfinite_diff`` (the non-finite disagreements). ``max_z`` and
-    ``max_abs_mean_diff`` are inf where there is one.
+    ``n_nonfinite_diff`` (the non-finite disagreements). Without the counts
+    ``max_z`` and ``max_abs_mean_diff`` are inf where there is one; with them
+    ``max_z`` takes in the largest z of a share, inf only where every replicate
+    of one ensemble is of a kind and none of the other.
     """
     mean_a, sem_a = np.asarray(mean_a, float), np.asarray(sem_a, float)
     mean_b, sem_b = np.asarray(mean_b, float), np.asarray(sem_b, float)
     if not (mean_a.shape == sem_a.shape == mean_b.shape == sem_b.shape):
         raise ValueError("mean/sem shape mismatch")
+    if (counts_a is None) != (counts_b is None):
+        raise ValueError("the non-finite counts of one ensemble and not of the other")
 
-    # Issue #2304: a cell with a non-finite mean is decided here, not by the
-    # arithmetic below. Its difference is 0 for the same blow-up on both sides and
-    # inf for any other, in place of the NaN that inf - inf and anything minus NaN
-    # give.
-    same_blowup, nonfinite_disagree = nonfinite_cells(mean_a, mean_b)
+    share_z = None
+    if counts_a is not None:
+        # Issue #2314: the replicates decide. A mean is NaN here only where a
+        # side has no finite replicate, and then the shares are all there is.
+        share_z = nonfinite_share_z(counts_a, counts_b)
+        if share_z.shape != mean_a.shape:
+            raise ValueError("count/mean shape mismatch")
+        nonfinite_disagree = share_z > k
+        same_blowup = ~nonfinite_disagree & ~(np.isfinite(mean_a) & np.isfinite(mean_b))
+    else:
+        # Issue #2304: a cell with a non-finite mean is decided here, not by
+        # the arithmetic below. Its difference is 0 for the same blow-up on both
+        # sides and inf for any other, in place of the NaN that inf - inf and
+        # anything minus NaN give.
+        same_blowup, nonfinite_disagree = nonfinite_cells(mean_a, mean_b)
     with np.errstate(invalid="ignore"):  # inf - inf, decided above
         diff = np.abs(mean_a - mean_b)
-    diff = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, diff))
+    if share_z is None:
+        diff = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, diff))
+    else:  # the finite replicates' means, where both sides have them
+        diff = np.where(np.isfinite(diff), diff, 0.0)
     se = np.sqrt(sem_a**2 + sem_b**2)  # sem already = std/sqrt(n) per side
     # The largest finite mean. np.nanmax skipped NaN but kept inf, and with a
     # scale of inf every finite cell was under NEAR_ZERO_REL of it and passed.
@@ -504,7 +569,10 @@ def ensemble_verdict(
         z = diff / np.maximum(se, floor)
     # The standard error of a non-finite cell is itself NaN as a rule, so its z
     # is set, not computed.
-    z = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, z))
+    if share_z is None:
+        z = np.where(same_blowup, 0.0, np.where(nonfinite_disagree, np.inf, z))
+    else:
+        z = np.maximum(np.where(same_blowup, 0.0, z), share_z)
     max_z = float(np.nanmax(z)) if z.size else 0.0
     return {
         "passed": frac_pass >= ENSEMBLE_PASS_FRAC,

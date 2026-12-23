@@ -126,7 +126,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # so `from _core import ...` resolves
 sys.path.insert(0, str(HERE))  # so `import _rr_common` resolves
 import _rr_common as rc  # noqa: E402
-from _core import versions  # noqa: E402
+from _core import differ, oracles, versions  # noqa: E402
 from _rr_common import EFFORT_LEVELS, effort_allows  # noqa: E402
 
 BNGSIM_DIR = HERE.parents[1]  # bngsim/
@@ -459,6 +459,16 @@ def _compare(
     two-sided floor (``max(bn_count, rr_count) <= floor``) never masks a
     one-sided divergence -- if one engine holds a real population the cell is
     still tested.
+
+    A cell with a replicate that is not finite (a species under an assignment
+    rule whose denominator reaches 0) is decided from the replicates, since its
+    mean is not finite and no z comes of it. The share of replicates that are
+    NaN, ``+inf`` and ``-inf`` is compared between the engines as two
+    proportions (``differ.nonfinite_share_z``) against ``mean_z_tol``, before
+    the low-count skip, and a failure carries ``"nonfinite": True`` and both
+    engines' counts. Where the shares agree, the cell is z-tested on the means
+    and variances of its finite replicates, each over their number; a side with
+    none leaves nothing more to test. ``n_nonfinite_cells`` counts such cells.
     """
     if not np.allclose(bn_times, rr_times, rtol=0, atol=1e-9):
         return {"status": "error", "error": "time grid mismatch"}
@@ -481,18 +491,55 @@ def _compare(
     max_z = 0.0
     n_compared = 0
     n_skipped_lowcount = 0
+    n_nonfinite_cells = 0
+    all_finite = bool(np.isfinite(bn_arr).all() and np.isfinite(rr_arr).all())
     for ti in range(1, n_time):
         for k, sp in enumerate(common):
             bn_col = bn_arr[:, ti, bn_idx[k]]
             rr_col = rr_arr[:, ti, rr_idx[k]]
+            n_bn = n_rr = n
+            if not all_finite:
+                bn_ok, rr_ok = np.isfinite(bn_col), np.isfinite(rr_col)
+                if not (bn_ok.all() and rr_ok.all()):
+                    n_nonfinite_cells += 1
+                    counts = [
+                        oracles.NonfiniteCounts(
+                            len(c), np.isnan(c).sum(), np.isposinf(c).sum(), np.isneginf(c).sum()
+                        )
+                        for c in (bn_col, rr_col)
+                    ]
+                    share_z = float(differ.nonfinite_share_z(*counts))
+                    if share_z > mean_z_tol:
+                        n_compared += 1
+                        max_z = max(max_z, share_z)
+                        failures.append(
+                            {
+                                "t": float(bn_times[ti]),
+                                "species": sp,
+                                "mean_z": share_z,
+                                "nonfinite": True,
+                                "bn_nonfinite": [int(x) for x in counts[0][1:]],
+                                "rr_nonfinite": [int(x) for x in counts[1][1:]],
+                            }
+                        )
+                        continue
+                    bn_col, rr_col = bn_col[bn_ok], rr_col[rr_ok]
+                    n_bn, n_rr = len(bn_col), len(rr_col)
+                    if not n_bn or not n_rr:
+                        # the shares agree and a side has no finite replicate
+                        n_compared += 1
+                        max_z = max(max_z, share_z)
+                        continue
+                    max_z = max(max_z, share_z)
             bn_mu, rr_mu = float(bn_col.mean()), float(rr_col.mean())
             vol = float(vols.get(sp, 1.0))
             bn_cnt, rr_cnt = abs(bn_mu) * vol, abs(rr_mu) * vol
             if max(bn_cnt, rr_cnt) <= min_mean_count:
                 n_skipped_lowcount += 1
                 continue
-            bn_var, rr_var = float(bn_col.var(ddof=1)), float(rr_col.var(ddof=1))
-            se = float(np.sqrt(max(bn_var / n + rr_var / n, 1e-18)))
+            bn_var = float(bn_col.var(ddof=1)) if n_bn > 1 else 0.0
+            rr_var = float(rr_col.var(ddof=1)) if n_rr > 1 else 0.0
+            se = float(np.sqrt(max(bn_var / n_bn + rr_var / n_rr, 1e-18)))
             z = 0.0 if se <= 1e-9 and bn_mu == rr_mu else abs(bn_mu - rr_mu) / max(se, 1e-9)
             n_compared += 1
             if z > max_z:
@@ -515,6 +562,7 @@ def _compare(
         "n_species_compared": len(common),
         "n_compared": n_compared,
         "n_skipped_lowcount": n_skipped_lowcount,
+        "n_nonfinite_cells": n_nonfinite_cells,
         "min_mean_count": float(min_mean_count),
         "max_mean_z": float(max_z),
         "n_z_failures": len(failures),

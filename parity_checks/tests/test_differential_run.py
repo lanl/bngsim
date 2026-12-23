@@ -160,6 +160,6 @@ def test_the_same_blowup_is_not_furthest_apart():
 def test_the_note_names_a_non_finite_disagreement_only_when_there_is_one():
     """Oracle: the count the verdict returns, and nothing when it is 0."""
     assert D._nonfinite_note({"n_nonfinite_diff": 2}) == (
-        ", 2 cell(s) disagreeing on a non-finite mean"
+        ", 2 cell(s) disagreeing on how many replicates are not finite"
     )
     assert D._nonfinite_note({"n_nonfinite_diff": 0}) == ""

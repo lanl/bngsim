@@ -199,10 +199,10 @@ def test_a_stochastic_comment_names_the_points_that_disagree_on_a_non_finite_mea
     bn[1][:, 4, 2] = np.nan
     status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
     assert status == "pass" and value == pytest.approx(0.99)
-    assert "1 point(s) disagree on a non-finite mean" in comment
+    assert "1 point(s) disagree on how many replicates are not finite" in comment
     bn[1][:, 5, 2] = np.nan
     status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
     assert status == "diff" and value == pytest.approx(0.98)
-    assert "2 point(s) disagree on a non-finite mean" in comment
+    assert "2 point(s) disagree on how many replicates are not finite" in comment
     status, _, comment, _, _ = bsr._compare_stoch(leg, leg)
-    assert status == "pass" and "non-finite" not in comment
+    assert status == "pass" and "not finite" not in comment

@@ -595,7 +595,8 @@ def _compare_stoch(bn, leg) -> tuple[str, float, str, str, float]:
 
     ``bn``/``leg`` are ``(time, obs[n_rep,n_time,n_obs], obs_names)``. We align the
     two ensembles on the shared observable names, reduce each to per-cell
-    ``(mean, sem)`` (:func:`_core.oracles.ensemble_stats`), and apply
+    ``(mean, sem)`` and its counts of non-finite replicates
+    (:func:`_core.oracles.ensemble_stats_finite`), and apply
     ``ensemble_verdict`` (K-sigma frac-pass). metric = ``ensemble_frac_pass`` (higher
     is better; PASS iff >= ENSEMBLE_PASS_FRAC), the realized oracle the bng_parity
     correctness suite also records.
@@ -607,13 +608,15 @@ def _compare_stoch(bn, leg) -> tuple[str, float, str, str, float]:
     if aligned is None:
         return ("diff", 0.0, "Disjoint observables — nothing in common to compare.", metric, tol)
     bn_a, leg_a, common = aligned
-    bn_mean, bn_sem = oracles.ensemble_stats(bn_a)
-    leg_mean, leg_sem = oracles.ensemble_stats(leg_a)
+    bn_mean, bn_sem, bn_counts = oracles.ensemble_stats_finite(bn_a)
+    leg_mean, leg_sem, leg_counts = oracles.ensemble_stats_finite(leg_a)
     # Effect-size-preserving gate: scale the per-cell sigma threshold by sqrt(N/10)
     # so a larger ensemble tightens the statistical *precision* without mechanically
     # shrinking the *meaningful* difference the gate flags (GH #190; mirrors rr_parity).
     k = differ.ensemble_k_for(bn_a.shape[0])
-    v = differ.ensemble_verdict(bn_mean, bn_sem, leg_mean, leg_sem, k=k)
+    v = differ.ensemble_verdict(
+        bn_mean, bn_sem, leg_mean, leg_sem, k=k, counts_a=bn_counts, counts_b=leg_counts
+    )
     status = "pass" if v["passed"] else "diff"
     pct = round(v["frac_pass"] * 100, 1)
     comment = (
@@ -623,8 +626,8 @@ def _compare_stoch(bn, leg) -> tuple[str, float, str, str, float]:
     )
     if v["n_nonfinite_diff"]:
         comment += (
-            f" {v['n_nonfinite_diff']} point(s) disagree on a non-finite mean, each "
-            "counted as a point outside tolerance (issue #2304)."
+            f" {v['n_nonfinite_diff']} point(s) disagree on how many replicates are not "
+            "finite, each counted as a point outside tolerance (issues #2304, #2314)."
         )
     return status, float(v["frac_pass"]), comment, metric, tol
 
