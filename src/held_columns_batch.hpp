@@ -61,6 +61,8 @@ class ColumnsBatch {
 
     // Whether the order of two crossings matters (D12, D15): of those at this instant, and of
     // those close to it.
+    // The flips the state made here, those of one surface at a time.
+    std::vector<Flips> flips_by_surface() const;
     void check_order_here();
     void check_order_nearby();
     void check_order(const double *x, const Flips &cur, const Flips &nbr);
@@ -81,6 +83,8 @@ class ColumnsBatch {
     // ── The events (src/held_event_columns.cpp) ─────────────────────────────
 
     void find_event_crossing_speeds();
+    // Finds the surfaces the state stands just short of, for an event to be checked against.
+    void find_crossings_ahead();
     void apply_with_events();
     void fire();
     // Finds what fires or turns because a switch does, here or just before (Followers).
@@ -96,10 +100,6 @@ class ColumnsBatch {
     // Sets every slot to what the run goes on with, after a probe.
     void set_back();
     void check_events_nearby();
-    void check_scheduled_events_ahead();
-    void check_event_order(const Flips &switches, const RecentEvents &events);
-    bool fires_carry_the_change(const CornerFlows &at_corners,
-                                const std::vector<crossing::Fire> &of) const;
     // Whether what the surfaces `surfaces` read differs between two states.
     bool moved_by(const std::vector<int> &surfaces, const std::vector<double> &x0,
                   const std::vector<double> &x1) const;
@@ -141,6 +141,7 @@ class ColumnsBatch {
     // The events.
     std::map<int, HeldEventRootTau> event_crossings;
     double event_sigma_t = 0.0;
+    std::vector<Flips> crossings_ahead;
     std::vector<int> fired;
     std::vector<HeldEventFireInfo> records;
     bool any_fired = false;

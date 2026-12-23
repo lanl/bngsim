@@ -48,9 +48,37 @@ void TiedFires::check() {
     const RecentFlips &last = b_.loop.last_flips;
     if (b_.instant != nullptr && last.valid &&
         std::nextafter(last.t, std::numeric_limits<double>::infinity()) == b_.at.t)
-        check_against(last.flips, /*moved=*/true);
+        check_against(last.flips, firsts(/*moved=*/true));
     if (b_.scheduled)
-        check_against(b_.sched, /*moved=*/false);
+        check_against(b_.sched, firsts(/*moved=*/false));
+    if (b_.loop.has_roots)
+        check_against_crossings();
+}
+
+void TiedFires::check_against_crossings() {
+    std::vector<std::size_t> all;
+    for (std::size_t fi = 0; fi < b_.records.size(); ++fi)
+        if (!b_.records[fi].is_cascade)
+            all.push_back(fi);
+    if (b_.root.surfaces.size() == 1)
+        check_against(b_.root, all);
+    else
+        for (const Flips &of : b_.flips_by_surface())
+            check_against(of, all);
+    const RecentFlips &last = b_.loop.last_root;
+    if (last.valid && b_.at.t > last.t &&
+        b_.at.t - last.t <= std::max(b_.band(b_.event_sigma_t), last.band))
+        check_against(last.flips, all);
+    for (const Flips &of : b_.crossings_ahead)
+        check_against(of, all);
+}
+
+std::vector<std::size_t> TiedFires::firsts(bool moved) const {
+    std::vector<std::size_t> out;
+    for (std::size_t fi = 0; fi < b_.records.size(); ++fi)
+        if (!b_.records[fi].is_cascade && moved_from_crossing(b_.records[fi].event_idx) == moved)
+            out.push_back(fi);
+    return out;
 }
 
 bool TiedFires::moved_from_crossing(int event) const {
@@ -62,12 +90,10 @@ bool TiedFires::moved_from_crossing(int event) const {
     });
 }
 
-void TiedFires::check_against(const Flips &switches, bool moved) {
+void TiedFires::check_against(const Flips &switches, std::vector<std::size_t> firsts) {
     switches_ = &switches;
-    firsts_.clear();
-    for (std::size_t fi = 0; fi < b_.records.size(); ++fi)
-        if (!b_.records[fi].is_cascade && moved_from_crossing(b_.records[fi].event_idx) == moved)
-            firsts_.push_back(fi);
+    held_ = as_held(b_.host, switches.after);
+    firsts_ = std::move(firsts);
     for (int j = 0; j < b_.nc; ++j)
         if (!contains(b_.at_a_tie, j) && !has_derivative(j))
             b_.at_a_tie.push_back(j);
@@ -88,6 +114,7 @@ bool TiedFires::has_derivative(int j) {
         const Tied tied = fires_of(firsts);
         for (const RateGroup &g : grouped(apart, rate)) {
             Flips switches;
+            switches.surfaces = switches_->surfaces;
             for (const std::size_t k : g.members)
                 switches.add(switches_->after[k], switches_->before[k].value);
             if (!commutes(j, tied, switches))
@@ -138,17 +165,14 @@ bool TiedFires::commutes(int j, const Tied &tied, const Flips &switches) {
     for (std::size_t k = 0; k < switches.after.size(); ++k)
         if (switches.after[k].in_rhs)
             rhs.add(switches.after[k], switches.before[k].value);
-    // An event that moves the switch itself.
-    for (const HeldFlip &fl : rhs.after)
-        if (tied.slots.count(fl.slot) > 0 || slots_moved_.count(fl.slot) > 0)
-            return false;
+    rhs.surfaces = switches.surfaces;
     if (!rhs.empty() && !flows_commute(tied, rhs))
         return false;
     bool same = events_do_the_same(tied, switches);
-    set_back(switches.after);
+    set_back();
     if (same) {
         same = partials_match(j, tied, switches);
-        set_back(switches.after);
+        set_back();
     }
     return same;
 }
@@ -159,8 +183,8 @@ void TiedFires::set_before(const std::vector<HeldFlip> &flips, const std::vector
     b_.set_slots(flips, x);
 }
 
-void TiedFires::set_back(const std::vector<HeldFlip> &flips) {
-    b_.set_slots(flips, b_.x_after);
+void TiedFires::set_back() {
+    b_.set_slots(held_, b_.x_after);
     b_.set_back();
 }
 
@@ -183,10 +207,25 @@ bool TiedFires::flows_commute(const Tied &tied, const Flips &rhs) {
     CornerFlows at;
     at.f00 = before(rhs.before);
     at.f10 = before(rhs.after);
+    if (b_.moved_by(rhs.surfaces, tied.x_before, tied.x_after)) {
+        // The switch turns with the event.
+        at.f01 = b_.f_after;
+        at.f11 = b_.f_after;
+        set_back();
+        return carried_flow_matches(tied, at);
+    }
     at.f01 = after(rhs.before);
     at.f11 = after(rhs.after);
-    set_back(rhs.after);
-    return carried_flow_matches(tied, at);
+    // After an event that moves the switch's time, or how fast the state comes to its surface, the
+    // switch flips at another time than without it.
+    const bool moved =
+        std::any_of(rhs.after.begin(), rhs.after.end(),
+                    [&](const HeldFlip &fl) {
+                        return tied.slots.count(fl.slot) > 0 || slots_moved_.count(fl.slot) > 0;
+                    }) ||
+        flow_changes_surface(b_.host, b_.at.t, tied.x_after.data(), rhs.surfaces, at.f00, at.f01);
+    set_back();
+    return (!moved || flows_agree(at.f01, at.f11)) && carried_flow_matches(tied, at);
 }
 
 // Whether the change the switches make in the flow, carried through these fires, is the change
@@ -311,7 +350,7 @@ bool TiedFires::differentiate_on(const std::vector<HeldFlip> &side, std::size_t 
         for (const HeldDependent &dep : b_.plan.dependents)
             if (dep.slot >= 0 && static_cast<std::size_t>(dep.slot) < held.size())
                 held[static_cast<std::size_t>(dep.slot)] = b_.host.branch(dep.slot);
-        set_back(switches_->after);
+        set_back();
     }
     const FireInputs &with = b_.inputs[fi];
     try {

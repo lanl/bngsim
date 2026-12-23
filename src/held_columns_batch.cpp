@@ -32,6 +32,7 @@ void ColumnsBatch::apply() {
     arrive();
     if (loop.has_events) {
         find_event_crossing_speeds();
+        find_crossings_ahead();
     } else if (loop.has_roots && !scheduled && !crossed) {
         // The state came near a surface and turned back, and the run goes on as it was, but for a
         // restart at a smooth pulse's stop (G4): only the columns that would have it touch have no
@@ -253,18 +254,25 @@ void ColumnsBatch::check_order_here() {
         check_order(at.x.data(), root, sched);
     if (root.surfaces.size() < 2)
         return;
-    std::map<int, Flips> by_surface;
+    const std::vector<Flips> by_surface = flips_by_surface();
+    for (auto a = by_surface.begin(); a != by_surface.end(); ++a)
+        for (auto b = std::next(a); b != by_surface.end(); ++b)
+            check_order(at.x.data(), *a, *b);
+}
+
+std::vector<Flips> ColumnsBatch::flips_by_surface() const {
+    std::map<int, Flips> of;
     for (std::size_t k = 0; k < root.after.size(); ++k) {
         const int surface = settled.changed_surface[k];
         if (surface < 0 || crossings.count(surface) == 0)
             continue;
-        Flips &of = by_surface[surface];
-        of.surfaces = {surface};
-        of.add(root.after[k], root.before[k].value);
+        of[surface].surfaces = {surface};
+        of[surface].add(root.after[k], root.before[k].value);
     }
-    for (auto a = by_surface.begin(); a != by_surface.end(); ++a)
-        for (auto b = std::next(a); b != by_surface.end(); ++b)
-            check_order(at.x.data(), a->second, b->second);
+    std::vector<Flips> out;
+    for (auto &[surface, flips] : of)
+        out.push_back(std::move(flips));
+    return out;
 }
 
 void ColumnsBatch::check_order_nearby() {
@@ -291,13 +299,8 @@ void ColumnsBatch::check_order_nearby() {
             for (const HeldFlip &fl : next->instant->flips)
                 ahead.add(fl, host.branch(fl.slot));
             check_order(x, root, ahead);
-            if (loop.has_events)
-                check_scheduled_events_ahead();
         }
     }
-    if (!records.empty() && last_root.valid &&
-        within(last_root.t, std::max(band(event_sigma_t), last_root.band)))
-        check_event_order(last_root.flips, {true, at.t, 0.0, at.x, x_after, first_tau, fires});
     // A stop that flips nothing, or a smooth pulse's, may have stood between that crossing and
     // this instant, so that the crossing's own look ahead did not see this one.
     if (scheduled && sched_rhs && last_root.valid && within(last_root.t, last_root.band))
@@ -355,8 +358,7 @@ void ColumnsBatch::finish(bool changed) {
 
 void ColumnsBatch::remember() {
     if (!records.empty())
-        loop.last_event = {true,    at.t,      band(event_sigma_t), std::move(at.x),
-                           x_after, first_tau, std::move(fires)};
+        loop.last_event = {true, at.t, band(event_sigma_t), std::move(at.x), x_after, first_tau};
     if (!loop.has_roots && !loop.has_events)
         return;
     if (roots_flipped())

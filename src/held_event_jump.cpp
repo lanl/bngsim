@@ -92,11 +92,6 @@ void EventJump::jump_together(int j, double tau) {
 }
 
 void EventJump::jump_apart(int j) {
-    // An event that writes what a surface crossed here reads decides whether it is crossed at all.
-    if (b_.moved_by(b_.root.surfaces, b_.at.x, b_.x_after)) {
-        b_.at_a_tie.push_back(j);
-        return;
-    }
     std::vector<Group> groups = groups_in(j);
     Terms terms{std::vector<double>(n_, 0.0), std::vector<double>(n_, 0.0),
                 std::vector<std::size_t>(n_, 0)};
@@ -232,6 +227,11 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
         count(f_next, g.tau);
         for (std::size_t i = 0; i < n_; ++i)
             terms.jump[i] += std::fabs((f_next[i] - f[i]) * g.tau);
+        std::vector<crossing::Fire> fires = fires_in(j, g);
+        for (const crossing::Fire &fire : fires) // whose partials are differences
+            for (std::size_t r = 0; r < fire.rows.size(); ++r)
+                for (std::size_t i = 0; i < n_; ++i)
+                    terms.jump[fire.rows[r]] += std::fabs(fire.h_x[r * n_ + i] * f[i] * g.tau);
         crossing::Batch batch;
         batch.n = n_;
         batch.np = 1;
@@ -239,7 +239,7 @@ bool EventJump::jump_in_order(int j, const std::vector<Group> &groups, Terms &te
         batch.f_before = std::move(f);
         batch.f_after = f_next;
         batch.tau = {g.tau};
-        batch.fires = fires_in(j, g);
+        batch.fires = std::move(fires);
         end.s = crossing::batch_jump(batch);
         end.x = std::move(x_next);
         f = std::move(f_next);

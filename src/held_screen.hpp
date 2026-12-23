@@ -112,6 +112,8 @@ class CvodeSimulator::Impl::HeldStepScreen {
     const SensitivityState *sens_;
     int n_;
     int m_;
+    // The time near_miss() last evaluated the model at, with the state there still in dky_.
+    double evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     NVectorGuard dky_;
     std::vector<double> g_start_;
     std::vector<double> g_end_;

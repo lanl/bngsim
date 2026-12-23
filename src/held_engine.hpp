@@ -225,9 +225,10 @@ class Host {
     // the model's functions once for all of them.
     virtual void eval_roots(double t, const double *x, std::vector<double> &u) = 0;
 
-    // Evaluates sparse ∂g/∂x and ∂g/∂t of rooted surface `r` at (t, x; b).
+    // Evaluates sparse ∂g/∂x and ∂g/∂t of rooted surface `r` at (t, x; b). `evaluated`: the call
+    // before this one read another surface, one with `grad_complete`, at the same point.
     virtual void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
-                                std::vector<double> &gx, double &gt) = 0;
+                                std::vector<double> &gx, double &gt, bool evaluated = false) = 0;
 
     // Evaluates roundn's scale `10^n` for a HalfIntegers slot with a scale
     // expression (returns 1.0 when none).

@@ -76,6 +76,10 @@ bool CornerFlows::commute() const {
     return true;
 }
 
+bool flows_agree(const std::vector<double> &a, const std::vector<double> &b) {
+    return CornerFlows{a, b, a, a}.commute();
+}
+
 namespace {
 
 bool any_in_rhs(const std::vector<HeldFlip> &flips) {
@@ -104,7 +108,8 @@ bool moves_apart(const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b,
     return false;
 }
 
-// `flips` at the values their slots hold now.
+} // namespace
+
 std::vector<HeldFlip> as_held(const Host &host, const std::vector<HeldFlip> &flips) {
     std::vector<HeldFlip> out = flips;
     for (HeldFlip &fl : out)
@@ -112,7 +117,6 @@ std::vector<HeldFlip> as_held(const Host &host, const std::vector<HeldFlip> &fli
     return out;
 }
 
-// Whether a surface of `surfaces` is approached at another speed by the flow `fb` than `fa`.
 bool flow_changes_surface(Host &host, double t, const double *x, const std::vector<int> &surfaces,
                           const std::vector<double> &fa, const std::vector<double> &fb) {
     for (const int r : surfaces) {
@@ -136,8 +140,6 @@ bool flow_changes_surface(Host &host, double t, const double *x, const std::vect
     }
     return false;
 }
-
-} // namespace
 
 void check_order(Integrator &integ, Host &host, double t, const double *x, const Flips &cur,
                  const Flips &nbr, std::vector<int> &at_a_tie) {

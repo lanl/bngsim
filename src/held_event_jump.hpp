@@ -54,7 +54,8 @@ class EventJump {
         std::vector<double> x;
         std::vector<double> s;
     };
-    // The size of the terms a column was summed from, for its rounding.
+    // The size of the terms a column was summed from, for its rounding, and of those a difference
+    // of the model's functions enters.
     struct Terms {
         std::vector<double> scale;
         std::vector<double> jump;

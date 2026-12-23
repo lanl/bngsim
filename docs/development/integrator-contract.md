@@ -1440,6 +1440,11 @@ and holds every column returned to the true order's: `state_event_tie`'s and
 `state_time_and`'s rows a millionth of a time unit either side of t* (#2046).
 In `state_time_sum`, where the order decides nothing, the columns are owed.
 
+An event that near a state crossing may move the state off the surface before
+the run finds the crossing, or bring it to the surface at another speed. The
+crossing is then as near as one the run found, and the held engine judges it the
+same way: `X` reaches c at t*, and an event at t* sets it to c/2 (#2428).
+
 **D16. Two switches located together whose joint classification has more than
 one solution** (G9). G9 classifies switches located together jointly, each
 one's flows read with the others on the branches the rule gives them. With

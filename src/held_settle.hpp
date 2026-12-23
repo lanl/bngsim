@@ -55,6 +55,9 @@ struct RootSettleInfo {
 // Value a rooted slot holds at an off-surface residual value `u`.
 double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale);
 
+// The surface of `root` nearest the residual `u`: false where it has none.
+bool nearest_surface(const HeldRoot &root, double u, double &boundary_val);
+
 // Re-evaluates all rooted surfaces after a flip (or at the start of the run):
 // off-surface roots whose slots no longer match `u` update immediately; roots
 // sitting exactly on a surface are collected and classified by G9. A surface

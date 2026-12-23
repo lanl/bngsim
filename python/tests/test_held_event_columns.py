@@ -311,25 +311,30 @@ def test_d15_state_event_near_tie_refuses_while_separated_runs():
 def test_g9_surface_event_refuses_xr_th_and_borders_keeps_te():
     """surface_event: xr/th/border columns refused; te keeps its exact closed-form column."""
     tmpl = (
-        "species X, Y; X = 0; Y = 0; th = 1; xr = 1; te = 1; a = {a}; b = {b}\n"
+        "species X, Y; X = 0; Y = 0; th = 1; xr = 1; te = {te}; a = {a}; b = {b}\n"
         "J0: -> X; piecewise(a, X > th, b)\n"
         "J1: -> Y; piecewise(3, X > th, 1)\n"
         "E1: at (time >= te): X = xr\n"
     )
     # Departing upward (a = 2, b = 1): X lands on th=1 and leaves into X > th -> Y' = 3 after te.
     # Moving te moves landing *along* X = th, so dY/dte = (1 - 3) = -2 exists!
-    r_te = _run_sens(tmpl.format(a=2, b=1), ["te"], [0.0, 3.0])
+    r_te = _run_sens(tmpl.format(te=0.5, a=2, b=1), ["te"], [0.0, 3.0])
     y_idx = list(r_te.species_names).index("Y")
     assert r_te.sensitivities[-1, y_idx, 0] == pytest.approx(-2.0, rel=1e-6)
+
+    # At te = 1 the state comes to th = 1 by itself: a later event finds the switch turned already,
+    # so dY/dte is -2 on one side and 0 on the other.
+    with pytest.raises(SensitivityRefusedForParametersError):
+        _run_sens(tmpl.format(te=1, a=2, b=1), ["te"], [0.0, 3.0])
 
     # Moving xr or th moves the landing off X = th -> refused.
     for col in ("xr", "th"):
         with pytest.raises(SensitivityRefusedForParametersError):
-            _run_sens(tmpl.format(a=2, b=1), [col], [0.0, 3.0])
+            _run_sens(tmpl.format(te=0.5, a=2, b=1), [col], [0.0, 3.0])
 
     # Border a = 0 with b = 1 (parks on surface, moving a changes kind) -> refuses `a`.
     with pytest.raises(SensitivityRefusedForParametersError):
-        _run_sens(tmpl.format(a=0, b=1), ["a"], [0.0, 3.0])
+        _run_sens(tmpl.format(te=0.5, a=0, b=1), ["a"], [0.0, 3.0])
 
 
 def test_parked_event_onto_computes_exact_closed_form_sensitivity():

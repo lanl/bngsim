@@ -35,12 +35,14 @@ CvodeSimulator::Impl::HeldStepScreen::HeldStepScreen(Impl &impl, const HeldSolve
 // with columns puts the parameters back first.
 void CvodeSimulator::Impl::HeldStepScreen::eval(double t, const double *x,
                                                 std::vector<double> &out) {
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     if (sens_ != nullptr)
         impl_.restore_nominal_params(*sens_);
     roots_.eval_all_cvode(impl_.model, t, x, out.data());
 }
 
 const double *CvodeSimulator::Impl::HeldStepScreen::state_at(double t) {
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     if (CVodeGetDky(solver_.mem, static_cast<sunrealtype>(t), 0, dky_) != CV_SUCCESS)
         return nullptr;
     return N_VGetArrayPointer(dky_);
@@ -142,6 +144,7 @@ CvodeSimulator::Impl::HeldStepScreen::screen(double t_a, double t_b, double root
     t_a_ = t_a;
     t_b_ = t_b;
     root_tol_ = root_tol;
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     found_.clear();
     sample();
     for (int j = 0; j < m_; ++j)
@@ -300,18 +303,24 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
     const HeldRoot &root = roots_.plan->roots[static_cast<std::size_t>(surface)];
     if (!root.has_jump || !root.reads_state)
         return;
-    const double *x = state_at(t_min);
+    // Most often at the end of the stretch, as for the surfaces before this one.
+    const bool evaluated = t_min == evaluated_at_;
+    const double *x = evaluated ? N_VGetArrayPointer(dky_) : state_at(t_min);
     if (x == nullptr)
         return;
-    impl_.restore_nominal_params(*sens_);
+    if (!evaluated)
+        impl_.restore_nominal_params(*sens_);
     std::vector<int> species;
     std::vector<double> gx;
     double gt = 0.0;
-    held_eval_root_grad(impl_.model, &roots_, surface, t_min, x, species, gx, gt);
+    held_eval_root_grad(impl_.model, &roots_, surface, t_min, x, species, gx, gt, evaluated);
+    if (root.grad_complete)
+        evaluated_at_ = t_min;
     const double tol_g =
         held_root_tol_g(root, solver_.rtol, solver_.atol, solver_.atol_v, x, species, gx);
     if (!(tol_g > 0.0) || std::fabs(g_min) > held::kHeldRestBand * tol_g)
         return;
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     const auto n = static_cast<std::size_t>(n_);
     std::vector<double> f(n, 0.0);
     impl_.model.compute_derivs(t_min, x, f.data());

@@ -25,6 +25,50 @@ void ColumnsBatch::find_event_crossing_speeds() {
     }
 }
 
+// An event may fire a rounding error before the state comes to a surface, and move it off again:
+// the run then never finds the crossing, which comes first under another parameter value (D15).
+void ColumnsBatch::find_crossings_ahead() {
+    if (!loop.has_roots)
+        return;
+    std::vector<double> u;
+    std::vector<int> sp;
+    std::vector<double> gx;
+    bool evaluated = false;
+    host.eval_roots(at.t, at.x.data(), u);
+    for (int r = 0; r < host.n_roots(); ++r) {
+        const auto ur = static_cast<std::size_t>(r);
+        const HeldRoot &at_r = plan.roots[ur];
+        double boundary = 0.0;
+        if (!at_r.reads_state || crossings.count(r) > 0 || !nearest_surface(at_r, u[ur], boundary))
+            continue;
+        double gt = 0.0;
+        host.eval_root_grad(r, at.t, at.x.data(), sp, gx, gt, evaluated);
+        evaluated = at_r.grad_complete;
+        const double speed =
+            crossing::sparse_dot_plus_scaled(sp, gx, at.f, at.f_scale, at.f_terms, gt).value;
+        const double to_go = (boundary - u[ur]) / speed;
+        const double sigma = cols.root_tol_g(r, at.x.data(), sp, gx) / std::fabs(speed);
+        if (!(to_go >= 0.0) || !(to_go <= band(std::max(sigma, event_sigma_t))))
+            continue;
+        evaluated = false;
+        const RootTauInfo tau = compute_root_tau(integ, host, plan, r, false, at);
+        const double past = std::nextafter(boundary, speed > 0.0 ? HUGE_VAL : -HUGE_VAL);
+        Flips flips;
+        flips.surfaces = {r};
+        for (std::size_t k = 0; k < at_r.slots.size(); ++k) {
+            const HeldRootSlot &sl = at_r.slots[k];
+            const double scale = host.eval_roundn_scale(r, static_cast<int>(k), at.t, at.x.data());
+            HeldFlip fl{sl.slot, slot_value_at(sl, past, scale), sl.in_rhs, {}, tau.tau};
+            if (sl.is_jump || !sl.in_rhs)
+                fl.tau = tau.tau;
+            if (!same_value(fl.value, host.branch(sl.slot)))
+                flips.add(std::move(fl), host.branch(sl.slot));
+        }
+        if (!flips.empty())
+            crossings_ahead.push_back(std::move(flips));
+    }
+}
+
 void ColumnsBatch::apply_with_events() {
     fire();
     if (!scheduled && !crossed && root.empty() && !any_fired && no_tau.empty() &&
@@ -218,72 +262,35 @@ bool ColumnsBatch::moved_by(const std::vector<int> &surfaces, const std::vector<
     return false;
 }
 
+// An event just before that put the state next to a surface it crosses here: moved with a parameter
+// the other way, it puts the state past the surface, and the switch turns with the event. One that
+// moved nothing the surface reads was checked against this crossing where it fired.
 void ColumnsBatch::check_events_nearby() {
     const RecentEvents &last = loop.last_event;
-    if (last.valid && at.t > last.t && at.t - last.t <= std::max(band(sigma_t), last.band))
-        check_event_order(root, last);
-}
-
-void ColumnsBatch::check_scheduled_events_ahead() {
-    for (const HeldEventStop &st : next->instant->event_stops) {
-        RecentEvents ahead;
-        ahead.x_before = x_after;
-        cols.eval_events_map(next->t, x_after, {st.event_idx}, ahead.x_after);
-        ahead.tau = st.tau;
-        ahead.tau.resize(static_cast<std::size_t>(nc), 0.0);
-        check_event_order(root, ahead);
-    }
-}
-
-void ColumnsBatch::check_event_order(const Flips &switches, const RecentEvents &events) {
+    if (!last.valid || at.t <= last.t || at.t - last.t > std::max(band(sigma_t), last.band) ||
+        !moved_by(root.surfaces, last.x_before, last.x_after))
+        return;
     std::vector<int> apart;
     for (int j = 0; j < nc; ++j)
-        if (std::any_of(switches.after.begin(), switches.after.end(), [&](const HeldFlip &fl) {
+        if (std::any_of(root.after.begin(), root.after.end(), [&](const HeldFlip &fl) {
                 return fl.in_rhs &&
-                       !taus_agree(rate_of(fl, j), events.tau[static_cast<std::size_t>(j)]);
+                       !taus_agree(rate_of(fl, j), last.tau[static_cast<std::size_t>(j)]);
             }))
             apart.push_back(j);
     if (apart.empty())
         return;
-    bool commute = !moved_by(switches.surfaces, events.x_before, events.x_after);
-    if (commute) {
-        const auto flows_on = [&](const std::vector<HeldFlip> &flips,
-                                  const std::vector<double> &x) {
-            set_slots(flips, x);
-            std::vector<double> f(static_cast<std::size_t>(n), 0.0);
-            integ.flows(at.t, x.data(), f.data());
-            return f;
-        };
-        CornerFlows corners;
-        corners.f00 = flows_on(switches.before, events.x_before);
-        corners.f10 = flows_on(switches.after, events.x_before);
-        corners.f01 = flows_on(switches.before, events.x_after);
-        corners.f11 = flows_on(switches.after, events.x_after);
-        set_back();
-        commute = corners.commute() && fires_carry_the_change(corners, events.fires);
-    }
-    if (!commute)
+    const auto flows_on = [&](const std::vector<HeldFlip> &flips) {
+        set_slots(flips, last.x_after);
+        std::vector<double> f(static_cast<std::size_t>(n), 0.0);
+        integ.flows(at.t, last.x_after.data(), f.data());
+        return f;
+    };
+    const std::vector<double> without = flows_on(root.before);
+    const std::vector<double> with = flows_on(root.after);
+    set_back();
+    if (!flows_agree(without, with))
         for (const int j : apart)
             add_unique(at_a_tie, j);
-}
-
-// Whether the change the switches make in the flow, carried through each fire's assignments, is
-// the change they make in it after the events.
-bool ColumnsBatch::fires_carry_the_change(const CornerFlows &at_corners,
-                                          const std::vector<crossing::Fire> &of) const {
-    const auto un = static_cast<std::size_t>(n);
-    const double rel_tol = cols.event_jump_rel_tol();
-    for (const crossing::Fire &fire : of) {
-        for (std::size_t r = 0; r < fire.rows.size(); ++r) {
-            const std::size_t row = fire.rows[r];
-            double carried = 0.0;
-            for (std::size_t i = 0; i < un; ++i)
-                carried += fire.h_x[r * un + i] * (at_corners.f00[i] - at_corners.f10[i]);
-            if (!same_to_rounding(carried, at_corners.f01[row] - at_corners.f11[row], rel_tol))
-                return false;
-        }
-    }
-    return true;
 }
 
 } // namespace bngsim::held

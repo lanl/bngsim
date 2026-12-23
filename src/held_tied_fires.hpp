@@ -1,4 +1,4 @@
-// The events fired where scheduled switches flip, against those switches.
+// The events fired where switches flip, against those switches.
 
 #pragma once
 
@@ -22,7 +22,10 @@ class ColumnsBatch;
 // double later, where its trigger is strict (`time > 5` fires at the next double after 5, issue
 // #2376). Either way a column that moves the two apart has a derivative only where the events do
 // the same with the switches flipped as without: assign the same values with the same partials,
-// arm the same events, in the same order, and leave the flows changed as much.
+// arm the same events, in the same order, and leave the flows changed as much. A switch the state
+// crosses is the same, whether the run found the crossing here, just before or not at all, the
+// event having moved the state off. Where the event moves what such a switch reads, the switch
+// turns with the event if that comes first, so that no change in the flow may be left after it.
 class TiedFires {
   public:
     explicit TiedFires(ColumnsBatch &batch);
@@ -46,8 +49,11 @@ class TiedFires {
         std::vector<char> rose;        // and whether it rose in it
     };
 
-    // Checks the fires begun by an event moved past its crossing (`moved`), or by one on it.
-    void check_against(const Flips &switches, bool moved);
+    // The first fires of the batch, but for the cascades: those by an event moved past its crossing
+    // (`moved`), or by one on it.
+    std::vector<std::size_t> firsts(bool moved) const;
+    void check_against(const Flips &switches, std::vector<std::size_t> firsts);
+    void check_against_crossings();
     bool moved_from_crossing(int event) const;
     bool has_derivative(int j);
     Tied fires_of(const RateGroup &firsts) const;
@@ -65,12 +71,13 @@ class TiedFires {
 
     // Sets every slot the batch changed to its value before it, and `flips`, for a probe at `x`.
     void set_before(const std::vector<HeldFlip> &flips, const std::vector<double> &x);
-    void set_back(const std::vector<HeldFlip> &flips);
+    void set_back();
 
     ColumnsBatch &b_;
     const std::size_t n_;
     std::set<int> slots_moved_;       // by the batch's events
     const Flips *switches_ = nullptr; // those checked against now
+    std::vector<HeldFlip> held_;      // at the values they hold between the probes
     std::vector<std::size_t> firsts_; // and the fires checked, without those another fire armed
 };
 
