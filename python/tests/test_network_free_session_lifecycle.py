@@ -12,6 +12,8 @@ hold a handle into the engine, which ``destroy()`` (and so ``__del__``) releases
   it: dropping the copy left the original's next ``simulate()`` failing with "No
   active session". Copying and pickling are now refused, as for ``Model`` and
   ``Simulator`` (issue #643).
+- A session freed last of all at exit ran ``destroy()`` in a module whose names
+  were gone, and printed a ``TypeError`` from ``__del__``.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 import copy
 import gc
 import pickle
+import subprocess
 import sys
 from pathlib import Path
 
@@ -122,6 +125,33 @@ def test_a_constructor_that_refuses_the_model_still_reports_nothing(
         getattr(bngsim, cls_name)(str(COMPARTMENT_XML))
     assert _reported(unraisable) == []
     assert deleted.get(cls_name) == 1
+
+
+_KEPT = """
+import contextlib, os, sys
+import bngsim
+session = getattr(bngsim, sys.argv[1])(sys.argv[2])
+session.initialize(seed=1)
+# Python clears the names of the modules left at exit in the reverse order of
+# import: contextlib's, which destroy() uses, and then os's, which frees this.
+os.kept = session
+sys.kept = os, contextlib
+print("ran")
+"""
+
+
+@pytest.mark.parametrize("cls_name, flag", SESSIONS)
+def test_a_session_freed_last_at_exit_reports_nothing(cls_name, flag):
+    """destroy() found its module's names gone: "Exception ignored in: ...__del__"
+    and a TypeError, printed under the error of a script that failed."""
+    _need(flag, cls_name)
+    out = subprocess.run(
+        [sys.executable, "-c", _KEPT, cls_name, str(SWITCH_XML)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (out.returncode, out.stdout.split(), out.stderr) == (0, ["ran"], "")
 
 
 @pytest.mark.parametrize("cls_name, flag", SESSIONS)

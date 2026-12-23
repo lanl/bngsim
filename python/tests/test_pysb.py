@@ -44,7 +44,12 @@ from pysb import (  # noqa: E402
 )
 from pysb.bng import generate_equations  # noqa: E402
 from pysb.core import time as pysb_time  # noqa: E402
-from pysb.simulator import BngSimulator, ScipyOdeSimulator, SimulationResult  # noqa: E402
+from pysb.simulator import (  # noqa: E402
+    BngSimulator,
+    PopulationMap,
+    ScipyOdeSimulator,
+    SimulationResult,
+)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -66,6 +71,22 @@ def _bng_for_pysb():
 
 TIGHT = {"rtol": 1e-10, "atol": 1e-10}
 TIMES = np.linspace(0, 5, 11)
+
+network_free = pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(
+            "nf",
+            marks=pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in"),
+        ),
+        pytest.param(
+            "rm",
+            marks=pytest.mark.skipif(
+                not bngsim.HAS_RULEMONKEY, reason="RuleMonkey not compiled in"
+            ),
+        ),
+    ],
+)
 
 
 class Builder:
@@ -207,7 +228,7 @@ def test_species_in_another_order_are_refused():
     generate_equations(model)
     model.species.reverse()
     with pytest.raises(bngsim.InvalidModelError, match="species 0 is B.. in the model and A"):
-        BngsimSimulator(model, TIMES)
+        BngsimSimulator(model, TIMES).run()
 
 
 def test_species_of_another_network_are_refused():
@@ -215,7 +236,7 @@ def test_species_of_another_network_are_refused():
     generate_equations(model)
     model.species.pop()
     with pytest.raises(bngsim.InvalidModelError, match="1 species and the network has 2"):
-        BngsimSimulator(model, TIMES)
+        BngsimSimulator(model, TIMES).run()
 
 
 @pytest.mark.parametrize("regenerated", [False, True])
@@ -406,11 +427,12 @@ def test_a_time_dependent_rate_reads_the_time_of_tspan(times):
     np.testing.assert_array_equal(result.tout[0], times)
 
 
-def test_a_time_dependent_rate_in_an_ssa_run():
+@pytest.mark.parametrize("method", ["ssa", "rm"])
+def test_a_time_dependent_rate_in_a_stochastic_run(method):
     """0 -> B at a rate that reads time is a Poisson count of the integral."""
     times = [2.0, 2.5, 4.0, 9.0]
     n = 2000
-    result = BngsimSimulator(driven(), times).run(method="ssa", n_runs=n, seed=11)
+    result = BngsimSimulator(driven(), times).run(method=method, n_runs=n, seed=11)
     counts = np.array([run["oB"] for run in result.observables])[:, 1:]
     mean = driven_exact(times)[1:]
     assert np.abs((counts.mean(axis=0) - mean) / np.sqrt(mean / n)).max() < 4
@@ -498,17 +520,311 @@ def test_an_amount_that_is_not_whole_is_rounded_with_a_warning(fixed):
         assert sim.run().observables["oA"][0] == 10.6
 
 
+# ─── Network-free runs ───────────────────────────────────────────────────────
+
+
+def chains(N=12.0, *, k=0.02):
+    """A(l,r) joins into chains without limit, so there is no network to write."""
+    add = Builder("chains")
+    A = add(Monomer, "A", ["l", "r"])
+    join = A(r=None) + A(l=None) >> A(r=1) % A(l=1)
+    add(Rule, "join", join, add(Parameter, "k", k))
+    add(Initial, A(l=None, r=None), add(Parameter, "N", N))
+    add(Observable, "bonds", A(r=ANY))
+    add(Observable, "units", A())
+    return add.model
+
+
+def chains_exact(times, N, k):
+    """The mean and variance of the bonds. Of n chains, each r end can join the
+    l end of the n - 1 others, so n falls by one at a rate k*n*(n - 1)."""
+    from scipy.linalg import expm
+
+    n = np.arange(N + 1)
+    out = k * n * (n - 1)
+    rates = np.diag(-out) + np.diag(out[1:], 1)
+    bonds = N - n
+    p = np.array([expm(rates * t)[:, N] for t in times])
+    mean = p @ bonds
+    return mean, p @ bonds**2 - mean**2
+
+
+def signals(A0=40.0):
+    """B binds A's two like sites, and A is switched on at a rate that reads how
+    much B is on it: constant and dynamic expressions, a local function, and an
+    expression that no rule reads."""
+    add = Builder("signals")
+    A = add(Monomer, "A", ["b", "b", "s"], {"s": ["u", "p"]})
+    B = add(Monomer, "B", ["a"])
+    x = add(Tag, "x")
+    base, scale = add(Parameter, "base", 0.01), add(Parameter, "scale", 2.0)
+    kf = add(Expression, "kf", base * scale)
+    bound = add(Observable, "bound", A(b=1) % B(a=1))
+    on = add(Observable, "on", A(s="p"))
+    local = add(Expression, "local", add(Parameter, "kp", 0.3) * bound(x) ** 2)
+    slowed = add(Expression, "slowed", add(Parameter, "kq", 0.5) / (1 + on / 10))
+    add(Expression, "score", on + scale * bound)
+    add(Rule, "bind", A(b=None) + B(a=None) | A(b=1) % B(a=1), kf, add(Parameter, "kr", 0.4))
+    add(Rule, "switch_on", A(s="u") @ x >> A(s="p") @ x, local)
+    add(Rule, "switch_off", A(s="p") >> A(s="u"), slowed)
+    add(Initial, A(b=MultiState(None, None), s="u"), add(Parameter, "A0", A0))
+    add(Initial, B(a=None), add(Expression, "B0", add(Parameter, "per_A", 1.5) * 40))
+    return add.model
+
+
+def table(result) -> np.ndarray:
+    """Observables and expressions, by run and time."""
+    model = result._model
+    names = [o.name for o in model.observables]
+    names += [e.name for e in model.expressions_dynamic(include_local=False)]
+    runs = result.all if isinstance(result.all, list) else [result.all]
+    return np.array([np.column_stack([run[name] for name in names]) for run in runs])
+
+
+def assert_same_means(ours, theirs, limit):
+    """Two sets of independent runs have means no further apart than chance
+    leaves them, and equal ones where neither varies."""
+    a, b = table(ours), table(theirs)
+    assert a.shape[1:] == b.shape[1:]
+    error = np.sqrt(a.var(axis=0) / len(a) + b.var(axis=0) / len(b))
+    gap = np.abs(a.mean(axis=0) - b.mean(axis=0))
+    assert (gap <= limit * error + 1e-9).all(), (gap / np.where(error, error, 1)).max()
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a network-free run generated the network")
+
+    monkeypatch.setattr("bngsim.pysb.generate_network", refuse)
+
+
+@network_free
+def test_a_model_without_an_end_to_its_network_has_the_exact_mean_and_variance(method, no_network):
+    n, times = 3000, [0.0, 0.7, 2.0, 6.5]
+    model = chains()
+    result = BngsimSimulator(model, times).run(method=method, n_runs=n, seed=5)
+    assert not model.species
+    bonds = np.array([run["bonds"] for run in result.observables])
+    mean, variance = chains_exact(times, 12, 0.02)
+    assert (bonds[:, 0] == 0).all()
+    assert np.abs((bonds.mean(axis=0) - mean)[1:] / np.sqrt(variance[1:] / n)).max() < 4
+    np.testing.assert_allclose(bonds.var(axis=0)[1:] / variance[1:], 1, atol=0.15)
+    assert {run["units"].tobytes() for run in result.observables} == {np.full(4, 12.0).tobytes()}
+    np.testing.assert_array_equal(result.tout, [times] * n)
+    with pytest.raises(ValueError, match="network-free"):
+        _ = result.species
+
+
+@network_free
+def test_expressions_and_changed_parameters_match_ssa(method):
+    """The changes reach a rate and an initial amount through expressions."""
+    scan = {"scale": [2.0, 0.5], "per_A": [1.5, 3.2], "kp": [0.3, 0.05]}
+    times = [0.0, 0.5, 2.0, 6.0]
+    sim = BngsimSimulator(signals(), times)
+    ours = sim.run(method=method, param_values=scan, n_runs=300, seed=3)
+    ssa = sim.run(method="ssa", param_values=scan, n_runs=2000, seed=4)
+    for which in range(2):
+        rows = slice(which * 300, (which + 1) * 300), slice(which * 2000, (which + 1) * 2000)
+        a, b = table(ours)[rows[0]], table(ssa)[rows[1]]
+        error = np.sqrt(a.var(axis=0) / len(a) + b.var(axis=0) / len(b))
+        assert (np.abs(a.mean(axis=0) - b.mean(axis=0)) <= 4.5 * error + 1e-9).all()
+        bound, on, slowed, score = np.moveaxis(a, 2, 0)
+        np.testing.assert_allclose(slowed, 0.5 / (1 + on / 10))
+        np.testing.assert_allclose(score, on + scan["scale"][which] * bound)
+
+
+@network_free
+def test_network_free_agrees_with_bngsimulator(method):
+    """Theirs has no seed: PySB would give each run the same one."""
+    model, times = derived(), np.linspace(0, 5, 6)
+    ours = BngsimSimulator(model, times).run(method=method, n_runs=400, seed=3)
+    theirs = BngSimulator(model, times).run(method="nf", n_runs=60)
+    assert ours.observables[0].dtype == theirs.observables[0].dtype
+    assert_same_means(ours, theirs, limit=6)
+
+
+@network_free
+def test_network_free_runs_are_ordered_and_seeded(method):
+    sim = BngsimSimulator(turnover(), [2.0, 2.5, 4.0])  # from the first time, not from 0
+    scan = {"method": method, "n_runs": 10, "param_values": {"A0": [40, 90]}}
+    first = table(sim.run(seed=7, **scan))
+    assert first[:, 0, 0].tolist() == [40] * 10 + [90] * 10
+    np.testing.assert_array_equal(first, table(sim.run(seed=7, num_processors=3, **scan)))
+    other = table(sim.run(seed=8, **scan))
+    assert len({run.tobytes() for run in np.concatenate([first, other])}) == 40
+    drawn = sim.run(method=method)
+    seed = drawn.run_kwargs["seed"]
+    np.testing.assert_array_equal(table(drawn), table(sim.run(method=method, seed=seed)))
+
+
+@network_free
+def test_initial_amounts_given_to_a_network_free_run(method, no_network):
+    """Of a species the model starts with, and of two it does not start with,
+    given to the constructor and to run(), whose amounts win."""
+    model = derived()
+    A, B, C = (model.monomers[name] for name in "ABC")
+    one = A(b=MultiState(None, 1)) % B(a=1)
+    sim = BngsimSimulator(model, [0.0, 1.0], initials={C(): [3, 5], B(a=None): [4, 4]})
+    result = sim.run(method=method, seed=1, initials={one: [2, 8], C(): [6, 7]})
+    starts = [(run["AB_motif"][0], run["oC"][0]) for run in result.observables]
+    assert starts == [(2, 6), (8, 7)]
+    amounts = {str(cp): list(np.broadcast_to(v, 2)) for cp, v in result.initials.items()}
+    assert amounts[str(C())] == [6, 7]
+    assert amounts[str(B(a=None))] == [4, 4]
+    assert amounts[str(A(b=MultiState(None, None)))] == [10, 10]
+    # The next run has the constructor's, for one set of amounts and two of parameters.
+    sim.initials = {C(): 9}
+    result = sim.run(method=method, seed=1, param_values={"B_0": [30, 0]})
+    assert [run["oC"][0] for run in result.observables] == [9, 9]
+    assert result.observables[1]["AB_motif"].tolist() == [0, 0]
+
+
+@network_free
+def test_a_network_free_run_takes_the_state_an_ode_run_ended_in(method):
+    """An array, in the order of the species that run generated."""
+    model = turnover()
+    sim = BngsimSimulator(model, [0.0, 1.0])
+    with pytest.raises(bngsim.UsageError, match="Give a dict"):
+        sim.run(method=method, initials=[1, 2])
+    end = sim.run(initials=[40, 0]).species[-1]
+    with pytest.warns(bngsim.SsaRoundingWarning):
+        result = sim.run(method=method, seed=1, initials=end)
+    assert table(result)[0, 0].tolist() == [np.floor(x + 0.5) for x in end]
+    assert isinstance(result.initials, dict)
+
+
+def test_a_whole_state_is_not_compared_species_by_species(monkeypatch):
+    """PySB compares every two of them as graphs, minutes for a few hundred."""
+    from pysb.core import ComplexPattern
+
+    add = Builder("scaffold")
+    sites = ["s1", "s2", "s3", "s4", "s5"]
+    S = add(Monomer, "S", sites, {site: ["u", "p"] for site in sites})
+    k = add(Parameter, "k", 0.5)
+    for site in sites:
+        add(Rule, f"switch_{site}", S(**{site: "u"}) >> S(**{site: "p"}), k)
+    add(Initial, S(**dict.fromkeys(sites, "u")), add(Parameter, "S0", 1000.0))
+    add(Observable, "on", S(s1="p"))
+    sim = BngsimSimulator(add.model, [0.0, 1.0])
+    end = np.round(sim.run().species[-1])
+    assert len(end) == 32
+
+    calls = []
+    real = ComplexPattern.is_equivalent_to
+    monkeypatch.setattr(ComplexPattern, "is_equivalent_to", lambda *a: calls.append(1) or real(*a))
+    result = sim.run(method="nf", initials=end, seed=1)
+    assert len(calls) <= 4 * 32  # each with the model's one Initial, and not 32 * 31 / 2
+    on = [i for i, cp in enumerate(add.model.species) if "s1='p'" in str(cp)]
+    assert result.observables["on"][0] == end[on].sum()
+
+
+@network_free
+def test_a_network_free_run_uses_the_model_as_it_is(method, monkeypatch):
+    """New values need no new XML, and any other change is seen without one."""
+    from bngsim import pysb as module
+
+    made = []
+    monkeypatch.setattr(
+        module, "_Export", lambda *a, _real=module._Export, **k: made.append(1) or _real(*a, **k)
+    )
+    model = turnover()
+    sim = BngsimSimulator(model, [0.0, 1.0])
+    for amount in (100, 7):
+        model.parameters["A0"].value = amount
+        assert sim.run(method=method).observables["oA"][0] == amount
+    sim.run(method=method, param_values={"k": [0.1, 0.2]})
+    assert len(made) == 1
+    model.add_component(Parameter("C0", 5.0, _export=False))
+    model.initials[1].value = model.parameters["C0"]
+    assert sim.run(method=method).observables["oB"][0] == 5
+    assert len(made) == 2
+    # The other engine reads the same one.
+    sim.run(method={"nf": "rm", "rm": "nf"}[method])
+    sim.run(method=method)
+    assert len(made) == 2
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_a_compartment_model_runs_network_free():
+    """A size too: each parameter set has an XML of its own."""
+    model, times = compartments(), [0.0, 0.5, 2.0]
+    scan = {"V_cp": [100.0, 25.0], "kf": [2.0, 1.0]}
+    ours = BngsimSimulator(model, times).run(
+        method="nf", param_values=scan, n_runs=300, seed=2, num_processors=2
+    )
+    for which in range(2):
+        for name, value in scan.items():
+            model.parameters[name].value = value[which]
+        model.reset_equations()
+        ssa = BngsimSimulator(model, times).run(method="ssa", n_runs=2000, seed=3)
+        a, b = table(ours)[which * 300 : (which + 1) * 300], table(ssa)
+        error = np.sqrt(a.var(axis=0) / len(a) + b.var(axis=0) / len(b))
+        assert (np.abs(a.mean(axis=0) - b.mean(axis=0)) <= 4.5 * error).all()
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_a_population_map_gives_the_exact_mean():
+    """B is a count, from its initial amount on and as A turns into it."""
+    model = turnover()
+    model.add_component(Parameter("lump", 1e4, _export=False))
+    B = model.monomers["B"]
+    maps = [PopulationMap(B(), model.parameters["lump"])]
+    sim = BngsimSimulator(model, [0.0, 1.0, 3.0])
+    result = sim.run(method="nf", population_maps=maps, n_runs=1500, seed=4, initials={B(): 50})
+    (export,) = sim._exports.values()
+    assert 'population="1"' in export.path.read_text()
+    counts = np.array([run["oB"] for run in result.observables])
+    assert (counts[:, 0] == 50).all()
+    t, k, d = np.array([1.0, 3.0]), 0.3, 0.2
+    stay, made = np.exp(-d * t), k / (d - k) * (np.exp(-k * t) - np.exp(-d * t))
+    mean, variance = 50 * stay + 100 * made, 50 * stay * (1 - stay) + 100 * made * (1 - made)
+    # The lumping takes 1e-4 of a time unit for each B made.
+    assert np.abs((counts[:, 1:].mean(axis=0) - mean) / np.sqrt(variance / 1500)).max() < 4
+
+
 # ─── What is refused ─────────────────────────────────────────────────────────
+
+
+def test_what_a_network_free_run_cannot_start_from_or_record_is_refused():
+    model = derived()
+    A, B = model.monomers["A"], model.monomers["B"]
+    sim = BngsimSimulator(model, TIMES)
+    with pytest.raises(bngsim.UsageError, match="not one whole species"):
+        sim.run(method="nf", initials={A(b=1) % B(a=1): 3})
+    with pytest.raises(bngsim.UsageError, match="negative amount for B"):
+        sim.run(method="nf", initials={B(a=None): -3})
+    maps = [PopulationMap(B(a=None), model.parameters["kd"])]
+    for method in ("rm", "ssa"):
+        with pytest.raises(bngsim.UsageError, match="population_maps is for method='nf' only"):
+            sim.run(method=method, population_maps=maps)
+
+    add = Builder("silent")
+    add(Initial, add(Monomer, "A")(), add(Parameter, "A0", 5.0))
+    add(Rule, "lose", add.model.monomers["A"]() >> None, add(Parameter, "k", 1.0))
+    with pytest.raises(bngsim.UsageError, match="Add an Observable"):
+        BngsimSimulator(add.model, TIMES).run(method="nf")
+
+
+def test_amounts_for_a_model_without_an_initial_are_refused():
+    """PySB leaves them out of the model it writes, and all would start at 0."""
+    add = Builder("empty")
+    A = add(Monomer, "A")
+    add(Rule, "make", None >> A(), add(Parameter, "k", 1.0))
+    add(Observable, "oA", A())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # PySB's, of a model with no initial conditions
+        with pytest.raises(bngsim.InvalidModelError, match="no Initial"):
+            BngsimSimulator(add.model, TIMES).run(method="nf", initials={A(): 5})
 
 
 @pytest.mark.parametrize(
     ("method", "code", "says"),
     [
-        ("nf", "usage.not_supported", "network-free"),
         ("pla", "usage.not_supported", "PSA, is a different approximation"),
         ("PLA", "usage.not_supported", "PSA, is a different approximation"),
-        ("psa", "usage.unknown_method", "runs 'ode' and 'ssa'"),
-        ("euler", "usage.unknown_method", "runs 'ode' and 'ssa'"),
+        ("psa", "usage.unknown_method", "runs 'ode', 'ssa', 'nf' and 'rm'"),
+        ("euler", "usage.unknown_method", "runs 'ode', 'ssa', 'nf' and 'rm'"),
     ],
 )
 def test_other_methods_are_refused(method, code, says):
@@ -566,6 +882,28 @@ def test_a_run_that_fails_raises_bngsims_error_and_says_which(num_processors):
     )
 
 
+@network_free
+@pytest.mark.parametrize("num_processors", [1, 2])
+def test_a_network_free_run_that_fails_says_which(method, num_processors):
+    sim = BngsimSimulator(turnover(), TIMES)
+    with pytest.raises(bngsim.BngsimError) as caught:
+        sim.run(
+            method=method, param_values={"k": [0.3, np.nan, 0.3]}, num_processors=num_processors
+        )
+    assert caught.value.__notes__[-1] == "In simulation 1: parameter set 1, run 0."
+    result = sim.run(method=method, seed=1)
+    assert result.nsims == 1
+    assert result.observables["oA"][0] == 100
+    assert 0 < result.observables["oA"][-1] < 100
+
+
+def test_what_an_engine_refuses_reaches_the_caller():
+    with pytest.raises(bngsim.ModelError, match="cannot run a model with compartments"):
+        BngsimSimulator(compartments(), TIMES).run(method="rm")
+    with pytest.raises(bngsim.ModelError, match=r"functions read time\(\)"):
+        BngsimSimulator(driven(), TIMES).run(method="nf")
+
+
 def test_the_solver_options_reach_the_solver(monkeypatch):
     seen = []
     real = bngsim.Simulator.run
@@ -583,9 +921,11 @@ def test_the_solver_options_reach_the_solver(monkeypatch):
     assert not options.keys() & seen[1].keys()
 
 
-def test_a_timeout_is_raised():
+@pytest.mark.parametrize(("method", "A0"), [("ssa", 5e7), ("nf", 2e5), ("rm", 2e5)])
+def test_a_timeout_is_raised(method, A0):
+    times = np.linspace(0, 100, 1001)  # NFsim looks at the clock at each
     with pytest.raises(bngsim.SimulationTimeout):
-        BngsimSimulator(turnover(A0=5e7), [0.0, 100.0]).run(method="ssa", seed=1, timeout=0.05)
+        BngsimSimulator(turnover(A0=A0), times).run(method=method, seed=1, timeout=0.05)
 
 
 def test_bngsims_log_messages_are_not_hidden(caplog):
