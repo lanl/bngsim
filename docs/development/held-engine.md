@@ -859,6 +859,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_replay.hpp`, `held_replay.cpp` | the events of an instant, fired again for the two checks above |
 | `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
+| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
 | `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
@@ -902,6 +903,11 @@ classification and start refusals, D14 step screens, D15 order-tie bands,
 grazing and cubic-touch refusals, and D8 refusals), and hold the no-switch
 identity on each code path (interpreted and generated, with
 columns, a continued run included).
+
+`tests/test_held_parts.cpp` holds the parts that need no model: the search for
+when a trigger turns (`held_turn_search`), whether the order of two crossings
+matters (`held_order`), and a run's stops (`held_schedule`, `held_turns`). It
+runs with the other C++ tests under `ctest`.
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the

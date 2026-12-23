@@ -112,6 +112,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_tied_fires.hpp",
     "src/held_triggers.cpp",
     "src/held_triggers.hpp",
+    "src/held_turn_search.cpp",
+    "src/held_turn_search.hpp",
     "src/held_turns.cpp",
     "src/held_turns.hpp",
     "src/integrator.hpp",

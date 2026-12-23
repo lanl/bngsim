@@ -3,12 +3,14 @@
 #include "held_columns_host.hpp"
 
 #include "crossing_record.hpp"
+#include "held_turn_search.hpp"
 #include "value_difference.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -24,6 +26,10 @@ double difference_step(double value, double fraction) {
     const double h = fraction * std::fabs(value);
     return h == 0.0 ? 1e-9 : h;
 }
+
+// How far from where an event fired its trigger's turn may be found beside the solver's
+// error, of the time.
+constexpr double kSameTurn = 1e-9;
 
 double finite_or_zero(double d) { return std::isfinite(d) ? d : 0.0; }
 
@@ -296,6 +302,12 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
             out.tau = std::move(tau);
         return out;
     }
+    const HeldEventRoot &planned = plan_.event_roots[at];
+    // A difference over a step is no partial.
+    if (planned.has_steps && !(planned.grad_complete && planned.gp_complete)) {
+        find_event_tau(event_idx, t, t_span, x, s, f_before, out);
+        return out;
+    }
     impl_.sync_model_at(t, x, n_);
     const double residual = impl_.model.evaluator().evaluate(root->residual_id);
     const TriggerPartials g = trigger_partials(at, t, x);
@@ -303,13 +315,23 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
         crossing::sparse_dot_plus_scaled(g.species, g.gx, f_before, f_scale, f_terms, g.gt);
     const double tol_g =
         held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x, g.species, g.gx);
+    const double to_go = std::fabs(residual) / std::fabs(gdot.value);
+    // Where the residual is flat, or stands off 0 though the trigger has just turned.
+    const double close = held::kHeldOrderBand * tol_g / std::fabs(gdot.value) +
+                         kSameTurn * std::max(std::fabs(t), t_span);
+    if (gdot.terms == 0 || to_go > close ||
+        (planned.has_steps && steps_before(root->residual_id, t, x, f_before, residual, gdot.value,
+                                           std::min(2.0 * close, t_span)))) {
+        find_event_tau(event_idx, t, t_span, x, s, f_before, out);
+        return out;
+    }
     out.grazing =
         crossing::zero_to_within_rounding(gdot) ||
         (out.reads_state && tol_g > 0.0 && std::fabs(gdot.value) * std::max(t_span, 1.0) <= tol_g);
     if (!out.grazing && std::fabs(gdot.value) > 0.0)
         out.sigma_t = tol_g / std::fabs(gdot.value);
     if (!out.grazing)
-        out.away = std::fabs(residual) / std::fabs(gdot.value);
+        out.away = to_go;
     for (std::size_t j = 0; j < nc; ++j) {
         const crossing::Sum moves = crossing::sparse_dot_plus(g.species, g.gx, s + j * n, g.gp[j]);
         if (!out.grazing)
@@ -318,6 +340,154 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
             out.tau[j] = std::numeric_limits<double>::quiet_NaN();
     }
     return out;
+}
+
+// Whether a residual that is `residual` at (t, x) and goes at the speed `gdot` was elsewhere than
+// that puts it a time `back` before: `piecewise(X, Y < 0.6, 0) - 2` jumps as Y passes 0.6, and may
+// land as near 0 as it comes to where it crosses.
+bool CvodeSimulator::Impl::HeldColumnsHost::steps_before(int residual_id, double t, const double *x,
+                                                         const std::vector<double> &f,
+                                                         double residual, double gdot,
+                                                         double back) {
+    std::vector<double> before(x, x + n_);
+    for (std::size_t j = 0; j < before.size(); ++j)
+        before[j] -= back * f[j];
+    impl_.sync_model_at(t - back, before.data(), n_);
+    const double was = impl_.model.evaluator().evaluate(residual_id);
+    impl_.sync_model_at(t, x, n_);
+    return !(std::fabs(residual - was - back * gdot) <= back * std::fabs(gdot));
+}
+
+// An event's trigger read along the flows from (t, x), with the state and a parameter moved.
+class CvodeSimulator::Impl::HeldColumnsHost::MovedTrigger {
+  public:
+    MovedTrigger(HeldColumnsHost &host, int event_idx, double t, const double *x,
+                 const std::vector<double> &f)
+        : host_(host), t_(t), x_(x), f_(f), at_(f.size()),
+          trigger_(
+              host.impl_.model.events()[static_cast<std::size_t>(event_idx)].trigger_expr_idx) {
+        host_.impl_.model.expression_support(trigger_, &species_, &params_);
+    }
+    ~MovedTrigger() { host_.impl_.sync_model_at(t_, x_, host_.n_); }
+    MovedTrigger(const MovedTrigger &) = delete;
+    MovedTrigger &operator=(const MovedTrigger &) = delete;
+
+    const std::vector<int> &species() const { return species_; }
+    // Those the solver steps, and so has an error in: not one that only events set, which may
+    // stand on a step for good (`floor(X) >= floor(N)`).
+    std::vector<int> stepped_species() const {
+        std::vector<char> stepped(at_.size(), 0);
+        for (const StoichEntry &e : host_.impl_.model.stoichiometry())
+            if (e.species_index >= 1 && static_cast<std::size_t>(e.species_index) <= at_.size())
+                stepped[static_cast<std::size_t>(e.species_index - 1)] = 1;
+        std::vector<int> out;
+        for (const int j : species_)
+            if (stepped[static_cast<std::size_t>(j)] != 0 &&
+                !host_.impl_.model.species()[static_cast<std::size_t>(j)].fixed)
+                out.push_back(j);
+        return out;
+    }
+    bool reads_parameter(int idx) const {
+        return std::find(params_.begin(), params_.end(), idx) != params_.end();
+    }
+
+    // Moves the state by `by` times `along` (none of it where null) and parameter `idx` by `by`
+    // (none where < 0).
+    held::TurnSearch::Holds moved(const double *along, int idx) {
+        return [this, along, idx](double by, double dt) {
+            for (std::size_t j = 0; j < at_.size(); ++j)
+                at_[j] = x_[j] + dt * f_[j] + (along == nullptr ? 0.0 : by * along[j]);
+            if (idx >= 0) {
+                host_.parameter(idx) += by;
+                host_.follow_parameter(idx);
+            }
+            host_.impl_.sync_model_at(t_ + dt, at_.data(), host_.n_);
+            const bool holds = host_.impl_.model.evaluator().evaluate(trigger_) > 0.5;
+            if (idx >= 0)
+                host_.restore_nominal();
+            return holds;
+        };
+    }
+
+  private:
+    HeldColumnsHost &host_;
+    const double t_;
+    const double *x_;
+    const std::vector<double> &f_;
+    std::vector<double> at_;
+    const int trigger_;
+    std::vector<int> species_;
+    std::vector<int> params_;
+};
+
+void CvodeSimulator::Impl::HeldColumnsHost::find_event_tau(int event_idx, double t, double t_span,
+                                                           const double *x, const double *s,
+                                                           const std::vector<double> &f,
+                                                           held::HeldEventRootTau &out) {
+    out.searched = true;
+    MovedTrigger trigger(*this, event_idx, t, x, f);
+    const double reach = std::max(t_span, 1.0);
+    const held::TurnSearch search(t, reach);
+    const std::optional<double> away = search.find(trigger.moved(nullptr, -1), 0.0, 0.0);
+    if (away.has_value()) {
+        out.sigma_t = spread_of_turn(trigger, search, *away, reach, x);
+        out.away = std::fabs(*away);
+    }
+    // A turn further off than the solver's error puts it is another one: the event fired at
+    // an instant where its trigger stopped holding and held again, as `(time % 4)*X > 0` does.
+    out.grazing =
+        !away.has_value() || out.sigma_t >= reach ||
+        out.away > held::kHeldOrderBand * out.sigma_t + kSameTurn * std::max(std::fabs(t), t_span);
+    for (std::size_t c = 0; c < out.tau.size(); ++c) {
+        const double *column = s + c * static_cast<std::size_t>(n_);
+        const int idx = c < static_cast<std::size_t>(sens_.n_p) ? sens_.param_indices[c] : -1;
+        // How far to move them for 1e-5 of the size of each thing that moves.
+        double longest = 0.0;
+        double shortest = std::numeric_limits<double>::infinity();
+        const auto moves = [&](double size) {
+            longest = std::max(longest, 1e-5 * size);
+            shortest = std::min(shortest, 1e-5 * size);
+        };
+        if (idx >= 0 && trigger.reads_parameter(idx))
+            moves(parameter(idx) != 0.0 ? std::fabs(parameter(idx)) : 1.0);
+        for (const int j : trigger.species())
+            if (column[j] != 0.0)
+                moves((x[j] != 0.0 ? std::fabs(x[j]) : 1.0) / std::fabs(column[j]));
+        if (longest == 0.0)
+            continue;
+        const std::optional<double> tau =
+            out.grazing ? std::nullopt
+                        : search.speed(trigger.moved(column, idx), *away, longest, 1e-4 * shortest);
+        out.tau[c] = tau.value_or(std::numeric_limits<double>::quiet_NaN());
+    }
+}
+
+// How far the solver's error can have moved the turn: the root mean square over eight ways round
+// for the errors of the species, which is that of their separate shifts for up to eight of them.
+double CvodeSimulator::Impl::HeldColumnsHost::spread_of_turn(MovedTrigger &trigger,
+                                                             const held::TurnSearch &search,
+                                                             double away, double reach,
+                                                             const double *x) const {
+    const std::vector<int> species = trigger.stepped_species();
+    std::size_t ways = 1;
+    while (ways < species.size() && ways < 8)
+        ways *= 2;
+    std::vector<double> error(static_cast<std::size_t>(n_), 0.0);
+    double sum_sq = 0.0;
+    for (std::size_t way = 0; way < ways && !species.empty(); ++way) {
+        for (std::size_t k = 0; k < species.size(); ++k) {
+            const auto j = static_cast<std::size_t>(species[k]);
+            const std::size_t both = way & k;
+            const bool down = ((both ^ (both >> 1) ^ (both >> 2)) & 1U) != 0;
+            const double size = solver_.rtol * std::fabs(x[j]) +
+                                (solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[j]);
+            error[j] = down ? -size : size;
+        }
+        const std::optional<double> turn = search.find(trigger.moved(error.data(), -1), 1.0, away);
+        const double shift = turn.has_value() ? *turn - away : reach;
+        sum_sq += shift * shift;
+    }
+    return std::sqrt(sum_sq / static_cast<double>(ways));
 }
 
 // ─── The derivative of what an event assigns ────────────────────────────────

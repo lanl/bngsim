@@ -434,6 +434,16 @@ there, and the run owes the refusal of that column (D12). At the edge of a slide
 the run may refuse it (the crossing record says when). At a bend the column
 exists, grazing or not.
 
+A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
+or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
+any other, that of the step or corner that turned it, though its own gradient at
+the crossing does not show it. For such an event trigger the held engine finds
+a column's `τ` by moving the state and the parameter along that column, both ways,
+and looking for the turn again (`src/held_turn_search.cpp`). Where the two
+one-sided changes differ, the time has no derivative in that column, and the
+column is refused (D12). A crossing at the same instant whose `τ` comes from its
+gradient, and agrees to `kTurnSpeedTol`, gives its own `τ` to both.
+
 **Today.** At a state switch, `τ` comes from central differences of the
 residual, each a step of 1e-6 of what it moves (`residual_flow`,
 `residual_shift`, `residual_dtstar`), and a crossing is refused as tangent where

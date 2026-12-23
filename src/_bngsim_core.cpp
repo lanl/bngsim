@@ -4174,6 +4174,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("gx", &bngsim::HeldEventRoot::gx)
         .def_readwrite("gp", &bngsim::HeldEventRoot::gp)
         .def_readwrite("has_residual", &bngsim::HeldEventRoot::has_residual)
+        .def_readwrite("has_steps", &bngsim::HeldEventRoot::has_steps)
         .def_readwrite("reads_state", &bngsim::HeldEventRoot::reads_state)
         .def_readwrite("reads_functions", &bngsim::HeldEventRoot::reads_functions)
         .def_readwrite("grad_complete", &bngsim::HeldEventRoot::grad_complete)

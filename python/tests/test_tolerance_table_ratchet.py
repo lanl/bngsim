@@ -115,6 +115,8 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "src/held_column_jump.cpp",
     "src/held_followers.hpp",
     "src/held_followers.cpp",
+    "src/held_turn_search.hpp",
+    "src/held_turn_search.cpp",
     "src/integrator.hpp",
     "include/bngsim/held.hpp",
 )

@@ -85,4 +85,17 @@ void CrossingSides::begin_read(EventModel &model, const EventResiduals &residual
     }
 }
 
+void CrossingSides::let_go_if_moved(int ei, EventResiduals &residuals, bool written) {
+    const auto ui = static_cast<std::size_t>(ei);
+    if (side_[ui] == 0)
+        return;
+    bool stays = residuals.of(ei) == residual_[ui];
+    if (stays && written) {
+        residuals.forget_flows();
+        stays = residuals.drift(ei) * side_[ui] > 0.0;
+    }
+    if (!stays)
+        side_[ui] = 0;
+}
+
 } // namespace bngsim::held

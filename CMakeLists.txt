@@ -890,6 +890,7 @@ set(BNGSIM_SOURCES
     src/held_order.cpp
     src/held_as_written.cpp
     src/held_schedule.cpp
+    src/held_turn_search.cpp
     src/held_turns.cpp
     src/held_settle.cpp
     src/held_classify.cpp

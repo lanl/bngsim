@@ -15,6 +15,14 @@
 
 namespace bngsim::held {
 
+namespace {
+
+// How far a crossing's speed that a search found may be from the one worked out: the square of what
+// its two one-sided differences may be apart by (kTurnSmoothTol).
+constexpr double kTurnSpeedTol = 1e-6;
+
+} // namespace
+
 void ColumnsBatch::find_event_crossing_speeds() {
     for (const RootHit &h : event_hits) {
         if (event_crossings.count(h.event_idx) > 0)
@@ -23,6 +31,8 @@ void ColumnsBatch::find_event_crossing_speeds() {
             h.event_idx, at.t, at.t_span, at.x.data(), at.s.data(), at.f, at.f_scale, at.f_terms);
         if (speed.reads_state)
             event_sigma_t = std::max(event_sigma_t, speed.sigma_t);
+        if (speed.searched)
+            searched.insert(h.event_idx);
         event_crossings.emplace(h.event_idx, std::move(speed));
     }
 }
@@ -148,7 +158,34 @@ const std::vector<double> &ColumnsBatch::tau_of_event(int ei) {
     const auto known = event_tau.find(ei);
     if (known != event_tau.end())
         return known->second;
-    return event_tau.emplace(ei, find_tau_of_event(ei)).first->second;
+    std::vector<double> tau = find_tau_of_event(ei);
+    if (searched.count(ei) > 0)
+        take_worked_out(tau);
+    return event_tau.emplace(ei, std::move(tau)).first->second;
+}
+
+// Puts what another crossing near this instant has for each column in place of one a search found,
+// where the two are one to the search's error: `floor(X) >= 3` is found, and turns where a rate
+// law's `floor(X)` does, whose speed is worked out.
+void ColumnsBatch::take_worked_out(std::vector<double> &found) const {
+    const auto take = [&found](const std::vector<double> &tau) {
+        for (std::size_t j = 0; j < std::min(found.size(), tau.size()); ++j)
+            if (std::fabs(found[j] - tau[j]) <= kTurnSpeedTol * std::fabs(found[j]))
+                found[j] = tau[j];
+    };
+    const auto take_flips = [&take](const Flips &flips) {
+        for (const HeldFlip &fl : flips.after)
+            take(fl.tau.empty() ? fl.moves : fl.tau); // a bend has `moves` alone
+    };
+    for (const auto &[ei, tau] : event_tau)
+        take(tau);
+    take_flips(all);
+    for (const Flips &of : crossings_ahead)
+        take_flips(of);
+    for (const RecentFlips &of : loop.recent_roots)
+        take_flips(of.flips);
+    for (const auto &[r, crossing] : crossings)
+        take(crossing.tau);
 }
 
 std::vector<double> ColumnsBatch::find_tau_of_event(int ei) {
@@ -166,8 +203,11 @@ std::vector<double> ColumnsBatch::find_tau_of_event(int ei) {
     // search.
     if (followers.has_value()) {
         const auto own_crossing = [&] {
-            return cols.eval_event_root_tau(ei, at.t, at.t_span, at.x.data(), at.s.data(), at.f,
-                                            at.f_scale, at.f_terms);
+            HeldEventRootTau own = cols.eval_event_root_tau(
+                ei, at.t, at.t_span, at.x.data(), at.s.data(), at.f, at.f_scale, at.f_terms);
+            if (own.searched)
+                searched.insert(ei);
+            return own;
         };
         if (auto speed = followers->speed_of_event(ei, root_tol, own_crossing, at_a_tie))
             return std::move(*speed);
