@@ -42,6 +42,13 @@ name: sanitizers
 #     where ASan can see them.
 #   * Leak detection is off. CPython does not free everything at exit, so LSan
 #     would report the interpreter, not bngsim. The cpp job keeps it on.
+#   * GCC's ASan and UBSan runtimes are two libraries, each with its own report
+#     file, and UBSan's call that sets its file from log_path binds to libasan's
+#     copy. So UBSan reported to stderr, which pytest-xdist drops with a worker
+#     that dies (#1901). A .pth in the job's environment runs
+#     ci/ubsan_report_path.py, which sets libubsan's own. A test whose worker
+#     crashed is rerun alone (ci/rerun_crashed_tests.py), so what it printed
+#     reaches the log under its name.
 #   * --extra test, not dev: roadrunner and jax ship large native runtimes of
 #     their own, and this job is about bngsim's. Their tests skip here.
 #
@@ -52,7 +59,8 @@ name: sanitizers
 # nothing is reported, which is also what a build the flags never reached
 # reports: the built library or extension must call into both runtimes, and in
 # the python job a known heap overflow must be stopped by ASan in the test
-# interpreter.
+# interpreter, and a known UBSan error must stop an xdist worker and leave its
+# report where the job looks.
 #
 # Scheduled workflows run only from the default branch, and GitHub disables them
 # after 60 days without repository activity.
@@ -68,6 +76,8 @@ on:
       - ".github/actions/cached-download/**"
       - "ci/cached_download.py"
       - "ci/apt_install.sh"
+      - "ci/ubsan_report_path.py"
+      - "ci/rerun_crashed_tests.py"
 
 permissions:
   contents: read
@@ -274,7 +284,8 @@ jobs:
       # worker's stderr through, so on this job's first run with a planted bug
       # the log said only "worker 'gw3' crashed while running ..." and the report
       # that named the line was gone. Each process writes <log_path>.<pid>; the
-      # last step prints them all.
+      # last step prints them all. UBSan's log_path takes only through the .pth
+      # installed here (#1901; see ci/ubsan_report_path.py).
       #
       # quarantine_size_mb=64 (default 256) because memory, not time, is what
       # ran out on the second full run: four workers each holding a quarantine,
@@ -290,6 +301,8 @@ jobs:
             echo "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:log_path=$RUNNER_TEMP/san/ubsan"
             echo "PYTHONMALLOC=malloc"
           } >> "$GITHUB_ENV"
+          .venv/bin/python ci/ubsan_report_path.py --install \
+            "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
       - name: Guard that ASan is live in the test interpreter
         run: |
@@ -322,6 +335,49 @@ jobs:
           echo "ASan stopped the planted overflow (exit $rc) and reported it:"
           grep -h -m1 "ERROR: AddressSanitizer" "$SAN_LOG_DIR"/asan.*
           rm -f "$SAN_LOG_DIR"/*
+
+      # The same for UBSan, the way the suite meets it (#1901): a signed
+      # overflow in a library built with -fsanitize=undefined, in a test run by
+      # an xdist worker. UBSan must stop the worker and write its report where
+      # the last step looks, and the rerun step's helper must print it beside
+      # the test's name. Before the .pth, the report went to the worker's
+      # stderr and the log said only "worker 'gw0' crashed".
+      - name: Guard that UBSan's reports reach the job
+        run: |
+          set -euo pipefail
+          py="$PWD/.venv/bin/python"
+          rerun="$PWD/ci/rerun_crashed_tests.py"
+          work="$(mktemp -d)"
+          cd "$work"
+          printf '%s\n' 'extern "C" int add_one(int x) { return x + 1; }' > planted.cpp
+          g++ -O0 -fsanitize=undefined -shared -fPIC planted.cpp -o libplanted.so
+          printf '%s\n' 'import ctypes, os' 'def test_planted_overflow():' \
+            '    ctypes.CDLL(os.path.join(os.path.dirname(__file__), "libplanted.so")).add_one(2147483647)' \
+            > test_planted.py
+          # pytest.main, not -m pytest: ci/new_test_coverage.py reads each -m pytest
+          # line of a workflow as a run of the suite's own files.
+          set +e
+          LD_PRELOAD="$SAN_PRELOAD" "$py" -c 'import sys, pytest; sys.exit(pytest.main())' \
+            -p no:cacheprovider -q -n 1 test_planted.py > suite.log 2>&1
+          rc=$?
+          set -e
+          cat suite.log
+          if [ "$rc" -eq 0 ] || ! grep -q "crashed while running 'test_planted.py::test_planted_overflow'" suite.log \
+            || ! grep -qs "runtime error: signed integer overflow" "$SAN_LOG_DIR"/ubsan.*; then
+            echo "::error::A planted signed overflow did not stop its xdist worker (exit $rc), or left no report in $SAN_LOG_DIR/ubsan.*; UBSan's findings would be lost."
+            exit 1
+          fi
+          echo "UBSan stopped the worker (exit $rc) and reported it:"
+          grep -h -m1 "runtime error" "$SAN_LOG_DIR"/ubsan.*
+          "$py" "$rerun" suite.log --python "$py" > rerun.log
+          cat rerun.log
+          if ! grep -q "runtime error: signed integer overflow" rerun.log; then
+            echo "::error::The crashed test's rerun did not print its UBSan report."
+            exit 1
+          fi
+          rm -f "$SAN_LOG_DIR"/*
+          cd - > /dev/null
+          rm -rf "$work"
 
       # Wall-clock limits first. The build here is two to three times slower than
       # python-tests.yml's, so two kinds of hang guard would fail on the
@@ -383,6 +439,7 @@ jobs:
       # that runs past 5 minutes has every thread's stack dumped, so a hang
       # names itself.
       - name: Run the Python suite under the sanitizers (this shard)
+        id: suite
         env:
           BNGSIM_TEST_DATA: ${{ github.workspace }}/tests/data
           BNGSIM_TEST_CACHE_DIR: ${{ runner.temp }}/bngsim-test-cache
@@ -442,6 +499,23 @@ jobs:
             -k "not (test_ssa_variable_volume and (matches_extrande or matches_oracle))" \
             2>&1 | tee python-sanitizers-${{ matrix.shard }}.log
 
+      # Each test whose xdist worker died, run again alone with its reports sent
+      # to stderr, so the log shows what stopped it under the test's name: the
+      # report files below do not say which test wrote them, and a crash that is
+      # no sanitizer's (std::terminate, a Python fatal error) writes no file. At
+      # most three, at most 7 minutes each, within the job's 150 (#1901).
+      - name: Rerun alone each test whose worker crashed
+        if: failure() && steps.suite.outcome == 'failure'
+        timeout-minutes: 25
+        continue-on-error: true
+        env:
+          BNGSIM_TEST_DATA: ${{ github.workspace }}/tests/data
+          BNGSIM_TEST_CACHE_DIR: ${{ runner.temp }}/bngsim-test-cache
+          BNGSIM_TEST_TIMEOUT_SCALE: "4"
+        run: |
+          .venv/bin/python ci/rerun_crashed_tests.py python-sanitizers-${{ matrix.shard }}.log \
+            --python .venv/bin/python --out python-sanitizers-${{ matrix.shard }}-crashes.log
+
       # Every report, in full, whatever wrote it: an xdist worker the suite saw
       # crash, or a subprocess (python -m bngsim.cache, the codegen compiler)
       # whose test passed anyway. Any report fails the job.
@@ -474,6 +548,7 @@ jobs:
           name: python-sanitizers-${{ matrix.shard }}
           path: |
             python-sanitizers-${{ matrix.shard }}.log
+            python-sanitizers-${{ matrix.shard }}-crashes.log
             ${{ runner.temp }}/san/
           if-no-files-found: ignore
 
