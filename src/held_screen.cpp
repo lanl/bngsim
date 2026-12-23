@@ -221,12 +221,21 @@ void CvodeSimulator::Impl::HeldStepScreen::from_the_wrong_side(int j, bool with_
     }
 }
 
+// Function `j` is zero at the end of the stretch and was already zero just before it, as
+// `floor(time / 6) - 2` is once it has got there. CVODES takes such a zero for a root at the
+// end of its step, however long before that the function changed.
+bool CvodeSimulator::Impl::HeldStepScreen::flat_at_the_end(int j) {
+    const double t = t_b_ - 2.0 * root_tol_;
+    return g_at(last_, j) == 0.0 && t > t_a_ && eval_at(t) &&
+           g_tmp_[static_cast<std::size_t>(j)] == 0.0;
+}
+
 // The first change of sign of function `j`, which starts the stretch on `side`. Where there
 // is none, `lowest` is the interior point it comes closest to zero at (-1: there is none).
 bool CvodeSimulator::Impl::HeldStepScreen::sign_change(int j, double side, bool with_end,
                                                        int &lowest) {
     double least = std::numeric_limits<double>::infinity();
-    const int p_end = with_end ? last_ : last_ - 1;
+    const int p_end = with_end || flat_at_the_end(j) ? last_ : last_ - 1;
     for (int p = 1; p <= p_end; ++p) {
         const double g = g_at(p, j);
         if (!std::isfinite(g))

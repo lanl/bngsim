@@ -105,6 +105,51 @@ def test_a_time_trigger_found_by_a_root_search_fires_at_its_own_double(trigger, 
                     assert slope == pytest.approx(1.0, rel=1e-8), (switches, times)
 
 
+_STAIRCASES = {
+    # A flight of four steps a day; the first time it is at 2 or more is 12.
+    "floor((time % 24)/6) >= 2": 12.0,
+    "ceil((time % 24)/6) >= 3": 12.0,
+    "min(floor((time % 24)/6), 2) >= 2": 12.0,
+    # No period; it turns at 8.8993, which the test works out to the double.
+    "floor(time*sqrt(time + 1)) >= 28": None,
+}
+
+
+@pytest.mark.parametrize("params", [None, ["k"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("trigger", _STAIRCASES)
+def test_a_staircase_event_fires_at_its_own_time_wherever_the_steps_end(trigger, params):
+    """Contract D11, issue #2428. ``floor(..) - 2`` is exactly 0 from the instant the
+    trigger turns true, and CVODES takes a zero at the end of its step for a root there.
+    An event whose condition turned true in the last stretch of a step so fired up to
+    0.07 late, and not at all where the run ended first. Where the steps end depends on
+    the rate and the tolerance, so there are several of each."""
+    want = _STAIRCASES[trigger]
+    if want is None:
+        lo, hi = 0.0, 20.0
+        while math.nextafter(lo, hi) < hi:
+            mid = 0.5 * (lo + hi)
+            lo, hi = (lo, mid) if math.floor(mid * math.sqrt(mid + 1)) >= 28 else (mid, hi)
+        want = hi
+    text = (
+        "species X, S; X = 10; S = 0; k = 0.05\nJ0: X -> ; k*X\n"
+        f"E1: at ({trigger}): X = X + 1, S = time\n"
+    )
+    late = {}
+    for k in (0.05, 0.1, 0.2, 0.5, 1.0):
+        for rtol in (1e-6, 1e-8, 1e-10):
+            for end in (want + 1e-3, want + 1.0):
+                model = bngsim.Model.from_antimony_string(text)
+                model.set_param("k", k)
+                sim = bngsim.Simulator(
+                    model, method="ode", switches="held", sensitivity_params=params
+                )
+                got = sim.run(sample_times=[0.0, end], rtol=rtol, atol=1e-12)
+                fired = got.species[-1, list(got.species_names).index("S")]
+                if abs(fired - want) > 1e-12:
+                    late[k, rtol, end] = fired
+    assert not late
+
+
 def test_a_delay_from_a_strict_time_trigger_lands_after_the_row_at_its_due_time():
     """``at 2 after (time > 10)`` (BIOMD 1006's shape): the trigger turns just
     after 10, so the assignment is due just after 12, and the row at 12 shows

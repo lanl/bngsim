@@ -1324,6 +1324,10 @@ tolerance: the bracket is narrowed until its two ends are neighbouring doubles,
 and the crossing is the later one, the first at which the condition has changed
 (decided in #2428). `floor((time() % 24)/6) >= 2` turns true at 12, not up to
 1e-13 after it, so a row or the end of a run at 12 sees it.
+The function of that
+condition, `floor(..) - 2`, stays exactly 0 once it has turned, and the root
+finder reads such a zero only at the end of its step; the crossing is then where
+the zero began.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
