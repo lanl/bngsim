@@ -324,6 +324,21 @@ def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
     np.testing.assert_allclose(beside.species, without.species, rtol=1e-12, atol=1e-13)
 
 
+@pytest.mark.parametrize(
+    "law, exact",
+    [
+        ("100*if(time()>0.5,frac(ln(time())),0)", 397.97616),
+        ("100*if(time()>0.5,mod(ln(time()),5),0)", 1387.2425),
+    ],
+    ids=["frac", "mod"],
+)
+def test_a_sawtooth_of_a_logarithm_starts_at_a_stop(tmp_path, law, exact):
+    """The sawtooth's switches are read again at the stop where its guard lets it in,
+    before its flow there has to be finite. These two runs were refused (#2428)."""
+    result = _held(_load(tmp_path, _net(law))).run(t_span=(0.0, 10.0), n_points=2)
+    assert float(np.asarray(result.species)[-1, 1]) == pytest.approx(exact, rel=2e-6)
+
+
 # ── Rows on and near instants ───────────────────────────────────────────────
 
 
