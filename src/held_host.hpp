@@ -179,10 +179,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         return events_ != nullptr ? events_->earliest_pending()
                                   : std::numeric_limits<double>::infinity();
     }
-    void on_event_advance(double t_prev, double t_now, const double *x, bool at_output) override {
+    void on_event_advance(double t, const double *x, bool at_output) override {
         if (events_ != nullptr) {
             restore_nominal();
-            events_->on_advance(t_prev, t_now, x, at_output);
+            events_->on_advance(t, x, at_output);
         }
     }
     bool fire_events(double t, double *x, const std::vector<HeldEventStop> &scheduled_stops,

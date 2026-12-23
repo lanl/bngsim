@@ -1,9 +1,11 @@
 // The held engine's roots: see held_roots.hpp.
 
 #include "held_roots.hpp"
+#include "held_surfaces.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -113,6 +115,155 @@ int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_
     });
 }
 
+namespace {
+
+// A right-hand side that is not finite at (t, x) on `branches`, and which of them is why.
+class BranchNotFinite {
+  public:
+    BranchNotFinite(NetworkModel &model, const HeldRootRuntime &rt,
+                    const std::vector<double> &branches, double t, const double *x)
+        : model_(model), rt_(rt), branches_(branches), t_(t), x_(x),
+          f_(static_cast<std::size_t>(model.n_species()), 0.0) {
+        model_.compute_derivs(t_, x_, f_.data());
+        bad_ = static_cast<std::size_t>(
+            std::find_if(f_.begin(), f_.end(), [](double v) { return !std::isfinite(v); }) -
+            f_.begin());
+    }
+
+    // Whether every derivative is finite after all.
+    bool none() const { return bad_ == f_.size(); }
+
+    // Refuses the run for a branch the plan says is not finite (HeldPlan::refusals), where the
+    // state is on or past its surface: the one whose other side is finite, where one is.
+    void refuse_a_declared_branch() {
+        read_model();
+        const auto &refusals = rt_.plan->refusals;
+        std::vector<std::pair<std::size_t, double>> met; // each with its residual
+        for (std::size_t i = 0; i < refusals.size(); ++i) {
+            const int side = held(refusals[i].slot) != 0.0 ? 0 : 1;
+            if (side != refusals[i].side)
+                continue;
+            const double g = model_.evaluator().evaluate(rt_.refusal_residual_ids[i]);
+            if (met_at(refusals[i], g))
+                met.emplace_back(i, g);
+        }
+        if (met.empty())
+            return;
+        auto culprit = std::find_if(met.begin(), met.end(), [&](const auto &m) {
+            const int slot = refusals[m.first].slot;
+            return finite_on(slot, held(slot) != 0.0 ? 0.0 : 1.0);
+        });
+        if (culprit == met.end())
+            culprit = met.begin();
+        throw SolverFailure(declared(refusals[culprit->first], culprit->second),
+                            "branch_not_finite");
+    }
+
+    // Refuses it for a rooted switch whose state is on or past its surface and whose other side
+    // is finite: an overflow the plan does not name (MODEL0478740924's exp(pole), issue #2055).
+    void refuse_a_branch_past_its_surface() {
+        for (std::size_t r = 0; r < rt_.plan->roots.size(); ++r) {
+            const HeldRoot &root = rt_.plan->roots[r];
+            if (root.surface_kind != HeldSurfaceKind::Zero)
+                continue;
+            read_model();
+            const double g = model_.evaluator().evaluate(rt_.roots[r].residual_id);
+            for (const HeldRootSlot &sl : root.slots) {
+                double other = 0.0;
+                if (past_or_on(sl, static_cast<double>(sl.sign) * g, other) &&
+                    finite_on(sl.slot, other))
+                    throw SolverFailure(past_surface(sl, g), "branch_not_finite");
+            }
+        }
+    }
+
+  private:
+    double held(int slot) const { return branches_[static_cast<std::size_t>(slot)]; }
+
+    void read_model() {
+        model_.set_current_time(t_);
+        model_.update_observables(x_);
+        model_.evaluate_functions(t_);
+    }
+
+    // Whether the derivatives are finite with `slot` at `value`.
+    bool finite_on(int slot, double value) {
+        if (slot < 0 || slot >= static_cast<int>(branches_.size()))
+            return false;
+        std::vector<double> trial = branches_;
+        trial[static_cast<std::size_t>(slot)] = value;
+        model_.set_branch_values(trial);
+        std::vector<double> f(f_.size(), 0.0);
+        model_.compute_derivs(t_, x_, f.data());
+        model_.set_branch_values(branches_);
+        return std::all_of(f.begin(), f.end(), [](double v) { return std::isfinite(v); });
+    }
+
+    static bool met_at(const HeldRefusal &ref, double g) {
+        if (ref.on_surface)
+            return (ref.side == 0 && g <= 0.0) || (ref.side == 1 && g >= 0.0);
+        if (ref.side == 0)
+            return ref.holds == HeldHolds::Gt ? (g <= 0.0) : (g < 0.0);
+        return ref.holds == HeldHolds::Gt ? (g > 0.0) : (g >= 0.0);
+    }
+
+    // Whether a state with the residual `gs` is on or past the surface of the side `sl` holds,
+    // and what it holds on the `other` side.
+    bool past_or_on(const HeldRootSlot &sl, double gs, double &other) const {
+        const double b = held(sl.slot);
+        other = b != 0.0 ? 0.0 : 1.0;
+        switch (sl.holds) {
+        case HeldHolds::Gt:
+        case HeldHolds::Ge:
+            return (b != 0.0 && gs <= 0.0) || (b == 0.0 && gs >= 0.0);
+        case HeldHolds::Eq:
+            return (b != 0.0 && gs != 0.0) || (b == 0.0 && gs == 0.0);
+        case HeldHolds::Ne:
+            return (b != 0.0 && gs == 0.0) || (b == 0.0 && gs != 0.0);
+        case HeldHolds::Sgn:
+            other = b > 0.0 ? -1.0 : 1.0;
+            return (b > 0.0 && gs <= 0.0) || (b < 0.0 && gs >= 0.0);
+        }
+        return false;
+    }
+
+    std::string declared(const HeldRefusal &ref, double g) const {
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "The branch of '" << ref.owner << "' that branch slot "
+            << ref.slot << " = " << held(ref.slot) << " holds";
+        if (ref.on_surface) {
+            msg << " is not finite on its surface, where '" << ref.op_text
+                << "' is not a number, and the state at t = " << t_
+                << " is on or past that surface (residual " << g << ").";
+        } else {
+            msg << " is read on its surface while the state is past it, and is not finite there "
+                   "either: '"
+                << ref.op_text << "' is not a number at t = " << t_ << " (residual " << g << ").";
+        }
+        return msg.str();
+    }
+
+    std::string past_surface(const HeldRootSlot &sl, double g) const {
+        const std::string name = model_.species_names()[bad_];
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "The right-hand side is not finite at t = " << t_
+            << " on branch slot " << sl.slot << " = " << held(sl.slot) << ": d[" << name
+            << "]/dt = " << f_[bad_] << " at " << name << " = " << x_[bad_] << " (residual " << g
+            << "). The held engine refuses it rather than step past its surface.";
+        return msg.str();
+    }
+
+    NetworkModel &model_;
+    const HeldRootRuntime &rt_;
+    const std::vector<double> &branches_;
+    const double t_;
+    const double *x_;
+    std::vector<double> f_;
+    std::size_t bad_ = 0; // the first species whose derivative is not finite
+};
+
+} // namespace
+
 // Checks whether a non-finite RHS at (t, x) with branch vector `branches` is
 // caused by a D8-refused branch (contract D8, PR #2302 accurate switch naming,
 // and comment 5 MODEL0478740924 exp-pole overflow). Throws SolverFailure with
@@ -121,129 +272,11 @@ void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
                             const std::vector<double> &branches, double t, const double *x) {
     if (rt == nullptr || rt->plan == nullptr || branches.empty())
         return;
-    const int n = model.n_species();
-    std::vector<double> f(static_cast<std::size_t>(n), 0.0);
-    model.compute_derivs(t, x, f.data());
-    std::size_t bad = static_cast<std::size_t>(n);
-    for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
-        if (!std::isfinite(f[i])) {
-            bad = i;
-            break;
-        }
-    }
-    if (bad == static_cast<std::size_t>(n))
+    BranchNotFinite refusal(model, *rt, branches, t, x);
+    if (refusal.none())
         return;
-
-    auto flip_clears = [&](int slot, double alt_val) -> bool {
-        if (slot < 0 || slot >= static_cast<int>(branches.size()))
-            return false;
-        std::vector<double> trial = branches;
-        trial[static_cast<std::size_t>(slot)] = alt_val;
-        model.set_branch_values(trial);
-        std::vector<double> ft(static_cast<std::size_t>(n), 0.0);
-        model.compute_derivs(t, x, ft.data());
-        model.set_branch_values(branches);
-        return std::all_of(ft.begin(), ft.end(), [](double v) { return std::isfinite(v); });
-    };
-
-    // 1. Check declared D8 refusals first, isolating the actual culprit slot.
-    model.set_current_time(t);
-    model.update_observables(x);
-    model.evaluate_functions(t);
-    auto &eval = model.evaluator();
-    std::vector<std::size_t> matched;
-    std::vector<double> matched_g;
-    for (std::size_t idx = 0; idx < rt->plan->refusals.size(); ++idx) {
-        const HeldRefusal &ref = rt->plan->refusals[idx];
-        const int side = branches[static_cast<std::size_t>(ref.slot)] != 0.0 ? 0 : 1;
-        if (side != ref.side)
-            continue;
-        const double g = eval.evaluate(rt->refusal_residual_ids[idx]);
-        bool hit = false;
-        if (ref.on_surface) {
-            hit = (side == 0 && g <= 0.0) || (side == 1 && g >= 0.0);
-        } else if (side == 0) {
-            hit = ref.holds == HeldHolds::Gt ? (g <= 0.0) : (g < 0.0);
-        } else {
-            hit = ref.holds == HeldHolds::Gt ? (g > 0.0) : (g >= 0.0);
-        }
-        if (hit) {
-            matched.push_back(idx);
-            matched_g.push_back(g);
-        }
-    }
-    if (!matched.empty()) {
-        std::size_t pick = 0;
-        for (std::size_t m = 0; m < matched.size(); ++m) {
-            const int sl_idx = rt->plan->refusals[matched[m]].slot;
-            const double alt = branches[static_cast<std::size_t>(sl_idx)] != 0.0 ? 0.0 : 1.0;
-            if (flip_clears(sl_idx, alt)) {
-                pick = m;
-                break;
-            }
-        }
-        const HeldRefusal &ref = rt->plan->refusals[matched[pick]];
-        const double g = matched_g[pick];
-        std::ostringstream msg;
-        msg << std::setprecision(17) << "The branch of '" << ref.owner << "' that branch slot "
-            << ref.slot << " = " << branches[static_cast<std::size_t>(ref.slot)] << " holds";
-        if (ref.on_surface) {
-            msg << " is not finite on its surface, where '" << ref.op_text
-                << "' is not a number, and the state at t = " << t
-                << " is on or past that surface (residual " << g << ").";
-        } else {
-            msg << " is read on its surface while the state is past it, and is not finite there "
-                   "either: '"
-                << ref.op_text << "' is not a number at t = " << t << " (residual " << g << ").";
-        }
-        throw SolverFailure(msg.str(), "branch_not_finite");
-    }
-
-    // 2. Unmarked overflow past a surface (e.g. MODEL0478740924's exp(pole), #2055 comment 5):
-    //    test any rooted slot whose residual is on/past its held side.
-    for (std::size_t r = 0; r < rt->plan->roots.size(); ++r) {
-        const HeldRoot &root = rt->plan->roots[r];
-        if (root.surface_kind != HeldSurfaceKind::Zero)
-            continue;
-        model.set_current_time(t);
-        model.update_observables(x);
-        model.evaluate_functions(t);
-        const double g = eval.evaluate(rt->roots[r].residual_id);
-        for (const HeldRootSlot &sl : root.slots) {
-            const double bv = branches[static_cast<std::size_t>(sl.slot)];
-            const double gs = static_cast<double>(sl.sign) * g;
-            bool past_or_on = false;
-            double alt = 0.0;
-            switch (sl.holds) {
-            case HeldHolds::Gt:
-            case HeldHolds::Ge:
-                past_or_on = (bv != 0.0 && gs <= 0.0) || (bv == 0.0 && gs >= 0.0);
-                alt = bv != 0.0 ? 0.0 : 1.0;
-                break;
-            case HeldHolds::Eq:
-                past_or_on = (bv != 0.0 && gs != 0.0) || (bv == 0.0 && gs == 0.0);
-                alt = bv != 0.0 ? 0.0 : 1.0;
-                break;
-            case HeldHolds::Ne:
-                past_or_on = (bv != 0.0 && gs == 0.0) || (bv == 0.0 && gs != 0.0);
-                alt = bv != 0.0 ? 0.0 : 1.0;
-                break;
-            case HeldHolds::Sgn:
-                past_or_on = (bv > 0.0 && gs <= 0.0) || (bv < 0.0 && gs >= 0.0);
-                alt = bv > 0.0 ? -1.0 : 1.0;
-                break;
-            }
-            if (past_or_on && flip_clears(sl.slot, alt)) {
-                std::ostringstream msg;
-                msg << std::setprecision(17) << "The right-hand side is not finite at t = " << t
-                    << " on branch slot " << sl.slot << " = " << bv << ": d["
-                    << model.species_names()[bad] << "]/dt = " << f[bad] << " at "
-                    << model.species_names()[bad] << " = " << x[bad] << " (residual " << g
-                    << "). The held engine refuses it rather than step past its surface.";
-                throw SolverFailure(msg.str(), "branch_not_finite");
-            }
-        }
-    }
+    refusal.refuse_a_declared_branch();
+    refusal.refuse_a_branch_past_its_surface();
 }
 
 // Contract D8: before flipping at a scheduled instant, check whether any
@@ -523,6 +556,207 @@ bool held_side_is_settled(int side, double speed_own, double speed_far, double s
            (speed_t == 0.0 && -side * speed_own * horizon > band / held::kHeldRestBand);
 }
 
+namespace {
+
+// A state at rest on the surface of a switch, within the tolerances of the run (issue #1451).
+class RestOnSurface {
+  public:
+    RestOnSurface(NetworkModel &model, const HeldRootRuntime *roots, std::vector<double> &branches,
+                  double rtol, double atol, const std::vector<double> &atol_v, double t,
+                  double t_prev, double t_end, const double *x)
+        : model_(model), roots_(roots), branches_(branches), rtol_(rtol), atol_(atol),
+          atol_v_(atol_v), t_(t), t_end_(t_end), horizon_(t_end - t_prev), x_(x),
+          n_(static_cast<std::size_t>(model.n_species())) {}
+
+    // Takes up the surface `r`. False where it is none a state can rest on, or its state has not
+    // `arrived` there: come within the band of it after it was further off.
+    bool take(std::size_t r, char &arrived, bool from_root) {
+        r_ = static_cast<int>(r);
+        root_ = &roots_->plan->roots[r];
+        if (!root_->reads_state || !root_->has_jump || root_->surface_kind != HeldSurfaceKind::Zero)
+            return false;
+        g_ = held_eval_root(model_, roots_, r_, t_, x_);
+        if (!std::isfinite(g_))
+            return false;
+        if (arrived == 0 && g_ == 0.0)
+            return false; // parked on surface since start, never left
+        held_eval_root_grad(model_, roots_, r_, t_, x_, sp_, gx_, gt_);
+        if (sp_.empty())
+            return false;
+        band_ = held::kHeldRestBand * std::sqrt(static_cast<double>(sp_.size())) *
+                held_state_tol_g(rtol_, atol_, atol_v_, x_, sp_, gx_);
+        if (!(band_ > 0.0) || !std::isfinite(band_))
+            return false;
+        if (std::fabs(g_) > band_) {
+            arrived = 1;
+            return false;
+        }
+        if (arrived == 0 || !(horizon_ > 0.0))
+            return false;
+        return from_root || g_ != 0.0; // parked exactly on surface (G9), not rest
+    }
+
+    // Whether a flow says which side the state is on: its own, the far one, or its own a little
+    // later.
+    bool a_flow_settles_it(bool from_root) {
+        f_own_ = flow(x_, false);
+        const double speed = speed_of(f_own_, gt_);
+        // A state its own side carries off the surface did not get there by that
+        // side's flow: rounding put it there, however fast the flow is.
+        const int side = held_branch_side(*root_, branches_);
+        const bool put_there = from_root && side * g_ <= 0.0 && side * speed > 0.0;
+        if (!put_there && std::fabs(speed) * horizon_ > band_)
+            return true;
+        f_far_ = flow(x_, true);
+        if (held_side_is_settled(side, speed, speed_of(f_far_, gt_), gt_, band_, horizon_))
+            return true;
+        return !put_there && moves_off_later();
+    }
+
+    // Refuses the run where a rate jumps across the surface by more than its tolerance.
+    void refuse_a_jump() {
+        const Jump jump = largest_jump();
+        if (jump.species < 0)
+            return;
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "At t=" << t_
+            << " the state has come to rest on the surface of a state-dependent "
+            << "rate-law switch (residual '" << root_->residual_expr << "' = " << g_
+            << ", within the " << band_
+            << " the run's tolerances leave it): neither side's flow carries it onto the "
+               "surface by more than that before t="
+            << t_end_ << ", and across the surface the rate law jumps by " << jump.size << " in d"
+            << model_.species_names()[static_cast<std::size_t>(jump.species)]
+            << "/dt. Which branch the run reads from here is set by rounding, not by the "
+               "model, so bngsim refuses rather than return either.";
+        throw std::runtime_error(msg.str());
+    }
+
+  private:
+    struct Jump {
+        int species = -1;
+        double size = 0.0;
+    };
+
+    // The derivatives at `x` on the branches held, or with this surface's on the other side if
+    // `across`.
+    std::vector<double> flow(const double *x, bool across) {
+        std::vector<double> f(n_);
+        if (!across) {
+            model_.compute_derivs(t_, x, f.data());
+            return f;
+        }
+        std::vector<double> saved = branches_;
+        for (const HeldRootSlot &sl : root_->slots) {
+            double &bv = branches_[static_cast<std::size_t>(sl.slot)];
+            bv = (sl.holds == HeldHolds::Sgn) ? (bv > 0.0 ? -1.0 : 1.0) : (bv != 0.0 ? 0.0 : 1.0);
+        }
+        model_.set_branch_values(branches_);
+        bool rhs_changed = false;
+        held_update_dependents(model_, roots_, branches_, t_, x, rhs_changed);
+        model_.compute_derivs(t_, x, f.data());
+        branches_ = std::move(saved);
+        model_.set_branch_values(branches_);
+        return f;
+    }
+
+    // The residual's speed on the flow `f`.
+    double speed_of(const std::vector<double> &f, double gt) const {
+        double speed = gt;
+        for (std::size_t k = 0; k < sp_.size(); ++k)
+            speed += gx_[k] * f[static_cast<std::size_t>(sp_[k])];
+        return speed;
+    }
+
+    // Whether its own side's flow, a tenth of the horizon on, carries the state off the surface.
+    bool moves_off_later() {
+        const double t_later = std::min(t_end_, t_ + 0.1 * horizon_);
+        if (!(t_later > t_))
+            return false;
+        std::vector<double> f(n_);
+        model_.compute_derivs(t_later, x_, f.data());
+        std::vector<int> sp;
+        std::vector<double> gx;
+        double speed = 0.0;
+        held_eval_root_grad(model_, roots_, r_, t_later, x_, sp, gx, speed);
+        for (std::size_t k = 0; k < sp.size(); ++k)
+            speed += gx[k] * f[static_cast<std::size_t>(sp[k])];
+        return std::fabs(speed) * horizon_ > band_;
+    }
+
+    // The largest jump of a rate across the surface, of those over the run's tolerance. Each is
+    // read with the state moved onto the surface, and where it is not finite there, where the
+    // state stands, if it is about as large as far again from the surface: a rate with a pole on
+    // the surface differs by the distance, not by a jump.
+    Jump largest_jump() {
+        double norm2 = 0.0;
+        for (const double v : gx_)
+            norm2 += v * v;
+        const double step = norm2 > 0.0 && g_ != 0.0 ? g_ / norm2 : 0.0;
+        std::vector<double> own_on;
+        std::vector<double> far_on;
+        std::vector<double> own_off;
+        std::vector<double> far_off;
+        if (step != 0.0) {
+            const std::vector<double> x_on = moved_by(-step);
+            own_on = flow(x_on.data(), false);
+            far_on = flow(x_on.data(), true);
+            if (!held::all_finite(own_on) || !held::all_finite(far_on)) {
+                const std::vector<double> x_off = moved_by(step);
+                own_off = flow(x_off.data(), false);
+                far_off = flow(x_off.data(), true);
+            }
+        }
+        Jump largest;
+        for (std::size_t i = 0; i < n_; ++i) {
+            const bool on = step != 0.0 && std::isfinite(own_on[i]) && std::isfinite(far_on[i]);
+            const double own = on ? own_on[i] : f_own_[i];
+            const double other = on ? far_on[i] : f_far_[i];
+            if (!std::isfinite(own) || !std::isfinite(other))
+                continue;
+            const double size = std::fabs(own - other);
+            if (!on && !own_off.empty() && std::isfinite(own_off[i]) && std::isfinite(far_off[i]) &&
+                !(std::fabs(std::fabs(own_off[i] - far_off[i]) - size) <= 0.5 * size))
+                continue;
+            const double unit = rtol_ * std::fabs(x_[i]) + (atol_v_.empty() ? atol_ : atol_v_[i]);
+            if (size * horizon_ > unit && size > largest.size)
+                largest = {static_cast<int>(i), size};
+        }
+        return largest;
+    }
+
+    std::vector<double> moved_by(double step) const {
+        std::vector<double> x(x_, x_ + n_);
+        for (std::size_t k = 0; k < sp_.size(); ++k)
+            x[static_cast<std::size_t>(sp_[k])] += step * gx_[k];
+        return x;
+    }
+
+    NetworkModel &model_;
+    const HeldRootRuntime *roots_;
+    std::vector<double> &branches_;
+    const double rtol_;
+    const double atol_;
+    const std::vector<double> &atol_v_;
+    const double t_;
+    const double t_end_;
+    const double horizon_;
+    const double *x_;
+    const std::size_t n_;
+    // The surface taken up: its residual and gradient at the state, and the residual's band.
+    int r_ = 0;
+    const HeldRoot *root_ = nullptr;
+    double g_ = 0.0;
+    double gt_ = 0.0;
+    double band_ = 0.0;
+    std::vector<int> sp_;
+    std::vector<double> gx_;
+    std::vector<double> f_own_;
+    std::vector<double> f_far_;
+};
+
+} // namespace
+
 void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,
@@ -532,185 +766,10 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
     const std::size_t nr = roots->plan->roots.size();
     if (rest_arrived.size() != nr)
         rest_arrived.assign(nr, 0);
-    const double horizon = t_end - t_prev;
-    const int n = model.n_species();
-    std::vector<int> sp;
-    std::vector<double> gx;
-    double gt = 0.0;
-    std::vector<double> f_cur(static_cast<std::size_t>(n));
-    std::vector<double> f_other(static_cast<std::size_t>(n));
-    std::vector<double> f_later(static_cast<std::size_t>(n));
-
-    for (std::size_t r = 0; r < nr; ++r) {
-        const HeldRoot &root = roots->plan->roots[r];
-        if (!root.reads_state || !root.has_jump || root.surface_kind != HeldSurfaceKind::Zero)
-            continue;
-        const double g = held_eval_root(model, roots, static_cast<int>(r), t, x);
-        if (!std::isfinite(g))
-            continue;
-        if (rest_arrived[r] == 0 && g == 0.0)
-            continue; // parked on surface since start, never left
-        held_eval_root_grad(model, roots, static_cast<int>(r), t, x, sp, gx, gt);
-        if (sp.empty())
-            continue;
-        double sum_sq = 0.0;
-        for (std::size_t k = 0; k < sp.size(); ++k) {
-            const int j = sp[k];
-            const double atj = atol_v.empty() ? atol : atol_v[static_cast<std::size_t>(j)];
-            const double unit = rtol * std::fabs(x[j]) + atj;
-            const double c = std::fabs(gx[k]) * unit;
-            sum_sq += c * c;
-        }
-        const double band =
-            held::kHeldRestBand * std::sqrt(static_cast<double>(sp.size())) * std::sqrt(sum_sq);
-        if (!(band > 0.0) || !std::isfinite(band))
-            continue;
-        if (std::fabs(g) > band) {
-            rest_arrived[r] = 1;
-            continue;
-        }
-        if (rest_arrived[r] == 0 || !(horizon > 0.0))
-            continue;
-        if (!from_root && g == 0.0)
-            continue; // parked exactly on surface (G9), not rest
-
-        model.compute_derivs(t, x, f_cur.data());
-        auto gdot_of = [&](const std::vector<double> &fv, double gt_val) {
-            double d = gt_val;
-            for (std::size_t k = 0; k < sp.size(); ++k)
-                d += gx[k] * fv[static_cast<std::size_t>(sp[k])];
-            return d;
-        };
-        const double gdot_cur = gdot_of(f_cur, gt);
-        // A state its own side carries off the surface did not get there by that
-        // side's flow: rounding put it there, however fast the flow is.
-        const int side = held_branch_side(root, branches);
-        const bool put_there = from_root && side * g <= 0.0 && side * gdot_cur > 0.0;
-        if (!put_there && std::fabs(gdot_cur) * horizon > band)
-            continue;
-
-        auto flip_root_slots = [&]() {
-            for (const HeldRootSlot &sl : root.slots) {
-                double &bv = branches[static_cast<std::size_t>(sl.slot)];
-                bv = (sl.holds == HeldHolds::Sgn) ? (bv > 0.0 ? -1.0 : 1.0)
-                                                  : (bv != 0.0 ? 0.0 : 1.0);
-            }
-        };
-        std::vector<double> saved = branches;
-        flip_root_slots();
-        model.set_branch_values(branches);
-        bool dummy_rhs = false;
-        held_update_dependents(model, roots, branches, t, x, dummy_rhs);
-        model.compute_derivs(t, x, f_other.data());
-        branches = std::move(saved);
-        model.set_branch_values(branches);
-
-        const double gdot_other = gdot_of(f_other, gt);
-        if (held_side_is_settled(side, gdot_cur, gdot_other, gt, band, horizon))
-            continue;
-
-        const double t_ahead = std::min(t_end, t + 0.1 * horizon);
-        if (t_ahead > t && !put_there) {
-            model.compute_derivs(t_ahead, x, f_later.data());
-            std::vector<int> sp2;
-            std::vector<double> gx2;
-            double gt2 = 0.0;
-            held_eval_root_grad(model, roots, static_cast<int>(r), t_ahead, x, sp2, gx2, gt2);
-            double gdot_ahead = gt2;
-            for (std::size_t k = 0; k < sp2.size(); ++k)
-                gdot_ahead += gx2[k] * f_later[static_cast<std::size_t>(sp2[k])];
-            if (std::fabs(gdot_ahead) * horizon > band)
-                continue;
-        }
-
-        std::vector<double> f_on_cur = f_cur;
-        std::vector<double> f_on_other = f_other;
-        std::vector<double> f_2x_cur;
-        std::vector<double> f_2x_other;
-        std::vector<char> projected_ok(static_cast<std::size_t>(n), 0);
-        double norm2 = 0.0;
-        for (double v : gx)
-            norm2 += v * v;
-        if (norm2 > 0.0 && g != 0.0) {
-            const double step = g / norm2;
-            std::vector<double> x_on(x, x + n);
-            for (std::size_t k = 0; k < sp.size(); ++k)
-                x_on[static_cast<std::size_t>(sp[k])] -= step * gx[k];
-            std::vector<double> fc_on(static_cast<std::size_t>(n));
-            std::vector<double> fo_on(static_cast<std::size_t>(n));
-            model.compute_derivs(t, x_on.data(), fc_on.data());
-            std::vector<double> saved2 = branches;
-            flip_root_slots();
-            model.set_branch_values(branches);
-            bool dummy2 = false;
-            held_update_dependents(model, roots, branches, t, x_on.data(), dummy2);
-            model.compute_derivs(t, x_on.data(), fo_on.data());
-            branches = std::move(saved2);
-            model.set_branch_values(branches);
-            bool any_nonfinite_on = false;
-            for (int i = 0; i < n; ++i) {
-                const auto ui = static_cast<std::size_t>(i);
-                if (std::isfinite(fc_on[ui]) && std::isfinite(fo_on[ui])) {
-                    f_on_cur[ui] = fc_on[ui];
-                    f_on_other[ui] = fo_on[ui];
-                    projected_ok[ui] = 1;
-                } else {
-                    any_nonfinite_on = true;
-                }
-            }
-            if (any_nonfinite_on) {
-                std::vector<double> x_2x(x, x + n);
-                for (std::size_t k = 0; k < sp.size(); ++k)
-                    x_2x[static_cast<std::size_t>(sp[k])] += step * gx[k];
-                f_2x_cur.resize(static_cast<std::size_t>(n));
-                f_2x_other.resize(static_cast<std::size_t>(n));
-                model.compute_derivs(t, x_2x.data(), f_2x_cur.data());
-                std::vector<double> saved3 = branches;
-                flip_root_slots();
-                model.set_branch_values(branches);
-                bool dummy3 = false;
-                held_update_dependents(model, roots, branches, t, x_2x.data(), dummy3);
-                model.compute_derivs(t, x_2x.data(), f_2x_other.data());
-                branches = std::move(saved3);
-                model.set_branch_values(branches);
-            }
-        }
-        int jump_sp = -1;
-        double jump_size = 0.0;
-        for (int i = 0; i < n; ++i) {
-            const auto ui = static_cast<std::size_t>(i);
-            if (!std::isfinite(f_on_cur[ui]) || !std::isfinite(f_on_other[ui]))
-                continue;
-            const double df = std::fabs(f_on_cur[ui] - f_on_other[ui]);
-            if (!projected_ok[ui] && !f_2x_cur.empty() && std::isfinite(f_2x_cur[ui]) &&
-                std::isfinite(f_2x_other[ui])) {
-                const double df_2x = std::fabs(f_2x_cur[ui] - f_2x_other[ui]);
-                if (!(std::fabs(df_2x - df) <= 0.5 * df))
-                    continue;
-            }
-            const double ati = atol_v.empty() ? atol : atol_v[ui];
-            const double unit = rtol * std::fabs(x[i]) + ati;
-            if (df * horizon > unit && df > jump_size) {
-                jump_sp = i;
-                jump_size = df;
-            }
-        }
-        if (jump_sp < 0)
-            continue;
-
-        std::ostringstream msg;
-        msg << std::setprecision(17) << "At t=" << t
-            << " the state has come to rest on the surface of a state-dependent "
-            << "rate-law switch (residual '" << root.residual_expr << "' = " << g << ", within the "
-            << band
-            << " the run's tolerances leave it): neither side's flow carries it onto the "
-               "surface by more than that before t="
-            << t_end << ", and across the surface the rate law jumps by " << jump_size << " in d"
-            << model.species_names()[static_cast<std::size_t>(jump_sp)]
-            << "/dt. Which branch the run reads from here is set by rounding, not by the "
-               "model, so bngsim refuses rather than return either.";
-        throw std::runtime_error(msg.str());
-    }
+    RestOnSurface rest(model, roots, branches, rtol, atol, atol_v, t, t_prev, t_end, x);
+    for (std::size_t r = 0; r < nr; ++r)
+        if (rest.take(r, rest_arrived[r], from_root) && !rest.a_flow_settles_it(from_root))
+            rest.refuse_a_jump();
 }
 
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
@@ -772,131 +831,162 @@ double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, 
     return target;
 }
 
-// Compiles a HeldPlan's rooted surfaces, dependents, refusals, and flow scales
-// using Impl's cached ExprTk expression table, validating all indices upfront.
-HeldRootRuntime CvodeSimulator::Impl::compile_held_roots(const HeldPlan &plan) {
-    const int n_sp = model.n_species();
-    const int n_br = static_cast<int>(plan.branches.size());
-    auto check_slot = [&](int slot, const char *where) {
-        if (slot < 0 || slot >= n_br)
-            throw std::invalid_argument(std::string("run_held: ") + where + " slot " +
-                                        std::to_string(slot) + " is out of range [0, " +
-                                        std::to_string(n_br) + ")");
-    };
-    auto check_species = [&](int sp, const char *where) {
-        if (sp < 0 || sp >= n_sp)
-            throw std::invalid_argument(std::string("run_held: ") + where + " species " +
-                                        std::to_string(sp) + " is out of range [0, " +
-                                        std::to_string(n_sp) + ")");
-    };
+namespace {
 
-    HeldRootRuntime rt;
-    rt.plan = &plan;
-    rt.roots.reserve(plan.roots.size());
-    for (std::size_t r = 0; r < plan.roots.size(); ++r) {
-        const HeldRoot &root = plan.roots[r];
+// Compiles the expressions of a plan's surfaces, dependents, refusals and flow scales, and
+// checks every index the plan names before a run reads it.
+class RootCompiler {
+  public:
+    RootCompiler(const HeldPlan &plan, const NetworkModel &model,
+                 std::function<int(const std::string &)> compile)
+        : plan_(plan), model_(model), compile_(std::move(compile)) {}
+
+    HeldRootRuntime compiled() {
+        rt_.plan = &plan_;
+        rt_.roots.reserve(plan_.roots.size());
+        for (std::size_t r = 0; r < plan_.roots.size(); ++r)
+            add_surface(static_cast<int>(r), plan_.roots[r]);
+        rt_.event_roots.reserve(plan_.event_roots.size());
+        for (std::size_t k = 0; k < plan_.event_roots.size(); ++k)
+            add_event_root(static_cast<int>(k), plan_.event_roots[k]);
+        add_what_is_read_at_a_flip();
+        return std::move(rt_);
+    }
+
+  private:
+    void add_surface(int r, const HeldRoot &root) {
         if (root.slots.empty())
             throw std::invalid_argument("run_held: HeldRoot " + std::to_string(r) +
                                         " has no slots");
         HeldRootRuntime::RootEntry re;
-        re.residual_id = compile_held_expr(root.residual_expr);
-        re.gt_id =
-            (!root.gt_expr.empty() && root.gt_expr != "0") ? compile_held_expr(root.gt_expr) : -1;
-        re.gx_ids.reserve(root.gx.size());
-        for (const HeldPartial &gp : root.gx) {
-            check_species(gp.species, "HeldRoot.gx");
-            re.gx_ids.push_back(compile_held_expr(gp.expr));
-        }
-        re.gp_ids.reserve(root.gp.size());
-        for (const HeldParamPartial &pp : root.gp) {
-            if (pp.column < 0)
-                throw std::invalid_argument("run_held: HeldRoot.gp column " +
-                                            std::to_string(pp.column) + " is negative");
-            re.gp_ids.push_back(compile_held_expr(pp.expr));
-        }
+        re.residual_id = compile_(root.residual_expr);
+        re.gt_id = time_partial(root.gt_expr);
+        re.gx_ids = state_partials(root.gx, "HeldRoot.gx");
+        re.gp_ids = column_partials(root.gp, "HeldRoot.gp");
         re.roundn_scale_ids.reserve(root.slots.size());
         for (const HeldRootSlot &sl : root.slots) {
             check_slot(sl.slot, "HeldRootSlot");
             for (int sp : sl.affects)
                 check_species(sp, "HeldRootSlot.affects");
             re.roundn_scale_ids.push_back(
-                sl.roundn_scale_expr.empty() ? -1 : compile_held_expr(sl.roundn_scale_expr));
+                sl.roundn_scale_expr.empty() ? -1 : compile_(sl.roundn_scale_expr));
         }
-        re.cvode_offset = rt.n_cvode_roots;
+        re.cvode_offset = rt_.n_cvode_roots;
         re.n_cvode_slots = (root.surface_kind == HeldSurfaceKind::Zero) ? 1 : 2;
-        rt.n_cvode_roots += re.n_cvode_slots;
         if (re.n_cvode_slots == 1) {
-            rt.slot_to_surface.push_back(static_cast<int>(r));
-            rt.slot_to_boundary.push_back(0);
-            rt.slot_to_event_idx.push_back(-1);
-            rt.slot_to_event_root.push_back(-1);
+            add_root_function(r, 0, -1, -1);
         } else {
-            rt.slot_to_surface.push_back(static_cast<int>(r));
-            rt.slot_to_boundary.push_back(-1);
-            rt.slot_to_event_idx.push_back(-1);
-            rt.slot_to_event_root.push_back(-1);
-            rt.slot_to_surface.push_back(static_cast<int>(r));
-            rt.slot_to_boundary.push_back(+1);
-            rt.slot_to_event_idx.push_back(-1);
-            rt.slot_to_event_root.push_back(-1);
+            add_root_function(r, -1, -1, -1);
+            add_root_function(r, +1, -1, -1);
         }
         if (root.reads_functions)
-            rt.any_reads_functions = true;
-        rt.roots.push_back(std::move(re));
+            rt_.any_reads_functions = true;
+        rt_.roots.push_back(std::move(re));
     }
-    const int n_ev = model.n_events();
-    rt.event_roots.reserve(plan.event_roots.size());
-    for (std::size_t k = 0; k < plan.event_roots.size(); ++k) {
-        const HeldEventRoot &her = plan.event_roots[k];
-        if (her.event_idx < 0 || her.event_idx >= n_ev)
+
+    void add_event_root(int k, const HeldEventRoot &root) {
+        if (root.event_idx < 0 || root.event_idx >= model_.n_events())
             throw std::invalid_argument("run_held: HeldEventRoot event_idx " +
-                                        std::to_string(her.event_idx) + " is out of range [0, " +
-                                        std::to_string(n_ev) + ")");
+                                        std::to_string(root.event_idx) + " is out of range [0, " +
+                                        std::to_string(model_.n_events()) + ")");
         HeldRootRuntime::EventRootEntry er;
-        er.event_idx = her.event_idx;
-        er.has_residual = !her.residual_expr.empty();
-        er.is_equality = her.is_equality;
+        er.event_idx = root.event_idx;
+        er.has_residual = !root.residual_expr.empty();
+        er.is_equality = root.is_equality;
         if (er.has_residual)
-            er.residual_id = compile_held_expr(her.residual_expr);
-        er.gt_id =
-            (!her.gt_expr.empty() && her.gt_expr != "0") ? compile_held_expr(her.gt_expr) : -1;
-        er.gx_ids.reserve(her.gx.size());
-        for (const HeldPartial &gp : her.gx) {
-            check_species(gp.species, "HeldEventRoot.gx");
-            er.gx_ids.push_back(compile_held_expr(gp.expr));
+            er.residual_id = compile_(root.residual_expr);
+        er.gt_id = time_partial(root.gt_expr);
+        er.gx_ids = state_partials(root.gx, "HeldEventRoot.gx");
+        er.gp_ids = column_partials(root.gp, "HeldEventRoot.gp");
+        er.cvode_slot = rt_.n_cvode_roots;
+        add_root_function(-1, 0, root.event_idx, k);
+        if (model_.n_functions() > 0)
+            rt_.any_reads_functions = true;
+        rt_.event_roots.push_back(std::move(er));
+    }
+
+    void add_what_is_read_at_a_flip() {
+        rt_.dep_probe_ids.reserve(plan_.dependents.size());
+        for (const HeldDependent &dep : plan_.dependents) {
+            check_slot(dep.slot, "HeldDependent");
+            rt_.dep_probe_ids.push_back(compile_(dep.probe_expr));
         }
-        er.gp_ids.reserve(her.gp.size());
-        for (const HeldParamPartial &pp : her.gp) {
-            if (pp.column < 0)
-                throw std::invalid_argument("run_held: HeldEventRoot.gp column " +
-                                            std::to_string(pp.column) + " is negative");
-            er.gp_ids.push_back(compile_held_expr(pp.expr));
+        rt_.refusal_residual_ids.reserve(plan_.refusals.size());
+        for (const HeldRefusal &ref : plan_.refusals) {
+            check_slot(ref.slot, "HeldRefusal");
+            rt_.refusal_residual_ids.push_back(compile_(ref.residual_expr));
         }
-        er.cvode_slot = rt.n_cvode_roots++;
-        rt.slot_to_surface.push_back(-1);
-        rt.slot_to_boundary.push_back(0);
-        rt.slot_to_event_idx.push_back(her.event_idx);
-        rt.slot_to_event_root.push_back(static_cast<int>(k));
-        if (model.n_functions() > 0)
-            rt.any_reads_functions = true;
-        rt.event_roots.push_back(std::move(er));
+        rt_.flow_scales.reserve(plan_.flow_scales.size());
+        for (const HeldPartial &fs : plan_.flow_scales) {
+            check_species(fs.species, "HeldPlan.flow_scales");
+            rt_.flow_scales.push_back({fs.species, compile_(fs.expr)});
+        }
     }
-    rt.dep_probe_ids.reserve(plan.dependents.size());
-    for (const HeldDependent &dep : plan.dependents) {
-        check_slot(dep.slot, "HeldDependent");
-        rt.dep_probe_ids.push_back(compile_held_expr(dep.probe_expr));
+
+    // One function CVODE watches: a surface's (or one end of its cell), or an event's.
+    void add_root_function(int surface, int boundary, int event_idx, int event_root) {
+        ++rt_.n_cvode_roots;
+        rt_.slot_to_surface.push_back(surface);
+        rt_.slot_to_boundary.push_back(boundary);
+        rt_.slot_to_event_idx.push_back(event_idx);
+        rt_.slot_to_event_root.push_back(event_root);
     }
-    rt.refusal_residual_ids.reserve(plan.refusals.size());
-    for (const HeldRefusal &ref : plan.refusals) {
-        check_slot(ref.slot, "HeldRefusal");
-        rt.refusal_residual_ids.push_back(compile_held_expr(ref.residual_expr));
+
+    int time_partial(const std::string &expr) {
+        return (!expr.empty() && expr != "0") ? compile_(expr) : -1;
     }
-    rt.flow_scales.reserve(plan.flow_scales.size());
-    for (const HeldPartial &fs : plan.flow_scales) {
-        check_species(fs.species, "HeldPlan.flow_scales");
-        rt.flow_scales.push_back({fs.species, compile_held_expr(fs.expr)});
+
+    std::vector<int> state_partials(const std::vector<HeldPartial> &partials, const char *where) {
+        std::vector<int> ids;
+        ids.reserve(partials.size());
+        for (const HeldPartial &p : partials) {
+            check_species(p.species, where);
+            ids.push_back(compile_(p.expr));
+        }
+        return ids;
     }
-    return rt;
+
+    std::vector<int> column_partials(const std::vector<HeldParamPartial> &partials,
+                                     const char *where) {
+        std::vector<int> ids;
+        ids.reserve(partials.size());
+        for (const HeldParamPartial &p : partials) {
+            if (p.column < 0)
+                throw std::invalid_argument(std::string("run_held: ") + where + " column " +
+                                            std::to_string(p.column) + " is negative");
+            ids.push_back(compile_(p.expr));
+        }
+        return ids;
+    }
+
+    void check_slot(int slot, const char *where) const {
+        check_index(slot, static_cast<int>(plan_.branches.size()), "slot", where);
+    }
+
+    void check_species(int species, const char *where) const {
+        check_index(species, model_.n_species(), "species", where);
+    }
+
+    static void check_index(int i, int n, const char *what, const char *where) {
+        if (i < 0 || i >= n)
+            throw std::invalid_argument(std::string("run_held: ") + where + " " + what + " " +
+                                        std::to_string(i) + " is out of range [0, " +
+                                        std::to_string(n) + ")");
+    }
+
+    const HeldPlan &plan_;
+    const NetworkModel &model_;
+    std::function<int(const std::string &)> compile_;
+    HeldRootRuntime rt_;
+};
+
+} // namespace
+
+// The plan's surfaces with their expressions compiled in Impl's cached expression table.
+HeldRootRuntime CvodeSimulator::Impl::compile_held_roots(const HeldPlan &plan) {
+    return RootCompiler(plan, model,
+                        [this](const std::string &text) { return compile_held_expr(text); })
+        .compiled();
 }
 
 } // namespace bngsim

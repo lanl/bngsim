@@ -892,6 +892,8 @@ set(BNGSIM_SOURCES
     src/held_schedule.cpp
     src/held_turns.cpp
     src/held_settle.cpp
+    src/held_classify.cpp
+    src/held_surfaces.cpp
     src/held_column_jump.cpp
     src/held_followers.cpp
     src/held_replay.cpp
@@ -901,6 +903,15 @@ set(BNGSIM_SOURCES
     src/held_columns.cpp
     src/held_screen.cpp
     src/held_host.cpp
+    src/held_events.cpp
+    src/held_firing.cpp
+    src/held_size_jumps.cpp
+    src/held_strict_twins.cpp
+    src/held_crossing_sides.cpp
+    src/held_repeat_guard.cpp
+    src/held_pending_events.cpp
+    src/held_triggers.cpp
+    src/held_event_start.cpp
     src/held_columns_host.cpp
     src/value_difference.cpp
     src/ssa_simulator.cpp

@@ -276,10 +276,9 @@ class Host {
     // Earliest pending delayed event execution time (+inf if none).
     virtual double next_pending_event_time() const = 0;
 
-    // Notifies the event runtime after the integrator advanced (t_prev -> t_now)
-    // so scheduled touch triggers can record falling edges between stops and
-    // dormant clamp events can re-arm at output rows (GH #95).
-    virtual void on_event_advance(double t_prev, double t_now, const double *x, bool at_output) = 0;
+    // Tells the events that the run has come to (t, x): a trigger true at one time only falls once
+    // it is past, and at an output row an event that sleeps may wake (GH #95).
+    virtual void on_event_advance(double t, const double *x, bool at_output) = 0;
 
     // Whether each event's trigger holds at (t, x) on the branches set, for those that read the
     // state; false for the others.

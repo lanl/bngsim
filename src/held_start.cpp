@@ -35,14 +35,14 @@ void Loop::settle_at_start() {
     }
     if (!has_roots)
         return;
-    bool rhs_ch = false;
-    bool root_ch = false;
     RootSettleInfo info;
-    settle_roots(integ, host, plan, t0, integ.state(), {}, rhs_ch, root_ch, start_lim,
-                 has_start_lim, /*allow_second_order_cascade=*/false, nc > 0 ? &info : nullptr);
+    SettledRoots got = settle_roots(integ, host, plan, t0, integ.state(), {},
+                                    /*second_order=*/false, nc > 0 ? &info : nullptr);
+    has_start_lim = got.has_limit;
+    start_lim = std::move(got.limit);
     if (nc > 0)
         refuse_columns_off_surfaces(t0, info.surfaces, integ.sensitivities());
-    if (rhs_ch || root_ch || dep_rhs)
+    if (got.rhs || got.roots || dep_rhs)
         restart_at_start(integ.sensitivities());
     else if (has_start_lim)
         integ.set_restart_limit(t0, integ.state(), start_lim.data());

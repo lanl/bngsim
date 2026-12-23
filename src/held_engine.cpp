@@ -100,7 +100,7 @@ void Loop::go_by_crossings(double tout) {
     while (!go_on(tout)) {
     }
     if (has_events)
-        host.on_event_advance(t_prev_row, tout, integ.state(), /*at_output=*/true);
+        host.on_event_advance(tout, integ.state(), /*at_output=*/true);
     host.check_rest(tout, t_prev_row, t_last, integ.state(), false);
     t_prev_row = tout;
 }
@@ -118,10 +118,9 @@ bool Loop::go_on(double tout) {
         if (target == tout || target != just_after(integ.time()))
             host.in_band(integ.time(), target, integ.state());
     } else {
-        const double from = integ.time();
         found = integ.advance(tout, next_stop);
         if (has_events)
-            host.on_event_advance(from, integ.time(), integ.state(), /*at_output=*/false);
+            host.on_event_advance(integ.time(), integ.state(), /*at_output=*/false);
     }
     const bool at_root = found.outcome == AdvanceOutcome::Root;
     const double t = at_root ? integ.time() : target;

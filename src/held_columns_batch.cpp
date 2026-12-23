@@ -122,10 +122,15 @@ void ColumnsBatch::flip_scheduled() {
 }
 
 void ColumnsBatch::settle() {
-    if (loop.has_roots && (scheduled || !switch_hits.empty()))
-        settle_roots(integ, host, plan, at.t, integ.state(), switch_hits, root_rhs, cells, lim,
-                     has_lim, /*allow_second_order_cascade=*/true, &settled,
-                     u_arrived.empty() ? nullptr : &u_arrived);
+    if (!loop.has_roots || (!scheduled && switch_hits.empty()))
+        return;
+    SettledRoots got =
+        settle_roots(integ, host, plan, at.t, integ.state(), switch_hits, /*second_order=*/true,
+                     &settled, u_arrived.empty() ? nullptr : &u_arrived);
+    root_rhs = got.rhs;
+    cells = got.roots;
+    has_lim = got.has_limit;
+    lim = std::move(got.limit);
 }
 
 void ColumnsBatch::check_coupled_crossings() {
