@@ -725,7 +725,12 @@ What each failure usually means:
   `ss.concentrations`, `ss.residual` and `ss.sensitivity` are then those of
   the stepped state. A small species is solved to its own steady value this
   way. A stepped root must agree, within 1%, with where the hold run ends. A
-  column that is essentially 0 (under `1e-5/|p|`) is returned as 0.
+  column that is essentially 0 (under `1e-5/|p|`) is returned as 0. If the state
+  stays and a column moves, the error is rounding in the solve, which can swamp
+  the entry of a species at trace level (1e-20 beside others at 30). The columns
+  are then refined at the solver's own state, and `sens_root_newton_steps` is 0.
+  A trace member of a conserved pool is solved for by its own equation, not from
+  the pool's total, whatever the order the species are read in.
 - **Hold shift or growth rate:** a run leaves the state. It may be the middle
   root of a switch, the fixed point inside a limit cycle, or a state that a
   species at 0 would grow from (an invader the model does not start
