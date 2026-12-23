@@ -167,6 +167,7 @@ _PLAIN = {
         "gt_expr",
         "gx",
         "has_residual",
+        "has_steps",
         "reads_state",
         "reads_functions",
         "grad_complete",
@@ -1082,6 +1083,7 @@ class _Events:
         root.reads_state = self._reads_state(trigger, switches)
         root.is_equality = False
         root.has_residual = residual is not None
+        root.has_steps = any(s.kind == "jump" and s.path for s in switches)
         root.reads_functions = True
         root.grad_complete = False
         if residual is None:

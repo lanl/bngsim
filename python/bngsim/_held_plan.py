@@ -176,6 +176,12 @@ def _crossing_tau(c, columns: Sequence[str], n_ic: int, start) -> tuple[float, .
     return tuple(tau)
 
 
+def _move_alike(a: float, b: float) -> bool:
+    """Whether two crossings move alike in a column, to the rounding of their τ: that of
+    `floor(P) >= 6` at 6 and that of `P >= 6` are one number, worked out in two ways."""
+    return _same(a, b) or math.isclose(a, b, rel_tol=1e-12)
+
+
 def _tau(found: Sequence[tuple[float, ...]] | None) -> list[float]:
     """A flip's τ from the τ of the jumps found at its instant, one tuple a
     crossing (:func:`_crossing_tau`): empty where no column moves it.
@@ -189,7 +195,8 @@ def _tau(found: Sequence[tuple[float, ...]] | None) -> list[float]:
         return []
     first, rest = found[0], found[1:]
     tau = [
-        a if all(_same(a, other[j]) for other in rest) else math.nan for j, a in enumerate(first)
+        a if all(_move_alike(a, other[j]) for other in rest) else math.nan
+        for j, a in enumerate(first)
     ]
     if all(v == 0.0 for v in tau):
         return []
@@ -957,6 +964,11 @@ class Planner:
             b = self.line_beyond[ei]
         elif self._ends_soon(t):
             b = self._after_end([ei], lines=True)[ei]
+        if b is not None and ei in self.standing and self._just_taken(t) and self._just_taken(b):
+            # Two parts of the trigger turn at the crossing just taken, a rounding apart (`floor(P)
+            # >= 6` turns with `P >= 6`). Read between them it can be false, and it would rise
+            # again at the second and fire twice.
+            return True
         inside = _inside(t, self.t_end if b is None else b)
         if inside:
             return self._holds_on(ei, inside)

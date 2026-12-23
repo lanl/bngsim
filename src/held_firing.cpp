@@ -484,7 +484,7 @@ void Firing::read_again_after(int fired) {
         if (triggers_.read_later_than(ei, t_))
             continue;
         triggers_.let_go_if_moved(ei, t_);
-        run_.sides.let_go_if_moved(ei, residuals_);
+        run_.sides.let_go_if_moved(ei, residuals_, reads_what_was_written(ei));
         const bool was = holds_[ui];
         const bool now = reads_after(ei, fired);
         const bool rescaled_by_it = m_.resizes(ei) && run_.jumps.follows(fired, ei);

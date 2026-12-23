@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace bngsim::held {
@@ -92,6 +93,7 @@ class ColumnsBatch {
     // The τ of event `ei`, fired here.
     const std::vector<double> &tau_of_event(int ei);
     std::vector<double> find_tau_of_event(int ei);
+    void take_worked_out(std::vector<double> &found) const;
     void differentiate_fires();
     void read_flows_after_fires();
     void list_slots_moved();
@@ -146,6 +148,7 @@ class ColumnsBatch {
 
     // The events.
     std::map<int, HeldEventRootTau> event_crossings;
+    std::set<int> searched; // the events whose crossing was searched for (HeldEventRootTau)
     double event_sigma_t = 0.0;
     std::vector<Flips> crossings_ahead;
     std::vector<int> fired;

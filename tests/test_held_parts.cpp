@@ -1,0 +1,521 @@
+// bngsim/tests/test_held_parts.cpp: the parts of the held engine that need no model
+// (docs/development/held-engine.md): the search for when a trigger turns, whether the order of
+// two crossings matters, and the stops of a run.
+//
+// Each expected value is worked out by hand from the small case beside it. What the parts do
+// together, in a run, is what python/tests/test_held_*.py checks.
+
+#include "held_order.hpp"
+#include "held_schedule.hpp"
+#include "held_turn_search.hpp"
+#include "held_turns.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+using namespace bngsim;
+using namespace bngsim::held;
+using Vec = std::vector<double>;
+
+static int tests_run = 0;
+static int tests_passed = 0;
+static const double kNaN = std::numeric_limits<double>::quiet_NaN();
+static const double kInf = std::numeric_limits<double>::infinity();
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cout << "    CHECK failed: " #cond " (line " << __LINE__ << ")\n";                \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+#define CHECK_REFUSED(expr)                                                                        \
+    do {                                                                                           \
+        bool refused = false;                                                                      \
+        try {                                                                                      \
+            (void)(expr);                                                                          \
+        } catch (const std::invalid_argument &) {                                                  \
+            refused = true;                                                                        \
+        }                                                                                          \
+        if (!refused) {                                                                            \
+            std::cout << "    CHECK_REFUSED failed: " #expr " (line " << __LINE__ << ")\n";        \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+#define RUN_TEST(func)                                                                             \
+    do {                                                                                           \
+        ++tests_run;                                                                               \
+        std::cout << "  " << #func << "... " << std::flush;                                        \
+        int rc = 1;                                                                                \
+        try {                                                                                      \
+            rc = func();                                                                           \
+        } catch (const std::exception &e) {                                                        \
+            std::cout << "threw: " << e.what() << " ";                                             \
+        }                                                                                          \
+        if (rc == 0) {                                                                             \
+            ++tests_passed;                                                                        \
+            std::cout << "OK" << std::endl;                                                        \
+        } else {                                                                                   \
+            std::cout << "FAILED" << std::endl;                                                    \
+        }                                                                                          \
+    } while (0)
+
+static bool near(double got, double want, double rtol) {
+    return std::fabs(got - want) <= rtol * std::fabs(want);
+}
+
+// ── A host and an integrator that are only asked what a test gives them ──────────────────────
+
+[[noreturn]] static void not_asked() { throw std::logic_error("not asked in this test"); }
+
+// Holds the slots, and takes two times within 1e-9 of each other as one instant.
+class SlotsHost : public Host {
+  public:
+    explicit SlotsHost(Vec slots) : slots_(std::move(slots)) {}
+
+    void flip(const std::vector<HeldFlip> &flips) override {
+        for (const HeldFlip &fl : flips)
+            slots_[static_cast<std::size_t>(fl.slot)] = fl.value;
+    }
+    double branch(int slot) const override { return slots_[static_cast<std::size_t>(slot)]; }
+    bool one_instant(double a, double b) const override { return std::fabs(a - b) <= 1e-9; }
+    bool update_dependents(double, const double *, bool &) override { return false; }
+
+    void row_branches(const std::vector<HeldFlip> &) override { not_asked(); }
+    void row(int, double, const double *, const double *) override { not_asked(); }
+    void in_band(double, double, const double *) override { not_asked(); }
+    void require_finite(double, const double *, const double *, const double *) override {
+        not_asked();
+    }
+    void require_finite_before(double, const double *, const double *,
+                               const std::vector<HeldFlip> &) override {
+        not_asked();
+    }
+    void tick() override { not_asked(); }
+    int n_roots() const override { not_asked(); }
+    double eval_root(int, double, const double *) override { not_asked(); }
+    void eval_roots(double, const double *, Vec &) override { not_asked(); }
+    void eval_root_grad(int, double, const double *, std::vector<int> &, Vec &, double &,
+                        bool) override {
+        not_asked();
+    }
+    double eval_roundn_scale(int, int, double, const double *) override { not_asked(); }
+    void sync_root_cells(double, const double *) override { not_asked(); }
+    void check_departing_refusals(double, const double *, const std::vector<RootHit> &) override {
+        not_asked();
+    }
+    void check_departing_instant_refusals(double, const double *, const HeldInstant &) override {
+        not_asked();
+    }
+    void check_rest(double, double, double, const double *, bool) override { not_asked(); }
+    [[noreturn]] void refuse_slide(double, const std::vector<int> &) override { not_asked(); }
+    [[noreturn]] void refuse_branch_not_unique(double, const std::vector<int> &) override {
+        not_asked();
+    }
+    int n_events() const override { not_asked(); }
+    bool init_events_at_start(double, const double *, std::vector<int> &) override { not_asked(); }
+    void finish_events_at_start(double, const double *, bool) override { not_asked(); }
+    double next_pending_event_time() const override { not_asked(); }
+    void on_event_advance(double, const double *, bool) override { not_asked(); }
+    std::vector<char> read_triggers(double, const double *) override { not_asked(); }
+    std::vector<char> triggers_held() const override { not_asked(); }
+    void hold_triggers(std::vector<signed char>) override { not_asked(); }
+    bool fire_events(double, double *, const std::vector<HeldEventStop> &,
+                     const std::vector<RootHit> &, const std::vector<int> &, double, bool,
+                     const std::function<void(int)> &, std::vector<int> &,
+                     std::vector<HeldEventFireInfo> *) override {
+        not_asked();
+    }
+    bool event_moves_schedule(int) const override { not_asked(); }
+    HeldRescheduleResult reschedule(double, double, const double *, const double *,
+                                    const std::vector<int> &, bool) override {
+        not_asked();
+    }
+    void sync_event_roots() override { not_asked(); }
+    void note_event_on_surface(double, const double *, int) override { not_asked(); }
+    ColumnsHost &columns() override { not_asked(); }
+
+  private:
+    Vec slots_;
+};
+
+// One species with two sensitivity columns, whose flow is `flow` of slots 0 and 1.
+class OneFlow : public Integrator {
+  public:
+    using Flow = double (*)(double, double);
+    OneFlow(const Host &host, Flow flow) : host_(host), flow_(flow) {}
+
+    int size() const override { return 1; }
+    int columns() const override { return 2; }
+    bool flows(double, const double *, double *f, const double *, double *) override {
+        f[0] = flow_(host_.branch(0), host_.branch(1));
+        return true;
+    }
+    void parameters_changed() override {}
+
+    double time() const override { not_asked(); }
+    double *state() override { not_asked(); }
+    const double *sensitivities() override { not_asked(); }
+    AdvanceResult advance(double, double) override { not_asked(); }
+    void restart(double, const double *, const double *) override { not_asked(); }
+    bool too_close(double) const override { not_asked(); }
+
+  private:
+    const Host &host_;
+    Flow flow_;
+};
+
+// ── When a trigger turns, and how that moves ─────────────────────────────────────────────────
+
+int test_a_turn_is_found_to_the_clocks_rounding() {
+    const TurnSearch search(2.0, 1e-3);
+    const double at = 1.234e-5;
+    const std::optional<double> found =
+        search.find([&](double, double dt) { return dt >= at; }, 0.0, 0.0);
+    CHECK(found.has_value());
+    CHECK(near(*found, at, 1e-15));
+    return 0;
+}
+
+int test_a_turn_past_the_reach_is_not_found() {
+    const TurnSearch search(2.0, 1e-3);
+    CHECK(!search.find([](double, double dt) { return dt >= 2e-3; }, 0.0, 0.0).has_value());
+    CHECK(!search.find([](double, double) { return true; }, 0.0, 0.0).has_value());
+    return 0;
+}
+
+// `floor(X) >= 3` as X, at 3, rises by 0.7 a time unit. X moved by δ gets there δ/0.7 sooner.
+int test_the_time_of_a_step_moves_with_what_it_steps_on() {
+    const auto holds = [](double by, double dt) { return std::floor(3.0 + by + 0.7 * dt) >= 3.0; };
+    const std::optional<double> speed = TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9);
+    CHECK(speed.has_value());
+    CHECK(near(*speed, -1.0 / 0.7, 1e-9));
+    return 0;
+}
+
+// `piecewise(X, Y > 1, 0) >= 2` as Y, at 1, rises by 0.3 a time unit and X is 5.
+int test_the_time_of_a_jump_over_the_threshold_is_set_by_what_makes_it_jump() {
+    const auto holds = [](double x, double y) { return (y > 1.0 ? x : 0.0) >= 2.0; };
+    const TurnSearch search(1.0, 1.0);
+    const std::optional<double> of_y = search.speed(
+        [&](double by, double dt) { return holds(5.0, 1.0 + by + 0.3 * dt); }, 0.0, 1e-3, 1e-9);
+    CHECK(of_y.has_value());
+    CHECK(near(*of_y, -1.0 / 0.3, 1e-9));
+    const std::optional<double> of_x = search.speed(
+        [&](double by, double dt) { return holds(5.0 + by, 1.0 + 0.3 * dt); }, 0.0, 1e-3, 1e-9);
+    CHECK(of_x.has_value());
+    CHECK(std::fabs(*of_x) < 1e-9);
+    return 0;
+}
+
+// `max(X, Y) >= 3` as both reach 3 together. X moved up gets there sooner, and moved down leaves
+// Y to get there: the time has no derivative.
+int test_a_time_set_by_two_things_at_once_has_no_speed() {
+    const auto holds = [](double by, double dt) {
+        return std::fmax(3.0 + by + dt, 3.0 + dt) >= 3.0;
+    };
+    CHECK(!TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9).has_value());
+    return 0;
+}
+
+// A trigger that holds while floor(X) is odd, as X reaches 3 at a speed of 1. Moved by 2, a
+// whole period, it turns at the same time again, at another of its turns.
+int test_a_trigger_that_repeats_is_not_given_the_speed_of_another_turn() {
+    const auto holds = [](double by, double dt) {
+        return std::fmod(std::floor(3.0 + by + dt), 2.0) == 1.0;
+    };
+    const std::optional<double> speed = TurnSearch(1.0, 0.9).speed(holds, 0.0, 2.0, 1e-9);
+    CHECK(speed.has_value());
+    CHECK(near(*speed, -1.0, 1e-9));
+    return 0;
+}
+
+// ── Whether the order of two crossings matters ───────────────────────────────────────────────
+
+int test_two_speeds_agree_to_within_rounding_only() {
+    CHECK(taus_agree(0.1 + 0.2, 0.3));
+    CHECK(taus_agree(0.0, 0.0));
+    CHECK(!taus_agree(1.0, 1.0 + 1e-12));
+    CHECK(!taus_agree(0.0, 1e-300));
+    CHECK(!taus_agree(kNaN, kNaN));
+    CHECK(!taus_agree(kInf, kInf));
+    CHECK(!taus_agree(kInf, 1.0));
+    return 0;
+}
+
+int test_a_bend_moves_at_the_speed_of_its_crossing() {
+    const HeldFlip jump{0, 1.0, true, {2.0, 0.0, kNaN}, {2.0, 3.0, 4.0}};
+    const HeldFlip bend{1, 1.0, true, {}, {5.0, 0.0, 0.0}};
+    CHECK(rate_of(jump, 0) == 2.0);
+    CHECK(rate_of(jump, 1) == 3.0);
+    CHECK(std::isnan(rate_of(jump, 2))); // no derivative there, whatever `moves` says
+    CHECK(tau_of(bend, 0) == 0.0);
+    CHECK(rate_of(bend, 0) == 5.0);
+    CHECK(rate_of(HeldFlip{2, 1.0, true, {}, {}}, 0) == 0.0);
+    return 0;
+}
+
+int test_crossings_that_move_alike_are_one_group() {
+    const Vec rates = {0.3, 1.0, 0.1 + 0.2, 1.0};
+    const std::vector<RateGroup> groups =
+        grouped({0, 1, 2, 3}, [&](std::size_t k) { return rates[k]; });
+    CHECK(groups.size() == 2);
+    CHECK((groups[0].members == std::vector<std::size_t>{0, 2}));
+    CHECK((groups[1].members == std::vector<std::size_t>{1, 3}));
+    return 0;
+}
+
+int test_changes_that_add_commute_and_those_that_multiply_do_not() {
+    CHECK((CornerFlows{{1.0}, {3.0}, {5.0}, {7.0}}.commute()));
+    CHECK((CornerFlows{{0.1}, {0.3}, {0.4}, {0.6}}.commute())); // but for rounding
+    CHECK(!(CornerFlows{{1.0}, {2.0}, {3.0}, {6.0}}.commute()));
+    CHECK(!(CornerFlows{{1.0, 1.0}, {3.0, 2.0}, {5.0, 3.0}, {7.0, 6.0}}.commute()));
+    CHECK(!(CornerFlows{{kInf}, {1.0}, {1.0}, {1.0}}.commute()));
+    CHECK(flows_agree({1.0, 0.1 + 0.2}, {1.0, 0.3}));
+    CHECK(!flows_agree({1.0, 2.0}, {1.0, 2.1}));
+    return 0;
+}
+
+// Slot 0 goes from 1 to 2 and slot 1 from 1 to 3. Column 0 moves the two alike, column 1 apart.
+static Flips flip_of(int slot, double value, Vec tau) {
+    Flips flips;
+    flips.add(HeldFlip{slot, value, true, tau, tau}, 1.0);
+    return flips;
+}
+
+int test_the_order_of_two_switches_matters_only_where_they_do_not_add() {
+    const double x = 0.0;
+    const Flips a = flip_of(0, 2.0, {1.0, 1.0});
+    const Flips b = flip_of(1, 3.0, {1.0, 0.0});
+    SlotsHost host({2.0, 3.0});
+
+    OneFlow sum(host, [](double p, double q) { return p + q; });
+    std::vector<int> at_a_tie;
+    check_order(sum, host, 1.0, &x, a, b, at_a_tie);
+    CHECK(at_a_tie.empty());
+
+    OneFlow product(host, [](double p, double q) { return p * q; });
+    check_order(product, host, 1.0, &x, a, b, at_a_tie);
+    CHECK((at_a_tie == std::vector<int>{1}));
+
+    // It leaves the slots as it found them, one that something else has set since among them.
+    host.flip({HeldFlip{1, 4.0, true, {}, {}}});
+    check_order(product, host, 1.0, &x, a, b, at_a_tie);
+    CHECK(host.branch(0) == 2.0 && host.branch(1) == 4.0);
+    return 0;
+}
+
+int test_a_switch_that_crosses_again_has_no_order_with_itself() {
+    const double x = 0.0;
+    SlotsHost host({3.0, 2.0});
+    OneFlow product(host, [](double p, double q) { return p * q; });
+    Flips both = flip_of(0, 2.0, {1.0, 1.0});
+    both.add(HeldFlip{1, 2.0, true, {1.0, 1.0}, {1.0, 1.0}}, 1.0);
+    std::vector<int> at_a_tie;
+    check_order(product, host, 1.0, &x, both, flip_of(0, 3.0, {0.0, 0.0}), at_a_tie);
+    CHECK(at_a_tie.empty());
+    return 0;
+}
+
+int test_a_run_remembers_its_last_eight_instants() {
+    std::vector<int> recent;
+    for (int k = 0; k < 10; ++k)
+        remember_instant(recent, k);
+    CHECK((recent == std::vector<int>{2, 3, 4, 5, 6, 7, 8, 9}));
+    return 0;
+}
+
+// ── The stops of a run ───────────────────────────────────────────────────────────────────────
+
+static HeldInstant turning(double t, int slot, double value, int rounding = 0) {
+    HeldInstant in;
+    in.t = t;
+    in.flips.push_back(HeldFlip{slot, value, true, {}, {}, rounding});
+    return in;
+}
+
+static HeldInstant firing(double t, int event, bool strict) {
+    HeldInstant in;
+    in.t = t;
+    HeldEventStop st;
+    st.event_idx = event;
+    st.moved_from_crossing = strict;
+    in.event_stops.push_back(st);
+    return in;
+}
+
+int test_the_stops_are_the_instants_and_the_pulses_in_order() {
+    HeldPlan plan;
+    plan.instants = {turning(1.0, 0, 2.0), turning(3.0, 0, 1.0)};
+    plan.stops = {4.0, 3.0, 2.0, 0.0};
+    StopSchedule schedule(plan, 0.0);
+    CHECK(schedule.stops.size() == 4); // the pulse at the start is none, and the one at 3 is merged
+    const Vec times = {1.0, 2.0, 3.0, 4.0};
+    const std::vector<bool> pulses = {false, true, true, true};
+    for (std::size_t k = 0; k < times.size(); ++k) {
+        CHECK(schedule.has_next() && schedule.next_time() == times[k]);
+        CHECK(schedule.peek()->pulse == pulses[k]);
+        CHECK((schedule.peek()->instant != nullptr) == (k % 2 == 0));
+        schedule.advance();
+    }
+    CHECK(!schedule.has_next() && schedule.peek() == nullptr && schedule.next_time() == kInf);
+    return 0;
+}
+
+int test_a_plan_out_of_order_is_refused() {
+    HeldPlan plan;
+    plan.instants = {turning(2.0, 0, 2.0), turning(1.0, 0, 1.0)};
+    CHECK_REFUSED(StopSchedule(plan, 0.0));
+    plan.instants = {turning(1.0, 0, 2.0)};
+    CHECK_REFUSED(StopSchedule(plan, 1.0));
+    return 0;
+}
+
+// Event 0 fires at 1, and event 1 a rounding error later. They are read together, unless event 1
+// is strict, whose trigger does not hold yet at 1.
+int test_events_a_rounding_error_apart_are_read_together() {
+    const SlotsHost host({});
+    const double later = std::nextafter(1.0, 2.0);
+    for (const bool strict : {false, true}) {
+        HeldPlan plan;
+        plan.instants = {firing(1.0, 0, false), firing(later, 1, strict), firing(2.0, 2, false)};
+        StopSchedule schedule(plan, 0.0);
+        const std::vector<HeldEventStop> here = schedule.peek()->instant->event_stops;
+        schedule.advance();
+        const std::vector<HeldEventStop> &read = schedule.event_stops(here, 1.0, host);
+        CHECK(read.size() == (strict ? 1U : 2U));
+        CHECK(read[0].event_idx == 0 && !read[0].to_come);
+        if (!strict)
+            CHECK(read[1].event_idx == 1 && read[1].to_come);
+        schedule.advance();
+        CHECK(schedule.event_stops(here, later, host).size() == 1); // the one at 2 is not here
+    }
+    return 0;
+}
+
+// An event at 1 gives the rest of the run a new plan. The switch of slot 1, due a rounding error
+// later, is not in it, for the new plan starts past that crossing: it still turns.
+int test_a_new_plan_does_not_lose_a_crossing_still_due() {
+    const SlotsHost host({1.0, 1.0});
+    const double later = std::nextafter(1.0, 2.0);
+    HeldPlan plan;
+    plan.instants = {firing(1.0, 0, false), turning(later, 1, 2.0), turning(5.0, 0, 2.0)};
+    plan.event_meta.resize(1);
+    plan.event_meta[0].moved_slots = {0};
+    StopSchedule schedule(plan, 0.0);
+    schedule.took(*schedule.peek()->instant, host);
+    schedule.advance();
+    HeldRescheduleResult next;
+    next.instants = {turning(3.0, 0, 2.0)};
+    schedule.replace_after(1.0, std::move(next), {0}, plan, host);
+    CHECK(schedule.stops.size() == 2);
+    CHECK(schedule.stops[0].t == later && sets(schedule.stops[0].instant->flips, 1));
+    CHECK(schedule.stops[1].t == 3.0 && sets(schedule.stops[1].instant->flips, 0));
+
+    // Unless the event moved that switch: then the new plan has it where it is.
+    plan.event_meta[0].moved_slots = {0, 1};
+    StopSchedule moved(plan, 0.0);
+    moved.took(*moved.peek()->instant, host);
+    moved.advance();
+    HeldRescheduleResult other;
+    other.instants = {turning(3.0, 0, 2.0)};
+    moved.replace_after(1.0, std::move(other), {0}, plan, host);
+    CHECK(moved.stops.size() == 1 && moved.stops[0].t == 3.0);
+    return 0;
+}
+
+// The switch of slot 1 turned at 1. The new plan, from a clock that stands a little short of it,
+// has the crossing again: the run does not take it twice.
+int test_a_new_plan_does_not_repeat_a_crossing_taken() {
+    const SlotsHost host({1.0, 1.0});
+    HeldPlan plan;
+    HeldInstant first = turning(1.0, 1, 2.0);
+    first.event_stops = firing(1.0, 0, false).event_stops;
+    plan.instants = {first, turning(6.0, 1, 1.0)};
+    plan.event_meta.resize(1);
+    plan.event_meta[0].moved_slots = {0};
+    StopSchedule schedule(plan, 0.0);
+    schedule.took(first, host);
+    schedule.advance();
+    HeldRescheduleResult next;
+    next.instants = {turning(1.0 + 1e-12, 1, 2.0), turning(3.0, 0, 2.0), turning(6.0, 1, 1.0)};
+    schedule.replace_after(1.0, std::move(next), {0}, plan, host);
+    CHECK(schedule.stops.size() == 2);
+    CHECK(schedule.stops[0].t == 3.0 && schedule.stops[1].t == 6.0);
+    return 0;
+}
+
+int test_switches_a_rounding_error_apart_turn_at_one_instant() {
+    const SlotsHost host({1.0, 1.0, 1.0});
+    const double later = std::nextafter(1.0, 2.0);
+
+    Turns turns;
+    turns.add(turning(1.0, 0, 2.0, 1), host);
+    turns.add(turning(later, 1, 2.0), host);
+    CHECK(turns.last() == later && turns.reach(1.0, host) && !turns.reach(2.0, host));
+    CHECK(turns.in_rounding().size() == 2);
+
+    // Not a switch the instant leaves as it was, nor one an event has set.
+    turns.add(turning(later, 2, 1.0), host);
+    CHECK(turns.in_rounding().size() == 2);
+    turns.drop({HeldFlip{1, 3.0, true, {}, {}}});
+    CHECK(turns.in_rounding().empty());
+
+    // Nor where every time is exact, for then so is the order.
+    Turns exact;
+    exact.add(turning(1.0, 0, 2.0), host);
+    exact.add(turning(later, 1, 2.0), host);
+    CHECK(exact.in_rounding().empty());
+
+    // A later instant starts anew.
+    turns.add(turning(4.0, 1, 2.0), host);
+    CHECK(turns.last() == 4.0 && turns.in_rounding().empty());
+    return 0;
+}
+
+int test_the_clocks_of_an_instant_are_checked() {
+    HeldInstant in = turning(1.0, 0, 2.0);
+    in.clocks = {1};
+    CHECK_REFUSED((check_clocks(in, 2), 0));
+    in.clock_values = {1.0};
+    check_clocks(in, 2);
+    CHECK_REFUSED((check_clocks(in, 1), 0));
+    in.clocks = {-1};
+    CHECK_REFUSED((check_clocks(in, 2), 0));
+    return 0;
+}
+
+int main() {
+    std::cout << "Parts of the held engine (#2428)\n";
+    RUN_TEST(test_a_turn_is_found_to_the_clocks_rounding);
+    RUN_TEST(test_a_turn_past_the_reach_is_not_found);
+    RUN_TEST(test_the_time_of_a_step_moves_with_what_it_steps_on);
+    RUN_TEST(test_the_time_of_a_jump_over_the_threshold_is_set_by_what_makes_it_jump);
+    RUN_TEST(test_a_time_set_by_two_things_at_once_has_no_speed);
+    RUN_TEST(test_a_trigger_that_repeats_is_not_given_the_speed_of_another_turn);
+    RUN_TEST(test_two_speeds_agree_to_within_rounding_only);
+    RUN_TEST(test_a_bend_moves_at_the_speed_of_its_crossing);
+    RUN_TEST(test_crossings_that_move_alike_are_one_group);
+    RUN_TEST(test_changes_that_add_commute_and_those_that_multiply_do_not);
+    RUN_TEST(test_the_order_of_two_switches_matters_only_where_they_do_not_add);
+    RUN_TEST(test_a_switch_that_crosses_again_has_no_order_with_itself);
+    RUN_TEST(test_a_run_remembers_its_last_eight_instants);
+    RUN_TEST(test_the_stops_are_the_instants_and_the_pulses_in_order);
+    RUN_TEST(test_a_plan_out_of_order_is_refused);
+    RUN_TEST(test_events_a_rounding_error_apart_are_read_together);
+    RUN_TEST(test_a_new_plan_does_not_lose_a_crossing_still_due);
+    RUN_TEST(test_a_new_plan_does_not_repeat_a_crossing_taken);
+    RUN_TEST(test_switches_a_rounding_error_apart_turn_at_one_instant);
+    RUN_TEST(test_the_clocks_of_an_instant_are_checked);
+    std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
+    return tests_passed == tests_run ? 0 : 1;
+}

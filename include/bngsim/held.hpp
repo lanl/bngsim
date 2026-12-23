@@ -201,6 +201,7 @@ struct HeldEventRoot {
     bool grad_complete = true;
     bool gp_complete = true;
     bool is_equality = false; // true for g == 0 state event trigger
+    bool has_steps = false;   // whether something within the trigger steps (`floor(X) >= 3`)
 };
 
 // Per-event metadata supplied by the crossing schedule (issue #2056).

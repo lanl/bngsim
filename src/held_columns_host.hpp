@@ -10,6 +10,7 @@
 #include "held_engine.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
+#include "held_turn_search.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -99,6 +100,17 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
         std::vector<double> gp;
     };
     TriggerPartials trigger_partials(std::size_t event_root, double t, const double *x);
+    bool steps_before(int residual_id, double t, const double *x, const std::vector<double> &f,
+                      double residual, double gdot, double back);
+
+    // `out.tau` for event `event_idx`, whose trigger turned near (t, x), found by looking for the
+    // turn along the flows `f` with each column's things moved. NaN for a column that moves
+    // what the trigger reads where the turn does not move smoothly with it.
+    void find_event_tau(int event_idx, double t, double t_span, const double *x, const double *s,
+                        const std::vector<double> &f, held::HeldEventRootTau &out);
+    class MovedTrigger;
+    double spread_of_turn(MovedTrigger &trigger, const held::TurnSearch &search, double away,
+                          double reach, const double *x) const;
 
     Impl &impl_;
     const HeldSolver solver_;

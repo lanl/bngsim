@@ -84,6 +84,20 @@ set_target_properties(test_crossing_record PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME crossing_record_test COMMAND test_crossing_record)
 
+# ─── The parts of the held engine that need no model (#2428) ────────────────────
+# Each is compiled in here: on a shared bngsim their symbols are hidden.
+add_executable(test_held_parts test_held_parts.cpp
+    ${CMAKE_SOURCE_DIR}/src/held_order.cpp
+    ${CMAKE_SOURCE_DIR}/src/held_schedule.cpp
+    ${CMAKE_SOURCE_DIR}/src/held_turn_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/held_turns.cpp)
+target_include_directories(test_held_parts PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/include)
+set_target_properties(test_held_parts PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME held_parts_test COMMAND test_held_parts)
+
 # ─── NFsim library integration test (Phase C.5) ──────────────────────────────
 if(BNGSIM_BUILD_NFSIM)
     # NFsim test data: vendored alongside the source

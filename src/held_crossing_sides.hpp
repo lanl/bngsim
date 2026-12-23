@@ -76,11 +76,10 @@ class CrossingSides {
         side_[static_cast<std::size_t>(ei)] = static_cast<signed char>(side);
         residual_[static_cast<std::size_t>(ei)] = residual;
     }
-    // Lets go of the side of event `ei` where an event has moved its residual.
-    void let_go_if_moved(int ei, const EventResiduals &residuals) {
-        if (of(ei) != 0 && residuals.of(ei) != residual_[static_cast<std::size_t>(ei)])
-            side_[static_cast<std::size_t>(ei)] = 0;
-    }
+    // Lets go of the side of event `ei` where an event has moved its residual, or has written what
+    // its trigger reads (`written`) and left a state that does not go to that side: before it and
+    // after, `piecewise(X, Y < 0.6, 0) - 2` is -2 at Y = 0.6 and at Y = 1.6.
+    void let_go_if_moved(int ei, EventResiduals &residuals, bool written);
 
   private:
     std::vector<signed char> side_;

@@ -4,6 +4,7 @@
 #include "held_loop.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -126,6 +127,32 @@ void Loop::refuse_columns_off_surfaces(double t, const std::vector<SettledSurfac
         host.columns().refuse_columns(t, {}, no_tau);
 }
 
+namespace {
+
+// How far a column moves the state off `ss`: g_p + g_x·(s + f·tau) + g_t·tau. The state's own move
+// and the instant's cancel where the column keeps it on, so each is a term of the sum.
+crossing::Sum off_surface(const SettledSurface &ss, double gp, const double *s,
+                          const std::vector<double> *flows, double tau) {
+    crossing::Sum off;
+    const auto add = [&off](double term) {
+        off.value += term;
+        off.scale += std::fabs(term);
+        off.terms += term != 0.0 ? 1 : 0;
+    };
+    for (std::size_t k = 0; k < ss.sp.size(); ++k) {
+        const auto i = static_cast<std::size_t>(ss.sp[k]);
+        add(ss.gx[k] * s[i]);
+        if (flows != nullptr)
+            add(ss.gx[k] * ((*flows)[i] * tau));
+    }
+    add(gp);
+    if (flows != nullptr)
+        add(ss.gt * tau);
+    return off;
+}
+
+} // namespace
+
 void Loop::columns_off_surfaces(double t, const std::vector<SettledSurface> &surfaces,
                                 const double *s, const std::vector<double> *flows,
                                 const std::vector<double> *tau, const std::vector<int> &tied,
@@ -141,15 +168,8 @@ void Loop::columns_off_surfaces(double t, const std::vector<SettledSurface> &sur
             if (contains(no_tau, j) || contains(tied, j))
                 continue;
             const auto uj = static_cast<std::size_t>(j);
-            std::vector<double> moved(s + uj * un, s + (uj + 1) * un);
-            double at_rest = gp[uj];
-            if (tau != nullptr) {
-                for (std::size_t i = 0; i < un; ++i)
-                    moved[i] += (*flows)[i] * (*tau)[uj];
-                at_rest += ss.gt * (*tau)[uj];
-            }
             const crossing::Sum off =
-                crossing::sparse_dot_plus(ss.sp, ss.gx, moved.data(), at_rest);
+                off_surface(ss, gp[uj], s + uj * un, flows, tau != nullptr ? (*tau)[uj] : 0.0);
             if (off.terms > 0 && !crossing::zero_to_within_rounding(off))
                 no_tau.push_back(j);
         }

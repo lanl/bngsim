@@ -59,6 +59,7 @@ struct HeldEventRootTau {
     double sigma_t = 0.0; // D15 location uncertainty tol_g / |gdot|
     // How long the state takes to the surface, or took from it, at that speed.
     double away = std::numeric_limits<double>::infinity();
+    bool searched = false; // whether `tau` came from a search (TurnSearch), and so is rounded
 };
 
 // One executed immediate event fire recorded during G7 step 3 for G7 step 6's
