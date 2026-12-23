@@ -39,7 +39,7 @@ import struct
 import time
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -272,6 +272,17 @@ def _passed_over(
     return passed
 
 
+class _LegEnd(NamedTuple):
+    """Where a run ended (:meth:`HeldEngine._note_leg_end`)."""
+
+    t: float
+    #: The species of ``HeldEngine._left_reads`` there.
+    read: np.ndarray
+    #: The side each slot held, and the parameters its comparison read.
+    sides: dict[int, float]
+    params: dict[int, tuple[float, ...]]
+
+
 def _keeps_its_side(
     value, held, crossing, touch, after, t_start, at, unwritten=False, still=False
 ) -> bool:
@@ -436,7 +447,7 @@ class HeldEngine:
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
         self._no_rows: list[np.ndarray] = []
-        self._leg_ends: dict[bytes, tuple[dict[int, float], dict[int, tuple[float, ...]]]] = {}
+        self._leg_ends: list[_LegEnd] = []
 
     def _index_slot_reads(self, core) -> None:
         """What the slots' comparisons and the events' triggers read, for a plan that takes over
@@ -536,7 +547,7 @@ class HeldEngine:
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
         carried = bool(carried) and bool(columns or n_ic)
         leg_end = self._leg_end(float(t_start), y)
-        left, unwritten = leg_end if leg_end is not None else ({}, frozenset())
+        left, unwritten, written = leg_end or ({}, frozenset(), frozenset())
         held_now = {k: v for k, v in left.items() if k in self._trigger_slots}
         standing = self._standing_at(float(t_start)) if self._n_events else frozenset()
 
@@ -559,7 +570,7 @@ class HeldEngine:
         out = plan_from(y, {})
         if leg_end is None:
             return out
-        z, turned = self._as_left(out, float(t_start), y, left, unwritten, standing)
+        z, turned = self._as_left(out, float(t_start), y, left, unwritten, written, standing)
         return plan_from(z, turned) if turned or z != y else out
 
     def _plan_from(
@@ -1371,43 +1382,46 @@ class HeldEngine:
         return out
 
     def _note_leg_end(self) -> None:
-        """Keep the side each slot of ``_sides_left`` holds where a run ended, by where
-        it ended (its time, and the species those slots read), for a run that goes on from
-        there (:meth:`_leg_end`). Between runs the slots are set again from today's
-        comparisons (:meth:`_fill_slots`), which is not the side a slot holds
+        """Keep where a run ended and the side each slot of ``_sides_left`` holds there, for a
+        run that goes on from it (:meth:`_leg_end`). Between runs the slots are set again from
+        today's comparisons (:meth:`_fill_slots`), which is not the side a slot holds
         on a clock the run has just taken across its threshold."""
         core = self.model._core
-        key = self._leg_key(float(core.current_time), core.get_state())
-        self._leg_ends.pop(key, None)
-        if len(self._leg_ends) >= _LEG_ENDS_KEPT:
-            del self._leg_ends[next(iter(self._leg_ends))]
+        t = float(core.current_time)
+        read = np.asarray(core.get_state(), dtype=float)[self._left_reads]
+        others = [e for e in self._leg_ends if e.t != t or not np.array_equal(e.read, read)]
         sides = {k: float(core.get_param(self.slots[k].name)) for k in self._sides_left}
-        self._leg_ends[key] = (sides, self._slot_param_values())
+        end = _LegEnd(t, read, sides, self._slot_param_values())
+        self._leg_ends = [*others[1 - _LEG_ENDS_KEPT :], end]
 
-    def _leg_key(self, t: float, y) -> bytes:
-        return struct.pack("d", t) + np.asarray(y, dtype=float)[self._left_reads].tobytes()
-
-    def _leg_end(self, t_start: float, y) -> tuple[dict[int, float], frozenset[int]] | None:
+    def _leg_end(
+        self, t_start: float, y
+    ) -> tuple[dict[int, float], frozenset[int], frozenset[int]] | None:
         """The sides the slots had where the run this one goes on from ended
-        (:meth:`_note_leg_end`), and the slots whose comparisons read no parameter set since
-        (:func:`_keeps_its_side`): ``None`` where this run does not go on from one, its events
-        not carried on from ``t_start`` (issue #2375)."""
-        got = None
-        if self._leg_ends:
-            carry = self.model._core.event_carry()
-            if not self._n_events or (carry is not None and float(carry[0]) == t_start):
-                got = self._leg_ends.get(self._leg_key(t_start, y))
-        if got is None:
+        (:meth:`_note_leg_end`), of the slots whose comparisons read no species set since; those
+        of them that read no parameter set since either (:func:`_keeps_its_side`); and the
+        species set since, as a dose given between two legs sets one. ``None`` where this run
+        does not go on from one, its events not carried on from ``t_start`` (issue #2375)."""
+        ends = [e for e in self._leg_ends if e.t == t_start]
+        if not ends:
             return None
-        sides, params = got
+        carry = self.model._core.event_carry()
+        if self._n_events and (carry is None or float(carry[0]) != t_start):
+            return None
+        # Of several, the one the most species still stand as they did in, and the last of those.
+        read = np.asarray(y, dtype=float)[self._left_reads]
+        end = max(reversed(ends), key=lambda e: int(np.count_nonzero(e.read == read)))
+        written = frozenset(self._left_reads[end.read != read].tolist())
+        sides = {k: v for k, v in end.sides.items() if not self._slot_species[k] & written}
         now = self._slot_param_values()
-        return sides, frozenset(k for k in sides if params.get(k) == now.get(k))
+        return sides, frozenset(k for k in sides if end.params.get(k) == now.get(k)), written
 
     def _as_left(
-        self, plan, t_start, y, left, unwritten, standing
+        self, plan, t_start, y, left, unwritten, written, standing
     ) -> tuple[list[float], dict[int, float]]:
         """Where a run that goes on from another starts, by the sides that run left its slots on
-        (``left``) and the events it left true (``standing``): the state, and the slots that run
+        (``left``), the species ``written`` since (:meth:`_leg_end`) and the events it left true
+        (``standing``): the state, and the slots that run
         turned at a crossing ``plan``, worked out from ``y``, has again, each with a time that
         crossing is over by.
 
@@ -1449,7 +1463,11 @@ class HeldEngine:
         read = live._evaluate_probes(t_start, y)
         read_soon = live._evaluate_probes(soon, self._state_at(t_start, y, moving)(soon))
         for ei, (probe, its_clocks) in self._clock_events.items():
-            if ei in standing or max(read[probe], read_soon[probe]) <= 0.5:
+            if (
+                ei in standing
+                or not written.isdisjoint(its_clocks)
+                or max(read[probe], read_soon[probe]) <= 0.5
+            ):
                 continue
             clocks = [i for i in its_clocks if i in rates]
             by = self._clock_off_by(t_start, y, probe, 0.0, clocks, rates, (-1.0,))

@@ -211,6 +211,10 @@ A side that moving the clock by up to 1e-6 of its size does not explain was
 changed by something else, such as a threshold set between the legs, and is
 read as it is.
 
+A species set between the two legs, as a dose is given, counts only for the
+slots and triggers that read it (`_leg_end`). They are read as they stand, and
+the others go on from the sides they were left on.
+
 Within a run, a plan worked out again after an event has the same choice to
 make. It starts from the integrated clock, so it can have a crossing again that
 the run has taken. The stop schedule keeps when each slot and each trigger was

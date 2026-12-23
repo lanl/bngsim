@@ -186,6 +186,27 @@ def test_the_columns_jump_once_where_an_event_on_a_counter_fires(trigger, rate, 
     assert dx[0] == pytest.approx(-K * DOSE * math.exp(-K * t) * t / rate, rel=1e-5)
 
 
+@_rates
+@pytest.mark.parametrize("dosed", ["L", "X"])
+@pytest.mark.parametrize("trigger", [f"S >= {AT}", f"S > {AT}", "w > 0.5"])
+def test_a_dose_between_two_legs_does_not_have_the_event_fire_again(trigger, dosed, rate):
+    """The dose is given at the crossing, of a species that the trigger does not read: X, or a
+    ligand that nothing else changes."""
+    event = f"species L; L = 1\nE: at ({trigger}), t0=false: C = C + 1, X = X + {DOSE}"
+    model, t = _counter(rate, "k*X", event), AT / rate
+    sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=["r"])
+    how = {"rtol": RTOL, "atol": ATOL}
+    sim.run(sample_times=[0.0, t], **how)
+    model.add_concentration(dosed, DOSE)
+    res = sim.run(sample_times=[t, 2 * t], start="live", carry_sensitivities=True, **how)
+    assert res.species["C"][-1] == 1.0
+    assert res.species["X"][-1] == pytest.approx(
+        _exact([t, t] if dosed == "X" else [t], 2 * t), rel=1e-6
+    )
+    dx = np.asarray(res.sensitivities)[-1, 1, 0]
+    assert dx == pytest.approx(-K * DOSE * math.exp(-K * t) * t / rate, rel=1e-5)
+
+
 @_cut
 @_rates
 @pytest.mark.parametrize("event", ["", "E: at (X < 0.5): C = C + 1"], ids=["alone", "an event"])
