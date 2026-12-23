@@ -163,8 +163,16 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
     return any;
 }
 
+bool AsWritten::hold_as_past_the_start() {
+    if (plan_.start_row_flips.empty())
+        return false;
+    const std::vector<char> past = host_.read_triggers(just_after(t0_), integ_.state());
+    host_.hold_triggers({past.begin(), past.end()});
+    return true;
+}
+
 bool AsWritten::read_at_start(const std::function<bool()> &read) {
-    const bool is_set = !plan_.start_row_flips.empty() && set(t0_, integ_.state());
+    const bool is_set = hold_as_past_the_start() && set(t0_, integ_.state());
     const bool any = read();
     if (is_set)
         set_back();
