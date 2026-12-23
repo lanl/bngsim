@@ -163,3 +163,28 @@ def test_the_note_names_a_non_finite_disagreement_only_when_there_is_one():
         ", 2 cell(s) disagreeing on how many replicates are not finite"
     )
     assert D._nonfinite_note({"n_nonfinite_diff": 0}) == ""
+
+
+def test_the_ssa_check_judges_a_ratio_by_its_replicates(monkeypatch):
+    """Issue #2314: one of 20 seeds NaN at 2 of 100 cells in the interpreted
+    run, none in the compiled one, and every finite value equal. By the means
+    the two cells fail and 0.98 of cells is a diff; by the replicates the
+    shares agree (1 of 20 against none, z = 1.01) and the check passes."""
+    from types import SimpleNamespace
+
+    from _core import oracles
+
+    monkeypatch.setattr(D, "_all_elementary", lambda job: False)
+    comp = [np.ones((10, 10)) for _ in range(20)]
+    interp = [c.copy() for c in comp]
+    interp[0][4, 2] = interp[0][5, 2] = np.nan
+    v = D._ssa_verdict(SimpleNamespace(seed=1), interp, comp, False, _differ(), oracles)
+    assert v.status == "pass", v.note
+    assert "1.000 of cells" in v.note and "not finite" not in v.note
+    # 15 of 20 against none: z = 0.75 / sqrt(0.375 * 0.625 * 0.1) = 4.90, a diff
+    # that the finite seeds' means, all 1, do not show.
+    for trajectory in interp[:15]:
+        trajectory[4, 2] = trajectory[5, 2] = np.nan
+    v = D._ssa_verdict(SimpleNamespace(seed=1), interp, comp, False, _differ(), oracles)
+    assert v.status == "diff", v.note
+    assert "2 cell(s) disagreeing on how many replicates are not finite" in v.note

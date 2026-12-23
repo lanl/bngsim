@@ -89,6 +89,13 @@ MOVE_ATOL_FACTOR = 10.0
 ENSEMBLE_K = 3.0  # per-cell sigma threshold on the difference of means (calibrated at N=10)
 ENSEMBLE_K_BASE_N = 10  # the replicate count ENSEMBLE_K was calibrated at
 ENSEMBLE_PASS_FRAC = 0.99  # pass iff >= this fraction of cells pass
+# The bar for the z between two ensembles' shares of non-finite replicates
+# (``nonfinite_share_z``, issue #2314). It is not scaled by sqrt(n) as
+# ``ensemble_k_for`` scales ENSEMBLE_K: the z of two shares grows by sqrt(n)
+# itself, so against a scaled k a share of about 0.6 against none passed at
+# every n. Over ENSEMBLE_K because the cells of one quantity move together in
+# time: at 3, one unlucky share took more than 1% of the cells with it.
+ENSEMBLE_SHARE_K = 4.0
 NEAR_ZERO_REL = 1e-9  # ensemble cells below this*scale are skipped (sampling noise)
 
 
@@ -499,13 +506,21 @@ def ensemble_verdict(
     its means and standard errors, which are those of each cell's finite
     replicates), such a cell is decided from the replicates and not from the
     mean (issue #2314). The share of replicates that are NaN, that are ``+inf``
-    and that are ``-inf`` is compared between the two ensembles, each by the
-    same K-sigma test on two proportions (:func:`nonfinite_share_z`), and the
-    cell fails where one of the three differs. Where they agree the cell is
-    judged by the means of its finite replicates as any cell is, and passes
-    where a side has none. So two samples of one process that blow up alike
-    agree, and an engine that blows up where the other does not fails once it
-    does so in enough replicates for the shares to differ.
+    and that are ``-inf`` is compared between the two ensembles as two
+    proportions (:func:`nonfinite_share_z`), and the cell fails where the z of
+    one of the three is over ``ENSEMBLE_SHARE_K`` (or ``k``, if smaller). That
+    bar does not grow with the number of replicates as ``ensemble_k_for``'s
+    does: the z of two shares grows by ``sqrt(n)`` itself, and against a scaled
+    k a share of about 0.6 against none would pass at every n. Where the shares
+    agree the cell is judged by the means of its finite replicates as any cell
+    is, with ``k`` scaled down by ``sqrt(m/n)`` for the ``m`` finite replicates
+    of the side with fewer, and passes untested where a side has fewer than
+    ``ENSEMBLE_K_BASE_N``. In an ensemble of that size or under, then, one
+    non-finite replicate leaves its cell untested on the means, where judging
+    by the mean failed it; testing such cells doubled the false DIFFs of two
+    samples of one process at 10 replicates. So two samples of one process that blow up alike agree, and an engine
+    that blows up where the other does not fails once it does so in enough
+    replicates for the shares to differ.
 
     Returns ``passed``, ``frac_pass``, ``max_z`` (worst per-cell z, for the
     report), ``max_abs_mean_diff``, ``n_cells``, ``n_pass`` and
@@ -518,6 +533,7 @@ def ensemble_verdict(
     mean_b, sem_b = np.asarray(mean_b, float), np.asarray(sem_b, float)
     if not (mean_a.shape == sem_a.shape == mean_b.shape == sem_b.shape):
         raise ValueError("mean/sem shape mismatch")
+    k_given = float(k)
     if (counts_a is None) != (counts_b is None):
         raise ValueError("the non-finite counts of one ensemble and not of the other")
 
@@ -528,8 +544,19 @@ def ensemble_verdict(
         share_z = nonfinite_share_z(counts_a, counts_b)
         if share_z.shape != mean_a.shape:
             raise ValueError("count/mean shape mismatch")
-        nonfinite_disagree = share_z > k
-        same_blowup = ~nonfinite_disagree & ~(np.isfinite(mean_a) & np.isfinite(mean_b))
+        nonfinite_disagree = share_z > min(k, ENSEMBLE_SHARE_K)
+        fin_a, fin_b = np.asarray(counts_a.finite), np.asarray(counts_b.finite)
+        touched = (fin_a < counts_a.n) | (fin_b < counts_b.n)
+        fewest = np.minimum(fin_a, fin_b)
+        # Fewer finite replicates on a side than the ensemble k was calibrated
+        # at: no test of the means. The z of two means of a few draws has fat
+        # tails (one draw against another has no standard error at all), and
+        # two samples of one process failed such cells in most runs.
+        same_blowup = ~nonfinite_disagree & touched & (fewest < ENSEMBLE_K_BASE_N)
+        # k is the caller's for all n replicates; a cell with fewer finite ones
+        # is held to the k of an ensemble of that size.
+        n_min = max(min(int(counts_a.n), int(counts_b.n)), 1)
+        k = np.where(touched, k * np.sqrt(np.minimum(fewest, n_min) / n_min), k)
     else:
         # Issue #2304: a cell with a non-finite mean is decided here, not by
         # the arithmetic below. Its difference is 0 for the same blow-up on both
@@ -578,7 +605,7 @@ def ensemble_verdict(
         "passed": frac_pass >= ENSEMBLE_PASS_FRAC,
         "frac_pass": frac_pass,
         "max_z": max_z,
-        "k": float(k),
+        "k": k_given,
         "max_abs_mean_diff": float(np.nanmax(diff)) if diff.size else 0.0,
         "n_cells": n_total,
         "n_pass": n_pass,

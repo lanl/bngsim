@@ -189,15 +189,106 @@ def test_too_few_blown_replicates_to_tell_apart_pass():
 def test_equal_shares_do_not_hide_finite_replicates_that_differ():
     """Half of each side is NaN in every cell, and the finite halves are 10 and
     20 with no spread: no cell passes, and none is a non-finite disagreement."""
-    a = np.full((10, 4, 3), 10.0)
-    b = np.full((10, 4, 3), 20.0)
-    a[:5] = np.nan
-    b[5:] = np.nan
+    a = np.full((20, 4, 3), 10.0)
+    b = np.full((20, 4, 3), 20.0)
+    a[:10] = np.nan
+    b[10:] = np.nan
     v = _verdict(a, b)
     assert not v["passed"] and v["n_pass"] == 0 and v["n_nonfinite_diff"] == 0
     assert v["max_abs_mean_diff"] == 10.0
-    b[:5] = 10.0
+    b[:10] = 10.0
     assert _verdict(a, b)["n_pass"] == 12
+
+
+@pytest.mark.parametrize("finite, tested", [(1, False), (2, False), (9, False), (10, True)])
+def test_a_cell_with_too_few_finite_replicates_is_not_tested_on_its_means(finite, tested):
+    """Under ENSEMBLE_K_BASE_N (10) finite replicates on a side, the means are
+    not compared: 10 against 20 with no spread passes there, and fails from 10
+    up. One finite draw against another had a standard error of 0 and failed."""
+    a = np.full((40, 2, 2), 5.0)
+    b = np.full((40, 2, 2), 5.0)
+    a[:, 1, 1] = [10.0] * finite + [np.nan] * (40 - finite)
+    b[:, 1, 1] = [np.nan] * (40 - finite) + [20.0] * finite
+    v = _verdict(a, b)
+    assert v["n_nonfinite_diff"] == 0 and v["n_pass"] == (3 if tested else 4)
+    b[:10, 1, 1] = 20.0  # the other side alone has enough
+    assert _verdict(a, b, k=100.0)["n_pass"] == (3 if tested else 4)
+    assert _verdict(b, a, k=100.0)["n_pass"] == (3 if tested else 4)
+
+
+@pytest.mark.parametrize("n", [30, 100, 1000])
+def test_a_blow_up_in_most_replicates_against_none_fails_at_any_size(n):
+    """The share bar is ENSEMBLE_SHARE_K, not the k scaled by sqrt(n / 10): the
+    z of 60% against none is sqrt(n) * 0.6 / sqrt(0.3 * 0.7 * 2) = 0.93 sqrt(n),
+    and the scaled k is 0.95 sqrt(n), over it at every n."""
+    rng = np.random.default_rng(6)
+    a = rng.poisson(50.0, size=(n, 10, 4)).astype(float)
+    b = rng.poisson(50.0, size=(n, 10, 4)).astype(float)
+    k = differ.ensemble_k_for(n)
+    assert n * 0.36 / 0.42 < k * k
+    for value in (np.nan, np.inf, -np.inf):
+        blown = a.copy()
+        blown[: (6 * n) // 10, :, 0] = value
+        v = _verdict(blown, b)
+        assert not v["passed"] and v["n_nonfinite_diff"] == 10
+        assert v == _verdict(b, blown)
+
+
+def test_the_share_bar_at_100_replicates_is_15_against_none():
+    """By hand: 15 of 100 against 0: pooled 0.075, z = 0.15 / sqrt(0.075 *
+    0.925 * 0.02) = 4.03, over ENSEMBLE_SHARE_K = 4. 14: z = 3.88, under."""
+    a = np.full((100, 2, 2), 5.0)
+    b = np.full((100, 2, 2), 5.0)
+    a[:14, 1, 1] = np.nan
+    assert _verdict(a, b)["n_nonfinite_diff"] == 0
+    a[:15, 1, 1] = np.nan
+    v = _verdict(a, b)
+    assert v["n_nonfinite_diff"] == 1 and v["n_pass"] == 3
+    assert differ.ENSEMBLE_SHARE_K == 4.0
+
+
+def test_a_small_ensemble_keeps_its_own_smaller_k_for_the_shares():
+    """4 of 5 against 0 of 5: z = 0.8 / sqrt(0.4 * 0.6 * 0.4) = 2.58, over
+    ensemble_k_for(5) = 2.12 and under ENSEMBLE_SHARE_K."""
+    a = np.full((5, 2, 2), 5.0)
+    b = np.full((5, 2, 2), 5.0)
+    a[:4, 1, 1] = np.nan
+    assert _verdict(a, b)["n_nonfinite_diff"] == 1
+    assert _verdict(a, b, k=3.0)["n_nonfinite_diff"] == 0
+
+
+def test_a_cell_is_held_to_the_k_of_its_finite_replicates():
+    """1,000 replicates, k = 30; all but 20 are NaN on both sides of one
+    observable, Poisson(50) against Poisson(100) in the rest. By hand: se about
+    sqrt(50/20 + 100/20) = 2.7, z about 18: under 30, over 30 * sqrt(20/1000) =
+    4.2, the k of an ensemble of 20."""
+    rng = np.random.default_rng(8)
+    a = rng.poisson(50.0, size=(1000, 10, 2)).astype(float)
+    b = rng.poisson(50.0, size=(1000, 10, 2)).astype(float)
+    b[:, :, 1] = rng.poisson(100.0, size=(1000, 10))
+    a[20:, :, 1] = np.nan
+    b[20:, :, 1] = np.nan
+    v = _verdict(a, b)
+    assert v["k"] == pytest.approx(30.0) and 10 < v["max_z"] < 30
+    assert not v["passed"] and v["n_pass"] == 10 and v["n_nonfinite_diff"] == 0
+
+
+@pytest.mark.parametrize("n", [30, 100])
+def test_two_samples_of_one_process_agree_on_a_ratio_whose_finite_values_vary(n):
+    """``Y/X`` with Y Poisson(50): its finite replicates have spread, and where
+    few are left the means are a few draws each. 20 pairs of one generator's
+    ensembles; by the means most are a DIFF."""
+    rng = np.random.default_rng(2314)
+
+    def ensemble():
+        x = _death(rng, n)[:, :, 0]
+        y = rng.poisson(50.0, size=x.shape).astype(float)
+        with np.errstate(divide="ignore"):
+            return np.stack([x, y, y / x], axis=2)
+
+    pairs = [(ensemble(), ensemble()) for _ in range(20)]
+    assert sum(not _verdict(a, b)["passed"] for a, b in pairs) == 0
+    assert sum(not _by_mean(a, b)["passed"] for a, b in pairs) >= 3
 
 
 def test_a_cell_with_no_finite_replicate_on_either_side_passes():
@@ -224,8 +315,8 @@ def test_a_cell_wholly_non_finite_on_one_side_fails_at_any_size():
 def test_an_infinite_replicate_does_not_set_the_scale_of_the_finite_cells():
     """The near-zero skip is against the largest finite mean. Cells of 1 against
     2 with no spread fail, whatever the +inf replicates of another cell."""
-    a = np.full((10, 2, 2), 1.0)
-    b = np.full((10, 2, 2), 2.0)
+    a = np.full((20, 2, 2), 1.0)
+    b = np.full((20, 2, 2), 2.0)
     a[:3, 0, 0] = np.inf
     b[:3, 0, 0] = np.inf
     v = _verdict(a, b)
@@ -308,15 +399,15 @@ def test_the_z_gate_fails_on_shares_that_differ_and_passes_those_that_do_not():
 
 
 def test_the_z_gate_tests_the_finite_replicates_where_the_shares_agree():
-    """Half of each engine's replicates are NaN in one cell; the finite halves
-    are 100 and 200 with no spread, and the cell fails on its means. By hand:
-    se floored at 1e-9, z = 100 / 1e-9."""
-    bn = np.full((10, 3, 2), 100.0)
-    rr = np.full((10, 3, 2), 100.0)
-    bn[:5, 1, 0] = np.nan
-    rr[5:, 1, 0] = np.nan
+    """Half of each engine's 60 replicates are NaN in one cell; the finite
+    halves are 100 and 200 with no spread, and the cell fails on its means. By
+    hand: se floored at 1e-9, z = 100 / 1e-9."""
+    bn = np.full((60, 3, 2), 100.0)
+    rr = np.full((60, 3, 2), 100.0)
+    bn[:30, 1, 0] = np.nan
+    rr[30:, 1, 0] = np.nan
     assert _screen(bn, rr)["status"] == "pass"
-    rr[:5, 1, 0] = 200.0
+    rr[:30, 1, 0] = 200.0
     res = _screen(bn, rr)
     assert res["status"] == "fail" and res["n_z_failures"] == 1
     f = res["z_failures"][0]
@@ -325,17 +416,54 @@ def test_the_z_gate_tests_the_finite_replicates_where_the_shares_agree():
 
 
 def test_the_z_gate_weighs_each_side_by_its_finite_replicates():
-    """Two of six replicates are NaN on each side, so the shares agree. By hand:
-    12, 16, 12, 16 has mean 14 and variance 16/3; 10, 14, 12, 12 has mean 12 and
-    variance 8/3; se = sqrt((16/3)/4 + (8/3)/4) = sqrt(2), z = 2 / sqrt(2).
-    Dividing by all six replicates gives a z of sqrt(3)."""
-    bn = np.full((6, 2, 1), 500.0)
-    rr = np.full((6, 2, 1), 500.0)
-    bn[:, 1, 0] = [12.0, 16.0, 12.0, 16.0, np.nan, np.nan]
-    rr[:, 1, 0] = [np.nan, 10.0, 14.0, np.nan, 12.0, 12.0]
-    res = _screen(bn, rr, tol=0.5)
+    """8 of 40 replicates are NaN on each side, so the shares agree. By hand:
+    12, 16 sixteen times has mean 14 and variance 128/31; 10, 14, 12, 12 eight
+    times has mean 12 and variance 64/31; se = sqrt((128/31 + 64/31) / 32) =
+    sqrt(6/31), z = 2 / sqrt(6/31) = 4.55. Over all 40 replicates the se is
+    another. The tolerance of 5 is scaled to 5 * sqrt(32/40) = 4.47, the
+    tolerance of an ensemble of 32, so the cell fails; unscaled it passed."""
+    bn = np.full((40, 2, 1), 500.0)
+    rr = np.full((40, 2, 1), 500.0)
+    bn[:, 1, 0] = [12.0, 16.0] * 16 + [np.nan] * 8
+    rr[:, 1, 0] = [np.nan] * 8 + [10.0, 14.0, 12.0, 12.0] * 8
+    res = _screen(bn, rr, tol=5.0)
     assert res["n_z_failures"] == 1 and "nonfinite" not in res["z_failures"][0]
-    assert res["z_failures"][0]["mean_z"] == pytest.approx(math.sqrt(2), rel=1e-12, abs=0)
+    assert res["z_failures"][0]["mean_z"] == pytest.approx(2 / math.sqrt(6 / 31), rel=1e-12, abs=0)
+    assert _screen(bn, rr, tol=5.1)["status"] == "pass"
+
+
+@pytest.mark.parametrize("finite, tested", [(1, False), (29, False), (30, True)])
+def test_the_z_gate_leaves_a_cell_with_too_few_finite_replicates_untested(finite, tested):
+    """Under 30 finite replicates on a side (the size the tolerance was
+    calibrated at) the means are not z-tested: 48 against 53 with no spread
+    passes there and fails from 30 up. The cell still counts as compared."""
+    bn = np.full((100, 2, 1), 500.0)
+    rr = np.full((100, 2, 1), 500.0)
+    bn[:, 1, 0] = [48.0] * finite + [np.nan] * (100 - finite)
+    rr[:, 1, 0] = [np.nan] * (100 - finite) + [53.0] * finite
+    res = _screen(bn, rr, tol=SS.DEFAULT_MEAN_Z_TOL)
+    assert res["status"] == ("fail" if tested else "pass")
+    assert res["n_compared"] == 1 and res["n_nonfinite_cells"] == 1
+
+
+def test_the_z_gate_holds_the_shares_to_the_unscaled_tolerance():
+    """At 100 replicates the tolerance is 9.13 = 5 * sqrt(100/30). By hand: 55
+    of 100 against none is z = 0.55 / sqrt(0.275 * 0.725 * 0.02) = 8.71, under
+    it and over 5. 20 against none: z = 0.2 / sqrt(0.1 * 0.9 * 0.02) = 4.71."""
+    rng = np.random.default_rng(9)
+    bn = rng.poisson(80.0, size=(100, 4, 2)).astype(float)
+    rr = rng.poisson(80.0, size=(100, 4, 2)).astype(float)
+    assert _screen(bn, rr, tol=SS.DEFAULT_MEAN_Z_TOL)["status"] == "pass"
+    blown = bn.copy()
+    blown[:55, 2, 1] = np.nan
+    res = _screen(blown, rr, tol=SS.DEFAULT_MEAN_Z_TOL)
+    assert res["status"] == "fail" and res["z_failures"][0]["nonfinite"]
+    assert res["max_mean_z"] == pytest.approx(
+        0.55 / math.sqrt(0.275 * 0.725 * 0.02), rel=1e-12, abs=0
+    )
+    blown = bn.copy()
+    blown[:20, 2, 1] = np.nan
+    assert _screen(blown, rr, tol=SS.DEFAULT_MEAN_Z_TOL)["status"] == "pass"
 
 
 def test_the_z_gate_does_not_skip_a_blown_cell_for_its_low_count():
@@ -364,3 +492,82 @@ def test_the_z_gate_reads_finite_ensembles_as_before():
     assert res["max_mean_z"] == pytest.approx(float(z.max()), rel=1e-12, abs=0)
     assert res["n_z_failures"] == int((z > 1.5).sum()) > 0
     assert res["n_compared"] == 120 and res["n_nonfinite_cells"] == 0
+
+
+# --- from the look at the review's fixes -----------------------------------
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 9])
+def test_a_small_ensemble_with_every_replicate_finite_is_tested_as_before(n):
+    """The too-few-finite rule is for cells with a non-finite replicate. 10
+    against 20 with no spread fails at any size, with the counts or without."""
+    a, b = np.full((n, 2, 2), 10.0), np.full((n, 2, 2), 20.0)
+    v = _verdict(a, b)
+    assert v["n_pass"] == 0 and v == _by_mean(a, b)
+
+
+def test_ensembles_of_two_sizes_scale_k_by_the_smaller():
+    """100 replicates against 20, half of each NaN in one cell, k = 9: 10
+    finite on the side with fewer, so the cell's k is 9 * sqrt(10/20) = 6.4,
+    not 9 * sqrt(10/100) = 2.8. By hand: 10, 12 twenty-five times has mean 11
+    and variance 50/49; 11.5, 13.5 five times has mean 12.5 and variance 10/9;
+    se = sqrt(1/49 + 1/9), z = 1.5 / se = 4.14: passes. 14, 16: z = 11.0."""
+    a = np.full((100, 2, 1), 5.0)
+    b = np.full((20, 2, 1), 5.0)
+    a[:, 1, 0] = [10.0, 12.0] * 25 + [np.nan] * 50
+    b[:, 1, 0] = [11.5, 13.5] * 5 + [np.nan] * 10
+    v = _verdict(a, b, k=9.0)
+    assert v["n_pass"] == 2 and v["n_nonfinite_diff"] == 0
+    assert v["max_z"] == pytest.approx(1.5 / math.sqrt(1 / 49 + 1 / 9), rel=1e-12, abs=0)
+    b[:, 1, 0] = [14.0, 16.0] * 5 + [np.nan] * 10
+    assert _verdict(a, b, k=9.0)["n_pass"] == 1
+
+
+def test_the_z_gate_needs_enough_finite_replicates_on_both_sides():
+    """29 finite in bngsim against 100 in RoadRunner: untested, though one side
+    has enough. 30 against 100: tested, and 48 against 53 fails."""
+    bn = np.full((100, 2, 1), 500.0)
+    rr = np.full((100, 2, 1), 500.0)
+    rr[:, 1, 0] = 53.0
+    bn[:, 1, 0] = [48.0] * 29 + [np.nan] * 71
+    assert _screen(bn, rr, tol=1e6)["status"] == "pass"
+    assert _screen(rr, bn, tol=1e6)["status"] == "pass"
+    bn[:, 1, 0] = [48.0] * 30 + [np.nan] * 70
+    assert _screen(bn, rr, tol=1e6, min_mean_count=0.0)["n_z_failures"] == 1
+    assert _screen(rr, bn, tol=1e6)["n_z_failures"] == 1
+
+
+def test_the_z_gate_scales_its_tolerance_by_the_side_with_fewer():
+    """60 of 100 replicates are NaN on each side. By hand: bngsim 10, 12 twenty
+    times, RoadRunner 11, 13 twenty times: means 11 and 12, each variance
+    40/39, se = sqrt(2 * (40/39) / 40) = sqrt(2/39), z = 4.42. The tolerance
+    6.5 scaled to 40 of 100 is 4.11, and the cell fails; 7.0 scaled is 4.43."""
+    bn = np.full((100, 2, 1), 500.0)
+    rr = np.full((100, 2, 1), 500.0)
+    bn[:, 1, 0] = [10.0, 12.0] * 20 + [np.nan] * 60
+    rr[:, 1, 0] = [np.nan] * 60 + [11.0, 13.0] * 20
+    res = _screen(bn, rr, tol=6.5)
+    assert res["n_z_failures"] == 1
+    assert res["z_failures"][0]["mean_z"] == pytest.approx(1 / math.sqrt(2 / 39), rel=1e-12, abs=0)
+    assert _screen(bn, rr, tol=7.0)["status"] == "pass"
+    # 40 finite against 50 (the shares: z 1.4). By hand: 11, 13 twenty-five
+    # times has variance 50/49, se = sqrt(1/39 + 1/49), z = 4.66. A tolerance of
+    # 7 scaled to the 40 is 4.43, to the 50 is 4.95.
+    rr[:, 1, 0] = [np.nan] * 50 + [11.0, 13.0] * 25
+    for pair in ((bn, rr), (rr, bn)):
+        res = _screen(*pair, tol=7.0)
+        assert res["n_z_failures"] == 1
+        assert res["z_failures"][0]["mean_z"] == pytest.approx(
+            1 / math.sqrt(1 / 39 + 1 / 49), rel=1e-12, abs=0
+        )
+
+
+def test_the_z_gate_on_one_replicate_reads_as_it_did():
+    """One replicate has no variance (NaN at ddof=1), and no cell fails for it:
+    a variance of 0 in its place failed every cell that differed."""
+    rng = np.random.default_rng(12)
+    bn = rng.poisson(80.0, size=(1, 4, 3)).astype(float)
+    rr = rng.poisson(80.0, size=(1, 4, 3)).astype(float)
+    with np.errstate(invalid="ignore", divide="ignore"), pytest.warns(RuntimeWarning):
+        res = _screen(bn, rr)
+    assert res["status"] == "pass" and res["max_mean_z"] == 0.0

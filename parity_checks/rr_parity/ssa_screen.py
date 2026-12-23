@@ -345,6 +345,7 @@ DEFAULT_SEED_BASE = 2000
 # sqrt(DEFAULT_N / 30): mean 5.0 -> 9.13 and self 4.0 -> 7.30 at N=100. If you
 # change DEFAULT_N, rescale these by sqrt(new_N / 30) (GH #190).
 DEFAULT_MEAN_Z_TOL = 9.13
+Z_TOL_CALIBRATION_N = 30  # the ensemble size the z tolerances were calibrated at
 # Low-count z-gate floor (GH #107.3): a (t, species) cell is z-tested only
 # if at least one engine's mean exceeds this many molecules (amount =
 # concentration x compartment volume). At a handful of molecules the
@@ -464,11 +465,13 @@ def _compare(
     rule whose denominator reaches 0) is decided from the replicates, since its
     mean is not finite and no z comes of it. The share of replicates that are
     NaN, ``+inf`` and ``-inf`` is compared between the engines as two
-    proportions (``differ.nonfinite_share_z``) against ``mean_z_tol``, before
-    the low-count skip, and a failure carries ``"nonfinite": True`` and both
-    engines' counts. Where the shares agree, the cell is z-tested on the means
-    and variances of its finite replicates, each over their number; a side with
-    none leaves nothing more to test. ``n_nonfinite_cells`` counts such cells.
+    proportions (``differ.nonfinite_share_z``) against ``mean_z_tol`` with its
+    ``sqrt(n / 30)`` scaling taken out, before the low-count skip, and a
+    failure carries ``"nonfinite": True`` and both engines' counts. Where the
+    shares agree, the cell is z-tested on the means and variances of its finite
+    replicates, each over their number, against ``mean_z_tol`` scaled down to
+    the smaller number of them; a side with fewer than 30, the size the
+    tolerance was calibrated at, leaves nothing more to test. ``n_nonfinite_cells`` counts such cells.
     """
     if not np.allclose(bn_times, rr_times, rtol=0, atol=1e-9):
         return {"status": "error", "error": "time grid mismatch"}
@@ -492,12 +495,17 @@ def _compare(
     n_compared = 0
     n_skipped_lowcount = 0
     n_nonfinite_cells = 0
+    # mean_z_tol is scaled by sqrt(n / 30) (see DEFAULT_MEAN_Z_TOL). The z of
+    # two shares grows by sqrt(n) too, so the shares are held to the unscaled
+    # tolerance, or a fixed gap of over half the replicates would pass at any n.
+    share_tol = min(mean_z_tol, mean_z_tol * float(np.sqrt(Z_TOL_CALIBRATION_N / max(n, 1))))
     all_finite = bool(np.isfinite(bn_arr).all() and np.isfinite(rr_arr).all())
     for ti in range(1, n_time):
         for k, sp in enumerate(common):
             bn_col = bn_arr[:, ti, bn_idx[k]]
             rr_col = rr_arr[:, ti, rr_idx[k]]
             n_bn = n_rr = n
+            z_tol = mean_z_tol
             if not all_finite:
                 bn_ok, rr_ok = np.isfinite(bn_col), np.isfinite(rr_col)
                 if not (bn_ok.all() and rr_ok.all()):
@@ -509,7 +517,7 @@ def _compare(
                         for c in (bn_col, rr_col)
                     ]
                     share_z = float(differ.nonfinite_share_z(*counts))
-                    if share_z > mean_z_tol:
+                    if share_z > share_tol:
                         n_compared += 1
                         max_z = max(max_z, share_z)
                         failures.append(
@@ -525,26 +533,29 @@ def _compare(
                         continue
                     bn_col, rr_col = bn_col[bn_ok], rr_col[rr_ok]
                     n_bn, n_rr = len(bn_col), len(rr_col)
-                    if not n_bn or not n_rr:
-                        # the shares agree and a side has no finite replicate
-                        n_compared += 1
-                        max_z = max(max_z, share_z)
-                        continue
                     max_z = max(max_z, share_z)
+                    if min(n_bn, n_rr) < Z_TOL_CALIBRATION_N:
+                        # the shares agree, and a side has fewer finite
+                        # replicates than the tolerance was calibrated at: the
+                        # z of a few draws has fat tails, and this gate fails
+                        # on one cell
+                        n_compared += 1
+                        continue
+                    # the tolerance of an ensemble of the finite replicates
+                    z_tol = mean_z_tol * float(np.sqrt(min(n_bn, n_rr) / n))
             bn_mu, rr_mu = float(bn_col.mean()), float(rr_col.mean())
             vol = float(vols.get(sp, 1.0))
             bn_cnt, rr_cnt = abs(bn_mu) * vol, abs(rr_mu) * vol
             if max(bn_cnt, rr_cnt) <= min_mean_count:
                 n_skipped_lowcount += 1
                 continue
-            bn_var = float(bn_col.var(ddof=1)) if n_bn > 1 else 0.0
-            rr_var = float(rr_col.var(ddof=1)) if n_rr > 1 else 0.0
+            bn_var, rr_var = float(bn_col.var(ddof=1)), float(rr_col.var(ddof=1))
             se = float(np.sqrt(max(bn_var / n_bn + rr_var / n_rr, 1e-18)))
             z = 0.0 if se <= 1e-9 and bn_mu == rr_mu else abs(bn_mu - rr_mu) / max(se, 1e-9)
             n_compared += 1
             if z > max_z:
                 max_z = z
-            if z > mean_z_tol:
+            if z > z_tol:
                 failures.append(
                     {
                         "t": float(bn_times[ti]),
