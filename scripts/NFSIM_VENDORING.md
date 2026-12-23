@@ -45,7 +45,9 @@ that checkout, so run the copy in the checkout you mean to change (GH #864).
   bngsim/carry-state-change-unbound-condition and
   bngsim/carry-refuse-miscounted-energy-shapes. Lifting the refusal of
   compartment models added one (42 patches),
-  bngsim/carry-bond-compartment-adjacency.
+  bngsim/carry-bond-compartment-adjacency. Breaking a rule's old bonds before
+  it makes new ones on their sites added one (43 patches),
+  bngsim/carry-unbind-first.
   The refresh before, from `9b00d42` to `1c45c85`, took
   the queue from 33 carries to 18 (GH #519; "The Refresh To `1c45c85`").
 - The ExprTk shim carry **forwards** NFsim's mu::Parser shim to the host single
@@ -958,6 +960,16 @@ two production regressions (Session 29's exit→throw work and the stepTo cache
 fix were both lost). If a change needs to survive, land it in the NFsim
 checkout on the `bngsim/vendor` branch first, regenerate the patch series
 under `bngsim/scripts/nfsim_vendor_patches/`, and re-run `vendor_nfsim.py`.
+
+v2.0.2 applies a rule's changes reactant by reactant, so where the new bond is
+kept on the first reactant it came before the deletion that frees its other site.
+`BindingTransform::apply()` leaves out a bond whose site is occupied. For
+`Z(l) + A(b!1).B(a!1) -> Z(l!1).A(b!1) + B(a)` that broke A-B and never made Z-A,
+with no message: 0 A.Z where the network has 9.9. A rule that put a molecule
+into a ring of its own type lost both new bonds. bngsim/carry-unbind-first breaks
+such a rule's old bonds first, and leaves the order of every other rule as it
+was, so their trajectories from a seed do not change.
+`test_nfsim_bond_exchange.py` counts the bonds each firing should make.
 
 ## Safe Workspace Policy
 

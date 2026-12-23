@@ -2,16 +2,16 @@
   "name": "NFsim",
   "vendored_path": "bngsim/third_party/nfsim",
   "source": {
-    "local_checkout": "/tmp/nfsim-vendor-candidate",
+    "local_checkout": "/private/tmp/nfsim-vendor-candidate",
     "upstream_remote": "https://github.com/RuleWorld/nfsim.git",
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "6a5d679e04809c028e2e8e7ed12f907a2b2ff00f",
+    "commit": "bd7178b4d12cfb6f5da2f3ad62db1fb13c057567",
     "base_ref": "origin/master",
     "base_commit": "517683158a0c1f4b4ead6526e98a6caa3ae05813"
   },
-  "imported_at_utc": "2026-12-21T23:05:09+00:00",
+  "imported_at_utc": "2026-12-23T07:32:09+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -472,6 +472,17 @@
         {
           "commit": "8f75a5d45f7d543be772a9447e05564ce80a5ea3",
           "summary": "bngsim: keep every bond between compartments that touch"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-unbind-first",
+      "kind": "local",
+      "status": "A rule's changes are applied reactant by reactant, so for C(l) + A(b!1).B(a!1) -> C(l!1).A(b!1) + B(a) the new bond came before the old one was broken. NFsim leaves out a bond whose site is occupied, so A-B broke and C-A was never made, with no message (0 A.C where the network has 9.9). Such a rule now breaks its old bonds first; others keep their order. Keep the carry until upstream takes it.",
+      "commits": [
+        {
+          "commit": "bd7178b4d12cfb6f5da2f3ad62db1fb13c057567",
+          "summary": "bngsim: break a rule's old bonds before it makes new ones on their sites"
         }
       ]
     }

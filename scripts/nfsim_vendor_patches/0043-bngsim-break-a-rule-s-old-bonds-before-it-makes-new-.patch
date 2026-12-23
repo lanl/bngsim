@@ -1,0 +1,117 @@
+From bd7178b4d12cfb6f5da2f3ad62db1fb13c057567 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Wed, 23 Dec 2026 00:31:53 -0700
+Subject: [PATCH] bngsim: break a rule's old bonds before it makes new ones on
+ their sites
+
+A rule's changes are applied reactant by reactant, in the order BioNetGen
+lists the operations and by the molecule each is kept on. For
+C(l) + A(b!1).B(a!1) -> C(l!1).A(b!1) + B(a) that put the new bond, kept on
+C, ahead of the old one's deletion, kept on A. BindingTransform::apply()
+leaves out a bond whose site is still occupied, so the rule broke A-B and
+never made C-A, with no message: 20 A.B and 40 C ended with 0 A.C and all 40
+C free where the network has 9.9 and 30.1. Written with A.B first, or with
+A first in the product, the same rule ran right. Inserting a molecule into a
+ring of its own type lost both new bonds, so PySB's sequential pore model
+never grew past its first ring.
+
+Such a rule now breaks its old bonds first. Others keep their order, so
+their trajectories from a seed do not change.
+
+Signed-off-by: Bill Hlavacek <hlavacek@lanl.gov>
+---
+ .../transformations/transformationSet.cpp     | 44 +++++++++++++++++++
+ .../transformations/transformationSet.hh      |  6 +++
+ 2 files changed, 50 insertions(+)
+
+diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
+index 6b16710..e6f1fea 100644
+--- a/src/NFreactions/transformations/transformationSet.cpp
++++ b/src/NFreactions/transformations/transformationSet.cpp
+@@ -831,12 +831,26 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
+ 		}
+ 	}
+ 
++	// bngsim: the loop below goes reactant by reactant, so for
++	// C(l) + A(b!1).B(a!1) -> C(l!1).A(b!1) + B(a) it came to the new bond on C
++	// while A's site still held the old one.  BindingTransform::apply() leaves
++	// out a bond whose site is occupied, so the rule broke A-B and never made
++	// C-A, with no message.  Break the old bonds first in such a rule.
++	if (unbindsFirst) {
++		for(unsigned int r=0; r<getNmappingSets(); r++)
++			for ( unsigned int t=0;  t<transformations[r].size();  t++ )
++				if( transformations[r].at(t)->getType()==(int)TransformationFactory::UNBINDING )
++					transformations[r].at(t)->apply(mappingSets[r]->get(t), mappingSets, logstr);
++	}
++
+ 	// loop over reactants and added molecules, apply transforms to each
+ 	for(unsigned int r=0; r<getNmappingSets(); r++)
+ 	{
+ 		MappingSet *ms = mappingSets[r];
+ 		for ( unsigned int t=0;  t<transformations[r].size();  t++ )
+ 		{
++			if( unbindsFirst && transformations[r].at(t)->getType()==(int)TransformationFactory::UNBINDING )
++				continue;  // done above
+ 			if( transformations[r].at(t)->getType()==(int)TransformationFactory::REMOVE )
+ 			{	// handle deletions
+ 				Mapping *mapObj = ms->get(t);
+@@ -1793,9 +1807,39 @@ void TransformationSet::finalize()
+ 
+ 	}
+ 
++	unbindsFirst = addsABondBeforeItsSiteIsFree();
++
+ 	finalized = true;
+ }
+ 
++bool TransformationSet::addsABondBeforeItsSiteIsFree() const {
++	// By molecule and not by site: a repeated site has several indices.  Where
++	// the two sites differ, the order they change in makes no difference.
++	vector<TemplateMolecule *> bound;  // by the bonds added so far
++	for (unsigned int r=0; r<getNmappingSets(); r++) {
++		for (unsigned int t=0; t<transformations[r].size(); t++) {
++			Transformation *transfn = transformations[r].at(t);
++			if (transfn->getType() == (int)TransformationFactory::BINDING) {
++				BindingTransform *binding = static_cast<BindingTransform *>(transfn);
++				bound.push_back(binding->getTemplateMolecule());
++				bound.push_back(transformations[binding->getOtherReactantIndex()]
++						.at(binding->getOtherMappingIndex())->getTemplateMolecule());
++			} else if (transfn->getType() == (int)TransformationFactory::UNBINDING) {
++				// The transformation after it, where there is one, stands for
++				// the other end of the bond.  See addUnbindingTransform().
++				TemplateMolecule *ends[2] = { transfn->getTemplateMolecule(), 0 };
++				if (t+1 < transformations[r].size()
++						&& transformations[r].at(t+1)->getType() == (int)TransformationFactory::EMPTY)
++					ends[1] = transformations[r].at(t+1)->getTemplateMolecule();
++				for (unsigned int e=0; e<2; e++)
++					if (ends[e] != 0 && std::find(bound.begin(), bound.end(), ends[e]) != bound.end())
++						return true;
++			}
++		}
++	}
++	return false;
++}
++
+ bool TransformationSet::canChangeComplexMembership() const {
+ 	if (changesComplexMembership) return true;
+ 	// An unbinding whose two molecules must stay in one complex cannot split
+diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
+index 0a347da..77b1966 100644
+--- a/src/NFreactions/transformations/transformationSet.hh
++++ b/src/NFreactions/transformations/transformationSet.hh
+@@ -523,6 +523,12 @@ namespace NFcore
+ 			/*!	keeps track if this set has a symmetric unbinding reaction	*/
+ 			bool hasSymUnbinding;
+ 
++			/*! bngsim: whether a bond this rule adds is applied ahead of a
++			    deletion that frees one of its sites, in the order the
++			    transformations are kept in.  See transform(). */
++			bool unbindsFirst = false;
++			bool addsABondBeforeItsSiteIsFree() const;
++
+ 			/*!	keeps track if this set has a symmetric binding reaction	*/
+ 			bool hasSymBinding;
+ 
+-- 
+2.53.0
+
