@@ -3196,6 +3196,18 @@ PYBIND11_MODULE(_bngsim_core, m) {
             },
             py::arg("t"), py::arg("conc"),
             "The probes' values at (t, conc), leaving the model as it was.")
+        .def(
+            "_evaluate_at",
+            [](bngsim::NetworkModel &self, double t, const std::vector<double> &conc) {
+                int ns = self.n_species();
+                if (static_cast<int>(conc.size()) != ns)
+                    throw py::value_error("_evaluate_at: expected " + std::to_string(ns) +
+                                          " species values, got " + std::to_string(conc.size()));
+                self.update_observables(conc.data());
+                self.evaluate_functions(t);
+            },
+            py::arg("t"), py::arg("conc"),
+            "Evaluate the observables and functions at (t, conc), and leave them so.")
 
         // Test hooks (issue #1278): what the read-ahead refreshes to read the
         // event triggers, and its values against a whole evaluation at a state.

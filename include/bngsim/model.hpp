@@ -115,8 +115,8 @@ class NetworkModel {
     // held copy starts from are read on a clone of the model it holds. Replaces
     // the probes set before; clone() carries them.
     void set_probes(const std::vector<std::string> &texts);
-    // Each probe at (t, conc), the observables and functions evaluated there
-    // as compute_derivs() evaluates them, leaving the model as it was.
+    // Each probe at (t, conc), with the observables, the functions and what a
+    // rateOf reads evaluated there, leaving the model as it was.
     std::vector<double> evaluate_probes(double t, const double *conc);
 
     // ─── Parameter access ────────────────────────────────────────────────────
