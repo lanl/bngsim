@@ -3,7 +3,8 @@
 :class:`BngsimSimulator` is a `PySB <https://pysb.org>`_ simulator, used as
 ``ScipyOdeSimulator`` and ``BngSimulator`` are: it takes a PySB model, and
 ``run()`` returns a PySB ``SimulationResult``. It runs ODE and exact stochastic
-(SSA) simulations in this process.
+(SSA) simulations in this process. ``run()`` is an ODE run unless
+``method="ssa"`` is given, where ``BngSimulator`` runs SSA by default.
 
 PySB writes the model's reaction network with BioNetGen (``BNG2.pl``, found
 through ``$BNGPATH``), once, when the simulator is made. BNGsim loads that
@@ -118,6 +119,10 @@ class BngsimSimulator(_PysbSimulator):
     simulator: BNGsim refuses it with a :class:`bngsim.ParameterError`. Set the
     size on the PySB model and make a new simulator.
 
+    A simulator keeps the network it was made with. New values of the model's
+    parameters are used by the next run; after any other change to the model,
+    call ``model.reset_equations()`` and make a new simulator.
+
     Examples
     --------
     >>> sim = BngsimSimulator(model, tspan=np.linspace(0, 50, 101))
@@ -151,8 +156,11 @@ class BngsimSimulator(_PysbSimulator):
         # By method, the copies of the network that runs use, one per thread.
         # They are kept from call to call: a fit makes thousands of short ones.
         self._workers: dict[str, list[_Worker]] = {}
-        self._checked_species: Any = None
+        # The network's own parameters. A worker made later must not look for
+        # one added to the model since.
+        self._names = [p.name for p in model.parameters]
         self._check_species(model)
+        self._species = model.species
         super().__init__(
             model,
             tspan=tspan,
@@ -193,7 +201,6 @@ class BngsimSimulator(_PysbSimulator):
                 "another network, after model.species was filled. Call "
                 "model.reset_equations() and make a new BngsimSimulator."
             )
-        self._checked_species = model.species
 
     @property
     def param_values(self) -> Any:
@@ -237,8 +244,9 @@ class BngsimSimulator(_PysbSimulator):
         n_runs : int
             SSA only: how many times to run each parameter set.
         method : {"ode", "ssa"}
-            ``"ode"`` integrates with CVODE. ``"ssa"`` is exact stochastic
-            simulation. PySB's ``"nf"`` and ``"pla"`` are refused.
+            ``"ode"``, the default, integrates with CVODE. ``"ssa"``, which is
+            ``BngSimulator``'s default, is exact stochastic simulation. PySB's
+            ``"nf"`` and ``"pla"`` are refused.
         seed : int, optional
             SSA only. Each run has a stream of its own drawn from this seed, so
             the same call with the same seed gives the same trajectories,
@@ -263,6 +271,8 @@ class BngsimSimulator(_PysbSimulator):
             For a method that is not run here, a ``tspan`` that is not in
             increasing order, an initial amount for a species that is not in
             the network, or ``n_runs`` other than 1 with ``method="ode"``.
+        bngsim.InvalidModelError
+            If the model's equations were reset after the simulator was made.
         bngsim.BngsimError
             What BNGsim raises for a run that fails. No partial result is
             returned.
@@ -285,8 +295,13 @@ class BngsimSimulator(_PysbSimulator):
                 remedies=[use_method("ssa")],
             )
         base_seed = _resolve_seed(seed) if method == "ssa" else None
-        if self._model.species is not self._checked_species:
-            self._check_species(self._model)
+        if self._model.species is not self._species:
+            # Only reset_equations() replaces the list. The rates may differ
+            # where the species do not, so comparing those would not be enough.
+            raise InvalidModelError(
+                "The model's equations were reset after this BngsimSimulator was made, and it "
+                "still has the network from before. Make a new BngsimSimulator."
+            )
 
         options = {
             "rtol": rtol,
@@ -295,19 +310,35 @@ class BngsimSimulator(_PysbSimulator):
             "max_step": max_step,
             "timeout": timeout,
         }
-        super().run(
-            tspan=tspan,
-            initials=initials,
-            param_values=param_values,
-            _run_kwargs={
-                "self": self,
-                "n_runs": n_runs,
-                "method": method,
-                "seed": base_seed,
-                "num_processors": num_processors,
-                **options,
-            },
-        )
+        try:
+            super().run(
+                tspan=tspan,
+                initials=initials,
+                param_values=param_values,
+                _run_kwargs={
+                    "self": self,
+                    "n_runs": n_runs,
+                    "method": method,
+                    "seed": base_seed,
+                    "num_processors": num_processors,
+                    **options,
+                },
+            )
+            return self._run_all(method, n_runs, num_processors, base_seed, options)
+        finally:
+            # PySB does this when it makes a result, which a run that raises
+            # does not reach: this call's values would stay on the simulator.
+            self._reset_run_overrides()
+
+    def _run_all(
+        self,
+        method: str,
+        n_runs: int,
+        num_processors: int,
+        base_seed: int | None,
+        options: dict[str, Any],
+    ) -> Any:
+        """Run what PySB's ``run`` has just set on the simulator."""
         times = self._checked_times()
         self._check_initials()
         values, starts = self.param_values, self.initials
@@ -323,8 +354,7 @@ class BngsimSimulator(_PysbSimulator):
         while len(workers) < n_threads:
             # The first compiles the model, and a copy of it carries that along.
             source = workers[0].model if workers else self._network
-            names = [p.name for p in self._model.parameters]
-            workers.append(_Worker(source.clone(), method, names))
+            workers.append(_Worker(source.clone(), method, self._names))
         for worker in workers[:n_threads]:
             idle.put(worker)
 

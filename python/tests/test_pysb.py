@@ -218,16 +218,32 @@ def test_species_of_another_network_are_refused():
         BngsimSimulator(model, TIMES)
 
 
-def test_a_model_changed_after_the_simulator_was_made_is_refused():
+@pytest.mark.parametrize("regenerated", [False, True])
+def test_a_model_reset_after_the_simulator_was_made_is_refused(regenerated):
+    """The change here keeps the species and moves only a rate."""
     model = turnover()
     sim = BngsimSimulator(model, TIMES)
-    C = Monomer("C", _export=False)
-    model.add_component(C)
-    model.add_component(Rule("more", None >> C(), model.parameters["k"], _export=False))
+    sim.run()
+    model.rules["make"].rate_forward = model.parameters["d"]
     model.reset_equations()
-    generate_equations(model)
-    with pytest.raises(bngsim.InvalidModelError, match="reset_equations"):
+    if regenerated:
+        generate_equations(model)
+    with pytest.raises(bngsim.InvalidModelError, match="Make a new BngsimSimulator"):
         sim.run()
+    result = BngsimSimulator(model, TIMES).run(**TIGHT)
+    np.testing.assert_allclose(result.observables["oA"], 100 * np.exp(-0.2 * TIMES), rtol=1e-7)
+
+
+@pytest.mark.parametrize("num_processors", [1, 3])
+def test_a_parameter_added_after_the_simulator_was_made_changes_nothing(num_processors):
+    """However many threads: a worker made after it must not look for it."""
+    model = turnover()
+    sim = BngsimSimulator(model, TIMES)
+    scan = {"k": [0.1, 0.2, 0.3]}
+    before = sim.run(param_values=scan).species
+    model.add_component(Parameter("extra", 5.0, _export=False))
+    after = sim.run(param_values=scan, num_processors=num_processors).species
+    np.testing.assert_array_equal(before, after)
 
 
 def test_species_are_compared_as_patterns_not_as_text():
@@ -543,7 +559,8 @@ def test_a_run_that_fails_raises_bngsims_error_and_says_which(num_processors):
     with pytest.raises(bngsim.SimulationError) as caught:
         sim.run(param_values={"k": [0.3, np.nan, 0.3]}, num_processors=num_processors)
     assert caught.value.__notes__[-1] == "In simulation 1: parameter set 1, run 0."
-    # The simulator is not left half set.
+    # The simulator is not left half set, and does not keep that call's values.
+    assert sim.param_values.shape == (1, 4)
     np.testing.assert_allclose(
         sim.run(**TIGHT).observables["oA"], 100 * np.exp(-0.3 * TIMES), rtol=1e-7
     )

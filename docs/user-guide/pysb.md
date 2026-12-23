@@ -74,6 +74,8 @@ is rounded to the nearest one, as BioNetGen does, with a
 
 ## What is different from PySB's other simulators
 
+- **`run()` is an ODE run unless you say `method="ssa"`.** `BngSimulator` runs
+  SSA by default, so name the method when you replace it.
 - **A run that fails raises.** `ScipyOdeSimulator` fills the rest of the
   trajectory with NaN. BNGsim raises, and the error says which simulation it was.
 - **`method="nf"` and `method="pla"` are refused.** Network-free runs are not
@@ -85,3 +87,7 @@ is rounded to the nearest one, as BioNetGen does, with a
 - **An amount for a species that is not in the network is refused**, and so is a
   model whose `model.species` came from another network than the one BioNetGen
   generates now.
+
+A simulator keeps the network it was made with. A new value of one of the
+model's parameters is used by the next run. After any other change to the model,
+call `model.reset_equations()` and make a new `BngsimSimulator`.
