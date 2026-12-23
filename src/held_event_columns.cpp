@@ -177,7 +177,7 @@ std::vector<double> ColumnsBatch::find_tau_of_event(int ei) {
             return st->tau;
     std::vector<double> tau(static_cast<std::size_t>(nc), 0.0);
     if (here == nullptr)
-        speed_just_past(sources, loop.last_event, at.t, tau);
+        speed_just_past(sources, loop.recent_events, at.t, tau);
     return tau;
 }
 
@@ -267,8 +267,12 @@ bool ColumnsBatch::moved_by(const std::vector<int> &surfaces, const std::vector<
 // the other way, it puts the state past the surface, and the switch turns with the event. One that
 // moved nothing the surface reads was checked against this crossing where it fired.
 void ColumnsBatch::check_events_nearby() {
-    const RecentEvents &last = loop.last_event;
-    if (!last.valid || at.t <= last.t || at.t - last.t > std::max(band(sigma_t), last.band) ||
+    for (const RecentEvents &recent : loop.recent_events)
+        check_crossed_after(recent);
+}
+
+void ColumnsBatch::check_crossed_after(const RecentEvents &last) {
+    if (at.t <= last.t || at.t - last.t > std::max(band(sigma_t), last.band) ||
         !moved_by(root.surfaces, last.x_before, last.x_after))
         return;
     std::vector<int> apart;
@@ -320,8 +324,13 @@ bool ColumnsBatch::fires_without(int event, const RecentEvents &earlier) const {
 // Events just before these, as where one waits for `time >= 3` and a switch at `time > 3` sets off
 // the other a double later.
 void ColumnsBatch::check_fires_nearby() {
-    const RecentEvents &last = loop.last_event;
-    if (records.empty() || !last.valid || at.t <= last.t ||
+    if (!records.empty())
+        for (const RecentEvents &recent : loop.recent_events)
+            check_fired_after(recent);
+}
+
+void ColumnsBatch::check_fired_after(const RecentEvents &last) {
+    if (at.t <= last.t ||
         (just_after(last.t) != at.t && at.t - last.t > std::max(band(event_sigma_t), last.band)))
         return;
     std::vector<int> apart;

@@ -150,3 +150,77 @@ def test_an_event_that_another_brings_to_its_threshold_keeps_its_column():
     below, above = _slopes(text, "D")
     np.testing.assert_allclose(below, above, rtol=1e-3)
     np.testing.assert_allclose(_column(text, "D"), above, rtol=1e-3)
+
+
+# e^(1.5t), e^t and e^(2t) reach what they are compared with just after t = 3.
+HIDDEN = {
+    "crossing": ("a", "J: -> W; piecewise(q, V >= a, 0)*piecewise(1, Z >= 90.0171717853503, 0)"),
+    "time switch": (
+        "tau",
+        "J: -> W; piecewise(q, time >= tau, 0)*piecewise(1, Z >= 90.0171717853503, 0)",
+    ),
+    "event": (
+        "tau",
+        "E: at (time >= tau): X = 0.5*X, Z = 1.0000001*Z\n"
+        "J: -> W; piecewise(q*X, Z >= 90.01718079, 0)",
+    ),
+}
+BETWEEN = {
+    "nothing": "",
+    "crossing": "JQ: -> Q; piecewise(1, U >= 20.0855389, 0)",
+    "time switch": "JQ: -> Q; piecewise(1, time >= 3.0000001, 0)",
+    "event": "EQ: at (time >= 3.0000001): Q = Q + 1",
+    # As many as leave the first of the two among those remembered (kRecentInstants).
+    "seven crossings": "\n".join(
+        f"JQ{i}: -> Q; piecewise(1, U >= {20.0855389 + 1e-7 * i!r}, 0)" for i in range(7)
+    ),
+}
+
+
+@pytest.mark.parametrize("between", BETWEEN)
+@pytest.mark.parametrize("first", HIDDEN)
+def test_what_happens_between_two_near_ties_hides_neither(first, between):
+    """Only the last crossing and the last event were remembered: one more between the two that
+    are near a tie, and a column came back for either order of them."""
+    name, law = HIDDEN[first]
+    text = f"""
+        species X, W, V, U, Z, Q
+        X = 0; W = 0; V = 1; U = 1; Z = 1; Q = 0
+        JX: -> X; 2
+        JV: -> V; 2*V
+        JU: -> U; U
+        JZ: -> Z; 1.5*Z
+        q = 0.7; tau = 3; a = 403.428793492735
+        {BETWEEN[between]}
+        {law}
+    """
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=[name])
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        sim.run(sample_times=[0.0, 2.5, 5.0], rtol=1e-7, atol=1e-9)
+
+
+@pytest.mark.parametrize("rtol", [2e-6, 1e-6, 1e-8])
+def test_a_crossing_before_another_and_an_event_is_not_forgotten(rtol):
+    """V turns the law on 2e-5 after the event, and a loose run finds that before it, with Z's
+    crossing between the two: dW/dtau came back -1.05."""
+    text = """
+        species X, W, V, Z, Q
+        X = 0; W = 0; V = 1; Z = 5.9999996; Q = 0
+        JX: -> X; 2
+        JV: -> V; 2*V
+        JZ: Z -> ; 2
+        JQ: -> Q; piecewise(1, Z <= 0, 0)
+        JW: -> W; piecewise(q*X, V >= 403.444850275, 0)
+        E: at (time >= tau): X = 0.5*X
+        q = 0.7; tau = 3
+    """
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=["tau"])
+    try:
+        run = sim.run(sample_times=[0.0, 3.5, 7.5], rtol=rtol, atol=1e-9)
+    except bngsim.SensitivityUnsupportedError:
+        assert rtol > 1e-8
+        return
+    column = np.asarray(run.sensitivities)[-1, list(run.species_names).index("W"), 0]
+    assert column == pytest.approx(-3.15, rel=1e-4)

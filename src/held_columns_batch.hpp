@@ -100,7 +100,9 @@ class ColumnsBatch {
     // Sets every slot to what the run goes on with, after a probe.
     void set_back();
     void check_events_nearby();
+    void check_crossed_after(const RecentEvents &last);
     void check_fires_nearby();
+    void check_fired_after(const RecentEvents &last);
     std::vector<int> events_fired() const; // those no other set off
     bool fires_without(int event, const RecentEvents &earlier) const;
     // Whether what the surfaces `surfaces` read differs between two states.

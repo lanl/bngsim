@@ -277,20 +277,19 @@ std::vector<Flips> ColumnsBatch::flips_by_surface() const {
 
 void ColumnsBatch::check_order_nearby() {
     const double *x = integ.state();
-    const RecentFlips &last_sched = loop.last_sched;
-    const RecentFlips &last_root = loop.last_root;
     const double here = band(sigma_t);
     const auto within = [&](double t_recent, double reach) {
         return at.t > t_recent && at.t - t_recent <= reach;
     };
     if (roots_flipped()) {
-        if (last_sched.valid && within(last_sched.t, here))
-            check_order(x, root, last_sched.flips);
-        const std::vector<int> &crossed_last = last_root.flips.surfaces;
-        if (last_root.valid && within(last_root.t, std::max(here, last_root.band)) &&
-            std::none_of(root.surfaces.begin(), root.surfaces.end(),
-                         [&](int r) { return contains(crossed_last, r); }))
-            check_order(x, root, last_root.flips);
+        for (const RecentFlips &recent : loop.recent_sched)
+            if (within(recent.t, here))
+                check_order(x, root, recent.flips);
+        for (const RecentFlips &recent : loop.recent_roots)
+            if (within(recent.t, std::max(here, recent.band)) &&
+                std::none_of(root.surfaces.begin(), root.surfaces.end(),
+                             [&](int r) { return contains(recent.flips.surfaces, r); }))
+                check_order(x, root, recent.flips);
         if (loop.has_events)
             check_events_nearby();
         if (next != nullptr && next->instant != nullptr && next->t > at.t &&
@@ -303,8 +302,10 @@ void ColumnsBatch::check_order_nearby() {
     }
     // A stop that flips nothing, or a smooth pulse's, may have stood between that crossing and
     // this instant, so that the crossing's own look ahead did not see this one.
-    if (scheduled && sched_rhs && last_root.valid && within(last_root.t, last_root.band))
-        check_order(at.x.data(), sched, last_root.flips);
+    if (scheduled && sched_rhs)
+        for (const RecentFlips &recent : loop.recent_roots)
+            if (within(recent.t, recent.band))
+                check_order(at.x.data(), sched, recent.flips);
 }
 
 void ColumnsBatch::read_flows_after() {
@@ -358,16 +359,17 @@ void ColumnsBatch::finish(bool changed) {
 
 void ColumnsBatch::remember() {
     if (!records.empty())
-        loop.last_event = {true,    at.t,      band(event_sigma_t), std::move(at.x),
-                           x_after, first_tau, events_fired()};
+        remember_instant(loop.recent_events,
+                         RecentEvents{at.t, band(event_sigma_t), std::move(at.x), x_after,
+                                      first_tau, events_fired()});
     if (!loop.has_roots && !loop.has_events)
         return;
     if (roots_flipped())
-        loop.last_root = {true, at.t, band(sigma_t), std::move(root)};
+        remember_instant(loop.recent_roots, RecentFlips{at.t, band(sigma_t), std::move(root)});
     if (scheduled && loop.has_events)
-        loop.last_flips = {true, at.t, 0.0, sched};
+        loop.last_flips = RecentFlips{at.t, 0.0, sched};
     if (scheduled && sched_rhs)
-        loop.last_sched = {true, at.t, 0.0, std::move(sched)};
+        remember_instant(loop.recent_sched, RecentFlips{at.t, 0.0, std::move(sched)});
 }
 
 } // namespace bngsim::held

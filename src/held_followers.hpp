@@ -23,14 +23,14 @@ namespace bngsim::held {
 // Adds to `flips` the switches that flipped just before `t`. What reads one may fire a double after
 // it, where the switch is strict (`time > T`), or where a root search next looks. On the run's
 // first double those are the ones on its start.
-void add_flips_just_before(Flips &flips, const RecentFlips &last, const HeldPlan &plan, double t0,
-                           double t, double root_tol);
+void add_flips_just_before(Flips &flips, const std::optional<RecentFlips> &last,
+                           const HeldPlan &plan, double t0, double t, double root_tol);
 
 // How fast an event moves that came of what happened a double before it, where reading its trigger
 // again does not tell of what: its clocks have not moved yet, or an event there moved a switch onto
 // that time. It is the speed all of that has in a column, and NaN, which the run refuses, where
 // they differ. An event there tells only that nothing moved, for what it moved may be elsewhere.
-void speed_just_past(const Flips &flips, const RecentEvents &events, double t,
+void speed_just_past(const Flips &flips, const std::vector<RecentEvents> &recent, double t,
                      std::vector<double> &speed);
 
 // What follows the switches that flip at one instant: an event whose trigger reads one, as

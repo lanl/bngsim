@@ -38,7 +38,6 @@ struct Flips {
 // Switches that flipped at an instant already applied. A crossing found within `band` after it
 // may have come before it under another parameter value (D15).
 struct RecentFlips {
-    bool valid = false;
     double t = 0.0;
     double band = 0.0;
     Flips flips;
@@ -46,7 +45,6 @@ struct RecentFlips {
 
 // The events that fired at an instant, with the state on either side of them.
 struct RecentEvents {
-    bool valid = false;
     double t = 0.0;
     double band = 0.0;
     std::vector<double> x_before;
@@ -54,6 +52,15 @@ struct RecentEvents {
     std::vector<double> tau; // length nc
     std::vector<int> events; // those no other set off
 };
+
+// How many instants of a kind a run remembers: one near tie may hide behind the next.
+inline constexpr std::size_t kRecentInstants = 8;
+
+template <class Instant> void remember_instant(std::vector<Instant> &recent, Instant instant) {
+    if (recent.size() == kRecentInstants)
+        recent.erase(recent.begin());
+    recent.push_back(std::move(instant));
+}
 
 inline bool contains(const std::vector<int> &v, int j) {
     return std::find(v.begin(), v.end(), j) != v.end();

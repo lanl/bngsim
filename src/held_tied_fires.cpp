@@ -45,10 +45,10 @@ TiedFires::TiedFires(ColumnsBatch &batch) : b_(batch), n_(static_cast<std::size_
 void TiedFires::check() {
     if (b_.records.empty())
         return;
-    const RecentFlips &last = b_.loop.last_flips;
-    if (b_.instant != nullptr && last.valid &&
-        std::nextafter(last.t, std::numeric_limits<double>::infinity()) == b_.at.t)
-        check_against(last.flips, firsts(/*moved=*/true));
+    const std::optional<RecentFlips> &last = b_.loop.last_flips;
+    if (b_.instant != nullptr && last &&
+        std::nextafter(last->t, std::numeric_limits<double>::infinity()) == b_.at.t)
+        check_against(last->flips, firsts(/*moved=*/true));
     if (b_.scheduled)
         check_against(b_.sched, firsts(/*moved=*/false));
     if (b_.loop.has_roots)
@@ -65,10 +65,10 @@ void TiedFires::check_against_crossings() {
     else
         for (const Flips &of : b_.flips_by_surface())
             check_against(of, all);
-    const RecentFlips &last = b_.loop.last_root;
-    if (last.valid && b_.at.t > last.t &&
-        b_.at.t - last.t <= std::max(b_.band(b_.event_sigma_t), last.band))
-        check_against(last.flips, all);
+    for (const RecentFlips &recent : b_.loop.recent_roots)
+        if (b_.at.t > recent.t &&
+            b_.at.t - recent.t <= std::max(b_.band(b_.event_sigma_t), recent.band))
+            check_against(recent.flips, all);
     for (const Flips &of : b_.crossings_ahead)
         check_against(of, all);
 }

@@ -12,6 +12,7 @@
 #include "held_settle.hpp"
 #include "integrator.hpp"
 
+#include <optional>
 #include <vector>
 
 namespace bngsim::held {
@@ -126,14 +127,15 @@ class Loop {
     std::vector<double> start_lim; // the flows at the start by their one-sided limit
     bool has_start_lim = false;
     double t_prev_row;
-    // In a run with columns, for the order checks on an instant close after (D15): the last
-    // scheduled instant that flipped a slot the right-hand side reads, and the last crossing.
-    RecentFlips last_sched;
-    RecentFlips last_root;
+    // In a run with columns, for the order checks on an instant close after (D15), the latest last:
+    // the scheduled instants that flipped a slot the right-hand side reads, the crossings, and the
+    // instants events fired at.
+    std::vector<RecentFlips> recent_sched;
+    std::vector<RecentFlips> recent_roots;
+    std::vector<RecentEvents> recent_events;
     // The last scheduled instant that flipped any slot, for a strict event fired a double after it
-    // (#2376), and the last that events fired at.
-    RecentFlips last_flips;
-    RecentEvents last_event;
+    // (#2376).
+    std::optional<RecentFlips> last_flips;
 };
 
 #if defined(__GNUC__)
