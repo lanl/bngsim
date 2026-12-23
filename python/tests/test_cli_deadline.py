@@ -103,6 +103,27 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def _until_started(run_with, deadline: float, pidfile: Path):
+    """Run ``run_with(deadline)`` until its patched step has started a child
+    and written the child's pid to *pidfile*; return the run, its time and the
+    deadline it had.
+
+    On a loaded machine a command can use up its whole deadline before the
+    patched step begins: no child is started and the test checks nothing
+    (#2419). Such a run, which must have ended at its deadline, is repeated
+    with twice the deadline, twice at most.
+    """
+    for _ in range(3):
+        run, elapsed = run_with(deadline)
+        for _ in range(50):  # a shell writes the file after its child starts
+            if pidfile.exists() and pidfile.read_text().strip():
+                return run, elapsed, deadline
+            time.sleep(0.1)
+        assert run.returncode == _cli.EXIT_TIMEOUT, (run.returncode, run.stderr)
+        deadline *= 2
+    pytest.fail(f"no child's pid was written in three runs: {run.returncode} {run.stderr}")
+
+
 # ─── Each phase ─────────────────────────────────────────────────────────────
 
 
@@ -1875,12 +1896,14 @@ def run(self, *a, **k):
     time.sleep(60)
 bngsim.Simulator.run = run
 """
-    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "4", "--json", script=script)
+    run, _, _ = _until_started(
+        lambda deadline: _bngsim(
+            "run", DECAY, "--t-end", "1", "--deadline", str(deadline), "--json", script=script
+        ),
+        4,
+        pidfile,
+    )
     assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
-    for _ in range(50):
-        if pidfile.exists() and pidfile.read_text().strip():
-            break
-        time.sleep(0.1)
     pid = int(pidfile.read_text())
     try:
         assert _gone(pid)
@@ -2486,34 +2509,53 @@ def test_nothing_is_paused_once_the_process_is_ending(monkeypatch):
 def test_the_end_kills_what_the_sweep_paused_when_its_wait_gives_up(tmp_path):
     # The end's wait for the stop gave up with the sweep between its pause and
     # its kill, and os._exit left the child stopped (round 15).
+    #
+    # The child is started by the load, the command's first step, and not by
+    # the run: on a loaded machine the load and the build took the command
+    # past its 2 s before the run began, so no child was ever started, and a
+    # command that is slow even to reach the load gets a longer deadline (#2419).
     pidfile = tmp_path / "pid"
     script = f"""
 import subprocess, time, bngsim
 import bngsim._cli as cli
 from bngsim import _phases
 cli._STOP_WAIT = 1.0
-real = _phases._started_since
+# The command inherits no child, so its start needs no ps either.
+_phases._children_of = lambda pid, timeout=None: set()
+child = []
 calls = []
 def listing(inherited, timeout=5.0):
     calls.append(1)
     if len(calls) == 1:
-        return real(inherited, timeout)
+        # The child, as a listing finds it: ps itself can take longer than
+        # the end's 1 s wait on a loaded machine (#2419).
+        for _ in range(20):  # the load may not yet have noted the child
+            if child:
+                return list(child)
+            time.sleep(0.05)
+        return []
     time.sleep(30)  # a listing that stalls past the end's wait
     return None
 _phases._started_since = listing
-def slow(self, *a, **k):
-    child = subprocess.Popen(["sleep", "60"])
-    open({str(pidfile)!r}, "w").write(str(child.pid))
+def slow(*a, **k):
+    child.append(subprocess.Popen(["sleep", "60"]).pid)
+    open({str(pidfile)!r}, "w").write(str(child[0]))
     time.sleep(60)
-bngsim.Simulator.steady_state = slow
+bngsim.Model.load = slow
 """
-    run, elapsed = _bngsim("steady-state", DECAY, "--deadline", "2", "--json", script=script)
+    run, elapsed, deadline = _until_started(
+        lambda deadline: _bngsim(
+            "steady-state", DECAY, "--deadline", str(deadline), "--json", script=script
+        ),
+        2,
+        pidfile,
+    )
     pid = int(pidfile.read_text())
     try:
         assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
         assert json.loads(run.stderr)["code"] == "run.timeout"
         assert _gone(pid)  # killed, not left stopped
-        assert elapsed < 2 + ALLOWANCE
+        assert elapsed < deadline + ALLOWANCE
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
