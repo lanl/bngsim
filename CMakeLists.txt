@@ -881,6 +881,14 @@ set(BNGSIM_SOURCES
     src/table_function.cpp
     src/cvode_simulator.cpp
     src/held_engine.cpp
+    src/held_start.cpp
+    src/held_batch.cpp
+    src/held_as_written.cpp
+    src/held_schedule.cpp
+    src/held_turns.cpp
+    src/held_settle.cpp
+    src/held_column_jump.cpp
+    src/held_followers.cpp
     src/held_roots.cpp
     src/held_run.cpp
     src/held_integrator.cpp

@@ -844,7 +844,16 @@ The plan is worked out in Python, and the run is C++:
 | file | what it holds |
 |---|---|
 | `python/bngsim/_held_engine.py`, `_held.py`, `_held_replan.py` | the plan and its refusals, and the replans during a run |
-| `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, its types and the interface it asks the model through |
+| `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, from one row to the next, its types, and the interface it asks the model through |
+| `src/held_loop.hpp` | what `held::run` keeps during a run, and the list of its steps |
+| `src/held_start.cpp` | the start of the run: the side each switch is on, and the events there |
+| `src/held_batch.cpp` | all that changes at one instant: switches, events and columns |
+| `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
+| `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
+| `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
+| `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
+| `src/held_column_jump.hpp`, `held_column_jump.cpp` | the columns' jump at an instant, and whether the order of two crossings matters to it |
+| `src/held_followers.hpp`, `held_followers.cpp` | an event, or a switch, that turns because another switch flipped, and how fast the columns move it |
 | `src/integrator.hpp` | the interface it steps the solver through |
 | `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
 | `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |
