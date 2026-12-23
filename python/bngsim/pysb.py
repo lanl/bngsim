@@ -413,9 +413,10 @@ class BngsimSimulator(_PysbSimulator):
             Network-free, for an initial amount of a pattern that is not one
             whole species, or a model with no observables or expressions.
         bngsim.InvalidModelError
-            For an ODE or SSA run, if ``model.species`` was filled from another
-            network than the one BioNetGen generates now, or if the model's
-            equations were reset after this simulator generated its network.
+            For an ODE or SSA run, if the model's species or observables were
+            filled from another network than the one BioNetGen generates now, or
+            if the equations were reset, or an observable added, after this
+            simulator generated its network.
         bngsim.BngsimError
             What BNGsim raises for a run that fails. No partial result is
             returned.
