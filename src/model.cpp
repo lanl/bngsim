@@ -579,20 +579,21 @@ void NetworkModel::set_probes(const std::vector<std::string> &texts) {
 }
 
 std::vector<double> NetworkModel::evaluate_probes(double t, const double *conc) {
-    // As the _eval_rhs hook reads a state: compute_derivs() evaluates the
-    // observables and functions at (t, conc), and the model is put back as it
-    // was after.
+    // The model is put back as it was after.
     const auto ns = impl_->species.size();
-    std::vector<double> y(conc, conc + ns), dydt(ns, 0.0), y_model(ns);
+    std::vector<double> y(conc, conc + ns), y_model(ns);
     for (std::size_t i = 0; i < ns; ++i)
         y_model[i] = impl_->species[i].concentration;
     const double t_model = impl_->current_time;
     if (std::string why = rateof_ring_refusal(); !why.empty())
         throw std::runtime_error(why);
-    compute_derivs(t, y.data(), dydt.data());
-    // compute_derivs() skips the observables on a model with no functions,
-    // whose probes may still read them, and the functions only event
-    // assignments read (issue #1186), whose switches a probe may read.
+    if (impl_->uses_rateof) {
+        // A rateOf reads the derivatives there.
+        std::vector<double> dydt(ns, 0.0);
+        compute_derivs(t, y.data(), dydt.data());
+    }
+    // Every function, those only event assignments read (issue #1186) with
+    // them, whose switches a probe may read.
     update_observables(y.data());
     evaluate_functions(t);
     std::vector<double> out;

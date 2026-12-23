@@ -1787,3 +1787,26 @@ def test_a_max_of_many_windows_is_scheduled_in_few_solves(monkeypatch) -> None:
         end = 1.75 + (x1 - 1.75) * math.exp(-0.4 * 19)
         np.testing.assert_allclose(run.species[1:, 0], [x1, end], rtol=1e-6)
     assert solves[12] < 40 * solves[4], solves
+
+
+def test_reading_a_clocks_schedule_leaves_the_model_as_it_was():
+    """The crossings and the rates of a clock are read at a state that is not the model's: its
+    functions and its time are after as they were before, also where the read fails."""
+    model = _load_antimony(
+        "species c, X; c = 1; X = 0; k = 2; T = 5\n"
+        "c' = k; X' = piecewise(1, c > T, 0); h := 10*c + time\n"
+    )
+    core, sched = model._core, crossing_schedule(model)
+    core._evaluate_at(0.0, core.get_state())
+    before = {n: core.get_param(n) for n in core.function_names}
+    assert before["h"] == 10.0
+    ev = sched.evaluate(model, 3.0, 9.0, state=[2.0, 0.0])
+    assert [c.time for c in ev.crossings] == [4.5]
+    assert list(sched.clock_rates(model, 3.0, [2.0, 0.0]).values()) == [2.0]
+    assert {n: core.get_param(n) for n in core.function_names} == before
+    assert core.current_time == 0.0
+    with pytest.raises(ValueError, match="species values"):
+        sched.evaluate(model, 3.0, 9.0, state=[2.0])
+    with pytest.raises(TypeError):
+        sched.evaluate(model, 3.0, 9.0, state=[2.0, 0.0], sens_params=1)
+    assert {n: core.get_param(n) for n in core.function_names} == before
