@@ -59,8 +59,8 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void move_on() { g_start_ = g_end_; }
 
     // The crossings between `t_a`, where start_at() read the functions, and `t_b`, where
-    // end_at() did, both on the last step. A change of sign at `t_b` itself is CVODES' to
-    // report, unless `with_end`.
+    // end_at() did, both on the last step. A change of sign in the last bit before `t_b` is
+    // CVODES' to report, unless `with_end`, or it was over well before `t_b`.
     Found screen(double t_a, double t_b, double root_tol, bool with_end);
 
     // The roots CVODES stopped at, those that leave the branch held or fire an event.
@@ -98,6 +98,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void screen_slot(int j, bool with_end);
     void parked_exit(int j);
     void from_the_wrong_side(int j, bool with_end);
+    bool flat_at_the_end(int j);
     bool sign_change(int j, double side, bool with_end, int &lowest);
     void go_down_a_dip(int j, double side, int lowest);
     void near_miss(int j, double t_min, double g_min);
