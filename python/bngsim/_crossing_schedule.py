@@ -21,7 +21,6 @@ Nothing in the integrator reads this yet; phase 3.5 (#2052), 3.7 (#2054),
 
 from __future__ import annotations
 
-import contextlib
 import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping, Sequence
@@ -525,9 +524,13 @@ class CrossingSchedule:
             return {}
         core = getattr(model, "_core", model)
         t_ref = float(t_ref)
-        with _observables_at(self, core, t_ref, state):
+        before = _read_at(self, core, t_ref, state)
+        try:
             ev = _ExprTkEval(self, core, t_ref)
             return {i: ev.scalar(rate) for i, rate in made}
+        finally:
+            if before is not None:
+                core._evaluate_at(*before)
 
 
 def _iter_switch_trees(sw: SwitchSchedule, prefix: str) -> Iterator[tuple[str, Node]]:
@@ -5091,7 +5094,8 @@ def _evaluate_schedule(
         return EvaluatedSchedule(crossings=(), pulses=(), root_on_t=(), over_budget=())
 
     core = getattr(model, "_core", model)
-    with _observables_at(sched, core, t_ref, state):
+    before = _read_at(sched, core, t_ref, state)
+    try:
         return _evaluate_schedule_inner(
             sched,
             core,
@@ -5106,31 +5110,25 @@ def _evaluate_schedule(
             stop_budget=stop_budget,
             switch_ids=switch_ids,
         )
-
-
-@contextlib.contextmanager
-def _observables_at(
-    sched: CrossingSchedule, core, t_ref: float, state: Sequence[float] | None
-) -> Iterator[None]:
-    """``core``'s observables and functions evaluated at ``(t_ref, state)``
-    while the block runs, where the model has a clock (a schedule's trees read
-    the clocks' observables as the core holds them), and put back after
-    where ``state`` was given or ``t_ref`` is not where the core stands."""
-    saved_conc: list[float] | None = None
-    saved_t = float(getattr(core, "current_time", 0.0))
-    if sched.clocks:
-        live_conc = list(core.get_state())
-        if state is None and t_ref == saved_t:
-            conc = live_conc
-        else:
-            saved_conc = live_conc
-            conc = live_conc if state is None else [float(x) for x in state]
-        core._eval_functions(t_ref, conc)
-    try:
-        yield
     finally:
-        if saved_conc is not None:
-            core._eval_functions(saved_t, saved_conc)
+        if before is not None:
+            core._evaluate_at(*before)
+
+
+def _read_at(
+    sched: CrossingSchedule, core, t_ref: float, state: Sequence[float] | None
+) -> tuple[float, list[float]] | None:
+    """Evaluates ``core``'s observables and functions at ``(t_ref, state)``, where the model has
+    a clock: a schedule's trees read the clocks' observables as the core holds them. Gives the
+    time and the state to evaluate them at again once the trees are read
+    (``core._evaluate_at``), where ``state`` is given or ``t_ref`` is not where the core
+    stands, and None otherwise."""
+    if not sched.clocks:
+        return None
+    t_now = float(getattr(core, "current_time", 0.0))
+    now = list(core.get_state())
+    core._evaluate_at(t_ref, now if state is None else [float(x) for x in state])
+    return None if state is None and t_ref == t_now else (t_now, now)
 
 
 def _evaluate_schedule_inner(
