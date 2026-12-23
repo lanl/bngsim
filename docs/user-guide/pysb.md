@@ -91,12 +91,14 @@ as for `method="ssa"`: the times need not be evenly spaced or start at 0.
 - **Give `initials` as a dict.** A species the model does not start with may be
   in it. An array is in the order of `model.species`, which is empty until an ODE
   or SSA run, or another simulator, has generated the network.
-- **Each engine refuses the models it would run wrong,** naming the rule or
+- **Each engine refuses the models it is known to run wrong,** naming the rule or
   function: RuleMonkey a model with compartments, for one, and NFsim a rate that
   reads the time. [Network-free simulation](network-free.md#what-each-engine-refuses)
   has the list. What one refuses the other often runs.
-- **`total_rate=True` on a rule counts here only.** BioNetGen leaves it out of
-  the network, so an ODE or SSA run of such a model has other rates.
+- **`total_rate=True` on a rule counts here only.** Where the rule's rate is an
+  `Expression`, BioNetGen leaves `total_rate` out of the network, so an ODE or SSA
+  run has other rates. Where it is a `Parameter`, PySB cannot read the network,
+  and such a run raises a `ValueError`.
 - **`num_processors` helps `"rm"` and not `"nf"`.** NFsim runs one simulation at a
   time in a process.
 - **`timeout` stops an `"nf"` run only at one of the output times.** Give `tspan`

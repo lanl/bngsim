@@ -35,7 +35,9 @@ Example
 from __future__ import annotations
 
 import queue
+import shutil
 import tempfile
+import weakref
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -60,6 +62,7 @@ _INSTALL = "pip install pysb python-dateutil"
 try:
     from pysb.bng import (
         BngFileInterface,
+        _parse_group,
         _parse_species,
         generate_network,
         load_equations,
@@ -157,6 +160,7 @@ class BngsimSimulator(_PysbSimulator):
         self.verbose = verbose
         self._network: Model | None = None
         self._species: Any = None  # model.species, as the network was loaded
+        self._counted: dict[str, Any] = {}  # and what each observable counts
         # What runs use is kept from call to call: a fit makes thousands of short
         # ones. By method, the copies of the network; and by the text of the
         # model, the XML that network-free runs read.
@@ -185,6 +189,13 @@ class BngsimSimulator(_PysbSimulator):
                     "its network, and it still has the network from before. Make a new "
                     "BngsimSimulator."
                 )
+            for o in model.observables:
+                if self._counted.get(o.name) != (o.species, o.coefficients):
+                    raise InvalidModelError(
+                        f"Observable {o.name} was added or changed after this BngsimSimulator "
+                        "generated its network. Call model.reset_equations() and make a new "
+                        "BngsimSimulator."
+                    )
             return self._network
         text = generate_network(model, verbose=self.verbose)
         with tempfile.TemporaryDirectory(prefix="bngsim_pysb_") as folder:
@@ -195,32 +206,52 @@ class BngsimSimulator(_PysbSimulator):
             # fire has species and no reactions, and reading its network twice
             # counts every observable twice.
             if not model.species:
-                load_equations(model, str(path))
-        self._check_species(network)
+                try:
+                    load_equations(model, str(path))
+                except Exception:
+                    # It fills the species first. A model left with those alone
+                    # would be taken for loaded the next time.
+                    model.reset_equations()
+                    raise
+        self._check_equations(network, text)
         # The network's own parameters. A worker made later must not look for
         # one added to the model since.
         self._names = [p.name for p in model.parameters]
         self._species = model.species
+        self._counted = {
+            o.name: (list(o.species), list(o.coefficients)) for o in model.observables
+        }
         self._network = network
         return network
 
-    def _check_species(self, network: Model) -> None:
-        """Refuse a model whose species are not the loaded network's, in order.
+    def _check_equations(self, network: Model, text: str) -> None:
+        """Refuse a model whose species are not the loaded network's, in order,
+        or whose observables do not count the ones they do in *text*, its file.
 
         Every state passed to BNGsim and every trajectory passed back is a bare
         array in this order, so two species swapped would give each the other's
-        numbers.
+        numbers. PySB computes the observables from it, and one with no species
+        yet, as after generate_equations() failed part-way, would be 0.
         """
         model, loaded = self._model, network.species_names
         # BioNetGen's text for a species is not PySB's, so PySB reads both.
         reader = SimpleNamespace(
-            monomers=model.monomers, compartments=model.compartments, species=[]
+            monomers=model.monomers,
+            compartments=model.compartments,
+            species=[],
+            observables={
+                o.name: SimpleNamespace(species=[], coefficients=[]) for o in model.observables
+            },
         )
         for name in loaded:
             _parse_species(reader, f"1 {name} 0")
+        for line in text.partition("begin groups\n")[2].partition("end groups")[0].splitlines():
+            _parse_group(reader, line)
         where = None
         if len(loaded) != len(model.species):
             where = f"it has {len(model.species)} species and the network has {len(loaded)}"
+        elif network.n_reactions and not model.reactions:
+            where = f"it has no reactions and the network has {network.n_reactions}"
         else:
             for i, (ours, theirs) in enumerate(zip(reader.species, model.species, strict=True)):
                 # The text first: matching two patterns as graphs is slow.
@@ -229,12 +260,23 @@ class BngsimSimulator(_PysbSimulator):
                 ) and not ours.is_equivalent_to(theirs):
                     where = f"species {i} is {theirs} in the model and {ours} in the network"
                     break
+            for observable in model.observables if where is None else ():
+                counted = reader.observables[observable.name]
+                if (observable.species, observable.coefficients) != (
+                    counted.species,
+                    counted.coefficients,
+                ):
+                    where = (
+                        f"observable {observable.name} counts {len(observable.species)} species "
+                        f"in the model and {len(counted.species)} in the network"
+                    )
+                    break
         if where is not None:
             raise InvalidModelError(
-                "model.species is not the network BioNetGen generates for this model now: "
-                f"{where}. The model was probably changed, or its equations loaded from "
-                "another network, after model.species was filled. Call "
-                "model.reset_equations() and make a new BngsimSimulator."
+                "The model's equations are not the network BioNetGen generates for it now: "
+                f"{where}. The model was probably changed after its equations were generated, "
+                "or they were loaded from another network, or generating them failed "
+                "part-way. Call model.reset_equations() and make a new BngsimSimulator."
             )
 
     @property
@@ -552,16 +594,24 @@ class BngsimSimulator(_PysbSimulator):
             exports *= len(values)
 
         starts: list[dict[str, float]] = [{} for _ in values]
+        if given and not model.initials:
+            raise InvalidModelError(
+                "initials cannot be used in a network-free run of a model that has no Initial: "
+                "PySB then writes no starting species for BioNetGen. Add an Initial, of 0 if "
+                "the model starts empty."
+            )
         n_species = len(model.initials) + len(extra)
         for index, amounts in given.items():
             for start, export, amount in zip(
                 starts, exports, np.broadcast_to(amounts, len(values)), strict=True
             ):
-                if len(export.species_ids) != n_species:
+                # A hybrid model has more after them: the count of each population
+                # that is not there at the start.
+                found = len(export.species_ids)
+                if found < n_species or (found > n_species and not population_maps):
                     raise InvalidModelError(
-                        f"initials cannot be used: BioNetGen wrote {len(export.species_ids)} "
-                        f"starting species for this model and not {n_species}. "
-                        "PySB writes none for a model that has no Initial."
+                        f"initials cannot be used: BioNetGen wrote {found} starting species "
+                        f"for this model and not {n_species}."
                     )
                 start[export.species_ids[index]] = float(amount)
         return [export.pool(method) for export in exports], starts
@@ -734,8 +784,9 @@ class _Export:
         verbose: bool | int,
     ) -> None:
         # Deleted with this object: a session reads its XML at every start.
-        self._folder = tempfile.TemporaryDirectory(prefix="bngsim_pysb_")
-        self.path = path = Path(self._folder.name) / "model.xml"
+        folder = tempfile.mkdtemp(prefix="bngsim_pysb_")
+        weakref.finalize(self, shutil.rmtree, folder, ignore_errors=True)
+        self.path = path = Path(folder) / "model.xml"
         with BngFileInterface(None, verbose=verbose) as bng:
             source = Path(bng.base_directory) / "model.bngl"
             source.write_text(bngl, encoding="utf-8")

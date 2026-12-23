@@ -239,6 +239,50 @@ def test_species_of_another_network_are_refused():
         BngsimSimulator(model, TIMES).run()
 
 
+def test_equations_that_failed_to_load_are_not_taken_for_loaded(monkeypatch):
+    """PySB fills the species before what can fail. Every observable of the next
+    simulator was then 0, with no error."""
+    from bngsim import pysb as module
+
+    def leave_the_species_alone(model):
+        model.reactions.clear()
+        for observable in model.observables:
+            observable.species, observable.coefficients = [], []
+
+    def fails(model, path, _real=module.load_equations):
+        _real(model, path)
+        leave_the_species_alone(model)
+        raise ValueError("part-way")
+
+    model = turnover()
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "load_equations", fails)
+        for _ in range(2):
+            with pytest.raises(ValueError, match="part-way"):
+                BngsimSimulator(model, TIMES).run()
+    assert BngsimSimulator(model, TIMES).run().observables["oA"][0] == 100
+
+    leave_the_species_alone(model)  # as a simulator of PySB's does when it fails
+    with pytest.raises(bngsim.InvalidModelError, match="no reactions and the network has 2"):
+        BngsimSimulator(model, TIMES).run()
+
+
+def test_an_observable_added_after_the_equations_were_generated_is_refused():
+    model = turnover()
+    generate_equations(model)
+    model.add_component(Observable("late", model.monomers["A"](), _export=False))
+    with pytest.raises(bngsim.InvalidModelError, match="late counts 0 species in the model and 1"):
+        BngsimSimulator(model, TIMES).run()
+    model.reset_equations()
+    sim = BngsimSimulator(model, TIMES)
+    assert sim.run().observables["late"][0] == 100
+
+    # Or after the simulator's first run
+    model.add_component(Observable("later", model.monomers["A"](), _export=False))
+    with pytest.raises(bngsim.InvalidModelError, match="Observable later was added or changed"):
+        sim.run()
+
+
 @pytest.mark.parametrize("regenerated", [False, True])
 def test_a_model_reset_after_the_simulator_was_made_is_refused(regenerated):
     """The change here keeps the species and moves only a rate."""
@@ -781,6 +825,23 @@ def test_a_population_map_gives_the_exact_mean():
     mean, variance = 50 * stay + 100 * made, 50 * stay * (1 - stay) + 100 * made * (1 - made)
     # The lumping takes 1e-4 of a time unit for each B made.
     assert np.abs((counts[:, 1:].mean(axis=0) - mean) / np.sqrt(variance / 1500)).max() < 4
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_initial_amounts_beside_a_population_that_starts_empty():
+    """BioNetGen adds a count of 0 for C, after the species that are there."""
+    add = Builder("late")
+    A, B, C = add(Monomer, "A"), add(Monomer, "B"), add(Monomer, "C")
+    add(Initial, A(), add(Parameter, "A0", 100.0))
+    add(Initial, B(), add(Parameter, "B0", 50.0))
+    add(Rule, "make", A() >> C(), add(Parameter, "k", 0.5))
+    for M in (A, B, C):
+        add(Observable, f"o{M.name}", M())
+    maps = [PopulationMap(C(), add(Parameter, "lump", 1e4))]
+    sim = BngsimSimulator(add.model, [0.0, 1.0])
+    for initials, start in (({B(): 7}, (100, 7, 0)), ({B(): 7, C(): 5}, (100, 7, 5))):
+        result = sim.run(method="nf", seed=1, population_maps=maps, initials=initials)
+        assert tuple(result.observables[0]) == start
 
 
 # ─── What is refused ─────────────────────────────────────────────────────────
