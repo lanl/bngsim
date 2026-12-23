@@ -24,6 +24,15 @@ add_executable(test_bngsim test_bngsim.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(test_bngsim PRIVATE bngsim Threads::Threads)
 target_compile_definitions(test_bngsim PRIVATE TEST_DATA_DIR="${TEST_DATA_DIR}")
+# test_statement_forms_refused compiles an expression nested to the parser's
+# depth limit, which needs more stack than a default thread has (#2453). On
+# Linux and macOS it runs on a pthread with a 256 MB stack; on Windows, where
+# CI does not build this suite, on the main thread, reserved here at the same.
+if(MSVC)
+    target_link_options(test_bngsim PRIVATE "/STACK:268435456")
+elseif(WIN32)
+    target_link_options(test_bngsim PRIVATE "-Wl,--stack,268435456")
+endif()
 add_test(NAME bngsim_tests COMMAND test_bngsim)
 
 # Validation against run_network reference outputs
