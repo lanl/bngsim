@@ -1656,15 +1656,20 @@ struct SteadyStateResult {
     //   of no less than 1e-3/|p|. How far the columns are from those of the
     //   root. Where the first step moves one by more than 1% of itself (what
     //   rounding makes of a column apart), the state is stepped on until none
-    //   does, up to ten steps, and this is the move at the last.
+    //   does, up to ten steps, and this is the move at the last. The move is
+    //   the correction the column in hand needs there, its own rounding
+    //   included; where that is what moved it, and not the state, the column
+    //   is refined where it is (issue #2434), and this is how far that one is
+    //   from the column at the stepped state. It is no less than what the
+    //   column leaves of the equations it solves, against their terms.
     // sens_root_state_shift: the largest move of a species under that step,
     //   over its scale, and sens_root_state_species the species (0-based). A
     //   state that moves is stepped on as one whose columns move is.
     // sens_root_newton_steps: the Newton steps that were taken so. 0 where
-    //   neither the state the solver stopped at nor its columns moved: the
-    //   result is then the solver's own. Otherwise concentrations, residual
-    //   and sensitivity are those of the stepped state (a species the mask
-    //   left out follows a law that holds it with the stepped ones).
+    //   neither the state the solver stopped at nor its columns moved, or only
+    //   the columns' rounding did: the state is then the solver's own. Otherwise concentrations,
+    //   residual and sensitivity are those of the stepped state (a species the mask left out
+    //   follows a law that holds it with the stepped ones).
     // sens_root_hold_shift: the same at the state that run ends at: how far
     //   the columns are from those of where a run ends. Not a number where the
     //   run could not be made. sens_root_hold_drift is the largest move of a

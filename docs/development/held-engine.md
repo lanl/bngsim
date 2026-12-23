@@ -688,12 +688,30 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few
    ulps along the leaving flow and attaches it via `HeldRestartLimit` for the
    restart evaluation at `(t*, x*)`.
-3. **Rest refusal (#1548)**: a state that arrives at rest within `kHeldRestBand`
-   (= 4) tolerance bands of a jumping surface where both sides hold it still is
-   refused as come to rest.
+3. **Rest refusal (#1548)**: a state that comes to rest within `kHeldRestBand`
+   (= 4) tolerance bands of a jumping surface is refused, since rounding could put
+   it on either side. Two flows settle its side, and such a run is answered:
+   - the far side pushes the state back onto the surface, so a state that rounding
+     puts across comes back. A far side that carries it further away settles
+     nothing (#1451);
+   - its own side still carries the state towards the surface, by more than one
+     tolerance over the rest of the run. That is a slow crossing, not a rest
+     (#1991). This counts only where the surface does not depend on time: one that
+     moves may be on its way back. A threshold that is itself a species counts as
+     standing still, so one that swings by less than the tolerance can still give
+     a wrong answer here (left to #1451).
+
+   A crossing can also be located where the state's own side carries it away from
+   the surface. Rounding put the state there, so it is judged as a rest.
 4. **No spurious restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
-   the touch.
+   the touch. The exception is a step that then goes on across the surface with
+   no later crossing back (`goes_on_across`): the flow at the crossing leads
+   back, so the step went over by its own error. It is dropped and taken again
+   from the crossing. Kept, it left the run on the wrong side, where the screen
+   looks for no crossing, for the rest of the run.
+   A new step that starts just across a surface and only goes further across is
+   judged again at the first point of the screen that shows it.
 5. **Forward-sensitivity columns (#2055 Part 2)**:
    - **Exact `∂g/∂p` without SymPy**: for each requested sensitivity parameter,
      `_held_engine._root_gp_for` symbolically differentiates the root residual
