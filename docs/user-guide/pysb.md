@@ -99,6 +99,8 @@ as for `method="ssa"`: the times need not be evenly spaced or start at 0.
   the network, so an ODE or SSA run of such a model has other rates.
 - **`num_processors` helps `"rm"` and not `"nf"`.** NFsim runs one simulation at a
   time in a process.
+- **`timeout` stops an `"nf"` run only at one of the output times.** Give `tspan`
+  more of them for it to act sooner. The other methods stop within a step.
 - **`population_maps` makes a hybrid model,** as for `BngSimulator`: the species
   it lists are held as counts. For `method="nf"` only.
 
