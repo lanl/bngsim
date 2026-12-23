@@ -218,6 +218,44 @@ def test_species_of_another_network_are_refused():
         BngsimSimulator(model, TIMES)
 
 
+def test_equations_that_failed_to_load_are_not_taken_for_loaded(monkeypatch):
+    """PySB fills the species before what can fail. Every observable of the next
+    simulator was then 0, with no error."""
+    from bngsim import pysb as module
+
+    def leave_the_species_alone(model):
+        model.reactions.clear()
+        for observable in model.observables:
+            observable.species, observable.coefficients = [], []
+
+    def fails(model, path, _real=module.load_equations):
+        _real(model, path)
+        leave_the_species_alone(model)
+        raise ValueError("part-way")
+
+    model = turnover()
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "load_equations", fails)
+        for _ in range(2):
+            with pytest.raises(ValueError, match="part-way"):
+                BngsimSimulator(model, TIMES)
+    assert BngsimSimulator(model, TIMES).run().observables["oA"][0] == 100
+
+    leave_the_species_alone(model)  # as a simulator of PySB's does when it fails
+    with pytest.raises(bngsim.InvalidModelError, match="oA counts 0 species in the model and 1"):
+        BngsimSimulator(model, TIMES)
+
+
+def test_an_observable_added_after_the_equations_were_generated_is_refused():
+    model = turnover()
+    generate_equations(model)
+    model.add_component(Observable("late", model.monomers["A"](), _export=False))
+    with pytest.raises(bngsim.InvalidModelError, match="late counts 0 species in the model and 1"):
+        BngsimSimulator(model, TIMES)
+    model.reset_equations()
+    assert BngsimSimulator(model, TIMES).run().observables["late"][0] == 100
+
+
 @pytest.mark.parametrize("regenerated", [False, True])
 def test_a_model_reset_after_the_simulator_was_made_is_refused(regenerated):
     """The change here keeps the species and moves only a rate."""

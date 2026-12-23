@@ -52,7 +52,7 @@ from bngsim._simulator import Simulator
 _INSTALL = "pip install pysb python-dateutil"
 
 try:
-    from pysb.bng import _parse_species, generate_network, load_equations
+    from pysb.bng import _parse_group, _parse_species, generate_network, load_equations
     from pysb.core import as_complex_pattern
     from pysb.generator.bng import format_complexpattern
     from pysb.simulator.base import SimulationResult
@@ -105,8 +105,8 @@ class BngsimSimulator(_PysbSimulator):
     Raises
     ------
     bngsim.InvalidModelError
-        If ``model.species`` was filled earlier from another network than the
-        one BioNetGen generates now.
+        If the model's species or observables were filled earlier from another
+        network than the one BioNetGen generates now.
 
     Notes
     -----
@@ -152,14 +152,20 @@ class BngsimSimulator(_PysbSimulator):
             # fire has species and no reactions, and reading its network twice
             # counts every observable twice.
             if not model.species:
-                load_equations(model, str(path))
+                try:
+                    load_equations(model, str(path))
+                except Exception:
+                    # It fills the species first. A model left with those alone
+                    # would be taken for loaded the next time.
+                    model.reset_equations()
+                    raise
         # By method, the copies of the network that runs use, one per thread.
         # They are kept from call to call: a fit makes thousands of short ones.
         self._workers: dict[str, list[_Worker]] = {}
         # The network's own parameters. A worker made later must not look for
         # one added to the model since.
         self._names = [p.name for p in model.parameters]
-        self._check_species(model)
+        self._check_equations(model, network)
         self._species = model.species
         super().__init__(
             model,
@@ -169,20 +175,29 @@ class BngsimSimulator(_PysbSimulator):
             verbose=verbose,
         )
 
-    def _check_species(self, model: Any) -> None:
-        """Refuse a model whose species are not the loaded network's, in order.
+    def _check_equations(self, model: Any, text: str) -> None:
+        """Refuse a model whose species are not the loaded network's, in order,
+        or whose observables do not count the ones they do in *text*, its file.
 
         Every state passed to BNGsim and every trajectory passed back is a bare
         array in this order, so two species swapped would give each the other's
-        numbers.
+        numbers. PySB computes the observables from it, and one with no species
+        yet, as after generate_equations() failed part-way, would be 0.
         """
         loaded = self._network.species_names
         # BioNetGen's text for a species is not PySB's, so PySB reads both.
         reader = SimpleNamespace(
-            monomers=model.monomers, compartments=model.compartments, species=[]
+            monomers=model.monomers,
+            compartments=model.compartments,
+            species=[],
+            observables={
+                o.name: SimpleNamespace(species=[], coefficients=[]) for o in model.observables
+            },
         )
         for name in loaded:
             _parse_species(reader, f"1 {name} 0")
+        for line in text.partition("begin groups\n")[2].partition("end groups")[0].splitlines():
+            _parse_group(reader, line)
         where = None
         if len(loaded) != len(model.species):
             where = f"it has {len(model.species)} species and the network has {len(loaded)}"
@@ -194,12 +209,23 @@ class BngsimSimulator(_PysbSimulator):
                 ) and not ours.is_equivalent_to(theirs):
                     where = f"species {i} is {theirs} in the model and {ours} in the network"
                     break
+            for observable in model.observables if where is None else ():
+                counted = reader.observables[observable.name]
+                if (observable.species, observable.coefficients) != (
+                    counted.species,
+                    counted.coefficients,
+                ):
+                    where = (
+                        f"observable {observable.name} counts {len(observable.species)} species "
+                        f"in the model and {len(counted.species)} in the network"
+                    )
+                    break
         if where is not None:
             raise InvalidModelError(
-                "model.species is not the network BioNetGen generates for this model now: "
-                f"{where}. The model was probably changed, or its equations loaded from "
-                "another network, after model.species was filled. Call "
-                "model.reset_equations() and make a new BngsimSimulator."
+                "The model's equations are not the network BioNetGen generates for it now: "
+                f"{where}. The model was probably changed after its equations were generated, "
+                "or they were loaded from another network, or generating them failed "
+                "part-way. Call model.reset_equations() and make a new BngsimSimulator."
             )
 
     @property
