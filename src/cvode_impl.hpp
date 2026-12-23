@@ -80,32 +80,6 @@ inline bool inside_last_step(void *cvode_mem, sunrealtype t) {
     return !((t - tp) * (t - tn1) > 0.0);
 }
 
-// Retry a CV_TOO_MUCH_WORK return, but only while the integrator is still
-// getting somewhere (issue #54).
-//
-// CV_TOO_MUCH_WORK is ordinarily recoverable: CVODE spent its per-output-point
-// step budget (max_steps) without reaching t_target, but t, y, the step size and
-// the order are all intact, so calling CVode again just continues. That is why
-// max_steps is documented as a batch size per output point rather than a ceiling
-// on the whole run.
-//
-// It stops being recoverable when the step size collapses at a discontinuity —
-// an `if(t >= sigma)` rate jump drives h to ~1e-15 until t + h == t, and every
-// retry then buys zero progress. The loop had no exit for that: `max_steps`
-// bounded a batch and never the number of batches, so raising it to 1,000,000
-// changed nothing and only the wall-clock `timeout` ever ended the run. In a fit
-// that spends the caller's entire per-trial budget before scoring the trial inf.
-//
-// A batch that advances t by nothing is that stall and no other case: a model
-// that legitimately needs many steps advances every batch, however slowly. So
-// retry while t moves and raise a diagnosable error the moment it does not,
-// naming the t and h CVODE wedged at.
-//
-// A collapsed step is also what a nan in the right-hand side looks like from
-// out here, so the message ends with whatever non-finite witness this run left
-// (GH #336) — the discontinuity story below is the common cause, not the only
-// one, and a run that names a rate law should say so rather than send the user
-// looking for an `if()` that is not there.
 struct CvodeUserData;
 
 struct HeldRestartLimit;
