@@ -3,6 +3,7 @@
 #include "held_schedule.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <set>
 #include <stdexcept>
@@ -85,10 +86,22 @@ void merge(const HeldInstant &in, std::vector<HeldInstant> &plan) {
     }
 }
 
+int trigger_key(int event_idx) { return -1 - event_idx; }
+
+// Whether the switch or the trigger of `key` crosses at `in`.
+bool crosses(const HeldInstant &in, int key) {
+    return key >= 0 ? sets(in.flips, key)
+                    : std::any_of(in.event_stops.begin(), in.event_stops.end(),
+                                  [&](const HeldEventStop &st) {
+                                      return trigger_key(st.event_idx) == key;
+                                  });
+}
+
 } // namespace
 
 StopSchedule::StopSchedule(const HeldPlan &plan, double t_start)
-    : stops(build_stops(plan.instants, plan.stops, t_start, /*strict_ascending=*/true)) {}
+    : stops(build_stops(plan.instants, plan.stops, t_start, /*strict_ascending=*/true)),
+      start_over_(plan.start_over) {}
 
 void StopSchedule::replace_after(double t_now, HeldRescheduleResult &&rr,
                                  const std::vector<int> &fired, const HeldPlan &plan,
@@ -100,7 +113,11 @@ void StopSchedule::replace_after(double t_now, HeldRescheduleResult &&rr,
         slots.insert(meta.moved_slots.begin(), meta.moved_slots.end());
         triggers.insert(meta.moved_triggers.begin(), meta.moved_triggers.end());
     }
-    drop_taken(t_now, rr.instants, triggers, host);
+    for (const int k : slots)
+        taken_.erase(k);
+    for (const int ei : triggers)
+        taken_.erase(trigger_key(ei));
+    drop_taken(rr.instants);
     for (const HeldInstant &due : still_due(t_now, rr.instants, slots, triggers, host))
         merge(due, rr.instants);
     dyn_instants = std::move(rr.instants);
@@ -112,7 +129,7 @@ const std::vector<HeldEventStop> &StopSchedule::event_stops(const std::vector<He
                                                             double t, const Host &host) {
     const Stop *next = peek();
     if (next == nullptr || next->instant == nullptr || next->instant->event_stops.empty() ||
-        !host.one_instant(t, next->t))
+        next->t <= start_over_ || !host.one_instant(t, next->t))
         return at_t;
     const bool past_a_crossing = std::any_of(
         at_t.begin(), at_t.end(), [](const HeldEventStop &st) { return st.moved_from_crossing; });
@@ -134,26 +151,35 @@ Turns StopSchedule::turns(double t, const Host &host) const {
     return all;
 }
 
-void StopSchedule::drop_taken(double t_now, std::vector<HeldInstant> &next,
-                              const std::set<int> &moved, const Host &host) const {
-    const auto has_yet = [&](int ei, double t) {
-        for (std::size_t i = idx; i < stops.size(); ++i) {
-            if (stops[i].t > t && !host.one_instant(t, stops[i].t))
-                return false;
-            if (stops[i].instant == nullptr || !host.one_instant(t, stops[i].t))
-                continue;
-            for (const HeldEventStop &st : stops[i].instant->event_stops)
-                if (st.event_idx == ei)
-                    return true;
+void StopSchedule::took(const HeldInstant &in, const Host &host) {
+    turned_.add(in, host);
+    for (const HeldFlip &fl : in.flips)
+        taken_[fl.slot] = in.t;
+    for (const HeldEventStop &st : in.event_stops)
+        taken_[trigger_key(st.event_idx)] = in.t;
+}
+
+void StopSchedule::drop_taken(std::vector<HeldInstant> &next) {
+    for (auto it = taken_.begin(); it != taken_.end();) {
+        const auto [key, t_taken] = *it;
+        const auto has = [key = key](const HeldInstant &in) { return crosses(in, key); };
+        const auto again = std::find_if(next.begin(), next.end(), has);
+        const auto due =
+            std::find_if(stops.begin() + static_cast<std::ptrdiff_t>(idx), stops.end(),
+                         [&](const Stop &s) { return s.instant != nullptr && has(*s.instant); });
+        if (again == next.end() ||
+            (due != stops.end() && again->t - t_taken >= std::fabs(due->t - again->t))) {
+            it = taken_.erase(it); // its clocks are past it, and stay so
+            continue;
         }
-        return false;
-    };
-    for (HeldInstant &in : next) {
-        if (!host.one_instant(t_now, in.t))
-            return;
-        drop(in.event_stops, [&](const HeldEventStop &st) {
-            return moved.count(st.event_idx) == 0 && !has_yet(st.event_idx, in.t);
-        });
+        const auto of_slot = [key = key](const HeldFlip &fl) { return fl.slot == key; };
+        drop(again->flips, of_slot);
+        drop(again->row_flips, of_slot);
+        drop(again->event_stops,
+             [key = key](const HeldEventStop &st) { return trigger_key(st.event_idx) == key; });
+        if (again->flips.empty() && again->event_stops.empty())
+            next.erase(again);
+        ++it;
     }
 }
 

@@ -4184,6 +4184,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
         .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
+        .def_readwrite("start_over", &bngsim::HeldPlan::start_over)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
         .def_readwrite("stops", &bngsim::HeldPlan::stops)
         .def_readwrite("start_species", &bngsim::HeldPlan::start_species)

@@ -79,6 +79,13 @@ class AsWritten {
     // is the same whichever side the rounded switches are on (`time == 12`) is read as it is.
     void hold_between_turns(double t);
 
+    // The same at the start, where a switch holds another value there than past it: false, with
+    // nothing told, where none does. The host is told how each event that reads the state reads
+    // just past the start, on the branches set, as the run this one goes on from left it. That run
+    // ended on the switch and has taken its turn (`cos(2*pi*time/12) > -0.5` turns on at 8, and is
+    // false at 8 by rounding).
+    bool hold_as_past_the_start();
+
     Integrator &integ_;
     Host &host_;
     const HeldPlan &plan_;
