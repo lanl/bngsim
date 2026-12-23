@@ -391,6 +391,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
         return holds;
     }
 
+    // Host::triggers_held.
+    std::vector<char> triggers_held() const {
+        return {trigger_was_true.begin(), trigger_was_true.end()};
+    }
+
     // Host::hold_triggers.
     void hold_triggers(std::vector<signed char> sides) { held_side_ = std::move(sides); }
 

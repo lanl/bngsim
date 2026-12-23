@@ -130,9 +130,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         held_eval_roots(model_, roots_, t, x, u);
     }
     void eval_root_grad(int r, double t, const double *x, std::vector<int> &species,
-                        std::vector<double> &gx, double &gt) override {
-        restore_nominal();
-        held_eval_root_grad(model_, roots_, r, t, x, species, gx, gt);
+                        std::vector<double> &gx, double &gt, bool evaluated) override {
+        if (!evaluated)
+            restore_nominal();
+        held_eval_root_grad(model_, roots_, r, t, x, species, gx, gt, evaluated);
     }
     double eval_roundn_scale(int r, int slot_idx, double t, const double *x) override {
         restore_nominal();
@@ -197,6 +198,9 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     std::vector<char> read_triggers(double t, const double *x) override {
         restore_nominal();
         return events_ != nullptr ? events_->read_triggers(t, x) : std::vector<char>{};
+    }
+    std::vector<char> triggers_held() const override {
+        return events_ != nullptr ? events_->triggers_held() : std::vector<char>{};
     }
     void hold_triggers(std::vector<signed char> sides) override {
         if (events_ != nullptr)

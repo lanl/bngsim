@@ -325,7 +325,7 @@ void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t
 
 void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                          const double *x, std::vector<int> &species, std::vector<double> &gx,
-                         double &gt) {
+                         double &gt, bool evaluated) {
     const HeldRoot &root = roots->plan->roots[static_cast<std::size_t>(r)];
     const auto &re = roots->roots[static_cast<std::size_t>(r)];
     if (!root.grad_complete) {
@@ -357,12 +357,14 @@ void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int 
         held_eval_root(model, roots, r, t, x);
         return;
     }
-    model.set_current_time(t);
-    model.update_observables(x);
-    model.evaluate_functions(t, /*with_deferred=*/false);
-    if (model.uses_rateof()) {
-        model.refresh_rateof_derivs(t, x);
+    if (!evaluated) {
+        model.set_current_time(t);
+        model.update_observables(x);
         model.evaluate_functions(t, /*with_deferred=*/false);
+        if (model.uses_rateof()) {
+            model.refresh_rateof_derivs(t, x);
+            model.evaluate_functions(t, /*with_deferred=*/false);
+        }
     }
     auto &eval = model.evaluator();
     species.resize(root.gx.size());

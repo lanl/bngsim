@@ -1,10 +1,9 @@
-"""Held engine (``switches='held'``) with events: what its event batch must keep
-of the switch batch it stands in for (#2056 review).
+"""Held engine (``switches='held'``) with events: what a batch with events must
+keep of one without them (#2056 review).
 
-In a model with an event, ``apply_event_columns_batch`` takes every stop that
-``apply_rooted_columns_batch`` and ``apply_stop`` took before. Each case here
-was right on the held engine without the event, or on the live engine, and not
-on the held engine with one:
+``ColumnsBatch`` takes every stop of a run with sensitivity columns, with events
+or without. Each case here was right on the held engine without the event, or on
+the live engine, and not on the held engine with one:
 
 - an event that fires at the last output time left that row with the columns
   from before its jump: dX/dD came back 0 for 1 and dX/dte 0 for 1.2;

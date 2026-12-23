@@ -40,6 +40,7 @@
 
 #include "held_engine.hpp"
 
+#include "held_columns_batch.hpp"
 #include "held_loop.hpp"
 
 #include <algorithm>
@@ -85,7 +86,7 @@ void Loop::go_by_stops(double tout) {
             host.in_band(integ.time(), s.t, integ.state());
         else
             integ.advance(s.t, s.t);
-        apply_stop(s, {});
+        apply_at(s.t, &s, {}, 0.0);
     }
     if (tout == integ.time())
         return;
@@ -106,7 +107,7 @@ void Loop::go_by_crossings(double tout) {
 
 bool Loop::go_on(double tout) {
     host.tick();
-    const double pending = next_pending_event();
+    const double pending = next_event_time();
     const double next_stop = std::min(sched.next_time(), pending);
     const double target = std::min(tout, next_stop);
     AdvanceResult found;
@@ -130,10 +131,10 @@ bool Loop::go_on(double tout) {
         apply(t, found.hits, found.root_tol);
     else
         apply(t, {}, 0.0);
-    return t == tout && sched.next_time() > tout && next_pending_event() > tout;
+    return t == tout && sched.next_time() > tout && next_event_time() > tout;
 }
 
-double Loop::next_pending_event() const {
+double Loop::next_event_time() const {
     return has_events ? std::min(host.next_pending_event_time(), as_written.read_again_at())
                       : never_again;
 }
@@ -152,17 +153,14 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
         }
         sched.advance();
     }
-    const Stop *at = stop ? &*stop : nullptr;
-    if (has_events && nc > 0)
-        apply_event_columns_batch(t, at, hits, root_tol, sched.peek());
-    else if (has_events)
-        apply_plain_event_batch(t, at, hits, root_tol);
-    else if (has_roots && nc > 0)
-        apply_rooted_columns_batch(t, at, hits, root_tol, sched.peek());
-    else if (at != nullptr)
-        apply_stop(*at, hits);
+    apply_at(t, stop ? &*stop : nullptr, hits, root_tol);
+}
+
+void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
+    if (nc > 0)
+        ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
     else
-        apply_roots(t, hits);
+        apply_plain(t, stop, hits, root_tol);
 }
 
 } // namespace bngsim::held

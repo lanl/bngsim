@@ -552,6 +552,8 @@ Where the result depends on the order of two crossings at one instant, a column
 that moves one of them has no derivative there, and the run owes its refusal
 (D12). Where the order does not matter, as in the additive pair of
 `coincident_sum`, it owes the answer. Two instants a double apart are D2's.
+Where step 3 draws the order of events tied in priority, a run's columns are the
+derivatives of the result that its draw gives.
 
 **Today.** State-switch roots returned together are one batch (#153), refused
 where their `τ` differ by more than 1e-4 (`kStateSwitchTauAgreeTol`). Time and
@@ -1443,6 +1445,11 @@ suite permits the refusal within 1e-4 of the instant, relatively, at every rtol,
 and holds every column returned to the true order's: `state_event_tie`'s and
 `state_time_and`'s rows a millionth of a time unit either side of t* (#2046).
 In `state_time_sum`, where the order decides nothing, the columns are owed.
+
+An event that near a state crossing may move the state off the surface before
+the run finds the crossing, or bring it to the surface at another speed. The
+crossing is then as near as one the run found, and the held engine judges it the
+same way: `X` reaches c at t*, and an event at t* sets it to c/2 (#2428).
 
 **D16. Two switches located together whose joint classification has more than
 one solution** (G9). G9 classifies switches located together jointly, each

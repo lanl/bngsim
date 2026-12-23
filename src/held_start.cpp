@@ -1,5 +1,6 @@
 // The start of a held run: the side each switch is on, and the events at it. See held_loop.hpp.
 
+#include "held_event_jump.hpp"
 #include "held_loop.hpp"
 
 #include <algorithm>
@@ -60,7 +61,7 @@ void Loop::fire_at_start() {
             s_before.assign(integ.sensitivities(),
                             integ.sensitivities() +
                                 static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
-        AfterFires after;
+        Changes after;
         std::vector<int> fired;
         std::vector<HeldEventFireInfo> fires;
         any_fired = as_written.fire(
@@ -92,7 +93,6 @@ std::vector<double> Loop::columns_after_start(const std::vector<HeldEventFireInf
                                               const std::vector<double> &s_before) {
     const auto un = static_cast<std::size_t>(n);
     const auto unc = static_cast<std::size_t>(nc);
-    std::vector<char> assigned_before(un, 0);
     std::vector<char> species_moves(un, 0);
     for (std::size_t j = 0; j < unc; ++j)
         for (std::size_t i = 0; i < un; ++i)
@@ -105,16 +105,8 @@ std::vector<double> Loop::columns_after_start(const std::vector<HeldEventFireInf
     batch.f_before.assign(un, 0.0);
     batch.f_after.assign(un, 0.0);
     batch.tau.assign(unc, 0.0);
-    batch.fires.resize(fires.size());
-    for (std::size_t k = 0; k < fires.size(); ++k) {
-        host.columns().build_event_fire_jacobian(t0, fires[k], assigned_before, species_moves,
-                                                 /*any_tau_moves=*/false, batch.fires[k]);
-        batch.fires[k].place = k;
-        for (const std::size_t row : batch.fires[k].rows) {
-            assigned_before[row] = 1;
-            species_moves[row] = 1;
-        }
-    }
+    batch.fires = differentiate(host.columns(), t0, fires, std::move(species_moves),
+                                /*any_tau_moves=*/false);
     return crossing::batch_jump(batch);
 }
 
@@ -129,32 +121,45 @@ void Loop::restart_at_start(const double *s) {
 void Loop::refuse_columns_off_surfaces(double t, const std::vector<SettledSurface> &surfaces,
                                        const double *s) {
     std::vector<int> no_tau;
-    const auto refuse = [&](int j) {
-        if (std::find(no_tau.begin(), no_tau.end(), j) == no_tau.end())
-            no_tau.push_back(j);
-    };
+    columns_off_surfaces(t, surfaces, s, nullptr, nullptr, {}, no_tau);
+    if (!no_tau.empty())
+        host.columns().refuse_columns(t, {}, no_tau);
+}
+
+void Loop::columns_off_surfaces(double t, const std::vector<SettledSurface> &surfaces,
+                                const double *s, const std::vector<double> *flows,
+                                const std::vector<double> *tau, const std::vector<int> &tied,
+                                std::vector<int> &no_tau) {
+    const auto un = static_cast<std::size_t>(n);
     for (const SettledSurface &ss : surfaces) {
         if (!ss.exact_on || !ss.has_rhs_jump || !ss.flow_jumps_on_surface)
             continue;
-        std::vector<double> gp(static_cast<std::size_t>(nc), 0.0);
+        std::vector<double> gp;
         host.columns().eval_root_gp(ss.surface, t, integ.state(), gp);
         gp.resize(static_cast<std::size_t>(nc), 0.0);
         for (int j = 0; j < nc; ++j) {
-            const double *sj = s + static_cast<std::size_t>(j) * static_cast<std::size_t>(n);
-            const crossing::Sum moves =
-                crossing::sparse_dot_plus(ss.sp, ss.gx, sj, gp[static_cast<std::size_t>(j)]);
-            if (moves.terms > 0 && !crossing::zero_to_within_rounding(moves))
-                refuse(j);
+            if (contains(no_tau, j) || contains(tied, j))
+                continue;
+            const auto uj = static_cast<std::size_t>(j);
+            std::vector<double> moved(s + uj * un, s + (uj + 1) * un);
+            double at_rest = gp[uj];
+            if (tau != nullptr) {
+                for (std::size_t i = 0; i < un; ++i)
+                    moved[i] += (*flows)[i] * (*tau)[uj];
+                at_rest += ss.gt * (*tau)[uj];
+            }
+            const crossing::Sum off =
+                crossing::sparse_dot_plus(ss.sp, ss.gx, moved.data(), at_rest);
+            if (off.terms > 0 && !crossing::zero_to_within_rounding(off))
+                no_tau.push_back(j);
         }
         if (ss.parked) {
             std::vector<int> on_a_border;
             host.columns().eval_gdot_column_moves(ss.surface, t, integ.state(), s, on_a_border);
             for (const int j : on_a_border)
-                refuse(j);
+                add_unique(no_tau, j);
         }
     }
-    if (!no_tau.empty())
-        host.columns().refuse_columns(t, {}, no_tau);
 }
 
 } // namespace bngsim::held

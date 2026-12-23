@@ -74,6 +74,37 @@ double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale) {
     return 0.0;
 }
 
+bool nearest_surface(const HeldRoot &root, double u, double &boundary_val) {
+    if (!std::isfinite(u))
+        return false;
+    switch (root.surface_kind) {
+    case HeldSurfaceKind::Zero:
+        boundary_val = 0.0;
+        return true;
+    case HeldSurfaceKind::Floor:
+    case HeldSurfaceKind::Ceil:
+        boundary_val = std::round(u);
+        return true;
+    case HeldSurfaceKind::Trunc:
+        boundary_val = std::round(u);
+        return boundary_val != 0.0;
+    case HeldSurfaceKind::HalfIntegers:
+        boundary_val = std::floor(u) + 0.5;
+        return true;
+    case HeldSurfaceKind::Knots: {
+        double best = std::numeric_limits<double>::infinity();
+        for (const double kv : root.knots) {
+            if (std::fabs(u - kv) < best) {
+                best = std::fabs(u - kv);
+                boundary_val = kv;
+            }
+        }
+        return std::isfinite(best);
+    }
+    }
+    return false;
+}
+
 namespace {
 
 // Whether residual `u` sits exactly on a surface of `root`, and if so which
@@ -117,38 +148,6 @@ bool on_exact_surface(const HeldRoot &root, double u, double &boundary_val) {
             }
         }
         return false;
-    }
-    return false;
-}
-
-// The surface of `root` nearest the residual `u`: false where it has none.
-bool nearest_surface(const HeldRoot &root, double u, double &boundary_val) {
-    if (!std::isfinite(u))
-        return false;
-    switch (root.surface_kind) {
-    case HeldSurfaceKind::Zero:
-        boundary_val = 0.0;
-        return true;
-    case HeldSurfaceKind::Floor:
-    case HeldSurfaceKind::Ceil:
-        boundary_val = std::round(u);
-        return true;
-    case HeldSurfaceKind::Trunc:
-        boundary_val = std::round(u);
-        return boundary_val != 0.0;
-    case HeldSurfaceKind::HalfIntegers:
-        boundary_val = std::floor(u) + 0.5;
-        return true;
-    case HeldSurfaceKind::Knots: {
-        double best = std::numeric_limits<double>::infinity();
-        for (const double kv : root.knots) {
-            if (std::fabs(u - kv) < best) {
-                best = std::fabs(u - kv);
-                boundary_val = kv;
-            }
-        }
-        return std::isfinite(best);
-    }
     }
     return false;
 }

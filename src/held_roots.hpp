@@ -373,9 +373,11 @@ double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, 
                       const double *x);
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,
                      std::vector<double> &u);
+// `evaluated`: the call before this one read another surface at the same (t, x), so that the
+// model's functions need no second look.
 void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                          const double *x, std::vector<int> &species, std::vector<double> &gx,
-                         double &gt);
+                         double &gt, bool evaluated = false);
 double held_eval_roundn_scale(NetworkModel &model, const HeldRootRuntime *roots, int r,
                               int slot_idx, double t, const double *x);
 bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,

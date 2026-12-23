@@ -1859,11 +1859,11 @@ class HeldEngine:
             if c.switch_id in own_ids:
                 own.append(rate)
             elif not from_replan or c.switch_id in self._switch_to_events:
-                # On an in-run replan (`from_replan=True`), `last_sched_any`
+                # On an in-run replan (`from_replan=True`), the loop's `last_flips`
                 # holds the switch flips at `t_start`, so only other event
                 # triggers force a NaN tie here while switches are checked for
                 # commutation at run time (issue #2376). On a carried leg
-                # starting a fresh run, `last_sched_any` is empty so switches
+                # starting a fresh run, `last_flips` is empty so switches
                 # at `t_start` must stay in `others`.
                 others.append(rate)
         n_cols = len(columns) + n_ic

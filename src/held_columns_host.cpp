@@ -599,11 +599,16 @@ void CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian(
 
 // ─── An event's writes, triggers and priority, tried out for the order tests ─
 
-void CvodeSimulator::Impl::HeldColumnsHost::write_assignments(int event_idx, double t,
-                                                              const std::vector<double> &x_read,
-                                                              std::vector<double> &x_target) {
+void CvodeSimulator::Impl::HeldColumnsHost::eval_event_apply(double t,
+                                                             const std::vector<double> &x_read,
+                                                             int event_idx,
+                                                             std::vector<double> &x_target) {
+    const auto &events = impl_.model.events();
+    if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= events.size())
+        return;
+    restore_nominal();
     impl_.sync_model_at(t, x_read.data(), n_);
-    const auto &assignments = impl_.model.events()[static_cast<std::size_t>(event_idx)].assignments;
+    const auto &assignments = events[static_cast<std::size_t>(event_idx)].assignments;
     // Every value is read before any is written: `x_target` may be `x_read`.
     std::vector<double> values;
     values.reserve(assignments.size());
@@ -614,30 +619,6 @@ void CvodeSimulator::Impl::HeldColumnsHost::write_assignments(int event_idx, dou
         if (k >= 0 && k < n_)
             x_target[static_cast<std::size_t>(k)] = values[a];
     }
-}
-
-void CvodeSimulator::Impl::HeldColumnsHost::eval_events_map(double t,
-                                                            const std::vector<double> &x_in,
-                                                            const std::vector<int> &event_indices,
-                                                            std::vector<double> &x_out) {
-    x_out = x_in;
-    if (event_indices.empty())
-        return;
-    restore_nominal();
-    for (int ei : event_indices)
-        if (ei >= 0 && static_cast<std::size_t>(ei) < impl_.model.events().size())
-            write_assignments(ei, t, x_out, x_out);
-    impl_.sync_model_at(t, x_in.data(), n_);
-}
-
-void CvodeSimulator::Impl::HeldColumnsHost::eval_event_apply(double t,
-                                                             const std::vector<double> &x_read,
-                                                             int event_idx,
-                                                             std::vector<double> &x_target) {
-    if (event_idx < 0 || static_cast<std::size_t>(event_idx) >= impl_.model.events().size())
-        return;
-    restore_nominal();
-    write_assignments(event_idx, t, x_read, x_target);
 }
 
 void CvodeSimulator::Impl::HeldColumnsHost::eval_event_triggers(double t,
@@ -656,6 +637,25 @@ void CvodeSimulator::Impl::HeldColumnsHost::eval_event_triggers(double t,
     }
 }
 
+bool CvodeSimulator::Impl::HeldColumnsHost::events_move_triggers() {
+    if (!events_move_triggers_.has_value()) {
+        const auto &events = impl_.model.events();
+        std::vector<char> written(static_cast<std::size_t>(n_), 0);
+        for (const Event &ev : events)
+            for (const auto &assignment : ev.assignments)
+                if (assignment.first >= 0 && assignment.first < n_)
+                    written[static_cast<std::size_t>(assignment.first)] = 1;
+        events_move_triggers_ = std::any_of(events.begin(), events.end(), [&](const Event &ev) {
+            std::vector<int> reads;
+            if (ev.trigger_expr_idx >= 0)
+                impl_.model.expression_support(ev.trigger_expr_idx, &reads, nullptr);
+            return std::any_of(reads.begin(), reads.end(),
+                               [&](int i) { return written[static_cast<std::size_t>(i)] != 0; });
+        });
+    }
+    return *events_move_triggers_;
+}
+
 double CvodeSimulator::Impl::HeldColumnsHost::eval_event_priority(double t,
                                                                   const std::vector<double> &x,
                                                                   int event_idx) {
@@ -668,25 +668,6 @@ double CvodeSimulator::Impl::HeldColumnsHost::eval_event_priority(double t,
     restore_nominal();
     impl_.sync_model_at(t, x.data(), n_);
     return impl_.model.evaluator().evaluate(event.priority_expr_idx);
-}
-
-bool CvodeSimulator::Impl::HeldColumnsHost::eval_event_orders_commute(
-    double t, const std::vector<double> &x_before, const std::vector<int> &order_a,
-    const std::vector<int> &order_b) {
-    std::vector<double> xa, xb;
-    eval_events_map(t, x_before, order_a, xa);
-    eval_events_map(t, x_before, order_b, xb);
-    for (std::size_t i = 0; i < xa.size(); ++i) {
-        if (!std::isfinite(xa[i]) || !std::isfinite(xb[i]))
-            return false;
-        crossing::Sum diff;
-        diff.value = xa[i] - xb[i];
-        diff.scale = std::fabs(xa[i]) + std::fabs(xb[i]);
-        diff.terms = (xa[i] != 0.0 ? 1 : 0) + (xb[i] != 0.0 ? 1 : 0);
-        if (!crossing::zero_to_within_rounding(diff))
-            return false;
-    }
-    return true;
 }
 
 } // namespace bngsim

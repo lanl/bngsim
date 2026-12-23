@@ -10,51 +10,48 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace bngsim::held {
 
-void FlipsHere::add(const HeldFlip &was, const HeldFlip &is, std::vector<double> speed) {
-    before.push_back(was);
-    after.push_back(is);
-    speeds.push_back(std::move(speed));
-}
-
-void add_flips_just_before(FlipsHere &flips, const RecentBatch &last, const HeldPlan &plan,
-                           double t0, double t, double root_tol, int nc) {
-    const double since = t - last.t;
-    if (last.valid && since > 0.0 && (since <= root_tol || just_after(last.t) == t))
-        for (std::size_t k = 0; k < last.new_flips.size(); ++k)
-            flips.add(last.orig_flips[k], last.new_flips[k], speeds_of(last.new_flips[k], nc));
+void add_flips_just_before(Flips &flips, const std::optional<RecentFlips> &last,
+                           const HeldPlan &plan, double t0, double t, double root_tol) {
+    if (last && t > last->t && (t - last->t <= root_tol || just_after(last->t) == t))
+        for (std::size_t k = 0; k < last->flips.after.size(); ++k)
+            flips.add(last->flips.after[k], last->flips.before[k].value);
     if (just_after(t0) != t)
         return;
     for (const HeldFlip &was : plan.start_row_flips) {
         HeldFlip is = was;
         is.value = plan.branches[static_cast<std::size_t>(was.slot)];
-        flips.add(was, is, speeds_of(is, nc));
+        flips.add(std::move(is), was.value);
     }
 }
 
-void speed_just_past(const FlipsHere &flips, const RecentEventBatch &events, double t,
+void speed_just_past(const Flips &flips, const std::vector<RecentEvents> &recent, double t,
                      std::vector<double> &speed) {
-    const bool past_events = events.valid && just_after(events.t) == t;
+    const bool past_events = !recent.empty() && just_after(recent.back().t) == t;
     for (std::size_t j = 0; j < speed.size(); ++j) {
-        if (!flips.speeds.empty())
-            speed[j] = flips.speeds.front()[j];
+        const int column = static_cast<int>(j);
+        if (!flips.empty())
+            speed[j] = rate_of(flips.after.front(), column);
         const bool apart =
-            std::any_of(flips.speeds.begin(), flips.speeds.end(),
-                        [&](const auto &other) { return !taus_agree(other[j], speed[j]); });
-        if (apart || (past_events && events.tau[j] != 0.0))
+            std::any_of(flips.after.begin(), flips.after.end(), [&](const HeldFlip &fl) {
+                return !taus_agree(rate_of(fl, column), speed[j]);
+            });
+        if (apart || (past_events && recent.back().tau[j] != 0.0))
             speed[j] = std::numeric_limits<double>::quiet_NaN();
     }
 }
 
 Followers::Followers(Integrator &integ, Host &host, const HeldPlan &plan, double t,
-                     const std::vector<double> &x, std::vector<HeldFlip> before, FlipsHere flips)
-    : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), before_(std::move(before)),
-      flips_(std::move(flips)) {
+                     const std::vector<double> &x, const std::vector<double> &x_after,
+                     std::vector<HeldFlip> before, Flips flips)
+    : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), x_after_(x_after),
+      before_(std::move(before)), flips_(std::move(flips)) {
     for (const HeldFlip &fl : before_)
         keep(fl.slot);
     for (const HeldFlip &fl : flips_.after)
@@ -65,23 +62,34 @@ Followers::Followers(Integrator &integ, Host &host, const HeldPlan &plan, double
         for (const HeldRootSlot &sl : root.slots)
             keep(sl.slot);
     find_rooted();
+    put_back();
 }
 
 std::optional<std::vector<double>> Followers::speed_of(const std::function<bool()> &turned,
                                                        std::vector<int> &at_a_tie) {
+    auto speed = speed_apart(turned, at_a_tie);
+    put_back();
+    return speed;
+}
+
+std::optional<std::vector<double>> Followers::speed_apart(const std::function<bool()> &turned,
+                                                          std::vector<int> &at_a_tie) {
     const std::size_t n = flips_.after.size();
     if (turned_with(std::vector<char>(n, 0), turned) ||
         !turned_with(std::vector<char>(n, 1), turned))
         return std::nullopt;
+    std::vector<std::size_t> each(n);
+    std::iota(each.begin(), each.end(), std::size_t{0});
     std::vector<double> speed(static_cast<std::size_t>(integ_.columns()), 0.0);
-    for (std::size_t j = 0; j < speed.size(); ++j) {
-        const std::vector<Group> groups = groups_in(j);
+    for (int j = 0; j < integ_.columns(); ++j) {
+        const std::vector<RateGroup> groups =
+            grouped(each, [&](std::size_t k) { return rate_of(flips_.after[k], j); });
         const std::optional<double> by =
-            groups.size() == 1 ? groups.front().first : turned_apart(groups, turned);
+            groups.size() == 1 ? groups.front().tau : turned_apart(groups, turned);
         if (by.has_value())
-            speed[j] = *by;
-        else if (std::find(at_a_tie.begin(), at_a_tie.end(), static_cast<int>(j)) == at_a_tie.end())
-            at_a_tie.push_back(static_cast<int>(j));
+            speed[static_cast<std::size_t>(j)] = *by;
+        else
+            add_unique(at_a_tie, j);
     }
     return speed;
 }
@@ -96,23 +104,23 @@ Followers::speed_of_event(int event, double root_tol,
         const auto ei = static_cast<std::size_t>(event);
         return ei < truths.size() && truths[ei] != 0;
     };
-    std::optional<std::vector<double>> speed = speed_of(fires, at_a_tie);
-    if (!speed.has_value())
-        return speed;
-    stand(std::vector<char>(flips_.after.size(), 0));
-    const HeldEventRootTau own = own_crossing();
-    if (own.away <= std::max(root_tol, kHeldOrderBand * own.sigma_t))
-        for (std::size_t j = 0; j < speed->size(); ++j)
-            if (!taus_agree((*speed)[j], own.tau[j]) &&
-                std::find(at_a_tie.begin(), at_a_tie.end(), static_cast<int>(j)) == at_a_tie.end())
-                at_a_tie.push_back(static_cast<int>(j));
+    std::optional<std::vector<double>> speed = speed_apart(fires, at_a_tie);
+    if (speed.has_value()) {
+        stand(std::vector<char>(flips_.after.size(), 0));
+        const HeldEventRootTau own = own_crossing();
+        if (own.away <= std::max(root_tol, kHeldOrderBand * own.sigma_t))
+            for (std::size_t j = 0; j < speed->size(); ++j)
+                if (!taus_agree((*speed)[j], own.tau[j]))
+                    add_unique(at_a_tie, static_cast<int>(j));
+    }
+    put_back();
     return speed;
 }
 
-void Followers::put_back(const std::vector<double> &x) {
+void Followers::put_back() {
     host_.row_branches(kept_);
     bool in_rhs = false;
-    host_.update_dependents(t_, x.data(), in_rhs);
+    host_.update_dependents(t_, x_after_.data(), in_rhs);
     integ_.parameters_changed();
 }
 
@@ -170,32 +178,19 @@ void Followers::stand(const std::vector<char> &flipped) {
     integ_.parameters_changed();
 }
 
-std::vector<Followers::Group> Followers::groups_in(std::size_t j) const {
-    std::vector<Group> groups;
-    for (std::size_t k = 0; k < flips_.speeds.size(); ++k) {
-        const double tau = flips_.speeds[k][j];
-        const auto same = std::find_if(groups.begin(), groups.end(),
-                                       [&](const Group &g) { return taus_agree(g.first, tau); });
-        if (same != groups.end())
-            same->second.push_back(k);
-        else
-            groups.push_back({tau, {k}});
-    }
-    return groups;
-}
-
-std::optional<double> Followers::turned_apart(std::vector<Group> groups,
+std::optional<double> Followers::turned_apart(std::vector<RateGroup> groups,
                                               const std::function<bool()> &turned) {
     if (!std::all_of(groups.begin(), groups.end(),
-                     [](const Group &g) { return std::isfinite(g.first); }))
+                     [](const RateGroup &g) { return std::isfinite(g.tau); }))
         return std::nullopt;
-    std::sort(groups.begin(), groups.end());
+    std::sort(groups.begin(), groups.end(),
+              [](const RateGroup &a, const RateGroup &b) { return a.tau < b.tau; });
     const std::optional<double> up = turned_by(groups, turned);
     std::reverse(groups.begin(), groups.end());
     return up == turned_by(groups, turned) ? up : std::nullopt;
 }
 
-std::optional<double> Followers::turned_by(const std::vector<Group> &groups,
+std::optional<double> Followers::turned_by(const std::vector<RateGroup> &groups,
                                            const std::function<bool()> &turned) {
     std::optional<double> by;
     std::vector<char> so_far(flips_.after.size(), 0);
