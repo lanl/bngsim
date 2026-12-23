@@ -98,6 +98,7 @@ def _verdict(ss: Any) -> dict[str, Any]:
         "rhs_backend": ss.rhs_backend,
         "solver_jacobian_source": ss.solver_jacobian_source,
         "solver_jacobian_retried": bool(ss.solver_jacobian_retried),
+        "atol_retried": bool(ss.atol_retried),
         "linear_solver": ss.linear_solver,
     }
 

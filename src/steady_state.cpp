@@ -8351,6 +8351,8 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         effective = &fd_opts;
     }
 
+    // Of the solve returned: the retry's, where there was one (issue #2441).
+    result.integrator_failed = integrator_failed;
     result.rhs_backend = rhs.backend();
     // Which Newton matrix the tiers themselves factored (issue #127). Answered
     // from the predicate the install sites use, not from a second reading of
