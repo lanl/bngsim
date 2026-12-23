@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -244,6 +245,9 @@ struct HeldPlan {
     // at the start differs from `branches`, the side after it (`time > 0` at
     // 0).
     std::vector<HeldFlip> start_row_flips;
+    // Where the run goes on from another, a time by which the crossings that run ended on are over,
+    // as a counter clock's rounding has them here again.
+    double start_over = -std::numeric_limits<double>::infinity();
     std::vector<HeldInstant> instants;
     std::vector<double> stops;
     std::vector<int> start_species;
