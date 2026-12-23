@@ -305,3 +305,28 @@ def test_two_events_that_each_set_off_their_own_keep_their_columns():
         below, above = _slopes(text, name)
         np.testing.assert_allclose(below, above, atol=3e-3, rtol=3e-3)
         np.testing.assert_allclose(_column(text, name), above, atol=3e-3, rtol=3e-3)
+
+
+@pytest.mark.parametrize("trigger", ["time >= T1", "S > 1.5"], ids=["at the time", "set off"])
+def test_a_column_is_that_of_the_order_drawn(trigger):
+    """Two events tied in priority, each of which overwrites the other: the run's seed draws which
+    comes last, and the column of their time is the derivative of the result that draw gives."""
+    text = f"""
+        species S, N
+        S = 1; N = 0
+        J: S -> ; k*S
+        dose: at (time >= T1): S = S + 1
+        other: at (time >= T2): N = N + 1
+        a: at ({trigger}), priority = -1: S = 0.2
+        b: at ({trigger}), priority = -1: S = 0.7
+        k = 0.1; T1 = 2; T2 = 2
+    """
+    left = set()
+    for seed in range(1, 13):
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=["T1"])
+        run = sim.run(sample_times=[0, 2, 4], rtol=1e-10, atol=1e-12, seed=seed)
+        s = list(run.species_names).index("S")
+        left.add(round(float(run.species[1, s]), 6))
+        np.testing.assert_allclose(run.sensitivities[2, s, 0], 0.1 * run.species[2, s], rtol=1e-6)
+    assert left == {0.2, 0.7}

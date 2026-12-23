@@ -552,6 +552,8 @@ Where the result depends on the order of two crossings at one instant, a column
 that moves one of them has no derivative there, and the run owes its refusal
 (D12). Where the order does not matter, as in the additive pair of
 `coincident_sum`, it owes the answer. Two instants a double apart are D2's.
+Where step 3 draws the order of events tied in priority, a run's columns are the
+derivatives of the result that its draw gives.
 
 **Today.** State-switch roots returned together are one batch (#153), refused
 where their `τ` differ by more than 1e-4 (`kStateSwitchTauAgreeTol`). Time and
