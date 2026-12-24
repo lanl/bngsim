@@ -612,7 +612,7 @@ _SETS_A_RATE = (
 def _handed_over(monkeypatch, model, t_end, **kwargs) -> dict[str, int]:
     """What the replans of a held run hand it, as shipped: how many replans there were, how many
     instants they gave and took away, and how many values of a clock the plan worked out."""
-    from bngsim import _held_plan
+    from bngsim import _held_plan, _held_timers
     from bngsim._held_engine import HeldEngine
 
     work = {"replans": 0, "instants": 0, "clock values": 0}
@@ -631,6 +631,9 @@ def _handed_over(monkeypatch, model, t_end, **kwargs) -> dict[str, int]:
 
     with monkeypatch.context() as patch:
         patch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
+        # A run asks for the plan at each fire that moves it (test_held_timers.py: where it need
+        # not).
+        patch.setattr(_held_timers, "PLACE", False)
         patch.setattr(HeldEngine, "_reschedule", counted)
         patch.setattr(_held_plan, "_clock_at", counted_clock_at)
         _run(model, t_end, n_points=11, **kwargs)

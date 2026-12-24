@@ -900,6 +900,8 @@ class Planner:
         else:
             side = self.probe(t_end, k) > 0.5
         t_plus = math.nextafter(t_start, math.inf)
+        if any(line == ei and self._near(t, t_start) for line, t in self.passed):
+            return side  # the plan it is checked against reads nothing here
         if side != at_start and t_plus <= t_end and (not times or t_plus < times[0]):
             tau: list[float] = []
             if self.n_cols and not self.at_run_start and ei < self.n_events:

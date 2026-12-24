@@ -1584,3 +1584,32 @@ end groups
     res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
     exact_y1 = -(math.pi / 4.0 + 0.5 * math.log(2.0))
     assert np.asarray(res.species)[-1, 1] == pytest.approx(exact_y1, rel=1e-7)
+
+
+# ── What the search costs (issue #2477) ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("codegen", [False, True], ids=["interp", "compiled"])
+def test_the_search_evaluates_only_what_its_conditions_read(codegen):
+    """Every step is searched at ``kHeldScreenPoints`` points for a condition that turns and turns
+    back. Each point evaluated every function of the model: 15 passes over them in each step,
+    where the right-hand side takes about one. It evaluates what the conditions read, here one
+    function of the forty."""
+    functions = "".join(f"f{i} := X*{i} + 1\n" for i in range(40))
+    model = bngsim.Model.from_antimony_string(
+        "species X, N; X = 0; N = 0\n"
+        + functions
+        + "J0: -> X; 1 - X\n"
+        + "J1: -> N; piecewise(1, f3 > 2, 0)\n"
+        + "E1: at (X > 0.5): N = N + 1\n"
+    )
+    sim = _sim(model, codegen=codegen)
+    core = sim._held.held.model._core
+    before = core.function_pass_count
+    res = sim.run(t_span=(0.0, 10.0), n_points=3, max_step=0.05, **TIGHT)
+    passes = core.function_pass_count - before
+    steps = res.solver_stats["n_steps"]
+    assert steps > 200
+    # X = 1 - exp(-t): it passes 1/2 at ln 2, and 1/3 at ln 1.5, where f3 passes 2.
+    assert res.species["N"][-1] == pytest.approx(1 + 10 - math.log(1.5), rel=1e-8)
+    assert passes < 2 * res.solver_stats["n_rhs_evals"] + 200, (passes, steps)

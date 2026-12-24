@@ -682,6 +682,163 @@ int test_a_plan_changed_in_part_is_the_plan_given_whole() {
     return 0;
 }
 
+// ── The stops of the timers, which the run places itself (issue #2477) ────────────────────────
+
+static HeldEventStop trigger_stop(int event, bool strict = false, bool stays = false) {
+    HeldEventStop st;
+    st.event_idx = event;
+    st.strict = strict;
+    st.stays = stays;
+    return st;
+}
+
+static HeldInstant firing_with(double t, std::vector<HeldEventStop> stops) {
+    HeldInstant in;
+    in.t = t;
+    in.event_stops = std::move(stops);
+    return in;
+}
+
+// Event 0 is a timer: a fire sets the time its own trigger counts from. Events 1 and 2 move
+// nothing; event 3 moves a switch.
+static HeldPlan plan_with_a_timer() {
+    HeldPlan plan;
+    plan.event_meta.resize(4);
+    plan.event_meta[0].moved_triggers = {0};
+    plan.event_meta[0].moves_schedule = true;
+    plan.event_meta[3].moved_slots = {0};
+    plan.event_meta[3].moves_schedule = true;
+    return plan;
+}
+
+// The stops of a run that the first replan, at `t`, gave the instants `rest`.
+static StopSchedule replanned(const HeldPlan &plan, double t, std::vector<HeldInstant> rest,
+                              const Host &host, std::vector<double> pulses = {}) {
+    StopSchedule schedule(plan, t);
+    HeldRescheduleResult next;
+    next.instants = std::move(rest);
+    next.stops = std::move(pulses);
+    schedule.replace_after(t, std::move(next), {0}, plan, host);
+    return schedule;
+}
+
+int test_a_timer_moves_to_where_the_run_places_it() {
+    const SlotsHost host({1.0});
+    const HeldPlan plan = plan_with_a_timer();
+    StopSchedule schedule =
+        replanned(plan, 1.0,
+                  {firing_with(2.0, {trigger_stop(0)}), turning(2.5, 0, 2.0),
+                   firing_with(4.0, {trigger_stop(1)})},
+                  host);
+    // Its fire at 1.5 (an event of its own, say) puts its next one at 3.
+    CHECK(schedule.place_timers(1.5, {0}, {0}, {{3.0, trigger_stop(0)}}, plan));
+    std::vector<Stop> left = rest_of(schedule);
+    CHECK(left.size() == 3);
+    CHECK(left[0].t == 2.5 && sets(left[0].instant->flips, 0));
+    CHECK(left[1].t == 3.0 && left[1].instant->event_stops.size() == 1 &&
+          left[1].instant->event_stops[0].event_idx == 0);
+    CHECK(left[2].t == 4.0);
+
+    // The next replan is of what the plan had before: it takes out 2.0, which has gone already,
+    // and has nothing to say of 3.0.
+    HeldRescheduleResult next;
+    next.whole = false;
+    next.gone = {2.0};
+    next.instants = {firing_with(5.0, {trigger_stop(0)})};
+    schedule.replace_after(1.75, std::move(next), {0}, plan, host);
+    left = rest_of(schedule);
+    CHECK(left.size() == 3);
+    CHECK(left[0].t == 2.5 && left[1].t == 4.0 && left[2].t == 5.0);
+    return 0;
+}
+
+// Whether the run may put a stop of the timer at `t`, among the instants `rest`. Where it may
+// not, the schedule is as it was.
+static bool placed_at(double t, const std::vector<HeldInstant> &rest,
+                      std::vector<double> pulses = {}, HeldEventStop stop = trigger_stop(0)) {
+    const SlotsHost host({1.0});
+    const HeldPlan plan = plan_with_a_timer();
+    StopSchedule schedule = replanned(plan, 1.0, rest, host, std::move(pulses));
+    const StopSchedule before = schedule;
+    const bool placed = schedule.place_timers(1.5, {0}, {0}, {{t, stop}}, plan);
+    return placed || !schedule.same_rest(before);
+}
+
+int test_a_timer_close_to_another_stop_is_the_plans_to_place() {
+    const std::vector<HeldInstant> a_switch = {firing_with(2.0, {trigger_stop(0)}),
+                                               turning(3.0, 0, 2.0)};
+    CHECK(placed_at(3.5, a_switch));
+    CHECK(!placed_at(3.0, a_switch));
+    CHECK(!placed_at(std::nextafter(3.0, 9.0), a_switch));
+    CHECK(!placed_at(3.0 + 1e-12, a_switch));
+    CHECK(!placed_at(3.0 - 1e-12, a_switch));
+    CHECK(placed_at(3.0 + 1e-11, a_switch));
+    // Next to another event's stop, too.
+    CHECK(!placed_at(3.0, {firing_with(3.0, {trigger_stop(1)})}));
+    CHECK(!placed_at(3.0 + 1e-12, {firing_with(3.0, {trigger_stop(1)})}));
+    // Its stop at 2 is to go, and that instant is a switch's as well.
+    HeldInstant shared = turning(2.0, 0, 2.0);
+    shared.event_stops = {trigger_stop(0)};
+    CHECK(!placed_at(3.0, {shared}));
+    CHECK(placed_at(2.0, {shared})); // it stays where it was: nothing changes
+    // Smooth pulses move with the parameters too.
+    CHECK(!placed_at(3.5, a_switch, {2.75}));
+    return 0;
+}
+
+int test_timers_are_the_plans_to_place_where_the_last_replan_was_put_right() {
+    const SlotsHost host({1.0, 1.0});
+    const HeldPlan plan = plan_with_a_timer();
+    // The run took slot 1's switch at 1, and the replan there has it again a rounding later.
+    HeldPlan first = plan;
+    first.instants = {turning(1.0, 1, 2.0), turning(6.0, 1, 1.0)};
+    StopSchedule schedule(first, 0.0);
+    // Before the run's first replan it has no list of what crosses where.
+    CHECK(!schedule.place_timers(0.5, {0}, {0}, {{3.0, trigger_stop(0)}}, first));
+    schedule.took(*schedule.peek()->instant, host);
+    schedule.advance();
+    HeldRescheduleResult next;
+    next.instants = {turning(1.0 + 1e-13, 1, 2.0), turning(6.0, 1, 1.0)};
+    schedule.replace_after(1.0, std::move(next), {0}, first, host);
+    CHECK(rest_of(schedule).size() == 1); // it is not taken twice
+    CHECK(!schedule.place_timers(1.5, {0}, {0}, {{3.0, trigger_stop(0)}}, first));
+    return 0;
+}
+
+// Event 1, which stands true after its fire, has no stop held at its next crossing. That is the
+// plan's to see to; where it crosses no more, there is nothing to see to.
+int test_an_event_that_may_stand_after_its_fire_leaves_the_timers_to_the_plan() {
+    const SlotsHost host({1.0});
+    const HeldPlan plan = plan_with_a_timer();
+    StopSchedule schedule =
+        replanned(plan, 1.0, {firing_with(2.0, {trigger_stop(1)}), turning(5.0, 0, 2.0)}, host);
+    CHECK(!schedule.place_timers(1.5, {0, 1}, {0}, {{3.0, trigger_stop(0)}}, plan));
+    schedule.took(*schedule.peek()->instant, host);
+    schedule.advance();
+    CHECK(schedule.place_timers(2.0, {0, 1}, {0}, {{3.0, trigger_stop(0)}}, plan));
+    return 0;
+}
+
+// A trigger held at its crossing has a stop there only where the run stops for something else that
+// cannot have it plan again.
+int test_a_held_crossing_of_a_timer_has_no_stop_by_itself() {
+    const SlotsHost host({1.0});
+    const HeldPlan plan = plan_with_a_timer();
+    const HeldEventStop held = trigger_stop(0, /*strict=*/true, /*stays=*/true);
+    StopSchedule schedule = replanned(
+        plan, 1.0, {turning(4.0, 0, 2.0), firing_with(5.0, {trigger_stop(3)})}, host);
+    CHECK(schedule.place_timers(1.5, {0}, {0}, {{3.0, held}, {just_after(3.0), trigger_stop(0)}},
+                                plan));
+    const std::vector<Stop> left = rest_of(schedule);
+    CHECK(left.size() == 3 && left[0].t == just_after(3.0) && left[1].t == 4.0);
+    // By a switch it has one, which is the plan's to place. Where event 3 may fire it has none,
+    // but its stop a double later is too close to that event's for the run to place.
+    CHECK(!schedule.place_timers(1.5, {0}, {0}, {{4.0, held}}, plan));
+    CHECK(!schedule.place_timers(
+        1.5, {0}, {0}, {{5.0, held}, {just_after(5.0), trigger_stop(0)}}, plan));
+    return 0;
+}
+
 int test_switches_a_rounding_error_apart_turn_at_one_instant() {
     const SlotsHost host({1.0, 1.0, 1.0});
     const double later = std::nextafter(1.0, 2.0);
@@ -747,6 +904,11 @@ int main() {
     RUN_TEST(test_a_new_plan_does_not_repeat_a_crossing_taken);
     RUN_TEST(test_a_stop_has_the_clocks_of_the_plan_it_is_from);
     RUN_TEST(test_a_plan_changed_in_part_is_the_plan_given_whole);
+    RUN_TEST(test_a_timer_moves_to_where_the_run_places_it);
+    RUN_TEST(test_a_timer_close_to_another_stop_is_the_plans_to_place);
+    RUN_TEST(test_timers_are_the_plans_to_place_where_the_last_replan_was_put_right);
+    RUN_TEST(test_an_event_that_may_stand_after_its_fire_leaves_the_timers_to_the_plan);
+    RUN_TEST(test_a_held_crossing_of_a_timer_has_no_stop_by_itself);
     RUN_TEST(test_switches_a_rounding_error_apart_turn_at_one_instant);
     RUN_TEST(test_the_clocks_of_a_plan_are_checked);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
