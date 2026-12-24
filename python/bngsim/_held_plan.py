@@ -343,7 +343,7 @@ class Planner:
     ``focus``: a replan of a plan the run keeps (``_held_replan``, issue
     #2409), which works out only the slots and lines it names, joins them
     with the kept ones at the instants they change, and hands the run's
-    instants back in ``focus.result`` rather than in the plan. ``moving``:
+    changed instants back in ``focus.result`` rather than in the plan. ``moving``:
     :func:`moving_clocks` at the start, where the caller has it. ``turned``: the slots the
     last run turned at a crossing this one has again, and the time that is over by."""
 
@@ -419,7 +419,7 @@ class Planner:
         if focus is not None:
             # A kept plan's replan: what it worked out, in place of the kept;
             # from here on, the instants that changed (``_held_replan``).
-            self.entries = focus.seam(self.t_start, self.entries, self.moving)
+            self.entries = focus.seam(self.t_start, self.entries)
         self._set_trigger_slots()
         out.branches = self.branches
         self._order_moved_fires()
@@ -946,6 +946,7 @@ class Planner:
                 # crossing is the one it has just taken, seen again from a clock a
                 # rounding short of it, where the run keeps it true; held false there,
                 # it would rise again a double later and fire twice.
+                at_stop.stays = True
                 self.entries.held.append((t, at_stop))
             later = make(ei, False, False, False, after, tau, moved_from_crossing=after)
             self._stop_after(line, j, later)
@@ -1256,10 +1257,6 @@ class Planner:
         flips, stops, row_reads = entries.flips, entries.stops, entries.row_reads
         times = sorted(set(flips) | set(stops) | set(row_reads))
         instants = []
-        # At an instant the system reads, each moving clock where it stands
-        # there, where the run lands a clock it integrated a rounding error
-        # off, if the new branches are undefined at it (HeldInstant.clocks).
-        clock_ids = [i for i, _ in self.moving]
         for t in times:
             here = []
             read = False
@@ -1270,12 +1267,13 @@ class Planner:
                 tau = _tau(slot.taus.get(t)) if need_tau else []
                 rate = _tau(slot.moves.get(t)) if need_tau else []
                 here.append(_core.HeldFlip(k, v, reads, tau, rate, rounding.get(k, 0)))
-            ids, values = [], []
-            if clock_ids and read:
-                ids = clock_ids
-                values = [_clock_at(self.y[i], r, t, self.t_start) for i, r in self.moving]
             row_flips = [_core.HeldFlip(k, v, bool(in_rhs[k])) for k, v in row_reads.get(t, ())]
-            instants.append(_core.HeldInstant(t, here, ids, values, stops.get(t, []), row_flips))
+            instants.append(_core.HeldInstant(t, here, read, stops.get(t, []), row_flips))
+        # Where the run has each clock at any of them.
+        ids = [i for i, _ in self.moving]
+        self.out.clocks = _core.HeldClocks(
+            self.t_start, ids, [self.y[i] for i in ids], [r for _, r in self.moving]
+        )
         if self.focus is not None:
             self.focus.done(times, instants)
         else:

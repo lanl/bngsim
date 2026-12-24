@@ -51,12 +51,9 @@ sys.path.insert(0, str(HERE))
 
 
 #: Tests that take many minutes on the held engine, which they are not written for. The
-#: first fires 38,000 events that each change a parameter, and the engine works out the
-#: rest of its plan again at each (#2435). The planner writes out in full the rules nested
-#: 18 to 40 deep of the second, and the derived parameters nested 12 deep of the third.
+#: planner writes out in full the rules nested 18 to 40 deep of the first, and the derived
+#: parameters nested 12 deep of the second.
 OTHERS_LEFT_OUT = (
-    "python/tests/test_delayed_event_priority.py"
-    "::test_many_waiting_executions_are_not_passed_over_at_every_stop",
     "python/tests/test_jacobian_written_out_decline.py",
     "python/tests/test_sensitivity_derived_parameter_kink.py"
     "::test_a_bend_deep_in_a_derived_chain_is_judged_where_it_is_written",

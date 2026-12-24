@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -40,6 +40,37 @@ class CvodeSimulator:
         """
         What the non-finite retry put back on the trajectory the last run that returned left, one byte per species, for a run that continues it.
         """
+class HeldClocks:
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, t_start: typing.SupportsFloat | typing.SupportsIndex, species: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], start: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], rates: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def rates(self) -> list[float]:
+        ...
+    @rates.setter
+    def rates(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def species(self) -> list[int]:
+        ...
+    @species.setter
+    def species(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def start(self) -> list[float]:
+        ...
+    @start.setter
+    def start(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def t_start(self) -> float:
+        ...
+    @t_start.setter
+    def t_start(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
 class HeldDependent:
     in_rhs: bool
     probe_expr: str
@@ -112,6 +143,7 @@ class HeldEventStop:
     fires_after: bool
     moved_from_crossing: bool
     reads_state: bool
+    stays: bool
     strict: bool
     touch: bool
     @typing.overload
@@ -225,23 +257,12 @@ class HeldHolds:
     def value(self) -> int:
         ...
 class HeldInstant:
+    lands_clocks: bool
     @typing.overload
     def __init__(self) -> None:
         ...
     @typing.overload
-    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], clocks: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], clock_values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], event_stops: collections.abc.Sequence[HeldEventStop] = [], row_flips: collections.abc.Sequence[HeldFlip] = []) -> None:
-        ...
-    @property
-    def clock_values(self) -> list[float]:
-        ...
-    @clock_values.setter
-    def clock_values(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
-        ...
-    @property
-    def clocks(self) -> list[int]:
-        ...
-    @clocks.setter
-    def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+    def __init__(self, t: typing.SupportsFloat | typing.SupportsIndex, flips: collections.abc.Sequence[HeldFlip], lands_clocks: bool = False, event_stops: collections.abc.Sequence[HeldEventStop] = [], row_flips: collections.abc.Sequence[HeldFlip] = []) -> None:
         ...
     @property
     def event_stops(self) -> list[HeldEventStop]:
@@ -296,6 +317,7 @@ class HeldPartial:
     def species(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldPlan:
+    clocks: HeldClocks
     def __init__(self) -> None:
         ...
     @property
@@ -403,7 +425,15 @@ class HeldRefusal:
     def switch_id(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldRescheduleResult:
+    clocks: HeldClocks
+    whole: bool
     def __init__(self) -> None:
+        ...
+    @property
+    def gone(self) -> list[float]:
+        ...
+    @gone.setter
+    def gone(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def immediate_flips(self) -> list[HeldFlip]:

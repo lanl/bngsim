@@ -149,10 +149,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         restore_nominal();
         held_check_departing_refusals(model_, roots_, branches_, t, x, hits);
     }
-    void check_departing_instant_refusals(double t, const double *x,
-                                          const HeldInstant &instant) override {
+    void check_departing_instant_refusals(double t, const double *x, const HeldInstant &instant,
+                                          const HeldClocks *clocks) override {
         restore_nominal();
-        check_departing_instant_d8(model_, roots_, branches_, t, x, instant);
+        check_departing_instant_d8(model_, roots_, branches_, t, x, instant, clocks);
     }
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override;

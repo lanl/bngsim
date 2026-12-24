@@ -368,7 +368,7 @@ void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
                             const std::vector<double> &branches, double t, const double *x);
 void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
                                 const std::vector<double> &branches, double t, const double *x,
-                                const HeldInstant &instant);
+                                const HeldInstant &instant, const HeldClocks *clocks);
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x);
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,

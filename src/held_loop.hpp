@@ -88,17 +88,18 @@ class Loop {
     void apply_plain(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol);
     // Its scheduled flips; each surface's residual before them goes in `u_arrived`. Whether it left
     // the flows after them in `f`.
-    bool flip_plain(const HeldInstant &in, std::vector<double> &u_arrived, Changes &out);
+    bool flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out);
     // Puts each switch on a surface, at one of `hits` or parked there, on a side by G9.
     void settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
                 Changes &out);
-    // Where the flows `flows` at instant `in` are not finite on the branches just set: moves each
-    // clock the instant lists to where the plan has it (D7), where the run integrated it within
-    // one instant of there and not on it, and reads the flows again.
-    void land_clocks(const HeldInstant &in, double t, std::vector<double> &flows);
+    // Where the flows `flows` at an instant `t` are not finite on the branches just set: moves each
+    // of `clocks` to where the plan has it (D7), where the run integrated it within one instant of
+    // there and not on it, and reads the flows again.
+    void land_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows);
 
     // Reads the switches again after event `fired` at `t`.
     void after_fire(double t, int fired, Changes &out);
+    void read_moved_switches(double t, int fired, Changes &out); // those the plan schedules
     // Sets the slots a replan at `t` moved: false where it moved none.
     bool flip_replanned(double t, const HeldRescheduleResult &rr);
     // Plans the stops after `t` again, where events moved them; `s` are the columns after the

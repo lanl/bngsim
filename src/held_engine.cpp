@@ -80,8 +80,8 @@ void Loop::run() {
 void Loop::go_by_stops(double tout) {
     for (; sched.has_next() && sched.peek()->t <= tout; sched.advance()) {
         host.tick();
-        const Stop &s = *sched.peek();
-        as_written.took(s.instant);
+        const Stop s = sched.next();
+        as_written.took(s.instant.get());
         if (integ.too_close(s.t))
             host.in_band(integ.time(), s.t, integ.state());
         else
@@ -139,17 +139,11 @@ double Loop::next_event_time() const {
 }
 
 void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
-    // A scheduled stop on this very double is one batch with the roots found there (G7). An event
-    // may replace the stops after it, and its instant with them, so its instant is copied.
+    // A scheduled stop on this very double is one batch with the roots found there (G7).
     std::optional<Stop> stop;
-    HeldInstant instant;
     if (sched.next_time() == t) {
-        stop = *sched.peek();
-        as_written.took(stop->instant);
-        if (has_events && stop->instant != nullptr) {
-            instant = *stop->instant;
-            stop->instant = &instant;
-        }
+        stop = sched.next();
+        as_written.took(stop->instant.get());
         sched.advance();
     }
     apply_at(t, stop ? &*stop : nullptr, hits, root_tol);

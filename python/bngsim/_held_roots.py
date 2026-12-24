@@ -1120,7 +1120,13 @@ class _Events:
         em = moves[ei] if ei < len(moves) else None
         moved = em.switches if em is not None else ()
         meta = HeldEventMeta()
-        meta.moves_schedule = bool(em is not None and (em.clocks or em.switches or em.pulses))
+        # A value nothing scheduled reads, as of a parameter only a rate law reads, leaves the plan
+        # as it is (#2435), but where a clock counts: the plan then goes on from where the run has
+        # integrated that clock.
+        counts = any(clock.made for clock in self._schedule.clocks.values())
+        meta.moves_schedule = em is not None and bool(
+            em.switches or em.pulses or (counts and em.clocks)
+        )
         meta.is_scheduled = not is_found
         meta.moved_slots = [k for k in reads_any(moved, self._slots_of) if k not in self._rooted]
         meta.moved_triggers = reads_any(moved, self.of_switch)

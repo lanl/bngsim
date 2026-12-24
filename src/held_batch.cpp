@@ -18,12 +18,12 @@ namespace bngsim::held {
 void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &hits,
                        double root_tol) {
     static const std::vector<HeldEventStop> none;
-    const HeldInstant *in = stop != nullptr ? stop->instant : nullptr;
+    const HeldInstant *in = stop != nullptr ? stop->instant.get() : nullptr;
     const bool flips = in != nullptr && !in->flips.empty();
     Changes now;
     std::vector<double> u_arrived;
     // Whether `f` holds the flows as they are now.
-    bool f_read = flips && flip_plain(*in, u_arrived, now);
+    bool f_read = flips && flip_plain(*stop, u_arrived, now);
     if (has_roots) {
         std::vector<RootHit> crossed;
         std::copy_if(hits.begin(), hits.end(), std::back_inserter(crossed),
@@ -66,21 +66,22 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         integ.set_restart_limit(t, integ.state(), now.lim.data());
 }
 
-bool Loop::flip_plain(const HeldInstant &in, std::vector<double> &u_arrived, Changes &out) {
+bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out) {
+    const HeldInstant &in = *stop.instant;
     const double *x = integ.state();
     if (has_roots)
         host.eval_roots(in.t, x, u_arrived);
-    host.check_departing_instant_refusals(in.t, x, in);
+    host.check_departing_instant_refusals(in.t, x, in, stop.clocks.get());
     host.flip(in.flips);
     bool dep_rhs = false;
     host.update_dependents(in.t, x, dep_rhs);
     integ.parameters_changed();
     out.rhs = dep_rhs || std::any_of(in.flips.begin(), in.flips.end(),
                                      [](const HeldFlip &fl) { return fl.in_rhs; });
-    if (!out.rhs || in.clocks.empty())
+    if (!out.rhs || stop.clocks == nullptr)
         return false;
     integ.flows(in.t, x, f.data());
-    land_clocks(in, in.t, f);
+    land_clocks(*stop.clocks, in.t, f);
     return true;
 }
 
@@ -101,14 +102,14 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
     }
 }
 
-void Loop::land_clocks(const HeldInstant &in, double t, std::vector<double> &flows) {
+void Loop::land_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows) {
     if (all_finite(flows))
         return;
     double *x = integ.state();
     bool moved = false;
-    for (std::size_t k = 0; k < in.clocks.size(); ++k) {
-        const auto i = static_cast<std::size_t>(in.clocks[k]);
-        const double v = in.clock_values[k];
+    for (std::size_t k = 0; k < clocks.species.size(); ++k) {
+        const auto i = static_cast<std::size_t>(clocks.species[k]);
+        const double v = clocks.at(k, t);
         if (x[i] == v || !std::isfinite(v) || !host.one_instant(x[i], v))
             continue;
         x[i] = v;
@@ -121,18 +122,23 @@ void Loop::land_clocks(const HeldInstant &in, double t, std::vector<double> &flo
 void Loop::after_fire(double t, int fired, Changes &out) {
     if (host.event_moves_schedule(fired)) {
         out.moved_events.push_back(fired);
-        const HeldRescheduleResult rr =
-            host.reschedule(t, t_last, integ.state(), nullptr, {fired}, /*with_future=*/false);
-        if (nc > 0)
-            for (const HeldFlip &fl : rr.immediate_flips)
-                out.flips.add(fl, host.branch(fl.slot));
-        if (flip_replanned(t, rr))
-            out.rhs = true;
+        if (!plan.event_meta.at(static_cast<std::size_t>(fired)).moved_slots.empty())
+            read_moved_switches(t, fired, out);
     }
     if (has_roots) {
         host.note_event_on_surface(t, integ.state(), fired);
         settle(t, {}, nullptr, out);
     }
+}
+
+void Loop::read_moved_switches(double t, int fired, Changes &out) {
+    const HeldRescheduleResult rr =
+        host.reschedule(t, t_last, integ.state(), nullptr, {fired}, /*with_future=*/false);
+    if (nc > 0)
+        for (const HeldFlip &fl : rr.immediate_flips)
+            out.flips.add(fl, host.branch(fl.slot));
+    if (flip_replanned(t, rr))
+        out.rhs = true;
 }
 
 bool Loop::flip_replanned(double t, const HeldRescheduleResult &rr) {
@@ -152,8 +158,7 @@ bool Loop::replan_after(double t, const std::vector<int> &moved_events, const do
     HeldRescheduleResult rr =
         host.reschedule(t, t_last, integ.state(), s, moved_events, /*with_future=*/true);
     const bool moved = flip_replanned(t, rr);
-    for (const HeldInstant &in : rr.instants)
-        check_clocks(in, n);
+    check_clocks(rr.clocks, n);
     sched.replace_after(t, std::move(rr), moved_events, plan, host);
     return moved;
 }

@@ -327,8 +327,15 @@ their expressions changes, since the schedule is then made again.
 on a Simulator built for it alone.
 
 Within a run, an event that moves the schedule has the plan worked out again
-where it fires (G7 step 7). The run keeps its plan between such fires, and a
-fire works out again only what it changes (`bngsim._held_replan`, #2409).
+where it fires (G7 step 7): one that moves a switch or a smooth pulse the
+schedule places, and, in a model with a counter clock that a reaction moves,
+even at a rate of 0, one that writes any parameter or counter, since the plan
+goes on from where the run has integrated that clock
+(`HeldEventMeta.moves_schedule`). In a model without one,
+an event that writes only what nothing scheduled reads, such as
+a rate constant, leaves the plan as it is (#2435). The run keeps its plan
+between such fires, and a fire works out again only what it changes
+(`bngsim._held_replan`, #2409).
 Worked out over the whole rest of the run at each fire, a run whose events
 fire F times did planning work that grew as F², and BIOMD0000000408 ran 50
 times slower held than on today's engine. A fire works out again:
@@ -349,8 +356,8 @@ times slower held than on today's engine. A fire works out again:
 - each slot with a crossing where an event line's crossing moved to or from,
   where a row reads the slot as the event does (#2388);
 - at each instant any of these changed, what joins slots and lines there: an
-  event held at its crossing (#2386), the τ of a fire moved past its crossing,
-  and each moving clock's value at an instant the right-hand side flips on.
+  event held at its crossing (#2386) and the τ of a fire moved past its
+  crossing.
 
 The rest of the plan is kept as it was. Where a fire moves every slot and
 line, keeping the plan saves nothing, and on a small plan it costs more than
@@ -367,14 +374,20 @@ that cover each rule that way, the issue's two models included, and a model
 whose fires take each way as shipped; and it counts the planning work, which
 grows with the fires and not with their square.
 
-Two parts of a replan still take time in proportion to the rest of the plan.
-Each instant where the right-hand side changes carries each moving counter
-clock's value there, counted from the replan's start (`HeldInstant.clocks`),
-and a new start rounds every one of them differently, so each fire rewrites
-every later such instant where a clock moves. And each fire hands `held::run`
-the whole rest of the plan. Both grow with the square of the fires over a
-run, at a smaller cost than the planning did; #2435 moves them into
-`held::run`, after the cleanup (#2428).
+The run is handed what a fire changed, and no more of the plan (#2435).
+`HeldRescheduleResult` has the instants worked out again and the times of
+those taken away (`gone`), and the stop schedule puts them in the plan it
+holds (`StopSchedule::replace_after`). An instant says that it lands the
+moving clocks, not where: the result gives each one's value and rate at the
+fire once (`HeldClocks`), and the run works out where a clock stands at an
+instant, `x_i(t_start) + r_i·(t − t_start)`, as the plan rounds it, only
+where it lands one.
+
+So a fire costs what it changes. That is still much where it moves many
+crossings: those of a switch that turns often and that the event moves, and,
+at every fire that has the plan worked out again, those of a switch that turns
+often on a counter clock no event sets back, such as `sin(c*300) > 0`. The
+planning of such a run still grows with the square of its length.
 
 ## The run loop
 
@@ -424,8 +437,8 @@ contract's terms:
   more than its tolerance, which today's engine refuses too.
 - **D7, D8**: at an instant whose flows on the branches just set are not
   finite, the loop moves each moving counter clock that stands within one
-  instant of where the plan has it (`HeldInstant.clocks`, `clock_values`, the
-  clock's `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
+  instant of where the plan has it (`HeldPlan.clocks`, or those of the last
+  replan: `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
   flows again. If they are still not finite, the run is refused with
   `solver.branch_not_finite`, as before. The integrated clock can stand a
   double short of a crossing, and the side inside a pulse that opens there as

@@ -200,7 +200,7 @@ class Host {
     // Whether two values of one counter clock are within one instant of each
     // other, as the plan reads a clock's rounding (#737): how far a clock the
     // run integrated may stand from where the plan has it at an instant and
-    // still be moved there (HeldInstant::clocks).
+    // still be moved there (HeldInstant::lands_clocks).
     virtual bool one_instant(double a, double b) const = 0;
 
     // ── Rooted surfaces (issue #2055) ───────────────────────────────────────
@@ -241,9 +241,10 @@ class Host {
 
     // Contract D8: before flipping at a scheduled instant, check whether any
     // departing branch has an `on_surface` D8 refusal (e.g. `log(X)` as a
-    // counter clock X reaches 0).
+    // counter clock X reaches 0). `clocks`: where the plan has the clocks there, null for none.
     virtual void check_departing_instant_refusals(double t, const double *x,
-                                                  const HeldInstant &instant) = 0;
+                                                  const HeldInstant &instant,
+                                                  const HeldClocks *clocks) = 0;
 
     // Checks #1548's rest refusal at (t, x) over horizon [t_prev, t_end]:
     // refuses a jump switch whose state came to rest within tolerance of its
