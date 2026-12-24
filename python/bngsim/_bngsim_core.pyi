@@ -83,6 +83,7 @@ class HeldEventRoot:
     grad_complete: bool
     gt_expr: str
     has_residual: bool
+    has_steps: bool
     is_equality: bool
     reads_functions: bool
     reads_state: bool
@@ -2118,6 +2119,9 @@ class SteadyStateResultCore:
         ...
     @property
     def expression_values(self) -> list[float]:
+        ...
+    @property
+    def integrator_failed(self) -> bool:
         ...
     @property
     def linear_solver(self) -> str:

@@ -377,8 +377,12 @@ class NetworkModel {
     // pruned difference cannot report a zero where there is a derivative. Pass
     // nullptr for either output to skip it. See model.cpp for the two
     // silent-zero shapes this exists to close.
+    //
+    // `may_step_out`, where given: whether the expression, or anything it reads,
+    // has something in it that can step or bend (a condition, a rounding, a
+    // table), so that a difference across it may be no derivative.
     void expression_support(int expr_idx, std::vector<int> *species_out,
-                            std::vector<int> *params_out) const;
+                            std::vector<int> *params_out, bool *may_step_out = nullptr) const;
 
     // What reading `expr_ids` at a state needs refreshed after the species are
     // written (issue #1278): the observables they read and, in evaluation

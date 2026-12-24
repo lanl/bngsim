@@ -1,0 +1,135 @@
+// What a held run with sensitivity columns does to them where its switches change: their jump
+// (contract G5, G7 step 6), and how fast each crossing moves.
+
+#pragma once
+
+#include "bngsim/held.hpp"
+#include "crossing_record.hpp"
+#include "held_engine.hpp"
+#include "held_order.hpp"
+#include "held_settle.hpp"
+#include "integrator.hpp"
+
+#include <cstddef>
+#include <functional>
+#include <map>
+#include <vector>
+
+namespace bngsim::held {
+
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+
+// Whether the flips of the instant at `t` move a column: one has a τ there, or a crossing its
+// comoving frame moves with.
+bool moves_columns(const Integrator &integ, double t, const std::vector<HeldFlip> &flips);
+
+// The columns' jump where switches flip and no event fires (G5, G7 step 6, D12).
+class Jump {
+  public:
+    // `s_before` and `f_before` are the columns and the flows on the branches before `flips`.
+    Jump(Integrator &integ, Host &host, const Flips &flips, const std::vector<double> &s_before,
+         const std::vector<double> &f_before)
+        : integ_(integ), host_(host), flips_(flips), n_(static_cast<std::size_t>(integ.size())),
+          nc_(integ.columns()), s_before_(s_before), f_before_(f_before) {}
+
+    // The columns after, `f_after` the flows there. Refuses those with no derivative, the ones
+    // listed among them.
+    std::vector<double> after(double t, const double *x, const std::vector<double> &f_after,
+                              const std::vector<int> &extra_at_a_tie,
+                              const std::vector<int> &extra_no_tau);
+
+  private:
+    std::vector<double> step(const double *s, const std::vector<double> &f_a,
+                             const std::vector<double> &f_b, double tau) const;
+    bool flows_on(double t, const double *x, const std::vector<std::size_t> &on,
+                  std::vector<double> &f);
+    bool both_orders(double t, const double *x, const double *s,
+                     const std::map<double, std::vector<std::size_t>> &groups,
+                     const std::vector<double> &f_after, std::vector<double> &got);
+    Integrator &integ_;
+    Host &host_;
+    const Flips &flips_;
+    std::size_t n_;
+    int nc_;
+    const std::vector<double> &s_before_;
+    const std::vector<double> &f_before_;
+    std::map<std::vector<std::size_t>, std::vector<double>> partial_;
+};
+
+// Issue #2377 (D8's owed case): at a restart (t, x) whose flows `f` are
+// finite, a column whose right-hand side is not finite there while the column
+// itself is, as d/dXth of (X - Xth)^0.9 on X = Xth, starts from its right-hand
+// side read a small step along `f`, inside the branches just set. Writes those
+// columns of `fs` and hands `fs` to the integrator for the restart, with the
+// refusal D8 makes here, which the integrator raises where it cannot resolve
+// the columns from that start. Leaves `fs` as it was where that read is not
+// finite either, or the integrator cannot take it, and D8 refuses it as before.
+void columns_inside(Integrator &integ, Host &host, double t, const double *x,
+                    const std::vector<double> &f, const double *s, std::vector<double> &fs);
+
+// Issue #2407: a state crossing can restart a few ulps past its surface
+// rather than on it (an event earlier in the run moves the steps, and X -
+// Xth lands at 2 ulps). Where the columns' right-hand side is not finite on
+// the surface, as d/dXth of (X - Xth)^p for p < 1 on X = Xth, it is finite
+// there but too large to resolve: CVODES takes steps too small to move the
+// state, which pass its error test because the state does not move, and the
+// columns drift over them with no warning.
+// For each surface crossed at (t, x), on it or left behind by less than
+// 2^-20 of its species' scale, reads the columns' right-hand side at the
+// point of the surface a step along its gradient reaches (to the bit, or
+// none is read), and where it is not finite there while the flows are,
+// hands the integrator the refusal D8 makes there, as columns_inside does on
+// the surface: the run that cannot leave this start is refused as one whose
+// crossing lands on the surface is. Whether the run has left a start, on
+// the surface or past it, is read on the species of the surfaces crossed.
+void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
+                                 const double *x, const double *s,
+                                 const std::vector<SettledSurface> &surfaces);
+
+// Per-surface crossing-time information computed BEFORE flipping at a crossing.
+struct RootTauInfo {
+    int surface = -1;
+    bool has_rhs_jump = false;
+    bool reads_state = true;
+    bool grazing = false;
+    bool grazing_near_miss = false;
+    double sigma_t = 0.0; // location uncertainty tol_g / |gdot_before|
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    std::vector<double> tau; // size nc; NaN for moving columns at a grazing jump
+};
+
+// A run with columns as it arrives at an instant, on the branches before it.
+struct Arrival {
+    double t = 0.0;
+    double t_span = 1.0;
+    std::vector<double> x;
+    std::vector<double> s;
+    std::vector<double> f; // the flows, with what their rounding is measured against
+    std::vector<double> f_scale;
+    std::vector<std::size_t> f_terms;
+};
+
+// Evaluates g_x, g_t, g_p, gdot_before, checks exact & curvature/cubic-touch
+// grazing (#2055 comment 2 items 1 & 3), and computes τ = -(g_p + g_x·s⁻)/ġ⁻.
+RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan, int surface,
+                             bool grazing_near_miss, const Arrival &at);
+
+// The columns whose crossings are in a different order at a changed parameter,
+// at surfaces another switch's flip moved (RootSettleInfo::moved_off,
+// moved_onto): one hit whose own crossing moves apart from that flip's crosses
+// alone for as long, and so does one the flip leaves on a boundary that moves
+// apart from it (contract D12). `driving_tau(j, ambiguous)` is the flip's.
+void check_moved_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, const Arrival &at,
+                          const RootSettleInfo &info, const std::map<int, RootTauInfo> &hit_taus,
+                          const std::function<double(int, bool &)> &driving_tau,
+                          std::vector<int> &at_a_tie);
+
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
+
+} // namespace bngsim::held

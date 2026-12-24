@@ -99,6 +99,11 @@ on:
       # test file itself changed — i.e. never when the code they guard breaks.
       - "python/bngsim/_model.py"
       - "python/bngsim/_sbml_loader.py"
+      # Issue #2428 — cvode_simulator.cpp's shared declarations, and the held
+      # engine's files, most of which came out of it.
+      - "src/cvode_impl.hpp"
+      - "src/held_*"
+      - "src/value_difference.cpp"
       - "src/cvode_simulator.cpp"
       - "src/model.cpp"
       # Issue #619 — the construction path behind this cluster's assertions:

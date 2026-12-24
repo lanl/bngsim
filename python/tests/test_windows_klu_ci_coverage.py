@@ -68,6 +68,7 @@ KLU = re.compile(r"klu", re.I)
 #: resolves it out of the built DLL.
 REQUIRED_SOURCE_TRIGGERS = (
     "python/bngsim/_codegen.py",
+    "src/cvode_impl.hpp",
     "src/cvode_simulator.cpp",
     "src/steady_state.cpp",
 )

@@ -82,6 +82,8 @@ bngsim/
 ├── src/                    # C++ implementation
 │   ├── model.cpp           # NetworkModel
 │   ├── cvode_simulator.cpp # ODE and forward sensitivities
+│   ├── cvode_impl.hpp      # what cvode_simulator.cpp shares with the held engine
+│   ├── held_*.hpp, .cpp    # the held engine (docs/development/held-engine.md)
 │   ├── ssa_simulator.cpp   # SSA and PSA
 │   ├── nfsim_simulator.cpp # in-process NFsim
 │   ├── net_file_loader.cpp # .net parsing

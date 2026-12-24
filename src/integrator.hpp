@@ -3,7 +3,7 @@
 // Issue #2052, phase 3.5 of the integrator refactor (#1781), extended for roots
 // by issue #2055 (phase 3.8). The held loop (held_engine.cpp) is written
 // against this interface and nothing else of the solver, so that CVODES (today,
-// the integrators in cvode_simulator.cpp) and IDAS (issue #2032) can both sit
+// the integrator in held_integrator.hpp) and IDAS (issue #2032) can both sit
 // under it. docs/development/held-engine.md writes the whole interface down,
 // the parts later phases add included.
 //

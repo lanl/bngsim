@@ -1,0 +1,569 @@
+// The events that fire at one instant of a held run. See held_firing.hpp.
+
+#include "held_firing.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace bngsim::held {
+
+namespace {
+
+// Each event's crossing at the instant its trigger is read at, or a rounding error after it, or
+// none.
+std::vector<const HeldEventStop *> by_event(const std::vector<HeldEventStop> &stops,
+                                            const Triggers &triggers, int n_events) {
+    std::vector<const HeldEventStop *> out(static_cast<std::size_t>(n_events), nullptr);
+    for (const HeldEventStop &st : stops) {
+        if (st.event_idx < 0 || st.event_idx >= n_events)
+            continue;
+        auto &slot = out[static_cast<std::size_t>(st.event_idx)];
+        if (!st.to_come || (slot == nullptr && triggers.scheduled(st.event_idx)))
+            slot = &st;
+    }
+    return out;
+}
+
+std::vector<int> directions(const std::vector<RootHit> &hits, int n_events) {
+    std::vector<int> out(static_cast<std::size_t>(n_events), 0);
+    for (const RootHit &h : hits)
+        if (h.event_idx >= 0 && h.event_idx < n_events)
+            out[static_cast<std::size_t>(h.event_idx)] = h.direction;
+    return out;
+}
+
+} // namespace
+
+Firing::Firing(EventRun &run, const EventInstant &at)
+    : run_(run), m_(run.model), triggers_(run.triggers), at_(at), t_(at.t), x_(at.x),
+      stop_of_(by_event(at.stops, run.triggers, run.model.n_events)),
+      hit_of_(directions(at.hits, run.model.n_events)),
+      residuals_(run.model, run.roots, at.root_tol, at.t, at.x),
+      written_(static_cast<std::size_t>(run.model.ns), 0) {}
+
+bool Firing::fire() {
+    if (at_.records != nullptr)
+        at_.records->clear();
+    const std::vector<double> x_before(x_, x_ + m_.ns);
+    m_.at(t_, x_);
+    m_.model.evaluate_deferred_functions();
+    run_.sides.begin_read(m_, residuals_, t_, x_);
+    take_sides_of_the_hits();
+
+    const std::vector<int> risers = at_.risers.empty() ? read_triggers() : at_.risers;
+    const bool any_due = t_ >= run_.pending.earliest();
+    if (risers.empty() && !any_due)
+        return false;
+
+    holds_ = triggers_.held();
+    if (at_.on_crossing && risers.size() > 1)
+        twins_.find(m_, run_.solver, risers, t_, x_);
+    queue_the_risers(risers);
+    if (any_due)
+        queue_those_due();
+    while (step())
+        ;
+    settle_the_triggers();
+    if (wrote_ && !risers.empty())
+        run_.repeats.note(t_, x_before, x_, risers, at_.root_tol);
+    return wrote_;
+}
+
+// ─── Which turn true ────────────────────────────────────────────────────────
+
+// An event whose root was hit right on its threshold (a strict `>` or a `>=` crossing) goes to the
+// side the flows take its residual to.
+void Firing::take_sides_of_the_hits() {
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        const int direction = hit_of_[static_cast<std::size_t>(ei)];
+        const EventRoots::Entry *root = run_.roots.of(ei);
+        if (direction == 0 || root == nullptr || !root->has_residual || root->is_equality)
+            continue;
+        const bool rises = direction > 0;
+        // Where the trigger reads the side it goes to there is no side to take.
+        if (triggers_.read(ei, t_) == rises || triggers_.holds(ei) == rises)
+            continue;
+        const double drift = residuals_.drift(ei);
+        if (rises ? drift > 0.0 : drift < 0.0)
+            run_.sides.take(ei, rises ? +1 : -1, residuals_.of(ei));
+    }
+}
+
+// Reads the triggers, and returns those that turn true.
+std::vector<int> Firing::read_triggers() {
+    std::vector<int> risers;
+    bool any_lapsed = false;
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        if (triggers_.read_later_than(ei, t_))
+            continue;
+        const HeldEventStop *stop = stop_of_[static_cast<std::size_t>(ei)];
+        bool now = false;
+        if (triggers_.scheduled(ei) && (stop == nullptr || stop->to_come))
+            // The schedule has each of its crossings, and one a rounding error off may be here.
+            now = triggers_.holds(ei) || (stop != nullptr && triggers_.read(ei, t_));
+        else
+            now = stop != nullptr && !stop->reads_state
+                      ? read_at_its_stop(ei, *stop)
+                      : read(ei, triggers_.holds(ei), hit_of_[static_cast<std::size_t>(ei)] != 0);
+        const bool rises = now && !triggers_.holds(ei);
+        if (rises && stop != nullptr && stop->touch)
+            triggers_.take_touch(ei, t_);
+        if (rises && !run_.repeats.asleep(ei)) {
+            triggers_.refuse_flat_start(ei, t_);
+            risers.push_back(ei);
+        }
+        any_lapsed = any_lapsed || (!now && !m_.event(ei).persistent);
+        triggers_.set(ei, now, t_);
+    }
+    if (any_lapsed)
+        run_.pending.drop_lapsed(m_, triggers_);
+    return risers;
+}
+
+// Trigger `ei` at its own `stop`, which the schedule has whole.
+bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
+    if (stop.touch)
+        return triggers_.on_the_same_touch(ei, t_) ? triggers_.holds(ei)
+                                                   : stop.fires_after || triggers_.read(ei, t_);
+    if (triggers_.reads_a_moving_species(ei))
+        triggers_.note_rates_at_crossing(ei, residuals_.flows());
+    if (stop.fires_after)
+        triggers_.rise_by_rounding(ei, t_);
+    return stop.fires_after;
+}
+
+// Trigger `ei`, which holds `held`, read off the state. An equality is true where its root was
+// `hit`.
+bool Firing::read(int ei, bool held, bool hit) {
+    const HeldEventStop *stop = stop_of_[static_cast<std::size_t>(ei)];
+    if (stop != nullptr && stop->reads_state && stop->strict && !stop->touch)
+        return triggers_.kept(ei, triggers_.read_just_past(ei, t_, x_), held);
+    if (const int side = run_.sides.of(ei))
+        return side > 0;
+    const EventRoots::Entry *root = run_.roots.of(ei);
+    if (hit && !held && root != nullptr && root->is_equality)
+        return true;
+    return triggers_.kept(ei, triggers_.read(ei, t_), held);
+}
+
+// ─── The queue ──────────────────────────────────────────────────────────────
+
+std::optional<std::size_t> Firing::last_record() const {
+    if (at_.records == nullptr || at_.records->empty())
+        return std::nullopt;
+    return at_.records->size() - 1;
+}
+
+double Firing::delay_of(int ei) {
+    const Event &ev = m_.event(ei);
+    const double d = ev.delay_expr_idx >= 0 ? m_.eval.evaluate(ev.delay_expr_idx) : ev.delay;
+    const double tol = 1e-9 * std::max(1.0, std::fabs(t_));
+    if (!std::isfinite(d) || d < -tol)
+        throw std::runtime_error("event '" + m_.name(ei) + "' fired at t=" + diag_number(t_) +
+                                 " with delay " + diag_number(d) +
+                                 "; an event delay must be a finite, non-negative number");
+    return d < 0.0 ? 0.0 : d;
+}
+
+// Event `ei`, triggered where the model is.
+Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is_cascade) {
+    Execution one;
+    one.event_idx = ei;
+    one.armed_by = armed_by;
+    one.is_cascade = is_cascade;
+    const Event &ev = m_.event(ei);
+    if (at_.records != nullptr) {
+        one.x_at_trigger.assign(x_, x_ + m_.ns);
+        one.read_after = last_record();
+        if (run_.branches != nullptr)
+            one.b_at_trigger = *run_.branches;
+    }
+    if (ev.use_values_from_trigger_time)
+        for (const auto &assigned : ev.assignments)
+            one.values.push_back(m_.eval.evaluate(assigned.second));
+    one.delay = delay_of(ei);
+    if (run_.jumps.any_follow() && m_.resizes(ei) && ev.use_values_from_trigger_time)
+        for (const auto &assigned : ev.assignments)
+            one.bases.push_back(x_[assigned.first]);
+    return one;
+}
+
+void Firing::queue_the_risers(const std::vector<int> &risers) {
+    const bool jumps =
+        std::any_of(risers.begin(), risers.end(), [&](int ei) { return m_.resizes(ei); });
+    for (const int ei : risers) {
+        if (twins_.waits(ei))
+            continue;
+        if (jumps && !m_.resizes(ei)) {
+            Execution one;
+            one.event_idx = ei;
+            one.awaits_jumps = true;
+            queue_.push_back(std::move(one));
+        } else {
+            queue_.push_back(execution(ei));
+        }
+    }
+    if (jumps)
+        rescale_once_each(m_, triggers_, run_.solver, t_, x_, run_.with_columns, queue_);
+}
+
+void Firing::queue_those_due() {
+    for (PendingEvent &pe : run_.pending.take_due(t_)) {
+        Execution one;
+        one.event_idx = pe.event_idx;
+        one.values = std::move(pe.frozen_values);
+        one.from_delay = true;
+        queue_.push_back(std::move(one));
+    }
+}
+
+// The strict twins that still wait, once nothing else is left: whether there are any.
+bool Firing::queue_the_strict_twins() {
+    bool any = false;
+    for (const auto &[ei, twin] : twins_.pairs()) {
+        if (!twins_.waits(ei) || !holds_[static_cast<std::size_t>(ei)])
+            continue;
+        twins_.let_go(ei);
+        if (run_.with_columns && last_record().has_value())
+            refuse_a_second_jump(ei, twin);
+        // Its jump follows those of the events that have executed.
+        const std::optional<std::size_t> after = last_record();
+        queue_.push_back(execution(ei, after, /*is_cascade=*/after.has_value()));
+        any = true;
+    }
+    twins_.clear();
+    return any;
+}
+
+// Refuses the columns where the `strict` event reads or writes what an event of this instant wrote.
+void Firing::refuse_a_second_jump(int strict, int twin) {
+    std::vector<char> wrote(static_cast<std::size_t>(m_.ns), 0);
+    for (const HeldEventFireInfo &fr : *at_.records)
+        for (const auto &assigned : m_.event(fr.event_idx).assignments)
+            if (assigned.first >= 0 && assigned.first < m_.ns)
+                wrote[static_cast<std::size_t>(assigned.first)] = 1;
+    const auto written = [&](int sp) {
+        return sp >= 0 && sp < m_.ns && wrote[static_cast<std::size_t>(sp)] != 0;
+    };
+    const auto reads = [&](int expr) {
+        std::vector<int> species;
+        m_.model.expression_support(expr, &species, nullptr);
+        return std::any_of(species.begin(), species.end(), written);
+    };
+    const Event &ev = m_.event(strict);
+    bool touches = false;
+    for (std::size_t a = 0; a < ev.assignments.size() && !touches; ++a)
+        touches = written(ev.assignments[a].first) || reads(ev.assignments[a].second) ||
+                  (is_resize_rescale(ev, a) && reads(ev.assignment_rescale_size_expr[a]));
+    if (!touches)
+        return;
+    throw SensitivityUnsupported(
+        "Forward sensitivity (held engine): strict event '" + m_.name(strict) +
+        "' and non-strict twin '" + m_.name(twin) +
+        "' on the same residual turn true together on its crossing at t=" + diag_number(t_) +
+        ". The run triggers '" + m_.name(strict) +
+        "' only once events of that instant have executed, and '" + m_.name(strict) +
+        "' reads or writes a species they wrote: a second state jump at "
+        "the same instant, which bngsim has no sensitivity jump to compose "
+        "with the first. Separate the thresholds, or drop sensitivities "
+        "for this run.");
+}
+
+void Firing::take_values_after_the_jumps() {
+    for (Execution &one : queue_)
+        if (!one.done && one.awaits_jumps)
+            one = execution(one.event_idx, one.armed_by, one.is_cascade);
+}
+
+// ─── One of them ────────────────────────────────────────────────────────────
+
+// Takes the next event of the queue. Whether there was one, or the strict twins have joined it.
+bool Firing::step() {
+    if (queue_.size() > 256)
+        queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                    [](const Execution &one) { return one.done; }),
+                     queue_.end());
+    const bool a_jump_is_left =
+        run_.jumps.any() && std::any_of(queue_.begin(), queue_.end(), [&](const Execution &one) {
+            return !one.done && m_.resizes(one.event_idx);
+        });
+    if (run_.jumps.any() && !a_jump_is_left)
+        take_values_after_the_jumps();
+    std::vector<std::size_t> equals = next_in_order(a_jump_is_left);
+    if (equals.empty())
+        return queue_the_strict_twins();
+    Execution &place = queue_[draw(std::move(equals))];
+    const Execution one = std::exchange(place, Execution{});
+    place.done = true;
+    if (++taken_ > CASCADE_LIMIT) {
+        throw std::runtime_error(
+            "Event cascade exceeded CASCADE_LIMIT at t=" + std::to_string(t_) +
+            " (same-instant events appear to arm each other in an algebraic loop).");
+    }
+    if (one.stood_down || lapsed(one))
+        return true;
+    if (one.delay > 0.0)
+        postpone(one);
+    else
+        execute(one);
+    return true;
+}
+
+double Firing::priority_of(const Execution &one) {
+    const Event &ev = m_.event(one.event_idx);
+    const double p = ev.priority_expr_idx >= 0 ? m_.eval.evaluate(ev.priority_expr_idx)
+                                               : static_cast<double>(ev.priority);
+    if (std::isnan(p))
+        throw std::runtime_error("event '" + ev.id + "' has a priority that is NaN at t=" +
+                                 diag_number(t_) + "; an event priority must be a number");
+    return p;
+}
+
+// Those of the queue with the highest priority. The size jumps come before the other events, and
+// of those the ones that follow no other.
+std::vector<std::size_t> Firing::next_in_order(bool a_jump_is_left) {
+    std::vector<char> waits;
+    if (a_jump_is_left && run_.jumps.any_follow())
+        waits = run_.jumps.waiting(m_, queue_);
+    std::vector<std::size_t> equals;
+    for (std::size_t k = 0; k < queue_.size(); ++k) {
+        if (queue_[k].done || (a_jump_is_left && !m_.resizes(queue_[k].event_idx)) ||
+            (!waits.empty() && waits[k] != 0))
+            continue;
+        const double p = priority_of(queue_[k]);
+        if (equals.empty() || p > priority_) {
+            priority_ = p;
+            equals.assign(1, k);
+        } else if (p == priority_) {
+            equals.push_back(k);
+        }
+    }
+    return equals;
+}
+
+// One of the `equals`, at random. The executions that have waited out a delay count as one, the
+// first, and as none beside an event that triggers now where no event has a priority.
+std::size_t Firing::draw(std::vector<std::size_t> equals) {
+    const bool no_priorities = std::all_of(equals.begin(), equals.end(), [&](std::size_t k) {
+        const Event &ev = m_.event(queue_[k].event_idx);
+        return ev.priority_expr_idx < 0 && ev.priority == 0;
+    });
+    const bool one_triggers_now = std::any_of(equals.begin(), equals.end(),
+                                              [&](std::size_t k) { return !queue_[k].from_delay; });
+    bool a_delayed_is_in = no_priorities && one_triggers_now;
+    equals.erase(std::remove_if(equals.begin(), equals.end(),
+                                [&](std::size_t k) {
+                                    return queue_[k].from_delay &&
+                                           std::exchange(a_delayed_is_in, true);
+                                }),
+                 equals.end());
+    if (equals.size() == 1)
+        return equals.front();
+    std::uniform_int_distribution<std::size_t> pick(0, equals.size() - 1);
+    return equals[pick(run_.draws)];
+}
+
+// A delayed execution that does not persist is applied only where its trigger still holds. One
+// the schedule places is read as off its stops (issue #2383).
+bool Firing::lapsed(const Execution &one) {
+    const int ei = one.event_idx;
+    if (!one.from_delay || m_.event(ei).persistent)
+        return false;
+    const bool holds =
+        triggers_.scheduled(ei)
+            ? triggers_.read_scheduled(ei, t_, x_, holds_[static_cast<std::size_t>(ei)])
+            : triggers_.read(ei, t_);
+    return !holds;
+}
+
+void Firing::postpone(const Execution &one) {
+    if (run_.with_columns) {
+        throw SensitivityUnsupported(
+            "Forward sensitivity (held engine): event '" + m_.name(one.event_idx) +
+            "' fired at t=" + diag_number(t_) + " with delay " + diag_number(one.delay) +
+            " during a forward-sensitivity run; delayed event sensitivities are not "
+            "yet supported on the held engine.");
+    }
+    const double due = t_ + one.delay;
+    if (due > t_) {
+        run_.pending.add({one.event_idx, due, one.values});
+        return;
+    }
+    // The delay is less than the time's rounding: it has passed.
+    Execution now;
+    now.event_idx = one.event_idx;
+    now.values = one.values;
+    now.from_delay = true;
+    queue_.push_back(std::move(now));
+}
+
+// The values event `one` assigns.
+std::vector<double> Firing::values_of(const Execution &one) {
+    const Event &ev = m_.event(one.event_idx);
+    const auto &assigned = ev.assignments;
+    std::vector<double> nv(assigned.size());
+    for (std::size_t a = 0; a < nv.size(); ++a) {
+        const bool read_now =
+            one.from_delay && a < ev.assignment_ode_only.size() && ev.assignment_ode_only[a];
+        nv[a] =
+            one.values.empty() || read_now ? m_.eval.evaluate(assigned[a].second) : one.values[a];
+    }
+    // A jump of another compartment has rescaled what this one read at its trigger.
+    for (std::size_t a = 0; a < one.bases.size(); ++a) {
+        const double was = one.bases[a];
+        const double now = x_[assigned[a].first];
+        if (!is_resize_rescale(ev, a) && now != was && was != 0.0)
+            nv[a] = now * (nv[a] / was);
+    }
+    return nv;
+}
+
+void Firing::execute(const Execution &one) {
+    const int ei = one.event_idx;
+    std::vector<double> values = values_of(one);
+    triggers_.note_those_held(t_);
+    std::vector<double> x_before;
+    std::vector<double> b_before;
+    if (at_.records != nullptr) {
+        x_before.assign(x_, x_ + m_.ns);
+        if (run_.branches != nullptr)
+            b_before = *run_.branches;
+    }
+    write_values(m_, ei, values, t_, x_, at_.on_after_fire);
+    for (const auto &assigned : m_.event(ei).assignments)
+        if (assigned.first >= 0 && assigned.first < m_.ns)
+            written_[static_cast<std::size_t>(assigned.first)] = 1;
+    wrote_ = true;
+    at_.fired.push_back(ei);
+    if (at_.records != nullptr)
+        record(one, values, std::move(x_before), std::move(b_before));
+
+    // The observables, the functions and rateOf, before the triggers are read (G7).
+    m_.at(t_, x_);
+    if (at_.on_after_fire) {
+        at_.on_after_fire(ei);
+        m_.at(t_, x_);
+    }
+    read_again_after(ei);
+}
+
+// Records the fire of `one`, before which the state was `x` and the slots held `branches`.
+void Firing::record(const Execution &one, const std::vector<double> &values, std::vector<double> x,
+                    std::vector<double> branches) {
+    const Event &ev = m_.event(one.event_idx);
+    HeldEventFireInfo info;
+    info.event_idx = one.event_idx;
+    info.from_trigger_time = ev.use_values_from_trigger_time;
+    info.armed_by = one.armed_by;
+    info.read_after = one.read_after;
+    info.is_cascade = one.is_cascade;
+    // A priority worked out from an expression is read again after each fire, and can rise with
+    // what one writes: the record holds the order to constant ones.
+    if (ev.priority_expr_idx < 0 && ev.priority != 0)
+        info.priority = priority_;
+    info.x_at_read = info.from_trigger_time ? one.x_at_trigger : std::move(x);
+    info.b_at_read = info.from_trigger_time ? one.b_at_trigger : std::move(branches);
+    info.values = values;
+    at_.records->push_back(std::move(info));
+}
+
+// ─── What it changes ────────────────────────────────────────────────────────
+
+// Reads every trigger after event `fired`: one that turns true is armed at the same instant, and
+// one that turns false can call off what waits.
+void Firing::read_again_after(int fired) {
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        const auto ui = static_cast<std::size_t>(ei);
+        if (triggers_.read_later_than(ei, t_))
+            continue;
+        triggers_.let_go_if_moved(ei, t_);
+        run_.sides.let_go_if_moved(ei, residuals_, reads_what_was_written(ei));
+        const bool was = holds_[ui];
+        const bool now = reads_after(ei, fired);
+        const bool rescaled_by_it = m_.resizes(ei) && run_.jumps.follows(fired, ei);
+        if (now && !was && !run_.repeats.asleep(ei) && !rescaled_by_it)
+            arm(ei, m_.resizes(fired) && !m_.resizes(ei));
+        else if (!now && was)
+            disarm(ei);
+        if (twins_.waits(ei) && now != was) {
+            twins_.let_go(ei);
+        } else if (twins_.waits(ei) && now && twins_.moved(m_, ei)) {
+            twins_.let_go(ei);
+            arm(ei, m_.resizes(fired));
+        }
+        holds_[ui] = now;
+    }
+}
+
+bool Firing::reads_what_was_written(int ei) const {
+    const auto &reads = triggers_.reads(ei);
+    return std::any_of(reads.begin(), reads.end(), [&](int sp) {
+        return sp >= 0 && sp < m_.ns && written_[static_cast<std::size_t>(sp)] != 0;
+    });
+}
+
+// Trigger `ei` after event `fired`.
+bool Firing::reads_after(int ei, int fired) {
+    const auto ui = static_cast<std::size_t>(ei);
+    const bool was = holds_[ui];
+    if (!triggers_.scheduled(ei))
+        return read(ei, was, /*hit=*/false);
+    // Where the batch wrote its clocks, or off its stops how fast they run, a clock a rounding
+    // short of a crossing taken, as integrated or as set, holds it (issue #2383). Its crossings
+    // are the schedule's elsewhere.
+    if (reads_what_was_written(ei) ||
+        (stop_of_[ui] == nullptr && triggers_.moves_trigger(fired, ei)))
+        return triggers_.read_scheduled(ei, t_, x_, was);
+    return was;
+}
+
+// Queues an event the last fire released: it reads what that one wrote, so its jump follows it.
+void Firing::arm(int ei, bool awaits_jumps) {
+    if (!awaits_jumps) {
+        queue_.push_back(execution(ei, last_record(), /*is_cascade=*/true));
+        return;
+    }
+    Execution one;
+    one.event_idx = ei;
+    one.awaits_jumps = true;
+    one.armed_by = last_record();
+    one.is_cascade = true;
+    queue_.push_back(std::move(one));
+}
+
+// Calls off what event `ei` has waiting, now that its trigger holds no longer.
+void Firing::disarm(int ei) {
+    const bool persistent = m_.event(ei).persistent;
+    for (Execution &one : queue_)
+        if (one.event_idx == ei && (one.awaits_jumps || !persistent))
+            one.done = true;
+    if (!persistent)
+        run_.pending.drop_of(ei);
+}
+
+// Takes over the triggers as the fires left them. An equality the state passes through is false
+// again at once.
+void Firing::settle_the_triggers() {
+    for (int ei = 0; ei < m_.n_events; ++ei)
+        triggers_.set_after_batch(ei, holds_[static_cast<std::size_t>(ei)], t_);
+    if (run_.roots.runtime == nullptr)
+        return;
+    for (const EventRoots::Entry &root : run_.roots.runtime->event_roots) {
+        const int ei = root.event_idx;
+        if (!root.is_equality || ei < 0 || ei >= m_.n_events || !triggers_.holds(ei) ||
+            residuals_.of(ei) != 0.0)
+            continue;
+        residuals_.forget_flows();
+        if (residuals_.drift(ei) != 0.0)
+            triggers_.leave_equality(ei);
+    }
+}
+
+} // namespace bngsim::held

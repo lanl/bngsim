@@ -192,6 +192,7 @@ VALUES: dict[str, list] = {
     "kStateSwitchHoldShare": [0, 0.1, 0.25, 1, 2, 10],
     "kStateSwitchHoldGradKept": [0, 0.25, 0.5, 0.9, 1, 2],
     "kStateSwitchHoldMaxSpecies": [0, 1, 2, 8, 64, 1e6],
+    "kSameTurn": [0, 1e-14, 1e-12, 1e-6, 1e-2, 1, 1e6],
     "kHeldSlideOffset": [0, 0.01, 0.1, 0.5, 1, 2, 10],
     "kHeldSlideFlowKept": [0, 0.01, 0.1, 0.5, 1, 10],
     "kHeldSlideCheckSteps": [0, 1, 4, 16, 32, 128, 256, 1000, 4000, 1e6],
@@ -843,6 +844,7 @@ def export(state: State, out: Path, commit: str, platform: str, files: list[str]
             by_file[f] = by_file.get(f, 0) + 1
         consts[key] = {
             "shipped": m["default"],
+            "file": m.get("file"),
             "line": m["line"],
             "readers": sorted(by_file.items()),
             "most_read_by": [ix(n) for n in top],

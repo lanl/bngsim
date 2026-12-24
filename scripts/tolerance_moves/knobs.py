@@ -1,7 +1,7 @@
 """Turn a bngsim checkout into a measurement build of the tolerance table (#2072).
 
-Every ``constexpr ... kName = v;`` of ``src/cvode_simulator.cpp``, the three
-event guards in ``run`` (``CHATTER_LIMIT``, ``REARM_TOL_FACTOR``,
+Every ``constexpr ... kName = v;`` of the solver's files (``CPP_RELS``), the three
+event guards of a run (``CHATTER_LIMIT``, ``REARM_TOL_FACTOR``,
 ``CASCADE_LIMIT``), the sensitivity floor's cap and ladder, ``kMinAtolS`` and
 ``kClampNoiseAtols`` becomes a value read once, at its first use, from the
 environment variable ``BNGSIM_TUNE_<key>``, with the shipped value as its
@@ -14,7 +14,7 @@ The Python copies of two constants, ``_switch_sensitivity._INSTANT_ULPS`` and
 ``_PLAIN_INSTANT_FLOOR``, read the same variable and count into the same
 counter, so they move with the C++ constant they copy.
 
-A key is the constant's name, or ``name_<n>`` (1-based, in file order) for a
+A key is the constant's name, or ``name_<n>`` (1-based, in the files' order) for a
 name declared more than once (``kMaxNamed_3``). An array takes a comma-separated
 list (``BNGSIM_TUNE_kPoint_1=-2,-1,1,2``).
 
@@ -29,7 +29,7 @@ work in: it rewrites the sources in place. Then build that checkout as usual
 
     python scripts/tolerance_moves/knobs.py <checkout> <state-dir> [--probes]
 
-Writes ``<state-dir>/keys.json``: one entry per counter (id, key, name, line,
+Writes ``<state-dir>/keys.json``: one entry per counter (id, key, name, file, line,
 type, shipped value), which ``moves.py`` reads.
 """
 
@@ -40,7 +40,48 @@ import re
 import sys
 from pathlib import Path
 
-CPP_REL = Path("src") / "cvode_simulator.cpp"
+#: The solver's files, in the order they include each other: a use of a constant comes
+#: after its declaration when they are read as one text. The first is included by all
+#: the others, so it takes the code that reads the environment and counts.
+CPP_RELS = tuple(
+    Path("src") / name
+    for name in (
+        "cvode_impl.hpp",
+        "held_roots.hpp",
+        "held_screen.hpp",
+        "held_columns.hpp",
+        "held_integrator.hpp",
+        "held_triggers.hpp",
+        "held_crossing_sides.hpp",
+        "held_pending_events.hpp",
+        "held_size_jumps.hpp",
+        "held_strict_twins.hpp",
+        "held_repeat_guard.hpp",
+        "held_firing.hpp",
+        "held_events.hpp",
+        "held_columns_host.hpp",
+        "held_host.hpp",
+        "held_roots.cpp",
+        "held_run.cpp",
+        "held_host.cpp",
+        "held_columns_host.cpp",
+        "held_events.cpp",
+        "held_event_start.cpp",
+        "held_triggers.cpp",
+        "held_crossing_sides.cpp",
+        "held_pending_events.cpp",
+        "held_size_jumps.cpp",
+        "held_strict_twins.cpp",
+        "held_repeat_guard.cpp",
+        "held_firing.cpp",
+        "value_difference.cpp",
+        "held_screen.cpp",
+        "held_columns.cpp",
+        "held_integrator.cpp",
+        "cvode_simulator.cpp",
+    )
+)
+SOLVER = "the solver's files"
 HDR_REL = Path("include") / "bngsim" / "nonneg_clamp.hpp"
 PY_REL = Path("python") / "bngsim" / "_switch_sensitivity.py"
 
@@ -48,13 +89,15 @@ PY_REL = Path("python") / "bngsim" / "_switch_sensitivity.py"
 # capital, the same pattern as the page's `grep -cE` and the ratchet.
 COUNTED = re.compile(r"constexpr[^=;(]*\bk[A-Z][A-Za-z0-9_]*")
 DECL = re.compile(
-    r"^(?P<ind>\s*)(?P<static>static\s+)?constexpr\s+(?P<type>[\w:]+(?:\s+[\w:]+)?)\s+"
+    r"^(?P<ind>\s*)(?:(?P<inline>inline\s+)|static\s+)?constexpr\s+"
+    r"(?P<type>[\w:]+(?:\s+[\w:]+)?)\s+"
     r"(?P<name>k[A-Z]\w*)(?P<arr>\[\d*\])?\s*=\s*(?P<init>.*?);(?P<rest>.*)$"
 )
-# Outside the count, declared `constexpr int NAME = v;` in `run`.
+# Outside the count.
 GUARDS = ("CHATTER_LIMIT", "REARM_TOL_FACTOR", "CASCADE_LIMIT")
 GUARD = re.compile(
-    r"^(?P<ind>\s*)constexpr\s+(?P<type>\w+)\s+(?P<name>[A-Z_]+)\s*=\s*(?P<init>.*?);$"
+    r"^(?P<ind>\s*)(?P<inline>inline\s+)?constexpr\s+(?P<type>\w+)\s+(?P<name>[A-Z_]+)\s*=\s*"
+    r"(?P<init>.*?);$"
 )
 # Runtime defaults with rows of their own: (exact line, key, default).
 DEFAULTS = (
@@ -118,8 +161,25 @@ def is_member(src: list[str], i: int) -> bool:
     return False
 
 
-def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
-    src = text.split("\n")
+#: Parts the files where they are read as one text.
+_FILE_LINE = "// ==== scripts/tolerance_moves: the start of "
+
+
+def read_solver(root: Path) -> dict[Path, str]:
+    return {rel: (root / rel).read_text() for rel in CPP_RELS}
+
+
+def rewrite_cpp(
+    texts: dict[Path, str], probes: bool
+) -> tuple[dict[Path, str], list[dict], list[str]]:
+    """The solver's files, each rewritten; the counters; and the probes skipped. The files
+    are read as one text, so a constant's uses are found in all of them."""
+    src: list[str] = []
+    at: list[tuple[Path, int]] = []  # the file and the line there of each line of src
+    for rel, text in texts.items():
+        lines = [_FILE_LINE + rel.as_posix(), *text.split("\n")]
+        src += lines
+        at += [(rel, k) for k in range(len(lines))]
     counted = sum(len(COUNTED.findall(line)) for line in src)
     decls = []  # (line index, key, name, type, init, array, match)
     names_count: dict[str, int] = {}
@@ -142,16 +202,16 @@ def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
     found = sum(1 for d in decls if d[1] not in GUARDS)
     if found != counted:
         missed = [
-            f"{i + 1}: {line.strip()}"
+            f"{at[i][0]}:{at[i][1]}: {line.strip()}"
             for i, line in enumerate(src)
             if COUNTED.search(line) and not DECL.match(line)
         ]
         raise SystemExit(
-            f"{CPP_REL}: the table counts {counted} constants, the rewriter reads {found}; "
+            f"{SOLVER}: the table counts {counted} constants, the rewriter reads {found}; "
             f"declarations it cannot read: {missed}"
         )
     if sorted(d[1] for d in decls if d[1] in GUARDS) != sorted(GUARDS):
-        raise SystemExit(f"{CPP_REL}: not every event guard found: {GUARDS}")
+        raise SystemExit(f"{SOLVER}: not every event guard found: {GUARDS}")
 
     meta: list[dict] = []
     ids: dict[int, int] = {}
@@ -162,7 +222,8 @@ def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
                 "id": n,
                 "key": key,
                 "name": name,
-                "line": i + 1,
+                "file": at[i][0].as_posix(),
+                "line": at[i][1],
                 "type": typ,
                 "default": init,
                 "array": arr,
@@ -181,21 +242,23 @@ def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
             n = ids[i]
             _, key, name, typ, init, arr, m = decls[n]
             ind = m["ind"]
+            storage = "inline" if m["inline"] else "static"
             if key in GUARDS:
                 out.append(
-                    f'{ind}static const {typ} {name} = bngsim_tune_get<{typ}>("{key}", {init});'
+                    f'{ind}{storage} const {typ} {name} = bngsim_tune_get<{typ}>("{key}", {init});'
                 )
                 continue
             if arr:
                 decl = (
-                    f'static const std::vector<double> {name} = bngsim_tune_vec("{key}", {init});'
+                    f"{storage} const std::vector<double> {name} = "
+                    f'bngsim_tune_vec("{key}", {init});'
                 )
             elif is_member(src, i):
                 decl = (
                     f'static inline const {typ} {name} = bngsim_tune_get<{typ}>("{key}", {init});'
                 )
             else:
-                decl = f'static const {typ} {name} = bngsim_tune_get<{typ}>("{key}", {init});'
+                decl = f'{storage} const {typ} {name} = bngsim_tune_get<{typ}>("{key}", {init});'
             out.append(f"{ind}{decl}{m['rest']}")
             continue
         if line.lstrip().startswith("static_assert(") and name_re.search(line):
@@ -212,7 +275,7 @@ def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
     for anchor, key, dflt in DEFAULTS:
         if text.count(anchor) != 1:
             raise SystemExit(
-                f"{CPP_REL}: the default of {key} is not written as expected: {anchor!r}"
+                f"{SOLVER}: the default of {key} is not written as expected: {anchor!r}"
             )
         n = len(meta)
         meta.append(
@@ -247,16 +310,23 @@ def rewrite_cpp(text: str, probes: bool) -> tuple[str, list[dict], list[str]]:
     if probes:
         text = add_probes(text, meta, skipped)
 
-    last_inc = max(mo.end() for mo in re.finditer(r"^#include [<\"].*$", text[:20000], re.M))
-    text = (
-        text[:last_inc]
-        + "\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <unistd.h>\n"
-        + PRELUDE
-        + text[last_inc:]
-    )
     if len(meta) > HITS:
         raise SystemExit(f"{len(meta)} counters; the build has {HITS}")
-    return text, meta, skipped
+    parts = re.split(rf"^{re.escape(_FILE_LINE)}.*\n", text, flags=re.M)[1:]
+    done = {
+        rel: part if last else part.removesuffix("\n")
+        for rel, part, last in zip(texts, parts, [False] * (len(texts) - 1) + [True], strict=True)
+    }
+    first = next(iter(done))
+    head = done[first]
+    last_inc = max(mo.end() for mo in re.finditer(r"^#include [<\"].*$", head, re.M))
+    done[first] = (
+        head[:last_inc]
+        + "\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <unistd.h>\n"
+        + PRELUDE
+        + head[last_inc:]
+    )
+    return done, meta, skipped
 
 
 def add_probes(text: str, meta: list[dict], skipped: list[str]) -> str:
@@ -361,6 +431,8 @@ def rewrite_py(text: str, ids: dict[str, int]) -> str:
     return text[:at] + TUNED_FLOAT + text[at:]
 
 
+# In a header that every solver file includes, so one counter array, and one mapped file
+# for a process started during a test, serve them all: hence inline, not static.
 PRELUDE = r"""
 // ---- tolerance-table measurement build (scripts/tolerance_moves) -----------
 #include <cerrno>
@@ -374,13 +446,15 @@ PRELUDE = r"""
 #include <string>
 #include <type_traits>
 #include <vector>
-extern "C" __attribute__((visibility("default"), used)) unsigned long long bngsim_tune_hits[512] = {};
-static unsigned long long *bngsim_tune_counts = bngsim_tune_hits;
-static inline void bngsim_tune_hit(int id) { ++bngsim_tune_counts[id]; }
-extern "C" __attribute__((visibility("default"), used)) void bngsim_tune_hit_ext(int id) { ++bngsim_tune_counts[id]; }
+extern "C" {
+__attribute__((visibility("default"), used)) inline unsigned long long bngsim_tune_hits[512] = {};
+}
+inline unsigned long long *bngsim_tune_counts = bngsim_tune_hits;
+inline void bngsim_tune_hit(int id) { ++bngsim_tune_counts[id]; }
+extern "C" __attribute__((visibility("default"), used)) inline void bngsim_tune_hit_ext(int id) { ++bngsim_tune_counts[id]; }
 // A process started during a test (a subprocess, a multiprocessing worker)
 // counts into a file of its own, mapped, so os._exit loses nothing.
-static struct BngsimTuneChild {
+struct BngsimTuneChild {
     BngsimTuneChild() {
         const char *dir = std::getenv("BNGSIM_TUNE_CHILD_DIR");
         const char *cur = std::getenv("PYTEST_CURRENT_TEST");
@@ -396,22 +470,23 @@ static struct BngsimTuneChild {
         std::strncpy(static_cast<char *>(base), cur, 4095);
         bngsim_tune_counts = reinterpret_cast<unsigned long long *>(static_cast<char *>(base) + 4096);
     }
-} bngsim_tune_child;
+};
+inline BngsimTuneChild bngsim_tune_child;
 // Read in the C locale whatever LC_NUMERIC a test set: under a decimal comma,
 // strtod would read "0.2" as 0.
-static double bngsim_tune_strtod(const char *s, char **end) {
+inline double bngsim_tune_strtod(const char *s, char **end) {
     static const locale_t c = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
     const locale_t was = uselocale(c);
     const double d = std::strtod(s, end);
     uselocale(was);
     return d;
 }
-static const char *bngsim_tune_env(const char *key) {
+inline const char *bngsim_tune_env(const char *key) {
     std::string n = std::string("BNGSIM_TUNE_") + key;
     const char *v = std::getenv(n.c_str());
     return (v && *v) ? v : nullptr;
 }
-template <class T> static T bngsim_tune_get(const char *key, T dflt) {
+template <class T> T bngsim_tune_get(const char *key, T dflt) {
     const char *v = bngsim_tune_env(key);
     if (!v) return dflt;
     char *end = nullptr;
@@ -425,7 +500,7 @@ template <class T> static T bngsim_tune_get(const char *key, T dflt) {
         return static_cast<T>(d);
     }
 }
-static std::vector<double> bngsim_tune_vec(const char *key, std::initializer_list<double> dflt) {
+inline std::vector<double> bngsim_tune_vec(const char *key, std::initializer_list<double> dflt) {
     const char *v = bngsim_tune_env(key);
     if (!v) return std::vector<double>(dflt);
     std::vector<double> out;
@@ -440,7 +515,7 @@ static std::vector<double> bngsim_tune_vec(const char *key, std::initializer_lis
     }
     return out;
 }
-extern "C" __attribute__((visibility("default"), used)) double bngsim_tune_clamp_noise_atols() {
+extern "C" __attribute__((visibility("default"), used)) inline double bngsim_tune_clamp_noise_atols() {
     static const double v = bngsim_tune_get<double>("kClampNoiseAtols", 1e6);
     return v;
 }
@@ -506,13 +581,14 @@ def main(argv: list[str]) -> None:
         raise SystemExit(__doc__)
     root, state = Path(argv[0]), Path(argv[1])
     probes = "--probes" in argv[2:]
-    cpp, hdr, py = root / CPP_REL, root / HDR_REL, root / PY_REL
-    text, meta, skipped = rewrite_cpp(cpp.read_text(), probes)
+    hdr, py = root / HDR_REL, root / PY_REL
+    texts, meta, skipped = rewrite_cpp(read_solver(root), probes)
     ids = {m["key"]: m["id"] for m in meta}
     n_clamp = ids["kClampNoiseAtols"]
     new_hdr = rewrite_header(hdr.read_text(), n_clamp)
     new_py = rewrite_py(py.read_text(), ids)
-    cpp.write_text(text)
+    for rel, text in texts.items():
+        (root / rel).write_text(text)
     hdr.write_text(new_hdr)
     py.write_text(new_py)
     state.mkdir(parents=True, exist_ok=True)

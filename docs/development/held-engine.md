@@ -97,9 +97,9 @@ the run, below.
 
 ## The plan
 
-Before each run, `bngsim._held_engine.HeldEngine.plan` works out the run's plan
-(`bngsim._bngsim_core.HeldPlan`) from the schedule, over the run's
-(t_start, t_end] and from its starting state:
+Before each run, `bngsim._held_engine.HeldEngine.plan` gives the run's plan
+(`bngsim._bngsim_core.HeldPlan`). `bngsim._held_plan.Planner` works it out from
+the schedule, over the run's (t_start, t_end] and from its starting state:
 
 - **branches**: the value of every slot on the run's first stretch, the side
   that holds just after the start (contract D1 (a)); a slot whose condition
@@ -664,13 +664,14 @@ On a rooted run, `CvodesIntegrator` installs `CVodeRootInit` (with
 `CVodeSetRootDirection` aimed at the leaving direction so stale 1-ulp bounces
 do not re-trigger) and steps in `CV_ONE_STEP` mode using the next scheduled
 stop or the run horizon `t_end` (never an intermediate output row, preserving
-G6). After each internal step `[t_a, t_b]`, `screen_step` screens every root on
-the CVODES interpolant at `kHeldScreenPoints` (= 15) evenly spaced interior
-points, refines local minima of `|g|` with `kHeldScreenGolden` (= 24)
-golden-section iterations (D14), and bisects any interior crossing or parked
-root exit to `kHeldRootTolUlps` (= 100) unit roundoffs of `|t| + |h|`. Roots
-that fall after the current output row are queued and delivered after that row
-is recorded.
+G6). After each internal step `[t_a, t_b]`, `HeldStepScreen::screen`
+(`src/held_screen.cpp`) screens every root on the CVODES interpolant at
+`kHeldScreenPoints` (= 15) evenly spaced interior points, refines local minima
+of `|g|` with `kHeldScreenGolden` (= 24) golden-section iterations (D14), and
+bisects any interior crossing or parked root exit to `kHeldRootTolUlps` (= 100)
+unit roundoffs of `|t| + |h|`, or, for a root on t, to the first double past it
+(D11). Roots that fall after the current output row are queued and delivered
+after that row is recorded.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
@@ -714,13 +715,13 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    judged again at the first point of the screen that shows it.
 5. **Forward-sensitivity columns (#2055 Part 2)**:
    - **Exact `∂g/∂p` without SymPy**: for each requested sensitivity parameter,
-     `_held_engine._root_gp_for` symbolically differentiates the root residual
+     `_held_roots` (`RootTables.root_partial`) symbolically differentiates the root residual
      through held functions, attached derived parameters (respecting
      `param_is_expression` pinning), and single-species `amount_valued`
      compartment volumes; ops outside the symbolic table (`rateOf(S)`,
      `tgamma`, etc.) mark `grad_complete` / `gp_complete = false` and fall back
      to central finite differences at the crossing.
-   - **Unified G7 batch saltation jump**: `CvodesColumnsIntegrator::step_to_rooted`
+   - **Unified G7 batch saltation jump**: `CvodesIntegrator::step_to_rooted`
      interpolates both state (`CVodeGetDky`) and columns (`CVodeGetSensDky`) at
      every root and applies scheduled stops, rooted crossings, and cascaded
      flips (including second-order parked exits such as `parked_zero_window`
@@ -740,7 +741,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
 and nothing else, so that CVODES and IDAS can both sit under it. Today
-`CvodesIntegrator`, in `src/cvode_simulator.cpp`, puts CVODES there.
+`CvodesIntegrator`, in `src/held_integrator.cpp`, puts CVODES there, in a plain run
+and in one with sensitivity columns.
 
 | call | what it does |
 |---|---|
@@ -837,6 +839,44 @@ singles out, not a tolerance.
 
 ## Changing it
 
+The plan is worked out in Python, and the run is C++:
+
+| file | what it holds |
+|---|---|
+| `python/bngsim/_held.py` | the held copy of a model |
+| `python/bngsim/_held_engine.py` | what a model's plans share, which plan a run is given, and the run |
+| `python/bngsim/_held_plan.py` | one plan, worked out, and its refusals |
+| `python/bngsim/_held_replan.py` | the plan a run keeps between the events that move the schedule |
+| `python/bngsim/_held_roots.py` | the surfaces and triggers the run finds as it goes, with their partials |
+| `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, from one row to the next, its types, and the interface it asks the model through |
+| `src/held_loop.hpp` | what `held::run` keeps during a run, and the list of its steps |
+| `src/held_start.cpp` | the start of the run: the side each switch is on, and the events there |
+| `src/held_batch.cpp` | all that changes at one instant of a run without sensitivity columns |
+| `src/held_columns_batch.hpp`, `held_columns_batch.cpp` | the same for a run with them: its switches, and the columns' jump over them |
+| `src/held_event_columns.cpp` | what the events of an instant add to that |
+| `src/held_event_jump.hpp`, `held_event_jump.cpp` | the columns' jump over the events and switches of an instant |
+| `src/held_tied_fires.hpp`, `held_tied_fires.cpp` | the check on events fired where switches flip |
+| `src/held_replay.hpp`, `held_replay.cpp` | the events of an instant, fired again for the two checks above |
+| `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
+| `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
+| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
+| `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
+| `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
+| `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
+| `src/held_column_jump.hpp`, `held_column_jump.cpp` | how fast a crossing moves in each column, and the columns' jump where no event fires |
+| `src/held_followers.hpp`, `held_followers.cpp` | an event, or a switch, that turns because another switch flipped, and how fast the columns move it |
+| `src/integrator.hpp` | the interface it steps the solver through |
+| `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
+| `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |
+| `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
+| `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
+| `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
+| `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
+| `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
+| `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the default engine makes too |
+| `src/held_run.cpp` | sets CVODES up for a run and hands it to `held::run` |
+| `src/cvode_impl.hpp` | what these files share with the default engine in `src/cvode_simulator.cpp` |
+
 No function of the held engine may be longer than 100 lines of code, not counting
 blank lines and comments (#2428). `python scripts/held_function_sizes.py` lists the
 ones over the limit, and `python/tests/test_held_function_sizes.py` fails on a new one.
@@ -863,6 +903,11 @@ classification and start refusals, D14 step screens, D15 order-tie bands,
 grazing and cubic-touch refusals, and D8 refusals), and hold the no-switch
 identity on each code path (interpreted and generated, with
 columns, a continued run included).
+
+`tests/test_held_parts.cpp` holds the parts that need no model: the search for
+when a trigger turns (`held_turn_search`), whether the order of two crossings
+matters (`held_order`), and a run's stops (`held_schedule`, `held_turns`). It
+runs with the other C++ tests under `ctest`.
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the

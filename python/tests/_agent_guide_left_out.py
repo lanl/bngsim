@@ -243,6 +243,7 @@ LEFT_OUT = (
     "Simulator:steady_state_batch",
     "Simulator:steady_states",
     "SteadyStateResult(core)",
+    "SteadyStateResult:atol_retried",
     "SteadyStateResult:continued_run_distance",
     "SteadyStateResult:criterion",
     "SteadyStateResult:eigenvalues",

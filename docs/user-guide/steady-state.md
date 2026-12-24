@@ -293,6 +293,17 @@ test either way.
   Simulator uses difference quotients on its later steady-state solves too.
   `jacobian="analytical"` does not retry, so the solve comes back with
   `converged=False`.
+- **The second solve.** A scalar `atol`, the default too, is a ceiling: a
+  species that starts at 0 is held to `rtol` of machine epsilon of the largest
+  species. A species that decays to 0 beside a large one can be held under the
+  rounding of its own rate, and CVODE then spends its steps there and gives
+  up. Where a solve ends that way, on a failure of the integrator, it is made
+  once more, with a species that starts at 0 held no finer than machine
+  epsilon of the largest, and `ss.atol_retried` is `True` where that solve's
+  answer is the one returned: it is taken only where it converges at a state
+  that no eigenvalue of the Jacobian leaves within `max_time`. A solve that ran to `max_time` and had not
+  settled is not made again, and a vector, `"auto"`, a tracking tolerance and
+  an `ExactAtol` are solved once, as given.
 - **The linear solver.** The march picks sparse KLU or a dense LU by the same
   rule as `run()` (see [Linear solver](solvers.md#linear-solver)).
   `force_sparse_linear_solver` and `force_dense_linear_solver` on the

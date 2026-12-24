@@ -1,0 +1,412 @@
+// The held engine's roots (contract D11 (a), G3, G7 to G9): the root functions of a
+// run's state switches and event triggers, compiled once per run, and the checks a run
+// makes on a surface.
+
+#pragma once
+
+#include "bngsim/held.hpp"
+#include "cvode_impl.hpp"
+#include "held_engine.hpp"
+
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace bngsim {
+
+// ─── The held engine (issues #2052, #2055) ──────────────────────────────────
+//
+// Compiled rooted surfaces for a held run (state switches, D11 (a) time
+// roots, and state/root_on_t event triggers). Lives on the stack of
+// Impl::run_held / Impl::run_held_columns; null on unrooted runs.
+struct HeldRootRuntime {
+    struct RootEntry {
+        int residual_id = -1;
+        int gt_id = -1;
+        std::vector<int> gx_ids;
+        std::vector<int> gp_ids;
+        std::vector<int> roundn_scale_ids;
+        int cvode_offset = 0;
+        int n_cvode_slots = 1; // 1 for Zero, 2 for cell-bounded [lo, hi]
+        double lo = -std::numeric_limits<double>::infinity();
+        double hi = std::numeric_limits<double>::infinity();
+    };
+    struct EventRootEntry {
+        int event_idx = -1;
+        int residual_id = -1; // -1 when using trigger_expr_idx - 0.5
+        int gt_id = -1;
+        std::vector<int> gx_ids;
+        std::vector<int> gp_ids;
+        int cvode_slot = -1;
+        bool has_residual = false;
+        bool is_equality = false;
+    };
+    struct FlowScaleEntry {
+        int species = -1;
+        int expr_id = -1;
+    };
+
+    const HeldPlan *plan = nullptr;
+    std::vector<RootEntry> roots;
+    std::vector<EventRootEntry> event_roots;
+    std::vector<int> dep_probe_ids;
+    std::vector<int> refusal_residual_ids;
+    std::vector<FlowScaleEntry> flow_scales;
+    std::vector<int> slot_to_surface;
+    std::vector<int> slot_to_boundary;
+    std::vector<int> slot_to_event_idx; // -1 for switch surface slots; event_idx for event slots
+    std::vector<int>
+        slot_to_event_root; // -1 for switch slots; index into event_roots for event slots
+    int n_cvode_roots = 0;
+    bool any_reads_functions = false;
+    const std::vector<double> *branches = nullptr;
+    const std::vector<char> *event_dormant = nullptr;
+    const std::vector<char> *event_start_hold = nullptr;
+    const std::vector<bool> *trigger_was_true = nullptr;
+    double start_hold_end = 0.0;
+    void *cvode_mem = nullptr;
+
+    void sync_directions() const {
+        if (cvode_mem == nullptr || n_cvode_roots <= 0)
+            return;
+        std::vector<int> dirs(static_cast<std::size_t>(n_cvode_roots), 0);
+        for (int j = 0; j < n_cvode_roots; ++j) {
+            const bool neg_bad = is_crossing_root(j, -1.0);
+            const bool pos_bad = is_crossing_root(j, +1.0);
+            if (pos_bad && !neg_bad)
+                dirs[static_cast<std::size_t>(j)] = +1;
+            else if (neg_bad && !pos_bad)
+                dirs[static_cast<std::size_t>(j)] = -1;
+            else
+                dirs[static_cast<std::size_t>(j)] = 0;
+        }
+        CVodeSetRootDirection(cvode_mem, dirs.data());
+    }
+
+    // Map a CVODES root slot index j -> (surface index, boundary: 0 / -1 / +1) in O(1).
+    void decode_cvode_slot(int j, int &surface, int &boundary) const {
+        if (j >= 0 && static_cast<std::size_t>(j) < slot_to_surface.size()) {
+            surface = slot_to_surface[static_cast<std::size_t>(j)];
+            boundary = slot_to_boundary[static_cast<std::size_t>(j)];
+            return;
+        }
+        surface = -1;
+        boundary = 0;
+    }
+
+    int decode_event_idx(int j) const {
+        if (j >= 0 && static_cast<std::size_t>(j) < slot_to_event_idx.size())
+            return slot_to_event_idx[static_cast<std::size_t>(j)];
+        return -1;
+    }
+
+    // Whether root slot `j` reads no state: a condition on the time whose crossings the
+    // planner could not list before the run (contract D11).
+    bool reads_time_alone(int j) const {
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            return eri >= 0 && !plan->event_roots[static_cast<std::size_t>(eri)].reads_state;
+        }
+        int surface = -1, boundary = 0;
+        decode_cvode_slot(j, surface, boundary);
+        return surface >= 0 && !plan->roots[static_cast<std::size_t>(surface)].reads_state;
+    }
+
+    // Evaluates all CVODES root values at (t, x) into `gout` (length n_cvode_roots).
+    void eval_all_cvode(NetworkModel &model, double t, const double *x, double *gout) const {
+        if (!event_roots.empty()) {
+            auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
+            const int nsp = model.n_species();
+            for (int i = 0; i < nsp; ++i)
+                sp_vec[static_cast<std::size_t>(i)].concentration = x[i];
+        }
+        model.set_current_time(t);
+        model.update_observables(x);
+        if (any_reads_functions)
+            model.evaluate_functions(t, /*with_deferred=*/false);
+        if (model.uses_rateof()) {
+            model.refresh_rateof_derivs(t, x);
+            model.evaluate_functions(t, /*with_deferred=*/false);
+        }
+        auto &eval = model.evaluator();
+        for (std::size_t r = 0; r < roots.size(); ++r) {
+            const RootEntry &re = roots[r];
+            const double u = eval.evaluate(re.residual_id);
+            if (re.n_cvode_slots == 1) {
+                gout[re.cvode_offset] = u;
+            } else {
+                gout[re.cvode_offset] = std::isfinite(re.lo) ? (u - re.lo) : 1.0;
+                gout[re.cvode_offset + 1] = std::isfinite(re.hi) ? (re.hi - u) : 1.0;
+            }
+        }
+        if (!event_roots.empty()) {
+            const auto &events = model.events();
+            for (const EventRootEntry &er : event_roots) {
+                const int ei = er.event_idx;
+                if (event_dormant != nullptr && ei >= 0 &&
+                    static_cast<std::size_t>(ei) < event_dormant->size() &&
+                    (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                    gout[er.cvode_slot] = 1.0;
+                    continue;
+                }
+                if (event_start_hold != nullptr && ei >= 0 &&
+                    static_cast<std::size_t>(ei) < event_start_hold->size() &&
+                    (*event_start_hold)[static_cast<std::size_t>(ei)] != 0 && t < start_hold_end) {
+                    gout[er.cvode_slot] = -0.5;
+                    continue;
+                }
+                if (er.has_residual && er.residual_id >= 0) {
+                    gout[er.cvode_slot] = eval.evaluate(er.residual_id);
+                } else {
+                    const double v =
+                        eval.evaluate(events[static_cast<std::size_t>(ei)].trigger_expr_idx);
+                    gout[er.cvode_slot] = (v > 0.5) ? 0.5 : -0.5;
+                }
+            }
+        }
+    }
+
+    // Whether CVODES root slot `j` holding value `g_val` is strictly on the
+    // wrong side of the currently held branch slots (or event trigger baseline),
+    // used to detect a parked switch or parked-at-0 event leaving g == 0.
+    bool is_wrong_side(int j, double g_val) const {
+        if (!std::isfinite(g_val) || g_val == 0.0)
+            return false;
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            if (event_dormant != nullptr && static_cast<std::size_t>(ei) < event_dormant->size() &&
+                (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                return false;
+            }
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            const bool is_eq = eri >= 0 && event_roots[static_cast<std::size_t>(eri)].is_equality;
+            const bool was_true = trigger_was_true != nullptr &&
+                                  static_cast<std::size_t>(ei) < trigger_was_true->size() &&
+                                  (*trigger_was_true)[static_cast<std::size_t>(ei)];
+            if (is_eq)
+                return was_true; // parked on equality: leaving 0 in either direction falls
+            return was_true ? (g_val < 0.0) : (g_val > 0.0);
+        }
+        if (branches == nullptr)
+            return false;
+        int r = -1;
+        int boundary = 0;
+        decode_cvode_slot(j, r, boundary);
+        if (r < 0)
+            return false;
+        const HeldRoot &root = plan->roots[static_cast<std::size_t>(r)];
+        if (root.surface_kind != HeldSurfaceKind::Zero) {
+            // For cell-bounded roots, g_lo = u - lo and g_hi = hi - u are >= 0 inside the cell.
+            return g_val < 0.0;
+        }
+        for (const HeldRootSlot &sl : root.slots) {
+            const double cur = (*branches)[static_cast<std::size_t>(sl.slot)];
+            const double us = static_cast<double>(sl.sign) * g_val;
+            double want = 0.0;
+            switch (sl.holds) {
+            case HeldHolds::Gt:
+                want = us > 0.0 ? 1.0 : 0.0;
+                break;
+            case HeldHolds::Ge:
+                want = us >= 0.0 ? 1.0 : 0.0;
+                break;
+            case HeldHolds::Eq:
+                want = us == 0.0 ? 1.0 : 0.0;
+                break;
+            case HeldHolds::Ne:
+                want = us != 0.0 ? 1.0 : 0.0;
+                break;
+            case HeldHolds::Sgn:
+                want = us > 0.0 ? 1.0 : (us < 0.0 ? -1.0 : 0.0);
+                break;
+            }
+            if (want != cur)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether a step that went from the root values `from` to `to` carried any
+    // switch surface further across, to the side that contradicts the branch
+    // held. A state too large for the step to move it stays where it was.
+    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to) const {
+        for (int j = 0; j < n_cvode_roots; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (decode_event_idx(j) < 0 && is_wrong_side(j, to[uj]) &&
+                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])))
+                return true;
+        }
+        return false;
+    }
+
+    // Whether a sign-changing crossing of root slot `j` in direction `dir`
+    // (+1: neg->pos, -1: pos->neg) leaves or visits a different branch value
+    // (or fires/re-arms an event trigger).
+    bool is_crossing_root(int j, double dir) const {
+        if (!std::isfinite(dir) || dir == 0.0)
+            return false;
+        const int ei = decode_event_idx(j);
+        if (ei >= 0) {
+            if (event_dormant != nullptr && static_cast<std::size_t>(ei) < event_dormant->size() &&
+                (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
+                return false;
+            }
+            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
+            const bool is_eq = eri >= 0 && event_roots[static_cast<std::size_t>(eri)].is_equality;
+            if (is_eq)
+                return true;
+            const bool was_true = trigger_was_true != nullptr &&
+                                  static_cast<std::size_t>(ei) < trigger_was_true->size() &&
+                                  (*trigger_was_true)[static_cast<std::size_t>(ei)];
+            return was_true ? (dir < 0.0) : (dir > 0.0);
+        }
+        if (is_wrong_side(j, dir))
+            return true;
+        if (branches == nullptr)
+            return false;
+        int r = -1;
+        int boundary = 0;
+        decode_cvode_slot(j, r, boundary);
+        if (r < 0)
+            return false;
+        const HeldRoot &root = plan->roots[static_cast<std::size_t>(r)];
+        if (root.surface_kind != HeldSurfaceKind::Zero)
+            return false;
+        for (const HeldRootSlot &sl : root.slots) {
+            const double cur = (*branches)[static_cast<std::size_t>(sl.slot)];
+            if ((sl.holds == HeldHolds::Eq && cur == 0.0) ||
+                (sl.holds == HeldHolds::Ne && cur != 0.0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Updates active [lo, hi] cell bounds for cell-bounded roots from `branches`.
+    void sync_cells(NetworkModel &model, double t, const double *x) {
+        if (branches == nullptr)
+            return;
+        bool synced = false;
+        for (std::size_t r = 0; r < roots.size(); ++r) {
+            const HeldRoot &root = plan->roots[r];
+            RootEntry &re = roots[r];
+            if (root.surface_kind == HeldSurfaceKind::Zero || root.slots.empty())
+                continue;
+            const double slot_val = (*branches)[static_cast<std::size_t>(root.slots[0].slot)];
+            re.lo = -std::numeric_limits<double>::infinity();
+            re.hi = std::numeric_limits<double>::infinity();
+            if (!std::isfinite(slot_val))
+                continue;
+            switch (root.surface_kind) {
+            case HeldSurfaceKind::Zero:
+                break;
+            case HeldSurfaceKind::Floor:
+                re.lo = slot_val;
+                re.hi = slot_val + 1.0;
+                break;
+            case HeldSurfaceKind::Ceil:
+                re.lo = slot_val - 1.0;
+                re.hi = slot_val;
+                break;
+            case HeldSurfaceKind::Trunc:
+                if (slot_val == 0.0) {
+                    re.lo = -1.0;
+                    re.hi = 1.0;
+                } else if (slot_val > 0.0) {
+                    re.lo = slot_val;
+                    re.hi = slot_val + 1.0;
+                } else {
+                    re.lo = slot_val - 1.0;
+                    re.hi = slot_val;
+                }
+                break;
+            case HeldSurfaceKind::HalfIntegers: {
+                double scale = 1.0;
+                if (!re.roundn_scale_ids.empty() && re.roundn_scale_ids[0] >= 0) {
+                    if (!synced) {
+                        model.set_current_time(t);
+                        model.update_observables(x);
+                        model.evaluate_functions(t);
+                        synced = true;
+                    }
+                    scale = model.evaluator().evaluate(re.roundn_scale_ids[0]);
+                }
+                const double k = std::round(slot_val * scale);
+                re.lo = k - 0.5;
+                re.hi = k + 0.5;
+                break;
+            }
+            case HeldSurfaceKind::Knots: {
+                const int idx = static_cast<int>(std::llround(slot_val));
+                const int m = static_cast<int>(root.knots.size());
+                if (idx > 0 && idx <= m)
+                    re.lo = root.knots[static_cast<std::size_t>(idx - 1)];
+                if (idx >= 0 && idx < m)
+                    re.hi = root.knots[static_cast<std::size_t>(idx)];
+                break;
+            }
+            }
+        }
+        sync_directions();
+    }
+};
+
+// Defined, and described, in src/held_roots.cpp.
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+void set_held_branches(NetworkModel &model, std::vector<double> &branches,
+                       const std::vector<HeldFlip> &flips);
+double held_branch(const std::vector<double> &branches, int slot);
+void require_finite_on_branches(const NetworkModel &model, const std::vector<HeldFlip> *flipped,
+                                double t, const double *x, const double *f, const double *fs,
+                                const std::vector<std::string> &columns, bool leaving = false);
+int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data);
+void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
+                            const std::vector<double> &branches, double t, const double *x);
+void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
+                                const std::vector<double> &branches, double t, const double *x,
+                                const HeldInstant &instant);
+double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
+                      const double *x);
+void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,
+                     std::vector<double> &u);
+// `evaluated`: the call before this one read another surface at the same (t, x), so that the
+// model's functions need no second look.
+void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
+                         const double *x, std::vector<int> &species, std::vector<double> &gx,
+                         double &gt, bool evaluated = false);
+double held_eval_roundn_scale(NetworkModel &model, const HeldRootRuntime *roots, int r,
+                              int slot_idx, double t, const double *x);
+bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
+                            std::vector<double> &branches, double t, const double *x,
+                            bool &rhs_changed);
+void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
+                                   const std::vector<double> &branches, double t, const double *x,
+                                   const std::vector<RootHit> &hits);
+int held_branch_side(const HeldRoot &root, const std::vector<double> &branches);
+bool held_side_is_settled(int side, double speed_own, double speed_far, double speed_t, double band,
+                          double horizon);
+void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
+                     std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
+                     double atol, const std::vector<double> &atol_v, double t, double t_prev,
+                     double t_end, const double *x, bool from_root);
+[[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
+[[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots);
+// The solver's tolerance band on a residual whose partials in the state are `gx`.
+double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
+                        const double *x, const std::vector<int> &species,
+                        const std::vector<double> &gx);
+double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
+                       const std::vector<double> &atol_v, const double *x,
+                       const std::vector<int> &species, const std::vector<double> &gx);
+double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
+                              double horizon, double rtol, double atol,
+                              const std::vector<double> &atol_v);
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
+
+} // namespace bngsim

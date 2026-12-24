@@ -6,9 +6,9 @@ over it without being in ``OVER_THE_LIMIT``, or if a number there is out of date
 ``--all`` lists every function. ``python/tests/test_held_function_sizes.py`` runs
 the same check on every pull request.
 
-Which functions are counted: all in the files of ``HELD_FILES`` and the parts of
-``HELD_PARTS``, and those named after the engine in any other. A file that has code of
-the engine and is in no list fails the check, so a function that moves is still counted.
+Which functions are counted: all in the files of ``HELD_FILES``, and those named after
+the engine in any other. A file that has code of the engine and is in no list fails the
+check, so a function that moves is still counted.
 A file is known for the engine's by its names: a Python function without ``held`` in its
 name, moved alone to a file outside the lists, is the one that would go unseen.
 
@@ -18,10 +18,11 @@ step costs nothing. A lambda or a nested function has a size of its own and also
 counts in the function around it, so a long function does not get shorter by being
 cut into lambdas.
 
-``OVER_THE_LIMIT`` holds the functions that were already over the limit when it
-was set, each with its size. A number there only goes down. When a change makes one
-of them shorter, the check asks for the new number, and a function that comes under
-the limit leaves the list. #2428 is done when the list is empty.
+``OVER_THE_LIMIT`` held the functions that were over the limit when it was set, each
+with its size, and #2428 emptied it. Split a function that grows over the limit; do
+not add it there. For a function that is in the list the number only goes down: when
+a change makes it shorter, the check asks for the new number, and at the limit it
+leaves the list.
 
 The C++ is read as text, without a compiler. The reader knows comments, strings,
 raw strings and preprocessor branches, tells a function's braces from a class's, a
@@ -50,32 +51,78 @@ LIMIT = 100
 HELD_FILES: tuple[str, ...] = (
     "include/bngsim/held.hpp",
     "src/crossing_record.hpp",
+    "src/held_as_written.cpp",
+    "src/held_as_written.hpp",
+    "src/held_batch.cpp",
+    "src/held_column_jump.cpp",
+    "src/held_column_jump.hpp",
+    "src/held_classify.cpp",
+    "src/held_classify.hpp",
+    "src/held_columns.cpp",
+    "src/held_columns.hpp",
+    "src/held_columns_batch.cpp",
+    "src/held_columns_batch.hpp",
+    "src/held_columns_host.cpp",
+    "src/held_columns_host.hpp",
+    "src/held_crossing_sides.cpp",
+    "src/held_crossing_sides.hpp",
     "src/held_engine.cpp",
     "src/held_engine.hpp",
+    "src/held_event_columns.cpp",
+    "src/held_event_jump.cpp",
+    "src/held_event_jump.hpp",
+    "src/held_event_start.cpp",
+    "src/held_events.cpp",
+    "src/held_events.hpp",
+    "src/held_execution.hpp",
+    "src/held_firing.cpp",
+    "src/held_firing.hpp",
+    "src/held_followers.cpp",
+    "src/held_followers.hpp",
+    "src/held_replay.cpp",
+    "src/held_replay.hpp",
+    "src/held_host.cpp",
+    "src/held_host.hpp",
+    "src/held_integrator.cpp",
+    "src/held_integrator.hpp",
+    "src/held_loop.hpp",
+    "src/held_order.cpp",
+    "src/held_order.hpp",
+    "src/held_pending_events.cpp",
+    "src/held_pending_events.hpp",
+    "src/held_repeat_guard.cpp",
+    "src/held_repeat_guard.hpp",
+    "src/held_roots.cpp",
+    "src/held_roots.hpp",
+    "src/held_run.cpp",
+    "src/held_schedule.cpp",
+    "src/held_schedule.hpp",
+    "src/held_screen.cpp",
+    "src/held_screen.hpp",
+    "src/held_settle.cpp",
+    "src/held_settle.hpp",
+    "src/held_size_jumps.cpp",
+    "src/held_size_jumps.hpp",
+    "src/held_start.cpp",
+    "src/held_strict_twins.cpp",
+    "src/held_strict_twins.hpp",
+    "src/held_surfaces.cpp",
+    "src/held_surfaces.hpp",
+    "src/held_tied_fires.cpp",
+    "src/held_tied_fires.hpp",
+    "src/held_triggers.cpp",
+    "src/held_triggers.hpp",
+    "src/held_turn_search.cpp",
+    "src/held_turn_search.hpp",
+    "src/held_turns.cpp",
+    "src/held_turns.hpp",
     "src/integrator.hpp",
     "python/bngsim/_held.py",
     "python/bngsim/_held_engine.py",
+    "python/bngsim/_held_plan.py",
     "python/bngsim/_held_replan.py",
+    "python/bngsim/_held_roots.py",
 )
-
-#: The parts of other files that are the held engine's: the text of the line each
-#: part starts at, and of the line it ends before.
-HELD_PARTS: Mapping[str, tuple[tuple[str, str], ...]] = {
-    "src/cvode_simulator.cpp": (
-        (
-            "// ─── The held engine (issue #2052): what both its runs share",
-            "// ─── Cold-path run()",
-        ),
-        (
-            "// ─── A frame that keeps another switch's singular power (issue #2054)",
-            "// A column that moves a counter clock itself, by the counter's initial value",
-        ),
-        (
-            "// ─── The held engine with forward-sensitivity columns (issue #2052)",
-            "Result CvodeSimulator::run(",
-        ),
-    ),
-}
 
 #: What code of the held engine is written with. A file that uses one of these names is
 #: in a list here, so that code which moves to a new file is still counted.
@@ -89,6 +136,8 @@ ONLY_CALL_IT: tuple[str, ...] = (
     "include/bngsim/model.hpp",
     "include/bngsim/simulator.hpp",
     "src/_bngsim_core.cpp",
+    "src/cvode_impl.hpp",
+    "src/cvode_simulator.cpp",
     "src/model.cpp",
     "python/bngsim/_simulator.py",
 )
@@ -99,36 +148,7 @@ _A_HELD_NAME = re.compile(r"Held[A-Z]\w*|held|held_\w+|run_held\w*")
 #: The functions that are over the limit, with their size: by file, then by name.
 #: Numbers only go down, and a name leaves once it is under the limit. Nothing is
 #: added.
-OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {
-    "src/held_engine.cpp": {
-        "run": 2546,
-        "run::apply_event_columns_batch": 1510,
-        "classify_surfaces": 593,
-        "run::apply_rooted_columns_batch": 309,
-        "settle_roots": 203,
-        "check_d15_pair": 139,
-        "run::apply_plain_event_batch": 118,
-        "run::apply_event_columns_batch::check_d15_sw_ev": 106,
-    },
-    "src/cvode_simulator.cpp": {
-        "CvodeSimulator::Impl::HeldEventRuntime::fire_events": 916,
-        "CvodeSimulator::Impl::CvodesIntegrator::advance": 333,
-        "CvodeSimulator::Impl::HeldColumnsHost::build_event_fire_jacobian": 317,
-        "CvodeSimulator::Impl::CvodesColumnsIntegrator::step_to_rooted": 312,
-        "CvodeSimulator::Impl::CvodesColumnsIntegrator::screen_step": 269,
-        "CvodeSimulator::Impl::CvodesIntegrator::screen_step": 183,
-        "held_check_rest": 180,
-        "CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_tau": 163,
-        "CvodeSimulator::Impl::run_held_columns": 155,
-        "CvodeSimulator::Impl::compile_held_roots": 123,
-        "maybe_refuse_d8_branch": 122,
-        "CvodeSimulator::Impl::held_refuse_a_frame_that_keeps_a_power": 113,
-    },
-    "python/bngsim/_held_engine.py": {
-        "_build_roots": 863,
-        "HeldEngine._work_out": 432,
-    },
-}
+OVER_THE_LIMIT: Mapping[str, Mapping[str, int]] = {}
 
 
 # ── Reading C++ ──────────────────────────────────────────────────────────────
@@ -477,20 +497,6 @@ def python_functions(text: str, file: str = "") -> list[Function]:
 # ── The held engine's functions, and the check ───────────────────────────────
 
 
-def _lines_of_part(text: str, start: str, end: str, file: str) -> tuple[int, int]:
-    """The first line of a held part, and the line it ends before."""
-    lines = text.split("\n")
-    firsts = [i for i, line in enumerate(lines, 1) if line.startswith(start)]
-    if len(firsts) != 1:
-        raise UnreadableSource(
-            f"{file}: {len(firsts)} lines start with {start!r}; HELD_PARTS needs exactly one"
-        )
-    for i, line in enumerate(lines[firsts[0] :], firsts[0] + 1):
-        if line.startswith(end):
-            return firsts[0], i
-    raise UnreadableSource(f"{file}: no line after {start!r} starts with {end!r}")
-
-
 def _sources(root: Path) -> dict[str, str]:
     """The text of every source file of the checkout at ``root``, by its path there."""
     return {
@@ -502,22 +508,20 @@ def _sources(root: Path) -> dict[str, str]:
 
 def held_functions(root: Path) -> list[Function]:
     """Every function and lambda of the held engine in the checkout at ``root``: all in
-    ``HELD_FILES`` and ``HELD_PARTS``, and those named after it anywhere else."""
+    ``HELD_FILES``, and those named after it anywhere else."""
     sources = _sources(root)
     out: list[Function] = []
-    for file in sorted({*sources, *HELD_FILES, *HELD_PARTS}):
+    for file in sorted({*sources, *HELD_FILES}):
         if file not in sources:
             raise UnreadableSource(f"{file} is gone; take it out of the lists of files")
         text = sources[file]
         if file not in HELD_FILES and not _ITS_NAMES.search(text) and "held_" not in text:
             continue
         functions = (python_functions if file.endswith(".py") else cpp_functions)(text, file)
-        spans = [_lines_of_part(text, *part, file) for part in HELD_PARTS.get(file, ())]
         out += [
             f
             for f in functions
             if file in HELD_FILES
-            or any(first <= f.first < end for first, end in spans)
             or any(_A_HELD_NAME.fullmatch(part) for part in re.split(r"::|\.", f.name))
         ]
     return out
@@ -537,7 +541,7 @@ def unlisted_files(root: Path) -> list[str]:
             code = blank_cpp(text, file)
         if "held" in file or _ITS_NAMES.search(code):
             out.append(file)
-    return sorted(set(out) - {*HELD_FILES, *HELD_PARTS, *ONLY_CALL_IT})
+    return sorted(set(out) - {*HELD_FILES, *ONLY_CALL_IT})
 
 
 def problems(

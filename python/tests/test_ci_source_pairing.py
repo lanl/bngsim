@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import re
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,7 @@ from _ci_workflow import (  # noqa: E402
     paths_filter_entries,
     strip_comments,
 )
+from _solver_sources import SOLVER_SOURCES  # noqa: E402
 
 # (one half, the other half, why they are one invariant). A leg registering
 # either path must register both. Add a row only for a coupling that is real in
@@ -136,6 +138,20 @@ def test_the_pair_still_has_its_reason(left: str, right: str, why: str):
         f"invariant ({why}). Either the mirroring moved — re-point this row at "
         f"where it lives now — or it is gone, and the row should go with it."
     )
+
+
+def test_a_leg_that_fires_on_the_solver_fires_on_all_of_it():
+    """``src/cvode_simulator.cpp`` was the whole solver until #2428 moved parts of it to
+    files of their own. A leg registered on it alone would no longer run on a change to
+    those parts, which is why it was registered."""
+    named = 0
+    for name, entries in _legs():
+        if "src/cvode_simulator.cpp" not in entries:
+            continue
+        named += 1
+        missing = [f for f in SOLVER_SOURCES if not any(fnmatchcase(f, e) for e in entries)]
+        assert not missing, f"{name} fires on src/cvode_simulator.cpp but not on {missing}"
+    assert named >= 4
 
 
 def test_the_workflow_parser_sees_a_real_filter():

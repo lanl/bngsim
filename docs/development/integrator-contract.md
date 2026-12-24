@@ -373,7 +373,7 @@ rtol 1e-6 (#2056).
 `residual_diff`, `residual_product`, `residual_sum` (#2008 on the sum of five
 species) and `residual_feedback`, `coincident_state` (#2005, flips), `cube_switch`
 and `slow_threshold_run` (#1989), `late_switch` (#1836: late in a long run, where
-the doubles are coarse), `event_state_reset`, `event_trigger_step` (#1804) and
+the doubles are coarse), `event_state_reset`, `event_trigger_step` and
 `event_cross_switch`; `floor_state` and `mod_state`, a `floor` and a `%` of a
 decaying state, a surface per integer (their plain runs are right; their columns
 are refused as unsupported, #2055); `band_window`, `band_window_sbml` and
@@ -434,6 +434,17 @@ there, and the run owes the refusal of that column (D12). At the edge of a slide
 the run may refuse it (the crossing record says when). At a bend the column
 exists, grazing or not.
 
+A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
+or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
+any other, that of the step or corner that turned it, though its own gradient at
+the crossing does not show it. For such an event trigger both
+engines find a column's `τ` by moving the state and the parameter along that
+column, both ways, and looking for the turn again (`src/held_turn_search.cpp`). Where the two
+one-sided changes differ, the time has no derivative in that column, and the
+column is refused (D12). In the held engine a crossing at the same instant whose
+`τ` comes from its gradient, and agrees to `kTurnSpeedTol`, gives its own `τ` to
+both.
+
 **Today.** At a state switch, `τ` comes from central differences of the
 residual, each a step of 1e-6 of what it moves (`residual_flow`,
 `residual_shift`, `residual_dtstar`), and a crossing is refused as tangent where
@@ -444,7 +455,9 @@ crossing jumps is judged for each reaction that reads it (#763, #917;
 continuous gets no jump, and the same δt restart. At a time or clock switch,
 `apply_switch_sensitivity_jump` reads `f⁻` and `f⁺` by nudging the clock 64 ulp,
 with `τ` from SymPy before the run. An event's jump is
-`apply_event_sensitivity_jump`.
+`apply_event_sensitivity_jump`, and its trigger's `τ` comes from the same
+differences where the trigger goes smoothly through its surface, and from the
+search above where it steps there or is flat (`state_trigger_dtstar`, #1804).
 
 **Checked by.** Every column point at a jump: `time_window`, `pulse_time`,
 `pulse_clock` (#1997, #2000), `step_time`, `step_clock`, `step_state`,
@@ -454,8 +467,8 @@ row on the crossing loses the jump, silently), `coupling_window`,
 `residual_sum`, `residual_feedback`, `coincident_sum` (#2003),
 `table_step_switch_time`, `clock_step_weak`, `clock_sawtooth_weak` and
 `clock_sawtooth_literal`, whose columns come back wrong (#1779), and the events' own jumps: `event_state_reset`,
-`event_cross_switch`, `event_clock_reset` and `event_trigger_step` (#1804's
-`dB/dT0 = -(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
+`event_cross_switch`, `event_clock_reset` and `event_trigger_step` (#1804,
+fixed: `dB/dT0` was `-(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
 `triangle_clock`, `coupling_triangle`, `clock_triangle_weak` (#1779),
 `min_state`, `abs_state` (#1999), `decay_bend` and `counter_onset_sbml`
 (#1807). Near a graze: `graze_near` (two crossings where |ġ| is 0.077, and the
@@ -552,6 +565,8 @@ Where the result depends on the order of two crossings at one instant, a column
 that moves one of them has no derivative there, and the run owes its refusal
 (D12). Where the order does not matter, as in the additive pair of
 `coincident_sum`, it owes the answer. Two instants a double apart are D2's.
+Where step 3 draws the order of events tied in priority, a run's columns are the
+derivatives of the result that its draw gives.
 
 **Today.** State-switch roots returned together are one batch (#153), refused
 where their `τ` differ by more than 1e-4 (`kStateSwitchTauAgreeTol`). Time and
@@ -1308,8 +1323,8 @@ phase 3 is judged against this record".
 **D11. A time condition the pass cannot solve** (G2). A time condition with no
 crossing time in closed form, or one whose crossings the pass cannot all
 bracket. Options:
-- (a) a root on t, owed what a state crossing is owed (G3): located to the root
-  finder's tolerance, and a pair of crossings inside one step can be missed;
+- (a) a root on t, owed what a state crossing is owed (G3): a pair of crossings
+  inside one step can be missed;
 - (b) a numerical solve before the run, to the double, where the pass can
   bracket every crossing (a periodic condition, a monotone piece), and (a)
   elsewhere;
@@ -1319,7 +1334,15 @@ bracket. Options:
 and is refused today for no reason a parameter gives (#1805). `kepler_time` is
 (b)'s case and `quasi_time` (a)'s (#2046). Since D14, (a)'s roots on t are
 screened after every step as every root is, so the pair of crossings (a) can
-miss is only one D14 concedes.
+miss is only one D14 concedes. A root on t is not left at the root finder's
+tolerance: the bracket is narrowed until its two ends are neighbouring doubles,
+and the crossing is the later one, the first at which the condition has changed
+(decided in #2428). `floor((time() % 24)/6) >= 2` turns true at 12, not up to
+1e-13 after it, so a row or the end of a run at 12 sees it. This holds too
+where the function of the condition is flat: `floor(..) - 2` is exactly 0 from
+12 on, and CVODES, which looks for a change of sign, then reports a root at the
+end of its step instead. The crossing owed is where the function first reached
+0.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
@@ -1435,6 +1458,11 @@ suite permits the refusal within 1e-4 of the instant, relatively, at every rtol,
 and holds every column returned to the true order's: `state_event_tie`'s and
 `state_time_and`'s rows a millionth of a time unit either side of t* (#2046).
 In `state_time_sum`, where the order decides nothing, the columns are owed.
+
+An event that near a state crossing may move the state off the surface before
+the run finds the crossing, or bring it to the surface at another speed. The
+crossing is then as near as one the run found, and the held engine judges it the
+same way: `X` reaches c at t*, and an event at t* sets it to c/2 (#2428).
 
 **D16. Two switches located together whose joint classification has more than
 one solution** (G9). G9 classifies switches located together jointly, each
@@ -1569,7 +1597,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `event_unlisted_value` | event | G2 | #1626 (3) |
 | `event_double_apart` | event | G7 | #1627 (4) |
 | `event_row_short` | event | G6 | #1799 (2) |
-| `event_trigger_step` | event | G3, G5, G6 | #1804 (4) |
+| `event_trigger_step` | event | G3, G5, G6 | none (#1804's 4 until it was fixed) |
 | `event_state_reset` | event | G3, G5, G10 | none |
 | `event_cross_switch` | event | G3, G5, G7 | none |
 | `event_clock_reset` | event | G2, G5, G6, G7 | #1799 (16), #1997 (21) |

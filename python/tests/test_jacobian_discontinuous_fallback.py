@@ -595,13 +595,14 @@ def test_the_retry_matches_the_messages_the_core_raises(
 ) -> None:
     # A reworded report in the core would silently turn the retry off.
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    from _solver_sources import solver_source
     from _source_root import bngsim_source_root
     from bngsim._simulator import _CVODE_FAILURES
 
     root = bngsim_source_root()
     if root is None or not (root / "src" / "cvode_simulator.cpp").exists():
         pytest.skip("src/cvode_simulator.cpp is not in this checkout")
-    src = (root / "src" / "cvode_simulator.cpp").read_text()
+    src = solver_source(root)
     for prefix in _CVODE_FAILURES:
         assert f'"{prefix}' in src, prefix
 
