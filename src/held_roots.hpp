@@ -63,6 +63,9 @@ struct HeldRootRuntime {
     // read: every step is searched at kHeldScreenPoints points (contract D14), and a model may
     // have hundreds of functions they never read (issue #2477).
     NetworkModel::ReadPlan reads;
+    // The species among them, read by name or through an observable. Empty where `reads_all`.
+    std::vector<int> read_species;
+    bool reads_all = true;
     const std::vector<double> *branches = nullptr;
     const std::vector<char> *event_dormant = nullptr;
     const std::vector<char> *event_start_hold = nullptr;
@@ -120,7 +123,7 @@ struct HeldRootRuntime {
     // Brings what the root functions read of the model up to date at (t, x), and nothing else,
     // unless one may read a rate or a table.
     void refresh(NetworkModel &model, double t, const double *x) const {
-        if (!reads.full && !model.uses_rateof()) {
+        if (!reads_all) {
             model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
             return;
         }
@@ -142,6 +145,21 @@ struct HeldRootRuntime {
                 sp_vec[static_cast<std::size_t>(i)].concentration = x[i];
         }
         refresh(model, t, x);
+        read_all(model, t, gout);
+    }
+
+    // The same from `x` good only for `read_species`. Not where `reads_all`.
+    void eval_all_from_read_species(NetworkModel &model, double t, const double *x,
+                                    double *gout) const {
+        auto &species = const_cast<std::vector<Species> &>(model.species());
+        for (const int i : reads.species)
+            species[static_cast<std::size_t>(i)].concentration = x[i];
+        model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
+        read_all(model, t, gout);
+    }
+
+    // The root functions' values with what they read up to date at `t`.
+    void read_all(NetworkModel &model, double t, double *gout) const {
         auto &eval = model.evaluator();
         for (std::size_t r = 0; r < roots.size(); ++r) {
             const RootEntry &re = roots[r];

@@ -894,6 +894,17 @@ class RootCompiler {
                               : model_.events()[static_cast<std::size_t>(er.event_idx)]
                                     .trigger_expr_idx);
         rt_.reads = model_.kept_read_plan(ids);
+        rt_.reads_all = rt_.reads.full || model_.uses_rateof();
+        if (rt_.reads_all)
+            return;
+        std::vector<int> &species = rt_.read_species;
+        species = rt_.reads.species;
+        for (const int oi : rt_.reads.observables)
+            for (const auto &entry : model_.observables()[static_cast<std::size_t>(oi)].entries)
+                if (entry.species_index >= 1 && entry.species_index <= model_.n_species())
+                    species.push_back(entry.species_index - 1);
+        std::sort(species.begin(), species.end());
+        species.erase(std::unique(species.begin(), species.end()), species.end());
     }
 
     void add_what_is_read_at_a_flip() {
