@@ -85,6 +85,15 @@ _MODELS = {
         "E2: at (time >= 1.25): from = 3.33\n",
         3,
     ),
+    # Two events a pulse ends with, one a double after the other. Neither moves anything.
+    "twins": (
+        "species X, N; X = 0; N = 0; var last = 0\n"
+        "J0: -> X; 1 - X\n"
+        "E1: at (time - last >= 0.3): last = time, X = X + 1\n"
+        "E2: at (time - last > 0.1): X = X/2\n"
+        "E3: at (time - last >= 0.1): N = N + X\n",
+        1,
+    ),
     # A fire that has the trigger cross no more.
     "ends": (
         "species X; X = 0; var last = 0; var n = 0\n"
@@ -172,9 +181,9 @@ def test_a_timer_gives_the_rows_of_todays_engine(name):
     """Rows away from the fires, where a row at a double's distance is before one or after it."""
     times = np.linspace(0.0, 5.0, 38) + 0.0123
     held = _run(_MODELS[name][0], times=[0.0, *times])
-    live = bngsim.Simulator(
-        bngsim.Model.from_antimony_string(_MODELS[name][0]), method="ode"
-    ).run(sample_times=[0.0, *times], rtol=1e-10, atol=1e-12)
+    live = bngsim.Simulator(bngsim.Model.from_antimony_string(_MODELS[name][0]), method="ode").run(
+        sample_times=[0.0, *times], rtol=1e-10, atol=1e-12
+    )
     np.testing.assert_allclose(held.species, live.species, rtol=1e-7, atol=1e-9)
 
 
@@ -261,7 +270,9 @@ def _drawn(seed: int) -> str:
                 f" t{i} = t{i} + {period}, X = X/2{also}"
             )
     if draw.random() < 0.5:
-        lines.append(f"J1: -> Y; piecewise(1, time {draw.choice(['>', '<='])} {draw.choice(grid)}, 0)")
+        lines.append(
+            f"J1: -> Y; piecewise(1, time {draw.choice(['>', '<='])} {draw.choice(grid)}, 0)"
+        )
     if draw.random() < 0.4:
         lines.append(f"E9: at (time >= {draw.choice(grid) + 0.1}): Y = Y + 1")
     return "\n".join(lines) + "\n"
@@ -304,6 +315,40 @@ def test_the_plan_places_what_the_run_cannot(monkeypatch, asked, text):
     assert engine._timers == []
     placing, asking = _checked(monkeypatch, asked, lambda: _run(text, t_end=2.0))
     assert placing == asking >= 2
+
+
+def test_a_trigger_that_turns_true_at_the_fire_is_the_plans_to_place(monkeypatch, asked):
+    """E2's trigger is false on the double E1 sets ``from`` to, and true on the next."""
+    text = (
+        "species X; X = 0; var from = 9; var next = 0.5\n"
+        "J0: -> X; 1 - X\n"
+        "E1: at (time >= next): next = next + 0.7, from = time\n"
+        "E2: at (time > from): X = X + 1\n"
+    )
+    placing, asking = _checked(monkeypatch, asked, lambda: _run(text))
+    assert placing == asking == 7
+
+
+def test_a_trigger_that_reads_a_function_is_the_plans_to_place(monkeypatch, asked):
+    """The run has the function's value at the fire, and not at the time the trigger is read for."""
+    text = (
+        "species X; X = 0; var last = 0; age := time - last\n"
+        "J0: -> X; 1 - X\n"
+        "E1: at (age >= 0.35): last = time, X = X + 1\n"
+    )
+    placing, asking = _checked(monkeypatch, asked, lambda: _run(text))
+    assert placing == asking >= 5
+
+
+def test_a_crossing_the_schedule_does_not_have_is_the_plans_to_find(monkeypatch, asked):
+    """The run reads each trigger at two times between two of its crossings, as the plan does, and
+    where they differ asks for the plan, which reports a crossing it does not have."""
+    text = _MODELS["pulse"][0]
+    want = _run(text)
+    monkeypatch.setattr(_held_timers, "_crosses_at", lambda term: "1/0")
+    asked.clear()
+    assert _same(_run(text), want)
+    assert len(asked) >= 10
 
 
 def test_a_run_with_sensitivities_asks_for_its_plan(monkeypatch, asked):

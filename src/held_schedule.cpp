@@ -221,7 +221,7 @@ void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
 bool StopSchedule::place_timers(double t_now, const std::vector<int> &fired,
                                 const std::vector<int> &triggers,
                                 const std::vector<TimerStop> &placed, const HeldPlan &plan) {
-    if (!crossings_.has_value() || !as_given_.empty() || !pulses_.empty() || next_time() <= t_now ||
+    if (!crossings_.has_value() || !as_given_.empty() || next_time() <= t_now ||
         !theirs_alone(t_now, triggers))
         return false;
     // An event that stands true after its fire is held true at its trigger's next crossing.
@@ -283,12 +283,11 @@ std::optional<StopSchedule::Changes> StopSchedule::changes(const std::vector<int
         const auto stays = [](const HeldEventStop &st) { return st.stays; };
         const bool alone = others.empty() && std::all_of(stops.begin(), stops.end(), stays) &&
                            (in == nullptr || (in->flips.empty() && in->row_flips.empty()));
-        if (alone || std::any_of(stops.begin(), stops.end(), moves) ||
-            std::any_of(others.begin(), others.end(), moves))
+        if (alone || std::any_of(stops.begin(), stops.end(), moves))
             drop(stops, stays);
         if (same(now, stops))
             continue;
-        if (std::any_of(stops.begin(), stops.end(), stays) || !theirs_alone(t, triggers))
+        if (!theirs_alone(t, triggers))
             return std::nullopt;
         changed.emplace(t, std::move(stops));
     }

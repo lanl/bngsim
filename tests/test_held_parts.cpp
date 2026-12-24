@@ -781,8 +781,8 @@ int test_a_timer_close_to_another_stop_is_the_plans_to_place() {
     shared.event_stops = {trigger_stop(0)};
     CHECK(!placed_at(3.0, {shared}));
     CHECK(placed_at(2.0, {shared})); // it stays where it was: nothing changes
-    // Smooth pulses move with the parameters too.
-    CHECK(!placed_at(3.5, a_switch, {2.75}));
+    // And next to a smooth pulse's.
+    CHECK(!placed_at(2.75, a_switch, {2.75}));
     return 0;
 }
 
@@ -813,6 +813,8 @@ int test_an_event_that_may_stand_after_its_fire_leaves_the_timers_to_the_plan() 
     StopSchedule schedule =
         replanned(plan, 1.0, {firing_with(2.0, {trigger_stop(1)}), turning(5.0, 0, 2.0)}, host);
     CHECK(!schedule.place_timers(1.5, {0, 1}, {0}, {{3.0, trigger_stop(0)}}, plan));
+    // Nor is there one to place from while the run has a stop to take.
+    CHECK(!schedule.place_timers(2.0, {0}, {0}, {{3.0, trigger_stop(0)}}, plan));
     schedule.took(*schedule.peek()->instant, host);
     schedule.advance();
     CHECK(schedule.place_timers(2.0, {0, 1}, {0}, {{3.0, trigger_stop(0)}}, plan));
@@ -831,8 +833,7 @@ int test_a_held_crossing_of_a_timer_has_no_stop_by_itself() {
                                 plan));
     const std::vector<Stop> left = rest_of(schedule);
     CHECK(left.size() == 3 && left[0].t == just_after(3.0) && left[1].t == 4.0);
-    // By a switch it has one, which is the plan's to place. Where event 3 may fire it has none,
-    // but its stop a double later is too close to that event's for the run to place.
+    // By a switch or another event's stop it is the plan's to place.
     CHECK(!schedule.place_timers(1.5, {0}, {0}, {{4.0, held}}, plan));
     CHECK(!schedule.place_timers(
         1.5, {0}, {0}, {{5.0, held}, {just_after(5.0), trigger_stop(0)}}, plan));
