@@ -94,7 +94,7 @@ _MODELS = {
         "E3: at (time - last >= 0.1): N = N + X\n",
         1,
     ),
-    # The same on a time that is exact, where the strict one waits for the double after the other's.
+    # The same at an exact time, where the strict one waits for the double after the other's.
     "twins, exact": (
         "species X, N; X = 0; N = 0; var last = 0\n"
         "J0: -> X; 1 - X\n"
@@ -382,7 +382,7 @@ def test_events_that_wait_for_flags_alone(events):
 
 
 def test_a_flag_set_between_two_runs():
-    """The same where the flag is set by hand: X jumps to 5 and on to 6 as the second run starts."""
+    """The same with the flag set by hand: X jumps to 5 and then 6 as the second run starts."""
     model = bngsim.Model.from_antimony_string(
         "species X; X = 0; var s2 = 0; s1 = 0\nJ0: -> X; 1 - X\n"
         "E1: at (s1 > 0): s2 = 1, X = 5\nE2: at (s2 > 0): X = X + 1\n"

@@ -171,9 +171,9 @@ class Triggers {
     // trigger holds, a rounding error short of it. It holds still and does not fire again.
     //
     // Not so where the plan has it false at the crossing and true a double later (`strict`), and it
-    // read true before another event wrote (note_true_before): `S > 0`, where that event set S to 0.
-    // That write turned it false, and its event fires again. The plan has a `>=` so too where the
-    // write rounds to just short of its threshold.
+    // read true before another event wrote (note_true_before): `S > 0`, where that event set S to
+    // 0. That write turned it false, and its event fires again. The plan has a `>=` so too where
+    // the write rounds to just short of its threshold.
     void rise_in_the_instant(int ei, double t, bool strict);
     // Notes which triggers event `fired` moves, of the others', read true before it writes at `t`.
     void note_true_before(int fired, double t);
