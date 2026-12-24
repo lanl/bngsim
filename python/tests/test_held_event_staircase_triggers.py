@@ -776,6 +776,23 @@ def test_a_step_one_species_alone_comes_to_keeps_its_quotient(trigger):
     assert _last(got, "S")[1] == pytest.approx(_last(plain, "S")[1], rel=1e-13)
 
 
+@_BOTH
+@pytest.mark.parametrize("trigger", ["floor(X) >= 3", "piecewise(1, X >= 3, 0) >= 1"])
+def test_a_step_is_found_late_in_a_run(trigger, engine):
+    """At a time of 1e9 one rounding of the clock takes X past the whole of its difference, and
+    the trigger is flat there. The default engine refused, as if X only touched 3."""
+    begin = 1e9
+    model = bngsim.Model.from_antimony_string(
+        f"species X, S; X = 1; S = -1; k = 0.2; begin = {begin!r}\nJ0: -> X; k*X\n"
+        f"E1: at ({trigger}): S = time - begin\n"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches=engine, sensitivity_params=["k"])
+    got = sim.run(sample_times=[begin, begin + 9.0], rtol=1e-9, atol=1e-10)
+    fired, moves = _last(got, "S")
+    assert fired == pytest.approx(math.log(3.0) / 0.2, rel=1e-4)
+    assert moves == pytest.approx([-math.log(3.0) / 0.2**2], rel=1e-4)
+
+
 @pytest.mark.parametrize("trigger, what", [("X + floor(q) >= 4", "q"), ("X + floor(Z) >= 3", "Z")])
 def test_a_value_that_stands_on_a_stair_has_no_derivative_and_the_others_do(trigger, what):
     """q = 2 and Z = 1 stand where their floor steps, and nothing moves them in the run. The

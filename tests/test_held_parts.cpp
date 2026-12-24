@@ -196,7 +196,7 @@ int test_a_turn_past_the_reach_is_not_found() {
 // `floor(X) >= 3` as X, at 3, rises by 0.7 a time unit. X moved by δ gets there δ/0.7 sooner.
 int test_the_time_of_a_step_moves_with_what_it_steps_on() {
     const auto holds = [](double by, double dt) { return std::floor(3.0 + by + 0.7 * dt) >= 3.0; };
-    const std::optional<double> speed = TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9);
+    const std::optional<double> speed = TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9, 0.0);
     CHECK(speed.has_value());
     CHECK(near(*speed, -1.0 / 0.7, 1e-9));
     return 0;
@@ -207,11 +207,11 @@ int test_the_time_of_a_jump_over_the_threshold_is_set_by_what_makes_it_jump() {
     const auto holds = [](double x, double y) { return (y > 1.0 ? x : 0.0) >= 2.0; };
     const TurnSearch search(1.0, 1.0);
     const std::optional<double> of_y = search.speed(
-        [&](double by, double dt) { return holds(5.0, 1.0 + by + 0.3 * dt); }, 0.0, 1e-3, 1e-9);
+        [&](double by, double dt) { return holds(5.0, 1.0 + by + 0.3 * dt); }, 0.0, 1e-3, 1e-9, 0.0);
     CHECK(of_y.has_value());
     CHECK(near(*of_y, -1.0 / 0.3, 1e-9));
     const std::optional<double> of_x = search.speed(
-        [&](double by, double dt) { return holds(5.0 + by, 1.0 + 0.3 * dt); }, 0.0, 1e-3, 1e-9);
+        [&](double by, double dt) { return holds(5.0 + by, 1.0 + 0.3 * dt); }, 0.0, 1e-3, 1e-9, 0.0);
     CHECK(of_x.has_value());
     CHECK(std::fabs(*of_x) < 1e-9);
     return 0;
@@ -223,7 +223,7 @@ int test_a_time_set_by_two_things_at_once_has_no_speed() {
     const auto holds = [](double by, double dt) {
         return std::fmax(3.0 + by + dt, 3.0 + dt) >= 3.0;
     };
-    CHECK(!TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9).has_value());
+    CHECK(!TurnSearch(1.0, 1.0).speed(holds, 0.0, 1e-3, 1e-9, 0.0).has_value());
     return 0;
 }
 
@@ -233,9 +233,26 @@ int test_a_trigger_that_repeats_is_not_given_the_speed_of_another_turn() {
     const auto holds = [](double by, double dt) {
         return std::fmod(std::floor(3.0 + by + dt), 2.0) == 1.0;
     };
-    const std::optional<double> speed = TurnSearch(1.0, 0.9).speed(holds, 0.0, 2.0, 1e-9);
+    const std::optional<double> speed = TurnSearch(1.0, 0.9).speed(holds, 0.0, 2.0, 1e-9, 0.0);
     CHECK(speed.has_value());
     CHECK(near(*speed, -1.0, 1e-9));
+    return 0;
+}
+
+// 1e9 cells that grow by 1 a time unit, and one more that grows by half of itself. A move of a
+// millionth of a cell shifts the turn by a time in which the many go up by a few of their own
+// roundings, and less than one of those leaves them where they are: the one cell alone then sets
+// the time, at 3 times its speed.
+int test_a_shift_the_many_do_not_feel_is_none() {
+    const auto holds = [](double by, double dt) {
+        const double many = 1e9 + dt;
+        return (many - 1e9) + (1.0 + by) * std::exp(0.5 * dt) >= 1.0;
+    };
+    const double grain = std::ldexp(1.0, -23) / 1.5; // the time of one rounding of 1e9
+    const TurnSearch search(1.0, 1.0);
+    const std::optional<double> speed = search.speed(holds, 0.0, 1e-6, 1e-12, grain);
+    CHECK(speed.has_value());
+    CHECK(near(*speed, -1.0 / 1.5, 0.05));
     return 0;
 }
 
@@ -502,6 +519,7 @@ int main() {
     RUN_TEST(test_the_time_of_a_jump_over_the_threshold_is_set_by_what_makes_it_jump);
     RUN_TEST(test_a_time_set_by_two_things_at_once_has_no_speed);
     RUN_TEST(test_a_trigger_that_repeats_is_not_given_the_speed_of_another_turn);
+    RUN_TEST(test_a_shift_the_many_do_not_feel_is_none);
     RUN_TEST(test_two_speeds_agree_to_within_rounding_only);
     RUN_TEST(test_a_bend_moves_at_the_speed_of_its_crossing);
     RUN_TEST(test_crossings_that_move_alike_are_one_group);
