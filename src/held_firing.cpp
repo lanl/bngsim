@@ -137,7 +137,7 @@ bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
     if (stop.stays)
         return triggers_.holds(ei); // true where a clock a rounding error past it turned it already
     if (stop.fires_after)
-        triggers_.rise_by_rounding(ei, t_);
+        triggers_.rise_in_the_instant(ei, t_, /*strict=*/stop.moved_from_crossing);
     return stop.fires_after;
 }
 
@@ -431,6 +431,7 @@ void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
+    note_those_it_may_turn(ei);
     std::vector<double> x_before;
     std::vector<double> b_before;
     if (at_.records != nullptr) {
@@ -478,9 +479,21 @@ void Firing::record(const Execution &one, const std::vector<double> &values, std
 
 // ─── What it changes ────────────────────────────────────────────────────────
 
+// Notes which triggers of other events read true before event `fired` writes, of those it moves.
+void Firing::note_those_it_may_turn(int fired) {
+    read_true_.clear();
+    for (int ei = 0; ei < m_.n_events; ++ei)
+        if (ei != fired && holds_[static_cast<std::size_t>(ei)] && triggers_.scheduled(ei) &&
+            triggers_.moves_trigger(fired, ei) && triggers_.read(ei, t_))
+            read_true_.push_back(ei);
+}
+
 // Reads every trigger after event `fired`: one that turns true is armed at the same instant, and
 // one that turns false can call off what waits.
 void Firing::read_again_after(int fired) {
+    for (const int ei : read_true_)
+        if (!triggers_.read(ei, t_))
+            triggers_.note_fall_to_another(ei, t_);
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
         if (triggers_.read_later_than(ei, t_))

@@ -447,6 +447,79 @@ def test_a_delayed_event_that_sets_its_clock_below_the_threshold_fires_again():
     np.testing.assert_allclose(out["held"].species, out["live"].species, rtol=1e-9, atol=1e-12)
 
 
+# ── An event that sets another's clock onto its strict threshold ────────────
+
+
+@pytest.mark.parametrize(
+    "text, fires",
+    [
+        # S goes from 0 to 1.2 and back, over and over: E2 fires just after each 0.
+        (
+            "species S, N; S = 0; N = 0; J0: -> S; 1\n"
+            "E1: at (S >= 1.2): S = 0\nE2: at (S > 0): N = N + 1\n",
+            [0, 1.2, 2.4, 3.6, 4.8],
+        ),
+        # From 1 to 1.7 and back.
+        (
+            "species S, N; S = 0; N = 0; J0: -> S; 1\n"
+            "E1: at (S >= 1.7): S = 1\nE2: at (S > 1): N = N + 1\n",
+            [1, 1.7, 2.4, 3.1, 3.8, 4.5],
+        ),
+        # The time itself, against a threshold E1 sets to it.
+        (
+            "species N; N = 0; var from = 9; var next = 0.5\n"
+            "E1: at (time >= next): next = next + 0.7, from = time\n"
+            "E2: at (time > from): N = N + 1\n",
+            [0.5, 1.2, 1.9, 2.6, 3.3, 4, 4.7],
+        ),
+        # `>=` holds at 0, where S is set: E2 has fired at the start, and does not again.
+        (
+            "species S, N; S = -0.1; N = 0; J0: -> S; 1\n"
+            "E1: at (S >= 1.2): S = 0\nE2: at (S >= 0): N = N + 1\n",
+            [0.1],
+        ),
+        # E1 writes S back as it is, on the double E2 fires at.
+        (
+            "species S, N; S = 0; N = 0; J0: -> S; 1\n"
+            "E1: at (time > 1.5): S = S\nE2: at (S > 1.5): N = N + 1\n",
+            [1.5],
+        ),
+    ],
+    ids=["clock, 0", "clock, 1", "time", "clock, >=", "no change"],
+)
+def test_an_event_fires_again_where_another_resets_its_strict_trigger(text, fires):
+    """``at (S > 0)`` is false where another event sets S to 0, and true just after: E2 fires at
+    each reset. The held engine took the rise for the rounding of S, as in SBML 01798 above, and
+    fired it the first time alone (#2477)."""
+    st = [0.0] + [float(t) for t in np.arange(0.05, 5.0, 0.1)]
+    want = [sum(at < t for at in fires) for t in st]
+    for switches, res in _both(text, st).items():
+        got = res.species[:, list(res.species_names).index("N")]
+        assert list(got) == want, switches
+
+
+def test_a_column_through_a_fire_that_another_events_reset_brings_on():
+    """E2 fires where E1 has reset its clock, at S = p, so its jump of X moves with p."""
+    text = (
+        "species S, X; S = 0; X = 1; p = 1.2\nJ0: -> S; 1\nJ1: X -> ; 0.3*X\n"
+        "E1: at (S >= p): S = 0, X = X + 1\nE2: at (S > 0): X = X*0.5\n"
+    )
+
+    def run(p, **kwargs):
+        model = bngsim.Model.from_antimony_string(text)
+        model.set_param("p", p)
+        sim = bngsim.Simulator(model, method="ode", switches="held", **kwargs)
+        return sim.run(sample_times=[0.0, 1.0, 2.0, 3.0], rtol=1e-11, atol=1e-13)
+
+    h = 1e-5
+    fd = (run(1.2 + h).species["X"] - run(1.2 - h).species["X"]) / (2 * h)
+    res = run(1.2, sensitivity_params=["p"])
+    column = res.sensitivities[:, list(res.species_names).index("X"), 0]
+    np.testing.assert_allclose(column, fd, rtol=1e-7, atol=1e-9)
+    # E2 fires at 0 too: X(2) = (exp(-0.3 p)/2 + 1)/2 * exp(-0.3 (2 - p)).
+    assert column[2] == pytest.approx(0.15 * math.exp(-0.24), rel=1e-9)
+
+
 # ── Second look at the fixes ────────────────────────────────────────────────
 
 

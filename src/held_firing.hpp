@@ -105,6 +105,7 @@ class Firing {
                 std::vector<double> branches);
 
     // ── What it changes ─────────────────────────────────────────────────────
+    void note_those_it_may_turn(int fired);
     void read_again_after(int fired);
     bool reads_after(int ei, int fired);
     bool reads_what_was_written(int ei) const;
@@ -123,6 +124,7 @@ class Firing {
     EventResiduals residuals_;
 
     std::vector<bool> holds_; // the triggers, as the fires so far leave them
+    std::vector<int> read_true_; // note_those_it_may_turn
     std::vector<Execution> queue_;
     StrictTwins twins_;
     std::vector<char> written_; // by species

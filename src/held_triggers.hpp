@@ -169,7 +169,15 @@ class Triggers {
     // its clock's rounding alone: an event that set its clock to its value at the trigger (`at 2
     // after (S >= 1.5), fromTrigger=true: S = S`, SBML 01798) set it to the threshold, where the
     // trigger holds, a rounding error short of it. It holds still and does not fire again.
-    void rise_by_rounding(int ei, double t);
+    //
+    // Not so where another event's write took a `strict` trigger from true to false: `S > 0`, true
+    // until an event sets S to 0, is false there and turns true a double later, and its event fires
+    // again.
+    void rise_in_the_instant(int ei, double t, bool strict);
+    // Another event's write at `t` took trigger `ei` from true to false, as written.
+    void note_fall_to_another(int ei, double t) {
+        fell_to_another_at_[static_cast<std::size_t>(ei)] = t;
+    }
 
     // On a touch at `t`, or `now` where the trigger is not on one still.
     bool on_the_same_touch(int ei, double t) const {
@@ -252,6 +260,7 @@ class Triggers {
     // Where each last fell on what a batch of events wrote, or at a leg's start from where the
     // last leg left it, not on a crossing of its own (-inf where it has not).
     std::vector<double> fell_in_batch_at_;
+    std::vector<double> fell_to_another_at_; // note_fall_to_another, or -inf
     std::vector<bool> moves_schedule_;
     std::vector<bool> is_scheduled_;
 
