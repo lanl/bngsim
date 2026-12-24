@@ -161,7 +161,7 @@ def test_the_default_converges_where_its_first_solve_fails(method, sim_kw, solve
 def test_the_first_solve_alone_does_not_converge(method, solves):
     """The control: the default's own vector, given, which is not retried."""
     first = _first_atol(STALLS)
-    assert first[2] == pytest.approx(1e-6 * EPS * X2_START)  # x3: rtol of eps of x2
+    assert first[2] == pytest.approx(1e-6 * EPS * X2_START, abs=0)  # x3: rtol of eps of x2
     ss = _solve(STALLS, method=method, atol=first)
     assert not ss.converged and not ss.atol_retried
     assert [s[:3] for s in solves] == [(False, True, ss.n_steps)]
@@ -200,7 +200,7 @@ def test_a_slow_species_under_the_floor_is_not_called_at_rest(method, solves):
     converged at Y = 0.3 s, the unstable root, or where it started."""
     ss = _sim(SLOW).steady_state(method=method)
     assert not ss.converged and not ss.atol_retried and len(solves) == 1
-    assert ss.concentrations[1] == pytest.approx(5e-13, rel=1e-3)
+    assert ss.concentrations[1] == pytest.approx(5e-13, rel=1e-3, abs=0)
 
 
 @pytest.mark.parametrize(
@@ -245,11 +245,12 @@ def test_the_second_solves_floor():
     names = sim.model.species_names
     for name, start, before, after in zip(names, state, first.vector, again.vector, strict=True):
         if start == 0.0:
-            assert before == pytest.approx(1e-6 * EPS * X2_START), name
+            assert before == pytest.approx(1e-6 * EPS * X2_START, abs=0), name
             assert after == EPS * X2_START, name
         else:
             assert after == before, name
-    assert again.vector[names.index("T")] == pytest.approx(1e-6 * EPS * X2_START)  # at 1e-15
+    # T starts at 1e-15.
+    assert again.vector[names.index("T")] == pytest.approx(1e-6 * EPS * X2_START, abs=0)
     assert again.vector[names.index("x2")] == 1e-8
 
 
@@ -345,29 +346,47 @@ def _with_w(s: float, k: float, more: str = "") -> str:
 
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-4), (1e-9, 1e-5)])
+@pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-6), (1e-9, 1e-7)])
 def test_a_second_answer_the_system_leaves_is_not_returned(method, s, k, solves):
     """Under the second solve's floor W passes the run test at the root it
-    grows away from; its eigenvalue there, k, times max_time, is 10 or 100."""
+    grows away from; its eigenvalue there, k, times max_time, is 1 or 0.1.
+    That is slow enough that both methods end on that root, whatever the
+    rounding."""
     sim = _sim(_with_w(s, k))
     ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
     (first, second) = solves
-    assert first[:2] == (False, True)
-    # Where the second solve converges, it is at the root W leaves (it does
-    # by Newton on every platform; the march's does on macOS and not on Linux).
-    assert second[0] or method == "integration"
-    if second[0]:
-        assert second[4][-1] == pytest.approx(-1e-3 * s, rel=1e-3)
+    assert first[:2] == (False, True) and second[0]
+    assert second[4][-1] == pytest.approx(-1e-3 * s, rel=1e-3, abs=0)
     assert not ss.converged and not ss.atol_retried
     np.testing.assert_array_equal(ss.concentrations, first[4])
     assert ss.n_steps == first[2] + second[2]
 
 
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-4), (1e-9, 1e-5)])
+def test_a_second_answer_is_returned_only_where_w_rests(method, s, k, solves):
+    """A faster W: k times max_time is 100 or 10, and rounding decides whether
+    the second solve ends at the root W leaves, at s, or unconverged. That
+    differs between machines (issue #2474). An answer is returned where W is
+    drawn to s, which is above s/2, and nowhere else."""
+    sim = _sim(_with_w(s, k))
+    ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
+    (first, second) = solves
+    assert first[:2] == (False, True)
+    at_rest = second[0] and second[4][-1] > s / 2
+    assert ss.converged == ss.atol_retried == at_rest
+    if at_rest:  # within the floor the second solve holds W to
+        assert abs(second[4][-1] - s) <= EPS * X2_START
+    np.testing.assert_array_equal(ss.concentrations, (second if at_rest else first)[4])
+    assert ss.n_steps == first[2] + second[2]
+
+
 def test_a_species_switched_on_by_one_under_the_floor_is_not_returned_off(solves):
-    """V rests at 1000 once W passes s/2; the second solve had it at 0."""
+    """V rests at 1000 once W passes s/2; the second solve had it at 0. W is
+    slow, as above, so that the second solve converges whatever the rounding."""
     s = 5e-12
     more = f"species V = 0\nRV1: -> V; piecewise(1000, W > {s / 2}, 0)\nRV2: V -> ; V\n"
-    sim = _sim(_with_w(s, 1e-4, more))
+    sim = _sim(_with_w(s, 1e-6, more))
     ss = sim.steady_state(method="newton", mask=_mask(sim), **KW)
     assert len(solves) == 2 and solves[1][0] and solves[1][4][-1] == 0.0
     assert not ss.converged and not ss.atol_retried
@@ -379,7 +398,7 @@ def test_a_second_answer_the_system_rests_at_is_returned_beside_w(method):
     sim = _sim(_with_w(5e-12, 1.0))
     ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
     assert ss.converged and ss.atol_retried
-    assert ss.concentrations[-1] == pytest.approx(5e-12, rel=1e-3)
+    assert ss.concentrations[-1] == pytest.approx(5e-12, rel=1e-3, abs=0)
 
 
 def test_rests_asks_the_eigenvalues_over_max_time():
