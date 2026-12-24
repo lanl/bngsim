@@ -367,22 +367,26 @@ def test_a_second_answer_the_system_leaves_is_not_returned(method, s, k, solves)
 def test_a_second_answer_is_returned_only_where_w_rests(method, s, k, solves):
     """A faster W: k times max_time is 100 or 10, and rounding decides whether
     the second solve ends at the root W leaves, at s, or unconverged. That
-    differs between machines (issue #2474). Only the answer at s is returned."""
+    differs between machines (issue #2474). An answer is returned where W is
+    drawn to s, which is above s/2, and nowhere else."""
     sim = _sim(_with_w(s, k))
     ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
     (first, second) = solves
     assert first[:2] == (False, True)
-    at_rest = second[0] and second[4][-1] == pytest.approx(s, rel=1e-3, abs=0)
+    at_rest = second[0] and second[4][-1] > s / 2
     assert ss.converged == ss.atol_retried == at_rest
+    if at_rest:  # within the floor the second solve holds W to
+        assert abs(second[4][-1] - s) <= EPS * X2_START
     np.testing.assert_array_equal(ss.concentrations, (second if at_rest else first)[4])
     assert ss.n_steps == first[2] + second[2]
 
 
 def test_a_species_switched_on_by_one_under_the_floor_is_not_returned_off(solves):
-    """V rests at 1000 once W passes s/2; the second solve had it at 0."""
+    """V rests at 1000 once W passes s/2; the second solve had it at 0. W is
+    slow, as above, so that the second solve converges whatever the rounding."""
     s = 5e-12
     more = f"species V = 0\nRV1: -> V; piecewise(1000, W > {s / 2}, 0)\nRV2: V -> ; V\n"
-    sim = _sim(_with_w(s, 1e-4, more))
+    sim = _sim(_with_w(s, 1e-6, more))
     ss = sim.steady_state(method="newton", mask=_mask(sim), **KW)
     assert len(solves) == 2 and solves[1][0] and solves[1][4][-1] == 0.0
     assert not ss.converged and not ss.atol_retried
