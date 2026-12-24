@@ -323,14 +323,7 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
 
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x) {
-    model.set_current_time(t);
-    model.update_observables(x);
-    if (roots->any_reads_functions)
-        model.evaluate_functions(t, /*with_deferred=*/false);
-    if (model.uses_rateof()) {
-        model.refresh_rateof_derivs(t, x);
-        model.evaluate_functions(t, /*with_deferred=*/false);
-    }
+    roots->refresh(model, t, x);
     return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
 }
 
@@ -340,14 +333,7 @@ void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t
     u.resize(nr);
     if (nr == 0)
         return;
-    model.set_current_time(t);
-    model.update_observables(x);
-    if (roots->any_reads_functions)
-        model.evaluate_functions(t, /*with_deferred=*/false);
-    if (model.uses_rateof()) {
-        model.refresh_rateof_derivs(t, x);
-        model.evaluate_functions(t, /*with_deferred=*/false);
-    }
+    roots->refresh(model, t, x);
     for (std::size_t r = 0; r < nr; ++r)
         u[r] = model.evaluator().evaluate(roots->roots[r].residual_id);
 }
@@ -846,6 +832,7 @@ class RootCompiler {
         for (std::size_t k = 0; k < plan_.event_roots.size(); ++k)
             add_event_root(static_cast<int>(k), plan_.event_roots[k]);
         add_what_is_read_at_a_flip();
+        find_reads();
         return std::move(rt_);
     }
 
@@ -875,8 +862,6 @@ class RootCompiler {
             add_root_function(r, -1, -1, -1);
             add_root_function(r, +1, -1, -1);
         }
-        if (root.reads_functions)
-            rt_.any_reads_functions = true;
         rt_.roots.push_back(std::move(re));
     }
 
@@ -896,9 +881,19 @@ class RootCompiler {
         er.gp_ids = column_partials(root.gp, "HeldEventRoot.gp");
         er.cvode_slot = rt_.n_cvode_roots;
         add_root_function(-1, 0, root.event_idx, k);
-        if (model_.n_functions() > 0)
-            rt_.any_reads_functions = true;
         rt_.event_roots.push_back(std::move(er));
+    }
+
+    void find_reads() {
+        std::vector<int> ids;
+        for (const HeldRootRuntime::RootEntry &re : rt_.roots)
+            ids.push_back(re.residual_id);
+        for (const HeldRootRuntime::EventRootEntry &er : rt_.event_roots)
+            ids.push_back(er.has_residual
+                              ? er.residual_id
+                              : model_.events()[static_cast<std::size_t>(er.event_idx)]
+                                    .trigger_expr_idx);
+        rt_.reads = model_.kept_read_plan(ids);
     }
 
     void add_what_is_read_at_a_flip() {
