@@ -113,6 +113,15 @@ name: python-tests
 # in that job's log and summary, never a gate. The other legs run the same tests
 # unmeasured.
 #
+# The macOS leg is a job of its own, python-tests-macos, with its own counts job,
+# and nothing the branch rules require waits for either. They were legs of the two
+# Linux matrices, and `needs:` waits for a whole matrix: on 2026-12-24 GitHub had no
+# macOS arm64 runner to give, and the required Linux counts checks sat behind macOS
+# jobs that never started. The macOS jobs take their steps from the Linux ones by
+# YAML alias, so there is one copy to edit. A reusable workflow would share them too,
+# but it puts the calling job's name in front of each check's, and the branch rules
+# name the checks exactly.
+#
 # One known skip is environmental rather than structural: $BNGPATH is unset, so
 # the 14 BNG2.pl round-trip tests in test_sbml_to_bngl.py skip. Closing that needs
 # the perl toolchain plus the `parity` dependency group (a git+https reference to
@@ -140,6 +149,7 @@ jobs:
   # ci/test_durations.json). The
   # python-tests-counts job further down sums the two summaries of a leg for
   # the false-green guard, which is a statement about the whole suite.
+  # The Linux legs; macOS is python-tests-macos below, with these same steps.
   python-tests:
     name: Python suite · ${{ matrix.leg.label }} · ${{ matrix.shard }}/2
     runs-on: ${{ matrix.leg.os }}
@@ -156,11 +166,6 @@ jobs:
             # The one leg that measures line coverage (#585). The python-coverage job
             # reads the source from a checkout at this leg's path, so keep it on ubuntu.
             coverage: "true"
-          - os: macos-15 # macOS arm64; macos-14 retires 2026-11-02 (runner-images #13518)
-            label: macos-15
-            apt: ""
-            expect_lapack: "true" # Accelerate, no install needed
-            coverage: "false"
           # GH #269. Same bare-host build as the first leg plus exactly one
           # package, so the LAPACK dense solver (GH #84) is exercised against
           # reference LAPACK and not only against macOS Accelerate.
@@ -169,7 +174,7 @@ jobs:
             apt: liblapack-dev
             expect_lapack: "true"
             coverage: "false"
-    steps:
+    steps: &suite_steps
       - uses: actions/checkout@v4
       - uses: ./.github/actions/sundials-archive
 
@@ -515,6 +520,24 @@ jobs:
           path: sbml-suite-verdicts-${{ matrix.leg.label }}-${{ matrix.shard }}.json
           if-no-files-found: warn
 
+  # The macOS leg: python-tests' steps, in a job no required check waits for (see
+  # the header). Its checks are named as the Linux ones are.
+  python-tests-macos:
+    name: Python suite · ${{ matrix.leg.label }} · ${{ matrix.shard }}/2
+    runs-on: ${{ matrix.leg.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+        leg:
+          - os: macos-15 # macOS arm64; macos-14 retires 2026-11-02 (runner-images #13518)
+            label: macos-15
+            apt: ""
+            expect_lapack: "true" # Accelerate, no install needed
+            coverage: "false"
+    steps: *suite_steps
+
   # Line coverage of bngsim's Python over the whole suite (issue #585): the two
   # shards of the coverage leg, combined. Reported, never gated: a minimum set
   # before anyone has read the baseline would be a no-op or a wall of red, and a
@@ -588,10 +611,10 @@ jobs:
   # parity report, held per test file to the same leg on main. conftest collects
   # each test file in exactly one shard, so the shards' sum is what one unsharded
   # job reported. The labels here are the legs' labels above; test_ci_shards.py
-  # holds the two lists together. Uses !cancelled() so a runner-capacity
-  # cancellation or failure on one leg (e.g. macos-15) does not skip the counts
-  # guard for other legs whose shards passed; each leg verifies its own shards'
-  # recorded outcomes are 'success' before counting them.
+  # holds the two lists together. Uses !cancelled() so a cancellation or failure
+  # on one leg does not skip the counts guard for another whose shards passed;
+  # each leg verifies its own shards' recorded outcomes are 'success' before
+  # counting them. The macOS leg's guard is python-tests-counts-macos below.
   python-tests-counts:
     name: Python suite counts · ${{ matrix.label }}
     needs: python-tests
@@ -607,9 +630,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: [ubuntu-latest, macos-15, ubuntu-latest-lapack]
-    steps:
+        label: [ubuntu-latest, ubuntu-latest-lapack]
+    steps: &counts_steps
       - uses: actions/checkout@v4
+
+      # GitHub sometimes has no runner to give a job. The job then ends cancelled
+      # with nothing run, and this check used to fail on the artifact it never
+      # uploaded, which reads like a fault in the suite. It still fails, because
+      # nothing was counted, but it says why. If the job listing cannot be read,
+      # or a shard ran and failed, the steps below report as they always did.
+      - name: Say so if GitHub never started this leg
+        if: ${{ join(needs.*.result) != 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEG: ${{ matrix.label }}
+        run: |
+          set -uo pipefail
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            | python3 ci/unstarted_jobs.py --prefix "Python suite · $LEG · ") || jobs=""
+          if [ -n "$jobs" ]; then
+            printf '%s\n' "$jobs"
+            echo "::error::GitHub had no runner for $(printf '%s\n' "$jobs" | wc -l | tr -d ' ') of the 2 $LEG jobs, so they never started and there is nothing to count. This says nothing about the code. Re-run the failed jobs when runners are available."
+            exit 1
+          fi
 
       # `-?` and not `-*`: ubuntu-latest-* also matches ubuntu-latest-lapack-1.
       # Each artifact lands in a directory of its own name, so two can never
@@ -707,6 +750,24 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  # The macOS leg's guard, apart from the Linux ones' so that they do not wait for
+  # a macOS runner (see the header). The same steps.
+  python-tests-counts-macos:
+    name: Python suite counts · ${{ matrix.label }}
+    needs: python-tests-macos
+    if: ${{ !cancelled() && !github.event.inputs.pytest_args }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-15]
+    steps: *counts_steps
+
   # A test file this pull request adds that skipped on every leg above, and
   # that no other workflow's pytest list names, ran nowhere: every check is
   # green and none executed it (issue #1764; #1359's MIR check was one, until
@@ -718,7 +779,7 @@ jobs:
   # reason to drop the warning, and a shard with no report is named as such.
   new-test-coverage:
     name: New test files run somewhere
-    needs: python-tests
+    needs: [python-tests, python-tests-macos]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

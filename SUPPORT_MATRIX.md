@@ -128,7 +128,9 @@ on `ubuntu-latest` and `macos-15`, in the configuration a wheel ships: the
 pyproject defaults, so KLU, NFsim and RuleMonkey are all on, plus the MIR backend,
 which the wheels turn on (issue #1852). It has no `paths:` filter and names no test
 files, so it fires on every change and picks up new tests without a workflow
-edit. Every other job above disables something or runs a curated list, which is
+edit. The branch rules require the Linux checks and not the macOS ones, which
+run as jobs of their own so that a shortage of macOS runners holds up no merge.
+Every other job above disables something or runs a curated list, which is
 how the shipped configuration went untested on Linux and macOS until issue #169.
 
 Check the latest results before trusting this table:

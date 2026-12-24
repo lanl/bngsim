@@ -640,16 +640,18 @@ def read_reports(
 
 
 def expected_shards(text: str) -> set[str]:
-    """``"<leg label> <shard>"`` for every job of python-tests.yml's suite matrix."""
-    body = _strip_comments(text)
-    job = re.search(r"^  python-tests:\n(.*?)(?=^  [\w-]+:\s*$|\Z)", body, re.M | re.S)
-    if not job:
-        return set()
-    shards = re.search(r"^\s+shard:\s*\[([^\]]*)\]", job[1], re.M)
-    labels = re.findall(r"^\s+label:\s*[\"']?([\w.-]+)", job[1], re.M)
-    if not shards:
-        return set()
-    return {f"{lab} {s.strip()}" for lab in labels for s in shards[1].split(",") if s.strip()}
+    """``"<leg label> <shard>"`` for every job of python-tests.yml's suite
+    matrices: python-tests has the Linux legs, python-tests-macos the macOS one."""
+    out: set[str] = set()
+    job = r"^  python-tests(?:-macos)?:\n(.*?)(?=^  [\w-]+:\s*$|\Z)"
+    for body in re.findall(job, _strip_comments(text), re.M | re.S):
+        shards = re.search(r"^\s+shard:\s*\[([^\]]*)\]", body, re.M)
+        labels = re.findall(r"^\s+label:\s*[\"']?([\w.-]+)", body, re.M)
+        if shards:
+            out |= {
+                f"{lab} {s.strip()}" for lab in labels for s in shards[1].split(",") if s.strip()
+            }
+    return out
 
 
 def missing_shards(reports: Path, expected: set[str], unread: Iterable[str] = ()) -> list[str]:
