@@ -605,18 +605,35 @@ J0: -> day; 1
 J1: X -> 2 X; k*X
 E: at (time >= 50.25): {write};
 """
+# A second counter with a switch of its own, and a write of the day before E's:
+# E's plan is then the last one's changed in part.
+BESIDE_ANOTHER_CLOCK = """
+species hour, Y; hour = 0; Y = 0;
+J2: -> hour; 1
+J3: -> Y; piecewise(1, hour > 300, 0)
+F: at (time >= 20.25): day = 5;
+"""
 
 
-@pytest.mark.parametrize("write, moved", [("u = 1", 0.0), ("day = 0", 50.25), ("day = 30.5", 19.75)])
-def test_a_clock_an_event_wrote_is_moved_onto_an_onset_after_it(write, moved):
+@pytest.mark.parametrize(
+    "write, moved, beside",
+    [
+        ("u = 1", 0.0, ""),
+        ("day = 0", 50.25, ""),
+        ("day = 30.5", 19.75, ""),
+        ("day = 30.5", 19.75, BESIDE_ANOTHER_CLOCK),
+    ],
+    ids=["nothing", "to-0", "to-30.5", "again-beside-another"],
+)
+def test_a_clock_an_event_wrote_is_moved_onto_an_onset_after_it(write, moved, beside):
     """The day counter comes to an onset a double short of it after an event
     has written it too, and after one that wrote something else beside it. The
     plan of the rest gives where the counter stands at the event, and the run
     moves the counter from there: each run gives X at its end, past both
     pulses, in closed form. Where the replan's clocks are lost, or are counted
-    from the run's start, 2 to 12 of each event's 16 runs are refused as not
+    from the run's start, or are the last replan's, runs are refused as not
     finite at an onset."""
-    model = MOVED_SEASONS.format(write=write)
+    model = MOVED_SEASONS.format(write=write) + beside
     # The pulse's integral over s in (0, 1), with s = v^5, which is smooth.
     v, w = np.polynomial.legendre.leggauss(40)
     v = (v + 1.0) / 2.0
