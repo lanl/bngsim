@@ -1613,3 +1613,26 @@ def test_the_search_evaluates_only_what_its_conditions_read(codegen):
     # X = 1 - exp(-t): it passes 1/2 at ln 2, and 1/3 at ln 1.5, where f3 passes 2.
     assert res.species["N"][-1] == pytest.approx(1 + 10 - math.log(1.5), rel=1e-8)
     assert passes < 2 * res.solver_stats["n_rhs_evals"] + 200, (passes, steps)
+
+
+def test_a_row_evaluates_only_what_its_switches_read():
+    """At every output row the run asks of each switch whether the state has come to rest on its
+    surface, and took every function of the model for each of them: 101 rows and seven switches
+    were 709 passes over 798 functions in BIOMD0000000469, whose run is three steps."""
+    functions = "".join(f"f{i} := X*{i} + 1\n" for i in range(40))
+    model = bngsim.Model.from_antimony_string(
+        "species X, N; X = 0; N = 0\n"
+        + functions
+        + "J0: -> X; 1 - X\n"
+        + "J1: -> N; piecewise(1, f3 > 2, 0) + piecewise(1, f4 > 9, 0) + piecewise(1, f5 > 9, 0)\n"
+    )
+    sim = _sim(model, codegen=True)
+    core = sim._held.held.model._core
+    passes = []
+    for rows in (11, 211):
+        model.reset()
+        before = core.function_pass_count
+        res = sim.run(t_span=(0.0, 10.0), n_points=rows, **TIGHT)
+        passes.append(core.function_pass_count - before)
+        assert res.species["N"][-1] == pytest.approx(10 - math.log(1.5), rel=1e-8)
+    assert passes[1] < passes[0] + 200, passes
