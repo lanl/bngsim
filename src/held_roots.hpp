@@ -59,15 +59,13 @@ struct HeldRootRuntime {
     std::vector<int>
         slot_to_event_root; // -1 for switch slots; index into event_roots for event slots
     int n_cvode_roots = 0;
-    // What those functions read of the model. Only that is brought up to date where they are
-    // read: every step is searched at kHeldScreenPoints points (contract D14), and a model may
-    // have hundreds of functions they never read (issue #2477).
+    // What those functions, and the partials of the rooted surfaces, read of the model. Only
+    // that is brought up to date where they are read: every step is searched at
+    // kHeldScreenPoints points (contract D14), the partials are taken at every output row, and a
+    // model may have hundreds of functions neither reads (issue #2477).
     NetworkModel::ReadPlan reads;
     // The species among them, read by name or through an observable. Empty where `reads.full`.
     std::vector<int> read_species;
-    // What the rooted surfaces' residuals and their partials read. The rest check takes the
-    // partials of each surface at every output row.
-    NetworkModel::ReadPlan gradient_reads;
     const std::vector<double> *branches = nullptr;
     const std::vector<char> *event_dormant = nullptr;
     const std::vector<char> *event_start_hold = nullptr;
@@ -125,16 +123,6 @@ struct HeldRootRuntime {
     // Brings what the root functions read of the model up to date at (t, x), and nothing else,
     // unless one may read a rate or a table.
     void refresh(NetworkModel &model, double t, const double *x) const {
-        refresh(model, t, x, reads);
-    }
-
-    // The same for the partials of the rooted surfaces.
-    void refresh_gradients(NetworkModel &model, double t, const double *x) const {
-        refresh(model, t, x, gradient_reads);
-    }
-
-    static void refresh(NetworkModel &model, double t, const double *x,
-                        const NetworkModel::ReadPlan &reads) {
         if (!reads.full) {
             model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
             return;

@@ -373,7 +373,7 @@ void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int 
         return;
     }
     if (!evaluated)
-        roots->refresh_gradients(model, t, x);
+        roots->refresh(model, t, x);
     auto &eval = model.evaluator();
     species.resize(root.gx.size());
     gx.resize(root.gx.size());
@@ -879,10 +879,12 @@ class RootCompiler {
 
     void find_reads() {
         std::vector<int> ids;
-        for (const HeldRootRuntime::RootEntry &re : rt_.roots)
+        for (const HeldRootRuntime::RootEntry &re : rt_.roots) {
             ids.push_back(re.residual_id);
-        if (!ids.empty())
-            find_gradient_reads(ids);
+            ids.insert(ids.end(), re.gx_ids.begin(), re.gx_ids.end());
+            if (re.gt_id >= 0)
+                ids.push_back(re.gt_id);
+        }
         for (const HeldRootRuntime::EventRootEntry &er : rt_.event_roots)
             ids.push_back(
                 er.has_residual
@@ -899,15 +901,6 @@ class RootCompiler {
                     species.push_back(entry.species_index - 1);
         std::sort(species.begin(), species.end());
         species.erase(std::unique(species.begin(), species.end()), species.end());
-    }
-
-    void find_gradient_reads(std::vector<int> ids) {
-        for (const HeldRootRuntime::RootEntry &re : rt_.roots) {
-            ids.insert(ids.end(), re.gx_ids.begin(), re.gx_ids.end());
-            if (re.gt_id >= 0)
-                ids.push_back(re.gt_id);
-        }
-        rt_.gradient_reads = model_.kept_read_plan(ids);
     }
 
     void add_what_is_read_at_a_flip() {
