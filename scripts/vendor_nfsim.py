@@ -884,6 +884,25 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-unbind-first",
+        "kind": "local",
+        "status": (
+            "A rule's changes are applied reactant by reactant, so for C(l) + A(b!1).B(a!1) "
+            "-> C(l!1).A(b!1) + B(a) the new bond came before the old one was broken. NFsim "
+            "leaves out a bond whose site is occupied, so A-B broke and C-A was never made, "
+            "with no message (0 A.C where the network has 9.9). Such a rule now breaks its "
+            "old bonds first; others keep their order. Keep the carry until upstream takes it."
+        ),
+        "commits": [
+            {
+                "commit": "bd7178b4d12cfb6f5da2f3ad62db1fb13c057567",
+                "summary": (
+                    "bngsim: break a rule's old bonds before it makes new ones on their sites"
+                ),
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).

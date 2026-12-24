@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -1036,7 +1038,11 @@ class NfsimSession:
         if not self._initialized:
             raise SimulationError("NfsimSession is not initialized. Call initialize(seed) first.")
 
-    def __del__(self) -> None:
+    def __del__(self, _at_exit: Callable[[], bool] = sys.is_finalizing) -> None:
+        # At exit the modules destroy() uses may be gone, and the engine's own
+        # destructor releases what this would.
+        if _at_exit():
+            return
         # A constructor that raised before it set _destroyed (an unknown
         # keyword, which never enters __init__, or a build without this
         # engine) left nothing to release; reading the unset slot raised

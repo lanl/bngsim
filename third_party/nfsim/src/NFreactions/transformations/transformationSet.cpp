@@ -831,12 +831,26 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
 		}
 	}
 
+	// bngsim: the loop below goes reactant by reactant, so for
+	// C(l) + A(b!1).B(a!1) -> C(l!1).A(b!1) + B(a) it came to the new bond on C
+	// while A's site still held the old one.  BindingTransform::apply() leaves
+	// out a bond whose site is occupied, so the rule broke A-B and never made
+	// C-A, with no message.  Break the old bonds first in such a rule.
+	if (unbindsFirst) {
+		for(unsigned int r=0; r<getNmappingSets(); r++)
+			for ( unsigned int t=0;  t<transformations[r].size();  t++ )
+				if( transformations[r].at(t)->getType()==(int)TransformationFactory::UNBINDING )
+					transformations[r].at(t)->apply(mappingSets[r]->get(t), mappingSets, logstr);
+	}
+
 	// loop over reactants and added molecules, apply transforms to each
 	for(unsigned int r=0; r<getNmappingSets(); r++)
 	{
 		MappingSet *ms = mappingSets[r];
 		for ( unsigned int t=0;  t<transformations[r].size();  t++ )
 		{
+			if( unbindsFirst && transformations[r].at(t)->getType()==(int)TransformationFactory::UNBINDING )
+				continue;  // done above
 			if( transformations[r].at(t)->getType()==(int)TransformationFactory::REMOVE )
 			{	// handle deletions
 				Mapping *mapObj = ms->get(t);
@@ -1793,7 +1807,37 @@ void TransformationSet::finalize()
 
 	}
 
+	unbindsFirst = addsABondBeforeItsSiteIsFree();
+
 	finalized = true;
+}
+
+bool TransformationSet::addsABondBeforeItsSiteIsFree() const {
+	// By molecule and not by site: a repeated site has several indices.  Where
+	// the two sites differ, the order they change in makes no difference.
+	vector<TemplateMolecule *> bound;  // by the bonds added so far
+	for (unsigned int r=0; r<getNmappingSets(); r++) {
+		for (unsigned int t=0; t<transformations[r].size(); t++) {
+			Transformation *transfn = transformations[r].at(t);
+			if (transfn->getType() == (int)TransformationFactory::BINDING) {
+				BindingTransform *binding = static_cast<BindingTransform *>(transfn);
+				bound.push_back(binding->getTemplateMolecule());
+				bound.push_back(transformations[binding->getOtherReactantIndex()]
+						.at(binding->getOtherMappingIndex())->getTemplateMolecule());
+			} else if (transfn->getType() == (int)TransformationFactory::UNBINDING) {
+				// The transformation after it, where there is one, stands for
+				// the other end of the bond.  See addUnbindingTransform().
+				TemplateMolecule *ends[2] = { transfn->getTemplateMolecule(), 0 };
+				if (t+1 < transformations[r].size()
+						&& transformations[r].at(t+1)->getType() == (int)TransformationFactory::EMPTY)
+					ends[1] = transformations[r].at(t+1)->getTemplateMolecule();
+				for (unsigned int e=0; e<2; e++)
+					if (ends[e] != 0 && std::find(bound.begin(), bound.end(), ends[e]) != bound.end())
+						return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool TransformationSet::canChangeComplexMembership() const {

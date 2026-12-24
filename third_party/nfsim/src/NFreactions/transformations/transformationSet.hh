@@ -523,6 +523,12 @@ namespace NFcore
 			/*!	keeps track if this set has a symmetric unbinding reaction	*/
 			bool hasSymUnbinding;
 
+			/*! bngsim: whether a bond this rule adds is applied ahead of a
+			    deletion that frees one of its sites, in the order the
+			    transformations are kept in.  See transform(). */
+			bool unbindsFirst = false;
+			bool addsABondBeforeItsSiteIsFree() const;
+
 			/*!	keeps track if this set has a symmetric binding reaction	*/
 			bool hasSymBinding;
 

@@ -499,6 +499,7 @@ _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/user-guide/pysb.md", "Run a model (1)"): _PYSB,
     ("docs/user-guide/pysb.md", "Run a model (2)"): _PYSB,
     ("docs/user-guide/pysb.md", "Stochastic runs"): _PYSB,
+    ("docs/user-guide/pysb.md", "Network-free runs"): _PYSB,
     ("docs/user-guide/results.md", "Read a result by name"): _PANDAS,
     ("docs/user-guide/results.md", "Save and load results (HDF5)"): _HDF5,
     ("docs/user-guide/results.md", "Export to text files"): _PANDAS,
