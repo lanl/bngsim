@@ -1344,7 +1344,7 @@ def test_an_annotation_escapes_what_would_end_or_split_it(tmp_path, monkeypatch,
 def test_python_tests_runs_it_after_every_leg_on_a_pull_request():
     body = strip_comments(_read(WORKFLOWS / "python-tests.yml"))
     job = body[body.index("  new-test-coverage:") :]
-    assert "needs: python-tests" in job
+    assert "needs: [python-tests, python-tests-macos]" in job
     assert "if: ${{ !cancelled() && github.event_name == 'pull_request' }}" in job
     assert "fetch-depth: 2" in job
     assert "pattern: python-tests-log-*" in job

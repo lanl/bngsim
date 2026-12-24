@@ -22,11 +22,24 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from _ci_workflow import strip_comments  # noqa: E402
 from _source_root import bngsim_source_root  # noqa: E402
 
 REPO_ROOT = bngsim_source_root() or Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "python-tests.yml"
 SCRIPT = REPO_ROOT / "ci" / "test_durations.py"
+
+#: Each suite job of the workflow, and the job that sums its shards' counts.
+SUITE_AND_COUNTS = (
+    ("python-tests", "python-tests-counts"),
+    ("python-tests-macos", "python-tests-counts-macos"),
+)
+
+
+def _jobs(text: str) -> dict[str, str]:
+    """The workflow's jobs, name to body."""
+    parts = re.split(r"^  ([\w-]+):[ \t]*$", text.split("\njobs:\n", 1)[1], flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
 
 
 @pytest.mark.parametrize("value", ["1/1", "1/2", "2/2", "3/4", " 2/3"])
@@ -211,21 +224,57 @@ def test_the_workflow_runs_every_shard_the_variable_names():
     job that sums the counts must wait for all of them."""
     if not WORKFLOW.is_file():
         pytest.skip(".github/ is not in this checkout")
-    text = WORKFLOW.read_text(encoding="utf-8")
-    shards = re.search(r"^\s+shard: \[([0-9, ]+)\]$", text, re.M)
-    assert shards, "python-tests.yml has no shard axis"
-    values = [int(v) for v in shards.group(1).split(",")]
-    n = len(values)
-    assert values == list(range(1, n + 1))
-    assert f"BNGSIM_TEST_SHARD: ${{{{ matrix.shard }}}}/{n}" in text
-    assert re.search(r"needs: \[?python-tests\]?", text), "nothing waits for the shards"
-    # The counts job sums one leg's shards by label: a leg it does not list has
-    # no guard at all, and a label no leg has fails on a missing log.
-    legs = re.findall(r"^\s+label: ([\w.-]+)\s*(?:#.*)?$", text, re.M)
-    counted = re.search(r"^\s+label: \[([^\]]+)\]$", text, re.M)
-    assert counted, "the counts job lists no legs"
-    assert sorted(legs) == sorted(s.strip() for s in counted.group(1).split(","))
-    assert f"for shard in {' '.join(map(str, values))}; do" in text
+    text = strip_comments(WORKFLOW.read_text(encoding="utf-8"))
+    jobs = _jobs(text)
+    for suite, counts in SUITE_AND_COUNTS:
+        shards = re.search(r"^\s+shard: \[([0-9, ]+)\]$", jobs[suite], re.M)
+        assert shards, f"{suite} has no shard axis"
+        values = [int(v) for v in shards.group(1).split(",")]
+        n = len(values)
+        assert values == list(range(1, n + 1))
+        assert f"${{{{ matrix.shard }}}}/{n}\n" in jobs[suite].split("runs-on:")[0]
+        assert f"BNGSIM_TEST_SHARD: ${{{{ matrix.shard }}}}/{n}" in text
+        assert f"for shard in {' '.join(map(str, values))}; do" in text
+        # The counts job sums one leg's shards by label: a leg it does not list
+        # has no guard at all, and a label no leg has fails on a missing log.
+        legs = re.findall(r"^\s+label: ([\w.-]+)\s*(?:#.*)?$", jobs[suite], re.M)
+        counted = re.search(r"^\s+label: \[([^\]]+)\]$", jobs[counts], re.M)
+        assert counted, f"{counts} lists no legs"
+        assert legs and sorted(legs) == sorted(s.strip() for s in counted.group(1).split(","))
+
+
+def test_the_required_checks_do_not_wait_for_macos():
+    """`needs:` waits for a whole matrix. With macOS a leg of python-tests, a
+    shortage of macOS runners held up the Linux counts checks, which the branch
+    rules require. The names are the ones those rules list."""
+    if not WORKFLOW.is_file():
+        pytest.skip(".github/ is not in this checkout")
+    jobs = _jobs(strip_comments(WORKFLOW.read_text(encoding="utf-8")))
+    linux, mac = jobs["python-tests"], jobs["python-tests-macos"]
+    assert "macos" not in linux.split("    steps:")[0]
+    assert re.findall(r"^\s+- os: ([\w.-]+)", mac, re.M) == ["macos-15"]
+    for suite, counts in SUITE_AND_COUNTS:
+        assert re.search(rf"^    needs: {suite}$", jobs[counts], re.M), counts
+        assert (
+            "name: Python suite · ${{ matrix.leg.label }} · ${{ matrix.shard }}/2\n" in jobs[suite]
+        )
+        assert "name: Python suite counts · ${{ matrix.label }}\n" in jobs[counts]
+    assert re.search(r"^    needs: python-tests$", jobs["python-coverage"], re.M)
+    # One copy of the steps: the macOS jobs run the Linux jobs' own.
+    assert "    steps: &suite_steps\n" in linux and "    steps: *suite_steps\n" in mac
+    assert "    steps: &counts_steps\n" in jobs["python-tests-counts"]
+    assert "    steps: *counts_steps\n" in jobs["python-tests-counts-macos"]
+
+
+def test_a_leg_github_never_started_is_named_before_its_artifacts_are_missed():
+    """The counts job asks ci/unstarted_jobs.py about this leg's jobs before the
+    download that would fail on a report they never uploaded."""
+    if not WORKFLOW.is_file():
+        pytest.skip(".github/ is not in this checkout")
+    job = _jobs(strip_comments(WORKFLOW.read_text(encoding="utf-8")))["python-tests-counts"]
+    ask = 'python3 ci/unstarted_jobs.py --prefix "Python suite · $LEG · "'
+    assert "if: ${{ join(needs.*.result) != 'success' }}" in job
+    assert job.index(ask) < job.index("actions/download-artifact")
 
 
 def test_the_coverage_job_reads_the_one_leg_that_measures_it():
