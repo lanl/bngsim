@@ -34,7 +34,8 @@ What is checked here:
   alone and all four together, in closed form; and where the integrated day
   counter comes to an onset a double short of it, where the pulse is NaN, the
   run moves it onto the onset and gives the closed form, plain and with
-  columns, a run that ends on the onset included, but not where the plan's
+  columns, a run that ends on the onset included, and after an event has
+  written the counter or something beside it, but not where the plan's
   value is further off than one instant, nor where the side just set is
   defined at the counter as integrated;
 * where the held copy reads a switch whose threshold is a parameter as a
@@ -590,6 +591,47 @@ def _seasons_unmarked(tmp_path, a=1.2):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return bngsim.Model.from_net(str(path))
+
+
+# A pulse a year as SEASONS_NET's, unmarked as _seasons_unmarked's, on a day
+# counter an event writes at t = 50.25.
+MOVED_SEASONS = """
+species X, day; X = 1; day = 0; var u; u = 0;
+a = 1.2; d1 = 100; d2 = 132; D = 20; k0 = 0.01; k1 = 0.05;
+start := piecewise(d1, day < 365, 365 + d2);
+s := piecewise((day - start)/D, (day > start) && (day <= start + D), 0);
+k := k0 + k1*sin(s)^(a - 1)*(1 - s);
+J0: -> day; 1
+J1: X -> 2 X; k*X
+E: at (time >= 50.25): {write};
+"""
+
+
+@pytest.mark.parametrize("write, moved", [("u = 1", 0.0), ("day = 0", 50.25), ("day = 30.5", 19.75)])
+def test_a_clock_an_event_wrote_is_moved_onto_an_onset_after_it(write, moved):
+    """The day counter comes to an onset a double short of it after an event
+    has written it too, and after one that wrote something else beside it. The
+    plan of the rest gives where the counter stands at the event, and the run
+    moves the counter from there: each run gives X at its end, past both
+    pulses, in closed form. Where the replan's clocks are lost, or are counted
+    from the run's start, 2 to 12 of each event's 16 runs are refused as not
+    finite at an onset."""
+    model = MOVED_SEASONS.format(write=write)
+    # The pulse's integral over s in (0, 1), with s = v^5, which is smooth.
+    v, w = np.polynomial.legendre.leggauss(40)
+    v = (v + 1.0) / 2.0
+    pulse = np.sum(w / 2.0 * np.sin(v**5) ** 0.2 * (1.0 - v**5) * 5.0 * v**4)
+    end = 700.0 + moved
+    want = np.exp(0.01 * end + 2 * 0.05 * 20.0 * pulse)
+    for rtol in (1e-8, 3e-8, 1e-7, 1e-6):
+        for n in (351, 700, 701, 1401):
+            res = _sim(bngsim.Model.from_antimony_string(model)).run(
+                t_span=(0.0, end), n_points=n, rtol=rtol, atol=rtol / 100
+            )
+            names = list(res.species_names)
+            last = np.asarray(res.species)[-1]
+            assert last[names.index("day")] == pytest.approx(700.0, rel=1e-12), (rtol, n)
+            assert last[names.index("X")] == pytest.approx(want, rel=500 * rtol), (rtol, n)
 
 
 def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch):
