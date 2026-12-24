@@ -484,8 +484,14 @@ def test_a_delayed_event_that_sets_its_clock_below_the_threshold_fires_again():
             "E1: at (time > 1.5): S = S\nE2: at (S > 1.5): N = N + 1\n",
             [1.5],
         ),
+        # The same where a double of time does not move S: `S > 1001.5` is not true yet.
+        (
+            "species S, N; S = 1000; N = 0; J0: -> S; 1\n"
+            "E1: at (time > 1.5): S = S\nE2: at (S > 1001.5): N = N + 1\n",
+            [1.5],
+        ),
     ],
-    ids=["clock, 0", "clock, 1", "time", "clock, >=", "no change"],
+    ids=["clock, 0", "clock, 1", "time", "clock, >=", "no change", "no change yet"],
 )
 def test_an_event_fires_again_where_another_resets_its_strict_trigger(text, fires):
     """``at (S > 0)`` is false where another event sets S to 0, and true just after: E2 fires at
@@ -496,6 +502,26 @@ def test_an_event_fires_again_where_another_resets_its_strict_trigger(text, fire
     for switches, res in _both(text, st).items():
         got = res.species[:, list(res.species_names).index("N")]
         assert list(got) == want, switches
+
+
+@pytest.mark.parametrize(
+    "text, fires",
+    [
+        ("S = 0; J0: -> S; 1\nE1: at (S > 1): S = 1, N = N + 1\n", [1]),
+        ("S = 0; var from = 1\nE1: at (time > from): from = time, N = N + 1\n", [1]),
+        (
+            "S = 0; J0: -> S; 1\nE1: at (S >= 1.2): S = 0\nE2: at (S > 0): S = 0, N = N + 1\n",
+            [0, 1.2, 2.4, 3.6, 4.8],
+        ),
+    ],
+    ids=["clock", "time", "clock, after another"],
+)
+def test_an_event_that_resets_its_own_strict_trigger_fires_once_there(text, fires):
+    """An event that sets S back onto its own threshold, where ``S > 1`` turns true a double later,
+    without end. The held engine fires it once; today's engine reports an error."""
+    st = [0.0, 0.4, 0.6, 1.1, 1.3, 1.8, 2.5, 3.3, 4.0, 5.0]
+    got = _run("species S, N; N = 0; " + text, "held", st).species[:, 1]
+    assert list(got) == [sum(at < t for at in fires) for t in st]
 
 
 def test_a_column_through_a_fire_that_another_events_reset_brings_on():

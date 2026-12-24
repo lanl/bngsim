@@ -894,8 +894,7 @@ class RootCompiler {
                               : model_.events()[static_cast<std::size_t>(er.event_idx)]
                                     .trigger_expr_idx);
         rt_.reads = model_.kept_read_plan(ids);
-        rt_.reads_all = rt_.reads.full || model_.uses_rateof();
-        if (rt_.reads_all)
+        if (rt_.reads.full)
             return;
         std::vector<int> &species = rt_.read_species;
         species = rt_.reads.species;

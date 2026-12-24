@@ -60,7 +60,7 @@ bool CvodeSimulator::Impl::HeldStepScreen::eval_at(double t) {
 // CVODES' polynomials on the last step, by their derivatives at its end. False where the
 // functions may read more than their species' values, or CVODES does not give them.
 bool CvodeSimulator::Impl::HeldStepScreen::take_polynomials() {
-    if (roots_.reads_all || CVodeGetCurrentTime(solver_.mem, &t_end_) != CV_SUCCESS ||
+    if (roots_.reads.full || CVodeGetCurrentTime(solver_.mem, &t_end_) != CV_SUCCESS ||
         CVodeGetLastOrder(solver_.mem, &order_) != CV_SUCCESS || order_ < 1)
         return false;
     while (static_cast<int>(derivatives_.size()) <= order_)

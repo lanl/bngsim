@@ -24,7 +24,7 @@ Triggers::Triggers(EventModel &model, const HeldPlan &plan, const SolverSteps &s
     holds_.assign(n, false);
     changed_at_.assign(n, never);
     fell_in_batch_at_.assign(n, never);
-    fell_to_another_at_.assign(n, never);
+    true_before_another_at_.assign(n, never);
     moves_schedule_.assign(n, false);
     is_scheduled_.assign(n, false);
     start_hold_.assign(n, 0);
@@ -102,12 +102,18 @@ std::vector<char> Triggers::read_those_of_the_state(double t, const double *x) {
 void Triggers::rise_in_the_instant(int ei, double t, bool strict) {
     const auto ui = static_cast<std::size_t>(ei);
     const auto here = [&](double at) { return std::isfinite(at) && one_switch_instant(t, at); };
-    if (strict && here(fell_to_another_at_[ui])) {
+    if (strict && here(true_before_another_at_[ui])) {
         holds_[ui] = false;
-        fell_to_another_at_[ui] = -std::numeric_limits<double>::infinity();
+        true_before_another_at_[ui] = -std::numeric_limits<double>::infinity();
     } else if (here(fell_in_batch_at_[ui])) {
         holds_[ui] = true;
     }
+}
+
+void Triggers::note_true_before(int fired, double t) {
+    for (int ei = 0; ei < m_.n_events; ++ei)
+        if (ei != fired && moves_trigger(fired, ei) && read(ei, t))
+            true_before_another_at_[static_cast<std::size_t>(ei)] = t;
 }
 
 bool Triggers::read_just_past(int ei, double t, const double *x) {

@@ -221,8 +221,7 @@ void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
 bool StopSchedule::place_timers(double t_now, const std::vector<int> &fired,
                                 const std::vector<int> &triggers,
                                 const std::vector<TimerStop> &placed, const HeldPlan &plan) {
-    if (!crossings_.has_value() || !as_given_.empty() || next_time() <= t_now ||
-        !theirs_alone(t_now, triggers))
+    if (!crossings_.has_value() || !as_given_.empty() || !theirs_alone(t_now, triggers))
         return false;
     // An event that stands true after its fire is held true at its trigger's next crossing.
     const bool stands = std::any_of(fired.begin(), fired.end(), [&](int ei) {
