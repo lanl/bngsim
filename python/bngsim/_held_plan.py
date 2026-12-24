@@ -408,7 +408,7 @@ class Planner:
                 out.start_species = sorted(self.start)
                 out.start_rows = [v for i in sorted(self.start) for v in self.start[i]]
             eng._tables.fill(out, self.columns)
-        turns = bool(eng.slots) or eng._tables.has_scheduled_events
+        turns = eng.has_turns
         if not turns and not eng.schedule.pulses:
             return out
         ev = self._evaluate(self.t_start, self.t_end, focus.switch_ids if focus else None)

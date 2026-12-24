@@ -265,9 +265,12 @@ non-persistent execution it armed is kept, where the engine had dropped it. A
 clock set further off, such as a reset to 0, is read as set. So is one that
 another event sets onto the threshold of a strict trigger that read true until
 then: `S > 0` is false where that event sets S to 0 and true a double later,
-and its event fires again there (#2477). An event that sets its own trigger's
-clock onto the threshold, where the trigger would turn true again without end,
-fires once.
+and its event fires again there (#2477). So does the event of a `>=` whose
+clock another event's assignment rounds to just short of the threshold, as
+`last = time - 0.05` can for `time - last >= 0.05`: the trigger reads false
+there and true a double later, as on today's engine. An event that sets its own
+trigger's clock onto the threshold, where the trigger would turn true again
+without end, fires once.
 
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with

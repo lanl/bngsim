@@ -274,12 +274,13 @@ std::optional<StopSchedule::Changes> StopSchedule::changes(const std::vector<int
         if (in != nullptr)
             for (const HeldEventStop &st : in->event_stops)
                 (has(triggers, st.event_idx) ? now : others).push_back(st);
-        std::stable_sort(stops.begin(), stops.end(),
-                         [](const auto &a, const auto &b) { return a.event_idx < b.event_idx; });
         // A trigger held at its crossing (HeldEventStop::stays) has a stop there where the run
         // stops for something else, but where that can have the plan worked out again
-        // (Planner._hold_at_crossings).
+        // (Planner._hold_at_crossings), which lists these after the others.
         const auto stays = [](const HeldEventStop &st) { return st.stays; };
+        std::stable_sort(stops.begin(), stops.end(), [](const auto &a, const auto &b) {
+            return a.stays != b.stays ? b.stays : a.event_idx < b.event_idx;
+        });
         const bool alone = others.empty() && std::all_of(stops.begin(), stops.end(), stays) &&
                            (in == nullptr || (in->flips.empty() && in->row_flips.empty()));
         if (alone || std::any_of(stops.begin(), stops.end(), moves))

@@ -38,6 +38,10 @@ def timers(eng) -> list:
     moved = {ei for m in movers for ei in m.moved_triggers}
     if not moved:
         return []
+    # Where nothing is on the schedule, as with triggers that read only what events write, a plan
+    # works out nothing, and the run keeps none (Planner.plan).
+    if not eng.has_turns:
+        return []
     # A clock that counts has every plan start again from where the run has integrated it, which
     # moves each crossing it has by a rounding.
     counts = any(clock.made for clock in schedule.clocks.values())

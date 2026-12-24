@@ -94,6 +94,15 @@ _MODELS = {
         "E3: at (time - last >= 0.1): N = N + X\n",
         1,
     ),
+    # The same on a time that is exact, where the strict one waits for the double after the other's.
+    "twins, exact": (
+        "species X, N; X = 0; N = 0; var last = 0\n"
+        "J0: -> X; 1 - X\n"
+        "E1: at (time - last >= 0.5): last = time, X = X + 1\n"
+        "E2: at (time - last > 0.125): X = X/2\n"
+        "E3: at (time - last >= 0.125): N = N + X\n",
+        3,
+    ),
     # A fire that has the trigger cross no more.
     "ends": (
         "species X; X = 0; var last = 0; var n = 0\n"
@@ -349,6 +358,41 @@ def test_a_crossing_the_schedule_does_not_have_is_the_plans_to_find(monkeypatch,
     asked.clear()
     assert _same(_run(text), want)
     assert len(asked) >= 10
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        # E0 sets the flag E1 waits for.
+        "E0: at (go > 0), t0 = false: s1 = 1\nE1: at (s1 > 0): s2 = 1, X = 5\n",
+        # And turns itself false by it.
+        "E0: at (go > 0 && s1 < 1), t0 = false: s1 = 1\nE1: at (s1 > 0): s2 = 1, X = 5\n"
+        "E2: at (s2 > 1): go = 0\n",
+    ],
+    ids=["stands true", "turns false"],
+)
+def test_events_that_wait_for_flags_alone(events):
+    """No trigger or rate reads the time or a species, so a plan has nothing in it. SBML test
+    suite case 01466 is one."""
+    text = "species X; X = 0; var s1 = 0; var s2 = 0; var go = 1\nJ0: -> X; 1 - X\n" + events
+    times = [0.0, 0.5, 1.0, 2.0]
+    got = np.asarray(_run(text, times=times).species)[:, 0]
+    want = [1 + 4 * math.exp(-t) for t in times]
+    np.testing.assert_allclose(got, want, rtol=1e-8)
+
+
+def test_a_flag_set_between_two_runs():
+    """The same where the flag is set by hand: X jumps to 5 and on to 6 as the second run starts."""
+    model = bngsim.Model.from_antimony_string(
+        "species X; X = 0; var s2 = 0; s1 = 0\nJ0: -> X; 1 - X\n"
+        "E1: at (s1 > 0): s2 = 1, X = 5\nE2: at (s2 > 0): X = X + 1\n"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    sim.run(sample_times=[0.0, 0.5], rtol=1e-10, atol=1e-12)
+    model.set_param("s1", 1.0)
+    res = sim.run(sample_times=[0.5, 1.0, 2.0], rtol=1e-10, atol=1e-12)
+    want = [1 + 5 * math.exp(0.5 - t) for t in (0.5, 1.0, 2.0)]
+    np.testing.assert_allclose(np.asarray(res.species)[:, 0], want, rtol=1e-8)
 
 
 def test_a_run_with_sensitivities_asks_for_its_plan(monkeypatch, asked):

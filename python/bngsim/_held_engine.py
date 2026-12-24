@@ -678,6 +678,12 @@ class HeldEngine:
         self._plan_reads = _plan_reads(core, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
 
+    @property
+    def has_turns(self) -> bool:
+        """Whether a plan has anything to turn at a time: a slot, or a trigger the schedule
+        places. Without either it lists pulse stops alone."""
+        return bool(self.slots) or self._tables.has_scheduled_events
+
     def _trigger_lines(self) -> Lines:
         tables, ne = self._tables, self._n_events
         slots = tuple(sorted(self._trigger_slots - tables.rooted_slots))
