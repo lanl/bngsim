@@ -4188,7 +4188,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
     py::class_<bngsim::HeldEventMeta>(m, "HeldEventMeta")
         .def(py::init<>())
         .def_readwrite("moves_schedule", &bngsim::HeldEventMeta::moves_schedule)
-        .def_readwrite("replans", &bngsim::HeldEventMeta::replans)
         .def_readwrite("is_scheduled", &bngsim::HeldEventMeta::is_scheduled)
         .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots)
         .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks)

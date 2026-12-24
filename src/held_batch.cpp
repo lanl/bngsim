@@ -153,11 +153,8 @@ bool Loop::flip_replanned(double t, const HeldRescheduleResult &rr) {
 }
 
 bool Loop::replan_after(double t, const std::vector<int> &moved_events, const double *s) {
-    const bool replans = std::any_of(moved_events.begin(), moved_events.end(), [this](int ei) {
-        return plan.event_meta.at(static_cast<std::size_t>(ei)).replans;
-    });
-    if (!replans)
-        return false; // what they moved, the plan does not read
+    if (moved_events.empty())
+        return false;
     HeldRescheduleResult rr =
         host.reschedule(t, t_last, integ.state(), s, moved_events, /*with_future=*/true);
     const bool moved = flip_replanned(t, rr);

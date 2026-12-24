@@ -102,9 +102,8 @@ class Loop {
     void read_moved_switches(double t, int fired, Changes &out); // those the plan schedules
     // Sets the slots a replan at `t` moved: false where it moved none.
     bool flip_replanned(double t, const HeldRescheduleResult &rr);
-    // Plans the stops after `t` again, where one of `moved_events` moved what the plan is worked
-    // out from (HeldEventMeta::replans); `s` are the columns after the events, null in a plain run.
-    // Whether it moved a slot.
+    // Plans the stops after `t` again, where events moved them; `s` are the columns after the
+    // events, null in a plain run. Whether it moved a slot.
     bool replan_after(double t, const std::vector<int> &moved_events, const double *s);
     // Checks the right-hand side on the branches just set, the columns' with it where the
     // integrator gives theirs, before the integrator is handed them (D8); `lim`, the flows by

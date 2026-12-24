@@ -1002,7 +1002,7 @@ class HeldEngine:
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
         reschedule_cb = None
-        if self._tables.any_event_replans:
+        if self._tables.any_event_moves_schedule:
             n_ic_len = len(ic)
             # The run's plan, kept between the fires that move it (#2409).
             keep = _held_replan.KeptPlan() if _held_replan.KEEP else None

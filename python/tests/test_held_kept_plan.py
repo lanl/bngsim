@@ -680,9 +680,9 @@ def test_a_fire_the_plan_does_not_read_has_the_run_plan_nothing(monkeypatch):
 
     def replanning(self):
         tables(self)
-        object.__setattr__(self._tables, "any_event_replans", True)
+        object.__setattr__(self._tables, "any_event_moves_schedule", True)
         for meta in self._tables.event_meta:
-            meta.replans = True
+            meta.moves_schedule = True
 
     monkeypatch.setattr(HeldEngine, "_read_schedule", replanning)
     assert _handed_over(monkeypatch, model(), 2.0)["replans"] > 90

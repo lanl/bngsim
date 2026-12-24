@@ -218,10 +218,8 @@ struct HeldEventRoot {
 
 // Per-event metadata supplied by the crossing schedule (issue #2056).
 struct HeldEventMeta {
-    bool moves_schedule = false; // true if firing moves any clock, scheduled switch, or pulse
-    // Whether the rest of the plan is worked out again after it fires: it moves a switch or a pulse
-    // the plan schedules, or a clock that counts. Not where it writes only values no switch reads.
-    bool replans = false;
+    // Whether the rest of the plan is worked out again after it fires (_held_roots._moves).
+    bool moves_schedule = false;
     bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too

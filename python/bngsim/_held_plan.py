@@ -1223,15 +1223,15 @@ class Planner:
                 self._stop(t, at_stop)
 
     def _may_replan_at(self) -> Callable[[float], bool]:
-        """Whether the run may work its plan out again at a time of the plan's event stops (issue
-        #2386): where a stop there is of an event that has it do so
-        (``HeldEventMeta.replans``); where an event may fire there and one the
-        engine roots does, as it can fire in that batch's cascade; and
-        anywhere where a delayed event does, or where one the engine
+        """Whether a batch at a time of the plan's event stops may move the schedule, so that the
+        run works its plan out again there (issue #2386): where a stop there is an
+        event's that moves it; where an event may fire there and one the
+        engine roots moves it, as it can fire in that batch's cascade; and
+        anywhere where a delayed event moves it, or where one the engine
         roots does and any event is delayed, as a delayed assignment is
         applied at a time the plan does not list."""
         meta = self.eng._tables.event_meta
-        movers = frozenset(ei for ei in range(self.n_events) if meta[ei].replans)
+        movers = frozenset(ei for ei in range(self.n_events) if meta[ei].moves_schedule)
         if not movers:
             return lambda t: False
         delayed = self.eng._delayed

@@ -89,7 +89,6 @@ class HeldDependent:
 class HeldEventMeta:
     is_scheduled: bool
     moves_schedule: bool
-    replans: bool
     def __init__(self) -> None:
         ...
     @property
