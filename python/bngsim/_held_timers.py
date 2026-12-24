@@ -53,7 +53,9 @@ def timers(eng) -> list:
     for ei in sorted(moved):
         if not lines.scheduled[ei]:
             continue
-        read = [switches[sid] for sid, on in lines.of_switch.items() if ei in on and sid in switches]
+        read = [
+            switches[sid] for sid, on in lines.of_switch.items() if ei in on and sid in switches
+        ]
         if all(_crosses_by_formula(sw) for sw in read):
             terms = [(term, sw.holds in (">", "<")) for sw in read for term in sw.terms]
             found.append(
@@ -97,5 +99,7 @@ def may_place(eng, t_now: float, standing, keep, kept_all: bool) -> bool:
     # The first crossing of an event that stands true has no stop held at it after this fire, and
     # may have one after the next. A slot can cross at a time and keep its value: the run has no
     # stop there, and does not know the time.
-    crosses = any(times and times[-1] > t_now for times in (keep.lines[ei].times for ei in standing))
+    crosses = any(
+        times and times[-1] > t_now for times in (keep.lines[ei].times for ei in standing)
+    )
     return not crosses and keep.keeps_value_at <= t_now

@@ -126,8 +126,8 @@ class Loop {
     const bool has_roots;
     const bool has_events;
     StopSchedule sched;
-    bool may_place_timers = false;   // HeldRescheduleResult::may_place_timers of the last replan
-    std::set<int> placed_since;      // the events place_timers() has served since
+    bool may_place_timers = false; // HeldRescheduleResult::may_place_timers of the last replan
+    std::set<int> placed_since;    // the events place_timers() has served since
     AsWritten as_written;
     std::vector<double> f;
     std::vector<double> fs;

@@ -51,13 +51,12 @@ bool same(const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b) {
 }
 
 bool same(const std::vector<HeldEventStop> &a, const std::vector<HeldEventStop> &b) {
-    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
-                      [](const HeldEventStop &x, const HeldEventStop &y) {
-                          return x.event_idx == y.event_idx && x.touch == y.touch &&
-                                 x.strict == y.strict && x.reads_state == y.reads_state &&
-                                 x.fires_after == y.fires_after && x.stays == y.stays &&
-                                 x.moved_from_crossing == y.moved_from_crossing;
-                      });
+    return std::equal(
+        a.begin(), a.end(), b.begin(), b.end(), [](const HeldEventStop &x, const HeldEventStop &y) {
+            return x.event_idx == y.event_idx && x.touch == y.touch && x.strict == y.strict &&
+                   x.reads_state == y.reads_state && x.fires_after == y.fires_after &&
+                   x.stays == y.stays && x.moved_from_crossing == y.moved_from_crossing;
+        });
 }
 
 bool same(const HeldInstant *a, const HeldInstant *b) {
@@ -263,7 +262,8 @@ std::optional<StopSchedule::Changes> StopSchedule::changes(const std::vector<int
     for (const TimerStop &p : placed)
         all[p.t].push_back(p.stop);
     const auto moves = [&](const HeldEventStop &st) {
-        return !st.stays && plan.event_meta.at(static_cast<std::size_t>(st.event_idx)).moves_schedule;
+        return !st.stays &&
+               plan.event_meta.at(static_cast<std::size_t>(st.event_idx)).moves_schedule;
     };
     Changes changed;
     for (auto &[t, stops] : all) {

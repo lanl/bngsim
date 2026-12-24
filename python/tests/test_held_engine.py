@@ -311,7 +311,11 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     [
         # The hour is read only inside the other floor, or inside the comparison.
         ("floor(floor(time())/24)", "floor(time()/24)", False),
-        ("if(floor(time())-24*floor(time()/24)>=12,1,0)", "if(time()-24*floor(time()/24)>=12,1,0)", False),
+        (
+            "if(floor(time())-24*floor(time()/24)>=12,1,0)",
+            "if(time()-24*floor(time()/24)>=12,1,0)",
+            False,
+        ),
         # A function the condition reads, which no rate reads itself.
         ("if(hour()>=12,1,0)", "if(time()-24*floor(time()/24)>=12,1,0)", False),
         # Here the rate reads the hour too.

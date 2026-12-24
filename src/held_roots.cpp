@@ -884,10 +884,10 @@ class RootCompiler {
         if (!ids.empty())
             find_gradient_reads(ids);
         for (const HeldRootRuntime::EventRootEntry &er : rt_.event_roots)
-            ids.push_back(er.has_residual
-                              ? er.residual_id
-                              : model_.events()[static_cast<std::size_t>(er.event_idx)]
-                                    .trigger_expr_idx);
+            ids.push_back(
+                er.has_residual
+                    ? er.residual_id
+                    : model_.events()[static_cast<std::size_t>(er.event_idx)].trigger_expr_idx);
         rt_.reads = model_.kept_read_plan(ids);
         if (rt_.reads.full)
             return;

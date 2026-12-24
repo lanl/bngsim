@@ -1330,7 +1330,9 @@ def held_model(model) -> HeldModel:
     held_core = core._held_copy([s.name for s in slots], functions, params, triggers)
     live = core.clone()
     live._set_probes(probes)
-    read = _read_by_rates(text, {**function_text, **derived_text, **dict(functions), **dict(params)})
+    read = _read_by_rates(
+        text, {**function_text, **derived_text, **dict(functions), **dict(params)}
+    )
     return HeldModel(
         model,
         held_core,

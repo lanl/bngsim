@@ -140,9 +140,7 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         switch_to_events=events.of_switch,
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
-        event_root_partial=(
-            _ByParameter(events.residuals, partials) if events.roots else None
-        ),
+        event_root_partial=(_ByParameter(events.residuals, partials) if events.roots else None),
     )
 
 
