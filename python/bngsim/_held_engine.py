@@ -243,6 +243,9 @@ class HeldEngine:
         # clocks' start rows (:meth:`_start_columns`).
         self._reads_a_clock = any(s.reads == "clock" or s.clocks for s in table)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
+        #: Of those, the slots the held copy's rates read themselves, not only in the condition
+        #: of another switch.
+        self._bends_rhs = [r and k in held.in_rates for k, r in enumerate(self._in_rhs)]
         self._index_slot_reads(core)
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model

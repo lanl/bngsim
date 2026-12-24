@@ -306,6 +306,39 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     assert list(np.asarray(held.expressions["g"])[25:27]) == [0.0, 1.0]
 
 
+@pytest.mark.parametrize(
+    "hours, once, restarts",
+    [
+        # The hour is read only inside the other floor, or inside the comparison.
+        ("floor(floor(time())/24)", "floor(time()/24)", False),
+        ("if(floor(time())-24*floor(time()/24)>=12,1,0)", "if(time()-24*floor(time()/24)>=12,1,0)", False),
+        # A function the condition reads, which no rate reads itself.
+        ("if(hour()>=12,1,0)", "if(time()-24*floor(time()/24)>=12,1,0)", False),
+        # Here the rate reads the hour too.
+        ("floor(floor(time())/24)+0*floor(time())", "floor(time()/24)", True),
+        ("floor(floor(time())/24)+0*hour()", "floor(time()/24)", True),
+    ],
+)
+def test_a_flip_the_rates_do_not_read_starts_no_solver(tmp_path, hours, once, restarts):
+    """``floor(floor(time())/24)``, the day in many circadian models, turns once a day. The run
+    started its solver again at every hour, for the inner ``floor``: 4813 steps in place of 2777
+    in MODEL1005050000 (issue #2477). The hour is still right in what else reads it."""
+    runs = []
+    for name, law in (("nested", hours), ("once", once)):
+        text = _net(
+            f"c*({law})",
+            functions="    2 hour() floor(time())-24*floor(time()/24)\n",
+        )
+        sim = _held(_load(tmp_path, text, name=name))
+        runs.append(sim.run(t_span=(0.0, 60.0), n_points=121, rtol=1e-8, atol=1e-11))
+    nested, plain = runs
+    np.testing.assert_allclose(nested.species, plain.species, rtol=1e-6, atol=1e-9)
+    t = np.asarray(nested.time)
+    np.testing.assert_array_equal(np.asarray(nested.expressions["hour"]), np.floor(t) % 24)
+    more = nested.solver_stats["n_steps"] - plain.solver_stats["n_steps"]
+    assert (more > 300) if restarts else (more < 20), more
+
+
 @pytest.mark.parametrize("columns", [[], ["w"]], ids=["plain", "sensitivities"])
 def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
     """A pulse's stop restarts the run beside a switch of the state too (contract

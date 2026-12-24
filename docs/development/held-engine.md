@@ -422,7 +422,12 @@ contract's terms:
   next stop and returns on the double the plan gives.
 - **G4**: at an instant whose flips the right-hand side reads, the run restarts
   exactly at (t\*, x(t\*)) on the new branches, and the restart takes a first
-  step. A flip only the outputs read sets the slot with no restart.
+  step. A flip only the outputs read sets the slot with no restart. Nor does one
+  read only in the condition of another switch, as the inner `floor` of
+  `floor(floor(time())/24)` (`HeldModel.in_rates`, #2477), in a run with no
+  columns, no event and no state switch: the other switch's own flips are in the
+  plan. With any of those, what reads the condition may go by it, and the run
+  restarts there.
 - **G6, D1**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
   reports the state and columns after it (D1 (a)). It reads each switch that
@@ -714,7 +719,9 @@ cost. It evaluates only the functions and observables its conditions read
 each on its own polynomial over the step, which it takes from CVODES once
 (#2477). A model with 40 rate laws and one condition on one species had all 40
 evaluated at each time. A condition that reads the rate of a species
-(`rateOf`) still has the whole right-hand side evaluated at each.
+(`rateOf`) still has the whole right-hand side evaluated at each. The partials
+of the surfaces, which the check for a state at rest takes for each surface at
+every output row, are read the same way.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 

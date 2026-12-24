@@ -1262,6 +1262,11 @@ class Planner:
         """The plan's instants, from its entries by time. A touch a row is on (`time == 2`)
         changes no value, but is an instant for the row to read it at."""
         entries, in_rhs, rounding = self.entries, self.eng._in_rhs, self.eng._rounding
+        if not (self.n_cols or self.n_events or self.eng._tables.roots):
+            # Every flip is planned here, so one the right-hand side does not read changes nothing
+            # the integration sees: the run need not start the solver again there. A column, an
+            # event or a surface may still go by the condition that reads it.
+            in_rhs = self.eng._bends_rhs
         flips, stops, row_reads = entries.flips, entries.stops, entries.row_reads
         times = sorted(set(flips) | set(stops) | set(row_reads))
         instants = []

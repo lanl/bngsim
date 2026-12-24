@@ -61,13 +61,14 @@ that may not be whole).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import TypeGuard
 
 from ._exceptions import SimulationError
 from ._expr_tree import (
+    _NAME_TEXT,
     Arith,
     Call,
     Compare,
@@ -1049,6 +1050,7 @@ class HeldModel:
         held_probes: dict[int, Node] | None = None,
         event_probes: Sequence[int] = (),
         event_probe_texts: Sequence[str] = (),
+        in_rates: AbstractSet[int] = frozenset(),
     ):
         from ._model import Model
 
@@ -1062,6 +1064,9 @@ class HeldModel:
         self.held_probes: dict[int, Node] = dict(held_probes or {})
         self.event_probes: tuple[int, ...] = tuple(event_probes)
         self.event_probe_texts: tuple[str, ...] = tuple(event_probe_texts)
+        #: The slots the rates of this copy read. Not the inner ``floor`` of
+        #: ``floor(floor(time())/24)``: the outer one's slot holds the outer value.
+        self.in_rates: frozenset[int] = frozenset(in_rates)
 
     # ── b ──
 
@@ -1212,6 +1217,18 @@ def _trigger_probe(trigger: str, symbols: frozenset[str]) -> str:
     return to_exprtk(If(Compare(">", parse(trigger, symbols=symbols), _HALF), _ONE, _ZERO))
 
 
+def _read_by_rates(text: ModelText, bodies: Mapping[str, str]) -> set[str]:
+    """Every name the reactions' rates read, through the texts ``bodies`` gives by name."""
+    indexes = {f"tfun_{t.name}": t.index or "" for t in text.tables}
+    read: set[str] = set()
+    todo = {name for r in text.reactions for name in r.rate}
+    while todo:
+        read |= todo
+        found = (_NAME_TEXT.findall(bodies.get(n) or indexes.get(n, "")) for n in todo)
+        todo = set().union(*found) - read
+    return read
+
+
 def held_model(model) -> HeldModel:
     """The held copy of a loaded :class:`bngsim.Model`. Raises
     :class:`HeldCopyError` where a D8 branch cannot be put on its surface."""
@@ -1313,6 +1330,7 @@ def held_model(model) -> HeldModel:
     held_core = core._held_copy([s.name for s in slots], functions, params, triggers)
     live = core.clone()
     live._set_probes(probes)
+    read = _read_by_rates(text, {**function_text, **derived_text, **dict(functions), **dict(params)})
     return HeldModel(
         model,
         held_core,
@@ -1324,4 +1342,5 @@ def held_model(model) -> HeldModel:
         build.held_probe,
         range(first_trigger, len(probes)),
         trigger_probes,
+        frozenset(k for k, s in enumerate(slots) if s.name in read),
     )
