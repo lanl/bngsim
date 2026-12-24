@@ -330,6 +330,10 @@ amici = [
 parity = [
     { name = "bionetgen" },
 ]
+pysb = [
+    { name = "pysb" },
+    { name = "python-dateutil" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -370,6 +374,10 @@ provides-extras = ["antimony", "pandas", "hdf5", "xarray", "bngl", "test", "jax"
 [package.metadata.requires-dev]
 amici = [{ name = "amici", git = "https://github.com/AMICI-dev/AMICI.git?subdirectory=python%2Fsdist&rev=7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc" }]
 parity = [{ name = "bionetgen", git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=83ba291" }]
+pysb = [
+    { name = "pysb", git = "https://github.com/pysb/pysb.git?rev=9fc6bcb118683ad851e0a4d5604abe646f77cae3" },
+    { name = "python-dateutil", specifier = ">=2.8" },
+]
 
 [[package]]
 name = "cattrs"
@@ -2835,6 +2843,17 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f3/91/9c6ee907786a473bf81c5f53cf703ba0957b23ab84c264080fb5a450416f/pyparsing-3.3.2.tar.gz", hash = "sha256:c777f4d763f140633dcb6d8a3eda953bf7a214dc4eff598413c070bcdc117cbc", size = 6851574, upload-time = "2026-01-21T03:57:59.36Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/10/bd/c038d7cc38edc1aa5bf91ab8068b63d4308c66c4c8bb3cbba7dfbc049f9c/pyparsing-3.3.2-py3-none-any.whl", hash = "sha256:850ba148bd908d7e2411587e247a1e4f0327839c40e2e5e6d05a007ecc69911d", size = 122781, upload-time = "2026-01-21T03:57:55.912Z" },
+]
+
+[[package]]
+name = "pysb"
+version = "1.17.0+6.g9fc6bcb"
+source = { git = "https://github.com/pysb/pysb.git?rev=9fc6bcb118683ad851e0a4d5604abe646f77cae3#9fc6bcb118683ad851e0a4d5604abe646f77cae3" }
+dependencies = [
+    { name = "networkx" },
+    { name = "numpy" },
+    { name = "scipy" },
+    { name = "sympy" },
 ]
 
 [[package]]

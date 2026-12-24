@@ -439,6 +439,7 @@
 "python/tests/test_psa_diagnostics.py": 0.1,
 "python/tests/test_psa_leap_cap.py": 0.2,
 "python/tests/test_py_typed.py": 0.0,
+"python/tests/test_pysb.py": 0.0,
 "python/tests/test_rate_law_mod_reads_as_fmod.py": 1.9,
 "python/tests/test_rate_law_walk_and_double_printer.py": 0.2,
 "python/tests/test_rate_law_zero_base_log.py": 0.2,

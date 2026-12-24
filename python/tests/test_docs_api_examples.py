@@ -109,6 +109,7 @@ _EXTRA_MODULES = (
     "jaxlib",
     "diffrax",
     "vivarium",
+    "pysb",
     "roadrunner",
     "bioservices",
     "scipy",
@@ -459,6 +460,15 @@ _BNG2 = _Need(
     "no BNG2.pl found",
     False,
 )
+#: PySB, and BNG2.pl for the network it generates. golden-verify.yml has both and
+#: runs the page.
+_PYSB = _Need(
+    "needs PySB and BNG2.pl",
+    functools.cache(lambda: bool(bngsim.HAS_PYSB and bngsim.HAS_BNGL)),
+    re.compile(r"\b(?:BngsimSimulator|sim\.run)\("),
+    "PySB not installed",
+    False,
+)
 #: Never run: a test must not reach the internet.
 _NETWORK = _Need(
     "needs the network: it downloads a BioModels entry",
@@ -486,6 +496,9 @@ _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/user-guide/loading-models.md", "Models from BioModels"): _NETWORK,
     ("docs/user-guide/loading-models.md", "An entry's experiments"): _NETWORK,
     ("docs/user-guide/pybnf.md", "Checkpoint and restart"): _HDF5,
+    ("docs/user-guide/pysb.md", "Run a model (1)"): _PYSB,
+    ("docs/user-guide/pysb.md", "Run a model (2)"): _PYSB,
+    ("docs/user-guide/pysb.md", "Stochastic runs"): _PYSB,
     ("docs/user-guide/results.md", "Read a result by name"): _PANDAS,
     ("docs/user-guide/results.md", "Save and load results (HDF5)"): _HDF5,
     ("docs/user-guide/results.md", "Export to text files"): _PANDAS,

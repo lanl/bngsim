@@ -17,7 +17,9 @@ Covers:
 
 from __future__ import annotations
 
+import importlib
 import re
+import sys
 
 import bngsim
 import pytest
@@ -32,6 +34,7 @@ EXPECTED_FEATURE_KEYS = frozenset(
         "libsbml",
         "antimony",
         "vivarium",
+        "pysb",
         "bngl",
         "sbml_import",
         "sbml_ssa",
@@ -78,6 +81,9 @@ class TestModuleFlags:
 
     def test_has_vivarium_is_bool(self):
         assert isinstance(bngsim.HAS_VIVARIUM, bool)
+
+    def test_has_pysb_is_bool(self):
+        assert isinstance(bngsim.HAS_PYSB, bool)
 
     def test_has_nfsim_still_present(self):
         assert isinstance(bngsim.HAS_NFSIM, bool)
@@ -146,6 +152,9 @@ class TestCapabilitiesConsistency:
 
     def test_vivarium_matches_module_flag(self):
         assert bngsim.capabilities()["features"]["vivarium"] == bngsim.HAS_VIVARIUM
+
+    def test_pysb_matches_module_flag(self):
+        assert bngsim.capabilities()["features"]["pysb"] == bngsim.HAS_PYSB
 
     def test_sbml_features_track_libsbml(self):
         caps = bngsim.capabilities()
@@ -279,9 +288,31 @@ class TestCapabilitiesMissingExplanations:
         msg = bngsim.capabilities()["missing"]["vivarium"]
         assert "bngsim.vivarium" in msg and "pip install 'bngsim[vivarium]'" in msg
 
+    def test_missing_pysb_names_the_command_that_installs_it(self, monkeypatch):
+        monkeypatch.setattr(bngsim, "HAS_PYSB", False)
+        caps = bngsim.capabilities()
+        assert caps["features"]["pysb"] is False
+        assert "optional dependency" in caps["missing"]["pysb"]
+        assert "bngsim.pysb" in caps["missing"]["pysb"]
+        assert "pip install pysb python-dateutil" in caps["missing"]["pysb"]
+
+    @pytest.mark.parametrize("absent", ["pysb", "dateutil"])
+    def test_importing_bngsim_pysb_without_pysb_says_what_to_install(self, monkeypatch, absent):
+        """Run where PySB is installed too: a None in sys.modules is an absent one."""
+        if absent == "dateutil" and not bngsim.HAS_PYSB:
+            return  # PySB itself is what is missing, the case above
+        for name in [m for m in sys.modules if m.split(".")[0] == "pysb" or m == "bngsim.pysb"]:
+            monkeypatch.delitem(sys.modules, name)
+        monkeypatch.setitem(sys.modules, absent, None)
+        with pytest.raises(bngsim.DependencyError, match="pip install pysb python-dateutil") as e:
+            importlib.import_module("bngsim.pysb")
+        assert isinstance(e.value, ImportError)
+        assert e.value.code == "env.missing_dependency"
+        assert e.value.remedies[0]["command"] == "pip install pysb python-dateutil"
+
     @pytest.mark.parametrize(
         "flag", ["HAS_NFSIM", "HAS_RULEMONKEY", "HAS_KLU", "HAS_LAPACK_DENSE", "HAS_MIR",
-                 "HAS_ANTIMONY", "HAS_VIVARIUM"],
+                 "HAS_ANTIMONY", "HAS_VIVARIUM", "HAS_PYSB"],
     )  # fmt: skip
     def test_an_install_reason_cites_no_issue_number(self, monkeypatch, flag):
         """What ``bngsim doctor`` prints for a missing feature says what to do,
@@ -340,6 +371,7 @@ class TestCapabilitiesMissingExplanations:
         monkeypatch.setattr(bngsim, "_libsbml_status", lambda: None)
         monkeypatch.setattr(bngsim, "HAS_ANTIMONY", True)
         monkeypatch.setattr(bngsim, "HAS_VIVARIUM", True)
+        monkeypatch.setattr(bngsim, "HAS_PYSB", True)
         # HAS_MIR is a COMPILED flag (the MIR micro-JIT is an OFF-by-default
         # prototype absent from shipped wheels — GH #78), so it reflects the local
         # build. This is a build-independent LOGIC test of capabilities() — "if
@@ -555,6 +587,7 @@ class TestPublicSurface:
             "HAS_LIBSBML",
             "HAS_ANTIMONY",
             "HAS_VIVARIUM",
+            "HAS_PYSB",
             "HAS_KLU",
             "HAS_LAPACK_DENSE",
             "capabilities",
@@ -569,6 +602,7 @@ class TestPublicSurface:
             "HAS_LIBSBML",
             "HAS_ANTIMONY",
             "HAS_VIVARIUM",
+            "HAS_PYSB",
             "HAS_KLU",
             "HAS_LAPACK_DENSE",
             "capabilities",

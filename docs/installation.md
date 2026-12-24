@@ -210,6 +210,9 @@ pip install bngsim[roadrunner]  # libRoadRunner, for Result.check("all")'s secon
 pip install bngsim[dev]      # all of the above except bngl, + pytest + ruff
 ```
 
+PySB has no extra: `pip install bngsim pysb python-dateutil` installs what
+[`bngsim.pysb`](user-guide/pysb.md) needs.
+
 Sensitivities, along a trajectory or at a steady state, compile generated C.
 A C compiler is optional for a wheel install: BNGsim uses one where there is one
 (`cc` on macOS and Linux, `cl` or `gcc` on Windows, or `$CC`), since it makes
@@ -361,8 +364,8 @@ tool needs to report differently:
   found-BNG2.pl-but-no-`perl` install needs a different fix from a missing one.
 
 Stable feature keys: `nfsim`, `rulemonkey`, `klu`, `lapack_dense`, `mir`,
-`libsbml`, `antimony`, `vivarium`, `bngl`, `sbml_import`, `sbml_ssa`,
-`sbml_psa`, `antimony_import`, `codegen`, `output_sensitivities`,
+`libsbml`, `antimony`, `vivarium`, `pysb`, `bngl`, `sbml_import`,
+`sbml_ssa`, `sbml_psa`, `antimony_import`, `codegen`, `output_sensitivities`,
 `effective_ic_sensitivity`, `event_sensitivities`,
 `cross_compartment_sensitivities`, `per_species_atol`, `tracking_atol`.
 
