@@ -137,7 +137,7 @@ bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
     if (stop.stays)
         return triggers_.holds(ei); // true where a clock a rounding error past it turned it already
     if (stop.fires_after)
-        triggers_.rise_by_rounding(ei, t_);
+        triggers_.rise_in_the_instant(ei, t_, /*strict=*/stop.moved_from_crossing);
     return stop.fires_after;
 }
 
@@ -431,6 +431,7 @@ void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
+    triggers_.note_true_before(ei, t_);
     std::vector<double> x_before;
     std::vector<double> b_before;
     if (at_.records != nullptr) {

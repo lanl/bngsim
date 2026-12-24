@@ -110,6 +110,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_surfaces.hpp",
     "src/held_tied_fires.cpp",
     "src/held_tied_fires.hpp",
+    "src/held_timers.cpp",
+    "src/held_timers.hpp",
     "src/held_triggers.cpp",
     "src/held_triggers.hpp",
     "src/held_turn_search.cpp",
@@ -122,6 +124,7 @@ HELD_FILES: tuple[str, ...] = (
     "python/bngsim/_held_plan.py",
     "python/bngsim/_held_replan.py",
     "python/bngsim/_held_roots.py",
+    "python/bngsim/_held_timers.py",
 )
 
 #: What code of the held engine is written with. A file that uses one of these names is

@@ -262,7 +262,16 @@ clock within its rounding short of a threshold it has crossed sets it at the
 threshold, as the run loop already takes it where such a trigger rises again
 within one instant (SBML 01798): the trigger holds, and a delayed,
 non-persistent execution it armed is kept, where the engine had dropped it. A
-clock set further off, such as a reset to 0, is read as set.
+clock set further off, such as a reset to 0, is read as set. So is one that
+another event sets onto the threshold of a strict trigger that read true until
+then: `S > 0` is false where that event sets S to 0 and true a double later,
+and its event fires again there (#2477). The event of a `>=` can fire again so
+too, where rounding leaves the clock another event sets just short of the
+threshold, as `last = time - 0.05` can for `time - last >= 0.05`: the plan has
+its crossing at the fire itself, and the trigger true a double later. Where
+rounding puts that crossing a double after the fire, the trigger holds still.
+An event that sets its own trigger's clock onto the threshold, where the
+trigger would turn true again without end, fires once.
 
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
@@ -383,6 +392,23 @@ fire once (`HeldClocks`), and the run works out where a clock stands at an
 instant, `x_i(t_start) + r_i·(t − t_start)`, as the plan rounds it, only
 where it lands one.
 
+A trigger that counts from a time a fire sets has the least to work out:
+`time - last > period` crosses once, at `last + period`. The two events of
+BIOMD0000000408 set `last = time` a thousand times in each unit of time, and
+asking for the plan was 80% of its run. So the run has each such trigger from
+the start (`HeldPlan.timers`, `bngsim._held_timers`), with the formula of the
+time each of its comparisons crosses at, and puts its stops where the plan
+would (`HeldTimers`, `src/held_timers.cpp`). It asks for its plan as before in
+a model where the plan has more to say of them: one with a clock that counts, a
+smooth pulse, an event on the state that moves the schedule, or a delayed one
+that does. In the others it asks at any fire where a crossing is within
+`kHeldTimerApart` of the fire, of the run's end or of another stop, or where an
+event stands true after its fire, since what turns first there is the plan's to
+tell (`StopSchedule::place_timers`). With `BNGSIM_HELD_CHECK_REPLANS=1` it asks
+every time, and the stops it would have placed are compared with the plan's.
+`test_held_timers.py` runs models of each case both ways, to the bit, and
+counts the plans asked for.
+
 So a fire costs what it changes. That is still much where it moves many
 crossings: those of a switch that turns often and that the event moves, and,
 at every fire that has the plan worked out again, those of a switch that turns
@@ -400,7 +426,12 @@ contract's terms:
   next stop and returns on the double the plan gives.
 - **G4**: at an instant whose flips the right-hand side reads, the run restarts
   exactly at (t\*, x(t\*)) on the new branches, and the restart takes a first
-  step. A flip only the outputs read sets the slot with no restart.
+  step. A flip only the outputs read sets the slot with no restart. Nor does one
+  read only in the condition of another switch, as the inner `floor` of
+  `floor(floor(time())/24)` (`HeldModel.in_rates`, #2477), in a run with no
+  columns, no event and no state switch: the other switch's own flips are in the
+  plan. With any of those, what reads the condition may go by it, and the run
+  restarts there.
 - **G6, D1**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
   reports the state and columns after it (D1 (a)). It reads each switch that
@@ -686,6 +717,16 @@ unit roundoffs of `|t| + |h|`, or, for a root on t, to the first double past it
 (D11). Roots that fall after the current output row are queued and delivered
 after that row is recorded.
 
+A step is searched at 15 times, so what the search reads there is most of its
+cost. It evaluates only the functions and observables its conditions read
+(`NetworkModel::kept_read_plan`), and interpolates only the species those read,
+each on its own polynomial over the step, which it takes from CVODES once
+(#2477). A model with 40 rate laws and one condition on one species had all 40
+evaluated at each time. A condition that reads the rate of a species
+(`rateOf`) still has the whole right-hand side evaluated at each. The partials
+of the surfaces, which the check for a state at rest takes for each surface at
+every output row, are read the same way.
+
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
 1. **Tarjan SCC surface classification (G9, D13, D16)**: rooted surfaces on
@@ -837,11 +878,11 @@ The simulator's other calls are refused with `held.not_supported` for now:
 
 ## Numbers
 
-The held engine's five new constants live in `src/held_engine.hpp` and are
+The held engine's six new constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
 `kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), `kHeldRestBand` (4.0),
-and `kHeldOrderBand` (50.0). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
+`kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
@@ -860,6 +901,7 @@ The plan is worked out in Python, and the run is C++:
 | `python/bngsim/_held_engine.py` | what a model's plans share, which plan a run is given, and the run |
 | `python/bngsim/_held_plan.py` | one plan, worked out, and its refusals |
 | `python/bngsim/_held_replan.py` | the plan a run keeps between the events that move the schedule |
+| `python/bngsim/_held_timers.py` | the triggers whose stops the run places itself after a fire |
 | `python/bngsim/_held_roots.py` | the surfaces and triggers the run finds as it goes, with their partials |
 | `src/held_engine.cpp`, `held_engine.hpp` | `held::run`, from one row to the next, its types, and the interface it asks the model through |
 | `src/held_loop.hpp` | what `held::run` keeps during a run, and the list of its steps |
@@ -872,6 +914,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_replay.hpp`, `held_replay.cpp` | the events of an instant, fired again for the two checks above |
 | `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
+| `src/held_timers.hpp`, `held_timers.cpp` | the stops the run places itself after a fire, of the triggers that count from a time it set |
 | `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |

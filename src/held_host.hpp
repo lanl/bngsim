@@ -10,6 +10,7 @@
 #include "held_events.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
+#include "held_timers.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -95,7 +96,7 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
              std::vector<double> &branches, HeldRows &rows, HeldRootRuntime *roots,
              HeldEventRuntime *events, HeldColumnsHost *columns)
         : model_(impl.model), solver_(solver), plan_(plan), budget_(budget), branches_(branches),
-          rows_(rows), roots_(roots), events_(events), columns_(columns),
+          rows_(rows), roots_(roots), events_(events), columns_(columns), timers_(impl, plan),
           n_(impl.model.n_species()) {}
 
     // ── The run ─────────────────────────────────────────────────────────────
@@ -210,8 +211,12 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         return events_ != nullptr && events_->moves_schedule(ei);
     }
     HeldRescheduleResult reschedule(double t_now, double t_end, const double *x, const double *s,
-                                    const std::vector<int> &fired_events,
-                                    bool with_future) override;
+                                    const std::vector<int> &fired_events, bool with_future,
+                                    const std::vector<int> &placed) override;
+    bool timer_stops(double t_now, double t_end, const double *x, const std::vector<int> &triggers,
+                     std::vector<held::TimerStop> &stops) override {
+        return timers_.stops(t_now, t_end, x, triggers, stops);
+    }
     void sync_event_roots() override {
         if (events_ != nullptr)
             events_->sync_event_roots();
@@ -246,6 +251,7 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     HeldRootRuntime *roots_;
     HeldEventRuntime *events_;
     HeldColumnsHost *columns_;
+    HeldTimers timers_;
     int n_;
     // By surface: the state has been off it by more than its tolerance, so that one at
     // rest within it has arrived there (G9).

@@ -61,13 +61,14 @@ that may not be whole).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import TypeGuard
 
 from ._exceptions import SimulationError
 from ._expr_tree import (
+    _NAME_TEXT,
     Arith,
     Call,
     Compare,
@@ -1048,6 +1049,8 @@ class HeldModel:
         held_residuals: dict[int, Node] | None = None,
         held_probes: dict[int, Node] | None = None,
         event_probes: Sequence[int] = (),
+        event_probe_texts: Sequence[str] = (),
+        in_rates: AbstractSet[int] = frozenset(),
     ):
         from ._model import Model
 
@@ -1060,6 +1063,10 @@ class HeldModel:
         self.held_residuals: dict[int, Node] = dict(held_residuals or {})
         self.held_probes: dict[int, Node] = dict(held_probes or {})
         self.event_probes: tuple[int, ...] = tuple(event_probes)
+        self.event_probe_texts: tuple[str, ...] = tuple(event_probe_texts)
+        #: The slots the rates of this copy read. Not the inner ``floor`` of
+        #: ``floor(floor(time())/24)``: the outer one's slot holds the outer value.
+        self.in_rates: frozenset[int] = frozenset(in_rates)
 
     # ── b ──
 
@@ -1201,6 +1208,27 @@ class HeldModel:
         return flows
 
 
+def _trigger_probe(trigger: str, symbols: frozenset[str]) -> str:
+    """1 where an event's ``trigger`` holds, and 0 elsewhere."""
+    if not trigger:
+        return "0"
+    # A trigger holds where it is past 0.5. A value by itself (`at (w)`) at -1 does
+    # not, and an `if` would take it for true.
+    return to_exprtk(If(Compare(">", parse(trigger, symbols=symbols), _HALF), _ONE, _ZERO))
+
+
+def _read_by_rates(text: ModelText, bodies: Mapping[str, str]) -> set[str]:
+    """Every name the reactions' rates read, through the texts ``bodies`` gives by name."""
+    indexes = {f"tfun_{t.name}": t.index or "" for t in text.tables}
+    read: set[str] = set()
+    todo = {name for r in text.reactions for name in r.rate}
+    while todo:
+        read |= todo
+        found = (_NAME_TEXT.findall(bodies.get(n) or indexes.get(n, "")) for n in todo)
+        todo = set().union(*found) - read
+    return read
+
+
 def held_model(model) -> HeldModel:
     """The held copy of a loaded :class:`bngsim.Model`. Raises
     :class:`HeldCopyError` where a D8 branch cannot be put on its surface."""
@@ -1294,21 +1322,17 @@ def held_model(model) -> HeldModel:
     # Event trigger probes (issue #2056): appended after slot and refusal
     # probes so scheduled time/clock event triggers can be probed in one batch
     # alongside switch slots on ``live``.
-    event_probes: list[int] = []
-    for ev in text.events:
-        event_probes.append(len(probes))
-        if ev.trigger:
-            # A trigger holds where it is past 0.5. A value by itself (`at (w)`) at -1 does
-            # not, and an `if` would take it for true.
-            holds = Compare(">", parse(ev.trigger, symbols=symbols), _HALF)
-            probes.append(to_exprtk(If(holds, _ONE, _ZERO)))
-        else:
-            probes.append("0")
+    trigger_probes = [_trigger_probe(ev.trigger, symbols) for ev in text.events]
+    first_trigger = len(probes)
+    probes.extend(trigger_probes)
 
     slots.extend(trigger_slots)
     held_core = core._held_copy([s.name for s in slots], functions, params, triggers)
     live = core.clone()
     live._set_probes(probes)
+    read = _read_by_rates(
+        text, {**function_text, **derived_text, **dict(functions), **dict(params)}
+    )
     return HeldModel(
         model,
         held_core,
@@ -1318,5 +1342,7 @@ def held_model(model) -> HeldModel:
         live,
         build.held_g,
         build.held_probe,
-        event_probes,
+        range(first_trigger, len(probes)),
+        trigger_probes,
+        frozenset(k for k, s in enumerate(slots) if s.name in read),
     )

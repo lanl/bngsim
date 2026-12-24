@@ -1774,6 +1774,7 @@ struct CvodeSimulator::Impl {
     }
 
     class HeldStepScreen;
+    class HeldTimers;
     class HeldFrames;
     class HeldColumns;
     class CvodesIntegrator;

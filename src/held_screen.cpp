@@ -57,6 +57,47 @@ bool CvodeSimulator::Impl::HeldStepScreen::eval_at(double t) {
     return true;
 }
 
+// CVODES' polynomials on the last step, by their derivatives at its end. False where the
+// functions may read more than their species' values, or CVODES does not give them.
+bool CvodeSimulator::Impl::HeldStepScreen::take_polynomials() {
+    if (roots_.reads.full || CVodeGetCurrentTime(solver_.mem, &t_end_) != CV_SUCCESS ||
+        CVodeGetLastOrder(solver_.mem, &order_) != CV_SUCCESS || order_ < 1)
+        return false;
+    while (static_cast<int>(derivatives_.size()) <= order_)
+        derivatives_.emplace_back(N_VNew_Serial(static_cast<sunindextype>(n_), solver_.ctx));
+    const std::size_t width = static_cast<std::size_t>(order_) + 1;
+    coefficients_.resize(roots_.read_species.size() * width);
+    double factorial = 1.0;
+    for (int k = 0; k <= order_; ++k) {
+        N_Vector dk = derivatives_[static_cast<std::size_t>(k)];
+        if (CVodeGetDky(solver_.mem, t_end_, k, dk) != CV_SUCCESS)
+            return false;
+        factorial *= std::max(k, 1);
+        const double *d = N_VGetArrayPointer(dk);
+        for (std::size_t s = 0; s < roots_.read_species.size(); ++s)
+            coefficients_[s * width + static_cast<std::size_t>(order_ - k)] =
+                d[roots_.read_species[s]] / factorial;
+    }
+    x_read_.resize(static_cast<std::size_t>(n_), 0.0);
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    return true;
+}
+
+// The functions at `t` on the step, into g_tmp_, after take_polynomials().
+void CvodeSimulator::Impl::HeldStepScreen::eval_on_polynomials(double t) {
+    const double dt = t - static_cast<double>(t_end_);
+    const double *c = coefficients_.data();
+    for (const int i : roots_.read_species) {
+        double v = *c++;
+        for (int k = 0; k < order_; ++k)
+            v = v * dt + *c++;
+        x_read_[static_cast<std::size_t>(i)] = v;
+    }
+    roots_.eval_all_from_read_species(impl_.model, t, x_read_.data(), g_tmp_.data());
+}
+
 // How far a root of function `j` is narrowed: to the root tolerance, or, where it reads the
 // time alone, to two doubles side by side (contract D11).
 double CvodeSimulator::Impl::HeldStepScreen::width_of_root(int j) const {
@@ -133,9 +174,13 @@ void CvodeSimulator::Impl::HeldStepScreen::sample() {
     const auto row = [&](int p) { return g_pts_.begin() + static_cast<std::ptrdiff_t>(p) * m_; };
     std::copy(g_start_.begin(), g_start_.end(), row(0));
     std::copy(g_end_.begin(), g_end_.end(), row(last_));
-    for (int p = 1; p < last_; ++p)
-        if (eval_at(t_at(p)))
+    const bool on_polynomials = take_polynomials();
+    for (int p = 1; p < last_; ++p) {
+        if (on_polynomials)
+            eval_on_polynomials(t_at(p));
+        if (on_polynomials || eval_at(t_at(p)))
             std::copy(g_tmp_.begin(), g_tmp_.end(), row(p));
+    }
 }
 
 CvodeSimulator::Impl::HeldStepScreen::Found

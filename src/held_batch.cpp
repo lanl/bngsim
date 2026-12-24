@@ -10,6 +10,9 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -133,7 +136,7 @@ void Loop::after_fire(double t, int fired, Changes &out) {
 
 void Loop::read_moved_switches(double t, int fired, Changes &out) {
     const HeldRescheduleResult rr =
-        host.reschedule(t, t_last, integ.state(), nullptr, {fired}, /*with_future=*/false);
+        host.reschedule(t, t_last, integ.state(), nullptr, {fired}, /*with_future=*/false, {});
     if (nc > 0)
         for (const HeldFlip &fl : rr.immediate_flips)
             out.flips.add(fl, host.branch(fl.slot));
@@ -155,12 +158,42 @@ bool Loop::flip_replanned(double t, const HeldRescheduleResult &rr) {
 bool Loop::replan_after(double t, const std::vector<int> &moved_events, const double *s) {
     if (moved_events.empty())
         return false;
+    std::optional<StopSchedule> placed; // to check, where the plan asks for it
+    if (may_place_timers && plan.check_timers) {
+        placed.emplace(sched);
+        if (!place_timers(t, moved_events, *placed))
+            placed.reset();
+    } else if (may_place_timers && place_timers(t, moved_events, sched)) {
+        placed_since.insert(moved_events.begin(), moved_events.end());
+        return false;
+    }
     HeldRescheduleResult rr =
-        host.reschedule(t, t_last, integ.state(), s, moved_events, /*with_future=*/true);
+        host.reschedule(t, t_last, integ.state(), s, moved_events, /*with_future=*/true,
+                        {placed_since.begin(), placed_since.end()});
+    placed_since.clear();
+    may_place_timers = rr.may_place_timers;
     const bool moved = flip_replanned(t, rr);
     check_clocks(rr.clocks, n);
     sched.replace_after(t, std::move(rr), moved_events, plan, host);
+    if (placed.has_value() && !sched.same_rest(*placed))
+        throw std::runtime_error("held replan at t = " + std::to_string(t) +
+                                 ": the stops the run places itself differ from the replan's");
     return moved;
+}
+
+bool Loop::place_timers(double t, const std::vector<int> &moved_events, StopSchedule &to) {
+    std::vector<int> triggers;
+    for (const int ei : moved_events) {
+        const HeldEventMeta &meta = plan.event_meta.at(static_cast<std::size_t>(ei));
+        if (!meta.moved_slots.empty())
+            return false;
+        triggers.insert(triggers.end(), meta.moved_triggers.begin(), meta.moved_triggers.end());
+    }
+    std::sort(triggers.begin(), triggers.end());
+    triggers.erase(std::unique(triggers.begin(), triggers.end()), triggers.end());
+    std::vector<TimerStop> stops;
+    return host.timer_stops(t, t_last, integ.state(), triggers, stops) &&
+           to.place_timers(t, moved_events, triggers, stops, plan);
 }
 
 void Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {

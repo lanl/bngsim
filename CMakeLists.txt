@@ -904,6 +904,7 @@ set(BNGSIM_SOURCES
     src/held_columns.cpp
     src/held_screen.cpp
     src/held_host.cpp
+    src/held_timers.cpp
     src/held_events.cpp
     src/held_firing.cpp
     src/held_size_jumps.cpp

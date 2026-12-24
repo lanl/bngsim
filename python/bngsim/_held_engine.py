@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from . import _bngsim_core as _core
-from . import _held_replan
+from . import _held_replan, _held_timers
 from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
 from ._held_plan import (
     Lines,
@@ -230,18 +230,22 @@ class HeldEngine:
         self._trigger_slots = frozenset(
             k for k, s in enumerate(held.slots) if table[s.switch].where == "event trigger"
         )
-        self._read_schedule()
-        #: The events with a delay; and whether an event may fire at any crossing: one with a
-        #: delay, or one the run locates, whose trigger may read the switch that crosses.
+        #: The events with a delay.
         self._delayed = frozenset(
             i for i, e in enumerate(core.events_as_written()) if e["delay"] or e["delay_expr"]
         )
+        self._read_schedule()
+        #: Whether an event may fire at any crossing: one with a delay, or one the run locates,
+        #: whose trigger may read the switch that crosses.
         self._fires_anywhere = bool(self._delayed) or not all(self._lines.scheduled)
         # Only a crossing of a switch that reads a counter clock moves with
         # where the clock starts, so only then do a run's columns need the
         # clocks' start rows (:meth:`_start_columns`).
         self._reads_a_clock = any(s.reads == "clock" or s.clocks for s in table)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
+        #: Of those, the slots the held copy's rates read themselves, not only in the condition
+        #: of another switch.
+        self._bends_rhs = [r and k in held.in_rates for k, r in enumerate(self._in_rhs)]
         self._index_slot_reads(core)
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
@@ -670,8 +674,15 @@ class HeldEngine:
         self._schedule_for = _attachment(core)
         self._tables = _root_tables(core, self.held, self.schedule, self._slots_of)
         self._lines = self._trigger_lines()
+        self._timers = _held_timers.timers(self)
         self._plan_reads = _plan_reads(core, table, self.schedule)
         self._plans: dict[tuple, Any] = {}
+
+    @property
+    def has_turns(self) -> bool:
+        """Whether a plan has anything to turn at a time: a slot, or a trigger the schedule
+        places. Without either it lists pulse stops alone."""
+        return bool(self.slots) or self._tables.has_scheduled_events
 
     def _trigger_lines(self) -> Lines:
         tables, ne = self._tables, self._n_events
@@ -739,10 +750,13 @@ class HeldEngine:
         columns: Sequence[str],
         n_ic: int,
         keep: _held_replan.KeptPlan | None = None,
+        placed: Sequence[int] = (),
     ):
         """Re-evaluate the crossing schedule on ``(t_now, t_end]`` after events
         in ``fired_events`` moved clocks, switches, or smooth pulses (#2056).
-        ``keep``: the run's plan, kept from its last replan (issue #2409)."""
+        ``keep``: the run's plan, kept from its last replan (issue #2409).
+        ``placed``: the events that have moved triggers since that replan, which
+        the run placed itself (issue #2477)."""
         res = _core.HeldRescheduleResult()
         y = [float(v) for v in state]
         moved_slots = sorted(
@@ -790,17 +804,23 @@ class HeldEngine:
         focus = None
         if keep is not None:
             how["moving"] = moving = moving_clocks(self.schedule, self.held._live, t_now, y)
+            moved_by = [*fired_events, *placed]
             focus = keep.focus(
-                self, t_now, t_end, y, fired_events, columns, n_ic, moving, how["standing"]
+                self, t_now, t_end, y, moved_by, columns, n_ic, moving, how["standing"]
             )
         plan_new = self._work_out(
             t_now, t_end, y, check, columns, n_ic, start_clocks, focus=focus, **how
         )
         self._replanned(res, plan_new, moved_slots, focus)
+        if keep is not None and not n_cols:
+            res.may_place_timers = _held_timers.may_place(
+                self, t_now, how["standing"], keep, focus is not None
+            )
         if focus is not None and not focus.full and keep is not None and keep.checking:
             # BNGSIM_HELD_CHECK_REPLANS: the plan the whole rest of the run
             # worked out again gives, field by field.
             want = _core.HeldRescheduleResult()
+            how["passed"] = keep.passed
             full = _WORK_OUT(self, t_now, t_end, y, check, columns, n_ic, start_clocks, **how)
             self._replanned(want, full, moved_slots, None)
             has = [keep.instants[t] for t in sorted(keep.instants)]
@@ -1007,7 +1027,11 @@ class HeldEngine:
             # The run's plan, kept between the fires that move it (#2409).
             keep = _held_replan.KeptPlan() if _held_replan.KEEP else None
 
-            def reschedule_cb(t_now, t_end, st, sens_flat, fired_events, with_future):
+            places = keep is not None and _held_timers.PLACE and not (columns or ic)
+            plan.timers = self._timers if places else []
+            plan.check_timers = _held_timers.COMPARE and _held_replan.checking()
+
+            def reschedule_cb(t_now, t_end, st, sens_flat, fired_events, with_future, placed):
                 return self._reschedule(
                     t_now,
                     t_end,
@@ -1019,6 +1043,7 @@ class HeldEngine:
                     columns,
                     n_ic_len,
                     keep=keep,
+                    placed=placed,
                 )
 
         try:

@@ -123,14 +123,14 @@ void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double 
 HeldRescheduleResult
 CvodeSimulator::Impl::HeldHost::reschedule(double t_now, double t_end, const double *x,
                                            const double *s, const std::vector<int> &fired_events,
-                                           bool with_future) {
+                                           bool with_future, const std::vector<int> &placed) {
     if (!plan_.reschedule_fn)
         return {};
     const std::vector<double> state(x, x + n_);
     std::vector<double> sens;
     if (columns_ != nullptr && with_future && s != nullptr)
         sens.assign(s, s + static_cast<std::size_t>(n_) * columns_->names().size());
-    return plan_.reschedule_fn(t_now, t_end, state, sens, fired_events, with_future);
+    return plan_.reschedule_fn(t_now, t_end, state, sens, fired_events, with_future, placed);
 }
 
 void CvodeSimulator::Impl::HeldHost::note_event_on_surface(double t, const double *x,

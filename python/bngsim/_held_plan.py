@@ -345,7 +345,9 @@ class Planner:
     with the kept ones at the instants they change, and hands the run's
     changed instants back in ``focus.result`` rather than in the plan. ``moving``:
     :func:`moving_clocks` at the start, where the caller has it. ``turned``: the slots the
-    last run turned at a crossing this one has again, and the time that is over by."""
+    last run turned at a crossing this one has again, and the time that is over by.
+    ``passed``: the crossings a kept plan passed over (:meth:`_passed_over`), for the full plan
+    it is checked against: that one can start between two of them, and see the second alone."""
 
     def __init__(
         self,
@@ -365,6 +367,7 @@ class Planner:
         focus=None,
         moving: list[tuple[int, float]] | None = None,
         turned: Mapping[int, float] | None = None,
+        passed: frozenset[tuple[int, float]] = frozenset(),
     ) -> None:
         self.eng = eng
         self.t_start, self.t_end, self.y, self.check = t_start, t_end, y, check
@@ -373,6 +376,7 @@ class Planner:
         self.at_run_start, self.from_replan = at_run_start, from_replan
         self.held_now, self.unwritten = held_now, unwritten
         self.standing, self.focus, self.turned = standing, focus, turned
+        self.passed = passed
         self.n_events: int = eng._n_events
         live = eng.held._live
         if moving is None:
@@ -404,7 +408,7 @@ class Planner:
                 out.start_species = sorted(self.start)
                 out.start_rows = [v for i in sorted(self.start) for v in self.start[i]]
             eng._tables.fill(out, self.columns)
-        turns = bool(eng.slots) or eng._tables.has_scheduled_events
+        turns = eng.has_turns
         if not turns and not eng.schedule.pulses:
             return out
         ev = self._evaluate(self.t_start, self.t_end, focus.switch_ids if focus else None)
@@ -499,7 +503,7 @@ class Planner:
         rooted, table = eng._tables.rooted_slots, eng.held.table
         slots = self.slots = [NO_SLOT_CROSSINGS] * len(eng.slots)
         lines = self.lines = [NO_LINE_CROSSINGS] * len(eng._lines.probes)
-        passed = self._passed_over(crossings) if lines else ()
+        passed = self._passed_over(crossings) | self.passed if lines else ()
         if not all(eng._lines.scheduled):
             self._note_rounding(crossings)
         for c in crossings:
@@ -525,6 +529,8 @@ class Planner:
         if self.turned:
             self._drop_turned(self.turned)
         if self.focus is not None:
+            if self.focus.kept.checking:
+                self.focus.passed_over(passed)
             self.focus.collected(slots, lines)
 
     def _drop_turned(self, turned: Mapping[int, float]) -> None:
@@ -894,6 +900,8 @@ class Planner:
         else:
             side = self.probe(t_end, k) > 0.5
         t_plus = math.nextafter(t_start, math.inf)
+        if any(line == ei and self._near(t, t_start) for line, t in self.passed):
+            return side  # the plan it is checked against reads nothing here
         if side != at_start and t_plus <= t_end and (not times or t_plus < times[0]):
             tau: list[float] = []
             if self.n_cols and not self.at_run_start and ei < self.n_events:
@@ -1254,6 +1262,11 @@ class Planner:
         """The plan's instants, from its entries by time. A touch a row is on (`time == 2`)
         changes no value, but is an instant for the row to read it at."""
         entries, in_rhs, rounding = self.entries, self.eng._in_rhs, self.eng._rounding
+        if not (self.n_cols or self.n_events or self.eng._tables.roots):
+            # Every flip is planned here, so one the right-hand side does not read changes nothing
+            # the integration sees: the run need not start the solver again there. A column, an
+            # event or a surface may still go by the condition that reads it.
+            in_rhs = self.eng._bends_rhs
         flips, stops, row_reads = entries.flips, entries.stops, entries.row_reads
         times = sorted(set(flips) | set(stops) | set(row_reads))
         instants = []

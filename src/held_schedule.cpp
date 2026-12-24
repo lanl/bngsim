@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,35 @@ void merge(const HeldInstant &in, HeldInstant &to) {
 }
 
 int trigger_key(int event_idx) { return -1 - event_idx; }
+
+bool has(const std::vector<int> &list, int i) {
+    return std::find(list.begin(), list.end(), i) != list.end();
+}
+
+// Whether two lists of the plan do the same, in a run with no columns.
+bool same(const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b) {
+    return std::equal(
+        a.begin(), a.end(), b.begin(), b.end(), [](const HeldFlip &x, const HeldFlip &y) {
+            return x.slot == y.slot && x.in_rhs == y.in_rhs && x.rounding == y.rounding &&
+                   (x.value == y.value || (std::isnan(x.value) && std::isnan(y.value)));
+        });
+}
+
+bool same(const std::vector<HeldEventStop> &a, const std::vector<HeldEventStop> &b) {
+    return std::equal(
+        a.begin(), a.end(), b.begin(), b.end(), [](const HeldEventStop &x, const HeldEventStop &y) {
+            return x.event_idx == y.event_idx && x.touch == y.touch && x.strict == y.strict &&
+                   x.reads_state == y.reads_state && x.fires_after == y.fires_after &&
+                   x.stays == y.stays && x.moved_from_crossing == y.moved_from_crossing;
+        });
+}
+
+bool same(const HeldInstant *a, const HeldInstant *b) {
+    if (a == nullptr || b == nullptr)
+        return a == b;
+    return a->t == b->t && a->lands_clocks == b->lands_clocks && same(a->flips, b->flips) &&
+           same(a->row_flips, b->row_flips) && same(a->event_stops, b->event_stops);
+}
 
 } // namespace
 
@@ -70,6 +100,7 @@ void StopSchedule::advance() {
         return;
     const auto first = stops_.begin();
     list(first->first, first->second.instant.get(), false);
+    placed_at_.erase(first->first);
     stops_.erase(first);
 }
 
@@ -169,8 +200,12 @@ void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
             put(t, std::move(in));
         while (next_time() <= t_now)
             advance();
+        // The replan knows nothing of the stops the run has placed since the last.
+        for (const double t : placed_at_)
+            put(t, nullptr);
     }
     as_given_.clear();
+    placed_at_.clear();
     for (const double t : rr.gone)
         put(t, nullptr);
     for (HeldInstant &in : rr.instants) {
@@ -180,6 +215,112 @@ void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
     }
     clocks_ = std::make_shared<const HeldClocks>(std::move(rr.clocks));
     set_pulses(rr.stops, t_now);
+}
+
+bool StopSchedule::place_timers(double t_now, const std::vector<int> &fired,
+                                const std::vector<int> &triggers,
+                                const std::vector<TimerStop> &placed, const HeldPlan &plan) {
+    if (!crossings_.has_value() || !as_given_.empty() || !theirs_alone(t_now, triggers))
+        return false;
+    // An event that stands true after its fire is held true at its trigger's next crossing.
+    const bool stands = std::any_of(fired.begin(), fired.end(), [&](int ei) {
+        const auto of_event = crossings_->find(trigger_key(ei));
+        return !has(triggers, ei) && of_event != crossings_->end() && !of_event->second.empty();
+    });
+    if (stands)
+        return false;
+    std::optional<Changes> changed = changes(triggers, placed, plan);
+    if (!changed.has_value())
+        return false;
+    for (auto &[t, stops] : *changed) {
+        if (stops.empty()) {
+            put(t, nullptr);
+            placed_at_.erase(t);
+            continue;
+        }
+        HeldInstant in;
+        in.t = t;
+        in.event_stops = std::move(stops);
+        put(t, std::make_shared<const HeldInstant>(std::move(in)));
+        placed_at_.insert(t);
+    }
+    // As after a replan, which has each crossing the run took past: nothing else has moved.
+    taken_.clear();
+    return true;
+}
+
+std::optional<StopSchedule::Changes> StopSchedule::changes(const std::vector<int> &triggers,
+                                                           const std::vector<TimerStop> &placed,
+                                                           const HeldPlan &plan) const {
+    Changes all;
+    for (const int ei : triggers) {
+        const auto of_trigger = crossings_->find(trigger_key(ei));
+        if (of_trigger != crossings_->end())
+            for (const double t : of_trigger->second)
+                all[t];
+    }
+    for (const TimerStop &p : placed)
+        all[p.t].push_back(p.stop);
+    const auto moves = [&](const HeldEventStop &st) {
+        return !st.stays &&
+               plan.event_meta.at(static_cast<std::size_t>(st.event_idx)).moves_schedule;
+    };
+    Changes changed;
+    for (auto &[t, stops] : all) {
+        const auto at = stops_.find(t);
+        const HeldInstant *in = at != stops_.end() ? at->second.instant.get() : nullptr;
+        std::vector<HeldEventStop> now;
+        std::vector<HeldEventStop> others;
+        if (in != nullptr)
+            for (const HeldEventStop &st : in->event_stops)
+                (has(triggers, st.event_idx) ? now : others).push_back(st);
+        // A trigger held at its crossing (HeldEventStop::stays) has a stop there where the run
+        // stops for something else, but where that can have the plan worked out again
+        // (Planner._hold_at_crossings), which lists these after the others.
+        const auto stays = [](const HeldEventStop &st) { return st.stays; };
+        std::stable_sort(stops.begin(), stops.end(), [](const auto &a, const auto &b) {
+            return a.stays != b.stays ? b.stays : a.event_idx < b.event_idx;
+        });
+        const bool alone = others.empty() && std::all_of(stops.begin(), stops.end(), stays) &&
+                           (in == nullptr || (in->flips.empty() && in->row_flips.empty()));
+        if (alone || std::any_of(stops.begin(), stops.end(), moves))
+            drop(stops, stays);
+        if (same(now, stops))
+            continue;
+        if (!theirs_alone(t, triggers))
+            return std::nullopt;
+        changed.emplace(t, std::move(stops));
+    }
+    return changed;
+}
+
+bool StopSchedule::theirs_alone(double t, const std::vector<int> &triggers) const {
+    const auto theirs = [&](const Stop &stop) {
+        return !stop.pulse && stop.instant->flips.empty() && stop.instant->row_flips.empty() &&
+               std::all_of(stop.instant->event_stops.begin(), stop.instant->event_stops.end(),
+                           [&](const HeldEventStop &st) { return has(triggers, st.event_idx); });
+    };
+    const auto from = stops_.lower_bound(t);
+    for (auto it = from; it != stops_.end() && !apart(t, it->first); ++it)
+        if (!theirs(it->second))
+            return false;
+    for (auto it = from; it != stops_.begin();) {
+        --it;
+        if (apart(t, it->first))
+            break;
+        if (!theirs(it->second))
+            return false;
+    }
+    return true;
+}
+
+bool StopSchedule::same_rest(const StopSchedule &other) const {
+    return taken_ == other.taken_ &&
+           std::equal(stops_.begin(), stops_.end(), other.stops_.begin(), other.stops_.end(),
+                      [](const auto &a, const auto &b) {
+                          return a.first == b.first && a.second.pulse == b.second.pulse &&
+                                 same(a.second.instant.get(), b.second.instant.get());
+                      });
 }
 
 std::map<int, double> StopSchedule::next_of_those_taken() const {

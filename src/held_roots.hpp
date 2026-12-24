@@ -59,7 +59,13 @@ struct HeldRootRuntime {
     std::vector<int>
         slot_to_event_root; // -1 for switch slots; index into event_roots for event slots
     int n_cvode_roots = 0;
-    bool any_reads_functions = false;
+    // What those functions, and the partials of the rooted surfaces, read of the model. Only
+    // that is brought up to date where they are read: every step is searched at
+    // kHeldScreenPoints points (contract D14), the partials are taken at every output row, and a
+    // model may have hundreds of functions neither reads (issue #2477).
+    NetworkModel::ReadPlan reads;
+    // The species among them, read by name or through an observable. Empty where `reads.full`.
+    std::vector<int> read_species;
     const std::vector<double> *branches = nullptr;
     const std::vector<char> *event_dormant = nullptr;
     const std::vector<char> *event_start_hold = nullptr;
@@ -114,6 +120,20 @@ struct HeldRootRuntime {
         return surface >= 0 && !plan->roots[static_cast<std::size_t>(surface)].reads_state;
     }
 
+    // Brings what the root functions read of the model up to date at (t, x), and nothing else,
+    // unless one may read a rate or a table.
+    void refresh(NetworkModel &model, double t, const double *x) const {
+        if (!reads.full) {
+            model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
+            return;
+        }
+        model.set_current_time(t);
+        model.update_observables(x);
+        if (model.uses_rateof())
+            model.refresh_rateof_derivs(t, x);
+        model.evaluate_functions(t, /*with_deferred=*/false);
+    }
+
     // Evaluates all CVODES root values at (t, x) into `gout` (length n_cvode_roots).
     void eval_all_cvode(NetworkModel &model, double t, const double *x, double *gout) const {
         if (!event_roots.empty()) {
@@ -122,14 +142,22 @@ struct HeldRootRuntime {
             for (int i = 0; i < nsp; ++i)
                 sp_vec[static_cast<std::size_t>(i)].concentration = x[i];
         }
-        model.set_current_time(t);
-        model.update_observables(x);
-        if (any_reads_functions)
-            model.evaluate_functions(t, /*with_deferred=*/false);
-        if (model.uses_rateof()) {
-            model.refresh_rateof_derivs(t, x);
-            model.evaluate_functions(t, /*with_deferred=*/false);
-        }
+        refresh(model, t, x);
+        read_all(model, t, gout);
+    }
+
+    // The same from `x` good only for `read_species`. Not where `reads.full`.
+    void eval_all_from_read_species(NetworkModel &model, double t, const double *x,
+                                    double *gout) const {
+        auto &species = const_cast<std::vector<Species> &>(model.species());
+        for (const int i : reads.species)
+            species[static_cast<std::size_t>(i)].concentration = x[i];
+        model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
+        read_all(model, t, gout);
+    }
+
+    // The root functions' values with what they read up to date at `t`.
+    void read_all(NetworkModel &model, double t, double *gout) const {
         auto &eval = model.evaluator();
         for (std::size_t r = 0; r < roots.size(); ++r) {
             const RootEntry &re = roots[r];

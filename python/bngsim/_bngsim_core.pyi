@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -116,7 +116,6 @@ class HeldEventRoot:
     has_residual: bool
     has_steps: bool
     is_equality: bool
-    reads_functions: bool
     reads_state: bool
     residual_expr: str
     def __init__(self) -> None:
@@ -317,6 +316,7 @@ class HeldPartial:
     def species(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldPlan:
+    check_timers: bool
     clocks: HeldClocks
     def __init__(self) -> None:
         ...
@@ -398,6 +398,12 @@ class HeldPlan:
     @stops.setter
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
+    @property
+    def timers(self) -> list[HeldTimer]:
+        ...
+    @timers.setter
+    def timers(self, arg0: collections.abc.Sequence[HeldTimer]) -> None:
+        ...
 class HeldRefusal:
     holds: HeldHolds
     on_surface: bool
@@ -426,6 +432,7 @@ class HeldRefusal:
         ...
 class HeldRescheduleResult:
     clocks: HeldClocks
+    may_place_timers: bool
     whole: bool
     def __init__(self) -> None:
         ...
@@ -464,7 +471,6 @@ class HeldRoot:
     grad_complete: bool
     gt_expr: str
     has_jump: bool
-    reads_functions: bool
     reads_state: bool
     residual_expr: str
     surface_kind: HeldSurfaceKind
@@ -595,6 +601,21 @@ class HeldSurfaceKind:
         ...
     @property
     def value(self) -> int:
+        ...
+class HeldTimer:
+    def __init__(self, event_idx: typing.SupportsInt | typing.SupportsIndex, trigger: str, times: collections.abc.Sequence[str], strict: collections.abc.Sequence[bool]) -> None:
+        ...
+    @property
+    def event_idx(self) -> int:
+        ...
+    @property
+    def strict(self) -> list[bool]:
+        ...
+    @property
+    def times(self) -> list[str]:
+        ...
+    @property
+    def trigger(self) -> str:
         ...
 class ModelBuilder:
     def __init__(self) -> None:

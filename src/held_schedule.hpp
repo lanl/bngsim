@@ -6,6 +6,7 @@
 #include "held_engine.hpp"
 #include "held_turns.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -22,6 +23,10 @@ namespace bngsim::held {
 
 const double never_again = std::numeric_limits<double>::infinity();
 inline double just_after(double t) { return std::nextafter(t, never_again); }
+// Whether two times are far enough apart for the run to place a timer at one of them.
+inline bool apart(double a, double b) {
+    return std::fabs(a - b) > kHeldTimerApart * std::max({std::fabs(a), std::fabs(b), 1.0});
+}
 
 // One place the run stops: an instant of the plan, a smooth-pulse stop, or
 // both on one double.
@@ -57,6 +62,15 @@ class StopSchedule {
     // neither leaves out a crossing still due nor has one the run has taken again.
     void replace_after(double t_now, HeldRescheduleResult &&rr, const std::vector<int> &fired,
                        const HeldPlan &plan, const Host &host);
+
+    // Puts `placed`, the stops the host gives of `triggers` after the fires of `fired` at `t_now`
+    // (Host::timer_stops), in place of theirs, as the plan's replan would have them. False, with
+    // nothing changed, where that is the plan's to work out: where one that changes is close to a
+    // stop of something else, or where the last replan left something to put right.
+    bool place_timers(double t_now, const std::vector<int> &fired, const std::vector<int> &triggers,
+                      const std::vector<TimerStop> &placed, const HeldPlan &plan);
+    // Whether the stops still to come are those of `other`, to the last bit.
+    bool same_rest(const StopSchedule &other) const;
 
     // The event crossings to read at `t`: those the plan has there, `at_t`, and those it has a
     // rounding error later, at the next stop. An event whose trigger holds already fires with the
@@ -108,6 +122,14 @@ class StopSchedule {
     void keep_due(double t_now, const std::vector<Stop> &due, std::set<int> slots,
                   std::set<int> triggers, const Host &host);
 
+    // The stops of `triggers` that change: by time, those they are to have there (place_timers).
+    using Changes = std::map<double, std::vector<HeldEventStop>>;
+    std::optional<Changes> changes(const std::vector<int> &triggers,
+                                   const std::vector<TimerStop> &placed,
+                                   const HeldPlan &plan) const;
+    // Whether every stop closer to `t` than kHeldTimerApart is of `triggers` alone.
+    bool theirs_alone(double t, const std::vector<int> &triggers) const;
+
     // Lists the crossings of `in` at `t` in crossings_, or takes them out.
     void list(double t, const HeldInstant *in, bool listed);
 
@@ -119,6 +141,9 @@ class StopSchedule {
     // When each switch and trigger crosses, from the run's first replan on. Their keys are those of
     // taken_.
     std::optional<std::map<int, std::set<double>>> crossings_;
+
+    // Where the run has placed timers itself since the last replan.
+    std::set<double> placed_at_;
 
     double start_over_; // HeldPlan::start_over
     std::vector<HeldEventStop> read_;

@@ -95,6 +95,8 @@ class CvodeSimulator::Impl::HeldStepScreen {
     double t_at(int p) const { return t_pts_[static_cast<std::size_t>(p)]; }
 
     void sample();
+    bool take_polynomials();
+    void eval_on_polynomials(double t);
     void screen_slot(int j, bool with_end);
     void parked_exit(int j);
     void from_the_wrong_side(int j, bool with_end);
@@ -116,6 +118,15 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // The time near_miss() last evaluated the model at, with the state there still in dky_.
     double evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     NVectorGuard dky_;
+    // CVODES' polynomials on the last step, of the species the functions read alone: their
+    // coefficients about the step's end t_end_, a species' together and the highest power
+    // first. sample() reads every one of them at kHeldScreenPoints points, and CVodeGetDky
+    // works out every species of the model at each.
+    std::vector<NVectorGuard> derivatives_;
+    std::vector<double> coefficients_;
+    std::vector<double> x_read_;
+    int order_ = 0;
+    sunrealtype t_end_ = 0.0;
     std::vector<double> g_start_;
     std::vector<double> g_end_;
     std::vector<double> g_tmp_;

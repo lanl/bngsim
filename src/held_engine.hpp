@@ -50,6 +50,17 @@ inline constexpr double kHeldRestBand = 4.0;
 // (contract D15); columns unaffected by the order still return.
 inline constexpr double kHeldOrderBand = 50.0;
 
+// How far from the fire, from the run's end and from every other stop a trigger the run places
+// itself has to cross (HeldTimer, #2477), as a part of the larger of the two times and of 1: well
+// past the 64 ulps of one instant, inside which what turns first is the plan's to tell.
+inline constexpr double kHeldTimerApart = 1e-12;
+
+// One stop of a trigger the run places itself (Host::timer_stops).
+struct TimerStop {
+    double t = 0.0;
+    HeldEventStop stop;
+};
+
 // Result of evaluating a rooted event trigger's implicit crossing speed τ
 // (contract G5, sensitivity-terms.md §3, issue #2056).
 struct HeldEventRootTau {
@@ -313,10 +324,16 @@ class Host {
     virtual bool event_moves_schedule(int ei) const = 0;
 
     // G2 / G7 steps 4 & 7: re-evaluates the crossing schedule after moved events
-    // fire at `t_now`.
+    // fire at `t_now`. `placed`: as HeldRescheduleFn's.
     virtual HeldRescheduleResult reschedule(double t_now, double t_end, const double *x,
                                             const double *s, const std::vector<int> &fired_events,
-                                            bool with_future) = 0;
+                                            bool with_future, const std::vector<int> &placed) = 0;
+
+    // Adds to `stops` those of `triggers` in (t_now, t_end] from the state `x`, as the plan places
+    // them (HeldTimer). False where that is the plan's to work out: one of them is no timer, or it
+    // crosses too close to the start, to the end or to another crossing of its own.
+    virtual bool timer_stops(double t_now, double t_end, const double *x,
+                             const std::vector<int> &triggers, std::vector<TimerStop> &stops) = 0;
 
     // Updates CVODES root directions for event roots after trigger_was_true changes.
     virtual void sync_event_roots() = 0;
