@@ -13,6 +13,7 @@
 #include "integrator.hpp"
 
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace bngsim::held {
@@ -105,6 +106,9 @@ class Loop {
     // Plans the stops after `t` again, where events moved them; `s` are the columns after the
     // events, null in a plain run. Whether it moved a slot.
     bool replan_after(double t, const std::vector<int> &moved_events, const double *s);
+    // Has `to` take the stops of the triggers those events moved from the run itself, where it can
+    // place them all (HeldTimer, #2477).
+    bool place_timers(double t, const std::vector<int> &moved_events, StopSchedule &to);
     // Checks the right-hand side on the branches just set, the columns' with it where the
     // integrator gives theirs, before the integrator is handed them (D8); `lim`, the flows by
     // their one-sided limit, in place of the right-hand side.
@@ -122,6 +126,8 @@ class Loop {
     const bool has_roots;
     const bool has_events;
     StopSchedule sched;
+    bool may_place_timers = false;   // HeldRescheduleResult::may_place_timers of the last replan
+    std::set<int> placed_since;      // the events place_timers() has served since
     AsWritten as_written;
     std::vector<double> f;
     std::vector<double> fs;

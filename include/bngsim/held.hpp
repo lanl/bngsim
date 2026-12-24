@@ -172,7 +172,6 @@ struct HeldRoot {
     std::vector<int> reads_slots;
     bool reads_state = true;     // false for D11 (a) root_on_t time switches
     bool has_jump = true;        // whether any slot on this surface jumps the RHS
-    bool reads_functions = true; // whether residual_expr reads any model function
     bool grad_complete = true;   // false when symbolic gx/gt needs FD fallback (e.g. rateOf)
     bool gp_complete = true;     // false when symbolic gp needs FD fallback
 };
@@ -210,7 +209,6 @@ struct HeldEventRoot {
     std::vector<HeldParamPartial> gp; // sparse ∂g/∂p for sensitivity columns
     bool has_residual = false; // true => root on residual_expr; false => trigger ? +0.5 : -0.5
     bool reads_state = true;   // false for D11 (a) root_on_t event triggers
-    bool reads_functions = true;
     bool grad_complete = true;
     bool gp_complete = true;
     bool is_equality = false; // true for g == 0 state event trigger
@@ -225,6 +223,17 @@ struct HeldEventMeta {
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
     std::vector<int> moved_triggers; // events whose triggers' scheduled crossings its firing moves
+};
+
+// An event's trigger whose stops the run can place itself after a fire that moves them (issue
+// #2477): `time - last > period`, where the event sets `last = time`. It reads the time,
+// parameters, and values that only events set. Each of its comparisons crosses once, at a time
+// that is a formula of those (bngsim._held_timers finds them).
+struct HeldTimer {
+    int event_idx = -1;
+    std::string trigger;            // 1 where it holds, and 0 elsewhere
+    std::vector<std::string> times; // when each comparison crosses
+    std::vector<bool> strict;       // whether that comparison is strict
 };
 
 // Result of re-evaluating the crossing schedule after an event moves clocks,
@@ -246,12 +255,17 @@ struct HeldRescheduleResult {
     // side before t_now (`time > T` after an event sets T = time), where
     // immediate_flips gives the side after it (HeldInstant::row_flips).
     std::vector<HeldFlip> row_flips;
+    // Whether the run may place the plan's timers itself at the fires after this one (HeldTimer).
+    bool may_place_timers = false;
 };
 
+// `placed`: the events after whose fires the run has placed the timers itself, since the last
+// call with a future.
 using HeldRescheduleFn = std::function<HeldRescheduleResult(
     double /*t_now*/, double /*t_end*/, const std::vector<double> & /*state*/,
     const std::vector<double> & /*sensitivities_or_empty*/,
-    const std::vector<int> & /*fired_events*/, bool /*with_future*/)>;
+    const std::vector<int> & /*fired_events*/, bool /*with_future*/,
+    const std::vector<int> & /*placed*/)>;
 
 // A held run's plan: every slot's value just after the start, the instants in
 // (t_start, t_end] in ascending order, the stops at smooth narrow pulses
@@ -288,6 +302,10 @@ struct HeldPlan {
     // rescheduling callback (issue #2056).
     std::vector<HeldEventRoot> event_roots;
     std::vector<HeldEventMeta> event_meta;
+    // The triggers the run can place itself, by event. With `check_timers` it has the replan
+    // worked out all the same, and compares the two.
+    std::vector<HeldTimer> timers;
+    bool check_timers = false;
     HeldRescheduleFn reschedule_fn;
 };
 

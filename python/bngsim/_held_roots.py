@@ -60,9 +60,9 @@ from ._expr_tree import (
 )
 from ._switch_table import _RATE_OF_PREFIX, ModelText
 
-#: A partial by a parameter: its text, or ``None`` where it is 0 or not known; whether it is
-#: exact; and whether it calls a function.
-Partial = tuple["str | None", bool, bool]
+#: A partial by a parameter: its text, or ``None`` where it is 0 or not known; and whether it is
+#: exact.
+Partial = tuple["str | None", bool]
 
 
 @dataclass(frozen=True)
@@ -134,14 +134,14 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         refusals=refusals,
         flow_scales=_flow_scales(names, watched) if watched else (),
         rooted_slots=frozenset(rooted),
-        root_partial=_ByParameter([s.node for s in surfaces], names, partials),
+        root_partial=_ByParameter([s.node for s in surfaces], partials),
         event_roots=tuple(events.roots),
         event_meta=tuple(events.meta),
         switch_to_events=events.of_switch,
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
         event_root_partial=(
-            _ByParameter(events.residuals, names, partials) if events.roots else None
+            _ByParameter(events.residuals, partials) if events.roots else None
         ),
     )
 
@@ -158,7 +158,6 @@ _PLAIN = {
         "reads_slots",
         "reads_state",
         "has_jump",
-        "reads_functions",
         "grad_complete",
     ),
     HeldEventRoot: (
@@ -169,7 +168,6 @@ _PLAIN = {
         "has_residual",
         "has_steps",
         "reads_state",
-        "reads_functions",
         "grad_complete",
         "is_equality",
     ),
@@ -191,13 +189,12 @@ def _with_partials(roots, columns: Sequence[str], partial_of) -> list:
         gp = []
         own.gp_complete = getattr(root, "has_residual", True)
         for j, param in enumerate(columns if own.gp_complete else ()):
-            text, exact, calls_function = partial_of(i, param)
+            text, exact = partial_of(i, param)
             if not exact:
                 own.gp_complete = False
                 break
             if text is not None:
                 gp.append(HeldParamPartial(j, text))
-                own.reads_functions |= calls_function
         own.gp = gp if own.gp_complete else []
     return out
 
@@ -409,9 +406,6 @@ class _Names:
         """Whether ``node`` reads the time, itself or through a name."""
         return _contains_time(node) or any(self._on_time(name) for name in _names_in(node))
 
-    def calls_functions(self, nodes: Iterable[Node]) -> bool:
-        return any(_names_in(node) & self.bodies.keys() for node in nodes)
-
     def external(self, name: str) -> bool:
         """Whether ``name`` is neither a parameter nor a function: it stands for the state, or
         for something of the solver's (SBML's ``rateOf``)."""
@@ -426,9 +420,6 @@ class Gradient(NamedTuple):
 
     by_species: dict[int, Node]
     by_time: Node
-
-    def terms(self) -> list[Node]:
-        return [self.by_time, *self.by_species.values()]
 
 
 class _Partials:
@@ -550,9 +541,8 @@ class _ByParameter:
     """The partials of ``nodes`` by the parameters, each worked out where a run first asks for it.
     A node of ``None`` has none."""
 
-    def __init__(self, nodes: Sequence[Node | None], names: _Names, partials: _Partials) -> None:
+    def __init__(self, nodes: Sequence[Node | None], partials: _Partials) -> None:
         self._nodes = nodes
-        self._names = names
         self._partials = partials
         self._known: dict[tuple[int, str], Partial] = {}
 
@@ -565,10 +555,10 @@ class _ByParameter:
     def _work_out(self, node: Node | None, param: str) -> Partial:
         partial = None if node is None else self._partials.by_parameter(node, param)
         if partial is None:
-            return None, False, False
+            return None, False
         if _is_num(partial, 0.0):
-            return None, True, False
-        return to_exprtk(partial), True, self._names.calls_functions([partial])
+            return None, True
+        return to_exprtk(partial), True
 
 
 # ── Surfaces ─────────────────────────────────────────────────────────────
@@ -633,7 +623,6 @@ class _Surface:
     knots: list[float]
     gradient: Gradient | None
     reads_state: bool
-    reads_functions: bool
     has_jump: bool = False
     slots: list = field(default_factory=list)
 
@@ -684,7 +673,7 @@ def _surfaces(
                 probes[k] = (bool(s.in_rhs), _probe(s, residual, held, names))
                 continue
         surface, sign = _surface_of(found, s, residual, gradient, external, names, partials)
-        _add_slot(surface, k, s, residual, sign, names)
+        _add_slot(surface, k, s, residual, sign)
     return list(found.values()), probes
 
 
@@ -703,7 +692,6 @@ def _surface_of(
     if key not in found:
         if sign == -1 and gradient is not None:
             gradient = partials.gradient(node)
-        terms = [node] if gradient is None else [node, *gradient.terms()]
         found[key] = _Surface(
             node=node,
             text=text,
@@ -711,15 +699,11 @@ def _surface_of(
             knots=knots,
             gradient=gradient,
             reads_state=external or bool(gradient and gradient.by_species),
-            reads_functions=external or names.calls_functions(terms),
         )
     return found[key], sign
 
 
-def _add_slot(surface: _Surface, k: int, s, residual, sign: int, names: _Names) -> None:
-    scale = _round_scale(s, residual)
-    if scale and isinstance(residual, Arith) and names.calls_functions([residual.right]):
-        surface.reads_functions = True
+def _add_slot(surface: _Surface, k: int, s, residual, sign: int) -> None:
     jumps = s.kind == "jump"
     surface.has_jump = surface.has_jump or jumps
     slot = HeldRootSlot()
@@ -730,7 +714,7 @@ def _add_slot(surface: _Surface, k: int, s, residual, sign: int, names: _Names) 
     slot.sign = sign
     slot.surface_kind, slot.holds = _kind_and_side(s)
     slot.is_rint = s.construct == "rint"
-    slot.roundn_scale_expr = scale
+    slot.roundn_scale_expr = _round_scale(s, residual)
     slot.knots = list(surface.knots)
     surface.slots.append(slot)
 
@@ -782,7 +766,6 @@ def _roots(surfaces: list[_Surface], reads: _SlotReads) -> tuple:
         root.knots = s.knots
         root.reads_state = s.reads_state
         root.has_jump = s.has_jump
-        root.reads_functions = s.reads_functions
         root.grad_complete = s.gradient is not None
         for rs in s.slots:
             rs.affects = sorted(reads.moves.get(rs.slot, ()))
@@ -1084,7 +1067,6 @@ class _Events:
         root.is_equality = False
         root.has_residual = residual is not None
         root.has_steps = any(s.kind == "jump" and s.path for s in switches)
-        root.reads_functions = True
         root.grad_complete = False
         if residual is None:
             root.gp_complete = False
@@ -1098,21 +1080,8 @@ class _Events:
                 root.gx = [
                     HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())
                 ]
-            root.reads_functions = self._calls_functions(residual, gradient)
         self.roots.append(root)
         self.residuals.append(residual)
-
-    def _calls_functions(self, residual: Node, gradient: Gradient | None) -> bool:
-        names = self._names
-        followed = names.followed(residual)
-        if followed & names.bodies.keys():
-            return True
-        if any(
-            names.external(n) and n not in names.observables and n not in names.species
-            for n in followed
-        ):
-            return True
-        return gradient is not None and names.calls_functions(gradient.terms())
 
     def _moves(self, ei: int, switches, is_found: bool):
         """What event ``ei`` moves of the schedule."""

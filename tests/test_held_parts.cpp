@@ -141,7 +141,12 @@ class SlotsHost : public Host {
     }
     bool event_moves_schedule(int) const override { not_asked(); }
     HeldRescheduleResult reschedule(double, double, const double *, const double *,
-                                    const std::vector<int> &, bool) override {
+                                    const std::vector<int> &, bool,
+                                    const std::vector<int> &) override {
+        not_asked();
+    }
+    bool timer_stops(double, double, const double *, const std::vector<int> &,
+                     std::vector<TimerStop> &) override {
         not_asked();
     }
     void sync_event_roots() override { not_asked(); }

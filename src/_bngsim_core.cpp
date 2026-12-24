@@ -4150,7 +4150,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("reads_slots", &bngsim::HeldRoot::reads_slots)
         .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
         .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
-        .def_readwrite("reads_functions", &bngsim::HeldRoot::reads_functions)
         .def_readwrite("grad_complete", &bngsim::HeldRoot::grad_complete)
         .def_readwrite("gp_complete", &bngsim::HeldRoot::gp_complete);
     py::class_<bngsim::HeldDependent>(m, "HeldDependent")
@@ -4182,7 +4181,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("has_residual", &bngsim::HeldEventRoot::has_residual)
         .def_readwrite("has_steps", &bngsim::HeldEventRoot::has_steps)
         .def_readwrite("reads_state", &bngsim::HeldEventRoot::reads_state)
-        .def_readwrite("reads_functions", &bngsim::HeldEventRoot::reads_functions)
         .def_readwrite("grad_complete", &bngsim::HeldEventRoot::grad_complete)
         .def_readwrite("gp_complete", &bngsim::HeldEventRoot::gp_complete)
         .def_readwrite("is_equality", &bngsim::HeldEventRoot::is_equality);
@@ -4193,6 +4191,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots)
         .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks)
         .def_readwrite("moved_triggers", &bngsim::HeldEventMeta::moved_triggers);
+    py::class_<bngsim::HeldTimer>(m, "HeldTimer")
+        .def(py::init([](int event_idx, std::string trigger, std::vector<std::string> times,
+                         std::vector<bool> strict) {
+                 return bngsim::HeldTimer{event_idx, std::move(trigger), std::move(times),
+                                          std::move(strict)};
+             }),
+             py::arg("event_idx"), py::arg("trigger"), py::arg("times"), py::arg("strict"))
+        .def_readonly("event_idx", &bngsim::HeldTimer::event_idx)
+        .def_readonly("trigger", &bngsim::HeldTimer::trigger)
+        .def_readonly("times", &bngsim::HeldTimer::times)
+        .def_readonly("strict", &bngsim::HeldTimer::strict);
     py::class_<bngsim::HeldRescheduleResult>(m, "HeldRescheduleResult")
         .def(py::init<>())
         .def_readwrite("immediate_flips", &bngsim::HeldRescheduleResult::immediate_flips)
@@ -4201,7 +4210,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("instants", &bngsim::HeldRescheduleResult::instants)
         .def_readwrite("clocks", &bngsim::HeldRescheduleResult::clocks)
         .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
-        .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops);
+        .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops)
+        .def_readwrite("may_place_timers", &bngsim::HeldRescheduleResult::may_place_timers);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
@@ -4217,7 +4227,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("refusals", &bngsim::HeldPlan::refusals)
         .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales)
         .def_readwrite("event_roots", &bngsim::HeldPlan::event_roots)
-        .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta);
+        .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta)
+        .def_readwrite("timers", &bngsim::HeldPlan::timers)
+        .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers);
 
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),
@@ -4253,11 +4265,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
                     local_plan.reschedule_fn =
                         [cb_ptr](double t_now, double t_end, const std::vector<double> &state,
                                  const std::vector<double> &sens,
-                                 const std::vector<int> &fired_events,
-                                 bool with_future) -> bngsim::HeldRescheduleResult {
+                                 const std::vector<int> &fired_events, bool with_future,
+                                 const std::vector<int> &placed) -> bngsim::HeldRescheduleResult {
                         py::gil_scoped_acquire acquire;
                         py::object ret = py::reinterpret_borrow<py::object>(cb_ptr)(
-                            t_now, t_end, state, sens, fired_events, with_future);
+                            t_now, t_end, state, sens, fired_events, with_future, placed);
                         return ret.cast<bngsim::HeldRescheduleResult>();
                     };
                     py::gil_scoped_release release;

@@ -345,7 +345,9 @@ class Planner:
     with the kept ones at the instants they change, and hands the run's
     changed instants back in ``focus.result`` rather than in the plan. ``moving``:
     :func:`moving_clocks` at the start, where the caller has it. ``turned``: the slots the
-    last run turned at a crossing this one has again, and the time that is over by."""
+    last run turned at a crossing this one has again, and the time that is over by.
+    ``passed``: the crossings a kept plan passed over (:meth:`_passed_over`), for the full plan
+    it is checked against: that one can start between two of them, and see the second alone."""
 
     def __init__(
         self,
@@ -365,6 +367,7 @@ class Planner:
         focus=None,
         moving: list[tuple[int, float]] | None = None,
         turned: Mapping[int, float] | None = None,
+        passed: frozenset[tuple[int, float]] = frozenset(),
     ) -> None:
         self.eng = eng
         self.t_start, self.t_end, self.y, self.check = t_start, t_end, y, check
@@ -373,6 +376,7 @@ class Planner:
         self.at_run_start, self.from_replan = at_run_start, from_replan
         self.held_now, self.unwritten = held_now, unwritten
         self.standing, self.focus, self.turned = standing, focus, turned
+        self.passed = passed
         self.n_events: int = eng._n_events
         live = eng.held._live
         if moving is None:
@@ -499,7 +503,7 @@ class Planner:
         rooted, table = eng._tables.rooted_slots, eng.held.table
         slots = self.slots = [NO_SLOT_CROSSINGS] * len(eng.slots)
         lines = self.lines = [NO_LINE_CROSSINGS] * len(eng._lines.probes)
-        passed = self._passed_over(crossings) if lines else ()
+        passed = self._passed_over(crossings) | self.passed if lines else ()
         if not all(eng._lines.scheduled):
             self._note_rounding(crossings)
         for c in crossings:
@@ -525,6 +529,8 @@ class Planner:
         if self.turned:
             self._drop_turned(self.turned)
         if self.focus is not None:
+            if self.focus.kept.checking:
+                self.focus.passed_over(passed)
             self.focus.collected(slots, lines)
 
     def _drop_turned(self, turned: Mapping[int, float]) -> None:

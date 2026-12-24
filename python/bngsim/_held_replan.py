@@ -145,6 +145,8 @@ class KeptPlan:
     standing: frozenset[int]
     crossing_slots: frozenset[int]
     n_lines: int
+    # No slot crosses after this and keeps its value there (:mod:`bngsim._held_timers`).
+    keeps_value_at: float
 
     def __init__(self) -> None:
         self.key: tuple | None = None
@@ -153,6 +155,8 @@ class KeptPlan:
         self.checked = 0
         #: The instants the run has after the last replan, by time: kept only to check them.
         self.instants: dict[float, Any] = {}
+        #: The crossings it passes over, by line and time: kept only to check it.
+        self.passed: frozenset[tuple[int, float]] = frozenset()
         self.learned = False
 
     def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, moving, standing):
@@ -356,6 +360,11 @@ class KeptPlan:
             if not c:
                 changed.symmetric_difference_update((t,))
 
+    def note_kept_values(self, times) -> None:
+        """Has :attr:`keeps_value_at` take in the crossings at ``times``, just worked out."""
+        still = [t for t in times if t in self.slot_cross and t not in self.flips]
+        self.keeps_value_at = max(self.keeps_value_at, *still, -_INF)
+
     # ── The run's instants ──────────────────────────────────────────────────
 
     def handed(self, t_now: float, plan: _Focus) -> None:
@@ -401,6 +410,8 @@ class _Focus:
     #: The slots and lines worked out; ``None`` for all.
     slots: set[int] | None = None
     lines: set[int] | None = None
+    #: The lines a fire moved.
+    r_lines: set[int]
 
     def __init__(self, kept: KeptPlan, eng, t_now: float) -> None:
         self.kept = kept
@@ -414,6 +425,12 @@ class _Focus:
         #: one, and have none now.
         self.result: list = []
         self.gone: list[float] = []
+
+    def passed_over(self, passed) -> None:
+        """Takes the crossings of the lines worked out in full that the plan passes over."""
+        lines = None if self.full else self.r_lines
+        kept = (e for e in self.kept.passed if lines is not None and e[0] not in lines)
+        self.kept.passed = frozenset([*kept, *passed])
 
     def done(self, all_times, instants) -> None:
         """Takes the instants the plan has worked out, at ``all_times``."""
@@ -453,6 +470,8 @@ class _Capture(_Focus):
     def done(self, all_times, instants) -> None:
         super().done(all_times, instants)
         self.kept.key = self.key
+        self.kept.keeps_value_at = -_INF
+        self.kept.note_kept_values(self.kept.slot_cross)
 
 
 class _Update(_Focus):
@@ -598,6 +617,10 @@ class _Update(_Focus):
     def done(self, all_times, instants) -> None:
         self.gone = sorted(self.touched.difference(all_times))
         super().done(all_times, instants)
+        kp = self.kept
+        kp.note_kept_values(self.touched)
+        for k in self.r_slots:
+            kp.note_kept_values(kp.slots[k].times)
 
 
 # ── Check mode ──────────────────────────────────────────────────────────────
