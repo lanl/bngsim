@@ -183,18 +183,21 @@ and manage the compiled-code cache (`bngsim-cache`).
 ## Benchmarks & validation
 
 [bngsim-benchmarks](https://github.com/lanl/bngsim-benchmarks) checks BNGsim's
-answers against other simulators and times each one. Its
-[published results](https://github.com/lanl/bngsim-benchmarks/tree/main/published)
-cover:
+answers against other simulators and times each one. For
+[BNGsim 0.21.0](https://github.com/lanl/bngsim-benchmarks/blob/cf9e089/published/README.md):
 
-- correctness and timing on test suites of 10 published models, one suite for each
-  BNGsim feature (ODE, SSA, PSA, steady state, sensitivities, network-free) and
-  input format (BNGL, SBML, Antimony);
-- sweeps over large model collections: BNGsim vs libRoadRunner and BNGsim vs AMICI
-  (with sensitivities) on SBML from BioModels and on SBML converted from BioNetGen
-  networks, and RuleMonkey vs NFsim.
+- **Correctness:** BNGsim was correct in all 185 tests on 13 suites of 10
+  published models. Where simulators disagreed, a third simulator or a
+  [documented review](https://github.com/lanl/bngsim-benchmarks/blob/cf9e089/published/attributions.yaml) decided which was wrong.
+- **ODE speed, model already loaded:** the median speedup over BioNetGen's
+  `run_network`, which starts a new process for every run, was 11× on BNGL models.
+  Over 938 BioModels, BNGsim and libRoadRunner were about equally fast (1.1×).
+- **Where BNGsim is slower:** a single run of a small model, because BNGsim
+  compiles the model first, and steady states of BNGL models against
+  libRoadRunner, which gave a wrong answer on 4 of the 10.
 
-Each result names the BNGsim version it was measured on.
+The [latest results](https://github.com/lanl/bngsim-benchmarks/tree/main/published)
+cover every feature, input format and simulator, and may be for a newer release.
 
 ## Contributing
 
