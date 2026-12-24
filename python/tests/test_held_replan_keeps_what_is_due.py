@@ -95,6 +95,26 @@ def test_what_waits_for_the_other_counter_happens_once(d, effect):
     assert not wrong
 
 
+@pytest.mark.parametrize("d", ["time >= at_time", "time > at_time"])
+def test_an_event_taken_a_rounding_error_early_does_not_happen_again(d):
+    """E's trigger can turn where D fires, off a counter a rounding error past ``th``, just before
+    the schedule has S reach it. The run stops there for the rate of R3, and does not set the
+    trigger back. The counts leak away at 1e-12, so they are no counters and no event moves the
+    schedule."""
+    more = (
+        "R3: -> Z; piecewise(1, S > th, 0)\nE: at (S > th): B = B + 1\n"
+        "L1: B -> ; 1e-12*B\nL2: D_fires -> ; 1e-12*D_fires\n"
+    )
+    wrong = {}
+    for counter in _COUNTERS:
+        for n in _BESIDE:
+            res = _run(_model(d, more, "X = 2"), counter, n, [0.0, _turns(counter) + 1])
+            got = [res.species[name][-1] for name in ("Z", "B", "D_fires")]
+            if not np.allclose(got, 1.0, atol=1e-8):
+                wrong[counter, n] = got
+    assert not wrong
+
+
 @pytest.mark.parametrize("law", ["S > th", "S >= th"])
 @pytest.mark.parametrize("d", ["time >= at_time", "time > at_time"])
 def test_a_switch_kept_keeps_its_derivatives(d, law):

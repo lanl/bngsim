@@ -143,6 +143,7 @@ class HeldEventStop:
     fires_after: bool
     moved_from_crossing: bool
     reads_state: bool
+    stays: bool
     strict: bool
     touch: bool
     @typing.overload

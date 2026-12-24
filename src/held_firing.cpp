@@ -134,6 +134,8 @@ bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
                                                    : stop.fires_after || triggers_.read(ei, t_);
     if (triggers_.reads_a_moving_species(ei))
         triggers_.note_rates_at_crossing(ei, residuals_.flows());
+    if (stop.stays)
+        return triggers_.holds(ei); // true where a clock a rounding error past it turned it already
     if (stop.fires_after)
         triggers_.rise_by_rounding(ei, t_);
     return stop.fires_after;

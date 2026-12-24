@@ -946,6 +946,7 @@ class Planner:
                 # crossing is the one it has just taken, seen again from a clock a
                 # rounding short of it, where the run keeps it true; held false there,
                 # it would rise again a double later and fire twice.
+                at_stop.stays = True
                 self.entries.held.append((t, at_stop))
             later = make(ei, False, False, False, after, tau, moved_from_crossing=after)
             self._stop_after(line, j, later)

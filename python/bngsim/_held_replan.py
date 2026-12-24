@@ -628,6 +628,7 @@ def _stop(s) -> tuple:
         bool(s.fires_after),
         tuple(map(_bits, s.tau)),
         bool(s.moved_from_crossing),
+        bool(s.stays),
     )
 
 
