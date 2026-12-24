@@ -712,7 +712,7 @@ off the bug's row or grid, unless the note says why none can.
 | `parked_zero_window` | #1798 | `if(Bobs<=0&&Bobs>=0, kb, 0)` on a state parked at 0 loses the exit time's columns |
 | `event_row_short` | #1799 | on #765's model, a sensitivity run records the row at 3e-11 from 2.95e-11 |
 | `cube_switch` | #1989 | both engines take `Aobs^3 > c` 7e-13 of A late (compiled, it was never taken at 5 of its 13 thresholds until #1802 was fixed) |
-| `event_trigger_step` | #1804 | a trigger that steps at its own fire instant: dB/dT0 = -(T0+1)/T0 for -1 |
+| `event_trigger_step` | #1804, fixed | a trigger that steps at its own fire instant: dB/dT0 was -(T0+1)/T0 for -1. Its points now pass |
 | `periodic_window` | #1805 | refused for every parameter, though no parameter moves the window |
 | `counter_onset_sbml` | #1807 | the SBML loader's extra root breaks a counter-clock pulse's onset column |
 | `late_switch` | #1836 | a switch late in a long run, where the doubles are coarse |

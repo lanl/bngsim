@@ -106,7 +106,10 @@ unbounded, so the run is refused.
 
 - `τ` for a time trigger: `compute_event_time_sens` (`_switch_sensitivity.py`),
   plumbed by `Simulator._apply_event_time_sens`. For a state trigger:
-  `residual_dtstar` (`cvode_simulator.cpp`).
+  `state_trigger_dtstar` (`cvode_simulator.cpp`), by differences of `g`. Where `g`
+  steps or is flat at the crossing (`floor(X + 2*Y) >= 3`), it has no gradient
+  there, and `stepping_trigger_dtstar` looks for the crossing again with the state
+  and the parameter moved along each column (#1804).
 - The jump: `apply_event_sensitivity_jump`, which reads `s⁻` through
   `capture_event_sens`.
 - Oracle: `event-fixed-time`, `event-time-trigger`, `event-state-trigger`,

@@ -373,7 +373,7 @@ rtol 1e-6 (#2056).
 `residual_diff`, `residual_product`, `residual_sum` (#2008 on the sum of five
 species) and `residual_feedback`, `coincident_state` (#2005, flips), `cube_switch`
 and `slow_threshold_run` (#1989), `late_switch` (#1836: late in a long run, where
-the doubles are coarse), `event_state_reset`, `event_trigger_step` (#1804) and
+the doubles are coarse), `event_state_reset`, `event_trigger_step` and
 `event_cross_switch`; `floor_state` and `mod_state`, a `floor` and a `%` of a
 decaying state, a surface per integer (their plain runs are right; their columns
 are refused as unsupported, #2055); `band_window`, `band_window_sbml` and
@@ -437,12 +437,13 @@ exists, grazing or not.
 A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
 or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
 any other, that of the step or corner that turned it, though its own gradient at
-the crossing does not show it. For such an event trigger the held engine finds
-a column's `τ` by moving the state and the parameter along that column, both ways,
-and looking for the turn again (`src/held_turn_search.cpp`). Where the two
+the crossing does not show it. For such an event trigger both
+engines find a column's `τ` by moving the state and the parameter along that
+column, both ways, and looking for the turn again (`src/held_turn_search.cpp`). Where the two
 one-sided changes differ, the time has no derivative in that column, and the
-column is refused (D12). A crossing at the same instant whose `τ` comes from its
-gradient, and agrees to `kTurnSpeedTol`, gives its own `τ` to both.
+column is refused (D12). In the held engine a crossing at the same instant whose
+`τ` comes from its gradient, and agrees to `kTurnSpeedTol`, gives its own `τ` to
+both.
 
 **Today.** At a state switch, `τ` comes from central differences of the
 residual, each a step of 1e-6 of what it moves (`residual_flow`,
@@ -454,7 +455,9 @@ crossing jumps is judged for each reaction that reads it (#763, #917;
 continuous gets no jump, and the same δt restart. At a time or clock switch,
 `apply_switch_sensitivity_jump` reads `f⁻` and `f⁺` by nudging the clock 64 ulp,
 with `τ` from SymPy before the run. An event's jump is
-`apply_event_sensitivity_jump`.
+`apply_event_sensitivity_jump`, and its trigger's `τ` comes from the same
+differences where the trigger goes smoothly through its surface, and from the
+search above where it steps there or is flat (`state_trigger_dtstar`, #1804).
 
 **Checked by.** Every column point at a jump: `time_window`, `pulse_time`,
 `pulse_clock` (#1997, #2000), `step_time`, `step_clock`, `step_state`,
@@ -464,8 +467,8 @@ row on the crossing loses the jump, silently), `coupling_window`,
 `residual_sum`, `residual_feedback`, `coincident_sum` (#2003),
 `table_step_switch_time`, `clock_step_weak`, `clock_sawtooth_weak` and
 `clock_sawtooth_literal`, whose columns come back wrong (#1779), and the events' own jumps: `event_state_reset`,
-`event_cross_switch`, `event_clock_reset` and `event_trigger_step` (#1804's
-`dB/dT0 = -(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
+`event_cross_switch`, `event_clock_reset` and `event_trigger_step` (#1804,
+fixed: `dB/dT0` was `-(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
 `triangle_clock`, `coupling_triangle`, `clock_triangle_weak` (#1779),
 `min_state`, `abs_state` (#1999), `decay_bend` and `counter_onset_sbml`
 (#1807). Near a graze: `graze_near` (two crossings where |ġ| is 0.077, and the
@@ -1594,7 +1597,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `event_unlisted_value` | event | G2 | #1626 (3) |
 | `event_double_apart` | event | G7 | #1627 (4) |
 | `event_row_short` | event | G6 | #1799 (2) |
-| `event_trigger_step` | event | G3, G5, G6 | #1804 (4) |
+| `event_trigger_step` | event | G3, G5, G6 | none (#1804's 4 until it was fixed) |
 | `event_state_reset` | event | G3, G5, G10 | none |
 | `event_cross_switch` | event | G3, G5, G7 | none |
 | `event_clock_reset` | event | G2, G5, G6, G7 | #1799 (16), #1997 (21) |

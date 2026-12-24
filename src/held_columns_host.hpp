@@ -21,14 +21,23 @@
 
 namespace bngsim {
 
+// How far from where an event fired its trigger's turn may be found beside the solver's
+// error, of the time.
+inline constexpr double kSameTurn = 1e-9;
+
 class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
   public:
+    struct Tolerances {
+        double rtol;
+        double atol;
+        const std::vector<double> &atol_v;
+    };
     // `branches` are the values the slots hold. `names` are the columns, for the refusals.
     // `roots` may be null.
-    HeldColumnsHost(Impl &impl, const HeldSolver &solver, SensitivityState &sens,
+    HeldColumnsHost(Impl &impl, const Tolerances &tolerances, SensitivityState &sens,
                     const HeldPlan &plan, const std::vector<double> &branches,
                     std::vector<std::string> names, HeldRootRuntime *roots)
-        : impl_(impl), solver_(solver), sens_(sens), plan_(plan), branches_(branches),
+        : impl_(impl), solver_(tolerances), sens_(sens), plan_(plan), branches_(branches),
           names_(std::move(names)), roots_(roots), n_(impl.model.n_species()) {}
 
     const std::vector<std::string> &names() const { return names_; }
@@ -56,6 +65,11 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
                                                const std::vector<double> &f_before,
                                                const std::vector<double> &f_scale,
                                                const std::vector<std::size_t> &f_terms) override;
+    // The same for the default engine, which has no plan, at a trigger that steps where it
+    // turns (issue #1804): each column's shift of the time, looked for by moving the state and
+    // the parameter along it. Refuses the columns the time does not move smoothly with.
+    std::vector<double> stepping_event_tau(int event_idx, double t, double t_span, const double *x,
+                                           const double *s, const std::vector<double> &f_before);
     double event_jump_rel_tol() const override { return kEventJumpRelTol; }
     void build_event_fire_jacobian(double t, const held::HeldEventFireInfo &info,
                                    const std::vector<char> &assigned_before,
@@ -113,7 +127,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
                           double reach, const double *x) const;
 
     Impl &impl_;
-    const HeldSolver solver_;
+    const Tolerances solver_;
     SensitivityState &sens_;
     const HeldPlan &plan_;
     const std::vector<double> &branches_;

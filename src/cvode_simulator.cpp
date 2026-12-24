@@ -56,6 +56,7 @@
 #include "crossing_record.hpp"
 #include "cvode_impl.hpp"
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
+#include "held_columns_host.hpp"
 #include "held_engine.hpp"
 #include "integrator.hpp"
 #include "value_difference.hpp"
@@ -8821,7 +8822,7 @@ bool CvodeSimulator::Impl::state_trigger_dtstar(int event_idx0, double t_evt, in
                                                 const std::vector<double> &x_minus,
                                                 const std::vector<double> &f_minus,
                                                 const std::vector<std::vector<double>> &s_minus,
-                                                const SensitivityState &sens,
+                                                SensitivityState &sens,
                                                 std::vector<double> &tau_out) {
     if (sens.n_total == 0 || !model.event_trigger_is_state_dependent(event_idx0)) {
         return false;
@@ -8834,10 +8835,60 @@ bool CvodeSimulator::Impl::state_trigger_dtstar(int event_idx0, double t_evt, in
         // than inventing one.
         return false;
     }
-    residual_dtstar(gidx, model.event_trigger_residual_species(event_idx0),
-                    "event '" + model.events()[event_idx0].id + "' crosses its trigger", t_evt, ns,
-                    x_minus, f_minus, s_minus, sens, tau_out);
+    // The differences are the residual's partials where it goes smoothly through
+    // its surface. `floor(X + 2*Y) >= 3` does not: it steps from 2 to 3 as it
+    // turns, and each difference is that step over its own width, a millionth of
+    // its species. The quotient then weighed X and Y by the widths, not by 1 and
+    // 2 (issue #1804). It is right where one species alone moves the trigger.
+    bool may_step = false;
+    model.expression_support(gidx, nullptr, nullptr, &may_step);
+    Crossed crossed;
+    std::vector<double> shift;
+    std::vector<double> size;
+    double scale = 0.0;
+    const double flow =
+        residual_shift(gidx, model.event_trigger_residual_species(event_idx0), t_evt, ns, x_minus,
+                       f_minus, s_minus, sens, shift, size, scale, may_step ? &crossed : nullptr);
+    if (may_step && !(crossed.by_one_species && scale > 0.0)) {
+        // A residual that is flat here, or off its surface by more than the time
+        // of the fire can be, has stepped over it just before.
+        const double off = std::fabs(model.evaluator().evaluate(gidx));
+        const double slack = kSameTurn * std::max(std::fabs(t_evt), run_span);
+        if (!crossed.straight || scale == 0.0 || !(off <= slack * std::fabs(flow))) {
+            tau_out =
+                stepping_trigger_dtstar(event_idx0, t_evt, ns, x_minus, f_minus, s_minus, sens);
+            return true;
+        }
+    }
+    divide_by_flow("event '" + model.events()[event_idx0].id + "' crosses its trigger", t_evt,
+                   shift, flow, scale, tau_out);
     return true;
+}
+
+// The held engine's search (held::TurnSearch), on a model with no plan of its own: the
+// trigger is read along the flow with the state and the parameter moved along a column, and
+// the time it turns at is bracketed.
+std::vector<double> CvodeSimulator::Impl::stepping_trigger_dtstar(
+    int event_idx0, double t_evt, int ns, const std::vector<double> &x_minus,
+    const std::vector<double> &f_minus, const std::vector<std::vector<double>> &s_minus,
+    SensitivityState &sens) {
+    std::vector<std::string> names;
+    for (int c = 0; c < sens.n_p; ++c) {
+        names.push_back(model.parameters()[sens.param_indices[c]].name);
+    }
+    for (int j : sens.ic_species_indices) {
+        names.push_back("the initial value of " + model.species()[j].name);
+    }
+    std::vector<double> columns;
+    for (const std::vector<double> &column : s_minus) {
+        columns.insert(columns.end(), column.begin(), column.begin() + ns);
+    }
+    const HeldPlan no_plan;
+    const std::vector<double> no_branches;
+    HeldColumnsHost host(*this, {run_rtol, run_atol, run_atol_vec}, sens, no_plan, no_branches,
+                         std::move(names), nullptr);
+    return host.stepping_event_tau(event_idx0, t_evt, run_span, x_minus.data(), columns.data(),
+                                   f_minus);
 }
 
 void sync_model(NetworkModel &model, double t, const double *x, int ns) {
@@ -9294,12 +9345,28 @@ void CvodeSimulator::Impl::confirm_orders(const TimeSpec &times, const SolverOpt
     }
 }
 
+// How far a residual is off a straight line over the step of a difference: `lo`,
+// `here` and `hi` are the residual at −h, at 0 and at +h, and `part` at
+// kTurnCheckFraction·h. The two halves of a difference that spans several stairs
+// of `floor(X)`, with X a count of ten million, can agree. The part of it does not.
+static double off_a_line(double lo, double here, double hi, double part) {
+    return std::max(std::fabs((hi - here) - (here - lo)),
+                    std::fabs((part - here) - held::kTurnCheckFraction * (hi - here)));
+}
+
 double CvodeSimulator::Impl::residual_flow(int gidx, const std::vector<int> &support, double t,
                                            int ns, const std::vector<double> &x,
                                            const std::vector<double> &f,
-                                           std::vector<double> &gx_out, double &scale_out) {
+                                           std::vector<double> &gx_out, double &scale_out,
+                                           std::vector<double> *bend_out) {
     auto &eval = model.evaluator();
     std::vector<double> xwork(x.begin(), x.end());
+    double g_here = 0.0;
+    if (bend_out != nullptr) {
+        sync_model_at(t, xwork.data(), ns);
+        g_here = eval.evaluate(gidx);
+        bend_out->assign(static_cast<std::size_t>(ns) + 1, 0.0);
+    }
 
     // ∂g/∂x, over the species that can move g.
     //
@@ -9340,6 +9407,15 @@ double CvodeSimulator::Impl::residual_flow(int gidx, const std::vector<int> &sup
             }
             h *= 100.0;
         }
+        if (bend_out != nullptr) {
+            xwork[j] = xj + held::kTurnCheckFraction * h;
+            sync_model_at(t, xwork.data(), ns);
+            const double bend = off_a_line(g_lo, g_here, g_hi, eval.evaluate(gidx));
+            // Rounding is a small part of a difference taken past it. A step is all of its own,
+            // however small it is beside the residual: 1 in a count of 1e14, say.
+            const bool rounding = bend <= lost && bend <= 0.5 * std::fabs(g_hi - g_lo);
+            (*bend_out)[static_cast<std::size_t>(j)] = rounding ? 0.0 : bend / (2.0 * h);
+        }
         xwork[j] = xj; // restore this component
         gx_out[j] = (g_hi - g_lo) / (2.0 * h);
     }
@@ -9351,6 +9427,10 @@ double CvodeSimulator::Impl::residual_flow(int gidx, const std::vector<int> &sup
     sync_model_at(t - h_t, xwork.data(), ns);
     const double g_t_lo = eval.evaluate(gidx);
     const double gt = (g_t_hi - g_t_lo) / (2.0 * h_t);
+    if (bend_out != nullptr) {
+        sync_model_at(t + held::kTurnCheckFraction * h_t, xwork.data(), ns);
+        bend_out->back() = off_a_line(g_t_lo, g_here, g_t_hi, eval.evaluate(gidx)) / (2.0 * h_t);
+    }
 
     // Back to (x, t), which is where the caller's remaining differences — and
     // the caller itself, once it is done — expect to find the model.
@@ -9372,7 +9452,8 @@ double CvodeSimulator::Impl::residual_shift(int gidx, const std::vector<int> &su
                                             const std::vector<std::vector<double>> &s_minus,
                                             const SensitivityState &sens,
                                             std::vector<double> &shift_out,
-                                            std::vector<double> &size_out, double &scale_out) {
+                                            std::vector<double> &size_out, double &scale_out,
+                                            Crossed *crossed_out) {
     const int n_sens = sens.n_total;
     const int n_sens_p = sens.n_p;
 
@@ -9396,12 +9477,16 @@ double CvodeSimulator::Impl::residual_shift(int gidx, const std::vector<int> &su
     // because it is read at the nominal parameter point, which is where the
     // caller's state already is.
     std::vector<double> gx;
+    std::vector<double> bend;
     double scale = 0.0;
-    const double flow = residual_flow(gidx, support, t_evt, ns, x_minus, f_minus, gx, scale);
+    const double flow = residual_flow(gidx, support, t_evt, ns, x_minus, f_minus, gx, scale,
+                                      crossed_out != nullptr ? &bend : nullptr);
+    const double g_here = crossed_out != nullptr ? eval.evaluate(gidx) : 0.0;
 
     // ∂g/∂p, per requested parameter column. A trigger that names no parameter
     // (`v > 30`) leaves this zero and pays only the differences.
     std::vector<double> gp(static_cast<std::size_t>(n_sens_p), 0.0);
+    std::vector<double> gp_bend(static_cast<std::size_t>(n_sens_p), 0.0);
     for (int c = 0; c < n_sens_p; ++c) {
         const int pidx = sens.param_indices[c];
         const double p0 = params[pidx].value;
@@ -9415,6 +9500,11 @@ double CvodeSimulator::Impl::residual_shift(int gidx, const std::vector<int> &su
         params[pidx].value = p0 - h;
         perturbed_sync(pidx, t_evt);
         const double g_lo = eval.evaluate(gidx);
+        if (crossed_out != nullptr) {
+            params[pidx].value = p0 + held::kTurnCheckFraction * h;
+            perturbed_sync(pidx, t_evt);
+            gp_bend[c] = off_a_line(g_lo, g_here, g_hi, eval.evaluate(gidx)) / (2.0 * h);
+        }
         params[pidx].value = p0;
         perturbed_sync(pidx, t_evt);
         gp[c] = (g_hi - g_lo) / (2.0 * h);
@@ -9439,6 +9529,39 @@ double CvodeSimulator::Impl::residual_shift(int gidx, const std::vector<int> &su
         size_out[static_cast<std::size_t>(c)] = size;
     }
     scale_out = scale;
+    if (crossed_out != nullptr) {
+        // What the bends leave each of them off by at the most, of its own terms.
+        auto good = [&](double own_bend, const std::vector<double> &along, double size) {
+            for (int j : support) {
+                own_bend += bend[static_cast<std::size_t>(j)] * std::fabs(along[j]);
+            }
+            return own_bend <= kAssignedSmoothRelTol * size;
+        };
+        crossed_out->straight = good(bend.back(), f_minus, scale);
+        for (int c = 0; c < n_sens && crossed_out->straight; ++c) {
+            crossed_out->straight = good(c < n_sens_p ? gp_bend[static_cast<std::size_t>(c)] : 0.0,
+                                         s_minus[c], size_out[static_cast<std::size_t>(c)]);
+        }
+
+        std::vector<int> movers;
+        for (int j : support) {
+            bool moves = f_minus[j] != 0.0;
+            for (int c = 0; c < n_sens && !moves; ++c) {
+                moves = s_minus[c][j] != 0.0;
+            }
+            if (moves) {
+                movers.push_back(j);
+            }
+        }
+        std::vector<int> read;
+        model.expression_support(gidx, nullptr, &read);
+        bool one = movers.size() == 1 && bend.back() == 0.0 &&
+                   flow == gx[movers.front()] * f_minus[movers.front()];
+        for (int c = 0; c < n_sens_p && one; ++c) {
+            one = std::find(read.begin(), read.end(), sens.param_indices[c]) == read.end();
+        }
+        crossed_out->by_one_species = one;
+    }
     return flow;
 }
 
@@ -9449,13 +9572,17 @@ void CvodeSimulator::Impl::residual_dtstar(int gidx, const std::vector<int> &sup
                                            const std::vector<std::vector<double>> &s_minus,
                                            const SensitivityState &sens,
                                            std::vector<double> &tau_out) {
-    const int n_sens = sens.n_total;
     std::vector<double> shift;
     std::vector<double> size;
     double scale = 0.0;
     const double flow = residual_shift(gidx, support, t_evt, ns, x_minus, f_minus, s_minus, sens,
                                        shift, size, scale);
+    divide_by_flow(subject, t_evt, shift, flow, scale, tau_out);
+}
 
+void CvodeSimulator::Impl::divide_by_flow(const std::string &subject, double t_evt,
+                                          const std::vector<double> &shift, double flow,
+                                          double scale, std::vector<double> &tau_out) {
     // What makes a crossing non-transversal is CANCELLATION: terms of some size
     // summing to ~0. `scale` is exactly Σ|terms|, so |flow| <= relfloor*scale is
     // that test, and it is the only test made here (issue #322).
@@ -9490,9 +9617,9 @@ void CvodeSimulator::Impl::residual_dtstar(int gidx, const std::vector<int> &sup
         throw SensitivityUnsupported(msg.str());
     }
 
-    tau_out.assign(static_cast<std::size_t>(n_sens), 0.0);
-    for (int c = 0; c < n_sens; ++c) {
-        tau_out[static_cast<std::size_t>(c)] = -shift[static_cast<std::size_t>(c)] / flow;
+    tau_out.assign(shift.size(), 0.0);
+    for (std::size_t c = 0; c < shift.size(); ++c) {
+        tau_out[c] = -shift[c] / flow;
     }
 }
 
@@ -9564,13 +9691,56 @@ void CvodeSimulator::Impl::apply_event_sensitivity_jump(
     std::vector<double> tau(static_cast<size_t>(n_sens), 0.0);
     bool tau_nonzero = false;
     int tau_event = -1; // which fired event `tau` belongs to (-1: none yet)
+    // Shifts are compared column by column, in the column's own units: a shift
+    // times the parameter is how far the time moves per unit relative change of
+    // it. One column's large shift says nothing about another's, and a
+    // finite-difference ∂t*/∂p of 1e-17 beside an exact 0 is no shift.
+    // Against the event's own time, not a time unit: an event at t = 1e-9
+    // moved by its own parameter moves by 1e-9 per unit relative change.
+    const double time_size = t_evt != 0.0 ? std::fabs(t_evt) : 1.0;
+    auto unit_of = [&](int c) {
+        const double value =
+            c < n_sens_p ? std::fabs(params[static_cast<size_t>(sens_param_indices[c])].value)
+                         : 0.0;
+        return value > 0.0 ? value : 1.0;
+    };
+    auto moves = [&](int c, double shift) {
+        return std::fabs(shift) * unit_of(c) > kEventShiftFloor * time_size;
+    };
+    auto same_shift = [&](int c, double a, double b) {
+        const double gap = std::fabs(a - b) * unit_of(c);
+        return gap <= kEventShiftFloor * time_size ||
+               std::fabs(a - b) <= kEventShiftRelTol * std::max(std::fabs(a), std::fabs(b));
+    };
     // Two events firing at the SAME instant whose crossing times move
     // differently. The assignments are applied as one simultaneous batch, so
     // there is no single t*(θ) to shift the flow along and the composition is
     // genuinely ambiguous. Refuse rather than pick one and return a plausible
     // number.
+    //
+    // A time looked for at a trigger that steps (stepping_trigger_dtstar) is
+    // good to about ten digits, so beside one the two may differ by that:
+    // `floor(X) >= 3` and `X >= 3` cross together whatever X does.
+    auto may_step = [&](int ei) {
+        const int gidx = model.event_trigger_residual_expr(ei);
+        bool steps = false;
+        if (gidx >= 0) {
+            model.expression_support(gidx, nullptr, nullptr, &steps);
+        }
+        return steps;
+    };
+    auto same_time = [&](int ei, const std::vector<double> &candidate) {
+        if (candidate == tau) {
+            return true;
+        }
+        bool same = may_step(ei) || may_step(tau_event);
+        for (int c = 0; c < n_sens && same; ++c) {
+            same = same_shift(c, candidate[static_cast<size_t>(c)], tau[static_cast<size_t>(c)]);
+        }
+        return same;
+    };
     auto adopt_tau = [&](int ei, const std::vector<double> &candidate) {
-        if (tau_event >= 0 && candidate != tau) {
+        if (tau_event >= 0 && !same_time(ei, candidate)) {
             throw SensitivityRefusedForParameters(
                 "Forward sensitivity: events '" + events_outer[tau_event].id + "' and '" +
                 events_outer[ei].id + "' fire at the same instant t=" + std::to_string(t_evt) +
@@ -9954,27 +10124,6 @@ void CvodeSimulator::Impl::apply_event_sensitivity_jump(
             "' where the order of the two is confirmed, and the fire cannot be named to "
             "confirm it. Drop sensitivities for this run.");
     }
-    // Shifts are compared column by column, in the column's own units: a shift
-    // times the parameter is how far the time moves per unit relative change of
-    // it. One column's large shift says nothing about another's, and a
-    // finite-difference ∂t*/∂p of 1e-17 beside an exact 0 is no shift.
-    // Against the event's own time, not a time unit: an event at t = 1e-9
-    // moved by its own parameter moves by 1e-9 per unit relative change.
-    const double time_size = t_evt != 0.0 ? std::fabs(t_evt) : 1.0;
-    auto unit_of = [&](int c) {
-        const double value =
-            c < n_sens_p ? std::fabs(params[static_cast<size_t>(sens_param_indices[c])].value)
-                         : 0.0;
-        return value > 0.0 ? value : 1.0;
-    };
-    auto moves = [&](int c, double shift) {
-        return std::fabs(shift) * unit_of(c) > kEventShiftFloor * time_size;
-    };
-    auto same_shift = [&](int c, double a, double b) {
-        const double gap = std::fabs(a - b) * unit_of(c);
-        return gap <= kEventShiftFloor * time_size ||
-               std::fabs(a - b) <= kEventShiftRelTol * std::max(std::fabs(a), std::fabs(b));
-    };
     // Issue #1277: #49's refusals, here and below, of two events on one instant
     // whose times move differently, asked across batches too. A fire on the
     // clock at a fixed time and one a requested column moves cross on one
@@ -17515,6 +17664,10 @@ static void held_require_supported(const NetworkModel &model, const SolverOption
         throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what);
 }
 
+static double span_of(const TimeSpec &times) {
+    return (times.sample_times.empty() ? times.t_end : times.sample_times.back()) - times.t_start;
+}
+
 Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts,
                                 const HeldPlan &plan) {
     auto &model = impl_->model;
@@ -17595,6 +17748,7 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     impl_->run_atol = atol;
     impl_->run_atol_vec = impl_->resolve_atol_vec(opts);
     impl_->run_t_start = times.t_start;
+    impl_->run_span = span_of(times);
     const bool use_sparse = impl_->choose_use_sparse(opts, ns);
     if (!opts.sensitivity.param_names.empty() || !opts.sensitivity.ic_species_names.empty())
         return impl_->run_held_columns(times, opts, plan, use_sparse);
@@ -17909,6 +18063,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     impl_->run_atol = atol;
     impl_->run_atol_vec = atol_v;
     impl_->run_t_start = times.t_start;
+    impl_->run_span = span_of(times);
 
     // Dense vs sparse (KLU) matrix, including the two force flags (GH #102,
     // GH #29) — see Impl::choose_use_sparse.

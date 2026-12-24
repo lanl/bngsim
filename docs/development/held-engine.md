@@ -859,7 +859,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_replay.hpp`, `held_replay.cpp` | the events of an instant, fired again for the two checks above |
 | `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
-| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it |
+| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
 | `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |

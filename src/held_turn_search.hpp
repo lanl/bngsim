@@ -10,6 +10,9 @@
 
 namespace bngsim::held {
 
+// A move that is no simple fraction of the one it is checked against.
+inline constexpr double kTurnCheckFraction = 0.3819660112501051;
+
 class TurnSearch {
   public:
     // `holds(by, dt)`: whether the trigger holds a time `dt` on with what is moved moved by `by`.
@@ -24,9 +27,10 @@ class TurnSearch {
     // How the turn at `away` moves with `by`. Tries `longest` first, and shorter ones down to
     // `shortest` where the turn is not found, its two one-sided differences are apart, or a
     // move by a part of that one does not shift it by that part. None where they stay so: at
-    // one of two surfaces that cross just there, say.
-    std::optional<double> speed(const Holds &holds, double away, double longest,
-                                double shortest) const;
+    // one of two surfaces that cross just there, say. A shift of a few `grain` is none: the
+    // time in which what the trigger reads moves by its own rounding.
+    std::optional<double> speed(const Holds &holds, double away, double longest, double shortest,
+                                double grain) const;
 
   private:
     double first_; // the nearest it looks

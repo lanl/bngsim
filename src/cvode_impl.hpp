@@ -2203,9 +2203,15 @@ struct CvodeSimulator::Impl {
     // dg/dt along the flow at (t, x) — the denominator of dt*/dθ.
     // Fills `gx_out` (∂g/∂x, sized ns, zero off `support`) and `scale_out`
     // (Σ|term|), and leaves the model synced at (t, x).
+    //
+    // `bend_out`, where given: how far apart the two halves of each difference
+    // are, in the units of the partial it gives, for each species and, last,
+    // for the time. 0 to rounding across a line, and as large as the partial
+    // where the residual steps between them.
     double residual_flow(int gidx, const std::vector<int> &support, double t, int ns,
                          const std::vector<double> &x, const std::vector<double> &f,
-                         std::vector<double> &gx_out, double &scale_out);
+                         std::vector<double> &gx_out, double &scale_out,
+                         std::vector<double> *bend_out = nullptr);
 
     // What the run's tolerances leave a residual off by where its root is
     // found at (t, x), with ∂g/∂x `gx` over `support` and the flow `f` the state
@@ -2240,16 +2246,32 @@ struct CvodeSimulator::Impl {
                          const std::vector<double> &f_minus,
                          const std::vector<std::vector<double>> &s_minus,
                          const SensitivityState &sens, std::vector<double> &tau_out);
+    // Its last step, the quotient, with the refusal of a tangential crossing.
+    static void divide_by_flow(const std::string &subject, double t_evt,
+                               const std::vector<double> &shift, double flow, double scale,
+                               std::vector<double> &tau_out);
     // What residual_dtstar divides: for each column, how the residual moves
     // with it at the crossing, ∂g/∂x·s + ∂g/∂θ, and in `size_out` the size of
     // the terms that makes of. And the residual's flow, and the scale of its
     // terms. Does not throw on a tangential crossing: a state that sits on its
     // surface has a shift, 0 where the surface moves with it, and no flow.
+    //
+    // `crossed_out`, where given: what the differences these are made of ran into.
+    struct Crossed {
+        // The residual is as good as a straight line across each of them. Where it
+        // steps or bends inside one, none of the three is a derivative.
+        bool straight = false;
+        // One species alone moves the residual. Then the quotient is right whatever
+        // the residual does there, `floor(X) >= 3` included: X is at one value at the
+        // crossing, and its difference, the step's height over its width, cancels.
+        bool by_one_species = false;
+    };
     double residual_shift(int gidx, const std::vector<int> &support, double t_evt, int ns,
                           const std::vector<double> &x_minus, const std::vector<double> &f_minus,
                           const std::vector<std::vector<double>> &s_minus,
                           const SensitivityState &sens, std::vector<double> &shift_out,
-                          std::vector<double> &size_out, double &scale_out);
+                          std::vector<double> &size_out, double &scale_out,
+                          Crossed *crossed_out = nullptr);
 
     // The event-trigger entry point to residual_dtstar. Returns false when this
     // event has no usable residual, in which case the caller leaves ∂t*/∂θ at
@@ -2258,7 +2280,14 @@ struct CvodeSimulator::Impl {
                               const std::vector<double> &x_minus,
                               const std::vector<double> &f_minus,
                               const std::vector<std::vector<double>> &s_minus,
-                              const SensitivityState &sens, std::vector<double> &tau_out);
+                              SensitivityState &sens, std::vector<double> &tau_out);
+    // The same where the trigger steps at the crossing (issue #1804): the
+    // crossing is looked for again with each column's things moved.
+    std::vector<double> stepping_trigger_dtstar(int event_idx0, double t_evt, int ns,
+                                                const std::vector<double> &x_minus,
+                                                const std::vector<double> &f_minus,
+                                                const std::vector<std::vector<double>> &s_minus,
+                                                SensitivityState &sens);
 
     // Jump dx/dθ across a switch-time crossing and restart both steppers at
     // the kink.
@@ -2398,6 +2427,8 @@ struct CvodeSimulator::Impl {
     // Where the run under way started: its time so far is counted from here,
     // not from t = 0.
     double run_t_start = 0.0;
+    // And how long it is.
+    double run_span = 0.0;
     // The largest |x| each species has had at a point the run has read so
     // far (issue #1025). An error made where a species was large is carried
     // to where it is small: V = sin(t) at its crossing near π is 1e-7 and
