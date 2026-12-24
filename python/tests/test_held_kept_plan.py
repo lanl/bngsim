@@ -695,13 +695,15 @@ def test_a_fire_the_plan_does_not_read_has_the_run_plan_nothing(monkeypatch):
         "thr = thr + 0.5",  # a threshold on the time
         "c = 0",  # a counter clock
         "k = 1.5",  # the rate it counts at
+        "u = 1",  # nothing the plan reads, beside a clock that counts
     ],
 )
-def test_a_fire_that_sets_what_the_plan_reads_has_the_run_plan_again(monkeypatch, event):
+def test_a_fire_that_moves_the_schedule_has_the_run_plan_again(monkeypatch, event):
     """An event that moves a switch, by its threshold, by the clock it reads or by that clock's
-    rate, moves its later crossings: the run is the default engine's."""
+    rate, moves its later crossings: the run is the default engine's. Where a clock counts, the
+    plan goes on from where the run has integrated it, whatever parameter the event sets."""
     model = _model(
-        "species X, c, Y; X = 0; c = 0; Y = 0; var thr = 1.2; var k = 1\n"
+        "species X, c, Y; X = 0; c = 0; Y = 0; var thr = 1.2; var k = 1; var u = 0\n"
         "J0: -> X; piecewise(1, time > thr, 0) + piecewise(2, c > 1.4, 0)\n"
         "J1: -> c; k\n"
         f"E1: at (time >= 0.9): {event}\n"
