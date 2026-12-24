@@ -249,6 +249,23 @@ parity = [
 amici = [
     "amici @ git+https://github.com/AMICI-dev/AMICI.git@7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc#subdirectory=python/sdist",
 ]
+# PySB, for bngsim.pysb and its tests (python/tests/test_pysb.py), which
+# golden-verify.yml runs on every pull request.
+#
+# A group and not an extra, because no PySB release can share this lock. The
+# newest, 1.17.0, requires sympy<1.12, and the lock holds 1.14.0; an extra on it
+# would need a conflict declared against `dev`, `amici` and this group, and a
+# second sympy in the lock. PySB's master requires sympy>=1.12, so the pin is a
+# commit of it. A user installs PySB beside bngsim instead (`pip install bngsim
+# pysb python-dateutil`), and golden-verify.yml runs the tests on the release as
+# well as on this commit. Once a PySB release takes sympy>=1.12, a `pysb` extra
+# can replace this group.
+#
+# python-dateutil: `import pysb.simulator` needs it and PySB does not declare it.
+pysb = [
+    "pysb @ git+https://github.com/pysb/pysb.git@9fc6bcb118683ad851e0a4d5604abe646f77cae3",
+    "python-dateutil>=2.8",
+]
 
 [tool.uv]
 # PyBioNetGen's setup.py shells out to `pip install numpy` and downloads BNG2.pl

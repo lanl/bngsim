@@ -14,6 +14,7 @@ and pickling see Python's own errors, and no class grew a ``__getattr__`` or a
 from __future__ import annotations
 
 import copy
+import importlib.util
 import inspect
 import pickle
 import re
@@ -228,6 +229,8 @@ def test_every_call_an_entry_names_exists(entry):
         target = _READ_ON[obj]
         if attr in ("T", "shape", "plot", "columns"):  # numpy's and pandas' own
             continue
+        if obj == "bngsim" and importlib.util.find_spec(f"bngsim.{attr}") is not None:
+            continue  # a module of the package, such as bngsim.pysb
         assert attr in dir(target) or attr in getattr(target, "__all__", ()), f"{obj}.{attr}"
         assert not isinstance(vars(target).get(attr), fn._ForeignAttribute), f"{obj}.{attr}"
     returns = {

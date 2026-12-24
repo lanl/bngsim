@@ -450,6 +450,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "out rather than left to the generated text because that importorskip "
         "passes an explicit reason=, which suppresses it",
     ),
+    (
+        "PySB not installed",
+        _ANYWHERE,
+        "PySB is in a dependency group of its own, because no release of it can "
+        "share the dev extra's sympy; golden-verify.yml installs it and allows no skip",
+    ),
     ("roadrunner", _ANYWHERE, "DEVELOPER-ONLY reference engine; never a base dependency"),
     ("antimony", _ANYWHERE, "optional extra; loaders fall back to SBML"),
     # `scipy` was here and is gone: no hand-written reason contains it, so every

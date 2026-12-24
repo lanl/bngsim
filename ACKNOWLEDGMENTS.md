@@ -159,6 +159,9 @@ BNGsim reads and/or writes these community standards:
     Covert MW. Vivarium: an interface and engine for integrative multiscale
     modeling in computational biology. *Bioinformatics.* 2022;38(7):1972–1979.
     doi:10.1093/bioinformatics/btac049
+- **PySB** — the Python modeling framework whose models `bngsim.pysb` runs.
+  - Lopez CF, Muhlich JL, Bachman JA, Sorger PK. Programming biological models in
+    Python using PySB. *Mol Syst Biol.* 2013;9:646. doi:10.1038/msb.2013.1
 - **PyBNF (PyBioNetFit)** — the parameter-fitting front end that drives BNGsim,
   and the source of several example models.
   - Mitra ED, Suderman R, Colvin J, Ionkov A, Hu A, Sauro HM, Posner RG,

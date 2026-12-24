@@ -357,8 +357,8 @@ error says the same, or a call on the tool's own objects.
 
 | you write | in BNGsim | note |
 |---|---|---|
-| `ScipyOdeSimulator(model, tspan=t).run()` | `bngsim.Simulator(model).run(sample_times=t)` | Export the PySB model first: pysb.export.export(model, 'bngl') returns BNGL text, which bngsim.Model.from_bngl(path) reads from a file. |
-| `ScipyOdeSimulator(model).run(param_values={...})` | `model.set_params({name: value, ...})` | Set the parameters on the Model, then run. PySB's values hold for that run only; the Model keeps these. |
+| `ScipyOdeSimulator(model, tspan=t).run()` | `bngsim.Simulator(model).run(sample_times=t)` | Or give the PySB model to bngsim.pysb.BngsimSimulator, a PySB simulator. Else export it: pysb.export.export(model, 'bngl') is BNGL text, and bngsim.Model.from_bngl(path) reads a file. |
+| `ScipyOdeSimulator(model).run(param_values={...})` | `model.set_params({name: value, ...})` | Before the run. The Model keeps them; PySB's hold for one run. |
 | `BngSimulator(model).run(method="ssa", n_runs=n)` | `bngsim.Simulator(model, method="ssa").run_replicates(n, t_span=(t0, t1), n_points=m)` |  |
 | `res.observables["obs"]` | `result.observables["obs"]` | A numpy column. |
 
