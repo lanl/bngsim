@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -66,22 +67,33 @@ struct HeldEventStop {
     bool to_come = false; // set by the run, where it reads the trigger a rounding error before
 };
 
+// Where a plan's moving counter clocks stand (contract D7): clock species[k] at
+// start[k] at time t_start, from where it moves at rates[k], until an event
+// moves it. Empty in a model with no moving clock.
+struct HeldClocks {
+    double t_start = 0.0;
+    std::vector<int> species;
+    std::vector<double> start;
+    std::vector<double> rates;
+
+    // Where clock k stands at t: x_i(t_start) + r_i·(t − t_start), rounded as
+    // the plan rounds it (_held_plan._clock_at), one multiply and one add.
+    double at(std::size_t k, double t) const { return start[k] + rates[k] * (t - t_start); }
+};
+
 // Everything that happens at one instant (contract G7): its time, its switch
 // flips, and any scheduled event trigger crossings, applied as one batch.
 //
-// `clocks` lists the model's moving counter clocks at an instant that sets a
-// slot the system reads, and `clock_values` where each stands at `t` by the
-// plan, x_i(t_start) + r_i·(t − t_start) (contract D7). An integrated clock can
-// stand a rounding error short of that, where the side just set is not
-// defined (a power of the clock's distance past the crossing). Only there,
-// where the flows on the new branches are not finite, the run moves each clock
-// within the reach of one instant to its value and reads the flows again.
-// Empty in a model with no moving clock.
+// `lands_clocks`: it sets a slot the system reads. A moving clock (HeldClocks)
+// can be integrated to a rounding error short of where the plan has it there,
+// where the side just set is not defined (a power of the clock's distance past
+// the crossing). Only then, where the flows on the new branches are not finite,
+// the run moves each clock within the reach of one instant to where the plan
+// has it and reads the flows again.
 struct HeldInstant {
     double t = 0.0;
     std::vector<HeldFlip> flips;
-    std::vector<int> clocks;
-    std::vector<double> clock_values;
+    bool lands_clocks = false;
     std::vector<HeldEventStop> event_stops;
     // The value a row on this instant reads of each slot that holds its value
     // before the crossing at the crossing itself (`time <= 2`, `time > 2` at
@@ -206,7 +218,10 @@ struct HeldEventRoot {
 
 // Per-event metadata supplied by the crossing schedule (issue #2056).
 struct HeldEventMeta {
-    bool moves_schedule = false;  // true if firing moves any clock, scheduled switch, or pulse
+    bool moves_schedule = false; // true if firing moves any clock, scheduled switch, or pulse
+    // Whether the rest of the plan is worked out again after it fires: it moves a switch or a pulse
+    // the plan schedules, or a clock that counts. Not where it writes only values no switch reads.
+    bool replans = false;
     bool is_scheduled = false;    // true if all trigger crossings are scheduled (not rooted)
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
@@ -215,10 +230,19 @@ struct HeldEventMeta {
 
 // Result of re-evaluating the crossing schedule after an event moves clocks,
 // switches, or smooth pulses (contract G2, G7 steps 4 and 7; issue #2056).
+//
+// It gives the plan of (t_now, t_end] by what changed in it (issue #2435), so a
+// run's events cost what they change and not what is left of the plan. The run
+// keeps the instants it holds after t_now, less those at the times `gone`, and
+// takes those of `instants`, each in place of the one it holds at that time.
+// Where `whole`, `instants` are all there is, and it keeps none.
 struct HeldRescheduleResult {
     std::vector<HeldFlip> immediate_flips; // new branch values at t_now+ for moved scheduled slots
-    std::vector<HeldInstant> instants;     // replacement scheduled instants in (t_now, t_end]
-    std::vector<double> stops;             // replacement smooth-pulse stops in (t_now, t_end]
+    bool whole = true;
+    std::vector<double> gone;
+    std::vector<HeldInstant> instants;
+    HeldClocks clocks;         // where the moving clocks stand at t_now, for every instant after it
+    std::vector<double> stops; // every smooth-pulse stop in (t_now, t_end]
     // What a row at t_now reads of a moved slot whose condition there gives the
     // side before t_now (`time > T` after an event sets T = time), where
     // immediate_flips gives the side after it (HeldInstant::row_flips).
@@ -250,6 +274,7 @@ struct HeldPlan {
     // as a counter clock's rounding has them here again.
     double start_over = -std::numeric_limits<double>::infinity();
     std::vector<HeldInstant> instants;
+    HeldClocks clocks; // where the moving clocks stand at the start
     std::vector<double> stops;
     std::vector<int> start_species;
     std::vector<double> start_rows;

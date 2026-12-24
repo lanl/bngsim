@@ -796,16 +796,15 @@ class HeldEngine:
         plan_new = self._work_out(
             t_now, t_end, y, check, columns, n_ic, start_clocks, focus=focus, **how
         )
-        self._replanned(
-            res, plan_new, moved_slots, focus.result if focus is not None else plan_new.instants
-        )
+        self._replanned(res, plan_new, moved_slots, focus)
         if focus is not None and not focus.full and keep is not None and keep.checking:
             # BNGSIM_HELD_CHECK_REPLANS: the plan the whole rest of the run
             # worked out again gives, field by field.
             want = _core.HeldRescheduleResult()
             full = _WORK_OUT(self, t_now, t_end, y, check, columns, n_ic, start_clocks, **how)
-            self._replanned(want, full, moved_slots, full.instants)
-            _held_replan.compare(t_now, res, want)
+            self._replanned(want, full, moved_slots, None)
+            has = [keep.instants[t] for t in sorted(keep.instants)]
+            _held_replan.compare(t_now, res, has, want)
             # And what the run keeps of its plan, as that full replan keeps it.
             fresh = _held_replan.KeptPlan()
             again = fresh.capture(self, t_now, t_end, columns, n_ic)
@@ -816,10 +815,10 @@ class HeldEngine:
             keep.checked += 1
         return res
 
-    def _replanned(self, res, plan_new, moved_slots, instants) -> None:
-        """``res``, the run's replan, from ``plan_new`` and its instants: the
-        moved slots' sides at the start, what a row there reads of them, and
-        what follows."""
+    def _replanned(self, res, plan_new, moved_slots, focus) -> None:
+        """``res``, the run's replan, from ``plan_new``: the moved slots' sides
+        at the start, what a row there reads of them, and what follows: all of
+        it, or of a kept plan (``focus``) what changed (issue #2435)."""
         branches = plan_new.branches
         if branches:
             res.immediate_flips = [
@@ -829,8 +828,12 @@ class HeldEngine:
             ]
             moved = set(moved_slots)
             res.row_flips = [fl for fl in plan_new.start_row_flips if fl.slot in moved]
-        res.instants = list(instants)
-        res.stops = list(plan_new.stops)
+        if focus is None:
+            res.instants = plan_new.instants
+        else:
+            res.whole, res.gone, res.instants = focus.full, focus.gone, focus.result
+        res.clocks = plan_new.clocks
+        res.stops = plan_new.stops
 
     # ── Keeping the model given and the held copy in step ─────────────────────
 
@@ -999,7 +1002,7 @@ class HeldEngine:
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
         reschedule_cb = None
-        if self._tables.any_event_moves_schedule:
+        if self._tables.any_event_replans:
             n_ic_len = len(ic)
             # The run's plan, kept between the fires that move it (#2409).
             keep = _held_replan.KeptPlan() if _held_replan.KEEP else None

@@ -343,7 +343,7 @@ class Planner:
     ``focus``: a replan of a plan the run keeps (``_held_replan``, issue
     #2409), which works out only the slots and lines it names, joins them
     with the kept ones at the instants they change, and hands the run's
-    instants back in ``focus.result`` rather than in the plan. ``moving``:
+    changed instants back in ``focus.result`` rather than in the plan. ``moving``:
     :func:`moving_clocks` at the start, where the caller has it. ``turned``: the slots the
     last run turned at a crossing this one has again, and the time that is over by."""
 
@@ -419,7 +419,7 @@ class Planner:
         if focus is not None:
             # A kept plan's replan: what it worked out, in place of the kept;
             # from here on, the instants that changed (``_held_replan``).
-            self.entries = focus.seam(self.t_start, self.entries, self.moving)
+            self.entries = focus.seam(self.t_start, self.entries)
         self._set_trigger_slots()
         out.branches = self.branches
         self._order_moved_fires()
@@ -1223,15 +1223,15 @@ class Planner:
                 self._stop(t, at_stop)
 
     def _may_replan_at(self) -> Callable[[float], bool]:
-        """Whether a batch at a time of the plan's event stops may move the schedule, so that the
-        run works its plan out again there (issue #2386): where a stop there is an
-        event's that moves it; where an event may fire there and one the
-        engine roots moves it, as it can fire in that batch's cascade; and
-        anywhere where a delayed event moves it, or where one the engine
+        """Whether the run may work its plan out again at a time of the plan's event stops (issue
+        #2386): where a stop there is of an event that has it do so
+        (``HeldEventMeta.replans``); where an event may fire there and one the
+        engine roots does, as it can fire in that batch's cascade; and
+        anywhere where a delayed event does, or where one the engine
         roots does and any event is delayed, as a delayed assignment is
         applied at a time the plan does not list."""
         meta = self.eng._tables.event_meta
-        movers = frozenset(ei for ei in range(self.n_events) if meta[ei].moves_schedule)
+        movers = frozenset(ei for ei in range(self.n_events) if meta[ei].replans)
         if not movers:
             return lambda t: False
         delayed = self.eng._delayed
@@ -1256,10 +1256,6 @@ class Planner:
         flips, stops, row_reads = entries.flips, entries.stops, entries.row_reads
         times = sorted(set(flips) | set(stops) | set(row_reads))
         instants = []
-        # At an instant the system reads, each moving clock where it stands
-        # there, where the run lands a clock it integrated a rounding error
-        # off, if the new branches are undefined at it (HeldInstant.clocks).
-        clock_ids = [i for i, _ in self.moving]
         for t in times:
             here = []
             read = False
@@ -1270,12 +1266,13 @@ class Planner:
                 tau = _tau(slot.taus.get(t)) if need_tau else []
                 rate = _tau(slot.moves.get(t)) if need_tau else []
                 here.append(_core.HeldFlip(k, v, reads, tau, rate, rounding.get(k, 0)))
-            ids, values = [], []
-            if clock_ids and read:
-                ids = clock_ids
-                values = [_clock_at(self.y[i], r, t, self.t_start) for i, r in self.moving]
             row_flips = [_core.HeldFlip(k, v, bool(in_rhs[k])) for k, v in row_reads.get(t, ())]
-            instants.append(_core.HeldInstant(t, here, ids, values, stops.get(t, []), row_flips))
+            instants.append(_core.HeldInstant(t, here, read, stops.get(t, []), row_flips))
+        # Where the run has each clock at any of them.
+        ids = [i for i, _ in self.moving]
+        self.out.clocks = _core.HeldClocks(
+            self.t_start, ids, [self.y[i] for i in ids], [r for _, r in self.moving]
+        )
         if self.focus is not None:
             self.focus.done(times, instants)
         else:

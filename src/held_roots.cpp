@@ -281,10 +281,10 @@ void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
 
 // Contract D8: before flipping at a scheduled instant, check whether any
 // departing branch has an `on_surface` D8 refusal (e.g. `log(X)` as counter
-// clock `X` reaches 0). Uses the instant's exact clock values when listed.
+// clock `X` reaches 0). Reads it also with `clocks`, null for none, where the plan has them.
 void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
                                 const std::vector<double> &branches, double t, const double *x,
-                                const HeldInstant &instant) {
+                                const HeldInstant &instant, const HeldClocks *clocks) {
     if (rt == nullptr || rt->plan == nullptr || rt->plan->refusals.empty())
         return;
     bool any_leaving = false;
@@ -311,14 +311,10 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
     if (!any_leaving)
         return;
     maybe_refuse_d8_branch(model, rt, branches, t, x);
-    if (!instant.clocks.empty() && instant.clocks.size() == instant.clock_values.size()) {
-        const int n = model.n_species();
-        std::vector<double> x_on(x, x + n);
-        for (std::size_t j = 0; j < instant.clocks.size(); ++j) {
-            const int ci = instant.clocks[j];
-            if (ci >= 0 && ci < n)
-                x_on[static_cast<std::size_t>(ci)] = instant.clock_values[j];
-        }
+    if (clocks != nullptr) {
+        std::vector<double> x_on(x, x + model.n_species());
+        for (std::size_t j = 0; j < clocks->species.size(); ++j)
+            x_on[static_cast<std::size_t>(clocks->species[j])] = clocks->at(j, t);
         maybe_refuse_d8_branch(model, rt, branches, t, x_on.data());
     }
 }

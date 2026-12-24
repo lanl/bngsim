@@ -81,7 +81,8 @@ class RootTables:
     #: By switch, the events whose triggers read it.
     switch_to_events: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     has_scheduled_events: bool = False
-    any_event_moves_schedule: bool = False
+    #: Whether any event has the run work its plan out again (``HeldEventMeta.replans``).
+    any_event_replans: bool = False
     #: The same as ``root_partial`` for ``event_roots``.
     event_root_partial: Callable[[int, str], Partial] | None = None
 
@@ -139,7 +140,7 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         event_meta=tuple(events.meta),
         switch_to_events=events.of_switch,
         has_scheduled_events=events.any_scheduled,
-        any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
+        any_event_replans=any(meta.replans for meta in events.meta),
         event_root_partial=(
             _ByParameter(events.residuals, names, partials) if events.roots else None
         ),
@@ -1121,6 +1122,12 @@ class _Events:
         moved = em.switches if em is not None else ()
         meta = HeldEventMeta()
         meta.moves_schedule = bool(em is not None and (em.clocks or em.switches or em.pulses))
+        # A clock the event holds at a value, a parameter it writes say, has no other part in the
+        # plan than in the switches and pulses that read it. One that counts is in it by itself.
+        counts = self._schedule.clocks
+        meta.replans = em is not None and bool(
+            em.switches or em.pulses or any(counts[i].made for i in em.clocks)
+        )
         meta.is_scheduled = not is_found
         meta.moved_slots = [k for k in reads_any(moved, self._slots_of) if k not in self._rooted]
         meta.moved_triggers = reads_any(moved, self.of_switch)

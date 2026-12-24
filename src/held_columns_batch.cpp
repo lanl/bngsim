@@ -15,7 +15,7 @@ namespace bngsim::held {
 ColumnsBatch::ColumnsBatch(Loop &loop, double t, const Stop *stop, const std::vector<RootHit> &hits,
                            double root_tol, const Stop *next)
     : loop(loop), integ(loop.integ), host(loop.host), cols(loop.host.columns()), plan(loop.plan),
-      n(loop.n), nc(loop.nc), stop(stop), instant(stop != nullptr ? stop->instant : nullptr),
+      n(loop.n), nc(loop.nc), stop(stop), instant(stop != nullptr ? stop->instant.get() : nullptr),
       scheduled(instant != nullptr && !instant->flips.empty()), root_tol(root_tol), next(next),
       steps_on(t < loop.t_last), restart(stop != nullptr && stop->pulse) {
     at.t = t;
@@ -77,7 +77,7 @@ void ColumnsBatch::arrive() {
         integ.flows(at.t, x, at.f.data());
     }
     if (scheduled) {
-        host.check_departing_instant_refusals(at.t, x, *instant);
+        host.check_departing_instant_refusals(at.t, x, *instant, stop->clocks.get());
         if (loop.has_roots)
             host.eval_roots(at.t, x, u_arrived);
     }
@@ -323,8 +323,8 @@ void ColumnsBatch::read_flows_after() {
 void ColumnsBatch::land_flows_after() {
     f_after.assign(static_cast<std::size_t>(n), 0.0);
     integ.flows(at.t, integ.state(), f_after.data());
-    if (scheduled)
-        loop.land_clocks(*instant, at.t, f_after);
+    if (scheduled && stop->clocks != nullptr)
+        loop.land_clocks(*stop->clocks, at.t, f_after);
 }
 
 void ColumnsBatch::jump_over_flips() {
@@ -337,7 +337,7 @@ void ColumnsBatch::jump_over_flips() {
         read_flows_after();
         host.require_finite(at.t, integ.state(), f_after.data(), nullptr);
         restart = true;
-    } else if (scheduled && sched_rhs && !instant->clocks.empty()) {
+    } else if (scheduled && sched_rhs && stop->clocks != nullptr) {
         land_flows_after(); // for the clocks alone: a row here reads them
     }
     if (!jumps)

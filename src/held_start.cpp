@@ -12,8 +12,7 @@
 namespace bngsim::held {
 
 void Loop::start() {
-    for (const HeldInstant &in : plan.instants)
-        check_clocks(in, n);
+    check_clocks(plan.clocks, n);
     settle_at_start();
     if (has_events)
         fire_at_start();

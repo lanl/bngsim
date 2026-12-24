@@ -4067,27 +4067,32 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("fires_after", &bngsim::HeldEventStop::fires_after)
         .def_readwrite("tau", &bngsim::HeldEventStop::tau)
         .def_readwrite("moved_from_crossing", &bngsim::HeldEventStop::moved_from_crossing);
+    py::class_<bngsim::HeldClocks>(m, "HeldClocks")
+        .def(py::init<>())
+        .def(py::init([](double t_start, std::vector<int> species, std::vector<double> start,
+                         std::vector<double> rates) {
+                 return bngsim::HeldClocks{t_start, std::move(species), std::move(start),
+                                           std::move(rates)};
+             }),
+             py::arg("t_start"), py::arg("species"), py::arg("start"), py::arg("rates"))
+        .def_readwrite("t_start", &bngsim::HeldClocks::t_start)
+        .def_readwrite("species", &bngsim::HeldClocks::species)
+        .def_readwrite("start", &bngsim::HeldClocks::start)
+        .def_readwrite("rates", &bngsim::HeldClocks::rates);
     py::class_<bngsim::HeldInstant>(m, "HeldInstant")
         .def(py::init<>())
-        .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, std::vector<int> clocks,
-                         std::vector<double> clock_values,
+        .def(py::init([](double t, std::vector<bngsim::HeldFlip> flips, bool lands_clocks,
                          std::vector<bngsim::HeldEventStop> event_stops,
                          std::vector<bngsim::HeldFlip> row_flips) {
-                 return bngsim::HeldInstant{t,
-                                            std::move(flips),
-                                            std::move(clocks),
-                                            std::move(clock_values),
-                                            std::move(event_stops),
-                                            std::move(row_flips)};
+                 return bngsim::HeldInstant{t, std::move(flips), lands_clocks,
+                                            std::move(event_stops), std::move(row_flips)};
              }),
-             py::arg("t"), py::arg("flips"), py::arg("clocks") = std::vector<int>{},
-             py::arg("clock_values") = std::vector<double>{},
+             py::arg("t"), py::arg("flips"), py::arg("lands_clocks") = false,
              py::arg("event_stops") = std::vector<bngsim::HeldEventStop>{},
              py::arg("row_flips") = std::vector<bngsim::HeldFlip>{})
         .def_readwrite("t", &bngsim::HeldInstant::t)
         .def_readwrite("flips", &bngsim::HeldInstant::flips)
-        .def_readwrite("clocks", &bngsim::HeldInstant::clocks)
-        .def_readwrite("clock_values", &bngsim::HeldInstant::clock_values)
+        .def_readwrite("lands_clocks", &bngsim::HeldInstant::lands_clocks)
         .def_readwrite("event_stops", &bngsim::HeldInstant::event_stops)
         .def_readwrite("row_flips", &bngsim::HeldInstant::row_flips);
     py::enum_<bngsim::HeldSurfaceKind>(m, "HeldSurfaceKind")
@@ -4183,6 +4188,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
     py::class_<bngsim::HeldEventMeta>(m, "HeldEventMeta")
         .def(py::init<>())
         .def_readwrite("moves_schedule", &bngsim::HeldEventMeta::moves_schedule)
+        .def_readwrite("replans", &bngsim::HeldEventMeta::replans)
         .def_readwrite("is_scheduled", &bngsim::HeldEventMeta::is_scheduled)
         .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots)
         .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks)
@@ -4190,7 +4196,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
     py::class_<bngsim::HeldRescheduleResult>(m, "HeldRescheduleResult")
         .def(py::init<>())
         .def_readwrite("immediate_flips", &bngsim::HeldRescheduleResult::immediate_flips)
+        .def_readwrite("whole", &bngsim::HeldRescheduleResult::whole)
+        .def_readwrite("gone", &bngsim::HeldRescheduleResult::gone)
         .def_readwrite("instants", &bngsim::HeldRescheduleResult::instants)
+        .def_readwrite("clocks", &bngsim::HeldRescheduleResult::clocks)
         .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
         .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
@@ -4199,6 +4208,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
         .def_readwrite("start_over", &bngsim::HeldPlan::start_over)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
+        .def_readwrite("clocks", &bngsim::HeldPlan::clocks)
         .def_readwrite("stops", &bngsim::HeldPlan::stops)
         .def_readwrite("start_species", &bngsim::HeldPlan::start_species)
         .def_readwrite("start_rows", &bngsim::HeldPlan::start_rows)

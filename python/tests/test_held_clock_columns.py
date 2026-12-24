@@ -66,6 +66,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
+from bngsim import _bngsim_core as _core
 from bngsim import _held_engine
 
 # The suite imports test modules by path (--import-mode=importlib), so their
@@ -540,16 +541,17 @@ def _seasons_run(tmp_path, params, rtol, n, a=1.2):
     )
 
 
-def _moved_values(monkeypatch, move) -> None:
-    """Has the plan give ``move(v)`` for each clock value ``v`` it lists."""
+def _moved_values(monkeypatch, by: float) -> None:
+    """Has the plan have each clock at ``by`` times where it stands, all along."""
     original = _held_engine.HeldEngine._work_out
 
     def moved(self, *args):
         plan = original(self, *args)
-        instants = plan.instants
-        for instant in instants:
-            instant.clock_values = [move(v) for v in instant.clock_values]
-        plan.instants = instants
+        clocks = plan.clocks
+        assert clocks.species
+        clocks.start = [v * by for v in clocks.start]
+        clocks.rates = [r * by for r in clocks.rates]
+        plan.clocks = clocks
         return plan
 
     monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", moved)
@@ -596,7 +598,7 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
     counter there: where the counter comes to an unmarked singular onset short
     of it, the run is refused by name, as such runs were before the engine
     moved any clock."""
-    _moved_values(monkeypatch, lambda v: v * (1.0 + 1e-6))
+    _moved_values(monkeypatch, 1.0 + 1e-6)
     refused = []
     for params in reversed(SEASONS_PARAMS):
         for rtol, n in SHORT_ONSETS:
@@ -615,11 +617,11 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
 def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):
     """With ``a = 2`` the pulse opens as ``s·(1 - s)``, defined a double before
     its onset too. With the plan's value of the counter at each instant moved
-    two doubles up, within one instant of where the counter stands, every run
+    a few doubles up, within one instant of where the counter stands, every run
     gives the same rows to the bit: the counter is moved only where the side
     just set is not defined at it."""
     first = [_seasons_run(tmp_path, [], rtol, n, a=2.0)[1] for rtol, n in SHORT_ONSETS]
-    _moved_values(monkeypatch, lambda v: np.nextafter(np.nextafter(v, np.inf), np.inf))
+    _moved_values(monkeypatch, 1.0 + 2.0**-51)
     for (rtol, n), want in zip(SHORT_ONSETS, first, strict=True):
         got = _seasons_run(tmp_path, [], rtol, n, a=2.0)[1]
         assert np.asarray(got.species).tobytes() == np.asarray(want.species).tobytes(), (rtol, n)
@@ -673,22 +675,23 @@ def test_a_run_that_ends_on_an_onset_gives_its_last_row_on_the_side_set_there(tm
 
 
 @pytest.mark.parametrize(
-    ("clocks", "values", "named"),
-    [([99], [497.0], "names clock species 99"), ([1], [], "has 0 clock values for 1 clocks")],
-    ids=["no-such-species", "no-value"],
+    ("clocks", "named"),
+    [
+        ((0.0, [99], [0.0], [1.0]), "names clock species 99"),
+        ((0.0, [1], [], [1.0]), "has 0 starting values and 1 rates for 1 clocks"),
+        ((0.0, [1], [0.0], []), "has 1 starting values and 0 rates for 1 clocks"),
+    ],
+    ids=["no-such-species", "no-start", "no-rate"],
 )
 def test_a_plan_whose_clocks_are_not_the_models_is_a_bug_the_run_names(
-    tmp_path, monkeypatch, clocks, values, named
+    tmp_path, monkeypatch, clocks, named
 ):
-    """The run reads the clocks an instant lists before it steps."""
+    """The run checks the clocks its plan lists before it steps."""
     original = _held_engine.HeldEngine._work_out
 
     def wrong(self, *args):
         plan = original(self, *args)
-        instants = plan.instants
-        instants[0].clocks = clocks
-        instants[0].clock_values = values
-        plan.instants = instants
+        plan.clocks = _core.HeldClocks(*clocks)
         return plan
 
     monkeypatch.setattr(_held_engine.HeldEngine, "_work_out", wrong)

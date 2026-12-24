@@ -216,7 +216,8 @@ std::vector<double> ColumnsBatch::find_tau_of_event(int ei) {
         return found->second.tau;
     // One the root search found just before its own scheduled instant.
     if (next != nullptr && host.one_instant(at.t, next->t))
-        if (const HeldEventStop *st = stop_of(next->instant); st != nullptr && !st->tau.empty())
+        if (const HeldEventStop *st = stop_of(next->instant.get());
+            st != nullptr && !st->tau.empty())
             return st->tau;
     std::vector<double> tau(static_cast<std::size_t>(nc), 0.0);
     if (here == nullptr)

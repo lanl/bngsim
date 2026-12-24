@@ -25,16 +25,18 @@ trigger, or a trigger slot's line):
   where a row reads the slot as the event does (#2388);
 - the parts of the plan that join tracks at an instant: an event held at its
   crossing (#2386), the NaN τ of a fire moved past its crossing, a trigger
-  slot's line, the trigger slots' sides at the start, and each moving clock's
-  value at an instant the right-hand side flips on. These are worked out by
-  the plan's own code (``_held_plan.Planner``), over the instants anything
+  slot's line, and the trigger slots' sides at the start. These are worked out
+  by the plan's own code (``_held_plan.Planner``), over the instants anything
   above changed.
+
+The run has the rest of the plan already, and is handed only those instants,
+and the times it has one at and is to have none (issue #2435).
 
 Where the fires move every track, keeping the plan saves nothing, and on a
 small plan costs more than working it out again: that replan works out all of
 it and keeps nothing, and the next one keeps it anew.
 
-The result is the plan a full replan gives, the same doubles. With
+The plan the run then has is the one a full replan gives, the same doubles. With
 ``BNGSIM_HELD_CHECK_REPLANS=1`` each replan is worked out both ways and the
 two compared, field by field (:func:`compare`), and what the run keeps of its
 plan after the fire with what a full replan would keep (:func:`compare_kept`).
@@ -104,8 +106,8 @@ class KeptPlan:
     """A held run's plan between fires, by track, as the plan works it out
     before it joins the tracks at their instants (``_held_plan.Planner``):
     each track's crossings, each slot's flips and row reads, each line's stops,
-    by time and in the order a full plan lists them; and the instants built
-    from them. One run keeps one, from its first replan to its end."""
+    by time and in the order a full plan lists them. One run keeps one, from its
+    first replan to its end."""
 
     # Each slot's crossings and each line's, and the times each has entries at.
     slots: list[SlotCrossings]
@@ -124,9 +126,6 @@ class KeptPlan:
     ix_keys: list[float]
     slot_cross: dict[float, set[int]]
     line_count: dict[float, int]
-    # The run's instants after the last replan, and their times.
-    inst_t: list[float]
-    inst: list
     # What the model gives: its events, trigger slots' lines, which switches
     # each slot, line and clock is read by, and which lines are scheduled.
     line_of: Mapping[int, Sequence[int]]
@@ -135,8 +134,6 @@ class KeptPlan:
     slot_switches: dict[int, set[int]]
     line_switches: dict[int, set[int]]
     clock_switches: dict[int, set[int]]
-    # The counter clocks that moved where the plan was last worked out.
-    moving_ids: frozenset[int]
     # Where one instant of the last replan's start reaches to (:func:`_window`):
     # a kept crossing up to there read that start, so the next replan works it
     # out again from its own. (That replan worked out again each crossing
@@ -154,6 +151,8 @@ class KeptPlan:
         self.checking = checking()
         #: How many replans were checked against a full one.
         self.checked = 0
+        #: The instants the run has after the last replan, by time: kept only to check them.
+        self.instants: dict[float, Any] = {}
         self.learned = False
 
     def focus(self, eng, t_now, t_end, y, fired_events, columns, n_ic, moving, standing):
@@ -357,23 +356,16 @@ class KeptPlan:
             if not c:
                 changed.symmetric_difference_update((t,))
 
-    def _splice(self, t_now: float, touched: set[float], all_times, instants) -> list:
-        """The instants worked out at ``touched`` in place of those kept
-        there; the run's instants after ``t_now``."""
-        inst_t, inst = self.inst_t, self.inst
-        i = bisect_right(inst_t, t_now)
-        del inst_t[:i]
-        del inst[:i]
-        for t in touched:
-            i = bisect_left(inst_t, t)
-            if i < len(inst_t) and inst_t[i] == t:
-                del inst_t[i]
-                del inst[i]
-        for t, x in zip(all_times, instants, strict=True):
-            i = bisect_left(inst_t, t)
-            inst_t.insert(i, t)
-            inst.insert(i, x)
-        return inst
+    # ── The run's instants ──────────────────────────────────────────────────
+
+    def handed(self, t_now: float, plan: _Focus) -> None:
+        """Has :attr:`instants` follow what the replan at ``t_now`` hands the run, as the run's
+        own do (``HeldRescheduleResult``)."""
+        now = {} if plan.full else {t: x for t, x in self.instants.items() if t > t_now}
+        for t in plan.gone:
+            now.pop(t, None)
+        now.update((x.t, x) for x in plan.result)
+        self.instants = now
 
 
 class _Moved:
@@ -383,13 +375,12 @@ class _Moved:
     with a rate other than 0 (``moving``, :func:`bngsim._held_plan.moving_clocks`)."""
 
     def __init__(self, kp: KeptPlan, eng, fired_events, moving) -> None:
-        self.moving = moving
         moved_sw: set[int] = set()
         moves = eng.schedule.event_moves
         for f in fired_events:
             if 0 <= f < len(moves):
                 moved_sw.update(moves[f].switches)
-        for i, _ in self.moving:
+        for i, _ in moving:
             moved_sw.update(kp.clock_switches.get(i, ()))
         self.slots: set[int] = set()
         self.lines: set[int] = set()
@@ -419,8 +410,16 @@ class _Focus:
         #: ends: at the kept crossing after it.
         self.bound: dict[int, float] = {}
         self.bound_ev: dict[int, float] = {}
-        #: The instants after the fire, for the run.
+        #: The instants after the fire it worked out, for the run; and the times that may have had
+        #: one, and have none now.
         self.result: list = []
+        self.gone: list[float] = []
+
+    def done(self, all_times, instants) -> None:
+        """Takes the instants the plan has worked out, at ``all_times``."""
+        self.result = instants
+        if self.kept.checking:
+            self.kept.handed(self.t_now, self)
 
 
 class _Capture(_Focus):
@@ -443,21 +442,17 @@ class _Capture(_Focus):
         for ei, line in enumerate(lines):
             kp._set_line_crossings(ei, line, set())
 
-    def seam(self, t_start: float, new: Entries, moving) -> Entries:
+    def seam(self, t_start: float, new: Entries) -> Entries:
         kp = self.kept
         kp.flips, kp.row_reads, kp.stops, kp.held, kp.moved = {}, {}, {}, {}, {}
         kp.slot_at = [[] for _ in kp.slots]
         kp.line_at = [[] for _ in kp.lines]
         kp._add_entries(new)
-        kp.moving_ids = frozenset(i for i, _ in moving)
         return new
 
     def done(self, all_times, instants) -> None:
-        kp = self.kept
-        kp.inst_t = list(all_times)
-        kp.inst = list(instants)
-        kp.key = self.key
-        self.result = kp.inst
+        super().done(all_times, instants)
+        self.kept.key = self.key
 
 
 class _Update(_Focus):
@@ -469,7 +464,7 @@ class _Update(_Focus):
         super().__init__(kept, eng, t_now)
         kp = kept
         t_now = self.t_now
-        moving, r_slots, r_lines = moved.moving, moved.slots, moved.lines
+        r_slots, r_lines = moved.slots, moved.lines
         # Within one instant of the fire (``delta``, :func:`_window`), and of
         # the last replan's start: a clock that moved slowly there may move
         # fast here, or not at all.
@@ -496,7 +491,6 @@ class _Update(_Focus):
         for ei in r_lines:
             sids.update(kp.line_switches.get(ei, ()))
         self.switch_ids = frozenset(sids)
-        self.moving = moving
         self.r_slots, self.r_lines = r_slots, r_lines
         self.p_slots, self.p_lines = p_slots, p_lines
         self.worked = r_slots | p_slots | set(eng._trigger_slots)
@@ -559,7 +553,7 @@ class _Update(_Focus):
         count = self.kept.line_count
         return np.fromiter((t in count for t in ts_k.tolist()), dtype=bool, count=len(ts_k))
 
-    def seam(self, t_start: float, new: Entries, moving) -> Entries:
+    def seam(self, t_start: float, new: Entries) -> Entries:
         """The kept entries of the tracks worked out, replaced by theirs; the
         entries at each instant that changed, in the order a full plan lists
         them, for the plan to join and build its instants from."""
@@ -577,15 +571,6 @@ class _Update(_Focus):
         touched |= kp._add_entries(new)
         # The trigger slots' sides at the start are set a double after it.
         touched.add(math.nextafter(t_start, _INF))
-        # Each moving clock's value at an instant the right-hand side flips on
-        # is where the clock stands there from the plan's start.
-        moving_ids = frozenset(i for i, _ in moving)
-        if moving_ids or kp.moving_ids:
-            in_rhs = self.eng._in_rhs
-            for t, lst in kp.flips.items():
-                if t > t_now and any(in_rhs[k] for k, _ in lst):
-                    touched.add(t)
-        kp.moving_ids = moving_ids
         # A fire moved a double past its crossing reads the stops at the
         # crossing: the two instants are worked out together.
         todo = [t for t in touched if t > t_now]
@@ -611,7 +596,8 @@ class _Update(_Focus):
         return out
 
     def done(self, all_times, instants) -> None:
-        self.result = self.kept._splice(self.t_now, self.touched, all_times, instants)
+        self.gone = sorted(self.touched.difference(all_times))
+        super().done(all_times, instants)
 
 
 # ── Check mode ──────────────────────────────────────────────────────────────
@@ -649,20 +635,30 @@ def _instant(x) -> tuple:
     return (
         _bits(x.t),
         tuple(map(_flip, x.flips)),
-        tuple(int(c) for c in x.clocks),
-        tuple(map(_bits, x.clock_values)),
+        bool(x.lands_clocks),
         tuple(map(_stop, x.event_stops)),
         tuple(map(_flip, x.row_flips)),
     )
 
 
-def compare(t_now: float, kept, full) -> None:
+def _clocks(c) -> tuple:
+    return (
+        _bits(c.t_start),
+        tuple(int(i) for i in c.species),
+        tuple(map(_bits, c.start)),
+        tuple(map(_bits, c.rates)),
+    )
+
+
+def compare(t_now: float, kept, instants, full) -> None:
     """Raise where the replan the kept plan gives differs from a full one in
-    any field, naming the first difference."""
+    any field, naming the first difference. ``instants``: those the run has
+    after it (:attr:`KeptPlan.instants`), of which it hands over a part."""
     parts = (
         ("immediate flips", lambda r: tuple(map(_flip, r.immediate_flips))),
         ("row flips", lambda r: tuple(map(_flip, r.row_flips))),
         ("pulse stops", lambda r: tuple(map(_bits, r.stops))),
+        ("clocks", lambda r: _clocks(r.clocks)),
     )
     for name, read in parts:
         a, b = read(kept), read(full)
@@ -671,21 +667,22 @@ def compare(t_now: float, kept, full) -> None:
                 f"held replan at t = {t_now!r}: the kept plan's {name} differ from a full "
                 f"replan's: kept {a!r}, full {b!r}"
             )
-    ia = [_instant(x) for x in kept.instants]
-    ib = [_instant(x) for x in full.instants]
+    of_full = full.instants
+    ia = [_instant(x) for x in instants]
+    ib = [_instant(x) for x in of_full]
     if ia == ib:
         return
     for i, (u, v) in enumerate(zip(ia, ib, strict=False)):
         if u != v:
             raise RuntimeError(
                 f"held replan at t = {t_now!r}: instant {i} of the kept plan differs from a "
-                f"full replan's: kept {kept.instants[i].t!r} {u!r}, full "
-                f"{full.instants[i].t!r} {v!r}"
+                f"full replan's: kept {instants[i].t!r} {u!r}, full "
+                f"{of_full[i].t!r} {v!r}"
             )
     raise RuntimeError(
         f"held replan at t = {t_now!r}: the kept plan has {len(ia)} instants, a full replan "
         f"{len(ib)}; first extra at t = "
-        f"{(kept.instants if len(ia) > len(ib) else full.instants)[min(len(ia), len(ib))].t!r}"
+        f"{(instants if len(ia) > len(ib) else of_full)[min(len(ia), len(ib))].t!r}"
     )
 
 

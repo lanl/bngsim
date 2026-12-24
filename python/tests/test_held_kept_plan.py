@@ -20,6 +20,10 @@ Two things are checked here:
 - the planning work grows with the fires, not with their square. It is
   counted (the crossings the schedule works out, and the times the plan reads
   the probes at), not timed.
+
+A replan hands the run only the instants it changed, and where the moving
+clocks stand once rather than at each of them; and a fire that changes nothing
+the plan reads has the run plan nothing (#2435). That work is counted too.
 """
 
 from __future__ import annotations
@@ -204,11 +208,10 @@ def test_kept_plan_equals_a_full_replan_with_sensitivities(monkeypatch, name, kw
     assert _same(kept.sensitivities, full.sensitivities)
 
 
-@pytest.mark.parametrize(("name", "t_end"), [("BIOMD0000000408", 2.0), ("MODEL1108260014", 1.0)])
-def test_kept_plan_equals_a_full_replan_on_the_issue_models(monkeypatch, name, t_end):
-    path = _EVENTS_DIR / f"{name}.xml"
+def test_kept_plan_equals_a_full_replan_on_the_issue_model(monkeypatch):
+    path = _EVENTS_DIR / "BIOMD0000000408.xml"
     n, kept, full = _checked_both_ways(
-        monkeypatch, lambda: bngsim.Model.from_sbml(str(path)), t_end, n_points=101
+        monkeypatch, lambda: bngsim.Model.from_sbml(str(path)), 2.0, n_points=101
     )
     assert n >= 10
     assert _same(kept.species, full.species)
@@ -582,3 +585,130 @@ def test_planning_work_grows_with_the_fires_not_their_square(monkeypatch):
     small = _planning_work(monkeypatch, 30)
     large = _planning_work(monkeypatch, 60)
     assert large < 2.5 * small, f"planning work {small} → {large} for twice the fires"
+
+
+# ── What a replan hands the run (#2435) ───────────────────────────────────────
+
+#: The model of issue #2435. A counter clock that its event sets back crosses its
+#: thresholds 65 times a time unit, beside a switch of the time that turns 95
+#: times a unit; each fire starts the clock again, and changes three instants.
+_SET_BACK = (
+    "species c, Y, Z; c = 0; Y = 0; Z = 0; var u = 0\n"
+    "J0: -> c; 1.3\n"
+    "J1: -> Y; piecewise(1, c >= 0.01, 0)\n"
+    "J2: -> Z; piecewise(1, sin(time*300) > 0, 0)\n"
+    "E1: at (c >= 0.02): c = 0\n"
+    "E2: at (time >= 0.5): u = 1\n"
+)
+#: An event that sets a parameter only a rate law reads, 48 times a unit.
+_SETS_A_RATE = (
+    "species X, Y; X = 1; Y = 0; var k = 1\n"
+    "J0: -> X; k - 0.2*X\n"
+    "J1: -> Y; piecewise(1, sin(time*300) > 0, 0)\n"
+    "E1: at (sin(time*300) > 0): k = 1.5 - 0.1*k\n"
+)
+
+
+def _handed_over(monkeypatch, model, t_end, **kwargs) -> dict[str, int]:
+    """What the replans of a held run hand it, as shipped: how many replans there were, how many
+    instants they gave and took away, and how many values of a clock the plan worked out."""
+    from bngsim import _held_plan
+    from bngsim._held_engine import HeldEngine
+
+    work = {"replans": 0, "instants": 0, "clock values": 0}
+    reschedule, clock_at = HeldEngine._reschedule, _held_plan._clock_at
+
+    def counted(self, *args, **kw):
+        res = reschedule(self, *args, **kw)
+        if args[5]:  # with_future: the plan of the rest of the run
+            work["replans"] += 1
+            work["instants"] += len(res.instants) + len(getattr(res, "gone", ()))
+        return res
+
+    def counted_clock_at(*args):
+        work["clock values"] += 1
+        return clock_at(*args)
+
+    with monkeypatch.context() as patch:
+        patch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
+        patch.setattr(HeldEngine, "_reschedule", counted)
+        patch.setattr(_held_plan, "_clock_at", counted_clock_at)
+        _run(model, t_end, n_points=11, **kwargs)
+    return work
+
+
+@pytest.mark.parametrize(
+    ("make", "t_end", "kwargs"),
+    [
+        (_model(_SET_BACK), 1.0, {}),
+        (_model(_SET_BACK), 1.0, {"sensitivity_ic": ["Y"]}),
+        (lambda: bngsim.Model.from_sbml(str(_EVENTS_DIR / "BIOMD0000000408.xml")), 0.25, {}),
+    ],
+    ids=["clock_set_back", "clock_set_back-columns", "BIOMD0000000408"],
+)
+def test_a_replan_hands_the_run_what_the_fire_changed(monkeypatch, make, t_end, kwargs):
+    """Over a run twice as long, with twice the fires, the replans hand over about twice the
+    instants and work out about twice the values of the clocks. Handed the rest of the plan at
+    each fire, a run took in four times the instants; and with where the clocks stand written in
+    each of them, four times the values were worked out."""
+    small = _handed_over(monkeypatch, make(), t_end, **kwargs)
+    large = _handed_over(monkeypatch, make(), 2 * t_end, **kwargs)
+    assert small["replans"] >= 50, small
+    for what, n in small.items():
+        assert large[what] < 2.5 * max(n, 1), (what, small, large)
+    # The first replan hands over all that is left, and each one after it a few instants.
+    first = 2 * 200 * t_end
+    assert large["instants"] - first < 8 * large["replans"], large
+
+
+def test_a_fire_the_plan_does_not_read_has_the_run_plan_nothing(monkeypatch):
+    """An event that sets a parameter no switch, no pulse and no clock's rate reads leaves the
+    plan as it was. The run gives the rows it gives where each fire plans the rest again."""
+    from bngsim._held_engine import HeldEngine
+
+    model = _model(_SETS_A_RATE)
+    assert _handed_over(monkeypatch, model(), 2.0) == {
+        "replans": 0,
+        "instants": 0,
+        "clock values": 0,
+    }
+    path = str(_EVENTS_DIR / "MODEL1108260014.xml")
+    assert _handed_over(monkeypatch, bngsim.Model.from_sbml(path), 1.0)["replans"] == 0
+
+    run = _run(model(), 2.0)
+    tables = HeldEngine._read_schedule
+
+    def replanning(self):
+        tables(self)
+        object.__setattr__(self._tables, "any_event_replans", True)
+        for meta in self._tables.event_meta:
+            meta.replans = True
+
+    monkeypatch.setattr(HeldEngine, "_read_schedule", replanning)
+    assert _handed_over(monkeypatch, model(), 2.0)["replans"] > 90
+    assert _same(_run(model(), 2.0).species, run.species)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "thr = thr + 0.5",  # a threshold on the time
+        "c = 0",  # a counter clock
+        "k = 1.5",  # the rate it counts at
+    ],
+)
+def test_a_fire_that_sets_what_the_plan_reads_has_the_run_plan_again(monkeypatch, event):
+    """An event that moves a switch, by its threshold, by the clock it reads or by that clock's
+    rate, moves its later crossings: the run is the default engine's."""
+    model = _model(
+        "species X, c, Y; X = 0; c = 0; Y = 0; var thr = 1.2; var k = 1\n"
+        "J0: -> X; piecewise(1, time > thr, 0) + piecewise(2, c > 1.4, 0)\n"
+        "J1: -> c; k\n"
+        f"E1: at (time >= 0.9): {event}\n"
+    )
+    assert _handed_over(monkeypatch, model(), 4.0)["replans"] == 1
+    held = _run(model(), 4.0)
+    live = bngsim.Simulator(model(), method="ode").run(
+        t_span=(0.0, 4.0), n_points=81, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-8, atol=1e-10)

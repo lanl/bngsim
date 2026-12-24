@@ -10,12 +10,15 @@
 #include "held_turn_search.hpp"
 #include "held_turns.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -113,7 +116,8 @@ class SlotsHost : public Host {
     void check_departing_refusals(double, const double *, const std::vector<RootHit> &) override {
         not_asked();
     }
-    void check_departing_instant_refusals(double, const double *, const HeldInstant &) override {
+    void check_departing_instant_refusals(double, const double *, const HeldInstant &,
+                                          const HeldClocks *) override {
         not_asked();
     }
     void check_rest(double, double, double, const double *, bool) override { not_asked(); }
@@ -370,12 +374,20 @@ static HeldInstant firing(double t, int event, bool strict) {
     return in;
 }
 
+// The stops `schedule` has still to come, each with the clocks it may have to land.
+static std::vector<Stop> rest_of(StopSchedule schedule) {
+    std::vector<Stop> out;
+    for (; schedule.has_next(); schedule.advance())
+        out.push_back(schedule.next());
+    return out;
+}
+
 int test_the_stops_are_the_instants_and_the_pulses_in_order() {
     HeldPlan plan;
     plan.instants = {turning(1.0, 0, 2.0), turning(3.0, 0, 1.0)};
     plan.stops = {4.0, 3.0, 2.0, 0.0};
     StopSchedule schedule(plan, 0.0);
-    CHECK(schedule.stops.size() == 4); // the pulse at the start is none, and the one at 3 is merged
+    // The pulse at the start is none, and the one at 3 is one stop with the instant there.
     const Vec times = {1.0, 2.0, 3.0, 4.0};
     const std::vector<bool> pulses = {false, true, true, true};
     for (std::size_t k = 0; k < times.size(); ++k) {
@@ -434,9 +446,10 @@ int test_a_new_plan_does_not_lose_a_crossing_still_due() {
     HeldRescheduleResult next;
     next.instants = {turning(3.0, 0, 2.0)};
     schedule.replace_after(1.0, std::move(next), {0}, plan, host);
-    CHECK(schedule.stops.size() == 2);
-    CHECK(schedule.stops[0].t == later && sets(schedule.stops[0].instant->flips, 1));
-    CHECK(schedule.stops[1].t == 3.0 && sets(schedule.stops[1].instant->flips, 0));
+    std::vector<Stop> left = rest_of(schedule);
+    CHECK(left.size() == 2);
+    CHECK(left[0].t == later && sets(left[0].instant->flips, 1));
+    CHECK(left[1].t == 3.0 && sets(left[1].instant->flips, 0));
 
     // Unless the event moved that switch: then the new plan has it where it is.
     plan.event_meta[0].moved_slots = {0, 1};
@@ -446,7 +459,8 @@ int test_a_new_plan_does_not_lose_a_crossing_still_due() {
     HeldRescheduleResult other;
     other.instants = {turning(3.0, 0, 2.0)};
     moved.replace_after(1.0, std::move(other), {0}, plan, host);
-    CHECK(moved.stops.size() == 1 && moved.stops[0].t == 3.0);
+    left = rest_of(moved);
+    CHECK(left.size() == 1 && left[0].t == 3.0);
     return 0;
 }
 
@@ -466,8 +480,200 @@ int test_a_new_plan_does_not_repeat_a_crossing_taken() {
     HeldRescheduleResult next;
     next.instants = {turning(1.0 + 1e-12, 1, 2.0), turning(3.0, 0, 2.0), turning(6.0, 1, 1.0)};
     schedule.replace_after(1.0, std::move(next), {0}, plan, host);
-    CHECK(schedule.stops.size() == 2);
-    CHECK(schedule.stops[0].t == 3.0 && schedule.stops[1].t == 6.0);
+    const std::vector<Stop> left = rest_of(schedule);
+    CHECK(left.size() == 2);
+    CHECK(left[0].t == 3.0 && left[1].t == 6.0);
+    return 0;
+}
+
+// The clocks a stop may have to land stand where the plan in hand has them. An instant of the
+// last plan's, still due, has them where that plan did.
+int test_a_stop_has_the_clocks_of_the_plan_it_is_from() {
+    const SlotsHost host({1.0, 1.0, 1.0});
+    const double later = std::nextafter(1.0, 2.0);
+    HeldPlan plan;
+    plan.clocks = HeldClocks{0.0, {4}, {10.0}, {2.0}};
+    plan.instants = {firing(1.0, 0, false), turning(later, 1, 2.0), turning(5.0, 0, 2.0),
+                     turning(6.0, 2, 2.0)};
+    plan.instants[1].lands_clocks = plan.instants[2].lands_clocks = true;
+    plan.event_meta.resize(1);
+    plan.event_meta[0].moved_slots = {0};
+    StopSchedule schedule(plan, 0.0);
+    CHECK(schedule.next().clocks == nullptr); // it sets nothing the system reads
+    schedule.took(*schedule.peek()->instant, host);
+    schedule.advance();
+    CHECK(schedule.next().clocks != nullptr && schedule.next().clocks->at(0, 3.0) == 16.0);
+
+    HeldRescheduleResult next;
+    next.whole = false;
+    next.gone = {later, 5.0}; // it starts past the one at `later`
+    next.instants = {turning(3.0, 0, 2.0)};
+    next.instants[0].lands_clocks = true;
+    next.clocks = HeldClocks{1.0, {4}, {0.0}, {3.0}};
+    schedule.replace_after(1.0, std::move(next), {0}, plan, host);
+    const std::vector<Stop> left = rest_of(schedule);
+    CHECK(left.size() == 3 && left[0].t == later && left[1].t == 3.0 && left[2].t == 6.0);
+    CHECK(left[0].clocks != nullptr && left[0].clocks->at(0, 3.0) == 16.0);
+    CHECK(left[1].clocks != nullptr && left[1].clocks->at(0, 3.0) == 6.0);
+    CHECK(left[2].clocks == nullptr);
+    return 0;
+}
+
+// ── A replan that hands over only what changed (#2435) ───────────────────────────────────────
+
+// A plan of a few switches and events, as a replan would work it out: by time, the instants.
+using Rest = std::map<double, HeldInstant>;
+
+static bool same_instant(const HeldInstant &a, const HeldInstant &b) {
+    const auto flips = [](const std::vector<HeldFlip> &x, const std::vector<HeldFlip> &y) {
+        return std::equal(x.begin(), x.end(), y.begin(), y.end(),
+                          [](const HeldFlip &p, const HeldFlip &q) {
+                              return p.slot == q.slot && p.value == q.value;
+                          });
+    };
+    return a.t == b.t && a.lands_clocks == b.lands_clocks && flips(a.flips, b.flips) &&
+           flips(a.row_flips, b.row_flips) &&
+           std::equal(a.event_stops.begin(), a.event_stops.end(), b.event_stops.begin(),
+                      b.event_stops.end(), [](const HeldEventStop &p, const HeldEventStop &q) {
+                          return p.event_idx == q.event_idx && p.strict == q.strict;
+                      });
+}
+
+static bool same_stops(const std::vector<Stop> &a, const std::vector<Stop> &b) {
+    return std::equal(
+        a.begin(), a.end(), b.begin(), b.end(), [](const Stop &x, const Stop &y) {
+            if (x.t != y.t || x.pulse != y.pulse ||
+                (x.instant == nullptr) != (y.instant == nullptr) ||
+                (x.clocks == nullptr) != (y.clocks == nullptr))
+                return false;
+            return (x.instant == nullptr || same_instant(*x.instant, *y.instant)) &&
+                   (x.clocks == nullptr || x.clocks->at(0, x.t) == y.clocks->at(0, y.t));
+        });
+}
+
+// Draws plans of 4 switches and 3 events on a coarse grid of times, with some a rounding error
+// after a grid time, so that a crossing is often still due where an event fires, or just taken.
+class Plans {
+  public:
+    explicit Plans(unsigned seed) : draw_(seed) {}
+
+    int below(int n) { return static_cast<int>(draw_() % static_cast<unsigned>(n)); }
+
+    // A crossing or two more at times after `t`.
+    void add(Rest &rest, double t) {
+        for (int k = 1 + below(3); k > 0; --k) {
+            double at = std::floor(t) + below(6);
+            at += below(3) == 0 ? 1e-10 * (1 + below(4)) : 0.0;
+            if (!(at > t))
+                continue;
+            HeldInstant &in = rest.try_emplace(at).first->second;
+            in.t = at;
+            if (below(2) == 0) {
+                const int slot = below(4);
+                if (sets(in.flips, slot))
+                    continue;
+                in.flips.push_back(HeldFlip{slot, double(below(3)), true, {}, {}});
+                if (below(2) == 0)
+                    in.row_flips.push_back(HeldFlip{slot, 7.0, true, {}, {}});
+                in.lands_clocks = true;
+            } else {
+                HeldEventStop st;
+                st.event_idx = below(3);
+                in.event_stops.push_back(st);
+            }
+        }
+    }
+
+    // `rest` after `t`, with some of its instants gone or changed, and some more.
+    Rest after(const Rest &rest, double t) {
+        Rest next;
+        for (const auto &[at, in] : rest)
+            if (at > t && below(4) != 0)
+                next.emplace(at, in);
+        add(next, t);
+        return next;
+    }
+
+  private:
+    std::mt19937 draw_;
+};
+
+static std::vector<HeldInstant> listed(const Rest &rest) {
+    std::vector<HeldInstant> out;
+    for (const auto &[t, in] : rest)
+        out.push_back(in);
+    return out;
+}
+
+// Two runs take the same stops and the same replans, one handed the whole rest of the plan and the
+// other only what changed in it. They have the same stops all along, where a crossing just taken
+// comes again, one still due is kept, and the next replan finds either as the run left it.
+int test_a_plan_changed_in_part_is_the_plan_given_whole() {
+    const SlotsHost host({1.0, 1.0, 1.0, 1.0});
+    int replans = 0;
+    int parts = 0;
+    int amended = 0;
+    for (unsigned seed = 0; seed < 400; ++seed) {
+        Plans plans(seed);
+        Rest rest;
+        for (int k = 0; k < 6; ++k)
+            plans.add(rest, 2.0 * k);
+        HeldPlan plan;
+        plan.instants = listed(rest);
+        plan.stops = {1.5, 3.0, 8.0};
+        plan.clocks = HeldClocks{0.0, {0}, {0.5}, {1.25}};
+        plan.event_meta.resize(3);
+        plan.event_meta[0].moved_slots = {0};
+        plan.event_meta[1].moved_triggers = {1};
+        StopSchedule whole(plan, 0.0);
+        StopSchedule part(plan, 0.0);
+        bool first = true;
+        while (whole.has_next()) {
+            const Stop at = whole.next();
+            CHECK(same_stops({at}, {part.next()}));
+            for (StopSchedule *run : {&whole, &part}) {
+                if (at.instant != nullptr)
+                    run->took(*at.instant, host);
+                run->advance();
+            }
+            if (plans.below(2) == 0)
+                continue;
+            const Rest next = plans.after(rest, at.t);
+            HeldRescheduleResult all;
+            all.instants = listed(next);
+            all.stops = {at.t + 0.25, 8.0};
+            all.clocks = HeldClocks{at.t, {0}, {double(plans.below(5))}, {0.75}};
+            HeldRescheduleResult changed = all;
+            if (!first) {
+                changed.whole = false;
+                changed.instants.clear();
+                for (const auto &[t, in] : rest)
+                    if (t > at.t && next.count(t) == 0)
+                        changed.gone.push_back(t);
+                for (const auto &[t, in] : next)
+                    if (rest.count(t) == 0 || !same_instant(rest.at(t), in) || plans.below(5) == 0)
+                        changed.instants.push_back(in);
+                parts += changed.instants.size() < all.instants.size() ? 1 : 0;
+            }
+            const std::vector<int> fired = {plans.below(3)};
+            whole.replace_after(at.t, std::move(all), fired, plan, host);
+            part.replace_after(at.t, std::move(changed), fired, plan, host);
+            rest = next;
+            first = false;
+            ++replans;
+            const std::vector<Stop> left = rest_of(whole);
+            CHECK(same_stops(left, rest_of(part)));
+            std::size_t as_planned = 0;
+            for (const Stop &stop : left)
+                if (stop.instant != nullptr && rest.count(stop.t) != 0 &&
+                    same_instant(*stop.instant, rest.at(stop.t)))
+                    ++as_planned;
+            amended += as_planned < rest.size() ? 1 : 0;
+        }
+        CHECK(!part.has_next());
+    }
+    // Not vacuous: many replans hand over a part, and the run amends many.
+    CHECK(replans > 1000 && parts > 500 && amended > 200);
     return 0;
 }
 
@@ -499,15 +705,17 @@ int test_switches_a_rounding_error_apart_turn_at_one_instant() {
     return 0;
 }
 
-int test_the_clocks_of_an_instant_are_checked() {
-    HeldInstant in = turning(1.0, 0, 2.0);
-    in.clocks = {1};
-    CHECK_REFUSED((check_clocks(in, 2), 0));
-    in.clock_values = {1.0};
-    check_clocks(in, 2);
-    CHECK_REFUSED((check_clocks(in, 1), 0));
-    in.clocks = {-1};
-    CHECK_REFUSED((check_clocks(in, 2), 0));
+int test_the_clocks_of_a_plan_are_checked() {
+    HeldClocks clocks;
+    clocks.species = {1};
+    CHECK_REFUSED((check_clocks(clocks, 2), 0));
+    clocks.start = {1.0};
+    CHECK_REFUSED((check_clocks(clocks, 2), 0));
+    clocks.rates = {1.0};
+    check_clocks(clocks, 2);
+    CHECK_REFUSED((check_clocks(clocks, 1), 0));
+    clocks.species = {-1};
+    CHECK_REFUSED((check_clocks(clocks, 2), 0));
     return 0;
 }
 
@@ -532,8 +740,10 @@ int main() {
     RUN_TEST(test_events_a_rounding_error_apart_are_read_together);
     RUN_TEST(test_a_new_plan_does_not_lose_a_crossing_still_due);
     RUN_TEST(test_a_new_plan_does_not_repeat_a_crossing_taken);
+    RUN_TEST(test_a_stop_has_the_clocks_of_the_plan_it_is_from);
+    RUN_TEST(test_a_plan_changed_in_part_is_the_plan_given_whole);
     RUN_TEST(test_switches_a_rounding_error_apart_turn_at_one_instant);
-    RUN_TEST(test_the_clocks_of_an_instant_are_checked);
+    RUN_TEST(test_the_clocks_of_a_plan_are_checked);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return tests_passed == tests_run ? 0 : 1;
 }
