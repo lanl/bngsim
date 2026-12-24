@@ -37,7 +37,7 @@ struct Stop {
 // The plan a run has in hand, from the next stop on (G2, #2056). It starts as the instants and
 // pulses of a HeldPlan, which has to outlive it. Where an event moves the schedule it takes what
 // that changed (HeldRescheduleResult, #2435), in time that grows with the change and only as the
-// logarithm of the plan.
+// logarithm of the plan. The pulses, which are few, it takes anew each time.
 class StopSchedule {
   public:
     StopSchedule(const HeldPlan &plan, double t_start);
