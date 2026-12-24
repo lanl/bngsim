@@ -330,7 +330,7 @@ def test_a_trigger_that_turns_true_at_the_fire_is_the_plans_to_place(monkeypatch
 
 
 def test_a_trigger_that_reads_a_function_is_the_plans_to_place(monkeypatch, asked):
-    """The run has the function's value at the fire, and not at the time it reads the trigger for."""
+    """The run has the function at the fire, and not at the time it reads the trigger for."""
     text = (
         "species X; X = 0; var last = 0; age := time - last\n"
         "J0: -> X; 1 - X\n"
