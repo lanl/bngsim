@@ -63,8 +63,8 @@ struct HeldEventStop {
     bool fires_after = false; // for time/clock-only triggers: probed truth at t*+ (or t* if touch)
     std::vector<double> tau; // ∂t*/∂θ per sensitivity column (empty if none / all 0; NaN at kink)
     bool moved_from_crossing =
-        false; // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
-    bool stays = false;   // whether the trigger turns only after this crossing, and not on it (#2386)
+        false;          // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
+    bool stays = false; // whether the trigger turns only after this crossing, and not on it (#2386)
     bool to_come = false; // set by the run, where it reads the trigger a rounding error before
 };
 

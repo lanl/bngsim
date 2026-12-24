@@ -328,10 +328,11 @@ on a Simulator built for it alone.
 
 Within a run, an event that moves the schedule has the plan worked out again
 where it fires (G7 step 7): one that moves a switch or a smooth pulse the
-schedule places, and, in a model where a counter clock moves, one that writes
-any parameter or counter, since the plan goes on from where the run has
-integrated that clock (`HeldEventMeta.moves_schedule`). In a model with no
-moving clock, an event that writes only what nothing scheduled reads, such as
+schedule places, and, in a model with a counter clock that a reaction moves,
+even at a rate of 0, one that writes any parameter or counter, since the plan
+goes on from where the run has integrated that clock
+(`HeldEventMeta.moves_schedule`). In a model without one,
+an event that writes only what nothing scheduled reads, such as
 a rate constant, leaves the plan as it is (#2435). The run keeps its plan
 between such fires, and a fire works out again only what it changes
 (`bngsim._held_replan`, #2409).
