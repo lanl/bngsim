@@ -367,14 +367,16 @@ def test_a_crossing_the_schedule_does_not_have_is_the_plans_to_find(monkeypatch,
         "E0: at (go > 0), t0 = false: s1 = 1\nE1: at (s1 > 0): s2 = 1, X = 5\n",
         # And turns itself false by it.
         "E0: at (go > 0 && s1 < 1), t0 = false: s1 = 1\nE1: at (s1 > 0): s2 = 1, X = 5\n"
-        "E2: at (s2 > 1): go = 0\n",
+        "E2: at (off > 0): go = 0\n",
     ],
     ids=["stands true", "turns false"],
 )
 def test_events_that_wait_for_flags_alone(events):
     """No trigger or rate reads the time or a species, so a plan has nothing in it. SBML test
     suite case 01466 is one."""
-    text = "species X; X = 0; var s1 = 0; var s2 = 0; var go = 1\nJ0: -> X; 1 - X\n" + events
+    text = (
+        "species X; X = 0; var s1 = 0; var s2 = 0; var go = 1; off = 0\nJ0: -> X; 1 - X\n" + events
+    )
     times = [0.0, 0.5, 1.0, 2.0]
     got = np.asarray(_run(text, times=times).species)[:, 0]
     want = [1 + 4 * math.exp(-t) for t in times]
