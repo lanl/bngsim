@@ -505,7 +505,12 @@ struct NetworkModel::Impl {
     // var_param_bindings after build() must clear it too.
     // Recomputable, so clone() leaves it empty (same exemption as
     // function_value_cache).
-    std::unordered_map<int, std::pair<std::vector<int>, std::vector<int>>> expression_support_cache;
+    struct ExpressionSupport {
+        std::vector<int> species;
+        std::vector<int> params;
+        bool may_step = false;
+    };
+    std::unordered_map<int, ExpressionSupport> expression_support_cache;
 
     // Memo for NetworkModel::trigger_read_plan() (issue #1278): read_plan()
     // over every event's trigger, found once rather than once a run. It follows

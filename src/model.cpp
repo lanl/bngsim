@@ -1669,6 +1669,36 @@ bool is_logical_word(const std::string &w) {
 
 bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
 
+// Whether a preprocessed expression has something in it that can step or bend: a
+// comparison, a remainder, or a call of anything but these functions, each smooth
+// wherever it is defined. `time` is the clock.
+bool may_step(const std::string &expr) {
+    static const std::unordered_set<std::string> kSmooth = {
+        "exp",  "ln",   "log",  "log10", "log2", "sqrt", "pow",   "sin",   "cos",   "tan",
+        "asin", "acos", "atan", "sinh",  "cosh", "tanh", "asinh", "acosh", "atanh", "time"};
+    if (expr.find_first_of("<>=!&|%?") != std::string::npos) {
+        return true;
+    }
+    for (std::size_t i = 0; i < expr.size();) {
+        std::size_t end = i;
+        while (end < expr.size() && is_ident_char(expr[end])) {
+            ++end;
+        }
+        if (end == i) {
+            ++i;
+            continue;
+        }
+        const std::string word = expr.substr(i, end - i);
+        i = expr.find_first_not_of(" \t\n\r", end);
+        i = i == std::string::npos ? expr.size() : i;
+        const bool called = i < expr.size() && expr[i] == '(';
+        if (word == "mod" || is_logical_word(word) || (called && kSmooth.count(word) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Strip parentheses that enclose the whole expression: SBML triggers routinely
 // arrive as `(v>30)`, whose relational operator would otherwise never be seen
 // at depth 0. Only strips a pair that really does span the string — `(a)>(b)`
@@ -2664,15 +2694,18 @@ void NetworkModel::ensure_rateof_reads_() const {
 }
 
 void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_out,
-                                      std::vector<int> *params_out) const {
+                                      std::vector<int> *params_out, bool *may_step_out) const {
     {
         auto memo = impl_->expression_support_cache.find(expr_idx);
         if (memo != impl_->expression_support_cache.end()) {
             if (species_out != nullptr) {
-                *species_out = memo->second.first;
+                *species_out = memo->second.species;
             }
             if (params_out != nullptr) {
-                *params_out = memo->second.second;
+                *params_out = memo->second.params;
+            }
+            if (may_step_out != nullptr) {
+                *may_step_out = memo->second.may_step;
             }
             return;
         }
@@ -2709,12 +2742,14 @@ void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_ou
     std::unordered_set<int> param_support;
     bool all_species = false;
     bool all_params = false;
+    bool steps = false;
     std::unordered_set<int> visited; // expression ids, so a cycle terminates
 
     std::function<void(int)> visit = [&](int eid) {
         if (eid < 0 || !visited.insert(eid).second) {
             return;
         }
+        steps = steps || may_step(impl_->evaluator->preprocessed_expr(eid));
         for (const double *addr : impl_->evaluator->referenced_variable_addresses(eid)) {
             auto sp = species_of.find(addr);
             if (sp != species_of.end()) {
@@ -2734,6 +2769,7 @@ void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_ou
             auto pa = param_of.find(addr);
             if (pa == param_of.end()) {
                 all_species = true; // a rateOf accessor, or something unmodelled
+                steps = true;
                 all_params = all_params || rateof_addrs.count(addr) != 0;
                 continue;
             }
@@ -2772,8 +2808,11 @@ void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_ou
     if (params_out != nullptr) {
         *params_out = pa_out;
     }
-    impl_->expression_support_cache.emplace(expr_idx,
-                                            std::make_pair(std::move(sp_out), std::move(pa_out)));
+    if (may_step_out != nullptr) {
+        *may_step_out = steps;
+    }
+    impl_->expression_support_cache.emplace(
+        expr_idx, Impl::ExpressionSupport{std::move(sp_out), std::move(pa_out), steps});
 }
 
 NetworkModel::ReadPlan NetworkModel::read_plan(const std::vector<int> &expr_ids) const {

@@ -27,10 +27,6 @@ double difference_step(double value, double fraction) {
     return h == 0.0 ? 1e-9 : h;
 }
 
-// How far from where an event fired its trigger's turn may be found beside the solver's
-// error, of the time.
-constexpr double kSameTurn = 1e-9;
-
 double finite_or_zero(double d) { return std::isfinite(d) ? d : 0.0; }
 
 } // namespace
@@ -367,6 +363,10 @@ class CvodeSimulator::Impl::HeldColumnsHost::MovedTrigger {
           trigger_(
               host.impl_.model.events()[static_cast<std::size_t>(event_idx)].trigger_expr_idx) {
         host_.impl_.model.expression_support(trigger_, &species_, &params_);
+        if (!host_.impl_.model.uses_rateof()) {
+            const NetworkModel::ReadPlan &reads = host_.impl_.model.kept_read_plan({trigger_});
+            reads_ = reads.full ? nullptr : &reads;
+        }
     }
     ~MovedTrigger() { host_.impl_.sync_model_at(t_, x_, host_.n_); }
     MovedTrigger(const MovedTrigger &) = delete;
@@ -392,8 +392,9 @@ class CvodeSimulator::Impl::HeldColumnsHost::MovedTrigger {
     }
 
     // Moves the state by `by` times `along` (none of it where null) and parameter `idx` by `by`
-    // (none where < 0).
-    held::TurnSearch::Holds moved(const double *along, int idx) {
+    // (none where < 0, or where the trigger does not read it).
+    held::TurnSearch::Holds moved(const double *along, int parameter) {
+        const int idx = parameter >= 0 && reads_parameter(parameter) ? parameter : -1;
         return [this, along, idx](double by, double dt) {
             for (std::size_t j = 0; j < at_.size(); ++j)
                 at_[j] = x_[j] + dt * f_[j] + (along == nullptr ? 0.0 : by * along[j]);
@@ -401,7 +402,14 @@ class CvodeSimulator::Impl::HeldColumnsHost::MovedTrigger {
                 host_.parameter(idx) += by;
                 host_.follow_parameter(idx);
             }
-            host_.impl_.sync_model_at(t_ + dt, at_.data(), host_.n_);
+            if (idx < 0 && reads_ != nullptr) {
+                auto &species = const_cast<std::vector<Species> &>(host_.impl_.model.species());
+                for (std::size_t j = 0; j < at_.size(); ++j)
+                    species[j].concentration = at_[j];
+                host_.impl_.model.evaluate_read_plan(t_ + dt, at_.data(), *reads_, false);
+            } else {
+                host_.impl_.sync_model_at(t_ + dt, at_.data(), host_.n_);
+            }
             const bool holds = host_.impl_.model.evaluator().evaluate(trigger_) > 0.5;
             if (idx >= 0)
                 host_.restore_nominal();
@@ -418,6 +426,8 @@ class CvodeSimulator::Impl::HeldColumnsHost::MovedTrigger {
     const int trigger_;
     std::vector<int> species_;
     std::vector<int> params_;
+    // What to refresh to read the trigger at a state; null where it takes the whole model.
+    const NetworkModel::ReadPlan *reads_ = nullptr;
 };
 
 void CvodeSimulator::Impl::HeldColumnsHost::find_event_tau(int event_idx, double t, double t_span,
@@ -438,6 +448,14 @@ void CvodeSimulator::Impl::HeldColumnsHost::find_event_tau(int event_idx, double
     out.grazing =
         !away.has_value() || out.sigma_t >= reach ||
         out.away > held::kHeldOrderBand * out.sigma_t + kSameTurn * std::max(std::fabs(t), t_span);
+    int largest = -1;
+    for (const int j : trigger.species())
+        if (largest < 0 || std::fabs(x[j]) > std::fabs(x[largest]))
+            largest = j;
+    const double many = largest < 0 ? 0.0 : std::fabs(x[largest]);
+    // How far the turn moves with all of the largest species: a rounding of that species is a
+    // rounding of the time, beside the clock's own. Looked for where a column needs it.
+    std::optional<double> all_of_it;
     for (std::size_t c = 0; c < out.tau.size(); ++c) {
         const double *column = s + c * static_cast<std::size_t>(n_);
         const int idx = c < static_cast<std::size_t>(sens_.n_p) ? sens_.param_indices[c] : -1;
@@ -448,18 +466,61 @@ void CvodeSimulator::Impl::HeldColumnsHost::find_event_tau(int event_idx, double
             longest = std::max(longest, 1e-5 * size);
             shortest = std::min(shortest, 1e-5 * size);
         };
-        if (idx >= 0 && trigger.reads_parameter(idx))
+        const bool by_parameter = idx >= 0 && trigger.reads_parameter(idx);
+        if (by_parameter)
             moves(parameter(idx) != 0.0 ? std::fabs(parameter(idx)) : 1.0);
         for (const int j : trigger.species())
             if (column[j] != 0.0)
                 moves((x[j] != 0.0 ? std::fabs(x[j]) : 1.0) / std::fabs(column[j]));
         if (longest == 0.0)
             continue;
-        const std::optional<double> tau =
-            out.grazing ? std::nullopt
-                        : search.speed(trigger.moved(column, idx), *away, longest, 1e-4 * shortest);
+        if (out.grazing) {
+            out.tau[c] = std::numeric_limits<double>::quiet_NaN();
+            continue;
+        }
+        // 1e-5 of one cell is lost in the rounding of 1e9 of another kind that the trigger adds
+        // it to: the turn shifts by a few roundings of the time, or not twice alike. So what
+        // moves the most is then moved by that share of a millionth of the many.
+        double most = by_parameter ? 1.0 : 0.0;
+        for (const int j : trigger.species())
+            most = std::max(most, std::fabs(column[j]));
+        const double further = most > 0.0 ? 1e-5 * 1e-6 * many / most : 0.0;
+        // It may count for a thousandth of what the many do, as in `S + 1e-3*R`.
+        const bool beside_many = 1e3 * further > longest;
+        if (beside_many && !all_of_it.has_value()) {
+            std::vector<double> one(static_cast<std::size_t>(n_), 0.0);
+            one[static_cast<std::size_t>(largest)] = many;
+            all_of_it = std::fabs(
+                search.speed(trigger.moved(one.data(), -1), *away, 1e-5, 1e-9, 0.0).value_or(0.0));
+        }
+        const double lasts = beside_many ? *all_of_it : 0.0;
+        const double grain = std::numeric_limits<double>::epsilon() * lasts;
+        const held::TurnSearch::Holds moved = trigger.moved(column, idx);
+        std::optional<double> tau = search.speed(moved, *away, longest, 1e-4 * shortest, grain);
+        if (further > longest &&
+            !(tau.has_value() &&
+              std::fabs(*tau) * longest > 1e-11 * std::max({std::fabs(t), 1.0, lasts}))) {
+            const std::optional<double> clear = search.speed(moved, *away, further, longest, grain);
+            tau = clear.has_value() ? clear : tau;
+        }
         out.tau[c] = tau.value_or(std::numeric_limits<double>::quiet_NaN());
     }
+}
+
+std::vector<double>
+CvodeSimulator::Impl::HeldColumnsHost::stepping_event_tau(int event_idx, double t, double t_span,
+                                                          const double *x, const double *s,
+                                                          const std::vector<double> &f_before) {
+    held::HeldEventRootTau found;
+    found.tau.assign(static_cast<std::size_t>(sens_.n_total), 0.0);
+    find_event_tau(event_idx, t, t_span, x, s, f_before, found);
+    std::vector<int> no_tau;
+    for (std::size_t c = 0; c < found.tau.size(); ++c)
+        if (!std::isfinite(found.tau[c]))
+            no_tau.push_back(static_cast<int>(c));
+    if (!no_tau.empty())
+        refuse_columns(t, {}, no_tau);
+    return found.tau;
 }
 
 // How far the solver's error can have moved the turn: the root mean square over eight ways round

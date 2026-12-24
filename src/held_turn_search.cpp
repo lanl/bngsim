@@ -13,9 +13,6 @@ namespace {
 // How far apart the two one-sided differences of a turn may be, of the larger.
 constexpr double kTurnSmoothTol = 1e-3;
 
-// A move that is no simple fraction of the one it is checked against.
-constexpr double kTurnCheckFraction = 0.3819660112501051;
-
 } // namespace
 
 TurnSearch::TurnSearch(double t, double reach)
@@ -41,10 +38,12 @@ std::optional<double> TurnSearch::find(const Holds &holds, double by, double abo
 }
 
 std::optional<double> TurnSearch::speed(const Holds &holds, double away, double longest,
-                                        double shortest) const {
-    // A shift of a few roundings of the clock is none.
-    const double rounding = 4.0 * first_;
-    // Whether the two differences were apart by more than the clock's rounding can make them.
+                                        double shortest, double grain) const {
+    // A shift of a few roundings of the clock is none, nor is one of what the trigger reads.
+    // Less than one of 1e9 cells that hardly grow leaves them where they are, and the two
+    // differences then agree on a time that only the other species moves.
+    const double rounding = 4.0 * std::max(first_, grain);
+    // Whether the two differences were apart by more than rounding can make them.
     bool apart = false;
     for (double by = longest; by >= shortest; by *= 0.1) {
         const std::optional<double> up = find(holds, by, away);
@@ -54,7 +53,7 @@ std::optional<double> TurnSearch::speed(const Holds &holds, double away, double 
         const double later = *up - away;
         const double earlier = away - *down;
         const double shift = std::max(std::fabs(later), std::fabs(earlier));
-        if (std::fabs(later - earlier) > kTurnSmoothTol * shift) {
+        if (std::fabs(later - earlier) > kTurnSmoothTol * shift + 4.0 * grain) {
             if (shift <= rounding && apart)
                 return std::nullopt;
             apart = apart || kTurnSmoothTol * shift > rounding;

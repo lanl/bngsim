@@ -281,18 +281,10 @@ CASES = (
             point(1e-8, Sampled(3), T0=1.3),
         ),
         judge=Judge(),
-        known={
-            f"{row}|rtol={r},grid=sampled3,sens=T0": Known(
-                1804,
-                AssertionError,
-                "dt*/dT0 comes from differences straddling the trigger's own step",
-            )
-            for row in ("event_trigger_step", "event_trigger_step[T0=1.3]")
-            for r in ("1e-08", "1e-10")
-        },
         note=(
             "#1804: B is reset when C + piecewise(0, time < T0+1, 5) >= T0+1, which steps at "
-            "its own fire instant t* = T0 + 1. dB/dT0 = -1 past t*; the run gives -(T0+1)/T0."
+            "its own fire instant t* = T0 + 1. dB/dT0 = -1 past t*; the run gave -(T0+1)/T0, "
+            "from differences across the step, until #1804 was fixed."
         ),
     ),
 )
