@@ -103,7 +103,6 @@ class HeldDependent:
         ...
 class HeldEventMeta:
     holds_on_threshold: bool | None
-    gives_back: list[int]
     is_scheduled: bool
     moves_schedule: bool
     def __init__(self) -> None:
@@ -113,6 +112,12 @@ class HeldEventMeta:
         ...
     @clocks.setter
     def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def gives_back(self) -> list[int]:
+        ...
+    @gives_back.setter
+    def gives_back(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
     @property
     def moved_slots(self) -> list[int]:
