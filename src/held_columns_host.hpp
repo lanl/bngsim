@@ -71,6 +71,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     std::vector<double> stepping_event_tau(int event_idx, double t, double t_span, const double *x,
                                            const double *s, const std::vector<double> &f_before);
     double event_jump_rel_tol() const override { return kEventJumpRelTol; }
+    bool is_the_same(int j, const std::vector<double> &x, const std::vector<double> &x_after,
+                     const double *s, const std::vector<double> &s_after) const override;
     void build_event_fire_jacobian(double t, const held::HeldEventFireInfo &info,
                                    const std::vector<char> &assigned_before,
                                    const std::vector<char> &species_moves, bool any_tau_moves,

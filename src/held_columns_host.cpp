@@ -338,6 +338,24 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
     return out;
 }
 
+bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector<double> &x,
+                                                        const std::vector<double> &x_after,
+                                                        const double *s,
+                                                        const std::vector<double> &s_after) const {
+    const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
+    const auto within = [&](double before, double after, double atol) {
+        const double size = std::max(std::fabs(before), std::fabs(after));
+        return std::fabs(after - before) <=
+               held::kHeldRestBand * (solver_.rtol * size + atol);
+    };
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
+        if (!within(x[i], x_after[i], atol) || !within(s[i], s_after[i], atol_s[i]))
+            return false;
+    }
+    return true;
+}
+
 // Whether a residual that is `residual` at (t, x) and goes at the speed `gdot` was elsewhere than
 // that puts it a time `back` before: `piecewise(X, Y < 0.6, 0) - 2` jumps as Y passes 0.6, and may
 // land as near 0 as it comes to where it crosses.

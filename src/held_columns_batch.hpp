@@ -96,6 +96,8 @@ class ColumnsBatch {
     void take_worked_out(std::vector<double> &found) const;
     void differentiate_fires();
     void read_flows_after_fires();
+    // Gives a fixed time to the events that have no τ in a column, where they change nothing.
+    void fix_the_time_of_empty_fires();
     void list_slots_moved();
     // Sets the slots of `flips` for a probe, and those that read them at `x`.
     void set_slots(const std::vector<HeldFlip> &flips, const std::vector<double> &x);

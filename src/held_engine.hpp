@@ -186,6 +186,12 @@ class ColumnsHost {
     // (kEventJumpRelTol in docs/development/tolerance-table.md).
     virtual double event_jump_rel_tol() const = 0;
 
+    // Whether the state `x` and its column `s` in `j` are, to within the solver's error, `x_after`
+    // and `s_after`.
+    virtual bool is_the_same(int j, const std::vector<double> &x,
+                             const std::vector<double> &x_after, const double *s,
+                             const std::vector<double> &s_after) const = 0;
+
     // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
     // held branches and writes the assigned species into `x_target` (leaving
     // unassigned species untouched).
