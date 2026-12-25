@@ -58,6 +58,7 @@ struct HeldRootRuntime {
     std::vector<int> slot_to_event_idx; // -1 for switch surface slots; event_idx for event slots
     std::vector<int>
         slot_to_event_root; // -1 for switch slots; index into event_roots for event slots
+    std::vector<char> slot_reads_time_alone;
     int n_cvode_roots = 0;
     // What those functions, and the partials of the rooted surfaces, read of the model. Only
     // that is brought up to date where they are read: every step is searched at
@@ -75,7 +76,22 @@ struct HeldRootRuntime {
     // The surfaces the run slides along (issue #2057); null in a run that follows none.
     HeldSlides *slides = nullptr;
 
+    // A surface of the plan by the text of its residual, which it has in every run of the model:
+    // -1 for none, and none for -1.
+    int surface_of(const std::string &text) const {
+        for (std::size_t r = 0; r < plan->roots.size(); ++r)
+            if (plan->roots[r].residual_expr == text)
+                return static_cast<int>(r);
+        return -1;
+    }
+    std::string text_of(int surface) const {
+        return surface < 0 ? std::string()
+                           : plan->roots[static_cast<std::size_t>(surface)].residual_expr;
+    }
+
     bool sliding() const;
+    // Whether slid_trigger() has an expression for any event.
+    bool any_slid_trigger() const;
     // The expression to read in place of event `ei`'s trigger while the run slides along a surface
     // it compares the state with, or has just left it (held_slid_triggers.hpp); -1 for the trigger
     // as written.
@@ -118,14 +134,7 @@ struct HeldRootRuntime {
     // Whether root slot `j` reads no state: a condition on the time whose crossings the
     // planner could not list before the run (contract D11).
     bool reads_time_alone(int j) const {
-        const int ei = decode_event_idx(j);
-        if (ei >= 0) {
-            const int eri = slot_to_event_root[static_cast<std::size_t>(j)];
-            return eri >= 0 && !plan->event_roots[static_cast<std::size_t>(eri)].reads_state;
-        }
-        int surface = -1, boundary = 0;
-        decode_cvode_slot(j, surface, boundary);
-        return surface >= 0 && !plan->roots[static_cast<std::size_t>(surface)].reads_state;
+        return slot_reads_time_alone[static_cast<std::size_t>(j)] != 0;
     }
 
     // Brings what the root functions read of the model up to date at (t, x), and nothing else,
@@ -180,8 +189,14 @@ struct HeldRootRuntime {
                 gout[re.cvode_offset + 1] = std::isfinite(re.hi) ? (re.hi - u) : 1.0;
             }
         }
+        // Every step reads these at several points, and most are a residual, read here with no
+        // call.
+        const bool slid = any_slid_trigger();
         for (const EventRootEntry &er : event_roots)
-            gout[er.cvode_slot] = event_value(er, model, t);
+            gout[er.cvode_slot] = !slid && er.residual_id >= 0 && !is_dormant(er.event_idx) &&
+                                          !is_held_at_the_start(er.event_idx)
+                                      ? eval.evaluate(er.residual_id)
+                                      : event_value(er, model, t);
     }
 
     bool is_dormant(int event) const {
@@ -201,7 +216,7 @@ struct HeldRootRuntime {
             return -0.5;
         if (const int slid = slid_trigger(er.event_idx); slid >= 0)
             return model.evaluator().evaluate(slid) > 0.5 ? 0.5 : -0.5;
-        if (er.has_residual && er.residual_id >= 0)
+        if (er.residual_id >= 0)
             return model.evaluator().evaluate(er.residual_id);
         const Event &event = model.events()[static_cast<std::size_t>(er.event_idx)];
         return model.evaluator().evaluate(event.trigger_expr_idx) > 0.5 ? 0.5 : -0.5;

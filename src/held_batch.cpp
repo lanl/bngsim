@@ -91,8 +91,6 @@ bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes 
 void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
                   Changes &out) {
     Slides *slides = host.slides();
-    for (std::size_t k = 0; slides != nullptr && k < hits.size(); ++k)
-        slides->comes_to(hits[k].surface);
     RootSettleInfo info;
     SettledRoots got = settle_roots(integ, host, plan, t, integ.state(), hits,
                                     /*second_order=*/true, nc > 0 ? &info : nullptr, u_arrived);
@@ -106,7 +104,11 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
         out.lim = std::move(got.limit);
         out.has_lim = true;
     }
-    if (slides != nullptr && slides->put_on_sides(t, integ.state()))
+    if (slides == nullptr)
+        return;
+    for (const RootHit &hit : hits)
+        slides->comes_to(t, integ.state(), hit.surface);
+    if (slides->put_on_sides(t, integ.state()))
         integ.parameters_changed();
 }
 

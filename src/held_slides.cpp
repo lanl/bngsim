@@ -108,7 +108,7 @@ HeldSlides::HeldSlides(NetworkModel &model, const HeldSolver &solver, const Held
                        const std::vector<double> &branches, SlidTriggers::Compile compile)
     : model_(model), solver_(solver), roots_(roots), branches_(branches),
       n_(static_cast<std::size_t>(model.n_species())),
-      triggers_(model, solver, *roots.plan, std::move(compile)),
+      triggers_(model, solver, roots, std::move(compile)),
       view_(N_VNewEmpty_Serial(static_cast<sunindextype>(n_), solver.ctx)) {}
 
 HeldSlides::~HeldSlides() { release_solver(); }
@@ -188,13 +188,40 @@ bool HeldSlides::begin(double t, const double *x, int surface, double boundary,
         for (std::size_t j = 0; j < slots.size(); ++j)
             as_written.push_back(HeldFlip{slots[j].slot, m.on[j], slots[j].in_rhs, {}, {}});
     }
-    HeldNormal at;
-    const std::vector<double> on = held_put_on_surface(model_, roots_, t, x, surface, boundary);
-    read_normal(t, on.data(), surface, boundary, at);
-    triggers_.begin(t, on.data(), surface, at, boundary);
     slides_.push_back(std::move(slide));
     corners_of_.clear();
+    if (triggers_.any_to_read()) {
+        const std::vector<double> on = held_put_on_surface(model_, roots_, t, x, surface, boundary);
+        triggers_.begin(t, on.data(), surface, boundary, those_moving(t, x));
+    }
     return true;
+}
+
+// The species some corner's flow moves.
+std::vector<char> HeldSlides::those_moving(double t, const double *x) {
+    read_flows(t, x);
+    std::vector<char> moves(n_, 0);
+    for (std::size_t c = 0; c <= slides_.size(); ++c)
+        for (std::size_t i = 0; i < n_; ++i)
+            moves[i] |= N_VGetArrayPointer(f_[c])[i] != 0.0 ? 1 : 0;
+    return moves;
+}
+
+bool HeldSlides::go_on(double t, const double *x, const NetworkModel::EventCarry &carry,
+                       std::vector<HeldFlip> &as_written) {
+    for (const NetworkModel::CarriedSlide &slide : carry.slides) {
+        const int surface = roots_.surface_of(slide.surface);
+        if (surface >= 0 && !on(surface))
+            begin(t, x, surface, slide.boundary, as_written);
+    }
+    triggers_.take(carry);
+    return any();
+}
+
+void HeldSlides::leave_to_the_next(NetworkModel::EventCarry &carry) const {
+    for (const Slide &slide : slides_)
+        carry.slides.push_back({roots_.text_of(slide.front().surface), slide.front().boundary});
+    carry.sides = triggers_.sides();
 }
 
 void HeldSlides::end(int surface) {
@@ -267,33 +294,53 @@ bool HeldSlides::put_on_sides(double t, double *x) {
     for (const Ended &ended : std::exchange(ended_, {})) {
         if (on(ended.slide.front().surface))
             continue; // it slides on
-        for (const Member &m : ended.slide)
-            triggers_.end(m.surface, ended.side * m.way);
-        if (ended.side != 0)
-            moved = put_on_side(t, x, ended) || moved;
+        const auto flow = [&] {
+            std::vector<double> f(n_);
+            flows(t, x, f.data());
+            return f;
+        };
+        triggers_.end(t, x, ended.slide.front().surface, ended.side, flow);
+        // Where the two sides' flows are the same now, as with a controller that a schedule has
+        // switched off, the difference of them leads nowhere, and the flow takes the state off.
+        if (ended.side != 0 && least_on_side(t, x, ended.slide, ended.side) < 0.0)
+            moved = put_on_side(t, x, ended, jump_across(t, x, ended.slide)) ||
+                    put_on_side(t, x, ended, flow()) || moved;
     }
     return moved;
 }
 
-void HeldSlides::comes_to(int surface) { triggers_.come_to(surface); }
+void HeldSlides::comes_to(double t, const double *x, int surface) {
+    double boundary = 0.0;
+    if (on(surface) || !triggers_.any() ||
+        !held::nearest_surface(root(surface), held_eval_root(model_, &roots_, surface, t, x),
+                               boundary))
+        return;
+    const Member at = member(t, x, surface, boundary, 1);
+    const std::vector<HeldRootSlot> &slots = root(surface).slots;
+    const auto stands = [&](const std::vector<double> &values) {
+        for (std::size_t s = 0; s < slots.size(); ++s)
+            if (!held::same_value(branches_[static_cast<std::size_t>(slots[s].slot)], values[s]))
+                return false;
+        return true;
+    };
+    triggers_.come_to(t, x, surface, stands(at.above) ? 1 : (stands(at.below) ? -1 : 0));
+}
 
 // A slide leaves the state as far off its surface as project() lets it be, on either side. Read as
 // it stands on the wrong one, a switch or an event would turn there, and turn back as the state
-// goes on. It is moved as project() moves it.
-bool HeldSlides::put_on_side(double t, double *x, const Ended &ended) {
+// goes on. It is moved as project() moves it, along `way`. False where that does not take it there.
+bool HeldSlides::put_on_side(double t, double *x, const Ended &ended,
+                             const std::vector<double> &way) {
     const Member &first = ended.slide.front();
-    if (!(least_on_side(t, x, ended.slide, ended.side) < 0.0))
-        return false;
     HeldNormal at;
     read_normal(t, x, first.surface, first.boundary, at);
-    const std::vector<double> jump = jump_across(t, x, ended.slide);
-    const double speed = at.along(jump.data());
+    const double speed = at.along(way.data());
     double past = std::numeric_limits<double>::epsilon() * at.size(t, x, first.boundary);
     std::vector<double> there(x, x + n_);
-    for (int tries = 0; tries < 20; ++tries, past *= 2.0) {
+    for (int tries = 0; speed != 0.0 && tries < 20; ++tries, past *= 2.0) {
         const double by = (ended.side * past - at.g) / speed;
         for (std::size_t i = 0; i < n_; ++i)
-            there[i] = x[i] + by * jump[i];
+            there[i] = x[i] + by * way[i];
         if (held::all_finite(there) &&
             least_on_side(t, there.data(), ended.slide, ended.side) > 0.0) {
             std::copy(there.begin(), there.end(), x);
@@ -307,8 +354,7 @@ double HeldSlides::least_on_side(double t, const double *x, const Slide &slide, 
     double least = std::numeric_limits<double>::infinity();
     for (const Member &m : slide) {
         const double g = held_eval_root(model_, &roots_, m.surface, t, x) - m.boundary;
-        least = std::min(
-            {least, side * m.way * g, triggers_.least_on_side(t, x, m.surface, side * m.way)});
+        least = std::min({least, side * m.way * g, triggers_.least_on_side(t, x, m.surface)});
     }
     return least;
 }

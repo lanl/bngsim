@@ -73,6 +73,7 @@ class CvodeSimulator::Impl::HeldRunParts {
         }
     };
     void put_roots_in_cvodes(bool columns);
+    void go_on_sliding(NetworkModel &model, double t_start);
 
     const HeldSolver solver_;
     const HeldPlan &plan_;
@@ -104,6 +105,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
             impl.model, solver_, *roots, branches_,
             [&impl](const std::string &text) { return impl.compile_held_expr(text); });
         solver_.data.held_slides = roots->slides;
+        go_on_sliding(impl.model, t_start);
     }
     HeldEventRuntime *events = nullptr;
     if (impl.model.n_events() > 0) {
@@ -129,6 +131,16 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
     integ_.emplace(impl, solver, budget, t_start, t_out.back(), roots, &branches_,
                    std::move(cvodes_columns));
     put_roots_in_cvodes(sens != nullptr);
+}
+
+// Where the run goes on from one that slid along a surface, it does so too, until the start has
+// settled the switches.
+void CvodeSimulator::Impl::HeldRunParts::go_on_sliding(NetworkModel &model, double t_start) {
+    const NetworkModel::EventCarry *carry = model.event_carry_for(t_start, model.n_events());
+    std::vector<HeldFlip> as_written;
+    if (carry != nullptr &&
+        slides_->go_on(t_start, N_VGetArrayPointer(solver_.y), *carry, as_written))
+        set_held_branches(model, branches_, as_written);
 }
 
 void CvodeSimulator::Impl::HeldRunParts::put_roots_in_cvodes(bool columns) {

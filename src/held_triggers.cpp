@@ -72,7 +72,7 @@ void Triggers::read_supports() {
 }
 
 int EventModel::slid_trigger(int ei) {
-    return slides != nullptr ? slides->triggers().at_an_instant(ei) : -1;
+    return slides != nullptr ? slides->triggers().expression_for(ei) : -1;
 }
 
 void Triggers::attach(HeldRootRuntime *roots) {

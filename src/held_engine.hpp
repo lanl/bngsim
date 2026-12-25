@@ -241,8 +241,9 @@ class Slides {
     // since this was last called, where a rounding, or what a slide may leave it off the surface
     // by, has it on the other. Whether it moved it.
     virtual bool put_on_sides(double t, double *x) = 0;
-    // The state has come to `surface`, along which the run may have slid before.
-    virtual void comes_to(int surface) = 0;
+    // The state has come to `surface` at (t, x), along which the run may have slid before, and its
+    // switches are on the side it goes to.
+    virtual void comes_to(double t, const double *x, int surface) = 0;
 };
 
 // What the loop asks of the run beyond the integrator: the model's slots,

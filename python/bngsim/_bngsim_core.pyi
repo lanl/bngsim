@@ -885,7 +885,7 @@ class NetworkModel:
         """
     def event_carry(self) -> typing.Any:
         """
-        The event state the last run left for a run that continues it (issue #693): None, or (t, trigger truth per event, [(event index, apply time, frozen values)] for the delayed executions not yet applied). A run starting at t continues it; any other run is a fresh start.
+        The event state the last run left for a run that continues it (issue #693): None, or (t, trigger truth per event, [(event index, apply time, frozen values)] for the delayed executions not yet applied). After a held run that slid along a switch's threshold there is a fourth, what it leaves of that. A run starting at t continues it; any other run is a fresh start.
         """
     def event_carry_state(self) -> typing.Any:
         """

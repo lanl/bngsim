@@ -60,7 +60,13 @@ class HeldSlides final : public held::Slides {
     bool holds(double t, const double *x) override;
     void leaves(int surface, int side) override;
     bool put_on_sides(double t, double *x) override;
-    void comes_to(int surface) override;
+    void comes_to(double t, const double *x, int surface) override;
+
+    // Goes on, from (t, x), with the slides of the run that left `carry`, for the start to classify
+    // as it does those of an instant. False where there are none.
+    bool go_on(double t, const double *x, const NetworkModel::EventCarry &carry,
+               std::vector<HeldFlip> &as_written);
+    void leave_to_the_next(NetworkModel::EventCarry &carry) const;
 
     // The events' triggers while the run slides.
     SlidTriggers &triggers() { return triggers_; }
@@ -122,7 +128,8 @@ class HeldSlides final : public held::Slides {
         held_read_normal(model_, roots_, t, x, surface, boundary, out);
     }
     bool reads_a_slot_of(const Slide &slide) const;
-    bool put_on_side(double t, double *x, const Ended &ended);
+    std::vector<char> those_moving(double t, const double *x);
+    bool put_on_side(double t, double *x, const Ended &ended, const std::vector<double> &way);
     // How far the state is on `side` of the surfaces `slide` was along, by the least of them.
     double least_on_side(double t, const double *x, const Slide &slide, int side);
     // The flows above `slide` less those below it, on the branches set besides.

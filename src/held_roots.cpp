@@ -111,8 +111,12 @@ bool HeldRootRuntime::sliding() const { return slides != nullptr && slides->any(
 
 bool HeldRootRuntime::slid_along(int surface) const { return sliding() && slides->on(surface); }
 
+bool HeldRootRuntime::any_slid_trigger() const {
+    return slides != nullptr && slides->triggers().any();
+}
+
 int HeldRootRuntime::slid_trigger(int ei) const {
-    return slides != nullptr ? slides->triggers().on_a_step(ei) : -1;
+    return slides != nullptr ? slides->triggers().expression_for(ei) : -1;
 }
 
 void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const {
@@ -981,6 +985,10 @@ class RootCompiler {
         rt_.slot_to_boundary.push_back(boundary);
         rt_.slot_to_event_idx.push_back(event_idx);
         rt_.slot_to_event_root.push_back(event_root);
+        const bool reads_state =
+            event_root >= 0 ? plan_.event_roots[static_cast<std::size_t>(event_root)].reads_state
+                            : plan_.roots[static_cast<std::size_t>(surface)].reads_state;
+        rt_.slot_reads_time_alone.push_back(reads_state ? 0 : 1);
     }
 
     int time_partial(const std::string &expr) {

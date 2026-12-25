@@ -254,7 +254,9 @@ static py::array_t<double> matrix_to_ndarray_2d_rows(const std::vector<double> &
 }
 
 // Issue #693 — NetworkModel::EventCarry to and from Python: None, or
-// (t, [trigger truth], [(event index, apply time, [frozen values])]).
+// (t, [trigger truth], [(event index, apply time, [frozen values])]). Where the run slid along a
+// switch's surface (issue #2057) there is a fourth: ([(surface, boundary)], [(event index,
+// comparison, surface, side, band)]).
 static py::object event_carry_to_py(const bngsim::NetworkModel::EventCarry &c) {
     if (!c.valid)
         return py::none();
@@ -263,7 +265,14 @@ static py::object event_carry_to_py(const bngsim::NetworkModel::EventCarry &c) {
         trig.append(py::bool_(v != 0));
     for (const auto &pe : c.pending)
         pend.append(py::make_tuple(pe.event_idx, pe.apply_time, pe.frozen_values));
-    return py::make_tuple(c.t, trig, pend);
+    if (c.slides.empty() && c.sides.empty())
+        return py::make_tuple(c.t, trig, pend);
+    py::list slides, sides;
+    for (const auto &s : c.slides)
+        slides.append(py::make_tuple(s.surface, s.boundary));
+    for (const auto &s : c.sides)
+        sides.append(py::make_tuple(s.event_idx, s.comparison, s.surface, s.side, s.band));
+    return py::make_tuple(c.t, trig, pend, py::make_tuple(slides, sides));
 }
 
 static bngsim::NetworkModel::EventCarry event_carry_from_py(const py::object &carry) {
@@ -271,8 +280,9 @@ static bngsim::NetworkModel::EventCarry event_carry_from_py(const py::object &ca
     if (carry.is_none())
         return c;
     auto tup = carry.cast<py::tuple>();
-    if (tup.size() != 3)
-        throw py::value_error("an event carry is None or (t, triggers, pending)");
+    if (tup.size() != 3 && tup.size() != 4)
+        throw py::value_error("an event carry is None or (t, triggers, pending), with a fourth "
+                              "where event_carry() gave one");
     c.valid = true;
     c.t = tup[0].cast<double>();
     for (auto v : tup[1].cast<py::list>())
@@ -284,6 +294,16 @@ static bngsim::NetworkModel::EventCarry event_carry_from_py(const py::object &ca
                 "a pending execution is (event index, apply time, frozen values)");
         c.pending.push_back(bngsim::NetworkModel::CarriedEventExecution{
             p[0].cast<int>(), p[1].cast<double>(), p[2].cast<std::vector<double>>()});
+    }
+    if (tup.size() == 4) {
+        using Slide = std::tuple<std::string, double>;
+        using Side = std::tuple<int, int, std::string, int, double>;
+        const auto [slides, sides] =
+            tup[3].cast<std::tuple<std::vector<Slide>, std::vector<Side>>>();
+        for (const auto &[surface, boundary] : slides)
+            c.slides.push_back({surface, boundary});
+        for (const auto &[event, comparison, surface, side, band] : sides)
+            c.sides.push_back({event, comparison, surface, side, band});
     }
     return c;
 }
@@ -2893,8 +2913,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
             [](const bngsim::NetworkModel &self) { return event_carry_to_py(self.event_carry()); },
             "The event state the last run left for a run that continues it (issue "
             "#693): None, or (t, trigger truth per event, [(event index, apply time, "
-            "frozen values)] for the delayed executions not yet applied). A run "
-            "starting at t continues it; any other run is a fresh start.")
+            "frozen values)] for the delayed executions not yet applied). After a held "
+            "run that slid along a switch's threshold there is a fourth, what it leaves "
+            "of that. A run starting at t continues it; any other run is a fresh start.")
         .def(
             "set_event_carry",
             [](bngsim::NetworkModel &self, py::object carry) {

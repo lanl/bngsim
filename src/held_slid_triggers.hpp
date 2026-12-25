@@ -5,6 +5,7 @@
 #include "bngsim/held.hpp"
 #include "cvode_impl.hpp"
 #include "held_normal.hpp"
+#include "held_roots.hpp"
 #include "held_screen.hpp"
 
 #include <cstddef>
@@ -23,36 +24,52 @@ namespace bngsim {
 
 // A run that slides along a surface is on it, and its state is so only to within a rounding, or, on
 // a surface that is not flat, a small part of its tolerance: read off the state, `X*Z > 1` turns
-// from step to step, and an event would fire each time. While the run slides, the comparisons of a
-// trigger whose surface is the one slid along (`X*Z > 1`, `2*X*Z >= 2`) give what they give on it,
-// and the rest of the trigger is read as ever.
+// from step to step, and an event would fire each time. So the comparisons of a trigger that the
+// state's place off the surface moves alone, those whose residual changes in the same direction,
+// are read where the state would be were it on it. `X*Z > 1` and `2*X*Z >= 2` then give what they
+// give on their own surface. So does `T > 20` where T slides along a set point of 20, until the set
+// point moves on, or an event moves it. The rest of the trigger is read as ever.
 //
 // Where a slide ends the flow that takes the state off the surface has only just turned, and the
-// state leaves with next to no speed. Those comparisons give what they give on the side it leaves
-// for until it is off the surface by more than its tolerance, or comes to it again.
+// state leaves with next to no speed. The comparisons with that surface give what they give on the
+// side it leaves for until it is off the surface by more than its tolerance, or crosses it again.
 class SlidTriggers {
   public:
     using Compile = std::function<int(const std::string &)>;
+    using Flows = std::function<std::vector<double>()>;
 
-    SlidTriggers(NetworkModel &model, const HeldSolver &solver, const HeldPlan &plan,
+    SlidTriggers(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
                  Compile compile);
 
-    // The run slides, from (t, x), along `surface`, whose residual there is `on` from `boundary`.
-    void begin(double t, const double *x, int surface, const HeldNormal &on, double boundary);
-    // It slides along it no more, and goes to `side` of it, 0 where an event has moved it off.
-    void end(int surface, int side);
-    // The run has crossed `surface`, or come to it again.
-    void come_to(int surface);
+    // The run slides along `surface` from (t, x), which is on it. `moves`, by species: 0 for one
+    // that stands still there on either side.
+    void begin(double t, const double *x, int surface, double boundary,
+               const std::vector<char> &moves);
+    // It slides along it no more from (t, x), and goes to `side` of it, 0 where an event has moved
+    // the one off the other. `flows` gives those it goes on with.
+    void end(double t, const double *x, int surface, int side, const Flows &flows);
+    // The run has come to `surface` at (t, x), and goes to `side` of it. Where that is the side it
+    // left it for, it came by an error of the solver's, against the flow, and has not left it.
+    void come_to(double t, const double *x, int surface, int side);
+    // It has gone on to (t, x): a surface that is off by more than its tolerance it has left.
+    void go_on_to(double t, const double *x);
 
+    // Whether the model has an event whose trigger's comparisons the plan could tell apart.
+    bool any_to_read() const { return any_to_read_; }
+    // Whether any comparison is read so.
+    bool any() const { return !matches_.empty(); }
     // The expression to read for event `ei`'s trigger where the model stands; -1 for the trigger as
-    // written. As a root function reads it on a step, and as the events of an instant read it: one
-    // may have moved the state off the surface since.
-    int on_a_step(int ei);
-    int at_an_instant(int ei);
+    // written.
+    int expression_for(int ei);
 
-    // How far the state is on `side` of the surface `surface`, by the comparison that has it the
+    // How far the state is on the side it left `surface` for, by the comparison that has it the
     // least far. Infinite where there is none.
-    double least_on_side(double t, const double *x, int surface, int side);
+    double least_on_side(double t, const double *x, int surface);
+
+    // The comparisons read so, for a run that goes on from this one: it takes them once it has
+    // begun the slides again.
+    std::vector<NetworkModel::CarriedSide> sides() const;
+    void take(const NetworkModel::EventCarry &carry);
 
   private:
     struct Comparison {
@@ -60,17 +77,29 @@ class SlidTriggers {
         int gt_id = -1;
         std::vector<int> gx_ids;
     };
-    // A comparison that has a surface slid along for its own.
+    // A comparison read off a surface the run slides along, or has left.
     struct Match {
         std::size_t root = 0; // into HeldPlan::event_roots
         std::size_t comparison = 0;
-        int surface = -1;
-        int way = 1;       // -1 where its residual falls as the surface's rises
-        double band = 0.0; // how far from 0 its residual may be for the state to be on it
-        int side = 0;      // of the comparison's residual, once the state has left the surface
+        int surface = -1; // -1 where the state has left it and it is not the comparison's own
+        double boundary = 0.0;
+        // Once the state has left: the side of the comparison's residual it went to, and how far
+        // from 0 that may be for the state to be beside the surface still.
+        int side = 0;
+        double band = 0.0;
     };
-    // The comparisons of a trigger that are read as on a side of their surfaces or on them, and
-    // those of them that hold.
+    // Where the model's state has a comparison during a slide.
+    struct Place {
+        HeldNormal own;     // the comparison's residual,
+        HeldNormal of;      // and that of the surface slid along,
+        double ratio = 0.0; // of whose partials in the state its own are this many times
+        double tolerance = 0.0;
+        double rounding = 0.0;
+        double size = 0.0;
+        // The side of the comparison's own surface the state is on, 0 where it is on it.
+        int side() const;
+    };
+    // The comparisons of a trigger that are read so, and those of them that hold.
     struct Reading {
         std::uint64_t given = 0;
         std::uint64_t holds = 0;
@@ -79,21 +108,26 @@ class SlidTriggers {
         }
     };
 
+    const std::vector<HeldEventRoot> &event_roots() const { return roots_.plan->event_roots; }
     void compile_comparisons();
     void at(double t, const double *x);
-    HeldNormal read(std::size_t root, std::size_t comparison);
+    HeldNormal read(std::size_t root, std::size_t comparison) const;
+    HeldNormal read_surface(int surface, double boundary) const;
     double residual(const Match &m) const;
+    Place place(const Match &m);
+    void leave(Match &m, int side, const Flows &flows);
     int expression(std::size_t root, const Reading &reading);
-    template <class IsRead> int read_trigger(int ei, IsRead is_read);
     template <class Which> void forget(Which which);
 
     NetworkModel &model_;
     const HeldSolver solver_;
-    const HeldPlan &plan_;
+    const HeldRootRuntime &roots_;
     const Compile compile_;
-    std::vector<int> root_of_;                         // by event; -1 for none
+    std::vector<int> root_of_; // by event; -1 for none
+    bool any_to_read_ = false;
     std::vector<std::vector<Comparison>> comparisons_; // by root, once the run has slid
     std::vector<Match> matches_;
+    std::vector<double> x_; // the species a comparison and its surface read, as the model has them
     std::map<std::pair<std::size_t, Reading>, int> compiled_;
 };
 

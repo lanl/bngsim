@@ -1473,6 +1473,12 @@ void check_event_carry(const NetworkModel::EventCarry &carry, const std::vector<
                 "set_event_carry: " + std::to_string(pe.frozen_values.size()) +
                 " frozen values for an event with " + std::to_string(n) + " assignments");
     }
+    for (const auto &side : carry.sides)
+        if (side.event_idx < 0 || side.event_idx >= static_cast<int>(evs.size()) ||
+            side.comparison < 0)
+            throw std::invalid_argument("set_event_carry: no comparison " +
+                                        std::to_string(side.comparison) + " of event " +
+                                        std::to_string(side.event_idx));
 }
 } // namespace
 

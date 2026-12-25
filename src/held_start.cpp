@@ -35,9 +35,14 @@ void Loop::settle_at_start() {
     }
     if (!has_roots)
         return;
+    // A run that goes on from one that slid along a surface settles as that one would have here.
+    Slides *slides = host.slides();
+    const bool slid = slides != nullptr && slides->any();
     RootSettleInfo info;
     SettledRoots got = settle_roots(integ, host, plan, t0, integ.state(), {},
-                                    /*second_order=*/false, nc > 0 ? &info : nullptr);
+                                    /*second_order=*/slid, nc > 0 ? &info : nullptr);
+    if (slid && slides->put_on_sides(t0, integ.state()))
+        integ.parameters_changed();
     has_start_lim = got.has_limit;
     start_lim = std::move(got.limit);
     if (nc > 0)

@@ -9,6 +9,7 @@ out in its test.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 
@@ -464,6 +465,192 @@ def test_an_event_during_a_slide_on_a_curved_surface_fires_once(rtol):
     on = np.asarray(r.time) >= 1.0
     np.testing.assert_allclose((r.species["X"] * r.species["Z"])[on], 1.0, atol=10 * rtol)
     assert (r.species["N"][-1], r.species["M"][-1]) == (1.0, 0.0)
+
+
+#: The controller holds X at 1 until SWITCHED_OFF, from when both sides' flows are
+#: the same and take X {after} of it.
+SWITCHED_OFF = 3.5088537972786265
+FOUR = ["{s} > 1", "{s} >= 1", "{s} < 1", "{s} <= 1"]
+
+
+def _counted(text: str, triggers: list[str]) -> str:
+    return text + "".join(
+        f"species N{i}; N{i} = 0\nE{i}: at ({trigger}): N{i} = N{i} + 1\n"
+        for i, trigger in enumerate(triggers)
+    )
+
+
+def _counts(text: str, n: int, rtol: float, t_end: float, cuts=()) -> list[int]:
+    """How often each event fires, in runs that go on from one another at `cuts`."""
+    sim = _sim(_model(text))
+    start, how = 0.0, {}
+    for end in (*cuts, t_end):
+        r = sim.run(t_span=(start, end), n_points=3, rtol=rtol, atol=rtol / 100, **how)
+        start, how = end, {"start": "live"}
+    return [int(r.species[f"N{i}"][-1]) for i in range(n)]
+
+
+@pytest.mark.parametrize("cuts", [(), (SWITCHED_OFF,), (2.0, SWITCHED_OFF, 5.0)])
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8])
+@pytest.mark.parametrize("after, fires", [(-0.5, [0, 1, 1, 0]), (0.5, [1, 1, 0, 0])])
+def test_a_slide_that_ends_where_both_sides_become_the_same(after, fires, rtol, cuts):
+    """A slide leaves the state a few of its last digits off the surface, on either
+    side. With no difference between the two flows left to move it by, it stayed
+    on the wrong one, and turned the events there and back."""
+
+    def rate(on):
+        return f"piecewise({on}, time < {SWITCHED_OFF!r}, {after})"
+
+    text = f"species X; X = 0\nX' = piecewise({rate(1)}, X < 1, {rate(-1)})\n"
+    assert _counts(_counted(text, [c.format(s="X") for c in FOUR]), 4, rtol, 8.0, cuts) == fires
+
+
+@pytest.mark.parametrize("cuts", [(), (5.8333333333333339,), (3.0, 5.8333333333334), (5.8334,)])
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+def test_a_slide_the_state_leaves_with_no_speed_fires_no_event_twice(rtol, cuts):
+    """X*Z moves at Z*(3.5 - 0.6*t) below 1, and so stays at 1 until t = 3.5/0.6,
+    from where it falls away as the square of the time. The solver's error takes
+    it back over 1 on its way, against the flow. An event that took that for a
+    crossing fired again, and turned the switch, a thousand times over."""
+    text = (
+        "species X, Z; X = 0; Z = 1.2\nZ' = -0.3*Z\n"
+        "X' = piecewise(3.5 - 0.6*time, X*Z < 1, -0.5) + 0.3*X\n"
+    )
+    triggers = ["X*Z > 1", "X*Z >= 1", "X*Z < 1", "2*X*Z <= 2"]
+    assert _counts(_counted(text, triggers), 4, rtol, 8.0, cuts) == [0, 1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "cuts",
+    [
+        (0.45,),
+        (LEAVES,),
+        (math.nextafter(LEAVES, 0.0), LEAVES, math.nextafter(LEAVES, 1.0)),
+        (LEAVES + 1e-9, LEAVES + 1e-6, LEAVES + 1e-3),
+        (0.4, 0.45, 0.5, 0.52, 1.0, 2.0),
+    ],
+    ids=["during", "at-its-end", "about-its-end", "past-its-end", "many"],
+)
+@pytest.mark.parametrize("rtol", [1e-5, 1e-8])
+@pytest.mark.parametrize("surface", SURFACES)
+def test_runs_that_go_on_from_one_another_fire_as_one_run(surface, rtol, cuts):
+    """What a run slides along, or has just left, goes on into the next run. Read
+    off the state there, the triggers turned at the start of each."""
+    text = _leaves_and_falls(surface, ["@ > 1", "@ >= 1", "@ < 1", "@ <= 1"])
+    assert _counts(text.replace("@", SURFACES[surface][0]), 4, rtol, 4.5, cuts) == [1, 1, 1, 1]
+
+
+def test_what_a_run_slid_along_goes_with_the_models_event_state():
+    """Through a clone, event_carry() and set_event_carry(), and the record a run is
+    done again from: each fires as the run they stand in for."""
+    text = _leaves_and_falls("product", ["@ > 1", "@ >= 1", "@ < 1", "@ <= 1"])
+    text = text.replace("@", SURFACES["product"][0])
+    tol = {"rtol": 1e-5, "atol": 1e-7, "n_points": 3}
+    rest = {"t_span": (0.45, 4.5), "start": "live", **tol}
+    model = _model(text)
+    sim = _sim(model)
+    sim.run(t_span=(0, 0.45), **tol)
+    carry = model._core.event_carry()
+    slides, sides = carry[3]
+    assert len(slides) == 1
+    assert [(event, side) for event, _, _, side, _ in sides] == [(i, 0) for i in range(4)]
+
+    clone = model.clone()
+    given = model.clone()
+    given._core.set_event_carry(carry)
+    assert clone._core.event_carry() == given._core.event_carry() == carry
+    on = sim.run(**rest)
+    assert [int(on.species[f"N{i}"][-1]) for i in range(4)] == [1, 1, 1, 1]
+
+    record = json.loads(json.dumps(on.record))
+    assert record["run"]["start_carry"]["events"]["slid"] == [
+        [list(one) for one in slides],
+        [list(one) for one in sides],
+    ]
+    for again in (_sim(clone).run(**rest), _sim(given).run(**rest), on.rerun()):
+        np.testing.assert_array_equal(np.asarray(again.species), np.asarray(on.species))
+
+
+def test_a_run_just_past_a_slide_hands_on_the_side_it_left_for():
+    model = _model(
+        _counted(
+            "species X; X = 0\nX' = piecewise(3.5 - 0.6*time, X < 1, -0.5)\n",
+            [c.format(s="X") for c in FOUR],
+        )
+    )
+    _sim(model).run(t_span=(0, 5.8333333333333339 + 1e-7), n_points=3, rtol=1e-6, atol=1e-8)
+    t, triggers, _, (slides, sides) = model._core.event_carry()
+    assert triggers == [False, False, True, True] and slides == []
+    assert [side[0] for side in sides] == [0, 1, 2, 3]
+    assert {side[3] for side in sides} == {-1}
+    with pytest.raises(ValueError, match="event"):
+        model._core.set_event_carry((t, triggers, [], ([], [(9, *sides[0][1:])])))
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8])
+def test_an_event_at_a_set_point_that_then_moves_on_fires_as_the_state_leaves_it(rtol):
+    """The heater holds T at its set point, which is 20 until t = 30 and rises from
+    there: `T > 20` is false during the hold, and true once the set point takes
+    T along. Read as on the set point to the end of the slide, it never fired."""
+    r = _run(
+        "species T, N, At; T = 15; N = 0; At = -1\n"
+        "Ts := 20 + 0.5*piecewise(time - 30, time > 30, 0)\n"
+        "T' = -0.1*(T - 10) + piecewise(3, T < Ts, 0)\nE: at (T > 20): N = N + 1, At = time\n",
+        40.0,
+        tol={"rtol": rtol, "atol": rtol / 100},
+    )
+    assert r.species["N"][-1] == 1.0
+    np.testing.assert_allclose(r.species["At"][-1], 30.0, atol=100 * rtol)
+    np.testing.assert_allclose(r.species["T"][-1], 25.0, rtol=10 * rtol)
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8])
+@pytest.mark.parametrize("cuts", [(), (30.0,), (10.0, 35.0)])
+@pytest.mark.parametrize(
+    "event, at_40, fires",
+    [
+        ("up = 0.5", 25.0, [1, 1, 0, 0]),
+        ("up = 5", 40.0 - 20.0 * math.exp(-1.0), [1, 1, 0, 0]),
+        ("up = -0.4", 16.0, [0, 1, 1, 0]),
+        ("up = -5", 10.0 + 10.0 * math.exp(-1.0), [0, 1, 1, 0]),
+        ("Ts = 25", 25.0, [1, 1, 0, 0]),
+        ("Ts = 15", 15.0, [0, 1, 1, 0]),
+    ],
+)
+def test_an_event_that_ends_the_hold_of_a_set_point(event, at_40, fires, rtol, cuts):
+    """T is held at 20 until an event at t = 30 moves the set point, at once or by a
+    slope. With the heater on T can follow a rise of 2 a unit time, and with it off a
+    fall of 1, and goes on behind a set point that moves faster."""
+    text = _counted(
+        "species T, Ts, up; T = 15; Ts = 20; up = 0\nTs' = up\n"
+        "T' = -0.1*(T - 10) + piecewise(3, T < Ts, 0)\n"
+        f"GO: at (time >= 30): {event}\n",
+        [c.format(s="T").replace("1", "20") for c in FOUR],
+    )
+    sim = _sim(_model(text))
+    start, how = 0.0, {}
+    for end in (*cuts, 40.0):
+        r = sim.run(t_span=(start, end), n_points=3, rtol=rtol, atol=rtol / 100, **how)
+        start, how = end, {"start": "live"}
+    assert [int(r.species[f"N{i}"][-1]) for i in range(4)] == fires
+    np.testing.assert_allclose(r.species["T"][-1], at_40, rtol=100 * rtol)
+
+
+@pytest.mark.parametrize("cut", [math.nextafter(3.0, 0.0), 3.0, math.nextafter(3.0, 4.0)])
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("event", ["q = 1.5", "r = 0.1", "r = 5"])
+@pytest.mark.parametrize("surface", ["sum", "product"])
+def test_a_run_cut_where_an_event_moves_the_surface(surface, event, rtol, cut):
+    """The next run starts from the last row, which is off a curved surface by a part
+    of the tolerance, and has the set point off `1` by a rounding at most."""
+    at, start, moves, _ = SURFACES[surface]
+    text = _counted(
+        f"{start}\nspecies q, r; q = 1; r = 0\nq' = r\n"
+        + moves.format(rate=f"piecewise(2, {at} < q, -1)")
+        + f"\nGO: at (time >= 3): {event}\n",
+        [c.format(s=f"({at})") for c in FOUR],
+    )
+    assert _counts(text, 4, rtol, 6.0, (cut,)) == [1, 1, 0, 0]
 
 
 # ── Two surfaces ────────────────────────────────────────────────────────────

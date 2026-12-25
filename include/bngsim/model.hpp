@@ -1233,7 +1233,12 @@ class NetworkModel {
     // it: its trigger baselines are the carried ones, not each event's
     // initialValue (which describes a trigger before the simulation starts),
     // so a trigger still true at a leg boundary does not fire again, and the
-    // pending executions are queued again. Any other run is a fresh start.
+    // pending executions are queued again. A held run that slides along a
+    // switch's surface reads the triggers that compare the state with it off
+    // the surface, not off the state, which is on it only to within a rounding
+    // (issue #2057): it leaves the surfaces it slides along, and the side the
+    // state went to of those it has only just left. Any other run is a fresh
+    // start.
     // Published at every run's state write-back; cleared by reset(); copied by
     // clone().
     //
@@ -1250,11 +1255,28 @@ class NetworkModel {
         double apply_time = 0.0;
         std::vector<double> frozen_values; // empty unless frozen at the trigger
     };
+    // A surface slid along, by the text of its residual, and the value that has there.
+    struct CarriedSlide {
+        std::string surface;
+        double boundary = 0.0;
+    };
+    // The side of its own surface that a comparison of an event's trigger is on: 0 while the run
+    // slides along `surface`, and once it has left, the side it left for until the state is off it
+    // by more than `band`. `surface` is empty where the comparison's own is another.
+    struct CarriedSide {
+        int event_idx = 0;
+        int comparison = 0;
+        std::string surface;
+        int side = 0;
+        double band = 0.0;
+    };
     struct EventCarry {
         bool valid = false;
         double t = 0.0;
         std::vector<char> trigger;
         std::vector<CarriedEventExecution> pending;
+        std::vector<CarriedSlide> slides;
+        std::vector<CarriedSide> sides;
     };
     static constexpr std::size_t kEventCarryHistory = 64;
     const EventCarry &event_carry() const;

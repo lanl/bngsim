@@ -866,10 +866,18 @@ values. In `J0: -> X; piecewise(2, X < 1, -1)` X stops at 1, and a rate that rea
 digits, and those must not decide an event. So a comparison of an event's trigger
 that has the slide's surface is read as on it: `X >= 1` holds and `X > 1` does not
 (`SlidTriggers`, `src/held_slid_triggers.hpp`). The rest of the trigger is read as
-ever, so `X >= 1 && time > 5` turns true at 5. A slide ends where one side's flow
-turns along the surface, so the state leaves it slowly. The comparison is
-therefore read as on the side the state leaves for until the state is off the
-surface by more than its tolerance, or comes back to it.
+ever, so `X >= 1 && time > 5` turns true at 5. A comparison with another surface
+counts too, as long as the state is on that one as well: `T > 20`, where T is held
+at a set point that stands at 20, until an event moves the set point.
+
+A slide ends where one side's flow turns along the surface, so the state leaves it
+slowly. The comparison is therefore read as on the side the state leaves for until
+the state is off the surface by more than its tolerance, or crosses to the other
+side. A step whose error takes the state back over the surface, against the flow,
+is no such crossing. Where a schedule ends the slide by making the two flows the
+same, the state is put on that side along the flow, as there is no jump to put it
+back along. What is read so goes with the model's event state into a run that goes
+on from this one (`event_carry()`), so a run cut in two fires as the whole does.
 
 Two conditions with one surface, such as `X > 1` and `2*X < 2`, are one slide, and
 each takes its own side of it. Two slides on two surfaces are followed together,

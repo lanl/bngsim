@@ -11,6 +11,10 @@
 
 namespace bngsim {
 
+namespace {
+constexpr double few_ulps = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
+} // namespace
+
 double HeldNormal::size(double t, const double *x, double boundary) const {
     double sum = std::fabs(boundary) + std::fabs(gt * t);
     for (std::size_t k = 0; k < species.size(); ++k)
@@ -25,35 +29,47 @@ void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double 
     out.g = model.evaluator().evaluate(id) - boundary;
 }
 
-bool held_same_zeros(const HeldNormal &a, double boundary_a, const HeldNormal &b, double boundary_b,
-                     double t, const double *x, std::size_t n, int &way) {
-    std::vector<double> ga(n, 0.0);
-    std::vector<double> gb(n, 0.0);
-    for (std::size_t k = 0; k < a.species.size(); ++k)
-        ga[static_cast<std::size_t>(a.species[k])] += a.gx[k];
-    for (std::size_t k = 0; k < b.species.size(); ++k)
-        gb[static_cast<std::size_t>(b.species[k])] += b.gx[k];
+HeldNormal held_read_normal(NetworkModel &model, int residual_id, int gt_id,
+                            const std::vector<HeldPartial> &partials,
+                            const std::vector<int> &gx_ids) {
+    ExpressionEvaluator &eval = model.evaluator();
+    HeldNormal out;
+    out.g = eval.evaluate(residual_id);
+    out.gt = gt_id >= 0 ? eval.evaluate(gt_id) : 0.0;
+    for (std::size_t k = 0; k < gx_ids.size(); ++k) {
+        out.species.push_back(partials[k].species);
+        out.gx.push_back(eval.evaluate(gx_ids[k]));
+    }
+    return out;
+}
+
+bool held_same_direction(const HeldNormal &a, const HeldNormal &b, const std::vector<char> &moves,
+                         double &ratio) {
+    const std::size_t n = moves.size();
+    const auto by_species = [&](const HeldNormal &of) {
+        std::vector<double> gx(n, 0.0);
+        for (std::size_t k = 0; k < of.species.size(); ++k)
+            if (const auto i = static_cast<std::size_t>(of.species[k]); moves[i] != 0)
+                gx[i] += of.gx[k];
+        return gx;
+    };
+    const std::vector<double> ga = by_species(a);
+    const std::vector<double> gb = by_species(b);
     const auto largest = static_cast<std::size_t>(
         std::max_element(ga.begin(), ga.end(),
                          [](double u, double v) { return std::fabs(u) < std::fabs(v); }) -
         ga.begin());
     if (n == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
         return false;
-    const double ratio = gb[largest] / ga[largest];
-    const double few_ulps = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
-    double size = std::fabs(boundary_b) + std::fabs(ratio * boundary_a);
-    for (std::size_t i = 0; i < n; ++i) {
+    ratio = gb[largest] / ga[largest];
+    for (std::size_t i = 0; i < n; ++i)
         if (!(std::fabs(gb[i] - ratio * ga[i]) <= few_ulps * std::fabs(gb[largest])))
             return false;
-        size += 2.0 * std::fabs(gb[i] * x[i]);
-    }
-    const double by_time = std::fabs(b.gt) + std::fabs(ratio * a.gt);
-    size += by_time * std::fabs(t);
-    if (!(std::fabs(b.gt - ratio * a.gt) <= few_ulps * by_time) ||
-        !(std::fabs(b.g - ratio * a.g) <= few_ulps * size))
-        return false;
-    way = ratio > 0.0 ? 1 : -1;
     return true;
+}
+
+bool held_same_in_time(const HeldNormal &a, const HeldNormal &b, double ratio) {
+    return std::fabs(b.gt - ratio * a.gt) <= few_ulps * (std::fabs(b.gt) + std::fabs(ratio * a.gt));
 }
 
 std::vector<double> held_put_on_surface(NetworkModel &model, const HeldRootRuntime &roots, double t,
@@ -93,7 +109,13 @@ bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double
     const std::vector<double> on = held_put_on_surface(model, roots, t, x, surface, at_a);
     held_read_normal(model, roots, t, on.data(), surface, at_a, a);
     held_read_normal(model, roots, t, on.data(), other, at_b, b);
-    return held_same_zeros(a, at_a, b, at_b, t, on.data(), on.size(), way);
+    double ratio = 0.0;
+    if (!held_same_direction(a, b, std::vector<char>(on.size(), 1), ratio) ||
+        !held_same_in_time(a, b, ratio))
+        return false;
+    way = ratio > 0.0 ? 1 : -1;
+    const double size = b.size(t, on.data(), at_b) + std::fabs(ratio) * a.size(t, on.data(), at_a);
+    return std::fabs(b.g - ratio * a.g) <= few_ulps * size;
 }
 
 } // namespace bngsim
