@@ -126,6 +126,14 @@ class CrossingSides {
     // any.
     bool let_go_of_those_off();
 
+    // ── From run to run ─────────────────────────────────────────────────────
+
+    // Those of a run that ends where the model stands, for the next.
+    void leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const;
+    // Takes over those that the last run left at the instant `at`, but where the state has been set
+    // since, or no longer goes to the side.
+    void take_over(const std::vector<NetworkModel::CarriedSide> &carried, EventResiduals &at);
+
   private:
     static constexpr double never = -std::numeric_limits<double>::infinity();
 

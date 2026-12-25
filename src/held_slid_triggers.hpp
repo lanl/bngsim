@@ -58,8 +58,8 @@ class SlidTriggers {
     // least far. Infinite where there is none.
     double least_on_side(double t, const double *x, int surface);
 
-    // The comparisons read so, for a run that goes on from this one: it takes them once it has
-    // begun the slides again.
+    // The comparisons read so, for a run that goes on from this one: it takes those it has the
+    // surface of once it has begun the slides again, and CrossingSides::take_over the others.
     std::vector<NetworkModel::CarriedSide> sides() const;
     void take(const NetworkModel::EventCarry &carry);
 

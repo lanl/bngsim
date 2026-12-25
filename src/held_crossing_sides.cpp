@@ -257,4 +257,36 @@ bool CrossingSides::let_go_of_those_off() {
     return let_go([&](const Side &one) { return !is_within(one, one.reach); });
 }
 
+void CrossingSides::leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const {
+    for (const Side &one : sides_)
+        if (one.is_kept)
+            carried.push_back({comparisons().event_of(one.root), static_cast<int>(one.comparison),
+                               /*surface=*/"", one.side, one.band, residual(one)});
+}
+
+void CrossingSides::take_over(const std::vector<NetworkModel::CarriedSide> &carried,
+                              EventResiduals &at) {
+    for (const NetworkModel::CarriedSide &from : carried) {
+        const int k = root_of(from.event_idx);
+        Side one;
+        one.root = static_cast<std::size_t>(k);
+        one.comparison = static_cast<std::size_t>(from.comparison);
+        if (k < 0 || from.side == 0 || one.comparison >= comparisons().count(one.root) ||
+            (roots_->slides != nullptr &&
+             roots_->slides->triggers().given(from.event_idx).has(one.comparison)))
+            continue;
+        const HeldNormal g = comparisons().read(one.root, one.comparison);
+        const auto read = [&] { return comparisons().residual(one.root, one.comparison); };
+        if (std::fabs(g.g - from.residual) > at.rounding(g) ||
+            !(at.drift(g, read) * from.side > 0.0))
+            continue;
+        one.side = from.side;
+        one.residual = g.g;
+        one.band = from.band;
+        one.reach = std::max(one.band, std::fabs(g.g));
+        one.is_kept = true;
+        sides_.push_back(one);
+    }
+}
+
 } // namespace bngsim::held

@@ -188,7 +188,7 @@ std::vector<NetworkModel::CarriedSide> SlidTriggers::sides() const {
     std::vector<NetworkModel::CarriedSide> out;
     for (const Match &m : matches_)
         out.push_back({comparisons().event_of(m.root), static_cast<int>(m.comparison),
-                       roots_.text_of(m.surface), m.side, m.band});
+                       roots_.text_of(m.surface), m.side, m.band, residual(m)});
     return out;
 }
 
@@ -202,7 +202,7 @@ void SlidTriggers::take(const NetworkModel::EventCarry &carry) {
         const auto slide = std::find_if(
             carry.slides.begin(), carry.slides.end(),
             [&](const NetworkModel::CarriedSlide &of) { return of.surface == one.surface; });
-        if (one.side == 0 && (surface < 0 || slide == carry.slides.end()))
+        if (surface < 0 || (one.side == 0 && slide == carry.slides.end()))
             continue;
         const Match m{static_cast<std::size_t>(k),           comparison, surface,
                       one.side == 0 ? slide->boundary : 0.0, one.side,   one.band};

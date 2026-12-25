@@ -255,8 +255,8 @@ static py::array_t<double> matrix_to_ndarray_2d_rows(const std::vector<double> &
 
 // Issue #693 — NetworkModel::EventCarry to and from Python: None, or
 // (t, [trigger truth], [(event index, apply time, [frozen values])]). Where the run slid along a
-// switch's surface (issue #2057) there is a fourth: ([(surface, boundary)], [(event index,
-// comparison, surface, side, band)]).
+// switch's surface (issue #2057), or ended as the state crossed the threshold of a trigger, there
+// is a fourth: ([(surface, boundary)], [(event index, comparison, surface, side, band, residual)]).
 static py::object event_carry_to_py(const bngsim::NetworkModel::EventCarry &c) {
     if (!c.valid)
         return py::none();
@@ -271,7 +271,8 @@ static py::object event_carry_to_py(const bngsim::NetworkModel::EventCarry &c) {
     for (const auto &s : c.slides)
         slides.append(py::make_tuple(s.surface, s.boundary));
     for (const auto &s : c.sides)
-        sides.append(py::make_tuple(s.event_idx, s.comparison, s.surface, s.side, s.band));
+        sides.append(
+            py::make_tuple(s.event_idx, s.comparison, s.surface, s.side, s.band, s.residual));
     return py::make_tuple(c.t, trig, pend, py::make_tuple(slides, sides));
 }
 
@@ -297,13 +298,13 @@ static bngsim::NetworkModel::EventCarry event_carry_from_py(const py::object &ca
     }
     if (tup.size() == 4) {
         using Slide = std::tuple<std::string, double>;
-        using Side = std::tuple<int, int, std::string, int, double>;
+        using Side = std::tuple<int, int, std::string, int, double, double>;
         const auto [slides, sides] =
             tup[3].cast<std::tuple<std::vector<Slide>, std::vector<Side>>>();
         for (const auto &[surface, boundary] : slides)
             c.slides.push_back({surface, boundary});
-        for (const auto &[event, comparison, surface, side, band] : sides)
-            c.sides.push_back({event, comparison, surface, side, band});
+        for (const auto &[event, comparison, surface, side, band, residual] : sides)
+            c.sides.push_back({event, comparison, surface, side, band, residual});
     }
     return c;
 }

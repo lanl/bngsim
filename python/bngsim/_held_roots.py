@@ -1074,6 +1074,7 @@ class _Events:
             root.gp_complete = False
             root.around, root.comparisons = self._comparisons_of_state(ei)
         else:
+            assert isinstance(trigger, Compare)
             gradient = self._partials.gradient(residual)
             root.residual_expr = to_exprtk(residual)
             root.gt_expr = "0"

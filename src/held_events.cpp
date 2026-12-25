@@ -66,9 +66,7 @@ bool CvodeSimulator::Impl::HeldEventRuntime::init_at_start(double t0, const doub
         // A run that ended at a crossing left the state on the threshold.
         run_.model.at(t0, x);
         held::EventResiduals here(run_.model, run_.roots, run_.tolerances, /*root_tol=*/0.0, t0, x);
-        for (const HeldRootRuntime::EventRootEntry &root : run_.roots.runtime->event_roots)
-            run_.sides.settle(root.event_idx,
-                              carry->trigger[static_cast<std::size_t>(root.event_idx)] != 0, here);
+        run_.sides.take_over(carry->sides, here);
     }
     t0_firing = run_.triggers.start(t0, x, carry);
     run_.pending.drop_lapsed(run_.model, run_.triggers);
@@ -104,6 +102,7 @@ void CvodeSimulator::Impl::HeldEventRuntime::publish_carry(double final_t) {
         carry.pending.push_back({pe.event_idx, pe.apply_time, std::move(pe.frozen_values)});
     if (run_.roots.runtime != nullptr && run_.roots.runtime->slides != nullptr)
         run_.roots.runtime->slides->leave_to_the_next(carry);
+    run_.sides.leave_to_the_next(carry.sides);
     const bool continued = impl_.model.event_carry_for(t_start_, run_.model.n_events) != nullptr;
     impl_.model.publish_event_carry(std::move(carry), continued);
     impl_.held_clocks_carried = {final_t, run_.solver.taken(), run_.triggers.rates_at_crossing()};
