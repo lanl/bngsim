@@ -52,11 +52,9 @@ class EventResiduals {
     double drift(int ei);
     // The same of a residual at `g`, which `read` gives where the model stands.
     double drift(const HeldNormal &g, const std::function<double()> &read);
-    // How far from its zero rounding alone can have a residual at `g`, and the solver's error; and
-    // how far `g` moves in a root tolerance, within which the roots of one instant are found.
+    // How far from its zero rounding alone can have a residual at `g`, and the solver's error.
     double rounding(const HeldNormal &g) const;
     double error(const HeldNormal &g) const;
-    double moves_in_an_instant(const HeldNormal &g);
     // The flows, along the surfaces the run slides on, worked out where they are first asked for.
     const std::vector<double> &flows();
     void forget_flows() { flows_.clear(); }
@@ -136,8 +134,9 @@ class CrossingSides {
 
     // Those of a run that ends where the model stands, for the next.
     void leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const;
-    // Takes over those that the last run left at the instant `at`, but where the state has been set
-    // since, or no longer goes to the side.
+    // Takes over the comparisons that the last run left on their surface at the instant `at`, but
+    // where the state or the surface has been set since. Each is on the side the flow takes the
+    // state to now, which a parameter set since can have turned round.
     void take_over(const std::vector<NetworkModel::CarriedSide> &carried, EventResiduals &at);
 
   private:

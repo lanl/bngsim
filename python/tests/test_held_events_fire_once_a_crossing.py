@@ -126,6 +126,25 @@ def test_a_slow_crossing_doses_once_in_a_run_with_columns(shape, v, rtol, op, cu
     assert column[-1] == pytest.approx(left, rel=1e-5)
 
 
+def test_a_slow_crossing_costs_few_steps_of_the_solver():
+    """The state is within the solver's error of the threshold for hundreds of time units, where
+    the events' residuals are read against the sides the state crossed to."""
+    with_events, without = (
+        _legs(_sim(_text("product", 1e-6, counted=counted)), (0, 4), 1e-6).solver_stats["n_steps"]
+        for counted in (True, False)
+    )
+    assert with_events < 3 * without
+
+
+@pytest.mark.parametrize("write", ["A = A + none", "A = A*same"])
+@pytest.mark.parametrize("v", [0.1, -0.1, 1e-3, -1e-3, 1e-5, -1e-5])
+def test_an_event_that_writes_what_the_state_is_leaves_the_others_to_fire_once(v, write):
+    past = ">" if v > 0 else "<"
+    extra = f"none = 0; same = 1;\nW: at (A {past} 1): {write};"
+    for rtol in (1e-5, 1e-7, 1e-9):
+        assert _fires(_legs(_sim(_text("single", v, extra=extra)), (0, 4), rtol)) == _once(v), rtol
+
+
 # ─── A state that does cross again ───────────────────────────────────────────
 
 
@@ -151,6 +170,31 @@ def test_a_state_turned_round_between_two_runs_crosses_back(v):
     sim.model.set_param("v", -v)
     result = sim.run(t_span=(_just_past(v), 4), n_points=3, rtol=1e-8, atol=1e-10, start="live")
     assert _fires(result) == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("shape", "v", "rtol"),
+    [
+        ("product", -3e-6, 1e-7),
+        ("product", 3e-6, 1e-7),
+        ("product", -1e-6, 1e-6),
+        ("total", 1e-6, 1e-6),
+        ("total", -1e-6, 1e-6),
+    ],
+)
+def test_a_state_turned_round_within_the_solvers_error_of_the_threshold_crosses_once(
+    shape, v, rtol
+):
+    """The first run ends at the crossing as far as the solver can tell: it may have fired the
+    events for it, or have left that to the next. Turned round there, the state goes back over
+    the threshold once, or it never comes to it, where the solver's error can still take it over
+    and back."""
+    sim = _sim(_text(shape, v))
+    ended = _fires(_legs(sim, (0, AT), rtol))
+    assert ended in (_once(v), [0, 0, 0, 0])
+    sim.model.set_param("v", -v)
+    result = sim.run(t_span=(AT, 4), n_points=3, rtol=rtol, atol=rtol * 1e-2, start="live")
+    assert _fires(result) == [1, 1, 1, 1] or _fires(result) == ended == [0, 0, 0, 0]
 
 
 # ─── From run to run ─────────────────────────────────────────────────────────
@@ -199,6 +243,18 @@ def test_a_state_set_on_a_threshold_between_two_runs_is_read_as_it_stands(start,
     sim.model.set_concentration("X", 1.0)
     sim.model.set_param("v", v)
     result = sim.run(t_span=(1, 1.3), n_points=3, rtol=1e-8, atol=1e-10, start="live")
+    assert _fires(result) == fires
+
+
+@pytest.mark.parametrize(("v", "fires"), [(1e-4, [2, 1, 0, 1]), (-1e-4, [0, 1, 2, 1])])
+def test_a_state_set_back_onto_a_threshold_just_crossed_is_read_as_it_stands(v, fires):
+    """The state has moved 1e-14 since the first run crossed. Set to 1 it is on the threshold,
+    which ``>=`` and ``<=`` hold at, and which it then leaves for ``>`` or ``<`` a second time."""
+    cut = AT + 1e-10
+    sim = _sim(_text("single", v))
+    assert _fires(_legs(sim, (0, cut))) == _once(v)
+    sim.model.set_concentration("A", 1.0)
+    result = sim.run(t_span=(cut, 4), n_points=3, rtol=1e-8, atol=1e-10, start="live")
     assert _fires(result) == fires
 
 

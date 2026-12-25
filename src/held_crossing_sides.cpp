@@ -86,10 +86,6 @@ double EventResiduals::error(const HeldNormal &g) const {
            held_state_tol_g(tol_.rtol, tol_.atol, tol_.each_atol, x_, g.species, g.gx);
 }
 
-double EventResiduals::moves_in_an_instant(const HeldNormal &g) {
-    return root_tol_ > 0.0 ? root_tol_ * std::fabs(g.gt + g.along(flows().data())) : 0.0;
-}
-
 // ─── The sides ──────────────────────────────────────────────────────────────
 
 void CrossingSides::attach(HeldRootRuntime *roots) {
@@ -148,10 +144,8 @@ bool CrossingSides::take(int ei, bool holds, EventResiduals &at, bool hit) {
         one.comparison = c;
         one.residual = g.g;
         one.band = at.rounding(g);
-        if (hit) {
-            one.band += at.moves_in_an_instant(g);
+        if (hit)
             one.hit_at = m_.model.current_time();
-        }
         double near_it = one.band;
         for (const Side &before : sides_[root])
             if (before.comparison == c) {
@@ -284,10 +278,10 @@ void CrossingSides::take_over(const std::vector<NetworkModel::CarriedSide> &carr
             continue;
         const HeldNormal g = comparisons().read(root, one.comparison);
         const auto read = [&] { return comparisons().residual(root, one.comparison); };
-        if (std::fabs(g.g - from.residual) > at.rounding(g) ||
-            !(at.drift(g, read) * from.side > 0.0))
+        const double drift = at.drift(g, read);
+        if (std::fabs(g.g - from.residual) > at.rounding(g) || !(std::fabs(drift) > 0.0))
             continue;
-        one.side = from.side;
+        one.side = drift > 0.0 ? 1 : -1;
         one.residual = g.g;
         one.band = from.band;
         one.reach = std::max(one.band, std::fabs(g.g));

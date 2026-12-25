@@ -820,8 +820,7 @@ So each comparison of the trigger keeps the side that the flow takes the state t
 read as ever:
 
 - it keeps the side while the state is off the threshold by no more than rounding
-  can put it there: `kHeldRootTolUlps` doubles of the comparison's terms, and as
-  far as it moves in the time within which a root is located;
+  can put it there: `kHeldRootTolUlps` doubles of the comparison's terms;
 - the solver's error is larger than that. A state that crosses more slowly than the
   tolerance can come back over the threshold by that error, against the flow. The
   side is remembered for `kHeldRestBand` tolerances, and such a crossing back is
@@ -830,12 +829,14 @@ read as ever:
   something that turns the flow round.
 
 The sides kept at the end of a run go with the model's event state into a run that
-goes on from it (`event_carry()`), each with the value of its comparison there. A
-state or a threshold set between the two runs gives another value, and the trigger
-is then read as it stands: setting X to 1 makes `X >= 1` true, whatever X does next.
+goes on from it (`event_carry()`), each with its comparison's residual there. That
+run puts the comparison on the side the flow takes the state to at its start, since
+a parameter set between the two can turn the flow round. A state or a threshold set
+between them gives another residual, and the trigger is then read as it stands:
+setting X to 1 makes `X >= 1` true, whatever X does next.
 
 A comparison whose derivatives the plan does not know, such as one of `rateOf(X)`,
-is read as it stands throughout.
+keeps no side: once the run has gone on from its crossing it is read as it stands.
 
 ## Conditions on the time (#2057)
 
