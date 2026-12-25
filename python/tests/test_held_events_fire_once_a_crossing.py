@@ -172,29 +172,22 @@ def test_a_state_turned_round_between_two_runs_crosses_back(v):
     assert _fires(result) == [1, 1, 1, 1]
 
 
-@pytest.mark.parametrize(
-    ("shape", "v", "rtol"),
-    [
-        ("product", -3e-6, 1e-7),
-        ("product", 3e-6, 1e-7),
-        ("product", -1e-6, 1e-6),
-        ("total", 1e-6, 1e-6),
-        ("total", -1e-6, 1e-6),
-    ],
-)
-def test_a_state_turned_round_within_the_solvers_error_of_the_threshold_crosses_once(
-    shape, v, rtol
-):
-    """The first run ends at the crossing as far as the solver can tell: it may have fired the
-    events for it, or have left that to the next. Turned round there, the state goes back over
-    the threshold once, or it never comes to it, where the solver's error can still take it over
-    and back."""
-    sim = _sim(_text(shape, v))
-    ended = _fires(_legs(sim, (0, AT), rtol))
-    assert ended in (_once(v), [0, 0, 0, 0])
-    sim.model.set_param("v", -v)
-    result = sim.run(t_span=(AT, 4), n_points=3, rtol=rtol, atol=rtol * 1e-2, start="live")
-    assert _fires(result) == [1, 1, 1, 1] or _fires(result) == ended == [0, 0, 0, 0]
+@pytest.mark.parametrize("v", [3e-5, -3e-5, 3e-6, -3e-6, 1e-6, -1e-6])
+@pytest.mark.parametrize("shape", ["total", "product"])
+def test_a_state_turned_round_within_the_solvers_error_crosses_back_once(shape, v):
+    """The first run ends at the crossing as far as the solver can tell: it has fired the events
+    for it, or left that to the next. The second is long enough to take the state clear of the
+    solver's error, back where it came from."""
+    for rtol in (1e-5, 1e-6, 1e-7, 1e-9):
+        sim = _sim(_text(shape, v))
+        ended = _fires(_legs(sim, (0, AT), rtol))
+        assert ended in (_once(v), [0, 0, 0, 0]), rtol
+        sim.model.set_param("v", -v)
+        result = sim.run(t_span=(AT, 400), n_points=3, rtol=rtol, atol=rtol * 1e-2, start="live")
+        if ended == _once(v):
+            assert _fires(result) == [1, 1, 1, 1], rtol
+        else:
+            assert max(_fires(result)) <= 1, rtol
 
 
 # ─── From run to run ─────────────────────────────────────────────────────────
