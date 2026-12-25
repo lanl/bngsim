@@ -47,6 +47,10 @@ inline constexpr double kHeldRestBand = 4.0;
 // residual, before the state is put back on it.
 inline constexpr double kHeldSlideBand = 1e-3;
 
+// G8 (#2057): the least part of a rate that counts as read off the joint branch of two slides,
+// where bngsim refuses the run: far over the rounding of the rate's terms.
+inline constexpr double kHeldJointBand = 1e-9;
+
 // G7, D15: order-tie band multiplier on a state crossing's location
 // uncertainty σ_t = tol_g / |ġ⁻|. When a state crossing falls within
 // kHeldOrderBand·σ_t of a scheduled instant or another coupled state crossing,

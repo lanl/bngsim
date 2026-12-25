@@ -138,8 +138,10 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_restart_limit(double t, const d
 // CVODES restarted at `t` on the state, and the columns, as they stand.
 void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t) {
     CVodeClearStopTime(solver_.mem);
-    if (roots_ != nullptr && roots_->slides != nullptr)
+    if (roots_ != nullptr && roots_->slides != nullptr) {
         roots_->slides->set_up_solver();
+        roots_->slides->refuse_a_joint_rate(t, state());
+    }
     const int flag = impl_.reinit_cvode(solver_.mem, t, solver_.y);
     if (flag != CV_SUCCESS)
         throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
@@ -494,6 +496,8 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
     }
     screen_->move_on();
     t_scanned_ = to;
+    if (roots_->sliding())
+        roots_->slides->refuse_a_joint_rate(to, step.at_root ? state() : x_internal_.data());
     return std::nullopt;
 }
 

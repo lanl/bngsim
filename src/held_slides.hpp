@@ -30,6 +30,9 @@ namespace bngsim {
 // that is Filippov's rule, weight = a / (a - b), for the speeds a and b on the two sides. A slide
 // lasts while its weight is between 0 and 1.
 //
+// More than one weight is an answer only where no rate reads two slides' switches together: the
+// weights say how much of the time each holds, and not how much of it both do (a joint branch).
+//
 // Between two calls the model's slots hold what the conditions as written give on the surface
 // (D13): what an event's trigger reads there.
 class HeldSlides final : public held::Slides {
@@ -72,6 +75,8 @@ class HeldSlides final : public held::Slides {
     // Gives CVODES the Jacobian, the linear solver and the projection of the slides the run is on,
     // or takes them back. Before each restart.
     void set_up_solver();
+    // Refuses the run where a rate at (t, x) reads the joint branch of two slides.
+    void refuse_a_joint_rate(double t, const double *x);
     // The right-hand side: `body`'s, blended.
     int rhs(double t, N_Vector y, N_Vector ydot, RhsBody body);
     // Overwrites the root functions of the surfaces slid along in `gout`: a slide's first surface
@@ -119,8 +124,17 @@ class HeldSlides final : public held::Slides {
 
     // The corners.
     void find_corners(double t, const double *x);
+    static std::vector<std::vector<std::size_t>> joint_sets(std::size_t k);
+    // Where in `value`, one entry a corner, a rate or an output reads a joint branch: the slides.
+    // Empty where it reads none. `size` is what its rounding is measured against.
+    const std::vector<std::size_t> *joint_in(const std::vector<double> &value, double size) const;
+    [[noreturn]] void refuse_joint(double t, const std::string &what,
+                                   const std::vector<std::size_t> &slides) const;
     void set_slots(const std::vector<double> &values);
-    template <class Read> int each_corner(double t, const double *x, Read read);
+    // Calls `read(c)` with the slots at corner `c`, for each until one returns other than 0; with
+    // `joint`, at the corners of joint_ after the others. The slots are then put back.
+    template <class Read>
+    int each_corner(double t, const double *x, Read read, bool joint = false);
     int read_flows(double t, N_Vector y, RhsBody body);
     void read_flows(double t, const double *x);
     bool weigh(double t, const double *x);
@@ -155,6 +169,7 @@ class HeldSlides final : public held::Slides {
     // good while `branches_` is `corners_of_`.
     std::vector<int> slots_;
     std::vector<std::vector<double>> corners_;
+    std::vector<std::vector<std::size_t>> joint_; // the slides above at each corner past the K + 1
     std::vector<double> held_;
     std::vector<double> corners_of_;
 

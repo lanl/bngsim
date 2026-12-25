@@ -1058,7 +1058,7 @@ class HeldEngine:
                     details=e.details,
                     remedies=e.remedies,
                 ) from e
-            if e.code not in ("solver.branch_not_finite", "solver.branch_not_unique"):
+            if e.code not in _NAMES_SWITCHES:
                 raise
             raise SimulationError(
                 self._named(str(e), list(plan.branches)),
@@ -1139,6 +1139,15 @@ class HeldEngine:
             out = out.replace("the run starts on", f"the run starts on ({listed})", 1)
         return out
 
+
+#: The refusals of a run whose messages name branch slots.
+_NAMES_SWITCHES = frozenset(
+    {
+        "solver.branch_not_finite",
+        "solver.branch_not_unique",
+        "solver.slide_not_unique",
+    }
+)
 
 #: The plan worked out in full, which ``BNGSIM_HELD_CHECK_REPLANS`` checks a
 #: kept plan's replan against: the method itself, past any wrapper on it.

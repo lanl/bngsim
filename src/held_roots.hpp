@@ -433,6 +433,8 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,
                      double t_end, const double *x, bool from_root);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
+[[noreturn]] void held_throw_slide_not_unique(double t, const std::vector<int> &slots,
+                                              const std::string &what);
 [[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots);
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots);
 // The solver's tolerance band on a residual whose partials in the state are `gx`.

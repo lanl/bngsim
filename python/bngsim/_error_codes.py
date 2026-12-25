@@ -438,6 +438,17 @@ _CODES = (
         "thresholds or rewrite the rate laws so a single leaving branch is defined.",
     ),
     ErrorCode(
+        "solver.slide_not_unique",
+        "SimulationError",
+        "The state slides along two or more switches' surfaces at once, and a rate law or "
+        "a function reads two of the conditions together, as ``if(A < 1 && B < 2, k, 0)`` "
+        "does. The slide fixes how much of the time each condition holds, not how much of "
+        "it both do, so the value has no single answer (``switches='held'``).",
+        "Read the message: it names the switches, the instant and what reads them. Write "
+        "the rate as a sum of terms that read one condition each, or replace the switches "
+        "by smooth functions.",
+    ),
+    ErrorCode(
         "solver.error_test_failure",
         "SimulationError",
         "The ODE solver failed its error test repeatedly at one time, often at a jump "

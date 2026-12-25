@@ -789,6 +789,16 @@ static std::string slots_text(const std::vector<int> &slots) {
                         "held_slide");
 }
 
+[[noreturn]] void held_throw_slide_not_unique(double t, const std::vector<int> &slots,
+                                              const std::string &what) {
+    throw SolverFailure("At t = " + time_text(t) + " the state slides along the surfaces of " +
+                            slots_text(slots) + " at once, and " + what +
+                            " reads whether they hold together. The slide fixes how much of the "
+                            "time each holds, but not how much of it both do, so that has no "
+                            "single value there, and bngsim refuses rather than pick one.",
+                        "slide_not_unique");
+}
+
 [[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots) {
     throw SensitivityUnsupported(
         "Forward sensitivity: at t = " + time_text(t) +

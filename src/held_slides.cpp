@@ -276,14 +276,22 @@ void HeldSlides::find_corners(double t, const double *x) {
     if (!corners_of_.empty() && corners_of_ == branches_)
         return;
     const std::size_t k = slides_.size();
-    std::vector<std::vector<double>> full(k + 1, branches_);
-    for (std::size_t c = 0; c <= k; ++c) {
+    joint_ = joint_sets(k);
+    const std::size_t n_corners = k + 1 + joint_.size();
+    const auto is_above = [&](std::size_t c, std::size_t j) {
+        if (c <= k)
+            return c == j + 1;
+        const std::vector<std::size_t> &above = joint_[c - k - 1];
+        return std::find(above.begin(), above.end(), j) != above.end();
+    };
+    std::vector<std::vector<double>> full(n_corners, branches_);
+    for (std::size_t c = 0; c < n_corners; ++c) {
         for (std::size_t j = 0; j < k; ++j)
             for (const Member &m : slides_[j]) {
                 const std::vector<HeldRootSlot> &slots = root(m.surface).slots;
                 for (std::size_t s = 0; s < slots.size(); ++s)
                     full[c][static_cast<std::size_t>(slots[s].slot)] =
-                        c == j + 1 ? m.above[s] : m.below[s];
+                        is_above(c, j) ? m.above[s] : m.below[s];
             }
         model_.set_branch_values(full[c]);
         bool rhs = false;
@@ -292,7 +300,7 @@ void HeldSlides::find_corners(double t, const double *x) {
     model_.set_branch_values(branches_);
     slots_.clear();
     held_.clear();
-    corners_.assign(k + 1, {});
+    corners_.assign(n_corners, {});
     for (std::size_t s = 0; s < branches_.size(); ++s) {
         if (std::all_of(full.begin(), full.end(), [&](const std::vector<double> &at) {
                 return held::same_value(at[s], branches_[s]);
@@ -300,7 +308,7 @@ void HeldSlides::find_corners(double t, const double *x) {
             continue;
         slots_.push_back(static_cast<int>(s));
         held_.push_back(branches_[s]);
-        for (std::size_t c = 0; c <= k; ++c)
+        for (std::size_t c = 0; c < n_corners; ++c)
             corners_[c].push_back(full[c][s]);
     }
     corners_of_ = branches_;
@@ -317,15 +325,15 @@ void HeldSlides::set_slots(const std::vector<double> &values) {
     }
 }
 
-// Calls `read(c)` with the slots at corner `c`, for each until one returns other than 0. The slots
-// are then put back.
-template <class Read> int HeldSlides::each_corner(double t, const double *x, Read read) {
+template <class Read>
+int HeldSlides::each_corner(double t, const double *x, Read read, bool joint) {
     find_corners(t, x);
     struct PutBack {
         HeldSlides &of;
         ~PutBack() { of.set_slots(of.held_); }
     } put_back{*this};
-    for (std::size_t c = 0; c < corners_.size(); ++c) {
+    const std::size_t n_corners = joint ? corners_.size() : slides_.size() + 1;
+    for (std::size_t c = 0; c < n_corners; ++c) {
         set_slots(corners_[c]);
         const int rc = read(c);
         if (rc != 0)
@@ -443,16 +451,30 @@ void HeldSlides::flows_with_scale(double t, const double *x, const ReadFlows &re
 
 const double *HeldSlides::outputs(double t, const double *x, std::size_t n,
                                   const std::function<const double *()> &read) {
-    std::vector<std::vector<double>> values(slides_.size() + 1);
-    const int rc = each_corner(t, x, [&](std::size_t c) {
-        const double *at = read();
-        if (at == nullptr)
-            return 1;
-        values[c].assign(at, at + n);
-        return 0;
-    });
+    find_corners(t, x);
+    std::vector<std::vector<double>> values(corners_.size());
+    const int rc = each_corner(
+        t, x,
+        [&](std::size_t c) {
+            const double *at = read();
+            if (at == nullptr)
+                return 1;
+            values[c].assign(at, at + n);
+            return 0;
+        },
+        /*joint=*/true);
     if (rc != 0)
         return nullptr;
+    std::vector<double> value(values.size());
+    for (std::size_t i = 0; !joint_.empty() && i < n; ++i) {
+        double size = 0.0;
+        for (std::size_t c = 0; c < values.size(); ++c) {
+            value[c] = values[c][i];
+            size = std::max(size, std::fabs(value[c]));
+        }
+        if (const std::vector<std::size_t> *slides = joint_in(value, size))
+            refuse_joint(t, "the value of function '" + model_.functions()[i].name + "'", *slides);
+    }
     read_flows(t, x);
     if (!weigh(t, x))
         return nullptr;
@@ -462,6 +484,83 @@ const double *HeldSlides::outputs(double t, const double *x, std::size_t n,
             if (values[j + 1][i] != values[0][i])
                 outputs_[i] += weights_[j] * (values[j + 1][i] - values[0][i]);
     return outputs_.data();
+}
+
+// ─── Joint branches ─────────────────────────────────────────────────────────
+
+// Every two of `k` slides, and all of them.
+std::vector<std::vector<std::size_t>> HeldSlides::joint_sets(std::size_t k) {
+    std::vector<std::vector<std::size_t>> sets;
+    for (std::size_t i = 0; i < k; ++i)
+        for (std::size_t j = i + 1; j < k; ++j)
+            sets.push_back({i, j});
+    if (k > 2) {
+        sets.emplace_back();
+        for (std::size_t i = 0; i < k; ++i)
+            sets.back().push_back(i);
+    }
+    return sets;
+}
+
+// A sum of terms that read one switch each moves, from the lower corner to that of several slides,
+// by the sum of its moves to the corner of each.
+const std::vector<std::size_t> *HeldSlides::joint_in(const std::vector<double> &value,
+                                                     double size) const {
+    for (std::size_t c = 0; c < joint_.size(); ++c) {
+        double apart = value[slides_.size() + 1 + c];
+        std::size_t moves = 0;
+        for (const std::size_t j : joint_[c]) {
+            const double by = value[j + 1] - value[0];
+            moves += by != 0.0 ? 1 : 0;
+            apart -= by;
+        }
+        apart -= value[0];
+        // One that no slide's switch, or one's alone, moves can still be moved by several.
+        if (moves <= 1 && std::any_of(joint_[c].begin(), joint_[c].end(), [&](std::size_t j) {
+                return value[slides_.size() + 1 + c] == value[j + 1];
+            }))
+            continue;
+        if (!(std::fabs(apart) <= held::kHeldJointBand * size))
+            return &joint_[c];
+    }
+    return nullptr;
+}
+
+void HeldSlides::refuse_a_joint_rate(double t, const double *x) {
+    if (slides_.size() < 2)
+        return;
+    find_corners(t, x);
+    std::vector<std::vector<double>> net(corners_.size(), std::vector<double>(n_));
+    std::vector<std::vector<double>> gross(corners_.size(), std::vector<double>(n_));
+    each_corner(
+        t, x,
+        [&](std::size_t c) {
+            if (model_.uses_rateof())
+                model_.refresh_rateof_derivs(t, x);
+            model_.compute_flux_split(t, x, nullptr, net[c].data(), gross[c].data());
+            return 0;
+        },
+        /*joint=*/true);
+    std::vector<double> value(corners_.size());
+    for (std::size_t i = 0; i < n_; ++i) {
+        double size = 0.0;
+        for (std::size_t c = 0; c < corners_.size(); ++c) {
+            value[c] = net[c][i];
+            size = std::max(size, std::fabs(gross[c][i]));
+        }
+        if (const std::vector<std::size_t> *slides = joint_in(value, size))
+            refuse_joint(t, "the rate of species '" + model_.species_names()[i] + "'", *slides);
+    }
+}
+
+void HeldSlides::refuse_joint(double t, const std::string &what,
+                              const std::vector<std::size_t> &slides) const {
+    std::vector<int> slots;
+    for (const std::size_t j : slides)
+        for (const Member &m : slides_[j])
+            for (const HeldRootSlot &sl : root(m.surface).slots)
+                slots.push_back(sl.slot);
+    held_throw_slide_not_unique(t, slots, what);
 }
 
 // ─── The right-hand side and the root functions ─────────────────────────────
