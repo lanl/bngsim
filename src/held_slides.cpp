@@ -552,10 +552,10 @@ const double *HeldSlides::outputs(double t, const double *x, std::size_t n,
 
 // ─── Joint branches ─────────────────────────────────────────────────────────
 
-// Every set of two or more of `k` slides, or, of more than kEverySetOf, those of two, all of them,
-// and all but one. A rate can ask for some of them above their surfaces and for the others below.
+// Every set of two or more of `k` slides, or, of more than held::kHeldJointEvery, those of two, all
+// of them, and all but one. A rate can ask for some of them above their surfaces and for the others
+// below.
 std::vector<std::vector<std::size_t>> HeldSlides::joint_sets(std::size_t k) {
-    constexpr std::size_t kEverySetOf = 5;
     std::vector<std::vector<std::size_t>> sets;
     const auto add = [&](const std::function<bool(std::size_t)> &is_in) {
         std::vector<std::size_t> set;
@@ -565,7 +565,7 @@ std::vector<std::vector<std::size_t>> HeldSlides::joint_sets(std::size_t k) {
         if (set.size() > 1)
             sets.push_back(std::move(set));
     };
-    if (k <= kEverySetOf) {
+    if (k <= held::kHeldJointEvery) {
         for (std::size_t bits = 0; bits < (std::size_t{1} << k); ++bits)
             add([&](std::size_t i) { return (bits >> i & 1U) != 0; });
         return sets;

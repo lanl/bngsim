@@ -543,12 +543,12 @@ def test_two_conditions_together_are_refused_on_any_pair_of_their_sides(rate):
         assert err.value.code == "solver.slide_not_unique"
 
 
-@pytest.mark.parametrize("last", range(4))
-def test_four_conditions_together_are_refused_whichever_one_is_turned_round(last):
-    """Three on one side and the fourth on the other is one corner of sixteen."""
-    lines = [f"species X{i}; X{i} = {0.1 * i}" for i in range(4)] + ["species Z; Z = 0"]
-    lines += [f"X{i}' = piecewise(2, X{i} < 1, -1)" for i in range(4)]
-    reads = " && ".join(f"X{i} {'<' if i == last else '>='} 1" for i in range(4))
+@pytest.mark.parametrize("n, below", [(4, {0}), (4, {3}), (4, {1, 2}), (5, {4}), (5, {1, 3})])
+def test_conditions_read_together_are_refused_whichever_ones_are_turned_round(n, below):
+    """Of the 2^n ways the conditions can stand, the rate is 1 in one."""
+    lines = [f"species X{i}; X{i} = {0.1 * i}" for i in range(n)] + ["species Z; Z = 0"]
+    lines += [f"X{i}' = piecewise(2, X{i} < 1, -1)" for i in range(n)]
+    reads = " && ".join(f"X{i} {'<' if i in below else '>='} 1" for i in range(n))
     with pytest.raises(SimulationError) as err:
         _run("\n".join(lines) + f"\nZ' = piecewise(1, {reads}, 0)\n", 3.0)
     assert err.value.code == "solver.slide_not_unique"

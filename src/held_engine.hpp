@@ -60,6 +60,10 @@ inline constexpr double kHeldSlideBand = 1e-3;
 // G8 (#2057): the least part of a rate that counts as read off the joint branch of two slides,
 // where bngsim refuses the run: far over the rounding of the rate's terms.
 inline constexpr double kHeldJointBand = 1e-9;
+// With up to this many slides at once, a joint branch is looked for with every set of two or more
+// of them above their surfaces: `A >= 1 && B >= 1 && C < 1 && D < 1` is one such set. With more,
+// every two, all, and all but one are.
+inline constexpr std::size_t kHeldJointEvery = 5;
 
 // G10, D6 (#2057): K. This many crossings of one switch in a row, each too close to the one before
 // to tell the two apart, and the run is refused (solver.chattering).

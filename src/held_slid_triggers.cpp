@@ -11,7 +11,8 @@
 namespace bngsim {
 
 namespace {
-constexpr std::size_t kMostComparisons = 64; // the bits of a set of them
+// How many comparisons of one trigger can be read as on a surface: the bits of a set of them.
+constexpr std::size_t most_comparisons = std::numeric_limits<std::uint64_t>::digits;
 } // namespace
 
 SlidTriggers::SlidTriggers(NetworkModel &model, const HeldSolver &solver, const HeldPlan &plan,
@@ -69,7 +70,7 @@ void SlidTriggers::begin(double t, const double *x, int surface, const HeldNorma
     at(t, x);
     const double rounding = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
     for (std::size_t k = 0; k < comparisons_.size(); ++k) {
-        for (std::size_t c = 0; c < std::min(comparisons_[k].size(), kMostComparisons); ++c) {
+        for (std::size_t c = 0; c < std::min(comparisons_[k].size(), most_comparisons); ++c) {
             const HeldNormal here = read(k, c);
             Match m;
             m.root = k;
@@ -146,8 +147,8 @@ int SlidTriggers::expression(std::size_t root, const Reading &reading) {
         const HeldEventRoot &of = plan_.event_roots[root];
         std::string text = of.around.front();
         for (std::size_t c = 0; c < of.comparisons.size(); ++c) {
-            const bool given = c < kMostComparisons && (reading.given >> c & 1U) != 0;
-            const char *value = c < kMostComparisons && (reading.holds >> c & 1U) != 0 ? "1" : "0";
+            const bool given = c < most_comparisons && (reading.given >> c & 1U) != 0;
+            const char *value = c < most_comparisons && (reading.holds >> c & 1U) != 0 ? "1" : "0";
             text += given ? value : "(" + of.comparisons[c].text + ")";
             text += of.around[c + 1];
         }
