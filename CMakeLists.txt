@@ -883,6 +883,7 @@ set(BNGSIM_SOURCES
     src/held_engine.cpp
     src/held_start.cpp
     src/held_batch.cpp
+    src/held_guard.cpp
     src/held_columns_batch.cpp
     src/held_event_columns.cpp
     src/held_event_jump.cpp

@@ -1060,10 +1060,14 @@ class HeldEngine:
                 ) from e
             if e.code not in _NAMES_SWITCHES:
                 raise
+            details = dict(e.details)
+            if "slot" in details:
+                s = self.held.table[self.slots[details.pop("slot")].switch]
+                details = {"switch": s.id, "owner": s.owner, **details}
             raise SimulationError(
                 self._named(str(e), list(plan.branches)),
                 code=e.code,
-                details=e.details,
+                details=details,
                 remedies=e.remedies,
             ) from e
         finally:
@@ -1129,9 +1133,11 @@ class HeldEngine:
 
         def name(m: re.Match) -> str:
             k = int(m.group(1))
-            return switch(k) if 0 <= k < len(self.slots) else m.group(0)
+            if not 0 <= k < len(self.slots):
+                return m.group(0)
+            return switch(k)[: -1 if m.group(2) else None] + m.group(2)
 
-        out = re.sub(r"branch slot (\d+)", name, message)
+        out = re.sub(r"branch slot (\d+)([,.;:)]?)", name, message)
         if start:
             listed = ", ".join(f"{switch(k)} = {v:.17g}" for k, v in enumerate(start[:_NAMED]))
             if len(start) > _NAMED:
@@ -1145,6 +1151,7 @@ _NAMES_SWITCHES = frozenset(
     {
         "solver.branch_not_finite",
         "solver.branch_not_unique",
+        "solver.chattering",
         "solver.slide_not_unique",
     }
 )

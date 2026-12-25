@@ -29,6 +29,15 @@ namespace bngsim::held {
 // step (measured in #2071: 15 finds all 10 windows of band_window at every rtol).
 inline constexpr int kHeldScreenPoints = 15;
 
+// D11, D14 (#2057): how a root that reads the time alone is looked at. The error test bounds a
+// step by how fast the state moves, and nothing bounds it by how fast such a condition turns:
+// `sin(time()^2) > 0` crosses many times in one. A look reads it at the ends of kHeldClockCells
+// equal parts of the step, and of twice as many until its ups and downs add up to no more than
+// kHeldClockSettled times what they did, or there are kHeldClockMostCells.
+inline constexpr std::size_t kHeldClockCells = 64;
+inline constexpr std::size_t kHeldClockMostCells = 4096;
+inline constexpr double kHeldClockSettled = 1.05;
+
 // D14: golden-section steps refining a local minimum of |g| toward 0 between
 // adjacent interior screen points (0.618^24 ~ 1e-5 of the subinterval),
 // catching narrow parabolic windows such as graze_close.
@@ -50,6 +59,21 @@ inline constexpr double kHeldSlideBand = 1e-3;
 // G8 (#2057): the least part of a rate that counts as read off the joint branch of two slides,
 // where bngsim refuses the run: far over the rounding of the rate's terms.
 inline constexpr double kHeldJointBand = 1e-9;
+
+// G10, D6 (#2057): K. This many crossings of one switch in a row, each too close to the one before
+// to tell the two apart, and the run is refused (solver.chattering).
+inline constexpr int kHeldChatterCrossings = 1000;
+
+// G10, D6 (#2057): the floor. Two crossings less than this part of the run apart are too close:
+// evenly spread, ten billion of them would fill it. Two on the state are too close as well where it
+// went no further from the surface between them than its tolerance.
+inline constexpr double kHeldChatterSpan = 1e-10;
+
+// G10, D6 (#2057): a switch whose last kHeldClosingGaps gaps were each at most kHeldClosingRatio of
+// the one before closes in on an instant. Asked only where the run is refused for what it meets
+// there, to give the reason: such gaps can stop shrinking.
+inline constexpr double kHeldClosingRatio = 0.9;
+inline constexpr int kHeldClosingGaps = 3;
 
 // G7, D15: order-tie band multiplier on a state crossing's location
 // uncertainty σ_t = tol_g / |ġ⁻|. When a state crossing falls within
@@ -305,6 +329,13 @@ class Host {
     // arrived from off-surface onto g == 0 is also checked.
     virtual void check_rest(double t, double t_prev, double t_end, const double *x,
                             bool from_root) = 0;
+
+    // The run's tolerance on the residual of surface `r` at `x`, whose gradient is `gx` by
+    // `species`: 0 where the run has none.
+    virtual double root_tolerance(int, const double *, const std::vector<int> &,
+                                  const std::vector<double> &) {
+        return 0.0;
+    }
 
     // The surfaces the run slides along; null in a run that does not follow one.
     virtual Slides *slides() { return nullptr; }

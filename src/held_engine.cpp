@@ -42,6 +42,7 @@
 
 #include "held_columns_batch.hpp"
 #include "held_loop.hpp"
+#include "bngsim/types.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -60,7 +61,8 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
       t_span((t_last > t0) ? (t_last - t0) : 1.0), n(integ.size()), nc(integ.columns()),
       has_roots(host.n_roots() > 0), has_events(host.n_events() > 0), sched(plan, t0),
-      as_written(integ, host, plan, sched, t0), f(static_cast<std::size_t>(n)),
+      as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
+      f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
 
 void Loop::run() {
@@ -101,7 +103,9 @@ void Loop::go_by_crossings(double tout) {
     }
     if (has_events)
         host.on_event_advance(tout, integ.state(), /*at_output=*/true);
-    host.check_rest(tout, t_prev_row, t_last, integ.state(), false);
+    unless_closing_in(tout, [&] {
+        host.check_rest(tout, t_prev_row, t_last, integ.state(), /*from_root=*/false);
+    });
     t_prev_row = tout;
 }
 
@@ -150,10 +154,25 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
 }
 
 void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
-    if (nc > 0)
-        ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
-    else
-        apply_plain(t, stop, hits, root_tol);
+    guard.stopped_at(t, hits);
+    unless_closing_in(t, [&] {
+        if (nc > 0)
+            ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
+        else
+            apply_plain(t, stop, hits, root_tol);
+    });
+}
+
+template <class Work> void Loop::unless_closing_in(double t, Work work) {
+    try {
+        work();
+    } catch (const StateAtRest &) {
+        guard.refuse_if_closing_in(t);
+        throw;
+    } catch (const SensitivityRefusedForParameters &) {
+        guard.refuse_if_closing_in(t);
+        throw;
+    }
 }
 
 } // namespace bngsim::held

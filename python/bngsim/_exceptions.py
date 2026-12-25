@@ -271,6 +271,9 @@ class SimulationError(BngsimError):
                 # Issue #2057 (contract G8): a slide along two surfaces at once
                 # where a rate reads both conditions together.
                 code = "solver.slide_not_unique"
+            elif solver_flag == "chattering":
+                # Issue #2057 (contract D6): a switch whose crossings never end.
+                code = "solver.chattering"
             elif solver_flag == "held_slide":
                 # Issue #2057: a slide switches='held' cannot follow.
                 code = "held.slide"

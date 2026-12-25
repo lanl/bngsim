@@ -14,6 +14,21 @@ namespace bngsim {
 
 namespace {
 
+// Whether the values `g`, evenly spaced, go up and down more than every other one of them does, by
+// more than their roundoff.
+bool turns_faster(const std::vector<double> &g) {
+    double all = 0.0;
+    double coarse = 0.0;
+    double sizes = 0.0;
+    for (std::size_t p = 2; p < g.size(); p += 2) {
+        all += std::fabs(g[p] - g[p - 1]) + std::fabs(g[p - 1] - g[p - 2]);
+        coarse += std::fabs(g[p] - g[p - 2]);
+        sizes += std::fabs(g[p]);
+    }
+    const double roundoff = 8.0 * std::numeric_limits<double>::epsilon() * sizes;
+    return all > held::kHeldClockSettled * coarse + roundoff;
+}
+
 bool holds(const std::vector<RootHit> &hits, const RootHit &one) {
     return std::any_of(hits.begin(), hits.end(), [&](const RootHit &h) {
         return h.surface == one.surface && h.boundary == one.boundary &&
@@ -175,13 +190,21 @@ void CvodeSimulator::Impl::HeldStepScreen::sample() {
     const auto row = [&](int p) { return g_pts_.begin() + static_cast<std::ptrdiff_t>(p) * m_; };
     std::copy(g_start_.begin(), g_start_.end(), row(0));
     std::copy(g_end_.begin(), g_end_.end(), row(last_));
-    const bool on_polynomials = take_polynomials();
+    on_polynomials_ = take_polynomials();
     for (int p = 1; p < last_; ++p) {
-        if (on_polynomials)
+        if (on_polynomials_)
             eval_on_polynomials(t_at(p));
-        if (on_polynomials || eval_at(t_at(p)))
+        if (on_polynomials_ || eval_at(t_at(p)))
             std::copy(g_tmp_.begin(), g_tmp_.end(), row(p));
     }
+}
+
+double CvodeSimulator::Impl::HeldStepScreen::value_at(int j, double t) {
+    if (on_polynomials_)
+        eval_on_polynomials(t);
+    else if (!eval_at(t))
+        return std::numeric_limits<double>::quiet_NaN();
+    return g_tmp_[static_cast<std::size_t>(j)];
 }
 
 CvodeSimulator::Impl::HeldStepScreen::Found
@@ -193,8 +216,12 @@ CvodeSimulator::Impl::HeldStepScreen::screen(double t_a, double t_b, double root
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     found_.clear();
     sample();
-    for (int j = 0; j < m_; ++j)
-        screen_slot(j, with_end);
+    for (int j = 0; j < m_; ++j) {
+        if (roots_.reads_time_alone(j))
+            screen_on_the_clock(j, with_end);
+        else
+            screen_slot(j, with_end);
+    }
     Found first;
     for (const Candidate &c : found_)
         first.t = std::min(first.t, c.t);
@@ -310,23 +337,30 @@ void CvodeSimulator::Impl::HeldStepScreen::go_down_a_dip(int j, double side, int
           g_right * side > 0.0 &&
           std::fabs(g_at(lowest, j)) < std::min(std::fabs(g_left), std::fabs(g_right))))
         return;
+    const Dip dip = descend(j, side, t_at(lowest - 1), t_at(lowest + 1));
+    if (dip.crosses())
+        add(j, bisect_sign(j, dip.from, dip.t, g_left), side > 0.0 ? -1 : +1);
+    else
+        near_miss(j, dip.t, dip.g);
+}
+
+CvodeSimulator::Impl::HeldStepScreen::Dip
+CvodeSimulator::Impl::HeldStepScreen::descend(int j, double side, double a, double b) {
     const double inv_phi = 0.6180339887498949;
     const auto above_zero = [&](double t) {
         if (eval_at(t) && std::isfinite(g_tmp_[static_cast<std::size_t>(j)]))
             return g_tmp_[static_cast<std::size_t>(j)] * side;
         return std::numeric_limits<double>::infinity();
     };
-    double a = t_at(lowest - 1);
-    double b = t_at(lowest + 1);
     double c = b - inv_phi * (b - a);
     double d = a + inv_phi * (b - a);
     double fc = above_zero(c);
     double fd = above_zero(d);
     for (int it = 0; it < held::kHeldScreenGolden; ++it) {
-        if (fc <= 0.0 || fd <= 0.0) {
-            add(j, bisect_sign(j, a, fc <= 0.0 ? c : d, g_left), side > 0.0 ? -1 : +1);
-            return;
-        }
+        if (fc <= 0.0)
+            return {a, c, fc};
+        if (fd <= 0.0)
+            return {a, d, fd};
         if (fc < fd) {
             b = d;
             d = c;
@@ -341,7 +375,79 @@ void CvodeSimulator::Impl::HeldStepScreen::go_down_a_dip(int j, double side, int
             fd = above_zero(d);
         }
     }
-    near_miss(j, 0.5 * (a + b), std::min(fc, fd));
+    return {a, 0.5 * (a + b), std::min(fc, fd)};
+}
+
+// Function `j` reads the time alone. Its first crossing is looked for between the start of the
+// stretch and the earliest one known, until a look finds none earlier: however many there are, a
+// look has only to come upon one of them.
+void CvodeSimulator::Impl::HeldStepScreen::screen_on_the_clock(int j, bool with_end) {
+    const double g0 = g_at(0, j);
+    if (!std::isfinite(g0))
+        return;
+    if (g0 != 0.0 && roots_.is_wrong_side(j, g0)) {
+        from_the_wrong_side(j, with_end);
+        return;
+    }
+    const double side = g0 > 0.0 ? 1.0 : g0 < 0.0 ? -1.0 : 0.0;
+    if (side != 0.0 && !roots_.is_crossing_root(j, -side))
+        return;
+    const auto left = [&](double g) {
+        return side != 0.0 ? g * side <= 0.0 : roots_.is_wrong_side(j, g);
+    };
+    const double g_end = g_at(last_, j);
+    std::optional<Dip> first = look_on_the_clock(j, side, t_b_, g_end);
+    if (!first && left(g_end) && (with_end || (side != 0.0 && flat_at_the_end(j))))
+        first = Dip{t_a_, t_b_, g_end};
+    if (!first)
+        return;
+    while (std::optional<Dip> earlier = look_on_the_clock(j, side, first->t, first->g))
+        first = earlier;
+    if (side != 0.0)
+        add(j, bisect_sign(j, first->from, first->t, g0), side > 0.0 ? -1 : +1);
+    else
+        add(j, bisect_parked_exit(j, first->from, first->t), first->g > 0.0 ? +1 : -1);
+}
+
+// Where function `j`, on `side` at the start of the stretch, is first seen off it before `end`,
+// where it reads `g_end`. The points double until the function goes up and down no more over them
+// than over every other one, so that it is seen as it is and not as one that turns more slowly.
+// Where a point is off `side`, that is enough: the next look is between the start and there.
+std::optional<CvodeSimulator::Impl::HeldStepScreen::Dip>
+CvodeSimulator::Impl::HeldStepScreen::look_on_the_clock(int j, double side, double end,
+                                                        double g_end) {
+    const auto time = [&](std::size_t p, std::size_t cells) {
+        return t_a_ + (end - t_a_) * (static_cast<double>(p) / static_cast<double>(cells));
+    };
+    if (!(t_a_ < time(1, held::kHeldClockCells)))
+        return std::nullopt; // the stretch is a few doubles long
+    std::vector<double> &g = on_the_clock_;
+    std::size_t cells = held::kHeldClockCells;
+    g.assign(cells + 1, g_end);
+    g.front() = g_at(0, j);
+    for (std::size_t p = 1; p < cells; ++p)
+        g[p] = value_at(j, time(p, cells));
+    while (true) {
+        for (std::size_t p = 1; p < cells && time(p, cells) < end; ++p)
+            if (side != 0.0 ? g[p] * side <= 0.0 : roots_.is_wrong_side(j, g[p]))
+                return Dip{time(p - 1, cells), time(p, cells), g[p]};
+        if (cells >= held::kHeldClockMostCells || !turns_faster(g))
+            break;
+        std::vector<double> finer(2 * cells + 1);
+        for (std::size_t p = 0; p <= cells; ++p)
+            finer[2 * p] = g[p];
+        cells *= 2;
+        for (std::size_t p = 1; p < cells; p += 2)
+            finer[p] = value_at(j, time(p, cells));
+        g = std::move(finer);
+    }
+    for (std::size_t p = 1; side != 0.0 && p < cells; ++p)
+        if (g[p] * side < g[p - 1] * side && g[p] * side <= g[p + 1] * side) {
+            const Dip dip = descend(j, side, time(p - 1, cells), time(p + 1, cells));
+            if (dip.crosses() && dip.t < end)
+                return Dip{dip.from, dip.t, dip.g * side};
+        }
+    return std::nullopt;
 }
 
 // A surface that jumps, whose function comes down to `g_min` at `t_min` and does not

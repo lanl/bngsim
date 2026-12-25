@@ -119,6 +119,13 @@ void CvodeSimulator::Impl::HeldHost::sync_root_cells(double t, const double *x) 
     roots_->sync_cells(model_, t, x);
 }
 
+double CvodeSimulator::Impl::HeldHost::root_tolerance(int r, const double *x,
+                                                      const std::vector<int> &species,
+                                                      const std::vector<double> &gx) {
+    return held_root_tol_g(roots_->plan->roots[static_cast<std::size_t>(r)], solver_.rtol,
+                           solver_.atol, solver_.atol_v, x, species, gx);
+}
+
 void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double t_end,
                                                 const double *x, bool from_root) {
     restore_nominal();

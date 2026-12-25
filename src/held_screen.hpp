@@ -9,6 +9,7 @@
 #include "integrator.hpp"
 
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace bngsim {
@@ -97,6 +98,8 @@ class CvodeSimulator::Impl::HeldStepScreen {
 
     void sample();
     bool take_polynomials();
+    // Function `j` at `t` on the step.
+    double value_at(int j, double t);
     void eval_on_polynomials(double t);
     void screen_slot(int j, bool with_end);
     void parked_exit(int j);
@@ -104,6 +107,17 @@ class CvodeSimulator::Impl::HeldStepScreen {
     bool flat_at_the_end(int j);
     bool sign_change(int j, double side, bool with_end, int &lowest);
     void go_down_a_dip(int j, double side, int lowest);
+    // A golden-section descent to where function `j` comes closest to zero from `side`.
+    struct Dip {
+        double from = 0.0; // the function is still on `side` here, before `t`
+        double t = 0.0;    // where the descent ended
+        double g = 0.0;    // how far above zero it is there
+        bool crosses() const { return g <= 0.0; }
+    };
+    Dip descend(int j, double side, double a, double b);
+    void screen_on_the_clock(int j, bool with_end);
+    // Where function `j` is first seen off `side` in (t_a_, `end`); `g_end` is what it reads there.
+    std::optional<Dip> look_on_the_clock(int j, double side, double end, double g_end);
     void near_miss(int j, double t_min, double g_min);
     void add(int j, double t, int direction, bool parked_exit = false);
     double width_of_root(int j) const;
@@ -136,6 +150,8 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // there, one row a point.
     double t_a_ = 0.0;
     double t_b_ = 0.0;
+    std::vector<double> on_the_clock_; // look_on_the_clock()'s function, point by point
+    bool on_polynomials_ = false; // whether take_polynomials() read the step
     double root_tol_ = 0.0;
     int last_ = 0;
     std::vector<double> t_pts_;

@@ -7,6 +7,7 @@
 #include "crossing_record.hpp"
 #include "held_as_written.hpp"
 #include "held_engine.hpp"
+#include "held_guard.hpp"
 #include "held_order.hpp"
 #include "held_schedule.hpp"
 #include "held_settle.hpp"
@@ -80,6 +81,9 @@ class Loop {
     // events due.
     void apply(double t, const std::vector<RootHit> &hits, double root_tol);
     void apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol);
+    // What `work` refuses the run for at `t` is refused as chattering instead where a switch's
+    // crossings close in on it (contract D6).
+    template <class Work> void unless_closing_in(double t, Work work);
     // A delayed event's, or where the events are to be read once more.
     double next_event_time() const;
 
@@ -129,6 +133,7 @@ class Loop {
     bool may_place_timers = false; // HeldRescheduleResult::may_place_timers of the last replan
     std::set<int> placed_since;    // the events place_timers() has served since
     AsWritten as_written;
+    CrossingGuard guard;
     std::vector<double> f;
     std::vector<double> fs;
     std::vector<double> start_lim; // the flows at the start by their one-sided limit

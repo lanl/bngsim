@@ -1356,6 +1356,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
             py::object cls = py::module_::import("bngsim._exceptions")
                                  .attr("SensitivityRefusedForParametersError");
             PyErr_SetObject(cls.ptr(), cls(py::str(e.what())).ptr());
+        } catch (const bngsim::Chattering &e) {
+            // Issue #2057: which switch, when and how many crossings, as data. Caught before its
+            // base, which would take it.
+            py::object cls = py::module_::import("bngsim._exceptions").attr("SimulationError");
+            py::dict details;
+            details["slot"] = e.slot();
+            details["t"] = e.t();
+            details["crossings"] = e.count();
+            py::object exc = cls(py::str(e.what()), py::arg("solver_flag") = e.flag_name(),
+                                 py::arg("details") = details);
+            PyErr_SetObject(cls.ptr(), exc.ptr());
         } catch (const bngsim::SolverFailure &e) {
             // Issue #1702: the flag travels as data, so the code does not hang
             // on the message's wording.

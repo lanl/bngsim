@@ -617,7 +617,7 @@ class RestOnSurface {
             << model_.species_names()[static_cast<std::size_t>(jump.species)]
             << "/dt. Which branch the run reads from here is set by rounding, not by the "
                "model, so bngsim refuses rather than return either.";
-        throw std::runtime_error(msg.str());
+        throw StateAtRest(msg.str());
     }
 
   private:
