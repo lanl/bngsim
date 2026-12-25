@@ -60,7 +60,7 @@ class HeldComparisons {
     }
     // Whether the trigger of root `root` is one comparison, and its root function that one's
     // residual.
-    bool is_whole(std::size_t root) const;
+    bool is_whole(std::size_t root) const { return is_whole_[root] != 0; }
     // What it gives on `side` of its surface: 1 above it, 0 on it and -1 below it.
     bool holds(std::size_t root, std::size_t comparison, int side) const;
 
@@ -84,6 +84,7 @@ class HeldComparisons {
     const std::vector<HeldEventRoot> &roots_;
     const Compile compile_;
     std::vector<int> root_of_;
+    std::vector<char> is_whole_; // by root
     bool any_ = false;
     mutable std::vector<std::vector<Compiled>> compiled_; // by root, once one is read
     std::map<std::pair<std::size_t, Given>, int> triggers_;

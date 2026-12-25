@@ -99,13 +99,6 @@ template <class Which> bool CrossingSides::let_go(Which which) {
     return any;
 }
 
-bool CrossingSides::has(int ei) const {
-    const int k = sides_.empty() ? -1 : root_of(ei);
-    return k >= 0 && std::any_of(sides_.begin(), sides_.end(), [&](const Side &one) {
-               return one.root == static_cast<std::size_t>(k);
-           });
-}
-
 bool CrossingSides::was_hit(int ei) const {
     const int k = sides_.empty() ? -1 : root_of(ei);
     return k >= 0 && std::any_of(sides_.begin(), sides_.end(), [&](const Side &one) {

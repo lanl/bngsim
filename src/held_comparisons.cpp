@@ -9,23 +9,21 @@ namespace bngsim {
 
 HeldComparisons::HeldComparisons(NetworkModel &model, const HeldPlan &plan, Compile compile)
     : model_(model), roots_(plan.event_roots), compile_(std::move(compile)),
-      root_of_(static_cast<std::size_t>(model.n_events()), -1), compiled_(roots_.size()) {
+      root_of_(static_cast<std::size_t>(model.n_events()), -1), is_whole_(roots_.size(), 0),
+      compiled_(roots_.size()) {
     for (std::size_t k = 0; k < roots_.size(); ++k) {
-        if (roots_[k].comparisons.empty())
+        const HeldEventRoot &of = roots_[k];
+        if (of.comparisons.empty())
             continue;
-        root_of_[static_cast<std::size_t>(roots_[k].event_idx)] = static_cast<int>(k);
+        root_of_[static_cast<std::size_t>(of.event_idx)] = static_cast<int>(k);
         any_ = true;
+        is_whole_[k] = of.has_residual && of.comparisons.size() == 1 &&
+                       of.comparisons.front().residual_expr == of.residual_expr;
     }
 }
 
 std::size_t HeldComparisons::count(std::size_t root) const {
     return std::min(roots_[root].comparisons.size(), most);
-}
-
-bool HeldComparisons::is_whole(std::size_t root) const {
-    const HeldEventRoot &of = roots_[root];
-    return of.has_residual && of.comparisons.size() == 1 &&
-           of.comparisons.front().residual_expr == of.residual_expr;
 }
 
 bool HeldComparisons::holds(std::size_t root, std::size_t comparison, int side) const {

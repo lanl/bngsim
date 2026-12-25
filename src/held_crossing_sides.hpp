@@ -6,6 +6,7 @@
 #include "held_comparisons.hpp"
 #include "held_triggers.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -91,7 +92,12 @@ class CrossingSides {
 
     // Whether there is any, and whether the trigger of event `ei` has one.
     bool any() const { return !sides_.empty(); }
-    bool has(int ei) const;
+    bool has(int ei) const {
+        const int k = sides_.empty() ? -1 : root_of(ei);
+        return k >= 0 && std::any_of(sides_.begin(), sides_.end(), [&](const Side &one) {
+                   return one.root == static_cast<std::size_t>(k);
+               });
+    }
     // Whether it has one of a hit of its root at the instant that is read.
     bool was_hit(int ei) const;
     // Adds those of event `ei` to the comparisons `given`, where the model stands.
