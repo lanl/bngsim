@@ -286,12 +286,22 @@ threshold, the trigger holds what its comparisons hold there
 event fires again there (#2477). An event that assigns a clock what the clock
 holds (`HeldEventMeta::gives_back`: `S = S`, or `S = piecewise(0, X > 5, S)`)
 sets nothing. After a delay it gives S back the value S had at the event's
-trigger. Where that one is strict, S is a hair past the threshold, and a
+trigger, unless the event reads its values as it executes. Where that one is strict, S is a hair past the threshold, and a
 trigger with the same threshold holds on: the event of `at 2 after (S > 1.5): S
 = S` fires once, as with `>=`. An event that fires as its own trigger
 turns true, and sets the clock back onto the threshold, fires once: `at (T >
 2): T = 2` would fire without end. After a delay it has no such trouble, and
-counts as any other event does.
+counts as any other event does. Two events that each set the other's clock back
+onto a strict threshold do fire without end, and the run is refused.
+
+A write can also land where the clock already is: `at (time >= 12): T = 1.2`,
+where T comes to 1.2 at 12 by itself. The clock stood a rounding short of 1.2,
+its trigger has fired, and the write moves it by that rounding. So a write that
+moves a clock by no more than `clock_reach` counts as none (`moved_by`, the
+largest move of any one write of the batch: an event that sets T away and
+another that sets it back have both set it). A strict trigger fires a double
+past its threshold, so the write that puts its clock back moves it by no more
+than that, and has set it all the same (`Execution::hair_past`).
 
 Between two runs the question is the same, and so is the answer: a trigger one
 of whose clocks was set since the last run ended (`note_what_was_set`) is read
@@ -489,6 +499,31 @@ contract's terms:
   gave it (`floor(15*X)` at X = 1 falling), where the row reads its
   condition. The roots are evaluated together (`Host::eval_roots`), with the
   model's functions once.
+
+  A counter clock can come to an event's threshold on the row but for its
+  rounding (`Host::trigger_turns_on`), and the plan then has the crossing a
+  little to one side of the row. What the row shows is what the trigger holds
+  on its threshold. Where that is true (`HeldEventStop::on_timer`: `T >= 2`),
+  an instant a little after the row is taken at the row
+  (`Loop::take_timers_at_the_row`), as today's engine does. Where it is false
+  (`HeldEventStop::past_timer`: `T > 2`), the event follows the row, as D17 has
+  it for `time > 2`, and an instant a little before the row, or on it, is taken
+  a double after it (`Loop::leave_timers_past_the_row`): the event alone, and
+  not a switch that turns there. It stays with the switch where an event the
+  engine roots could read it: the two fire as one batch.
+
+  A condition on the time alone has no such rounding. A replan passes over a
+  timer's crossing a rounding past the instant it is made at, as the one just
+  taken (`Planner._just_taken`), but not a crossing of `time > 24`, which is
+  still to come.
+
+  An event that belongs on the run's last row can have its instant a little
+  past the run's end. It was left to a run that goes on from there, and was
+  lost where the timer was set back between the two. So where an event reads a
+  timer the plan is worked out a little past the run's end
+  (`HeldEngine._past_the_end`). A run that goes on from there has the crossing
+  in its plan again, too close to its start for the solver to step to, and
+  passes it over (`Loop::pass_timers_already_taken`).
 - **G7 step 2 with events**: the rooted slots are settled after every flip of
   an instant, as at an instant with no event, not only after one the
   right-hand side reads: `X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`

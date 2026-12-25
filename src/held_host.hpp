@@ -188,6 +188,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
             events_->on_advance(t, x, at_output);
         }
     }
+    bool trigger_turns_on(int ei, double t, const double *x, double row) override {
+        restore_nominal();
+        return events_ != nullptr && events_->turns_on(ei, t, x, row);
+    }
     bool fire_events(double t, double *x, const std::vector<HeldEventStop> &scheduled_stops,
                      const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
                      double root_tol, bool on_crossing,

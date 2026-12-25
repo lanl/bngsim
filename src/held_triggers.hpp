@@ -239,6 +239,9 @@ class Triggers {
         const bool raw = read(ei, t);
         return raw == held || !short_of_taken_crossing(ei, t, x, held) ? raw : held;
     }
+    // Host::trigger_turns_on: whether trigger `ei` reads what it holds a rounding of its clocks
+    // before the time `row`, and the other a rounding after it.
+    bool turns_on(int ei, double t, const double *x, double row);
     // Before event `fired` writes at `t`: notes which of the triggers it moves read otherwise than
     // they hold (`holds`).
     void note_those_off_their_value(int fired, double t, const std::vector<bool> &holds);
@@ -249,9 +252,12 @@ class Triggers {
     // full` false. One given back the value it had as a strict trigger turned true is a hair past
     // that one's threshold, and the trigger holds what it held. And an event that fires as its
     // trigger turns true (`itself`), and sets the clock back onto the threshold, fires once: `at (T
-    // > 2): T = 2` would fire without end.
+    // > 2): T = 2` would fire without end. `moved_by`: how far the largest single write moved each
+    // species. A clock set to where it stood but for its rounding is one no event wrote: `at (time
+    // >= 12): T = 1.2` where T comes to 1.2 at 12 by itself.
     bool read_after_write(int ei, double t, const double *x, bool held,
-                          const std::vector<char> &written, bool itself);
+                          const std::vector<char> &written, const std::vector<double> &moved_by,
+                          bool itself);
     // What a trigger that reads the state, and holds `held`, holds now that it reads `raw`: `held`
     // where keep_on_sides keeps it on that side.
     bool kept(int ei, bool raw, bool held) const {
@@ -293,6 +299,14 @@ class Triggers {
     bool turns_at_once(int ei, double t0) const;
     void read_supports();
     double clock_reach(double xc, double rate, double t) const;
+    std::vector<double> clock_rates(int ei, double t, const double *x);
+    double least_reach(int ei, double t, const double *x, const std::vector<double> &rates) const;
+    bool read_with_clocks_moved(int ei, double t, const double *x, const std::vector<double> &rates,
+                                double dt);
+    // Whether what trigger `ei` reads after a write is not what it holds only by the rounding of
+    // the clocks that the write left where they were (read_after_write).
+    bool as_it_was(int ei, double t, const double *x, bool held, std::vector<char> written,
+                   const std::vector<double> &moved_by);
     // Whether trigger `ei` stands as `held` on by the rounding of the clocks it reads, those not
     // in `set` where that is given.
     bool short_of_taken_crossing(int ei, double t, const double *x, bool held,
@@ -313,6 +327,7 @@ class Triggers {
     std::vector<char> off_before_;     // note_those_off_their_value
     std::vector<double> left_at_;      // the state the last leg left; empty where it is not known
     std::vector<char> set_since_;      // by species: a Write
+    std::vector<double> moved_since_;  // by species: how far it was moved since that leg
     std::vector<bool> moves_schedule_;
     std::vector<bool> is_scheduled_;
 

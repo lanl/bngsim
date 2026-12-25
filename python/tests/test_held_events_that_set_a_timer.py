@@ -69,6 +69,30 @@ TIMERS = {
     "runs up, strict": (_timer(9, 1, SET, COUNT("T < 5")), (0, 3), {}, 0),
     "runs on past it, strict": (_timer(0, 1, SET, COUNT("T > 5")), (0, 3), {}, 1),
     "on it already": (_timer(6, -1, SET, COUNT("T >= 5")), (0, 3), {}, 0),
+    "put back by its own event, after another took it off": (
+        _timer(
+            0,
+            -1,
+            "S: at (time >= 1): T = 35;",
+            "A: at (T > 21), priority = 2: T = 7;",
+            "E: at (T >= 14), priority = 1: T = 14, N = N + 1;",
+        ),
+        (0, 3),
+        {},
+        2,
+    ),
+    "set back as it leaves its threshold at the start": (
+        _timer(
+            0,
+            1,
+            "E: at (T > 0): N = N + 1, U = 1;",
+            "B: at (U >= 1): T = 0, U = 2;",
+            more="U = 0;",
+        ),
+        (0, 3),
+        {},
+        2,
+    ),
     "a floor under the timer": (
         _timer(6, -1, "S: at (T <= 5): T = 5;", COUNT("T >= 5")),
         (0, 3),
@@ -281,6 +305,158 @@ def test_a_row_on_a_timers_threshold_shows_what_its_event_did(trigger):
     assert tried > 20
 
 
+#: The rates and the times at which a timer gets to its threshold in what follows. The timer is a
+#: rounding off it there for about half of them.
+RATES_OF_A_TIMER = (0.1, 0.3, 0.7, 1.0, 2.0, 1 / 3, 1.7, 3.0)
+ARRIVALS = (0.3, 0.7, 1.1, 2.0, 2.7, 3.3, 7.0, 12.0, 24.0)
+#: What the run stops for before that: nothing, another event, one on the same timer.
+STOPS_BEFORE = {
+    "nothing": "",
+    "an event": "O: at (time >= {early!r}): Z = 1;",
+    "one on the timer": "O: at (T {op} {before!r}): Z = 1;",
+}
+
+
+def _arrivals(down, stops):
+    """For each rate and time: the time, and a simulator of the timer that gets to E's threshold
+    there, up from 0 or down to it."""
+    op = "<=" if down else ">="
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            full = rate * t
+            start, end = (full, 0.0) if down else (0.0, full)
+            before = STOPS_BEFORE[stops].format(early=t / 4, op=op, before=(start + 3 * end) / 4)
+            text = _timer(
+                repr(start),
+                repr(-rate if down else rate),
+                f"E: at (T {op} {end!r}): N = N + 1;",
+                before,
+                more="Z = 0;",
+            )
+            model = bngsim.Model.from_antimony_string(text)
+            yield t, start, model, bngsim.Simulator(model, method="ode", switches="held")
+
+
+@pytest.mark.parametrize("stops", STOPS_BEFORE)
+@pytest.mark.parametrize("down", [False, True], ids=["up", "down"])
+def test_a_row_shows_the_event_of_a_timer_that_gets_there(down, stops):
+    """A row at the time the timer gets to its threshold, wherever the run stopped before."""
+    for t, _start, _model, sim in _arrivals(down, stops):
+        rows = sim.run(sample_times=[0, t, 2 * t]).species["N"]
+        assert list(rows) == [0, 1, 1], t
+
+
+@pytest.mark.parametrize("stops", STOPS_BEFORE)
+@pytest.mark.parametrize("down", [False, True], ids=["up", "down"])
+def test_a_run_that_ends_as_a_timer_gets_there_has_its_event(down, stops):
+    """Its last row shows the event. The run that goes on from it does not fire it again; and where
+    the timer is set back between the two, the event was lost: it fires once in each."""
+    for set_back in (False, True):
+        for t, start, model, sim in _arrivals(down, stops):
+            assert sim.run(sample_times=[0, t]).species["N"][-1] == 1, t
+            if set_back:
+                model.set_concentration("T", start)
+            out = sim.run(sample_times=[t, 2.5 * t], start="live")
+            assert out.species["N"][-1] == 1 + set_back, (t, set_back)
+
+
+@pytest.mark.parametrize("more", ["", "species A = 1, B = 0; A -> B; 2000*A - 1000*B;"])
+@pytest.mark.parametrize("op", [">", ">="])
+def test_the_rows_of_a_repeating_dose_agree(op, more):
+    """Rows on the times the timer is set back, and between them. With `>=` each shows the dose
+    given there. With `>` the dose follows the row. The timer's rounding decided it, so that some
+    rows of a run showed the dose, and others did not."""
+    for rate, full in ((1, 24), (1, 0.1), (0.1, 1), (1 / 24, 1), (1 / 7, 1), (0.3, 1)):
+        for between in (1, 4, 24):
+            text = _timer(0, repr(rate), f"E: at (T {op} {full}): T = 0, N = N + 1;", more)
+            model = bngsim.Model.from_antimony_string(text)
+            rows = range(8 * between + 1)
+            out = bngsim.Simulator(model, method="ode", switches="held").run(
+                sample_times=[full / rate * k / between for k in rows], rtol=1e-8, atol=1e-10
+            )
+            given = [k // between if op == ">=" else max(k - 1, 0) // between for k in rows]
+            assert list(out.species["N"]) == given, (rate, full, between)
+
+
+@pytest.mark.parametrize("on_time", ["==", ">", ">="])
+@pytest.mark.parametrize("op", [">", ">="])
+def test_a_condition_on_the_time_is_exact_beside_a_timer(op, on_time):
+    """A row on the time a timer gets to its threshold, where an output and an event turn with the
+    time too. The time has no rounding, and each is as it is without the timer: the event of the
+    timer, a rounding before the row, had them taken for the crossing it had just gone through."""
+    wrong = []
+    for rate in (0.1, 0.3, 0.7, 1 / 24, 1 / 7, 1):
+        for t in (0.25, 0.75, 1.5, 1.75, 2.5, 5.75):
+            text = _timer(
+                0,
+                repr(rate),
+                f"E: at (T {op} {rate * t!r}): N = N + 1;",
+                f"F: at (time {on_time} {t!r}): M = M + 1;",
+                more=f"species M = 0; y := piecewise(1, time {on_time} {t!r}, 0);",
+            )
+            model = bngsim.Model.from_antimony_string(text)
+            out = bngsim.Simulator(model, method="ode", switches="held").run(
+                sample_times=[0, t, 1.5 * t], rtol=1e-8, atol=1e-10
+            )
+            got = [list(out.species["N"]), list(out.species["M"]), list(out.expressions["y"])]
+            n, m = ([0, 0, 1] if o == ">" else [0, 1, 1] for o in (op, on_time))
+            if got != [n, m, [0, 1, 0] if on_time == "==" else m]:
+                wrong.append((rate, t, got))
+    assert not wrong
+
+
+#: Events that write T at time t, as it gets to c there by itself. They move it by no more than the
+#: rounding it has.
+WRITTEN_AS_IT_GETS_THERE = {
+    "set": "G: at (time >= {t!r}): T = {c!r};",
+    "to itself": "G: at (time >= {t!r}): T = T + 0;",
+    "set after a delay": "G: at {half!r} after (time >= {half!r}): T = {c!r};",
+}
+
+
+@pytest.mark.parametrize("trigger", ["T > {c!r}", "T >= {c!r}", "T < {c!r}", "T <= {c!r}"])
+@pytest.mark.parametrize("write", WRITTEN_AS_IT_GETS_THERE)
+def test_a_timer_written_as_it_gets_there_turns_the_trigger_once(write, trigger):
+    want = 1 if ">" in trigger else 0
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            c = rate * t
+            text = _timer(
+                0,
+                repr(rate),
+                WRITTEN_AS_IT_GETS_THERE[write].format(t=t, c=c, half=t / 2),
+                COUNT(trigger.format(c=c)),
+                "A -> B; 2000*A - 1000*B;",
+                more="species A = 1, B = 0;",
+            )
+            assert _run(text, (0, 1.3 * t), rtol=1e-6).species["N"][-1] == want, (rate, t)
+
+
+@pytest.mark.parametrize("value", ["T", "tau"])
+def test_a_timer_put_back_by_the_value_it_had_at_the_trigger(value):
+    """Up raises T past tau, and Es fires. Back then assigns T what T was at Back's own trigger,
+    which is tau: Es's trigger is false there and true a moment later, so it fires again. The
+    rounding of that value decided it where Back is written `T = T`."""
+    for tau in ARRIVALS:
+        text = f"""species T, N, U, B; T = 0; N = 0; U = 0; B = 0; tau = {tau!r}; T' = 1;
+        Up: at (T >= tau), priority = 10: T = T + 1, U = U + 1;
+        Es: at (T > tau), priority = 5: N = N + 1;
+        Back: at (T >= tau), priority = 1: T = {value}, B = B + 1;
+        """
+        out = _run(text, (0, 1.5 * tau))
+        assert [out.species[name][-1] for name in "UNB"] == [1, 2, 1], tau
+
+
+def test_timers_that_set_each_other_back_without_end_are_refused():
+    """Each event puts the other's timer on its threshold, which that one leaves at once."""
+    text = """species S, T, N; S = 0; T = 1; N = 0; S' = 1; T' = 1;
+    P: at (S > 0): T = 0, N = N + 1;
+    Q: at (T > 0): S = 0, N = N + 1;
+    """
+    with pytest.raises(bngsim.SimulationError, match="Zeno behaviour"):
+        _run(text, (0, 2))
+
+
 # ── Random timers, beside exact fractions ───────────────────────────────────
 
 OPS = {
@@ -435,6 +611,29 @@ def test_a_dose_given_as_the_timer_is_set_back_has_its_sensitivities():
     x = list(out.species_names).index("X")
     assert out.species["X"][-1] == pytest.approx(1.5 * left.sum(), rel=1e-7)
     np.testing.assert_allclose(np.asarray(out.sensitivities)[-1, x], want, rtol=1e-6)
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["a row", "the last row"])
+def test_a_dose_on_a_row_has_its_sensitivities(ends):
+    """T gets to ``full`` at the time t of a row. The row stands after the dose: X = dose, which a
+    later crossing leaves less time to wash out, so dX/dfull = d*dose/w and dX/dw = -d*dose*t/w."""
+    d, dose = 0.3, 1.5
+    for w in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            text = f"""species T, X; T = 0; X = 0; w = {w!r}; full = {w * t!r};
+            d = {d}; dose = {dose}; T' = w; X' = -d*X;
+            E: at (T >= full): X = X + dose;
+            """
+            model = bngsim.Model.from_antimony_string(text)
+            sim = bngsim.Simulator(
+                model, method="ode", switches="held", sensitivity_params=["full", "w", "dose"]
+            )
+            rows = [0, t] if ends else [0, t, 2 * t]
+            out = sim.run(sample_times=rows, rtol=1e-9, atol=1e-11)
+            x = list(out.species_names).index("X")
+            assert out.species["X"][1] == pytest.approx(dose, rel=1e-9)
+            want = [d * dose / w, -d * dose * t / w, 1.0]
+            np.testing.assert_allclose(np.asarray(out.sensitivities)[1, x], want, rtol=1e-6)
 
 
 # ── A guard on a state that comes to rest ───────────────────────────────────

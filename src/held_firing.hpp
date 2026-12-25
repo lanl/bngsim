@@ -130,10 +130,12 @@ class Firing {
     std::vector<bool> holds_; // the triggers, as the fires so far leave them
     std::vector<Execution> queue_;
     StrictTwins twins_;
-    std::vector<char> written_; // by species: a Triggers::Write
-    double priority_ = 0.0;     // of the last one taken from the queue
+    std::vector<char> written_;    // by species: a Triggers::Write
+    std::vector<double> moved_by_; // by species: how far the largest single write moved it
+    double priority_ = 0.0;        // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;
+    bool writer_hair_past_ = false; // Execution::hair_past of the last one executed
 };
 
 #if defined(__GNUC__)

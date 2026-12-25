@@ -4100,7 +4100,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("fires_after", &bngsim::HeldEventStop::fires_after)
         .def_readwrite("tau", &bngsim::HeldEventStop::tau)
         .def_readwrite("moved_from_crossing", &bngsim::HeldEventStop::moved_from_crossing)
-        .def_readwrite("stays", &bngsim::HeldEventStop::stays);
+        .def_readwrite("stays", &bngsim::HeldEventStop::stays)
+        .def_readwrite("on_timer", &bngsim::HeldEventStop::on_timer)
+        .def_readwrite("past_timer", &bngsim::HeldEventStop::past_timer);
     py::class_<bngsim::HeldClocks>(m, "HeldClocks")
         .def(py::init<>())
         .def(py::init([](double t_start, std::vector<int> species, std::vector<double> start,
@@ -4263,6 +4265,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
         .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
         .def_readwrite("start_over", &bngsim::HeldPlan::start_over)
+        .def_readwrite("t_end", &bngsim::HeldPlan::t_end)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)
         .def_readwrite("clocks", &bngsim::HeldPlan::clocks)
         .def_readwrite("stops", &bngsim::HeldPlan::stops)

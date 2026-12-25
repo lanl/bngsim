@@ -49,6 +49,7 @@
 #include "held_loop.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -63,10 +64,10 @@ void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<
 
 Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out)
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
-      t_span((t_last > t0) ? (t_last - t0) : 1.0), n(integ.size()), nc(integ.columns()),
-      has_roots(host.n_roots() > 0), has_events(host.n_events() > 0), sched(plan, t0),
-      as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
-      f(static_cast<std::size_t>(n)),
+      t_plan(std::max(t_last, plan.t_end)), t_span((t_last > t0) ? (t_last - t0) : 1.0),
+      n(integ.size()), nc(integ.columns()), has_roots(host.n_roots() > 0),
+      has_events(host.n_events() > 0), sched(plan, t0), as_written(integ, host, plan, sched, t0),
+      guard(integ, host, plan, t_span), f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
 
 void Loop::run() {
@@ -103,8 +104,10 @@ void Loop::go_by_stops(double tout) {
 }
 
 void Loop::go_by_crossings(double tout) {
-    while (!go_on(tout)) {
-    }
+    do {
+        while (!go_on(tout)) {
+        }
+    } while (take_timers_at_the_row(tout));
     if (has_events)
         host.on_event_advance(tout, integ.state(), /*at_output=*/true);
     unless_closing_in(tout, [&] {
@@ -115,6 +118,7 @@ void Loop::go_by_crossings(double tout) {
 
 bool Loop::go_on(double tout) {
     host.tick();
+    leave_timers_past_the_row(tout);
     const double pending = next_event_time();
     const double next_stop = std::min(sched.next_time(), pending);
     const double target = std::min(tout, next_stop);
@@ -139,6 +143,56 @@ bool Loop::go_on(double tout) {
     else
         apply(t, {}, 0.0);
     return t == tout && sched.next_time() > tout && next_event_time() > tout;
+}
+
+bool Loop::take_timers_at_the_row(double tout) {
+    // A trigger that turns a double past its own crossing (`time > 24`) follows the row.
+    const auto on_the_row = [](const HeldEventStop &st) {
+        return !st.past_timer && !st.moved_from_crossing;
+    };
+    for (const Stop *at = sched.peek(); beside(at, tout); at = sched.after(at->t)) {
+        if (at->instant == nullptr)
+            continue;
+        const std::vector<HeldEventStop> &stops = at->instant->event_stops;
+        if (std::any_of(stops.begin(), stops.end(), [&](const HeldEventStop &st) {
+                return st.on_timer && turns_at_the_row(st, tout);
+            })) {
+            sched.move(at->t, tout, on_the_row, /*switches=*/true);
+            return true;
+        }
+    }
+    return false;
+}
+
+void Loop::leave_timers_past_the_row(double tout) {
+    const Stop *next = sched.peek();
+    if (!beside(next, tout) || next->t > tout || next->instant == nullptr)
+        return;
+    std::vector<int> late;
+    for (const HeldEventStop &st : next->instant->event_stops) {
+        if (st.past_timer && turns_at_the_row(st, tout) && !turns_at_the_row(st, t_prev_row))
+            late.push_back(st.event_idx);
+        else if (st.moved_from_crossing || st.reads_state)
+            return; // it may read the same timer, and the two fire as one batch
+    }
+    // So may an event the plan has no stop of, which reads the timer from a switch turned here.
+    const auto scheduled = [](const HeldEventMeta &meta) { return meta.is_scheduled; };
+    if (late.empty() || (!next->instant->flips.empty() &&
+                         !std::all_of(plan.event_meta.begin(), plan.event_meta.end(), scheduled)))
+        return;
+    const auto is_late = [&](const HeldEventStop &st) {
+        return std::find(late.begin(), late.end(), st.event_idx) != late.end();
+    };
+    sched.move(next->t, just_after(tout), is_late, /*switches=*/false);
+}
+
+bool Loop::beside(const Stop *next, double tout) const {
+    return has_events && next != nullptr &&
+           std::fabs(next->t - tout) <= kHeldTimerNearRow * std::max(std::fabs(tout), 1.0);
+}
+
+bool Loop::turns_at_the_row(const HeldEventStop &st, double tout) {
+    return host.trigger_turns_on(st.event_idx, integ.time(), integ.state(), tout);
 }
 
 double Loop::next_event_time() const {

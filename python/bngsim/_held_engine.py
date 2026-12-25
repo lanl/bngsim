@@ -84,6 +84,10 @@ _LEG_ENDS_KEPT = 8
 #: How far a counter clock may stand from where the schedule has it, as a part of its size: a
 #: rounding error a step, up to billions of steps.
 _CLOCK_REACHES = (1e-14, 1e-12, 1e-10, 1e-8, 1e-6)
+#: How far past the run's end a plan goes where an event reads a timer, as a part of that time and
+#: of 1 (:meth:`HeldEngine._past_the_end`): as far as the run looks past a row
+#: (``kHeldTimerNearRow``).
+_PAST_THE_END = 1e-9
 
 #: The Python-side state of a Model that describes how its rows are reported
 #: and where it stands, carried from the model given to its held copy: the
@@ -1013,7 +1017,7 @@ class HeldEngine:
         try:
             plan = self.plan(
                 float(times.t_start),
-                float(times.t_end),
+                self._past_the_end(float(times.t_start), float(times.t_end)),
                 state,
                 check,
                 columns=columns,
@@ -1067,6 +1071,13 @@ class HeldEngine:
         if self.schedule.clocks or self._trigger_slots:
             self._note_leg_end()
         return result
+
+    def _past_the_end(self, t_start: float, t_end: float) -> float:
+        """The time a run's plan is worked out to. An event's timer that comes to its threshold at
+        the run's end can do so a rounding past it, and the run takes that crossing on its last
+        row (``Loop::take_timers_at_the_row``): the plan has to have it."""
+        timed = any(meta.is_scheduled and meta.clocks for meta in self._tables.event_meta)
+        return t_end + _PAST_THE_END * max(abs(t_end), 1.0) if timed and t_end > t_start else t_end
 
     def _start_columns(
         self, columns: list[str], ic: list[str], carry: bool

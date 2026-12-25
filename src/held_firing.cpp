@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -46,7 +47,8 @@ Firing::Firing(EventRun &run, const EventInstant &at)
       stop_of_(by_event(at.stops, run.triggers, run.model.n_events)),
       hit_of_(directions(at.hits, run.model.n_events)),
       residuals_(run.model, run.roots, run.tolerances, at.root_tol, at.t, at.x),
-      written_(static_cast<std::size_t>(run.model.ns), 0) {}
+      written_(static_cast<std::size_t>(run.model.ns), 0),
+      moved_by_(static_cast<std::size_t>(run.model.ns), 0.0) {}
 
 bool Firing::fire() {
     if (at_.records != nullptr)
@@ -179,6 +181,9 @@ Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is
     one.event_idx = ei;
     one.armed_by = armed_by;
     one.is_cascade = is_cascade;
+    const HeldEventStop *stop = stop_of_[static_cast<std::size_t>(ei)];
+    one.hair_past = (is_cascade && writer_hair_past_) ||
+                    (stop != nullptr && (stop->moved_from_crossing || stop->past_timer));
     const Event &ev = m_.event(ei);
     if (at_.records != nullptr) {
         one.x_at_trigger.assign(x_, x_ + m_.ns);
@@ -402,6 +407,7 @@ void Firing::postpone(const Execution &one) {
     now.event_idx = one.event_idx;
     now.values = one.values;
     now.from_delay = true;
+    now.hair_past = one.hair_past;
     queue_.push_back(std::move(now));
 }
 
@@ -428,6 +434,7 @@ std::vector<double> Firing::values_of(const Execution &one) {
 
 void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
+    writer_hair_past_ = one.hair_past;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
     triggers_.note_those_off_their_value(ei, t_, holds_);
@@ -456,18 +463,23 @@ void Firing::execute(const Execution &one) {
 
 // Notes what `one` is about to do to the species, with the `values` it assigns.
 void Firing::note_writes(const Execution &one, const std::vector<double> &values) {
+    // A strict trigger fires a hair past its threshold: a clock its event puts back onto it moves
+    // by no more than that, and is set there all the same.
+    static constexpr double FAR = std::numeric_limits<double>::infinity();
     const auto &assigned = m_.event(one.event_idx).assignments;
     for (std::size_t a = 0; a < assigned.size(); ++a) {
         const int sp = assigned[a].first;
         if (sp < 0 || sp >= m_.ns)
             continue;
+        const auto usp = static_cast<std::size_t>(sp);
         const bool gives_back = triggers_.gives_back(one.event_idx, sp);
         if (gives_back && !one.from_delay && values[a] == x_[sp])
             continue;
-        written_[static_cast<std::size_t>(sp)] =
-            gives_back && one.from_delay && !triggers_.holds_on_threshold(one.event_idx)
-                ? Triggers::GIVEN_BACK
-                : Triggers::SET;
+        moved_by_[usp] =
+            std::max(moved_by_[usp], one.hair_past ? FAR : std::fabs(values[a] - x_[sp]));
+        written_[usp] = gives_back && one.from_delay && !triggers_.holds_on_threshold(one.event_idx)
+                            ? Triggers::GIVEN_BACK
+                            : Triggers::SET;
     }
 }
 
@@ -537,7 +549,7 @@ bool Firing::reads_after(int ei, const Execution &one) {
         !(triggers_.reads_any(ei, written_) || stop == nullptr || stop->to_come))
         return was;
     const bool itself = ei == one.event_idx && !one.from_delay;
-    return triggers_.read_after_write(ei, t_, x_, was, written_, itself);
+    return triggers_.read_after_write(ei, t_, x_, was, written_, moved_by_, itself);
 }
 
 // Queues an event the last fire released: it reads what that one wrote, so its jump follows it.

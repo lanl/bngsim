@@ -35,6 +35,11 @@ void merge(const HeldInstant &in, HeldInstant &to) {
     to.lands_clocks = to.lands_clocks || in.lands_clocks;
 }
 
+// Whether the run and its rows have nothing to do at `in`.
+bool idle(const HeldInstant &in) {
+    return in.flips.empty() && in.row_flips.empty() && in.event_stops.empty();
+}
+
 int trigger_key(int event_idx) { return -1 - event_idx; }
 
 bool has(const std::vector<int> &list, int i) {
@@ -55,7 +60,8 @@ bool same(const std::vector<HeldEventStop> &a, const std::vector<HeldEventStop> 
         a.begin(), a.end(), b.begin(), b.end(), [](const HeldEventStop &x, const HeldEventStop &y) {
             return x.event_idx == y.event_idx && x.touch == y.touch && x.strict == y.strict &&
                    x.reads_state == y.reads_state && x.fires_after == y.fires_after &&
-                   x.stays == y.stays && x.moved_from_crossing == y.moved_from_crossing;
+                   x.stays == y.stays && x.moved_from_crossing == y.moved_from_crossing &&
+                   x.on_timer == y.on_timer && x.past_timer == y.past_timer;
         });
 }
 
@@ -102,6 +108,30 @@ void StopSchedule::advance() {
     list(first->first, first->second.instant.get(), false);
     placed_at_.erase(first->first);
     stops_.erase(first);
+}
+
+void StopSchedule::move(double from, double to, const Which &which, bool switches) {
+    if (from == to)
+        return;
+    const Stop was = stops_.at(from);
+    HeldInstant moved;
+    if (switches)
+        moved = *was.instant;
+    moved.event_stops = was.instant->event_stops;
+    drop(moved.event_stops, [&](const HeldEventStop &st) { return !which(st); });
+    HeldInstant left = *was.instant;
+    drop(left.event_stops, which);
+    if (switches) {
+        left.flips.clear();
+        left.row_flips.clear();
+        left.lands_clocks = false;
+    }
+    amend(
+        from, [&](HeldInstant &in) { in = left; }, was.clocks);
+    const auto there = stops_.find(to);
+    const Clocks theirs = there != stops_.end() ? there->second.clocks : nullptr;
+    amend(
+        to, [&](HeldInstant &in) { merge(moved, in); }, switches ? clocks_of(was) : theirs);
 }
 
 void StopSchedule::list(double t, const HeldInstant *in, bool listed) {
@@ -161,8 +191,8 @@ template <class Change> void StopSchedule::amend(double t, const Change &change,
     if (now != nullptr)
         in = *now;
     change(in);
-    const bool idle = in.flips.empty() && in.event_stops.empty();
-    put(t, idle ? nullptr : std::make_shared<const HeldInstant>(std::move(in)), std::move(clocks));
+    put(t, idle(in) ? nullptr : std::make_shared<const HeldInstant>(std::move(in)),
+        std::move(clocks));
 }
 
 void StopSchedule::replace_after(double t_now, HeldRescheduleResult &&rr,
@@ -386,7 +416,7 @@ void StopSchedule::keep_due(double t_now, const std::vector<Stop> &due, std::set
         drop(in.row_flips, of_a_slot);
         drop(in.event_stops,
              [&](const HeldEventStop &st) { return triggers.count(st.event_idx) != 0; });
-        if (in.flips.empty() && in.event_stops.empty())
+        if (idle(in))
             continue;
         // Its clocks land where the last plan had them, unless this one lands them there itself.
         in.lands_clocks = stop.clocks != nullptr;

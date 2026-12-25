@@ -133,6 +133,7 @@ class SlotsHost : public Host {
     void finish_events_at_start(double, const double *, bool) override { not_asked(); }
     double next_pending_event_time() const override { not_asked(); }
     void on_event_advance(double, const double *, bool) override { not_asked(); }
+    bool trigger_turns_on(int, double, const double *, double) override { not_asked(); }
     std::vector<char> read_triggers(double, const double *) override { not_asked(); }
     std::vector<char> triggers_held() const override { not_asked(); }
     void hold_triggers(std::vector<signed char>) override { not_asked(); }
@@ -441,6 +442,49 @@ int test_events_a_rounding_error_apart_are_read_together() {
 
 // An event at 1 gives the rest of the run a new plan. The switch of slot 1, due a rounding error
 // later, is not in it, for the new plan starts past that crossing: it still turns.
+// An instant is moved to another time, or some of its events alone, and is one with what is there.
+int test_an_instant_is_moved_to_where_it_is_taken() {
+    HeldPlan plan;
+    plan.clocks = HeldClocks{0.0, {4}, {10.0}, {2.0}};
+    plan.instants = {firing(1.0, 0, false), turning(2.0, 0, 2.0), turning(3.0, 1, 2.0)};
+    plan.instants[0].flips = turning(1.0, 2, 5.0).flips;
+    plan.instants[0].event_stops.push_back(firing(1.0, 1, true).event_stops[0]);
+    plan.instants[0].lands_clocks = true;
+    plan.event_meta.resize(2);
+    const auto all = [](const HeldEventStop &) { return true; };
+    const auto strict = [](const HeldEventStop &st) { return st.moved_from_crossing; };
+
+    StopSchedule alone(plan, 0.0);
+    CHECK(alone.after(1.0)->t == 2.0 && alone.after(3.0) == nullptr);
+    alone.move(1.0, 1.5, all, true);
+    std::vector<Stop> left = rest_of(alone);
+    CHECK(left.size() == 3 && left[0].t == 1.5 && left[1].t == 2.0 && left[2].t == 3.0);
+    CHECK(left[0].instant->event_stops.size() == 2 && sets(left[0].instant->flips, 2));
+    CHECK(left[0].clocks != nullptr && left[0].clocks->at(0, 3.0) == 16.0);
+
+    StopSchedule joined(plan, 0.0);
+    joined.move(1.0, 2.0, all, true);
+    left = rest_of(joined);
+    CHECK(left.size() == 2 && left[0].t == 2.0 && left[1].t == 3.0);
+    CHECK(left[0].instant->event_stops.size() == 2);
+    CHECK(sets(left[0].instant->flips, 0) && sets(left[0].instant->flips, 2));
+
+    // One event alone: the other, and the switch, stay.
+    StopSchedule parted(plan, 0.0);
+    parted.move(1.0, 1.5, strict, false);
+    left = rest_of(parted);
+    CHECK(left.size() == 4 && left[0].t == 1.0 && left[1].t == 1.5);
+    CHECK(left[0].instant->event_stops.size() == 1 && sets(left[0].instant->flips, 2));
+    CHECK(left[0].instant->event_stops[0].event_idx == 0 && left[0].clocks != nullptr);
+    CHECK(left[1].instant->event_stops.size() == 1 && left[1].instant->flips.empty());
+    CHECK(left[1].instant->event_stops[0].event_idx == 1);
+
+    StopSchedule there(plan, 0.0);
+    there.move(1.0, 1.0, all, true);
+    CHECK(there.same_rest(StopSchedule(plan, 0.0)));
+    return 0;
+}
+
 int test_a_new_plan_does_not_lose_a_crossing_still_due() {
     const SlotsHost host({1.0, 1.0});
     const double later = std::nextafter(1.0, 2.0);
@@ -1011,6 +1055,7 @@ int main() {
     RUN_TEST(test_the_stops_are_the_instants_and_the_pulses_in_order);
     RUN_TEST(test_a_plan_out_of_order_is_refused);
     RUN_TEST(test_events_a_rounding_error_apart_are_read_together);
+    RUN_TEST(test_an_instant_is_moved_to_where_it_is_taken);
     RUN_TEST(test_a_new_plan_does_not_lose_a_crossing_still_due);
     RUN_TEST(test_a_new_plan_does_not_repeat_a_crossing_taken);
     RUN_TEST(test_a_stop_has_the_clocks_of_the_plan_it_is_from);

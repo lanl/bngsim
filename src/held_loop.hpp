@@ -52,6 +52,9 @@ class Loop {
     void settle_at_start();
     // Fires the events at the start, in one batch (issue #2056).
     void fire_at_start();
+    // Passes over the crossings of events' timers that the last run took on its last row, where the
+    // plan has them again a rounding error after the start: too close for the solver to step to.
+    void pass_timers_already_taken();
     // The columns after the events `fires` at the start, their crossings not moving (tau = 0).
     std::vector<double> columns_after_start(const std::vector<HeldEventFireInfo> &fires,
                                             const std::vector<double> &s_before);
@@ -77,6 +80,18 @@ class Loop {
     // Goes to the next place something may change, at most to `tout`, and applies what does.
     // Whether the run is then done with everything up to the row at `tout`.
     bool go_on(double tout);
+    // Takes at the row at `tout`, where the run is, the crossing of an event's timer that the plan
+    // has a little later, where the two are apart by the timer's rounding alone. In exact numbers
+    // the timer is on its threshold there, and the row shows the event, as today's engine has it.
+    // On the last row the event would else be left to a run that goes on from this one, and be lost
+    // where the timer is set again between the two. Whether there was one.
+    bool take_timers_at_the_row(double tout);
+    // The other way round: a trigger that turns just past its threshold (`T > 2`) and has its stop
+    // on the row, or a little before, by the timer's rounding alone, turns after the row. Not where
+    // the row before was one of these already: of two rows a double apart, the second is past it.
+    void leave_timers_past_the_row(double tout);
+    bool beside(const Stop *next, double tout) const;
+    bool turns_at_the_row(const HeldEventStop &st, double tout);
     // Applies all that changes at `t`: the scheduled stop there, the roots found there, and the
     // events due.
     void apply(double t, const std::vector<RootHit> &hits, double root_tol);
@@ -102,6 +117,9 @@ class Loop {
     // there and not on it, and reads the flows again.
     void land_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows);
 
+    // The end of a plan worked out again at `t`, for which there is no more to plan on the last
+    // row.
+    double plan_end(double t) const { return t < t_last ? t_plan : t_last; }
     // Reads the switches again after event `fired` at `t`.
     void after_fire(double t, int fired, Changes &out);
     void read_moved_switches(double t, int fired, Changes &out); // those the plan schedules
@@ -124,6 +142,7 @@ class Loop {
     const std::vector<double> &t_out;
     const double t0;
     const double t_last;
+    const double t_plan; // HeldPlan::t_end, and no less than t_last
     const double t_span;
     const int n;
     const int nc;

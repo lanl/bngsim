@@ -119,24 +119,39 @@ void Triggers::note_those_off_their_value(int fired, double t, const std::vector
 }
 
 bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
-                                const std::vector<char> &written, bool itself) {
+                                const std::vector<char> &written,
+                                const std::vector<double> &moved_by, bool itself) {
     const bool raw = read(ei, t);
     if (raw == held)
         return held;
     const auto ui = static_cast<std::size_t>(ei);
     const bool on_threshold = short_of_taken_crossing(ei, t, x, held);
-    const auto &species = reads(ei);
-    const bool as_it_was =
-        off_before_[ui] != 0 || std::any_of(species.begin(), species.end(), [&](int sp) {
-            return sp >= 0 && sp < m_.ns && written[static_cast<std::size_t>(sp)] == GIVEN_BACK;
-        });
-    if (on_threshold &&
-        (itself || (as_it_was && short_of_taken_crossing(ei, t, x, held, &written))))
+    if (on_threshold && ((itself && held) || as_it_was(ei, t, x, held, written, moved_by)))
         return held;
     const std::optional<bool> &on_it = plan_.event_meta[ui].holds_on_threshold;
     if (held && !itself && on_it != true)
         set_false_at_[ui] = t;
     return on_threshold ? on_it.value_or(raw) : raw;
+}
+
+bool Triggers::as_it_was(int ei, double t, const double *x, bool held, std::vector<char> written,
+                         const std::vector<double> &moved_by) {
+    const auto ui = static_cast<std::size_t>(ei);
+    const std::vector<double> rates = clock_rates(ei, t, x);
+    for (std::size_t k = 0; k < rates.size(); ++k) {
+        if (rates[k] == 0.0)
+            continue;
+        const auto sp = static_cast<std::size_t>(support_[ui][k]);
+        const double reach = std::fabs(rates[k]) * clock_reach(x[sp], rates[k], t);
+        if (written[sp] == SET && moved_by[sp] <= reach)
+            written[sp] = GIVEN_BACK;
+    }
+    const auto &species = reads(ei);
+    const bool given_back = std::any_of(species.begin(), species.end(), [&](int sp) {
+        return sp >= 0 && sp < m_.ns && written[static_cast<std::size_t>(sp)] == GIVEN_BACK;
+    });
+    return (off_before_[ui] != 0 || given_back) &&
+           short_of_taken_crossing(ei, t, x, held, &written);
 }
 
 bool Triggers::read_just_past(int ei, double t, const double *x) {
@@ -172,47 +187,87 @@ double Triggers::clock_reach(double xc, double rate, double t) const {
            (std::max(std::fabs(xc), 1.0) / std::fabs(rate) + t_size);
 }
 
+// The rate of each species of support_[ei], or 0 for one that is no clock. A clock that has stopped
+// since the schedule took the trigger's last crossing (an event set its rate to 0 there) has the
+// rate it had at that crossing. Leaves the model at (t, x).
+std::vector<double> Triggers::clock_rates(int ei, double t, const double *x) {
+    const auto ui = static_cast<std::size_t>(ei);
+    const auto &at_crossing = rate_at_crossing_[ui];
+    const std::vector<double> f = m_.flows(t, x);
+    m_.at(t, x);
+    std::vector<double> rates(support_[ui].size(), 0.0);
+    for (std::size_t k = 0; k < rates.size(); ++k) {
+        const int sp = support_[ui][k];
+        if (sp < 0 || sp >= m_.ns)
+            continue;
+        const double rate = f[static_cast<std::size_t>(sp)];
+        rates[k] = rate == 0.0 && k < at_crossing.size() ? at_crossing[k] : rate;
+        if (!std::isfinite(rates[k]))
+            rates[k] = 0.0;
+    }
+    return rates;
+}
+
 // Whether event `ei`'s trigger reads `held` with the clocks it reads carried on along their rates,
 // at the same time `t`, as far as the first of them reaches: a clock behind the schedule is short
 // of a crossing taken, and reads `held` there; one ahead of it is past a crossing still to come,
-// and does not. A clock that has stopped since the schedule took the trigger's last crossing (an
-// event set its rate to 0 there) stands as short of it as where it stopped, and is carried on along
-// the rate it had at that crossing. One with no rate now and none recorded (a counter events set, a
-// species nothing moves), and one in `set`, stands where it was set, and is read as it stands.
-// False where no clock is carried.
+// and does not. A clock that has stopped stands as short of its crossing as where it stopped
+// (clock_rates). One with no rate now and none recorded (a counter events set, a species nothing
+// moves), and one in `set`, stands where it was set, and is read as it stands. False where no clock
+// is carried.
 bool Triggers::short_of_taken_crossing(int ei, double t, const double *x, bool held,
                                        const std::vector<char> *set) {
     const auto ui = static_cast<std::size_t>(ei);
     if (!reads_a_moving_species(ei))
         return false;
-    const auto &at_crossing = rate_at_crossing_[ui];
-    std::vector<double> f = m_.flows(t, x);
-    double dt = std::numeric_limits<double>::infinity();
-    for (std::size_t k = 0; k < support_[ui].size(); ++k) {
-        const int sp = support_[ui][k];
-        if (sp < 0 || sp >= m_.ns)
-            continue;
-        auto &rate = f[static_cast<std::size_t>(sp)];
-        if (set != nullptr && (*set)[static_cast<std::size_t>(sp)] == SET)
-            rate = 0.0;
-        else if (rate == 0.0 && k < at_crossing.size())
-            rate = at_crossing[k];
-        if (rate == 0.0 || !std::isfinite(rate))
-            continue;
-        dt = std::min(dt, clock_reach(x[sp], rate, t));
-    }
-    if (!std::isfinite(dt) || !(dt > 0.0)) {
-        m_.at(t, x);
+    std::vector<double> rates = clock_rates(ei, t, x);
+    for (std::size_t k = 0; k < rates.size(); ++k)
+        if (rates[k] != 0.0 && set != nullptr &&
+            (*set)[static_cast<std::size_t>(support_[ui][k])] == SET)
+            rates[k] = 0.0;
+    const double dt = least_reach(ei, t, x, rates);
+    if (!std::isfinite(dt) || !(dt > 0.0))
         return false;
-    }
-    std::vector<double> xs(x, x + m_.ns);
-    for (const int sp : support_[ui])
-        if (sp >= 0 && sp < m_.ns && std::isfinite(f[static_cast<std::size_t>(sp)]))
-            xs[static_cast<std::size_t>(sp)] += dt * f[static_cast<std::size_t>(sp)];
-    m_.at(t, xs.data());
-    const bool reads_held = m_.trigger(ei) == held;
+    const bool reads_held = read_with_clocks_moved(ei, t, x, rates, dt) == held;
     m_.at(t, x);
     return reads_held;
+}
+
+bool Triggers::turns_on(int ei, double t, const double *x, double row) {
+    if (!reads_a_moving_species(ei))
+        return false;
+    const std::vector<double> rates = clock_rates(ei, t, x);
+    const double reach = least_reach(ei, row, x, rates);
+    if (!std::isfinite(reach))
+        return false;
+    const bool before = read_with_clocks_moved(ei, row, x, rates, (row - t) - reach);
+    const bool after = read_with_clocks_moved(ei, row, x, rates, (row - t) + reach);
+    m_.at(t, x);
+    return before == holds(ei) && after != before;
+}
+
+// The least clock_reach at `t` of the clocks of trigger `ei` that `rates` moves; infinity for none.
+double Triggers::least_reach(int ei, double t, const double *x,
+                             const std::vector<double> &rates) const {
+    double dt = std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < rates.size(); ++k)
+        if (rates[k] != 0.0)
+            dt = std::min(dt,
+                          clock_reach(x[support_[static_cast<std::size_t>(ei)][k]], rates[k], t));
+    return dt;
+}
+
+// Trigger `ei` at the time `t`, where its clocks have run on from `x` for `dt` at `rates`. Leaves
+// the model there.
+bool Triggers::read_with_clocks_moved(int ei, double t, const double *x,
+                                      const std::vector<double> &rates, double dt) {
+    std::vector<double> xs(x, x + m_.ns);
+    for (std::size_t k = 0; k < rates.size(); ++k)
+        if (rates[k] != 0.0)
+            xs[static_cast<std::size_t>(support_[static_cast<std::size_t>(ei)][k])] +=
+                dt * rates[k];
+    m_.at(t, xs.data());
+    return m_.trigger(ei);
 }
 
 } // namespace bngsim::held

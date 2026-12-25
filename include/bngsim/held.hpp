@@ -66,6 +66,12 @@ struct HeldEventStop {
     bool moved_from_crossing =
         false;          // true when a strict trigger fire was moved 1 ulp past its crossing (#2376)
     bool stays = false; // whether the trigger turns only after this crossing, and not on it (#2386)
+    // Whether a counter clock comes to its threshold here, and the trigger holds from there on what
+    // `fires_after` says (`T >= 2`); and whether it does so a double before, and the trigger holds
+    // it only from here on (`T > 2`). The clock's rounding can put either on the wrong side of a
+    // row (Loop::take_timers_at_the_row, Loop::leave_timers_past_the_row).
+    bool on_timer = false;
+    bool past_timer = false;
     bool to_come = false; // set by the run, where it reads the trigger a rounding error before
 };
 
@@ -307,6 +313,9 @@ struct HeldPlan {
     // Where the run goes on from another, a time by which the crossings that run ended on are over,
     // as a counter clock's rounding has them here again.
     double start_over = -std::numeric_limits<double>::infinity();
+    // The time it is worked out to: the run's end, or a little past it, where a counter clock can
+    // come to its threshold on the end but for its rounding (_held_engine._past_the_end).
+    double t_end = -std::numeric_limits<double>::infinity();
     std::vector<HeldInstant> instants;
     HeldClocks clocks; // where the moving clocks stand at the start
     std::vector<double> stops;

@@ -47,11 +47,14 @@ std::vector<int> Triggers::start(double t0, const double *x,
 
 void Triggers::note_what_was_set(double t0, const double *x, const std::vector<char> &held) {
     set_since_.assign(static_cast<std::size_t>(m_.ns), UNTOUCHED);
+    moved_since_.assign(set_since_.size(), 0.0);
     if (left_at_.size() != set_since_.size())
         return;
-    for (std::size_t sp = 0; sp < left_at_.size(); ++sp)
+    for (std::size_t sp = 0; sp < left_at_.size(); ++sp) {
         if (x[sp] != left_at_[sp])
             set_since_[sp] = SET;
+        moved_since_[sp] = std::fabs(x[sp] - left_at_[sp]);
+    }
     m_.at(t0, left_at_.data());
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
@@ -64,7 +67,7 @@ bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) 
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
     if (reads_any(ei, set_since_))
-        return read_after_write(ei, t0, x, held, set_since_, /*itself=*/false);
+        return read_after_write(ei, t0, x, held, set_since_, moved_since_, /*itself=*/false);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }
 

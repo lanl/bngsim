@@ -14,8 +14,10 @@ namespace bngsim::held {
 void Loop::start() {
     check_clocks(plan.clocks, n);
     settle_at_start();
-    if (has_events)
+    if (has_events) {
         fire_at_start();
+        pass_timers_already_taken();
+    }
     // The branches the run starts on are the side after the start (D1 (a));
     // a model with none is today's, whose start the solver reads first.
     if (!plan.branches.empty())
@@ -51,6 +53,23 @@ void Loop::settle_at_start() {
         restart_at_start(integ.sensitivities());
     else if (has_start_lim)
         integ.set_restart_limit(t0, integ.state(), start_lim.data());
+}
+
+void Loop::pass_timers_already_taken() {
+    const std::vector<char> held = host.triggers_held();
+    const auto taken = [&](const HeldEventStop &st) {
+        return st.on_timer &&
+               (held.at(static_cast<std::size_t>(st.event_idx)) != 0) == st.fires_after;
+    };
+    for (const Stop *next = sched.peek(); next != nullptr; next = sched.peek()) {
+        if (next->instant == nullptr || next->pulse || !host.one_instant(t0, next->t))
+            return;
+        const HeldInstant &in = *next->instant;
+        if (!in.flips.empty() || !in.row_flips.empty() ||
+            !std::all_of(in.event_stops.begin(), in.event_stops.end(), taken))
+            return;
+        sched.advance();
+    }
 }
 
 void Loop::fire_at_start() {

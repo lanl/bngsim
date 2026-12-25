@@ -175,6 +175,8 @@ class HeldEventRoot:
 class HeldEventStop:
     fires_after: bool
     moved_from_crossing: bool
+    on_timer: bool
+    past_timer: bool
     reads_state: bool
     stays: bool
     strict: bool
@@ -431,6 +433,12 @@ class HeldPlan:
         ...
     @stops.setter
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def t_end(self) -> float:
+        ...
+    @t_end.setter
+    def t_end(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def timers(self) -> list[HeldTimer]:
