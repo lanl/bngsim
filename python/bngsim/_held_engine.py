@@ -19,10 +19,13 @@ that moves with the edge, as today's engine carries it (issue #545).
 What it takes is switches on the time, on parameters, on a counter clock
 (contract D7), on the state, unbracketable ``root_on_t`` time switches
 (contract D11(a)), and SBML/Antimony events (contract G7, issue #2056), in
-plain runs and with forward-sensitivity columns alike. Everything else is
-refused by name, each with a code of its own: sliding modes (``held.slide``,
-#2057) and what the engine does not take yet (``held.not_supported``). The
-engine never steps over a switch and never hands a run to today's engine.
+plain runs and with forward-sensitivity columns alike. A plain run follows a
+slide along a switch's surface (contract G8, issue #2057); one with columns is
+refused once it slides. Everything else is refused by name, each with a code of
+its own: a slide the run cannot follow (``held.slide``,
+``solver.slide_not_unique``), crossings that never end (``solver.chattering``)
+and what the engine does not take yet (``held.not_supported``). The engine never
+steps over a switch and never hands a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See

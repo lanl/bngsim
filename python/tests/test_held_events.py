@@ -14,7 +14,7 @@ import math
 import bngsim
 import numpy as np
 import pytest
-from bngsim._exceptions import NotSupportedError, SimulationError
+from bngsim._exceptions import SimulationError
 
 
 def _held(model: bngsim.Model, **kwargs) -> bngsim.Simulator:

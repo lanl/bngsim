@@ -24,7 +24,11 @@
 //   crossing::side_on_surface (with flow term scales for balanced one-species
 //   flows). Coupled switches located together are classified jointly; more than
 //   one valid solution without the written branch holding is refused by name
-//   (solver.branch_not_unique, D16). A slide is refused by name until #2057.
+//   (solver.branch_not_unique, D16).
+// * G8: where both flows point into the surface a plain run slides along it
+//   (held::Slides); a run with columns is refused by name (D4).
+// * G10, D6: crossings of one switch that never end are refused by name
+//   (solver.chattering, held_guard.hpp).
 // * D2 (a): two instants a double apart are two instants, the second applied
 //   with no step, so the solver's refusal of a step that short (CVODES'
 //   CV_TOO_CLOSE) never reaches the caller. A row within the solver's roundoff

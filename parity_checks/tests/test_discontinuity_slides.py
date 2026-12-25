@@ -186,12 +186,14 @@ def test_a_slide_s_columns_are_permitted_a_refusal_only_once_it_slides():
     assert ref.permitted(late, ("c",)) is None
 
 
-def test_the_joint_slide_owes_a_refusal_of_its_columns_only():
+def test_the_joint_slide_owes_a_refusal_by_code_and_its_columns_one_of_their_own():
     case = BY_NAME["slide_pair_joint"]
     p = case.values(())
-    assert case.reference.owed(p, ()) is None
+    owed = case.reference.owed(p, ())
+    assert isinstance(owed, Owed) and owed.refusal == "SimulationError"
+    assert owed.code == "solver.slide_not_unique"
     owed = case.reference.owed(p, ("up1",))
-    assert isinstance(owed, Owed) and owed.refusal == "SensitivityUnsupportedError"
+    assert isinstance(owed, Owed) and owed.refusal == "SensitivityRefusedDuringRunError"
 
 
 def test_the_joint_band_holds_y2_between_filippov_s_bounds():

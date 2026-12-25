@@ -89,10 +89,16 @@ from bngsim import _check
 
 #: The codes of a plain ``SimulationError`` the contract names as a refusal
 #: (``docs/development/integrator-contract.md``, Refusals): a branch not finite
-#: on its surface or at a crossing (D8), chattering (D6), and two switches
-#: whose joint branch has more than one solution (D16).
+#: on its surface or at a crossing (D8), chattering (D6), two switches whose
+#: joint branch has more than one solution (D16), and a rate that reads the
+#: joint branch of two slides (D5).
 REFUSAL_CODES = frozenset(
-    {"solver.branch_not_finite", "solver.chattering", "solver.branch_not_unique"}
+    {
+        "solver.branch_not_finite",
+        "solver.branch_not_unique",
+        "solver.chattering",
+        "solver.slide_not_unique",
+    }
 )
 #: At most this many columns of parameters a crossing moves.
 MAX_CROSSING_PARAMS = D.MAX_SENS_PARAMS

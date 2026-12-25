@@ -40,6 +40,10 @@ from _cases.step import STATE_GRIDS
 #: held on a switch's surface with the flows on both sides into it.
 SLIDE_REFUSAL = "SensitivityRefusedDuringRunError"
 
+#: The code of the refusal a plain run owes where a rate reads two slides' joint
+#: branch (contract D5).
+JOINT_SLIDE_CODE = "solver.slide_not_unique"
+
 SLIDE_JUDGE = Judge(
     peak="window",
     why=(
@@ -490,13 +494,15 @@ CASES = (
             why=(
                 "once both slide, Y2 reads their joint branch, whose Filippov weight only the two "
                 "marginals bound, so Y2 and its columns have no single value; S1, S2 and Y1 do, "
-                "but a run returns every species' columns, so a run with any is owed a refusal"
+                "but a run returns every species and its columns, so a run is owed a refusal"
             ),
             invariants=(
                 *(_exact_species(n) for n in ("S1()", "S2()", "Y1()")),
                 Invariant("Y2 inside Filippov's band", _joint_band),
             ),
-            columns_refusal="SensitivityUnsupportedError",
+            expect_refusal="SimulationError",
+            refusal_code=JOINT_SLIDE_CODE,
+            columns_refusal=SLIDE_REFUSAL,
         ),
         None,
         PAIR_ROWS,
@@ -507,8 +513,8 @@ CASES = (
             point(1e-8, F.Uniform(31), ("up1", "dn1"), up2=2.0, dn2=1.5),
             point(1e-12, F.Uniform(4), ("up1", "dn1"), dn1=2.0),
         ),
-        "slide_pair with Y2 read through the joint branch S1 < 1 && S2 < 2: no reference for "
-        "Y2 or the columns, only Filippov's band for Y2 and the other species exactly.",
+        "slide_pair with Y2 read through the joint branch S1 < 1 && S2 < 2, which Filippov's rule "
+        "leaves open: a run is owed a refusal by name (contract D5).",
         grids=CHATTER_GRIDS,
         timeout=CHATTER_TIMEOUT,
         judge=Judge(),

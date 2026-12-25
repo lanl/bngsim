@@ -16,7 +16,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim._exceptions import NotSupportedError, SimulationError
+from bngsim._exceptions import SimulationError
 from bngsim._held import held_model
 from bngsim._switch_table import ModelText, read_switches
 

@@ -92,7 +92,7 @@ A `CrossingSchedule` holds five model-level products built once per model:
    | `"periodic"` | One or more periodic families (`PeriodicFamily`, `PeriodicTrigIntFamily`, `NestedFloorFamily`, `SubPeriodicFamily`). | Evaluate offset/period trees and step integer index `k` across `(t_start, t_end]` (capped by `stop_budget`, emitting `OverBudget` if exceeded). |
    | `"numerical"` | Contract **D11(b)**: `NumericalBracket` whose turning points `∂g/∂t = 0` (and finite poles/domain edges) are themselves schedulable recursively. | Bracket monotone subintervals, refine sign changes to adjacent IEEE-754 doubles in ExprTk, and compute `∂T/∂p = −(∂g/∂p)/(∂g/∂t)` via the implicit function theorem. |
    | `"constant"` | Residual has no remaining time/clock dependence (or algebraically impossible duty fraction such as `frac == 1`). | None. |
-   | `"root_on_t"` | Contract **D11(a)** fallback: unbracketable residual (e.g., Zeno singularities like `sin(1/(T − t))`, quasi-periodic sums of incommensurate frequencies, or non-polynomial/non-bracketable expressions). | Handed to phase 3.8 (#2055) as a root function on `t`. |
+   | `"root_on_t"` | Contract **D11(a)** fallback: unbracketable residual (e.g., Zeno singularities like `sin(1/(T − t))`, quasi-periodic sums of incommensurate frequencies, or non-polynomial/non-bracketable expressions). | The run finds its crossings, as a root function on `t` (#2055), which it searches ahead of its steps (#2057). |
 
    Every closed-form, periodic, and numerical schedule carries both:
 
@@ -171,7 +171,7 @@ recursion on expression depth.
   edges) up to depth 16, and refines each sign-change bracket by
   secant-accelerated bisection to adjacent IEEE-754 doubles in C++ ExprTk. If
   `∂g/∂t = 0` itself cannot be bracketed, the switch is marked
-  `form="root_on_t"` for phase 3.8 (#2055).
+  `form="root_on_t"`, and the run finds its crossings (#2055, #2057).
 
 ## Verification
 

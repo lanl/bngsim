@@ -770,7 +770,9 @@ That happens two ways:
   gap a fraction of the last, so that infinitely many fall before it.
 
 The engine counts each switch's crossings. When they accumulate by D6's rule,
-the run is refused by name, with the switch, the instant and the count. The
+the run is refused by name, with the switch, the instant and the count (K, the
+floor and what else the guard asks are in [the tolerance
+table](tolerance-table.md#the-new-engines-constants), #2057). The
 guard must never trip on crossings that are many but spread out:
 `event_state_reset`'s 16 firings and `periodic_window`'s periods. Events keep
 their own guards (D6).
@@ -941,7 +943,7 @@ the narrower classes below (D12).
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
 | a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D15) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (refused at rtol 1e-6, the true order's from 1e-8) |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
-| a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
+| a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with the code `solver.slide_not_unique`, naming the switches, the instant and what reads them; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns are refused today; its plain runs chatter: #1634) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
@@ -1208,7 +1210,10 @@ Zeno behavior (#1158).
 *Decided: (a) and (b), with (i), and the events' guards kept as they are.*
 bngsim's codes already tell failures apart without a class for each; the
 sensitivity refusals are classes because `compute_all_sensitivities` retries by
-type. K and the floor are #1917's. #95's dormant event is a silent rule that
+type. K and the floor are #1917's (set in #2057). (a) asks for nothing beside the
+classification: every crossing is classified afresh, on the flows at its own state,
+so a slide the record misread at one crossing is entered at the next, and what is
+left to refuse is (b)'s. #95's dormant event is a silent rule that
 keeps decay-to-zero clamps from firing forever, and changing it would move
 models that run today.
 
@@ -1343,6 +1348,12 @@ where the function of the condition is flat: `floor(..) - 2` is exactly 0 from
 12 on, and CVODES, which looks for a change of sign, then reports a root at the
 end of its step instead. The crossing owed is where the function first reached
 0.
+
+A root on t is not left to D14's looks either (#2057). Nothing bounds a step by how
+fast a condition on the time turns, so `sin(time()^2) > 0` can cross many times in
+one. Its function needs no state, so it is searched ahead of the run, as finely as
+it is seen to bend. Conceded is a pulse shorter than a 2,000th of the run, on a
+function that gives no other sign of it.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
