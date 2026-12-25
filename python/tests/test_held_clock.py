@@ -79,6 +79,19 @@ def test_every_crossing_is_found(condition, columns):
     assert _y(sim) == pytest.approx(_time_it_holds(holds), abs=_grid_error(holds) + 1e-7)
 
 
+@pytest.mark.parametrize("part", [200, 1000, 2000])
+def test_a_pulse_of_a_two_thousandth_of_the_run_is_found(part):
+    """Seven minutes in ten days. A pulse's width away it is 0 to the last digit, and
+    nothing in the slow wave tells that it is there."""
+    half = T_END / part / 2.0
+    for middle in (0.77, 1.234567, 3.7, 4.4321, 5.55, 6.439, 7.77, 9.1):
+        condition = f"exp(-((time - {middle})/{half!r})^8) + 0.1*sin(time) > 0.4"
+        holds = _holds(condition)
+        assert _y(_sim(_counts(condition))) == pytest.approx(
+            _time_it_holds(holds), abs=_grid_error(holds) + 1e-7
+        )
+
+
 def test_the_rows_of_a_run_move_no_crossing():
     sim = _sim(_counts(CONDITIONS["ripple"]))
     assert _y(sim, n_points=2) == _y(sim, n_points=1001)

@@ -14,8 +14,6 @@ namespace bngsim {
 
 namespace {
 
-constexpr double kEps = std::numeric_limits<double>::epsilon();
-
 // Solves the k by k system `m` (row by row) for `b`, in place, by elimination with pivots. False
 // where it has no answer. `determinant`, where given, gets the system's.
 bool solve_small(std::vector<double> m, std::vector<double> &b, std::size_t k,
@@ -114,7 +112,7 @@ bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double
     if (n == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
         return false;
     const double ratio = gb[largest] / ga[largest];
-    const double near = held::kHeldRootTolUlps * kEps;
+    const double near = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
     double size = std::fabs(at_b) + std::fabs(ratio * at_a);
     for (std::size_t i = 0; i < n; ++i) {
         if (!(std::fabs(gb[i] - ratio * ga[i]) <= near * std::fabs(gb[largest])))
@@ -241,7 +239,8 @@ bool HeldSlides::within_tolerance(double t, const double *x, int surface) {
     const double band =
         held::kHeldRestBand * held_root_tol_g(root(surface), solver_.rtol, solver_.atol,
                                               solver_.atol_v, x, at.species, at.gx) +
-        held::kHeldRootTolUlps * kEps * (size + speed * std::fabs(t));
+        held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+            (size + speed * std::fabs(t));
     return std::fabs(at.g) <= band;
 }
 

@@ -395,6 +395,29 @@ def test_a_sum_of_terms_that_read_one_condition_each_is_not_refused():
     assert np.all(np.isfinite(np.asarray(r.species["Z"])))
 
 
+@pytest.mark.parametrize("part, refused", [(1e-6, True), (1e-13, False)])
+def test_a_joint_part_of_a_rate_counts_past_its_rounding(part, refused):
+    """A millionth of a rate read off both is refused, and what the rounding of a
+    sum of terms that read one each leaves is not."""
+    text = JOINT + f"J2: -> Z; 1 + piecewise({part}, X1 < 1 && X2 < 1, 0)\n"
+    if refused:
+        with pytest.raises(SimulationError) as err:
+            _run(text, 3.0)
+        assert err.value.code == "solver.slide_not_unique"
+    else:
+        assert _run(text, 3.0).species["Z"][-1] == pytest.approx(3.0, rel=1e-9)
+
+
+@pytest.mark.parametrize("a, b, c", [(0.1, 0.7, 0.3), (1.1, 2.3, 0.9), (0.017, 13.7, 5.3)])
+def test_the_rounding_of_a_sum_is_not_a_joint_part(a, b, c):
+    r = _run(
+        JOINT + f"J2: -> Z; {a}*piecewise(1, X1 < 1, 0) + {b}*piecewise(1, X2 < 1, 0) + {c}/3\n",
+        3.0,
+    )
+    held = 0.5 + 2.5 / 3.0
+    assert r.species["Z"][-1] == pytest.approx((a + b) * held + c, rel=1e-8)
+
+
 def test_a_function_no_rate_reads_is_refused_too():
     """Its value has none either, and a row would have to give one."""
     with pytest.raises(SimulationError) as err:
