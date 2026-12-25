@@ -1189,10 +1189,8 @@ class _Events:
         meta.moved_slots = [k for k in reads_any(moved, self._slots_of) if k not in self._rooted]
         meta.moved_triggers = reads_any(moved, self.of_switch)
         meta.clocks = sorted(frozenset().union(*(s.clocks for s in switches)))
-        of_clocks = [s.id for s in switches if s.clocks]
-        meta.holds_on_threshold = bool(of_clocks) and all(
-            self.holds_at_crossing.get(sid, False) for sid in of_clocks
-        )
+        holds = {self.holds_at_crossing.get(s.id) for s in switches if s.clocks}
+        meta.holds_on_threshold = holds.pop() if len(holds) == 1 else None
         if meta.moves_schedule:
             meta.gives_back = [
                 sp
@@ -1206,7 +1204,11 @@ class _Events:
         ``if(X > 5, 0, S)``."""
         if isinstance(value, If):
             return self._gives_back(value.then, sp) or self._gives_back(value.otherwise, sp)
-        return isinstance(value, Sym) and self._names.species.get(value.name) == sp
+        if sp not in self._names.observable_of:
+            return False
+        name, weight = self._names.observable_of[sp]
+        held: Node = Sym(name) if _is_num(weight, 1.0) else Arith("/", Sym(name), weight)
+        return to_exprtk(value) == to_exprtk(held)
 
 
 def _held_comparison(node: Compare, of: HeldEventRoot) -> HeldComparison:

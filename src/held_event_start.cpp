@@ -21,6 +21,8 @@ void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossin
 std::vector<int> Triggers::start(double t0, const double *x,
                                  const NetworkModel::EventCarry *carry) {
     m_.at(t0, x);
+    if (carry != nullptr)
+        note_what_was_set(t0, x, carry->trigger);
     std::vector<char> now(holds_.size(), 0);
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
@@ -36,26 +38,33 @@ std::vector<int> Triggers::start(double t0, const double *x,
             rising.push_back(ei);
         // A leg that takes over a trigger true where the last one left it and reads it false: a
         // clock the last leg fired on, a rounding error short of its threshold (at (c >= 5) on a
-        // leg ending at 5). One that something set false between the legs has fallen.
-        if (carry != nullptr && was && !holds_[ui] && !set_since(ei, x))
+        // leg ending at 5).
+        if (carry != nullptr && was && !holds_[ui])
             fell_in_batch_at_[ui] = t0;
     }
     return rising;
 }
 
-bool Triggers::set_since(int ei, const double *x) const {
-    const std::vector<int> &species = reads(ei);
-    return scheduled(ei) && !left_at_.empty() &&
-           std::any_of(species.begin(), species.end(), [&](int sp) {
-               return sp >= 0 && sp < m_.ns && x[sp] != left_at_[static_cast<std::size_t>(sp)];
-           });
+void Triggers::note_what_was_set(double t0, const double *x, const std::vector<char> &held) {
+    set_since_.assign(static_cast<std::size_t>(m_.ns), UNTOUCHED);
+    if (left_at_.size() != set_since_.size())
+        return;
+    for (std::size_t sp = 0; sp < left_at_.size(); ++sp)
+        if (x[sp] != left_at_[sp])
+            set_since_[sp] = SET;
+    m_.at(t0, left_at_.data());
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        const auto ui = static_cast<std::size_t>(ei);
+        off_before_[ui] = scheduled(ei) && m_.trigger(ei) != (held[ui] != 0);
+    }
+    m_.at(t0, x);
 }
 
 bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) {
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
-    if (set_since(ei, x))
-        return m_.trigger(ei);
+    if (reads_any(ei, set_since_))
+        return read_after_write(ei, t0, x, held, set_since_, /*itself=*/false);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }
 

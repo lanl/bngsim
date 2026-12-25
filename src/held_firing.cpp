@@ -465,7 +465,9 @@ void Firing::note_writes(const Execution &one, const std::vector<double> &values
         if (gives_back && !one.from_delay && values[a] == x_[sp])
             continue;
         written_[static_cast<std::size_t>(sp)] =
-            gives_back && one.from_delay ? Triggers::GIVEN_BACK : Triggers::SET;
+            gives_back && one.from_delay && !triggers_.holds_on_threshold(one.event_idx)
+                ? Triggers::GIVEN_BACK
+                : Triggers::SET;
     }
 }
 
@@ -501,7 +503,7 @@ void Firing::read_again_after(const Execution &one) {
         if (triggers_.read_later_than(ei, t_))
             continue;
         triggers_.let_go_if_moved(ei, t_);
-        const bool written = reads_what_was_written(ei);
+        const bool written = triggers_.reads_any(ei, written_);
         run_.sides.let_go_if_moved(ei, residuals_, written);
         const bool was = holds_[ui];
         const bool now = reads_after(ei, one);
@@ -522,13 +524,6 @@ void Firing::read_again_after(const Execution &one) {
     }
 }
 
-bool Firing::reads_what_was_written(int ei) const {
-    const auto &reads = triggers_.reads(ei);
-    return std::any_of(reads.begin(), reads.end(), [&](int sp) {
-        return sp >= 0 && sp < m_.ns && written_[static_cast<std::size_t>(sp)] != 0;
-    });
-}
-
 // Trigger `ei` after `one`.
 bool Firing::reads_after(int ei, const Execution &one) {
     const auto ui = static_cast<std::size_t>(ei);
@@ -539,7 +534,7 @@ bool Firing::reads_after(int ei, const Execution &one) {
     // fast they run. A crossing still to come is lost with the plan that has it.
     const HeldEventStop *stop = stop_of_[ui];
     if (!triggers_.moves_trigger(one.event_idx, ei) ||
-        !(reads_what_was_written(ei) || stop == nullptr || stop->to_come))
+        !(triggers_.reads_any(ei, written_) || stop == nullptr || stop->to_come))
         return was;
     const bool itself = ei == one.event_idx && !one.from_delay;
     return triggers_.read_after_write(ei, t_, x_, was, written_, itself);

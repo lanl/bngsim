@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -132,10 +133,10 @@ bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
     if (on_threshold &&
         (itself || (as_it_was && short_of_taken_crossing(ei, t, x, held, &written))))
         return held;
-    const bool closed = plan_.event_meta[ui].holds_on_threshold;
-    if (held && !itself && !closed)
+    const std::optional<bool> &on_it = plan_.event_meta[ui].holds_on_threshold;
+    if (held && !itself && on_it != true)
         set_false_at_[ui] = t;
-    return on_threshold && closed ? true : raw;
+    return on_threshold ? on_it.value_or(raw) : raw;
 }
 
 bool Triggers::read_just_past(int ei, double t, const double *x) {

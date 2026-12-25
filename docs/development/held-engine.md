@@ -286,15 +286,16 @@ threshold, the trigger holds what its comparisons hold there
 event fires again there (#2477). An event that assigns a clock what the clock
 holds (`HeldEventMeta::gives_back`: `S = S`, or `S = piecewise(0, X > 5, S)`)
 sets nothing. After a delay it gives S back the value S had at the event's
-trigger, and a trigger on whose threshold that is holds there what it holds
-now: the event of `at 2 after (S > 1.5): S = S` fires once, as with `>=`. An
-event that fires as its own trigger
+trigger. Where that one is strict, S is a hair past the threshold, and a
+trigger with the same threshold holds on: the event of `at 2 after (S > 1.5): S
+= S` fires once, as with `>=`. An event that fires as its own trigger
 turns true, and sets the clock back onto the threshold, fires once: `at (T >
 2): T = 2` would fire without end. After a delay it has no such trouble, and
 counts as any other event does.
 
-Between two runs the question is the same: a trigger one of whose clocks has
-been set since the last run ended (`Triggers::set_since`) is read as it stands.
+Between two runs the question is the same, and so is the answer: a trigger one
+of whose clocks was set since the last run ended (`note_what_was_set`) is read
+by the same rule.
 
 The plan has the same question at every crossing of a counter clock: whether
 the trigger holds at the crossing itself, or a double later. The clock worked

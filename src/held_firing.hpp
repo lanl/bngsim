@@ -113,7 +113,6 @@ class Firing {
     // ── What it changes ─────────────────────────────────────────────────────
     void read_again_after(const Execution &one);
     bool reads_after(int ei, const Execution &one);
-    bool reads_what_was_written(int ei) const;
     void arm(int ei, bool awaits_jumps);
     void disarm(int ei);
     void settle_the_triggers();

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -239,8 +240,9 @@ struct HeldEventMeta {
     std::vector<int> moved_slots; // scheduled branch slots that this event's firing moves
     std::vector<int> clocks;      // species its trigger's switches read, through a flag's own too
     std::vector<int> moved_triggers; // events whose triggers' scheduled crossings its firing moves
-    // Whether its trigger holds on the threshold of each clock it reads (`T >= 2`, not `T > 2`).
-    bool holds_on_threshold = false;
+    // Whether its trigger holds on the threshold of each clock it reads (`T >= 2`), or on none
+    // (`T > 2`). Empty where it holds on some, or that is not known.
+    std::optional<bool> holds_on_threshold;
     std::vector<int> gives_back; // species it assigns what they hold (`S = S`), or can do
 };
 

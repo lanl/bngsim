@@ -102,7 +102,7 @@ class HeldDependent:
     def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldEventMeta:
-    holds_on_threshold: bool
+    holds_on_threshold: bool | None
     gives_back: list[int]
     is_scheduled: bool
     moves_schedule: bool
