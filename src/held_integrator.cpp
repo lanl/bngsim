@@ -495,7 +495,7 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
         return root_at(t, std::move(hits), step.root_tol, t < to ? nullptr : state());
     }
     const double *x = step.at_root ? state() : x_internal_.data();
-    screened_to(to, x);
+    screened_to(to);
     if (roots_->sliding())
         roots_->slides->refuse_a_joint_rate(to, x);
     return std::nullopt;
@@ -515,15 +515,13 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on_the_rest(double root_tol) {
     return std::nullopt;
 }
 
-void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() {
-    screened_to(t_internal_, x_internal_.data());
-}
+void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() { screened_to(t_internal_); }
 
 // No step follows one that goes past the run's end, and the run ends before it: a trigger that is
 // on its threshold there still is so for the next run.
-void CvodeSimulator::Impl::CvodesIntegrator::screened_to(double t, const double *x) {
+void CvodeSimulator::Impl::CvodesIntegrator::screened_to(double t) {
     if (t <= t_end_)
-        screen_->move_on(t, x);
+        screen_->move_on();
     t_scanned_ = t;
 }
 

@@ -13,6 +13,14 @@
 
 namespace bngsim::held {
 
+namespace {
+
+template <class T, class Which> void drop_if(std::vector<T> &from, Which which) {
+    from.erase(std::remove_if(from.begin(), from.end(), which), from.end());
+}
+
+} // namespace
+
 EventRoots::EventRoots(const HeldPlan &plan, int n_events)
     : plan_(plan), index_(static_cast<std::size_t>(n_events), -1) {
     for (std::size_t k = 0; k < plan_.event_roots.size(); ++k) {
@@ -91,22 +99,27 @@ double EventResiduals::error(const HeldNormal &g) const {
 void CrossingSides::attach(HeldRootRuntime *roots) {
     roots_ = roots;
     sides_.assign(roots->event_roots.size(), {});
-    how_many_ = 0;
+    roots_with_one_.clear();
+}
+
+// Has `root` among the roots with a side where it has one, and not where it has none.
+void CrossingSides::list(std::size_t root) {
+    const auto at = std::lower_bound(roots_with_one_.begin(), roots_with_one_.end(), root);
+    const bool is_listed = at != roots_with_one_.end() && *at == root;
+    if (is_listed && sides_[root].empty())
+        roots_with_one_.erase(at);
+    else if (!is_listed && !sides_[root].empty())
+        roots_with_one_.insert(at, root);
 }
 
 void CrossingSides::put(std::size_t root, std::vector<Side> sides) {
-    how_many_ += sides.size();
-    how_many_ -= sides_[root].size();
     sides_[root] = std::move(sides);
+    list(root);
 }
 
-template <class Which> bool CrossingSides::let_go(std::size_t root, Which which) {
-    std::vector<Side> &those = sides_[root];
-    const auto end = std::remove_if(those.begin(), those.end(), which);
-    const auto gone = static_cast<std::size_t>(those.end() - end);
-    those.erase(end, those.end());
-    how_many_ -= gone;
-    return gone > 0;
+template <class Which> void CrossingSides::let_go(std::size_t root, Which which) {
+    drop_if(sides_[root], which);
+    list(root);
 }
 
 bool CrossingSides::was_hit(int ei) const {
@@ -176,7 +189,7 @@ void CrossingSides::begin_read(double t, const double *x) {
     if (!any())
         return;
     const auto each = [&](const auto &visit) {
-        for (std::size_t root = 0; root < sides_.size(); ++root)
+        for (const std::size_t root : roots_with_one_)
             for (Side &one : sides_[root])
                 visit(root, one);
     };
@@ -195,7 +208,8 @@ void CrossingSides::begin_read(double t, const double *x) {
             one.hit_at = never;
         one.residual = residual(root, one);
     });
-    let_go_of_those_off(t, x);
+    note_those_off();
+    let_go_of_those_off();
 }
 
 void CrossingSides::keep_against_the_flow(int ei, EventResiduals &at) {
@@ -246,19 +260,20 @@ void CrossingSides::let_go_of(int ei) {
         put(static_cast<std::size_t>(root_of(ei)), {});
 }
 
-bool CrossingSides::let_go_of_those_off(double t, const double *x) {
-    m_.at(t, x);
-    bool any_gone = false;
-    for (std::size_t root = 0; root < sides_.size(); ++root)
-        if (!sides_[root].empty())
-            any_gone =
-                let_go(root, [&](const Side &one) { return !is_within(root, one, one.reach); }) ||
-                any_gone;
-    return any_gone;
+void CrossingSides::note_those_off() {
+    for (const std::size_t root : roots_with_one_)
+        for (Side &one : sides_[root])
+            one.is_off = !is_within(root, one, one.reach);
+}
+
+void CrossingSides::let_go_of_those_off() {
+    for (const std::size_t root : roots_with_one_)
+        drop_if(sides_[root], [](const Side &one) { return one.is_off; });
+    drop_if(roots_with_one_, [&](std::size_t root) { return sides_[root].empty(); });
 }
 
 void CrossingSides::leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const {
-    for (std::size_t root = 0; root < sides_.size(); ++root)
+    for (const std::size_t root : roots_with_one_)
         for (const Side &one : sides_[root])
             if (one.is_kept && is_within(root, one, one.reach))
                 carried.push_back({comparisons().event_of(root), static_cast<int>(one.comparison),
@@ -287,7 +302,7 @@ void CrossingSides::take_over(const std::vector<NetworkModel::CarriedSide> &carr
         one.reach = std::max(one.band, std::fabs(g.g));
         one.is_kept = true;
         sides_[root].push_back(one);
-        ++how_many_;
+        list(root);
     }
 }
 

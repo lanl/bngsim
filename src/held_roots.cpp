@@ -154,8 +154,9 @@ double HeldRootRuntime::event_value(const EventRootEntry &er, NetworkModel &mode
 // the state is off the side it is kept on.
 void HeldRootRuntime::keep_on_sides(NetworkModel &model, double *gout) const {
     ExpressionEvaluator &eval = model.evaluator();
-    for (const EventRootEntry &er : event_roots) {
-        if (!is_its_residual(er) || !sides->has(er.event_idx))
+    for (const std::size_t root : sides->roots()) {
+        const EventRootEntry &er = event_roots[root];
+        if (!is_its_residual(er))
             continue;
         if (const double by = sides->residual_moved_by(er.event_idx); by != 0.0)
             gout[er.cvode_slot] += by;

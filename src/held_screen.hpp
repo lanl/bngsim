@@ -57,13 +57,13 @@ class CvodeSimulator::Impl::HeldStepScreen {
         clock_.inputs_may_have_changed();
         eval(t, x, g_start_);
     }
-    void end_at(double t, const double *x) { eval(t, x, g_end_); }
+    void end_at(double t, const double *x);
     // Whether the stretch carried a switch surface further across, to the side the branch
     // held does not have.
     bool went_further_across() const { return roots_.goes_on_across(g_start_, g_end_); }
-    // The end of the stretch screened, (t, x), becomes the start of the next. A trigger whose
-    // threshold the state is off there is read off the state from then on.
-    void move_on(double t, const double *x);
+    // The end of the stretch screened becomes the start of the next. A trigger whose threshold the
+    // state is off there is read off the state from then on.
+    void move_on();
 
     // The crossings between `t_a`, where start_at() read the functions, and `t_b`, where
     // end_at() did, both on the last step. A change of sign in the last bit before `t_b` is

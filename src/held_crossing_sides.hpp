@@ -88,8 +88,10 @@ class CrossingSides {
     explicit CrossingSides(EventModel &model) : m_(model) {}
     void attach(HeldRootRuntime *roots);
 
-    // Whether there is any, and whether the trigger of event `ei` has one.
-    bool any() const { return how_many_ > 0; }
+    // Whether there is any, the roots of the triggers that have one, by HeldPlan::event_roots, and
+    // whether the trigger of event `ei` has one.
+    bool any() const { return !roots_with_one_.empty(); }
+    const std::vector<std::size_t> &roots() const { return roots_with_one_; }
     bool has(int ei) const { return of(ei) != nullptr; }
     // Whether it has one of a hit of its root at the instant that is read.
     bool was_hit(int ei) const;
@@ -127,8 +129,10 @@ class CrossingSides {
 
     // ── On the way ──────────────────────────────────────────────────────────
 
-    // Lets go of those whose surface the state is off at (t, x). Whether there were any.
-    bool let_go_of_those_off(double t, const double *x);
+    // Notes those whose surface the state is off where the model stands, the end of a step, and
+    // lets go of them, once the run goes on from there: the step is looked at with them until then.
+    void note_those_off();
+    void let_go_of_those_off();
 
     // ── From run to run ─────────────────────────────────────────────────────
 
@@ -156,6 +160,7 @@ class CrossingSides {
         // one that steps has none in between: the time it is so at. An instant is read again a
         // double later, where only the time has moved on.
         double hit_at = never;
+        bool is_off = false; // note_those_off()
     };
 
     const HeldComparisons &comparisons() const { return *roots_->comparisons; }
@@ -165,7 +170,7 @@ class CrossingSides {
     // Those of the trigger of event `ei`, null where it has none. Hundreds of triggers can stay on
     // their thresholds, and every step reads each one's, so none looks through the others'.
     const std::vector<Side> *of(int ei) const {
-        const int k = how_many_ == 0 ? -1 : root_of(ei);
+        const int k = any() ? root_of(ei) : -1;
         if (k < 0 || sides_[static_cast<std::size_t>(k)].empty())
             return nullptr;
         return &sides_[static_cast<std::size_t>(k)];
@@ -179,12 +184,13 @@ class CrossingSides {
     }
     bool take(int ei, bool holds, EventResiduals &at, bool hit);
     void put(std::size_t root, std::vector<Side> sides);
-    template <class Which> bool let_go(std::size_t root, Which which);
+    template <class Which> void let_go(std::size_t root, Which which);
+    void list(std::size_t root);
 
     EventModel &m_;
     HeldRootRuntime *roots_ = nullptr;
-    std::vector<std::vector<Side>> sides_; // by root, of HeldPlan::event_roots
-    std::size_t how_many_ = 0;
+    std::vector<std::vector<Side>> sides_;    // by root
+    std::vector<std::size_t> roots_with_one_; // in order
 };
 
 #if defined(__GNUC__)
