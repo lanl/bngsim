@@ -30,9 +30,7 @@ struct EventModel {
     ExpressionEvaluator &eval;
     const int ns;
     const int n_events;
-    HeldSlides *slides = nullptr; // null in a run that follows none
-
-    int slid_trigger(int ei);
+    const HeldRootRuntime *roots = nullptr; // null in a run with none
     const Event &event(int ei) const { return events[static_cast<std::size_t>(ei)]; }
     // Whether event `ei` is a jump of a compartment's size.
     bool resizes(int ei) const { return !event(ei).size_jump_compartment.empty(); }
@@ -43,13 +41,12 @@ struct EventModel {
 
     // Puts the model at (t, x).
     void at(double t, const double *x) { sync_model(model, t, x, ns); }
-    // Event `ei`'s trigger where the model is, and its residual, 0 where it has none. A run that
-    // slides along a surface the trigger compares the state with is on it.
+    // Event `ei`'s trigger where the model is, and its residual, 0 where it has none. On the
+    // surface of what the trigger compares the state with, that has the side the run knows it has.
     bool trigger(int ei) {
-        const int slid = slid_trigger(ei);
-        return eval.evaluate(slid >= 0 ? slid : event(ei).trigger_expr_idx) > 0.5;
+        const int beside = roots != nullptr ? roots->trigger_beside_a_surface(ei) : -1;
+        return eval.evaluate(beside >= 0 ? beside : event(ei).trigger_expr_idx) > 0.5;
     }
-    bool is_on_a_slide(int ei) { return slid_trigger(ei) >= 0; }
     double residual(int ei) {
         const int gidx = model.event_trigger_residual_expr(ei);
         return gidx >= 0 ? eval.evaluate(gidx) : 0.0;
@@ -59,6 +56,17 @@ struct EventModel {
         std::vector<double> f(static_cast<std::size_t>(ns), 0.0);
         model.compute_derivs(t, x, f.data());
         return f;
+    }
+};
+
+// The tolerances of a run. `each_atol` is by species, empty where one serves for all.
+struct Tolerances {
+    double rtol = 0.0;
+    double atol = 0.0;
+    const std::vector<double> &each_atol;
+
+    double atol_of(std::size_t species) const {
+        return each_atol.empty() ? atol : each_atol[species];
     }
 };
 

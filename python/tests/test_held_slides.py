@@ -553,7 +553,7 @@ def test_what_a_run_slid_along_goes_with_the_models_event_state():
     carry = model._core.event_carry()
     slides, sides = carry[3]
     assert len(slides) == 1
-    assert [(event, side) for event, _, _, side, _ in sides] == [(i, 0) for i in range(4)]
+    assert [(event, side) for event, _, _, side, _, _ in sides] == [(i, 0) for i in range(4)]
 
     clone = model.clone()
     given = model.clone()
@@ -563,7 +563,7 @@ def test_what_a_run_slid_along_goes_with_the_models_event_state():
     assert [int(on.species[f"N{i}"][-1]) for i in range(4)] == [1, 1, 1, 1]
 
     record = json.loads(json.dumps(on.record))
-    assert record["run"]["start_carry"]["events"]["slid"] == [
+    assert record["run"]["start_carry"]["events"]["thresholds"] == [
         [list(one) for one in slides],
         [list(one) for one in sides],
     ]
@@ -582,7 +582,8 @@ def test_a_run_just_past_a_slide_hands_on_the_side_it_left_for():
     t, triggers, _, (slides, sides) = model._core.event_carry()
     assert triggers == [False, False, True, True] and slides == []
     assert [side[0] for side in sides] == [0, 1, 2, 3]
-    assert {side[3] for side in sides} == {-1}
+    # Each by its own comparison, above 0 where it holds: X goes down.
+    assert [side[3] for side in sides] == [-1, -1, 1, 1]
     with pytest.raises(ValueError, match="event"):
         model._core.set_event_carry((t, triggers, [], ([], [(9, *sides[0][1:])])))
 

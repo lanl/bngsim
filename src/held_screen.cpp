@@ -2,6 +2,7 @@
 
 #include "held_screen.hpp"
 
+#include "held_crossing_sides.hpp"
 #include "held_engine.hpp"
 
 #include <algorithm>
@@ -41,6 +42,19 @@ void CvodeSimulator::Impl::HeldStepScreen::eval(double t, const double *x,
     if (sens_ != nullptr)
         impl_.restore_nominal_params(*sens_);
     roots_.eval_all_cvode(impl_.model, t, x, out.data());
+}
+
+void CvodeSimulator::Impl::HeldStepScreen::end_at(double t, const double *x) {
+    eval(t, x, g_end_);
+    if (roots_.sides != nullptr)
+        roots_.sides->note_those_off();
+}
+
+// A function has the same sign without a side that the state is off as with it.
+void CvodeSimulator::Impl::HeldStepScreen::move_on() {
+    g_start_ = g_end_;
+    if (roots_.sides != nullptr)
+        roots_.sides->let_go_of_those_off();
 }
 
 const double *CvodeSimulator::Impl::HeldStepScreen::state_at(double t) {

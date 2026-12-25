@@ -45,7 +45,7 @@ Firing::Firing(EventRun &run, const EventInstant &at)
     : run_(run), m_(run.model), triggers_(run.triggers), at_(at), t_(at.t), x_(at.x),
       stop_of_(by_event(at.stops, run.triggers, run.model.n_events)),
       hit_of_(directions(at.hits, run.model.n_events)),
-      residuals_(run.model, run.roots, at.root_tol, at.t, at.x),
+      residuals_(run.model, run.roots, run.tolerances, at.root_tol, at.t, at.x),
       written_(static_cast<std::size_t>(run.model.ns), 0) {}
 
 bool Firing::fire() {
@@ -54,7 +54,7 @@ bool Firing::fire() {
     const std::vector<double> x_before(x_, x_ + m_.ns);
     m_.at(t_, x_);
     m_.model.evaluate_deferred_functions();
-    run_.sides.begin_read(m_, residuals_, t_, x_);
+    run_.sides.begin_read(t_, x_);
     take_sides_of_the_hits();
 
     const std::vector<int> risers = at_.risers.empty() ? read_triggers() : at_.risers;
@@ -79,21 +79,17 @@ bool Firing::fire() {
 // ─── Which turn true ────────────────────────────────────────────────────────
 
 // An event whose root was hit right on its threshold (a strict `>` or a `>=` crossing) goes to the
-// side the flows take its residual to.
+// side the flows take the state to. Where the trigger reads that side already there is none to
+// take.
 void Firing::take_sides_of_the_hits() {
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const int direction = hit_of_[static_cast<std::size_t>(ei)];
-        const EventRoots::Entry *root = run_.roots.of(ei);
-        if (direction == 0 || root == nullptr || !root->has_residual || root->is_equality)
-            continue;
         const bool rises = direction > 0;
-        // Where the trigger reads the side it goes to there is no side to take, nor where the run
-        // slides along its threshold.
-        if (m_.is_on_a_slide(ei) || triggers_.read(ei, t_) == rises || triggers_.holds(ei) == rises)
+        if (direction == 0 || triggers_.holds(ei) == rises)
             continue;
-        const double drift = residuals_.drift(ei);
-        if (rises ? drift > 0.0 : drift < 0.0)
-            run_.sides.take(ei, rises ? +1 : -1, residuals_.of(ei));
+        run_.sides.keep_against_the_flow(ei, residuals_);
+        if (triggers_.read(ei, t_) != rises)
+            run_.sides.take_at_a_hit(ei, rises, residuals_);
     }
 }
 
@@ -121,6 +117,8 @@ std::vector<int> Firing::read_triggers() {
             risers.push_back(ei);
         }
         any_lapsed = any_lapsed || (!now && !m_.event(ei).persistent);
+        if (now != triggers_.holds(ei))
+            run_.unsettled[static_cast<std::size_t>(ei)] = 1;
         triggers_.set(ei, now, t_);
     }
     if (any_lapsed)
@@ -148,8 +146,8 @@ bool Firing::read(int ei, bool held, bool hit) {
     const HeldEventStop *stop = stop_of_[static_cast<std::size_t>(ei)];
     if (stop != nullptr && stop->reads_state && stop->strict && !stop->touch)
         return triggers_.kept(ei, triggers_.read_just_past(ei, t_, x_), held);
-    if (const int side = run_.sides.of(ei))
-        return side > 0;
+    if (run_.sides.was_hit(ei))
+        return m_.trigger(ei);
     const EventRoots::Entry *root = run_.roots.of(ei);
     if (hit && !held && root != nullptr && root->is_equality)
         return true;
@@ -483,12 +481,14 @@ void Firing::record(const Execution &one, const std::vector<double> &values, std
 // Reads every trigger after event `fired`: one that turns true is armed at the same instant, and
 // one that turns false can call off what waits.
 void Firing::read_again_after(int fired) {
+    residuals_.forget_flows();
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
         if (triggers_.read_later_than(ei, t_))
             continue;
         triggers_.let_go_if_moved(ei, t_);
-        run_.sides.let_go_if_moved(ei, residuals_, reads_what_was_written(ei));
+        const bool written = reads_what_was_written(ei);
+        run_.sides.let_go_if_moved(ei, residuals_, written);
         const bool was = holds_[ui];
         const bool now = reads_after(ei, fired);
         const bool rescaled_by_it = m_.resizes(ei) && run_.jumps.follows(fired, ei);
@@ -503,6 +503,8 @@ void Firing::read_again_after(int fired) {
             arm(ei, m_.resizes(fired));
         }
         holds_[ui] = now;
+        if (written || now != was)
+            run_.unsettled[ui] = 1;
     }
 }
 

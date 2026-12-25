@@ -85,12 +85,14 @@ void Loop::fire_at_start() {
     }
     if (!any_fired) {
         host.finish_events_at_start(t0, integ.state(), false);
+        host.go_on_from(t0, integ.state());
         return;
     }
     as_written.read_at_start([&] {
         host.finish_events_at_start(t0, integ.state(), true);
         return true;
     });
+    host.go_on_from(t0, integ.state());
     restart_at_start(columns());
 }
 

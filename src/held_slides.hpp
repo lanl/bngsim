@@ -40,7 +40,7 @@ namespace bngsim {
 class HeldSlides final : public held::Slides {
   public:
     HeldSlides(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
-               const std::vector<double> &branches, SlidTriggers::Compile compile);
+               const std::vector<double> &branches);
     // Gives CVODES back what set_up_solver() took.
     ~HeldSlides() override;
     HeldSlides(const HeldSlides &) = delete;

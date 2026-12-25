@@ -219,9 +219,11 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
                      std::vector<held::TimerStop> &stops) override {
         return timers_.stops(t_now, t_end, x, triggers, stops);
     }
-    void sync_event_roots() override {
-        if (events_ != nullptr)
-            events_->sync_event_roots();
+    void go_on_from(double t, const double *x) override {
+        if (events_ != nullptr) {
+            restore_nominal();
+            events_->go_on_from(t, x);
+        }
     }
     void note_event_on_surface(double t, const double *x, int fired_ei) override;
 

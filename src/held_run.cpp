@@ -1,6 +1,7 @@
 // A run on the held engine, plain and with forward-sensitivity columns: sets CVODES up,
 // and hands the run to held::run (src/held_engine.cpp).
 
+#include "held_comparisons.hpp"
 #include "held_events.hpp"
 #include "held_host.hpp"
 #include "held_integrator.hpp"
@@ -79,6 +80,7 @@ class CvodeSimulator::Impl::HeldRunParts {
     const HeldPlan &plan_;
     std::vector<double> branches_;
     std::optional<HeldRootRuntime> roots_;
+    std::optional<HeldComparisons> comparisons_;
     std::optional<HeldSlides> slides_; // a plain run's, where it has surfaces
     std::optional<HeldEventRuntime> events_;
     std::optional<HeldColumnsHost> columns_;
@@ -99,11 +101,13 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
         !plan.refusals.empty()) {
         roots = &roots_.emplace(impl.compile_held_roots(plan));
         roots->branches = &branches_;
+        roots->comparisons =
+            &comparisons_.emplace(impl.model, plan, [&impl](const std::string &text) {
+                return impl.compile_held_expr(text);
+            });
     }
     if (!plan.roots.empty() && sens == nullptr) {
-        roots->slides = &slides_.emplace(
-            impl.model, solver_, *roots, branches_,
-            [&impl](const std::string &text) { return impl.compile_held_expr(text); });
+        roots->slides = &slides_.emplace(impl.model, solver_, *roots, branches_);
         solver_.data.held_slides = roots->slides;
         go_on_sliding(impl.model, t_start);
     }

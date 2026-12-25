@@ -31,10 +31,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     int n_events() const { return run_.model.n_events; }
     bool moves_schedule(int ei) const { return run_.triggers.moves_schedule(ei); }
     double earliest_pending() const { return run_.pending.earliest(); }
-    void sync_event_roots() {
-        if (run_.roots.runtime != nullptr)
-            run_.roots.runtime->sync_directions();
-    }
+    // Host::go_on_from.
+    void go_on_from(double t, const double *x);
 
     // Reads the triggers at the start (t0, x), and puts those that turn true in `t0_firing`.
     // Whether events fire there, one that waited over from the last run among them.
@@ -68,6 +66,11 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void publish_carry(double final_t);
 
   private:
+    void sync_event_roots() {
+        if (run_.roots.runtime != nullptr)
+            run_.roots.runtime->sync_directions();
+    }
+
     Impl &impl_;
     const double t_start_;
     held::EventRun run_;

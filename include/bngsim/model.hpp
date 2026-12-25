@@ -1237,8 +1237,8 @@ class NetworkModel {
     // switch's surface reads the triggers that compare the state with it off
     // the surface, not off the state, which is on it only to within a rounding
     // (issue #2057): it leaves the surfaces it slides along, and the side the
-    // state went to of those it has only just left. Any other run is a fresh
-    // start.
+    // state went to of those it has only just left. So does one that ends as the
+    // state crosses the threshold of a trigger. Any other run is a fresh start.
     // Published at every run's state write-back; cleared by reset(); copied by
     // clone().
     //
@@ -1262,13 +1262,16 @@ class NetworkModel {
     };
     // The side of its own surface that a comparison of an event's trigger is on: 0 while the run
     // slides along `surface`, and once it has left, the side it left for until the state is off it
-    // by more than `band`. `surface` is empty where the comparison's own is another.
+    // by more than `band`. `surface` is empty where the comparison's own is another, or the state
+    // has crossed it. `residual` is where the comparison was at the run's end: a state set since
+    // is read as it stands.
     struct CarriedSide {
         int event_idx = 0;
         int comparison = 0;
         std::string surface;
         int side = 0;
         double band = 0.0;
+        double residual = 0.0;
     };
     struct EventCarry {
         bool valid = false;

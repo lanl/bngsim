@@ -152,7 +152,7 @@ class SlotsHost : public Host {
                      std::vector<TimerStop> &) override {
         not_asked();
     }
-    void sync_event_roots() override { not_asked(); }
+    void go_on_from(double /*t*/, const double * /*x*/) override { not_asked(); }
     void note_event_on_surface(double, const double *, int) override { not_asked(); }
     ColumnsHost &columns() override { not_asked(); }
 

@@ -494,16 +494,19 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
         const double t = screen_->exact_time(from, to, step.root_tol);
         return root_at(t, std::move(hits), step.root_tol, t < to ? nullptr : state());
     }
-    screen_->move_on();
-    t_scanned_ = to;
+    const double *x = step.at_root ? state() : x_internal_.data();
+    screened_to(to);
     if (roots_->sliding())
-        roots_->slides->refuse_a_joint_rate(to, step.at_root ? state() : x_internal_.data());
+        roots_->slides->refuse_a_joint_rate(to, x);
     return std::nullopt;
 }
 
 // The first root on what is left of CVODES' last step.
 std::optional<CvodeSimulator::Impl::CvodesIntegrator::Root>
 CvodeSimulator::Impl::CvodesIntegrator::root_on_the_rest(double root_tol) {
+    // The events there may have settled a trigger since the start was read.
+    if (roots_->any_beside_a_surface())
+        screen_->start_at(t_now_, state());
     screen_->end_at(t_internal_, x_internal_.data());
     HeldStepScreen::Found found =
         screen_->screen(t_scanned_, t_internal_, root_tol, /*with_end=*/true);
@@ -512,9 +515,14 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on_the_rest(double root_tol) {
     return std::nullopt;
 }
 
-void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() {
-    screen_->move_on();
-    t_scanned_ = t_internal_;
+void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() { screened_to(t_internal_); }
+
+// No step follows one that goes past the run's end, and the run ends before it: a trigger that is
+// on its threshold there still is so for the next run.
+void CvodeSimulator::Impl::CvodesIntegrator::screened_to(double t) {
+    if (t <= t_end_)
+        screen_->move_on();
+    t_scanned_ = t;
 }
 
 // The root at `t` on the last step, where the state is `x` (null: read it there).

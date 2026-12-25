@@ -12,9 +12,6 @@ namespace bngsim {
 
 namespace {
 
-// How many comparisons of one trigger can be read off a surface: the bits of a set of them.
-constexpr std::size_t most_comparisons = std::numeric_limits<std::uint64_t>::digits;
-
 // Of two residuals that change in the same direction, how many times those of `a` the partials of
 // `b` in the state are: by a species both read, as `T - Ts` and `T - 20` read T.
 double ratio_of(const HeldNormal &a, const HeldNormal &b) {
@@ -33,48 +30,15 @@ double ratio_of(const HeldNormal &a, const HeldNormal &b) {
 } // namespace
 
 SlidTriggers::SlidTriggers(NetworkModel &model, const HeldSolver &solver,
-                           const HeldRootRuntime &roots, Compile compile)
-    : model_(model), solver_(solver), roots_(roots), compile_(std::move(compile)),
-      root_of_(static_cast<std::size_t>(model.n_events()), -1),
-      x_(static_cast<std::size_t>(model.n_species()), 0.0) {
-    for (std::size_t k = 0; k < event_roots().size(); ++k)
-        if (!event_roots()[k].comparisons.empty()) {
-            root_of_[static_cast<std::size_t>(event_roots()[k].event_idx)] = static_cast<int>(k);
-            any_to_read_ = true;
-        }
-}
-
-void SlidTriggers::compile_comparisons() {
-    if (!comparisons_.empty())
-        return;
-    const auto compiled = [&](const std::string &text) {
-        return text.empty() || text == "0" ? -1 : compile_(text);
-    };
-    for (const HeldEventRoot &root : event_roots()) {
-        std::vector<Comparison> of_root;
-        for (const HeldComparison &c : root.comparisons) {
-            Comparison one;
-            one.residual_id = compile_(c.residual_expr);
-            one.gt_id = compiled(c.gt_expr);
-            for (const HeldPartial &p : c.gx)
-                one.gx_ids.push_back(compile_(p.expr));
-            of_root.push_back(std::move(one));
-        }
-        comparisons_.push_back(std::move(of_root));
-    }
-}
+                           const HeldRootRuntime &roots)
+    : model_(model), solver_(solver), roots_(roots),
+      x_(static_cast<std::size_t>(model.n_species()), 0.0) {}
 
 // ─── Where the state is ─────────────────────────────────────────────────────
 
 void SlidTriggers::at(double t, const double *x) {
     sync_model(model_, t, x, model_.n_species());
     model_.evaluate_deferred_functions();
-}
-
-HeldNormal SlidTriggers::read(std::size_t root, std::size_t comparison) const {
-    const Comparison &c = comparisons_[root][comparison];
-    return held_read_normal(model_, c.residual_id, c.gt_id,
-                            event_roots()[root].comparisons[comparison].gx, c.gx_ids);
 }
 
 HeldNormal SlidTriggers::read_surface(int surface, double boundary) const {
@@ -86,13 +50,9 @@ HeldNormal SlidTriggers::read_surface(int surface, double boundary) const {
     return out;
 }
 
-double SlidTriggers::residual(const Match &m) const {
-    return model_.evaluator().evaluate(comparisons_[m.root][m.comparison].residual_id);
-}
-
-SlidTriggers::Place SlidTriggers::place(const Match &m) {
+SlidTriggers::Place SlidTriggers::place(const Match &m) const {
     Place out;
-    out.own = read(m.root, m.comparison);
+    out.own = comparisons().read(m.root, m.comparison);
     out.of = read_surface(m.surface, m.boundary);
     out.ratio = ratio_of(out.of, out.own);
     for (const int i : out.own.species)
@@ -125,13 +85,12 @@ int SlidTriggers::Place::side() const {
 
 void SlidTriggers::begin(double t, const double *x, int surface, double boundary,
                          const std::vector<char> &moves) {
-    compile_comparisons();
     at(t, x);
     const HeldNormal of = read_surface(surface, boundary);
-    for (std::size_t k = 0; k < comparisons_.size(); ++k) {
-        for (std::size_t c = 0; c < std::min(comparisons_[k].size(), most_comparisons); ++c) {
+    for (std::size_t k = 0; k < roots_.event_roots.size(); ++k) {
+        for (std::size_t c = 0; c < comparisons().count(k); ++c) {
             double ratio = 0.0;
-            if (!held_same_direction(of, read(k, c), moves, ratio))
+            if (!held_same_direction(of, comparisons().read(k, c), moves, ratio))
                 continue;
             forget([&](const Match &m) { return m.root == k && m.comparison == c; });
             matches_.push_back({k, c, surface, boundary});
@@ -209,41 +168,18 @@ double SlidTriggers::least_on_side(double t, const double *x, int surface) {
 
 // ─── The triggers ───────────────────────────────────────────────────────────
 
-int SlidTriggers::expression_for(int ei) {
-    const int k = root_of_[static_cast<std::size_t>(ei)];
-    if (k < 0)
-        return -1;
-    Reading reading;
+HeldComparisons::Given SlidTriggers::given(int ei) const {
+    HeldComparisons::Given out;
+    const int k = matches_.empty() ? -1 : comparisons().root_of(ei);
     for (const Match &m : matches_) {
-        if (m.root != static_cast<std::size_t>(k))
+        if (k < 0 || m.root != static_cast<std::size_t>(k))
             continue;
         if (m.side != 0 && !(std::fabs(residual(m)) <= m.band))
             continue; // well off the surface it left
         const int side = m.side != 0 ? m.side : place(m).side();
-        const HeldComparison &c = event_roots()[m.root].comparisons[m.comparison];
-        const bool holds = side == 0 ? c.holds_on : (side > 0 ? c.holds_above : c.holds_below);
-        const std::uint64_t bit = std::uint64_t{1} << m.comparison;
-        reading.given |= bit;
-        reading.holds |= holds ? bit : 0;
+        out.add(m.comparison, comparisons().holds(m.root, m.comparison, side));
     }
-    return reading.given == 0 ? -1 : expression(static_cast<std::size_t>(k), reading);
-}
-
-// The text of the trigger of the root `root` read so, compiled once.
-int SlidTriggers::expression(std::size_t root, const Reading &reading) {
-    const auto [at, is_new] = compiled_.try_emplace({root, reading}, -1);
-    if (is_new) {
-        const HeldEventRoot &of = event_roots()[root];
-        std::string text = of.around.front();
-        for (std::size_t c = 0; c < of.comparisons.size(); ++c) {
-            const bool given = c < most_comparisons && (reading.given >> c & 1U) != 0;
-            const char *value = c < most_comparisons && (reading.holds >> c & 1U) != 0 ? "1" : "0";
-            text += given ? value : "(" + of.comparisons[c].text + ")";
-            text += of.around[c + 1];
-        }
-        at->second = compile_(text);
-    }
-    return at->second;
+    return out;
 }
 
 // ─── From run to run ────────────────────────────────────────────────────────
@@ -251,26 +187,23 @@ int SlidTriggers::expression(std::size_t root, const Reading &reading) {
 std::vector<NetworkModel::CarriedSide> SlidTriggers::sides() const {
     std::vector<NetworkModel::CarriedSide> out;
     for (const Match &m : matches_)
-        out.push_back({event_roots()[m.root].event_idx, static_cast<int>(m.comparison),
-                       roots_.text_of(m.surface), m.side, m.band});
+        out.push_back({comparisons().event_of(m.root), static_cast<int>(m.comparison),
+                       roots_.text_of(m.surface), m.side, m.band, residual(m)});
     return out;
 }
 
 void SlidTriggers::take(const NetworkModel::EventCarry &carry) {
     for (const NetworkModel::CarriedSide &one : carry.sides) {
-        const int k = root_of_.at(static_cast<std::size_t>(one.event_idx));
+        const int k = comparisons().root_of(one.event_idx);
         const auto comparison = static_cast<std::size_t>(one.comparison);
-        if (k < 0 ||
-            comparison >= std::min(most_comparisons,
-                                   event_roots()[static_cast<std::size_t>(k)].comparisons.size()))
+        if (k < 0 || comparison >= comparisons().count(static_cast<std::size_t>(k)))
             continue;
         const int surface = roots_.surface_of(one.surface);
         const auto slide = std::find_if(
             carry.slides.begin(), carry.slides.end(),
             [&](const NetworkModel::CarriedSlide &of) { return of.surface == one.surface; });
-        if (one.side == 0 && (surface < 0 || slide == carry.slides.end()))
+        if (surface < 0 || (one.side == 0 && slide == carry.slides.end()))
             continue;
-        compile_comparisons();
         const Match m{static_cast<std::size_t>(k),           comparison, surface,
                       one.side == 0 ? slide->boundary : 0.0, one.side,   one.band};
         forget([&](const Match &of) { return of.root == m.root && of.comparison == m.comparison; });

@@ -115,6 +115,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     std::optional<Root> root_on(const Step &step);
     std::optional<Root> root_on_the_rest(double root_tol);
     void screened_to_the_end();
+    void screened_to(double t);
     Root root_at(double t, std::vector<RootHit> hits, double root_tol, const double *x);
     AdvanceResult deliver(Root root, double target);
     AdvanceResult stand_on(Root root);
