@@ -4,6 +4,7 @@
 #include "held_events.hpp"
 #include "held_host.hpp"
 #include "held_integrator.hpp"
+#include "held_slides.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -66,6 +67,7 @@ class CvodeSimulator::Impl::HeldRunParts {
         ~RootsInCvodes() {
             solver.data.held_roots = nullptr;
             solver.data.held_restart_limit = nullptr;
+            solver.data.held_slides = nullptr;
             if (installed)
                 CVodeRootInit(solver.mem, 0, nullptr);
         }
@@ -76,6 +78,7 @@ class CvodeSimulator::Impl::HeldRunParts {
     const HeldPlan &plan_;
     std::vector<double> branches_;
     std::optional<HeldRootRuntime> roots_;
+    std::optional<HeldSlides> slides_; // a plain run's, where it has surfaces
     std::optional<HeldEventRuntime> events_;
     std::optional<HeldColumnsHost> columns_;
     std::optional<HeldHost> host_;
@@ -95,6 +98,10 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
         !plan.refusals.empty()) {
         roots = &roots_.emplace(impl.compile_held_roots(plan));
         roots->branches = &branches_;
+    }
+    if (!plan.roots.empty() && sens == nullptr) {
+        roots->slides = &slides_.emplace(impl.model, solver_, *roots, branches_);
+        solver_.data.held_slides = roots->slides;
     }
     HeldEventRuntime *events = nullptr;
     if (impl.model.n_events() > 0) {
@@ -175,6 +182,7 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
     const HeldSolver solver{w.cvode_mem,
                             w.ctx,
                             w.y,
+                            w.LS,
                             w.user_data,
                             w.codegen_param_buf,
                             w.rtol,
@@ -572,6 +580,7 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     const HeldSolver solver{cvode_mem,
                             ctx,
                             y,
+                            LS_guard,
                             user_data,
                             codegen_param_buf,
                             rtol_run,

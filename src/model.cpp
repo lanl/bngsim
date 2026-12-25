@@ -552,6 +552,11 @@ void NetworkModel::set_branch_values(const std::vector<double> &values) {
     refresh_derived_params();
 }
 
+void NetworkModel::set_branch_value(int slot, double value) {
+    const int param = impl_->branch_params.at(static_cast<std::size_t>(slot));
+    impl_->parameters[static_cast<std::size_t>(param)].value = value;
+}
+
 const std::vector<int> &NetworkModel::branch_parameters() const { return impl_->branch_params; }
 
 std::vector<double> NetworkModel::branch_values() const {

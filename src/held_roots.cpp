@@ -1,6 +1,7 @@
 // The held engine's roots: see held_roots.hpp.
 
 #include "held_roots.hpp"
+#include "held_slides.hpp"
 #include "held_surfaces.hpp"
 
 #include <algorithm>
@@ -104,6 +105,14 @@ void require_finite_on_branches(const NetworkModel &model, const std::vector<Hel
                "the model takes there cannot be evaluated at this state.";
     }
     throw SolverFailure(msg.str(), "branch_not_finite");
+}
+
+bool HeldRootRuntime::sliding() const { return slides != nullptr && slides->any(); }
+
+bool HeldRootRuntime::slid_along(int surface) const { return sliding() && slides->on(surface); }
+
+void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const {
+    slides->root_functions(t, x, gout);
 }
 
 int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data) {
@@ -548,6 +557,8 @@ class RestOnSurface {
     bool take(std::size_t r, char &arrived, bool from_root) {
         r_ = static_cast<int>(r);
         root_ = &roots_->plan->roots[r];
+        if (roots_->slid_along(r_))
+            return false;
         if (!root_->reads_state || !root_->has_jump || root_->surface_kind != HeldSurfaceKind::Zero)
             return false;
         g_ = held_eval_root(model_, roots_, r_, t_, x_);
@@ -613,12 +624,19 @@ class RestOnSurface {
         double size = 0.0;
     };
 
+    void derivs(double t, const double *x, double *f) {
+        if (roots_->sliding())
+            roots_->slides->flows(t, x, f);
+        else
+            model_.compute_derivs(t, x, f);
+    }
+
     // The derivatives at `x` on the branches held, or with this surface's on the other side if
     // `across`.
     std::vector<double> flow(const double *x, bool across) {
         std::vector<double> f(n_);
         if (!across) {
-            model_.compute_derivs(t_, x, f.data());
+            derivs(t_, x, f.data());
             return f;
         }
         std::vector<double> saved = branches_;
@@ -629,7 +647,7 @@ class RestOnSurface {
         model_.set_branch_values(branches_);
         bool rhs_changed = false;
         held_update_dependents(model_, roots_, branches_, t_, x, rhs_changed);
-        model_.compute_derivs(t_, x, f.data());
+        derivs(t_, x, f.data());
         branches_ = std::move(saved);
         model_.set_branch_values(branches_);
         return f;
@@ -649,7 +667,7 @@ class RestOnSurface {
         if (!(t_later > t_))
             return false;
         std::vector<double> f(n_);
-        model_.compute_derivs(t_later, x_, f.data());
+        derivs(t_later, x_, f.data());
         std::vector<int> sp;
         std::vector<double> gx;
         double speed = 0.0;
@@ -747,26 +765,45 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
             rest.refuse_a_jump();
 }
 
-[[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
-    std::ostringstream msg;
-    msg << std::setprecision(17)
-        << "switches='held' does not follow a sliding mode yet: at t = " << t
-        << " both flows point into the surface of ";
+static std::string time_text(double t) {
+    std::ostringstream out;
+    out << std::setprecision(17) << t;
+    return out.str();
+}
+
+static std::string slots_text(const std::vector<int> &slots) {
+    std::ostringstream out;
     for (std::size_t k = 0; k < slots.size(); ++k)
-        msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
-    msg << ". Leave switches out until sliding mode support lands.";
-    throw SolverFailure(msg.str(), "held_slide");
+        out << (k > 0 ? ", " : "") << "branch slot " << slots[k];
+    return out.str();
+}
+
+[[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
+    throw SolverFailure("At t = " + time_text(t) + " the flows on both sides of the surface of " +
+                            slots_text(slots) +
+                            " point into it, and switches='held' cannot follow the slide along "
+                            "it: a rate there has no value on the surface itself, or the surface "
+                            "has no gradient, or moves with the switch.",
+                        "held_slide");
+}
+
+[[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots) {
+    throw SensitivityUnsupported(
+        "Forward sensitivity: at t = " + time_text(t) +
+        " the state is held on the surface of a state-dependent rate-law switch (" +
+        slots_text(slots) +
+        "), with the flow on each side pointing into it. It slides along the surface, on neither "
+        "branch of the rate law, and the sensitivity there is that of neither. Drop sensitivities "
+        "for this run, or write the held value as an algebraic constraint.");
 }
 
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots) {
-    std::ostringstream msg;
-    msg << std::setprecision(17) << "At t = " << t
-        << " the joint classification of switches located together (";
-    for (std::size_t k = 0; k < slots.size(); ++k)
-        msg << (k > 0 ? ", " : "") << "branch slot " << slots[k];
-    msg << ") has more than one valid leaving branch, and the condition as written holds on "
-           "none of them (contract D16).";
-    throw SolverFailure(msg.str(), "branch_not_unique");
+    throw SolverFailure("At t = " + time_text(t) +
+                            " the joint classification of switches located together (" +
+                            slots_text(slots) +
+                            ") has more than one valid leaving branch, and the condition as "
+                            "written holds on none of them (contract D16).",
+                        "branch_not_unique");
 }
 
 double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,

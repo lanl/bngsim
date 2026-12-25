@@ -92,8 +92,9 @@ class RootSettler {
   public:
     RootSettler(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
                 RootSettleInfo *info, const std::vector<double> *u_arrived)
-        : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), info_(info),
-          n_roots_(plan.roots.size()), move_(integ, host, t, x), taken_(n_roots_, false) {
+        : integ_(integ), host_(host), slides_(host.slides()), plan_(plan), t_(t), x_(x),
+          info_(info), n_roots_(plan.roots.size()), move_(integ, host, t, x),
+          taken_(n_roots_, false), flipped_before_(u_arrived != nullptr) {
         host_.eval_roots(t_, x_, u_now_);
         u_read_ = u_arrived != nullptr ? *u_arrived : u_now_;
         if (info_ != nullptr)
@@ -101,6 +102,7 @@ class RootSettler {
     }
 
     SettledRoots settle(const std::vector<RootHit> &hits, bool second_order) {
+        take_slides(hits);
         for (const RootHit &hit : hits)
             take_hit(hit);
         sweep_others();
@@ -138,6 +140,47 @@ class RootSettler {
             for (const HeldRootSlot &sl : plan_.roots[r].slots)
                 as_found_.emplace(sl.slot,
                                   AsFound{host_.branch(sl.slot), static_cast<int>(r), sl.in_rhs});
+    }
+
+    // Every surface the run slides along, to be classified again on the flows as they are now. One
+    // an event has moved the state off is slid along no more.
+    void take_slides(const std::vector<RootHit> &hits) {
+        if (slides_ == nullptr || !slides_->any())
+            return;
+        const auto ends_a_slide = [&](const RootHit &hit) {
+            return hit.surface >= 0 && slides_->on(hit.surface);
+        };
+        const bool nothing_else =
+            !flipped_before_ && std::all_of(hits.begin(), hits.end(), ends_a_slide);
+        std::vector<int> off;
+        for (int r = 0; r < static_cast<int>(n_roots_); ++r) {
+            if (!slides_->on(r))
+                continue;
+            if (!slides_->within_tolerance(t_, x_, r)) {
+                off.push_back(r);
+                continue;
+            }
+            SurfaceTask task;
+            task.surface = r;
+            task.boundary = slides_->boundary(r);
+            task.exact_on = u_now_[static_cast<std::size_t>(r)] == task.boundary;
+            if (nothing_else && std::any_of(hits.begin(), hits.end(), [&](const RootHit &hit) {
+                    return hit.surface == slides_->lead(r);
+                }))
+                task.slide_exit_side = slides_->side_left_for(t_, x_, r);
+            taken_[static_cast<std::size_t>(r)] = true;
+            tasks_.push_back(task);
+        }
+        for (const int r : off)
+            end_slide(r);
+    }
+
+    void end_slide(int r) {
+        if (slides_ == nullptr || !slides_->on(r))
+            return;
+        slides_->end(r);
+        integ_.parameters_changed();
+        out_.rhs = out_.roots = true;
     }
 
     // A surface the integrator stopped at, unless a flip has moved its residual since.
@@ -208,6 +251,7 @@ class RootSettler {
     // A surface taken that another's flip has moved off its boundary.
     void give_back(int r) {
         taken_[static_cast<std::size_t>(r)] = false;
+        end_slide(r);
         tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(),
                                     [&](const SurfaceTask &task) { return task.surface == r; }),
                      tasks_.end());
@@ -280,6 +324,12 @@ class RootSettler {
                               info_ != nullptr ? &info_->surfaces : nullptr);
         out_.roots = out_.roots || got.any;
         out_.rhs = out_.rhs || got.rhs;
+        // A slide takes every surface that is the same one with it.
+        for (std::size_t r = 0; slides_ != nullptr && r < n_roots_; ++r)
+            if (!taken_[r] && slides_->on(static_cast<int>(r))) {
+                taken_[r] = true;
+                u_read_[r] = u_now_[r];
+            }
         if (got.has_limit) {
             out_.limit = std::move(got.limit);
             out_.has_limit = true;
@@ -305,6 +355,7 @@ class RootSettler {
 
     Integrator &integ_;
     Host &host_;
+    Slides *const slides_; // null in a run that follows none
     const HeldPlan &plan_;
     const double t_;
     const double *x_;
@@ -314,6 +365,7 @@ class RootSettler {
     std::vector<double> u_now_;  // each surface's residual now
     std::vector<double> u_read_; // and where its side was last read
     std::vector<bool> taken_;    // the surfaces in `tasks_`, or classified already
+    const bool flipped_before_;  // scheduled flips were made before this
     std::vector<SurfaceTask> tasks_;
     std::map<int, AsFound> as_found_;
     std::set<int> set_directly_;

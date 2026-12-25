@@ -58,6 +58,7 @@
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
 #include "held_columns_host.hpp"
 #include "held_engine.hpp"
+#include "held_slides.hpp"
 #include "integrator.hpp"
 #include "value_difference.hpp"
 
@@ -3479,6 +3480,10 @@ static int cvode_codegen_rhs(sunrealtype t, N_Vector y, N_Vector ydot, void *use
     return rc;
 }
 
+RhsBody rhs_body_of(const CvodeUserData &data) {
+    return data.codegen_fn != nullptr ? cvode_codegen_rhs_body : cvode_rhs_body;
+}
+
 // ─── A held slide's two sides (StateSwitchHold::HeldSlide) ───────────────────
 
 // dg/dt on the two sides of the surface of slide `s` at (t, x): on the side
@@ -3531,6 +3536,9 @@ static int held_slide_flows(CvodeUserData *data, const StateSwitchHold::HeldSlid
 static int held_slide_rhs(sunrealtype t, N_Vector y, N_Vector ydot, void *user_data,
                           int (*body)(sunrealtype, N_Vector, N_Vector, void *)) {
     auto *data = static_cast<CvodeUserData *>(user_data);
+    if (data->held_slides != nullptr && data->held_slides->any()) {
+        return data->held_slides->rhs(static_cast<double>(t), y, ydot, body); // the held engine's
+    }
     const StateSwitchHold *hold = data->state_switch_hold;
     if (hold == nullptr || hold->slides.empty()) {
         return body(t, y, ydot, user_data);
@@ -5387,6 +5395,7 @@ void CvodeSimulator::Impl::setup_linsol_and_jac(void *cvode_mem, SUNContext ctx,
                 "which finite-differences the full matrix directly.");
         }
         flag = CVodeSetJacFn(cvode_mem, jac_fn);
+        user_data.jac_fn = jac_fn;
         if (flag != CV_SUCCESS) {
             throw std::runtime_error("CVodeSetJacFn failed");
         }
@@ -5406,6 +5415,7 @@ void CvodeSimulator::Impl::setup_linsol_and_jac(void *cvode_mem, SUNContext ctx,
                          user_data.codegen_jac_fn ? "compiled (bngsim_codegen_jac)"
                                                   : "interpreted (cvode_analytical_dense_jac)");
         flag = CVodeSetJacFn(cvode_mem, dense_jac);
+        user_data.jac_fn = dense_jac;
         if (flag != CV_SUCCESS) {
             throw std::runtime_error("CVodeSetJacFn (dense) failed");
         }

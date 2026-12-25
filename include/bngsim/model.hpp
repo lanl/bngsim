@@ -106,6 +106,10 @@ class NetworkModel {
     // re-derives the derived parameters, which may read them; nothing else
     // moves. Empty on a model that is no held copy.
     void set_branch_values(const std::vector<double> &values);
+
+    // Sets branch slot `slot` alone, and no derived parameter: for one a derived parameter does
+    // not read, as none reads a switch on the state.
+    void set_branch_value(int slot, double value);
     std::vector<double> branch_values() const;
     // The index of each branch slot's parameter, in HeldSpec::branches order.
     const std::vector<int> &branch_parameters() const;

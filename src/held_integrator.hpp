@@ -95,6 +95,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         std::vector<double> s;
     };
 
+    void flows_with_scale_as_set(double t, const double *x, double *f, double *f_scale,
+                                 std::size_t *f_terms);
+
     AdvanceResult advance_with_columns(double tout, double stop);
     void take_frame_stop(double at);
     AdvanceResult step_toward(double tout, double stop) {

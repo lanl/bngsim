@@ -3,6 +3,7 @@
 #include "held_integrator.hpp"
 
 #include "held_engine.hpp"
+#include "held_slides.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,7 +50,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, do
                                                    const double *s, double *fs) {
     if (columns_)
         impl_.restore_nominal_params(columns_->sens());
-    impl_.model.compute_derivs(t, x, f);
+    if (roots_ != nullptr && roots_->sliding())
+        roots_->slides->flows(t, x, f);
+    else
+        impl_.model.compute_derivs(t, x, f);
     return columns_ && s != nullptr && fs != nullptr && columns_->flows(t, x, f, s, fs);
 }
 
@@ -58,6 +62,22 @@ void CvodeSimulator::Impl::CvodesIntegrator::flows_with_scale(double t, const do
                                                               std::size_t *f_terms) {
     if (columns_)
         impl_.restore_nominal_params(columns_->sens());
+    if (roots_ == nullptr || !roots_->sliding()) {
+        flows_with_scale_as_set(t, x, f, f_scale, f_terms);
+        return;
+    }
+    roots_->slides->flows_with_scale(
+        t, x,
+        [&](double *f_here, double *scale_here, std::size_t *terms_here) {
+            flows_with_scale_as_set(t, x, f_here, scale_here, terms_here);
+        },
+        f, f_scale, f_terms);
+}
+
+// On the branches the model's slots hold.
+void CvodeSimulator::Impl::CvodesIntegrator::flows_with_scale_as_set(double t, const double *x,
+                                                                     double *f, double *f_scale,
+                                                                     std::size_t *f_terms) {
     if (impl_.model.uses_rateof())
         impl_.model.refresh_rateof_derivs(t, x);
     impl_.model.compute_flux_split(t, x, nullptr, f, f_scale);
@@ -118,6 +138,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_restart_limit(double t, const d
 // CVODES restarted at `t` on the state, and the columns, as they stand.
 void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t) {
     CVodeClearStopTime(solver_.mem);
+    if (roots_ != nullptr && roots_->slides != nullptr)
+        roots_->slides->set_up_solver();
     const int flag = impl_.reinit_cvode(solver_.mem, t, solver_.y);
     if (flag != CV_SUCCESS)
         throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +

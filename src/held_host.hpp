@@ -157,9 +157,8 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     }
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override;
-    [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override {
-        held_throw_slide(t, slots);
-    }
+    held::Slides *slides() override;
+    [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override;
     [[noreturn]] void refuse_branch_not_unique(double t, const std::vector<int> &slots) override {
         held_throw_branch_not_unique(t, slots);
     }

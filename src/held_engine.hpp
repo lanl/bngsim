@@ -43,6 +43,10 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
 
+// G8 (#2057): how far a step may leave a surface slid along, as a part of the tolerance on its
+// residual, before the state is put back on it.
+inline constexpr double kHeldSlideBand = 1e-3;
+
 // G7, D15: order-tie band multiplier on a state crossing's location
 // uncertainty σ_t = tol_g / |ġ⁻|. When a state crossing falls within
 // kHeldOrderBand·σ_t of a scheduled instant or another coupled state crossing,
@@ -168,6 +172,40 @@ class ColumnsHost {
     virtual double eval_event_priority(double t, const std::vector<double> &x, int event_idx) = 0;
 };
 
+// The surfaces a plain run slides along (contract G8): where the flows on both sides of a switch's
+// surface point into it, the state stays on it and moves on the blend of the two that keeps it
+// there. While it slides, the integrator's flows are the blend, and the surface's slots hold what
+// the condition as written gives on the surface.
+class Slides {
+  public:
+    virtual ~Slides() = default;
+
+    virtual bool any() const = 0;
+    virtual bool on(int surface) const = 0;
+    // Where the residual of a surface slid along stands.
+    virtual double boundary(int surface) const = 0;
+
+    // Slides along `surface` from (t, x), and along every other that is the same surface there.
+    // `as_written` gets the values their slots are to take. False where the run cannot.
+    virtual bool begin(double t, const double *x, int surface, double boundary,
+                       std::vector<HeldFlip> &as_written) = 0;
+    // Slides along `surface`, and those with it, no more.
+    virtual void end(int surface) = 0;
+
+    // Whether the state at (t, x) is on `surface`, which it slides along, to within the tolerance.
+    virtual bool within_tolerance(double t, const double *x, int surface) = 0;
+    // The surface whose root is the end of the slide along `surface`.
+    virtual int lead(int surface) const = 0;
+    // Where that slide has come to its end at (t, x): the side of `surface` whose flow has stopped
+    // pointing into it. 0 where neither has.
+    virtual int side_left_for(double t, const double *x, int surface) = 0;
+    // Whether the slides the run is on hold the state at (t, x), all of them together.
+    virtual bool holds(double t, const double *x) = 0;
+    // Whether two surfaces are one at (t, x), and whether their residuals rise together (`way` 1)
+    // or not (-1).
+    virtual bool same_surface(double t, const double *x, int surface, int other, int &way) = 0;
+};
+
 // What the loop asks of the run beyond the integrator: the model's slots,
 // rooted surfaces, rows, and refusals.
 class Host {
@@ -264,7 +302,10 @@ class Host {
     virtual void check_rest(double t, double t_prev, double t_end, const double *x,
                             bool from_root) = 0;
 
-    // Refuses a crossing whose G9 classification is a slide (until #2057).
+    // The surfaces the run slides along; null in a run that does not follow one.
+    virtual Slides *slides() { return nullptr; }
+
+    // Refuses a crossing whose G9 classification is a slide, where the run does not follow it.
     [[noreturn]] virtual void refuse_slide(double t, const std::vector<int> &slots) = 0;
 
     // Refuses switches located together whose joint G9 classification has more

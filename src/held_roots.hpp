@@ -72,6 +72,10 @@ struct HeldRootRuntime {
     const std::vector<bool> *trigger_was_true = nullptr;
     double start_hold_end = 0.0;
     void *cvode_mem = nullptr;
+    // The surfaces the run slides along (issue #2057); null in a run that follows none.
+    HeldSlides *slides = nullptr;
+
+    bool sliding() const;
 
     void sync_directions() const {
         if (cvode_mem == nullptr || n_cvode_roots <= 0)
@@ -144,7 +148,10 @@ struct HeldRootRuntime {
         }
         refresh(model, t, x);
         read_all(model, t, gout);
+        if (sliding())
+            read_slides(t, x, gout);
     }
+    void read_slides(double t, const double *x, double *gout) const;
 
     // The same from `x` good only for `read_species`. Not where `reads.full`.
     void eval_all_from_read_species(NetworkModel &model, double t, const double *x,
@@ -196,6 +203,8 @@ struct HeldRootRuntime {
         }
     }
 
+    bool slid_along(int surface) const;
+
     // Whether CVODES root slot `j` holding value `g_val` is strictly on the
     // wrong side of the currently held branch slots (or event trigger baseline),
     // used to detect a parked switch or parked-at-0 event leaving g == 0.
@@ -224,6 +233,8 @@ struct HeldRootRuntime {
         decode_cvode_slot(j, r, boundary);
         if (r < 0)
             return false;
+        if (slid_along(r))
+            return g_val < 0.0; // its slide has ended (HeldSlides::root_functions)
         const HeldRoot &root = plan->roots[static_cast<std::size_t>(r)];
         if (root.surface_kind != HeldSurfaceKind::Zero) {
             // For cell-bounded roots, g_lo = u - lo and g_hi = hi - u are >= 0 inside the cell.
@@ -297,7 +308,7 @@ struct HeldRootRuntime {
         int r = -1;
         int boundary = 0;
         decode_cvode_slot(j, r, boundary);
-        if (r < 0)
+        if (r < 0 || slid_along(r))
             return false;
         const HeldRoot &root = plan->roots[static_cast<std::size_t>(r)];
         if (root.surface_kind != HeldSurfaceKind::Zero)
@@ -422,6 +433,7 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,
                      double t_end, const double *x, bool from_root);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
+[[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots);
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots);
 // The solver's tolerance band on a residual whose partials in the state are `gx`.
 double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,

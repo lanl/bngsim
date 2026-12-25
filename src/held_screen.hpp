@@ -19,6 +19,7 @@ struct HeldSolver {
     void *mem;
     SUNContext ctx;
     N_Vector y;
+    SUNLinearSolver ls;
     CvodeUserData &data;
     // What a compiled right-hand side reads the parameters from.
     std::vector<double> &codegen_param_buf;

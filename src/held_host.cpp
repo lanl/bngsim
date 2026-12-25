@@ -2,6 +2,8 @@
 
 #include "held_host.hpp"
 
+#include "held_slides.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -13,7 +15,13 @@ namespace bngsim {
 // ─── The output rows ────────────────────────────────────────────────────────
 
 void CvodeSimulator::Impl::HeldPlainRows::record(int i, double t, const double * /*s*/) {
-    const double *fvals = rows_.outputs(t, row_.data());
+    const auto outputs = [&] { return rows_.outputs(t, row_.data()); };
+    HeldSlides *slides = w_.user_data.held_slides;
+    const double *fvals =
+        slides != nullptr && slides->any()
+            ? slides->outputs(t, row_.data(), static_cast<std::size_t>(impl_.model.n_functions()),
+                              outputs)
+            : outputs();
     if (i > 0)
         impl_.note_roundoff_row(w_.cvode_mem, i, t);
     rows_.record(i, t, row_.data(), fvals, i > 0);
@@ -116,6 +124,16 @@ void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double 
     restore_nominal();
     held_check_rest(model_, roots_, branches_, rest_arrived_, solver_.rtol, solver_.atol,
                     solver_.atol_v, t, t_prev, t_end, x, from_root);
+}
+
+held::Slides *CvodeSimulator::Impl::HeldHost::slides() {
+    return roots_ != nullptr ? roots_->slides : nullptr;
+}
+
+void CvodeSimulator::Impl::HeldHost::refuse_slide(double t, const std::vector<int> &slots) {
+    if (columns_ != nullptr)
+        held_refuse_columns_on_a_slide(t, slots);
+    held_throw_slide(t, slots);
 }
 
 // ─── Events ─────────────────────────────────────────────────────────────────
