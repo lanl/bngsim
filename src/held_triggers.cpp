@@ -25,6 +25,7 @@ Triggers::Triggers(EventModel &model, const HeldPlan &plan, const SolverSteps &s
     changed_at_.assign(n, never);
     fell_in_batch_at_.assign(n, never);
     true_before_another_at_.assign(n, never);
+    false_before_write_.assign(n, 0);
     moves_schedule_.assign(n, false);
     is_scheduled_.assign(n, false);
     start_hold_.assign(n, 0);
@@ -111,10 +112,25 @@ void Triggers::rise_in_the_instant(int ei, double t, bool strict) {
     }
 }
 
-void Triggers::note_true_before(int fired, double t) {
-    for (int ei = 0; ei < m_.n_events; ++ei)
-        if (ei != fired && moves_trigger(fired, ei) && read(ei, t))
+void Triggers::note_before_write(int fired, double t) {
+    std::fill(false_before_write_.begin(), false_before_write_.end(), 0);
+    if (!moves_schedule(fired))
+        return;
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        if (!moves_trigger(fired, ei))
+            continue;
+        if (!read(ei, t))
+            false_before_write_[static_cast<std::size_t>(ei)] = 1;
+        else if (ei != fired)
             true_before_another_at_[static_cast<std::size_t>(ei)] = t;
+    }
+}
+
+std::vector<char> Triggers::those_off_their_value() {
+    std::vector<char> off(holds_.size(), 0);
+    for (int ei = 0; ei < m_.n_events; ++ei)
+        off[static_cast<std::size_t>(ei)] = scheduled(ei) && m_.trigger(ei) != holds(ei);
+    return off;
 }
 
 bool Triggers::read_just_past(int ei, double t, const double *x) {

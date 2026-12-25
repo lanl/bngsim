@@ -10,9 +10,12 @@
 
 namespace bngsim::held {
 
-void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossing) {
-    if (rates_at_crossing.size() == rate_at_crossing_.size())
-        rate_at_crossing_ = rates_at_crossing;
+void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossing,
+                        const std::vector<char> &off_their_value) {
+    if (rates_at_crossing.size() != rate_at_crossing_.size())
+        return;
+    rate_at_crossing_ = rates_at_crossing;
+    off_their_value_ = off_their_value;
 }
 
 std::vector<int> Triggers::start(double t0, const double *x,
@@ -43,6 +46,8 @@ std::vector<int> Triggers::start(double t0, const double *x,
 bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) {
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
+    if (!off_their_value_.empty() && off_their_value_[static_cast<std::size_t>(ei)] == 0)
+        return m_.trigger(ei);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }
 

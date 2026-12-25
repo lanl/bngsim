@@ -430,7 +430,7 @@ void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
-    triggers_.note_true_before(ei, t_);
+    triggers_.note_before_write(ei, t_);
     std::vector<double> x_before;
     std::vector<double> b_before;
     if (at_.records != nullptr) {
@@ -526,7 +526,7 @@ bool Firing::reads_after(int ei, int fired) {
     // are the schedule's elsewhere.
     if (reads_what_was_written(ei) ||
         (stop_of_[ui] == nullptr && triggers_.moves_trigger(fired, ei)))
-        return triggers_.read_scheduled(ei, t_, x_, was);
+        return triggers_.read_after_write(ei, t_, x_, was);
     return was;
 }
 
