@@ -273,7 +273,7 @@ int HeldSlides::side_left_for(double t, const double *x, int surface) {
 
 bool HeldSlides::holds(double t, const double *x) {
     read_flows(t, x);
-    constexpr double edge = 1e-12;
+    static constexpr double edge = 1e-12; // static: MSVC would have the lambda capture it
     return weigh(t, x) &&
            std::all_of(weights_.begin(), weights_.end(),
                        [](double w) { return w > edge && w < 1.0 - edge; }) &&
