@@ -133,6 +133,11 @@ void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double 
                     solver_.atol_v, t, t_prev, t_end, x, from_root);
 }
 
+bool CvodeSimulator::Impl::HeldHost::same_surface(double t, const double *x, int r, int other,
+                                                  int &way) {
+    return held_same_surface(model_, *roots_, t, x, r, other, way);
+}
+
 held::Slides *CvodeSimulator::Impl::HeldHost::slides() {
     return roots_ != nullptr ? roots_->slides : nullptr;
 }

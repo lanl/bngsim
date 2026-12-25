@@ -21,8 +21,7 @@ void CrossingGuard::stopped_at(double t, const std::vector<RootHit> &hits) {
         const double gap = t - c.t;
         if (++c.count > 1) {
             c.shrinks_by = gap / c.gap; // 0 at the second, whose gap is the first
-            c.shrinking =
-                c.count > 2 && c.shrinks_by <= kHeldClosingRatio ? c.shrinking + 1 : 0;
+            c.shrinking = c.count > 2 && c.shrinks_by <= kHeldClosingRatio ? c.shrinking + 1 : 0;
             const bool close = too_close(hit.surface, t, gap);
             c.widest = close ? std::max(c.close > 0 ? c.widest : 0.0, gap) : 0.0;
             c.close = close ? c.close + 1 : 0;
@@ -31,6 +30,7 @@ void CrossingGuard::stopped_at(double t, const std::vector<RootHit> &hits) {
         c.t = t;
         if (c.close < kHeldChatterCrossings)
             continue;
+        integ_.refuse_unresolved_start(); // the columns hold the run where it is (#2377)
         std::ostringstream why;
         why << "the last " << c.close << " each within " << std::setprecision(3) << c.widest
             << " of the one before, closer together than the run can tell apart";
@@ -83,8 +83,9 @@ void CrossingGuard::refuse(int r, double t, const std::string &why) const {
     const long count = of_[static_cast<std::size_t>(r)].count;
     const int slot = plan_.roots[static_cast<std::size_t>(r)].slots.front().slot;
     std::ostringstream msg;
-    msg << std::setprecision(17) << "By t = " << t << " the run has crossed the surface of branch slot "
-        << slot << " " << count << " times, " << why
+    msg << std::setprecision(17) << "By t = " << t
+        << " the run has crossed the surface of branch slot " << slot << " " << count << " times, "
+        << why
         << ". The switch chatters, or infinitely many of its crossings come before some instant, "
            "and no run gets past that by taking them one by one. bngsim refuses rather than pick "
            "a side.";

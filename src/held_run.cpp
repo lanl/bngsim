@@ -179,16 +179,9 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
                                     w.rtol,      w.atol,  w.atol_vec,  ns};
     watch_poles(pole_watch, pole_watch_off);
 
-    const HeldSolver solver{w.cvode_mem,
-                            w.ctx,
-                            w.y,
-                            w.LS,
-                            w.user_data,
-                            w.codegen_param_buf,
-                            w.rtol,
-                            w.atol,
-                            w.atol_vec,
-                            std::max(1, w.max_steps)};
+    const HeldSolver solver{
+        w.cvode_mem,         w.ctx,  w.y,    w.LS,       w.user_data,
+        w.codegen_param_buf, w.rtol, w.atol, w.atol_vec, std::max(1, w.max_steps)};
     HeldPlainRows held_rows(*this, w, rows);
     HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, held_rows);
     parts.run(t_out);
@@ -577,16 +570,9 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
 
     refuse_held_columns_ahead(sens, plan, times.t_start, y.data(), user_data);
 
-    const HeldSolver solver{cvode_mem,
-                            ctx,
-                            y,
-                            LS_guard,
-                            user_data,
-                            codegen_param_buf,
-                            rtol_run,
-                            atol_run,
-                            atol_v,
-                            std::max(1, max_steps_run)};
+    const HeldSolver solver{
+        cvode_mem,         ctx,      y,        LS_guard, user_data,
+        codegen_param_buf, rtol_run, atol_run, atol_v,   std::max(1, max_steps_run)};
     HeldColumnRows rows(*this, solver, sens, result, outputs);
     HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, rows, &sens,
                        std::move(columns));

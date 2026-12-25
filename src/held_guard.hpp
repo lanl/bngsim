@@ -35,13 +35,13 @@ class CrossingGuard {
 
   private:
     struct Crossings {
-        double t = std::numeric_limits<double>::quiet_NaN(); // the last
+        double t = std::numeric_limits<double>::quiet_NaN();  // the last
         double gap = std::numeric_limits<double>::infinity(); // from the one before it
-        double shrinks_by = 1.0; // the last gap over the one before
+        double shrinks_by = 1.0;                              // the last gap over the one before
         long count = 0;
-        int close = 0;     // how many gaps in a row were too short to tell the two ends apart
+        int close = 0;       // how many gaps in a row were too short to tell the two ends apart
         double widest = 0.0; // of those
-        int shrinking = 0; // how many in a row were a fraction of the one before
+        int shrinking = 0;   // how many in a row were a fraction of the one before
     };
 
     bool too_close(int r, double t, double gap) const;

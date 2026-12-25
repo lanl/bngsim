@@ -1,0 +1,434 @@
+"""Slides in the held engine (issue #2057, contract G8).
+
+Where the flows on both sides of a switch's surface point into it, the state can
+leave to neither. It stays on the surface and moves on the mix of the two flows
+that keeps it there (Filippov's rule), and whatever reads the switch reads each
+side's share of that mix. Every model here has an answer in closed form, worked
+out in its test.
+"""
+
+from __future__ import annotations
+
+import math
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim import NotSupportedError, SensitivityRefusedDuringRunError, SimulationError
+
+TIGHT = {"rtol": 1e-9, "atol": 1e-11}
+
+
+def _model(text: str) -> bngsim.Model:
+    return bngsim.Model.from_antimony_string(text)
+
+
+def _sim(model: bngsim.Model, **kw) -> bngsim.Simulator:
+    return bngsim.Simulator(model, method="ode", switches="held", **kw)
+
+
+def _run(text: str, t_end: float, n: int = 41, tol: dict | None = None, **kw):
+    return _sim(_model(text), **kw).run(t_span=(0.0, t_end), n_points=n, **(tol or TIGHT))
+
+
+#: X rises at 2 below 1 and falls at 1 above it, so it slides from t = 0.5 on,
+#: a third of the time below. Y grows at 1 while the condition holds.
+PLAIN = """
+species X, Y; X = 0; Y = 0; th = 1; up = 2; dn = 1
+J0: -> X; piecewise(up, X < th, -dn)
+J1: -> Y; piecewise(1, X < th, 0)
+"""
+
+
+def _plain_y(t, up=2.0, dn=1.0):
+    t_on = 1.0 / up
+    return np.where(t < t_on, t, t_on + dn / (up + dn) * (t - t_on))
+
+
+# ── One surface ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-9, 1e-12])
+@pytest.mark.parametrize(
+    "how",
+    [
+        {},
+        {"codegen": True},
+        {"jacobian": "fd"},
+        {"force_sparse_linear_solver": True},
+        {"jacobian": "fd", "force_sparse_linear_solver": True},
+        {"codegen": True, "force_sparse_linear_solver": True},
+    ],
+    ids=["dense", "compiled", "fd", "sparse", "fd-sparse", "compiled-sparse"],
+)
+def test_a_slide_moves_on_each_sides_share(how, rtol):
+    r = _run(PLAIN, 10.0, tol={"rtol": rtol, "atol": rtol / 100}, **how)
+    t = np.asarray(r.time)
+    np.testing.assert_allclose(r.species["X"], np.minimum(2.0 * t, 1.0), rtol=100 * rtol)
+    np.testing.assert_allclose(r.species["Y"], _plain_y(t), rtol=100 * rtol, atol=rtol)
+    # A run that crosses to and fro takes thousands.
+    assert r.solver_stats["n_steps"] < 100
+
+
+def test_a_slide_in_a_net_file_is_followed_too(tmp_path):
+    path = tmp_path / "slide.net"
+    path.write_text(
+        "begin parameters\n 1 th 1\n 2 up 2\n 3 dn 1\nend parameters\n"
+        "begin functions\n 1 fx() if(Xo<th,up,-dn)\n 2 fy() if(Xo>=th,0,1)\nend functions\n"
+        "begin species\n 1 X() 0\n 2 Y() 0\nend species\n"
+        "begin reactions\n 1 0 1 fx\n 2 0 2 fy\nend reactions\n"
+        "begin groups\n 1 Xo 1\nend groups\n"
+    )
+    r = _sim(bngsim.Model.from_net(str(path))).run(t_span=(0, 10), n_points=41, **TIGHT)
+    np.testing.assert_allclose(
+        np.asarray(r.species)[:, 1], _plain_y(np.asarray(r.time)), rtol=1e-8
+    )
+
+
+def test_a_state_that_starts_on_the_surface_slides_from_the_start():
+    r = _run(PLAIN.replace("X = 0;", "X = 1;"), 3.0)
+    np.testing.assert_allclose(r.species["X"], 1.0, rtol=1e-12)
+    np.testing.assert_allclose(r.species["Y"], np.asarray(r.time) / 3.0, rtol=1e-9, atol=1e-12)
+
+
+def test_a_function_that_reads_the_switch_reads_its_share():
+    text = PLAIN + "share := piecewise(1, X < th, 0)\nmoved := 3*share + X\n"
+    r = _run(text, 4.0)
+    t = np.asarray(r.time)
+    on = t > 0.5
+    share = np.asarray(r.expressions["share"])
+    np.testing.assert_allclose(share[on], 1.0 / 3.0, rtol=1e-9)
+    np.testing.assert_allclose(share[t < 0.5], 1.0, rtol=0)
+    np.testing.assert_allclose(np.asarray(r.expressions["moved"])[on], 2.0, rtol=1e-9)
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-9, 1e-12])
+def test_a_slide_ends_where_the_flow_above_turns_away(rtol):
+    """Above, X' = t - 1, which points into the surface until t = 1. Below, X' =
+    2, so the share below is 1 - 2/(3 - t), and Y(1) = 1 - 2·ln(1.25). From
+    there X = 1 + (t - 1)²/2: it leaves the surface with no speed at all, which
+    is not coming to rest on it."""
+    r = _run(
+        "species X, Y; X = 0; Y = 0\n"
+        "J0: -> X; piecewise(2, X < 1, time - 1)\n"
+        "J1: -> Y; piecewise(1, X < 1, 0)\n",
+        4.0,
+        tol={"rtol": rtol, "atol": rtol / 100},
+    )
+    t = np.asarray(r.time)
+    x = np.where(t < 0.5, 2 * t, np.where(t < 1.0, 1.0, 1.0 + 0.5 * (t - 1.0) ** 2))
+    y = np.where(
+        t < 0.5,
+        t,
+        np.where(
+            t < 1.0, t - 2.0 * np.log(2.5 / (3.0 - np.minimum(t, 1.0))), 1 - 2 * math.log(1.25)
+        ),
+    )
+    np.testing.assert_allclose(r.species["X"], x, rtol=300 * rtol)
+    np.testing.assert_allclose(r.species["Y"], y, rtol=300 * rtol, atol=rtol)
+
+
+def test_a_slide_ends_where_the_flow_below_turns_away():
+    """Below, X' = 2 - 2t, which turns at t = 1; above, X' = -1. X starts at 0.5
+    and comes to 1 at 1 - sqrt(0.5). From t = 1 on, X = 1 - (t - 1)²."""
+    r = _run(
+        "species X, Y; X = 0.5; Y = 0\n"
+        "J0: -> X; piecewise(2 - 2*time, X < 1, -1)\n"
+        "J1: -> Y; piecewise(0, X < 1, 1)\n",
+        3.0,
+        n=31,
+    )
+    t = np.asarray(r.time)
+    t_on = 1.0 - math.sqrt(0.5)
+    x = np.where(t < t_on, 0.5 + 2 * t - t**2, np.where(t < 1.0, 1.0, 1.0 - (t - 1.0) ** 2))
+    np.testing.assert_allclose(r.species["X"], x, rtol=1e-7, atol=1e-7)
+    # The share above is (2 - 2t)/(3 - 2t) = 1 - 1/(3 - 2t).
+    y1 = (1.0 - t_on) - 0.5 * math.log(3.0 - 2.0 * t_on)
+    assert float(r.species["Y"][-1]) == pytest.approx(y1, rel=1e-6)
+
+
+def test_a_surface_that_moves_with_time_carries_the_state_along():
+    """X < 1 + t/2, and X' = 2 or -1: on the surface X' = 1/2, half of each."""
+    r = _run(
+        "species X, Y; X = 0; Y = 0\n"
+        "J0: -> X; piecewise(2, X < 1 + 0.5*time, -1)\n"
+        "J1: -> Y; piecewise(1, X < 1 + 0.5*time, 0)\n",
+        6.0,
+    )
+    t = np.asarray(r.time)
+    t_on = 1.0 / 1.5
+    np.testing.assert_allclose(r.species["X"], np.minimum(2 * t, 1 + 0.5 * t), rtol=1e-8)
+    np.testing.assert_allclose(
+        r.species["Y"], np.where(t < t_on, t, t_on + 0.5 * (t - t_on)), rtol=1e-8, atol=1e-11
+    )
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+def test_a_curved_surface_is_followed_and_not_chattered_along(rtol):
+    """X·Z < 1 as Z decays: the state moves along the curve X = 1/Z = exp(t/10),
+    and the share below, w, has 4w - 2 = X/10 (#2021's kind)."""
+    r = _run(
+        "species X, Y, Z; X = 0; Y = 0; Z = 1\n"
+        "J0: -> X; piecewise(2, X*Z < 1, -2)\n"
+        "J1: -> Y; piecewise(1, X*Z < 1, 0)\n"
+        "J2: Z -> ; 0.1*Z\n",
+        20.0,
+        tol={"rtol": rtol, "atol": rtol / 100},
+    )
+    t = np.asarray(r.time)
+    x, y, z = (np.asarray(r.species[k]) for k in "XYZ")
+    np.testing.assert_allclose((x * z)[t > 1], 1.0, rtol=10 * rtol)
+    np.testing.assert_allclose(z, np.exp(-0.1 * t), rtol=300 * rtol)
+    from scipy.optimize import brentq
+
+    t_on = brentq(lambda s: 2 * s * math.exp(-0.1 * s) - 1.0, 0.0, 1.0, xtol=1e-15)
+    exact = t_on + 0.5 * (t - t_on) + 0.25 * (np.exp(0.1 * t) - math.exp(0.1 * t_on))
+    np.testing.assert_allclose(y[t > 1], exact[t > 1], rtol=300 * rtol)
+    assert r.solver_stats["n_steps"] < 1500
+
+
+def test_what_a_switch_moves_between_two_species_is_kept():
+    """A turns to B below the threshold and back above it: A + B never changes,
+    whatever puts the state back on the surface."""
+    r = _run(
+        "species A, B; A = 0.2; B = 1.8\n"
+        "J0: B -> A; piecewise(2, A*B < 0.9, 0)\n"
+        "J1: A -> B; piecewise(0, A*B < 0.9, 1.5)\n",
+        30.0,
+        tol={"rtol": 1e-6, "atol": 1e-8},
+    )
+    a, b = np.asarray(r.species["A"]), np.asarray(r.species["B"])
+    np.testing.assert_allclose(a + b, 2.0, rtol=1e-13)
+    np.testing.assert_allclose((a * b)[-20:], 0.9, rtol=1e-6)
+
+
+@pytest.mark.parametrize("above", [-0.5, -0.25], ids=["cancels", "does-not"])
+@pytest.mark.parametrize("second", ["2*X < 2", "X >= 1", "3 - 3*X > 0", "X < 1"])
+def test_one_surface_written_twice_is_one_slide(second, above):
+    """Two terms of the rate read the surface, one of them written another way,
+    and the two turn together. With one on each side the flow would be ``above +
+    0.5``: at -0.5 it is zero, and would hold the state on the surface with Y's
+    rate one side's. No state is above and below one surface at once."""
+    lo, hi = ("0", "1") if ">=" in second else ("1", "0")
+    r = _run(
+        "species X, Y; X = 0; Y = 0\n"
+        f"J0: -> X; piecewise(1, X < 1, {above})\n"
+        f"J1: -> X; piecewise({lo}, {second}, {hi}) - 0.5\n"
+        f"J2: -> Y; piecewise({lo}, {second}, {hi})\n",
+        5.0,
+    )
+    t = np.asarray(r.time)
+    t_on = 1.0 / 1.5
+    share = (0.5 - above) / (2.0 - above)
+    y = np.where(t < t_on, t, t_on + share * (t - t_on))
+    np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
+
+
+@pytest.mark.parametrize("on", ["X < 1", "X <= 1"])
+def test_two_conditions_on_one_surface_read_it_as_written(on):
+    """Up below 1 and down above it. Where neither condition holds at 1 itself, a
+    state there does not move and stays, with Y as it is there. Where one does,
+    its flow carries the state off to the side whose flow brings it back: a slide,
+    half of each."""
+    r = _run(
+        "species X, Y; X = 1; Y = 0\n"
+        f"J0: -> X; piecewise(1, {on}, 0) - piecewise(1, X > 1, 0)\n"
+        f"J1: -> Y; piecewise(1, {on}, 0) + piecewise(3, X > 1, 0)\n",
+        3.0,
+    )
+    np.testing.assert_allclose(r.species["X"], 1.0, rtol=1e-12)
+    rate = 0.0 if on == "X < 1" else 2.0
+    np.testing.assert_allclose(r.species["Y"], rate * np.asarray(r.time), rtol=1e-9)
+
+
+# ── What happens during a slide ─────────────────────────────────────────────
+
+
+def test_an_event_that_takes_the_state_off_the_surface_ends_the_slide():
+    """At t = 2 X is set to 2. It falls at 1 and is back on the surface at t = 3."""
+    r = _run(PLAIN + "E1: at (time >= 2): X = 2\n", 5.0, n=51)
+    t = np.asarray(r.time)
+    x = np.where(t < 0.5, 2 * t, np.where((t >= 2) & (t < 3), 4.0 - t, 1.0))
+    y = np.where(t < 2, _plain_y(t), np.where(t < 3, 1.0, 1.0 + (t - 3.0) / 3.0))
+    np.testing.assert_allclose(r.species["X"], x, rtol=1e-8)
+    np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
+
+
+def test_an_event_that_turns_a_flow_away_ends_the_slide():
+    """From t = 2 on both flows go down."""
+    text = PLAIN.replace("up = 2;", "up = 2; ").replace("X = 0;", "X = 0; var_up = 2;", 1)
+    text = text.replace("piecewise(up,", "piecewise(var_up,") + "E1: at (time >= 2): var_up = -3\n"
+    r = _run(text, 4.0)
+    t = np.asarray(r.time)
+    np.testing.assert_allclose(
+        r.species["X"], np.where(t < 2, np.minimum(2 * t, 1.0), 1.0 - 3.0 * (t - 2.0)), atol=1e-8
+    )
+    y = np.where(t < 2, _plain_y(t), 1.0 + (t - 2.0))
+    np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
+
+
+def test_an_event_that_leaves_the_state_on_the_surface_starts_a_slide():
+    """X falls away from 3 until the event puts it on the threshold."""
+    r = _run(PLAIN.replace("X = 0;", "X = 3;") + "E1: at (time >= 1): X = th\n", 4.0)
+    t = np.asarray(r.time)
+    np.testing.assert_allclose(r.species["X"], np.where(t < 1, 3.0 - t, 1.0), rtol=1e-9)
+    np.testing.assert_allclose(r.species["Y"], np.maximum(t - 1, 0) / 3.0, rtol=1e-8, atol=1e-11)
+
+
+def test_a_time_switch_changes_the_shares_without_leaving_the_surface():
+    """The flow below doubles at t = 2: the share below goes from 1/3 to 1/5."""
+    r = _run(
+        "species X, Y; X = 0; Y = 0\n"
+        "J0: -> X; piecewise(piecewise(2, time < 2, 4), X < 1, -1)\n"
+        "J1: -> Y; piecewise(1, X < 1, 0)\n",
+        5.0,
+    )
+    t = np.asarray(r.time)
+    np.testing.assert_allclose(r.species["X"], np.minimum(2 * t, 1.0), rtol=1e-9)
+    y = np.where(t < 2, _plain_y(t), 1.0 + (t - 2.0) / 5.0)
+    np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
+
+
+def test_a_run_goes_on_from_a_slide_and_a_second_run_is_the_same():
+    """A run that starts where the last one stopped, on the surface, and one from
+    the start again give what one long run gives."""
+    model = _model(PLAIN)
+    sim = _sim(model)
+    whole = sim.run(t_span=(0, 4), n_points=5, **TIGHT)
+    model.reset()
+    sim.run(t_span=(0, 2), n_points=3, **TIGHT)
+    rest = sim.run(t_span=(2, 4), n_points=3, **TIGHT)
+    np.testing.assert_allclose(rest.species["Y"][-1], whole.species["Y"][-1], rtol=1e-9)
+    model.reset()
+    again = sim.run(t_span=(0, 4), n_points=5, **TIGHT)
+    np.testing.assert_array_equal(np.asarray(again.species), np.asarray(whole.species))
+
+
+def test_rows_during_a_slide_move_nothing():
+    few = _run(PLAIN, 4.0, n=2)
+    many = _run(PLAIN, 4.0, n=401)
+    assert few.solver_stats["n_steps"] == many.solver_stats["n_steps"]
+    np.testing.assert_array_equal(np.asarray(few.species)[-1], np.asarray(many.species)[-1])
+
+
+# ── Two surfaces ────────────────────────────────────────────────────────────
+
+#: Each of X1 and X2 slides along its own threshold, a third of the time below
+#: it, and X2's flow reads X1's switch.
+TWO = """
+species X1, X2, Y1, Y2; X1 = 0; X2 = 0; Y1 = 0; Y2 = 0
+J0: -> X1; piecewise(2, X1 < 1, -1)
+J1: -> X2; piecewise(3, X2 < 2, -1) + 0.6*piecewise(1, X1 < 1, -1)
+J2: -> Y1; piecewise(1, X1 < 1, 0)
+J3: -> Y2; piecewise(1, X2 < 2, 0)
+"""
+
+
+@pytest.mark.parametrize("how", [{}, {"codegen": True}, {"force_sparse_linear_solver": True}])
+def test_two_slides_at_once_that_flows_read_apart(how):
+    """X1 slides from t = 0.5, a third below. From there X2's extra rate is 0.6·
+    (1/3 - 2/3) = -0.2. X2 is 1.8 at t = 0.5 and 2 at t = 0.5 + 0.2/2.8. Its share
+    below then has 4w - 1 - 0.2 = 0: w = 0.3."""
+    r = _run(TWO, 6.0, **how)
+    t = np.asarray(r.time)
+    t2 = 0.5 + 0.2 / 2.8
+    np.testing.assert_allclose(
+        r.species["Y1"], np.where(t < 0.5, t, 0.5 + (t - 0.5) / 3.0), rtol=1e-8, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        r.species["Y2"], np.where(t < t2, t, t2 + 0.3 * (t - t2)), rtol=1e-8, atol=1e-11
+    )
+    assert r.solver_stats["n_steps"] < 200
+
+
+JOINT = """
+species X1, X2, Z; X1 = 0; X2 = 0; Z = 0
+J0: -> X1; piecewise(2, X1 < 1, -1)
+J1: -> X2; piecewise(2, X2 < 1, -1)
+"""
+
+
+def test_a_rate_that_reads_two_slides_together_is_refused_by_name():
+    """The slides fix that each condition holds a third of the time, and not how
+    much of it both do: Z's rate has no single value (contract D5)."""
+    with pytest.raises(SimulationError) as err:
+        _run(JOINT + "J2: -> Z; piecewise(1, X1 < 1 && X2 < 1, 0)\n", 3.0)
+    assert err.value.code == "solver.slide_not_unique"
+    text = str(err.value)
+    assert "the rate of species 'Z'" in text and "At t = 0.5 " in text
+    assert "switch 0, compare in" in text and ",," not in text and "slot" not in text
+
+
+def test_a_product_of_two_conditions_is_refused_as_their_conjunction_is():
+    with pytest.raises(SimulationError) as err:
+        _run(
+            JOINT + "J2: -> Z; piecewise(1, X1 < 1, 0)*piecewise(1, X2 < 1, 0)\n",
+            3.0,
+        )
+    assert err.value.code == "solver.slide_not_unique"
+
+
+def test_a_sum_of_terms_that_read_one_condition_each_is_not_refused():
+    r = _run(
+        JOINT + "J2: -> Z; 1e6*piecewise(1, X1 < 1, 0) + 1e-3*piecewise(1, X2 < 1, 0) + 7*X1*X2\n",
+        3.0,
+    )
+    assert np.all(np.isfinite(np.asarray(r.species["Z"])))
+
+
+def test_a_function_no_rate_reads_is_refused_too():
+    """Its value has none either, and a row would have to give one."""
+    with pytest.raises(SimulationError) as err:
+        _run(JOINT + "both := piecewise(1, X1 < 1 && X2 < 1, 0)\n", 3.0)
+    assert err.value.code == "solver.slide_not_unique"
+    assert "function 'both'" in str(err.value)
+
+
+def test_a_joint_rate_is_no_matter_until_both_slide():
+    """X2 never reaches its threshold, so the conjunction reads X1's alone."""
+    r = _run(
+        JOINT.replace("piecewise(2, X2 < 1, -1)", "0.1")
+        + "J2: -> Z; piecewise(1, X1 < 1 && X2 < 1, 0)\n",
+        4.0,
+    )
+    t = np.asarray(r.time)
+    np.testing.assert_allclose(
+        r.species["Z"], np.where(t < 0.5, t, 0.5 + (t - 0.5) / 3.0), rtol=1e-8, atol=1e-11
+    )
+
+
+# ── What is still refused ───────────────────────────────────────────────────
+
+
+def test_columns_are_refused_by_name_once_a_slide_begins():
+    """Their rule is a later phase's (contract D4). The run before the slide has
+    its columns."""
+    model = _model(PLAIN)
+    with pytest.raises(SensitivityRefusedDuringRunError) as err:
+        _sim(model, sensitivity_params=["up"]).run(t_span=(0, 2), n_points=3, **TIGHT)
+    assert err.value.code == "sens.refused_during_run"
+    assert "held on the surface of a state-dependent rate-law switch" in str(err.value)
+    assert "switch 0, compare in" in str(err.value)
+    model.reset()
+    r = _sim(model, sensitivity_params=["up"]).run(t_span=(0, 0.4), n_points=3, **TIGHT)
+    assert np.asarray(r.sensitivities)[-1, 0, 0] == pytest.approx(0.4, rel=1e-8)
+
+
+def test_a_surface_that_moves_with_the_switch_slid_along_is_refused_by_name():
+    """Y's threshold is 1.5 less the value of X's switch. X slides, so where Y's
+    threshold stands has no answer."""
+    with pytest.raises(NotSupportedError) as err:
+        _run(
+            "species X, Y; X = 0; Y = 0\n"
+            "J0: -> X; piecewise(1, X < 1, -1)\n"
+            "J1: -> Y; piecewise(1, piecewise(0, X < 1, 1) + Y < 1.5, -1)\n",
+            3.0,
+        )
+    assert err.value.code == "held.slide"
+    assert "switch 0, compare in" in str(err.value) and "slot" not in str(err.value)
+
+
+def test_a_side_that_has_no_value_on_the_surface_is_refused_as_not_finite():
+    with pytest.raises(SimulationError) as err:
+        _run("species X; X = 1\nJ0: -> X; piecewise(1, X <= 1, ln(X - 1))\n", 3.0)
+    assert err.value.code == "solver.branch_not_finite"

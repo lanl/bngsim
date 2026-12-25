@@ -78,6 +78,57 @@ bool holds_together(const std::vector<double> &m, std::size_t k) {
 
 } // namespace
 
+void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
+                      int surface, double boundary, HeldNormal &out) {
+    held_eval_root_grad(model, &roots, surface, t, x, out.species, out.gx, out.gt);
+    const int id = roots.roots[static_cast<std::size_t>(surface)].residual_id;
+    out.g = model.evaluator().evaluate(id) - boundary;
+}
+
+bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
+                       int surface, int other, int &way) {
+    const HeldRoot &ra = roots.plan->roots[static_cast<std::size_t>(surface)];
+    const HeldRoot &rb = roots.plan->roots[static_cast<std::size_t>(other)];
+    const auto n = static_cast<std::size_t>(model.n_species());
+    if (!ra.grad_complete || !rb.grad_complete)
+        return false;
+    double at_a = 0.0;
+    double at_b = 0.0;
+    if (!held::nearest_surface(ra, held_eval_root(model, &roots, surface, t, x), at_a) ||
+        !held::nearest_surface(rb, held_eval_root(model, &roots, other, t, x), at_b))
+        return false;
+    HeldNormal a;
+    HeldNormal b;
+    held_read_normal(model, roots, t, x, surface, at_a, a);
+    held_read_normal(model, roots, t, x, other, at_b, b);
+    std::vector<double> ga(n, 0.0);
+    std::vector<double> gb(n, 0.0);
+    for (std::size_t k = 0; k < a.species.size(); ++k)
+        ga[static_cast<std::size_t>(a.species[k])] += a.gx[k];
+    for (std::size_t k = 0; k < b.species.size(); ++k)
+        gb[static_cast<std::size_t>(b.species[k])] += b.gx[k];
+    const auto largest = static_cast<std::size_t>(
+        std::max_element(ga.begin(), ga.end(),
+                         [](double u, double v) { return std::fabs(u) < std::fabs(v); }) -
+        ga.begin());
+    if (n == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
+        return false;
+    const double ratio = gb[largest] / ga[largest];
+    const double near = held::kHeldRootTolUlps * kEps;
+    double size = std::fabs(at_b) + std::fabs(ratio * at_a);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!(std::fabs(gb[i] - ratio * ga[i]) <= near * std::fabs(gb[largest])))
+            return false;
+        size += 2.0 * std::fabs(gb[i] * x[i]);
+    }
+    size += (std::fabs(b.gt) + std::fabs(ratio * a.gt)) * std::fabs(t);
+    if (!(std::fabs(b.gt - ratio * a.gt) <= near * (std::fabs(b.gt) + std::fabs(ratio * a.gt))) ||
+        !(std::fabs(b.g - ratio * a.g) <= near * size))
+        return false;
+    way = ratio > 0.0 ? 1 : -1;
+    return true;
+}
+
 HeldSlides::HeldSlides(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
                        const std::vector<double> &branches)
     : model_(model), solver_(solver), roots_(roots), branches_(branches),
@@ -130,56 +181,6 @@ HeldSlides::Member HeldSlides::member(double t, const double *x, int surface, do
     return m;
 }
 
-void HeldSlides::read_normal(double t, const double *x, int surface, double boundary,
-                             Normal &out) const {
-    held_eval_root_grad(model_, &roots_, surface, t, x, out.species, out.gx, out.gt);
-    const int id = roots_.roots[static_cast<std::size_t>(surface)].residual_id;
-    out.g = model_.evaluator().evaluate(id) - boundary;
-}
-
-// Two residuals with the same zeros here: one's partials and its value are a multiple of the
-// other's, to within rounding.
-bool HeldSlides::same_surface(double t, const double *x, int surface, int other, int &way) {
-    if (!root(surface).grad_complete || !root(other).grad_complete)
-        return false;
-    double at_a = 0.0;
-    double at_b = 0.0;
-    if (!held::nearest_surface(root(surface), held_eval_root(model_, &roots_, surface, t, x),
-                               at_a) ||
-        !held::nearest_surface(root(other), held_eval_root(model_, &roots_, other, t, x), at_b))
-        return false;
-    Normal a;
-    Normal b;
-    read_normal(t, x, surface, at_a, a);
-    read_normal(t, x, other, at_b, b);
-    std::vector<double> ga(n_, 0.0);
-    std::vector<double> gb(n_, 0.0);
-    for (std::size_t k = 0; k < a.species.size(); ++k)
-        ga[static_cast<std::size_t>(a.species[k])] += a.gx[k];
-    for (std::size_t k = 0; k < b.species.size(); ++k)
-        gb[static_cast<std::size_t>(b.species[k])] += b.gx[k];
-    const auto largest = static_cast<std::size_t>(
-        std::max_element(ga.begin(), ga.end(),
-                         [](double u, double v) { return std::fabs(u) < std::fabs(v); }) -
-        ga.begin());
-    if (n_ == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
-        return false;
-    const double ratio = gb[largest] / ga[largest];
-    const double near = held::kHeldRootTolUlps * kEps;
-    double size = std::fabs(at_b) + std::fabs(ratio * at_a);
-    for (std::size_t i = 0; i < n_; ++i) {
-        if (!(std::fabs(gb[i] - ratio * ga[i]) <= near * std::fabs(gb[largest])))
-            return false;
-        size += 2.0 * std::fabs(gb[i] * x[i]);
-    }
-    size += (std::fabs(b.gt) + std::fabs(ratio * a.gt)) * std::fabs(t);
-    if (!(std::fabs(b.gt - ratio * a.gt) <= near * (std::fabs(b.gt) + std::fabs(ratio * a.gt))) ||
-        !(std::fabs(b.g - ratio * a.g) <= near * size))
-        return false;
-    way = ratio > 0.0 ? 1 : -1;
-    return true;
-}
-
 // Whether a surface's place moves with a switch of `slide`: no weight stands for that.
 bool HeldSlides::reads_a_slot_of(const Slide &slide) const {
     for (const HeldRoot &r : roots_.plan->roots)
@@ -199,7 +200,7 @@ bool HeldSlides::begin(double t, const double *x, int surface, double boundary,
     for (int r = 0; r < static_cast<int>(roots_.plan->roots.size()); ++r) {
         int way = 1;
         double at = 0.0;
-        if (r == surface || on(r) || !same_surface(t, x, surface, r, way) ||
+        if (r == surface || on(r) || !held_same_surface(model_, roots_, t, x, surface, r, way) ||
             !held::nearest_surface(root(r), held_eval_root(model_, &roots_, r, t, x), at))
             continue;
         slide.push_back(member(t, x, r, at, way));
@@ -225,7 +226,7 @@ void HeldSlides::end(int surface) {
 }
 
 bool HeldSlides::within_tolerance(double t, const double *x, int surface) {
-    Normal at;
+    HeldNormal at;
     read_normal(t, x, surface, boundary(surface), at);
     double size = std::fabs(at.gt * t) + std::fabs(boundary(surface));
     double speed = std::fabs(at.gt);
@@ -705,8 +706,7 @@ int HeldSlides::jacobian(double t, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vec
     matrix_.assign(count, 0.0);
     rc = each_corner(t, x, [&, values = values, count = count](std::size_t c) {
         SUNMatZero(J);
-        const int failed =
-            solver_.data.jac_fn(t, y, f_[c], J, &solver_.data, tmp1, tmp2, tmp3);
+        const int failed = solver_.data.jac_fn(t, y, f_[c], J, &solver_.data, tmp1, tmp2, tmp3);
         if (failed != 0)
             return failed;
         const double weight = weight_of_corner(c);
@@ -737,12 +737,12 @@ void HeldSlides::read_weight_gradients(double t, N_Vector y, SUNMatrix J) {
     for (std::size_t i = 0; i < n_; ++i)
         ahead[i] += h * f[i];
     for (std::size_t i = 0; i < k; ++i) {
-        const Normal &here = normals_[i];
+        const HeldNormal &here = normals_[i];
         std::vector<double> gx(n_, 0.0);
         for (std::size_t s = 0; s < here.species.size(); ++s)
             gx[static_cast<std::size_t>(here.species[s])] += here.gx[s];
         transpose_times(J, gx, moves[i]);
-        Normal then;
+        HeldNormal then;
         read_normal(t + h, ahead.data(), slides_[i].front().surface, slides_[i].front().boundary,
                     then);
         if (h == 0.0 || !held::all_finite(then.gx) || then.species != here.species)
@@ -768,8 +768,7 @@ int HeldSlides::setup_fn(SUNLinearSolver ls, SUNMatrix A) {
     return reinterpret_cast<SolverOps *>(ls->ops)->slides->setup(A);
 }
 
-int HeldSlides::solve_fn(SUNLinearSolver ls, SUNMatrix A, N_Vector x, N_Vector b,
-                         sunrealtype tol) {
+int HeldSlides::solve_fn(SUNLinearSolver ls, SUNMatrix A, N_Vector x, N_Vector b, sunrealtype tol) {
     return reinterpret_cast<SolverOps *>(ls->ops)->slides->solve(A, x, b, tol);
 }
 
@@ -833,12 +832,12 @@ int HeldSlides::project(double t, N_Vector y, N_Vector corr) {
     const double *x = N_VGetArrayPointer(y);
     const bool off = std::any_of(slides_.begin(), slides_.end(), [&](const Slide &slide) {
         const Member &first = slide.front();
-        Normal at;
+        HeldNormal at;
         read_normal(t, x, first.surface, first.boundary, at);
-        return std::fabs(at.g) > held::kHeldSlideBand *
-                                     held_root_tol_g(root(first.surface), solver_.rtol,
-                                                     solver_.atol, solver_.atol_v, x, at.species,
-                                                     at.gx);
+        return std::fabs(at.g) > held::kHeldSlideBand * held_root_tol_g(root(first.surface),
+                                                                        solver_.rtol, solver_.atol,
+                                                                        solver_.atol_v, x,
+                                                                        at.species, at.gx);
     });
     if (!off)
         return 0;

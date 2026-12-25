@@ -429,6 +429,44 @@ class Classifier {
             out.flow_jumps_on_surface = differ(on_it, flow_on(k, out.chosen_side));
     }
 
+    // Tasks on one surface: `way` is -1 for one whose residual falls as the first's rises.
+    struct Alike {
+        Group tasks;
+        std::vector<int> way;
+    };
+
+    std::vector<Alike> one_by_one(const Group &group) {
+        std::vector<Alike> alike;
+        for (const std::size_t k : group) {
+            int way = 1;
+            const auto it = std::find_if(alike.begin(), alike.end(), [&](const Alike &one) {
+                return host_.same_surface(t_, x_, out_[one.tasks.front()].surface, out_[k].surface,
+                                          way);
+            });
+            if (it == alike.end()) {
+                alike.push_back(Alike{{k}, {1}});
+            } else {
+                it->tasks.push_back(k);
+                it->way.push_back(way);
+            }
+        }
+        return alike;
+    }
+
+    // Whether the sides chosen for tasks on one surface are a place the state can be: one side of
+    // it, or the surface itself, where each condition gives what it gives as written.
+    bool is_one_place(const Alike &one) const {
+        const int first = out_[one.tasks.front()].chosen_side * one.way.front();
+        bool one_side = first != 0;
+        bool on_it = true;
+        for (std::size_t m = 0; m < one.tasks.size(); ++m) {
+            const int side = out_[one.tasks[m]].chosen_side;
+            one_side = one_side && side * one.way[m] == first;
+            on_it = on_it && (side == 0 || side == at_[one.tasks[m]].written_side);
+        }
+        return one_side || on_it;
+    }
+
     // Surfaces that drive each other: every choice of sides is tried, and the one that agrees
     // with the flow it gives is taken (G9, D16).
     void settle_together(const Group &group) {
@@ -436,10 +474,16 @@ class Classifier {
             throw std::runtime_error(
                 "run_held: too many coupled state switches on their surfaces at one instant (" +
                 std::to_string(group.size()) + " > 8)");
+        const std::vector<Alike> alike = one_by_one(group);
         std::vector<Sides> agree;
         std::vector<Sides> not_finite;
         Sides s;
         for (std::size_t c = 0; choice(group, c, s); ++c) {
+            for (std::size_t p = 0; p < group.size(); ++p)
+                out_[group[p]].chosen_side = s.side[p];
+            if (!std::all_of(alike.begin(), alike.end(),
+                             [&](const Alike &one) { return is_one_place(one); }))
+                continue;
             stand_on(group, s.side);
             const Agrees agrees = agrees_with_its_flow(group, s);
             if (agrees == Agrees::Yes) {
@@ -450,7 +494,7 @@ class Classifier {
             }
         }
         if (agree.empty() && not_finite.empty()) {
-            slide_together(group);
+            slide_together(group, alike);
             return;
         }
         const Sides pick = pick_of(group, agree, not_finite);
@@ -537,9 +581,8 @@ class Classifier {
 
     // Surfaces that drive each other, of which one slid along or more: none agrees on its sides.
     // Those that are one surface are slid along, or stand on their sides of it, together.
-    void slide_together(const Group &group) {
+    void slide_together(const Group &group, const std::vector<Alike> &alike) {
         constexpr std::size_t most = 4; // 3^4 - 2^4 choices
-        const std::vector<Alike> alike = one_by_one(group);
         if (slides_ == nullptr || alike.size() > most)
             host_.refuse_slide(t_, slots_of(group));
         std::size_t choices = 1;
@@ -560,32 +603,6 @@ class Classifier {
             out_[k].was_coupled = true;
             out_[k].flow_jumps_on_surface = true;
         }
-    }
-
-    // Tasks on one surface: `way` is -1 for one whose residual falls as the first's rises.
-    struct Alike {
-        Group tasks;
-        std::vector<int> way;
-    };
-
-    std::vector<Alike> one_by_one(const Group &group) {
-        std::vector<Alike> alike;
-        for (const std::size_t k : group) {
-            int way = 1;
-            const auto it =
-                std::find_if(alike.begin(), alike.end(), [&](const Alike &one) {
-                    return slides_ != nullptr &&
-                           slides_->same_surface(t_, x_, out_[one.tasks.front()].surface,
-                                                 out_[k].surface, way);
-                });
-            if (it == alike.end()) {
-                alike.push_back(Alike{{k}, {1}});
-            } else {
-                it->tasks.push_back(k);
-                it->way.push_back(way);
-            }
-        }
-        return alike;
     }
 
     // In the `c`-th choice, whether each is below its surface (-1), above it (1) or slides (0).

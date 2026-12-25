@@ -40,9 +40,9 @@
 
 #include "held_engine.hpp"
 
+#include "bngsim/types.hpp"
 #include "held_columns_batch.hpp"
 #include "held_loop.hpp"
-#include "bngsim/types.hpp"
 
 #include <algorithm>
 #include <cstddef>

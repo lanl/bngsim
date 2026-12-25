@@ -229,9 +229,6 @@ class Slides {
     virtual int side_left_for(double t, const double *x, int surface) = 0;
     // Whether the slides the run is on hold the state at (t, x), all of them together.
     virtual bool holds(double t, const double *x) = 0;
-    // Whether two surfaces are one at (t, x), and whether their residuals rise together (`way` 1)
-    // or not (-1).
-    virtual bool same_surface(double t, const double *x, int surface, int other, int &way) = 0;
 };
 
 // What the loop asks of the run beyond the integrator: the model's slots,
@@ -336,6 +333,10 @@ class Host {
                                   const std::vector<double> &) {
         return 0.0;
     }
+
+    // Whether surfaces `r` and `other` are one at (t, x) (`X > 1`, `2*X < 2`), and whether their
+    // residuals rise together (`way` 1) or not (-1).
+    virtual bool same_surface(double, const double *, int, int, int &) { return false; }
 
     // The surfaces the run slides along; null in a run that does not follow one.
     virtual Slides *slides() { return nullptr; }

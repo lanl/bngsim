@@ -45,7 +45,7 @@ import numpy as np
 
 from . import _bngsim_core as _core
 from . import _held_replan, _held_timers
-from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
+from ._exceptions import BngsimError, NotSupportedError, SimulationError, SimulationTimeout
 from ._held_plan import (
     Lines,
     Planner,
@@ -1051,25 +1051,9 @@ class HeldEngine:
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
-            if e.code == "held.slide":
-                raise NotSupportedError(
-                    self._named(str(e), list(plan.branches)),
-                    code="held.slide",
-                    details=e.details,
-                    remedies=e.remedies,
-                ) from e
             if e.code not in _NAMES_SWITCHES:
                 raise
-            details = dict(e.details)
-            if "slot" in details:
-                s = self.held.table[self.slots[details.pop("slot")].switch]
-                details = {"switch": s.id, "owner": s.owner, **details}
-            raise SimulationError(
-                self._named(str(e), list(plan.branches)),
-                code=e.code,
-                details=details,
-                remedies=e.remedies,
-            ) from e
+            raise self._by_switch(e, list(plan.branches)) from e
         finally:
             opts.timeout_seconds = limit
             self._rows = None
@@ -1123,6 +1107,16 @@ class HeldEngine:
                 own[n_p + k] = 1.0
         return {i: tuple(row) for i, row in rows.items()}
 
+    def _by_switch(self, e: SimulationError, start: Sequence[float]) -> BngsimError:
+        """``e`` again, where its message and its details give a branch slot, by
+        the switch that sets it."""
+        details = dict(e.details)
+        if "slot" in details:
+            s = self.held.table[self.slots[details.pop("slot")].switch]
+            details = {"switch": s.id, "owner": s.owner, **details}
+        kind = NotSupportedError if e.code == "held.slide" else type(e)
+        return kind(self._named(str(e), start), code=e.code, details=details, remedies=e.remedies)
+
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
         branches the run starts on (``start``) listed where it names them."""
@@ -1149,6 +1143,8 @@ class HeldEngine:
 #: The refusals of a run whose messages name branch slots.
 _NAMES_SWITCHES = frozenset(
     {
+        "held.slide",
+        "sens.refused_during_run",
         "solver.branch_not_finite",
         "solver.branch_not_unique",
         "solver.chattering",

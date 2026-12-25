@@ -64,6 +64,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                              std::exception_ptr refusal) override {
         return columns_ != nullptr && start_.watch(t, x, species, std::move(refusal));
     }
+    void refuse_unresolved_start() override { start_.refuse_if_unresolved(); }
     const HeldRestartLimit *restart_limit_ptr() const { return &restart_limit_; }
 
     bool frame_owns(int column, double rate) const override {

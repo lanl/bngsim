@@ -151,7 +151,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     double t_a_ = 0.0;
     double t_b_ = 0.0;
     std::vector<double> on_the_clock_; // look_on_the_clock()'s function, point by point
-    bool on_polynomials_ = false; // whether take_polynomials() read the step
+    bool on_polynomials_ = false;      // whether take_polynomials() read the step
     double root_tol_ = 0.0;
     int last_ = 0;
     std::vector<double> t_pts_;

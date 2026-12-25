@@ -172,6 +172,9 @@ class Integrator {
         return false;
     }
 
+    // Raises the refusal of a start given to either of those two, where the run has not left it.
+    virtual void refuse_unresolved_start() {}
+
     // Whether the integrator carries column `column`, as it stands, in a
     // frame of its own whose edge moves at `rate` in it (CVODES' comoving
     // frames, which carry a column across the edge of a singular power).

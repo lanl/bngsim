@@ -21,6 +21,29 @@ namespace bngsim {
 #pragma GCC visibility push(hidden)
 #endif
 
+// A residual at a state: its value from its boundary and its partials.
+struct HeldNormal {
+    double g = 0.0;
+    double gt = 0.0;
+    std::vector<int> species;
+    std::vector<double> gx;
+
+    double along(const double *f) const {
+        double v = 0.0;
+        for (std::size_t k = 0; k < species.size(); ++k)
+            v += gx[k] * f[species[k]];
+        return v;
+    }
+};
+
+void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
+                      int surface, double boundary, HeldNormal &out);
+
+// Whether two residuals have the same zeros at (t, x): one's partials and its value are a multiple
+// of the other's, to within rounding. `way` is -1 where that is less than 0.
+bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
+                       int surface, int other, int &way);
+
 // The slides a run is on, and what CVODES asks of them.
 //
 // On K surfaces at once the flow is read at K + 1 corners: with every slide's switches on the lower
@@ -56,7 +79,6 @@ class HeldSlides final : public held::Slides {
     int lead(int surface) const override;
     int side_left_for(double t, const double *x, int surface) override;
     bool holds(double t, const double *x) override;
-    bool same_surface(double t, const double *x, int surface, int other, int &way) override;
 
     // ── The flows ───────────────────────────────────────────────────────────
 
@@ -99,27 +121,15 @@ class HeldSlides final : public held::Slides {
     };
     using Slide = std::vector<Member>;
 
-    // A residual at a state: its value from its boundary and its partials.
-    struct Normal {
-        double g = 0.0;
-        double gt = 0.0;
-        std::vector<int> species;
-        std::vector<double> gx;
-
-        double along(const double *f) const {
-            double v = 0.0;
-            for (std::size_t k = 0; k < species.size(); ++k)
-                v += gx[k] * f[species[k]];
-            return v;
-        }
-    };
-
     const HeldRoot &root(int surface) const {
         return roots_.plan->roots[static_cast<std::size_t>(surface)];
     }
     const Slide *find(int surface) const;
     Member member(double t, const double *x, int surface, double boundary, int way) const;
-    void read_normal(double t, const double *x, int surface, double boundary, Normal &out) const;
+    void read_normal(double t, const double *x, int surface, double boundary,
+                     HeldNormal &out) const {
+        held_read_normal(model_, roots_, t, x, surface, boundary, out);
+    }
     bool reads_a_slot_of(const Slide &slide) const;
 
     // The corners.
@@ -133,8 +143,7 @@ class HeldSlides final : public held::Slides {
     void set_slots(const std::vector<double> &values);
     // Calls `read(c)` with the slots at corner `c`, for each until one returns other than 0; with
     // `joint`, at the corners of joint_ after the others. The slots are then put back.
-    template <class Read>
-    int each_corner(double t, const double *x, Read read, bool joint = false);
+    template <class Read> int each_corner(double t, const double *x, Read read, bool joint = false);
     int read_flows(double t, N_Vector y, RhsBody body);
     void read_flows(double t, const double *x);
     bool weigh(double t, const double *x);
@@ -174,7 +183,7 @@ class HeldSlides final : public held::Slides {
     std::vector<double> corners_of_;
 
     // As last read by weigh(): the residuals, the flows at the corners, and the weights.
-    std::vector<Normal> normals_;
+    std::vector<HeldNormal> normals_;
     std::vector<NVectorGuard> f_;
     std::vector<double> A_;
     std::vector<double> weights_;
