@@ -5,11 +5,11 @@
 #pragma once
 
 #include "cvode_impl.hpp"
+#include "held_clock.hpp"
 #include "held_roots.hpp"
 #include "integrator.hpp"
 
 #include <limits>
-#include <optional>
 #include <vector>
 
 namespace bngsim {
@@ -40,9 +40,9 @@ struct HeldSolver {
 // columns have no answer.
 class CvodeSimulator::Impl::HeldStepScreen {
   public:
-    // `sens`: the run's columns, null in a plain run.
+    // `sens`: the run's columns, null in a plain run. The run goes from `t0` to `t_end`.
     HeldStepScreen(Impl &impl, const HeldSolver &solver, HeldRootRuntime &roots,
-                   const SensitivityState *sens);
+                   const SensitivityState *sens, double t0, double t_end);
 
     // The earliest crossing found, with every other one within the root tolerance of it.
     struct Found {
@@ -51,8 +51,12 @@ class CvodeSimulator::Impl::HeldStepScreen {
         bool any() const { return !hits.empty(); }
     };
 
-    // The functions' values at the start of the stretch to be screened, and at its end.
-    void start_at(double t, const double *x) { eval(t, x, g_start_); }
+    // The functions' values at the start of the stretch to be screened, and at its end. A stretch
+    // starts anew where the run has restarted or a root has been handled.
+    void start_at(double t, const double *x) {
+        clock_.inputs_may_have_changed();
+        eval(t, x, g_start_);
+    }
     void end_at(double t, const double *x) { eval(t, x, g_end_); }
     // Whether the stretch carried a switch surface further across, to the side the branch
     // held does not have.
@@ -98,8 +102,6 @@ class CvodeSimulator::Impl::HeldStepScreen {
 
     void sample();
     bool take_polynomials();
-    // Function `j` at `t` on the step.
-    double value_at(int j, double t);
     void eval_on_polynomials(double t);
     void screen_slot(int j, bool with_end);
     void parked_exit(int j);
@@ -116,8 +118,6 @@ class CvodeSimulator::Impl::HeldStepScreen {
     };
     Dip descend(int j, double side, double a, double b);
     void screen_on_the_clock(int j, bool with_end);
-    // Where function `j` is first seen off `side` in (t_a_, `end`); `g_end` is what it reads there.
-    std::optional<Dip> look_on_the_clock(int j, double side, double end, double g_end);
     void near_miss(int j, double t_min, double g_min);
     void add(int j, double t, int direction, bool parked_exit = false);
     double width_of_root(int j) const;
@@ -142,6 +142,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     std::vector<double> x_read_;
     int order_ = 0;
     sunrealtype t_end_ = 0.0;
+    HeldClock clock_;
     std::vector<double> g_start_;
     std::vector<double> g_end_;
     std::vector<double> g_tmp_;
@@ -150,8 +151,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // there, one row a point.
     double t_a_ = 0.0;
     double t_b_ = 0.0;
-    std::vector<double> on_the_clock_; // look_on_the_clock()'s function, point by point
-    bool on_polynomials_ = false;      // whether take_polynomials() read the step
+    bool on_polynomials_ = false; // whether take_polynomials() read the step
     double root_tol_ = 0.0;
     int last_ = 0;
     std::vector<double> t_pts_;

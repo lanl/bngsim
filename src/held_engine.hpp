@@ -29,14 +29,15 @@ namespace bngsim::held {
 // step (measured in #2071: 15 finds all 10 windows of band_window at every rtol).
 inline constexpr int kHeldScreenPoints = 15;
 
-// D11, D14 (#2057): how a root that reads the time alone is looked at. The error test bounds a
-// step by how fast the state moves, and nothing bounds it by how fast such a condition turns:
-// `sin(time()^2) > 0` crosses many times in one. A look reads it at the ends of kHeldClockCells
-// equal parts of the step, and of twice as many until its ups and downs add up to no more than
-// kHeldClockSettled times what they did, or there are kHeldClockMostCells.
-inline constexpr std::size_t kHeldClockCells = 64;
-inline constexpr std::size_t kHeldClockMostCells = 4096;
-inline constexpr double kHeldClockSettled = 1.05;
+// D11, D14 (#2057): the roots that read the time alone are read ahead of the run at places no
+// farther apart than a kHeldClockRunCells-th of it, and a part between two of them at
+// kHeldClockParts more, and so on, where it bends by more than 1/kHeldClockMargin of what would
+// take it to zero and back (held_clock_search.hpp). One search makes about kHeldClockMostReadings
+// more readings at the most.
+inline constexpr std::size_t kHeldClockRunCells = 4096;
+inline constexpr std::size_t kHeldClockParts = 8;
+inline constexpr double kHeldClockMargin = 64.0;
+inline constexpr std::size_t kHeldClockMostReadings = 65536;
 
 // D14: golden-section steps refining a local minimum of |g| toward 0 between
 // adjacent interior screen points (0.618^24 ~ 1e-5 of the subinterval),

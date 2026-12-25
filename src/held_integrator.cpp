@@ -27,7 +27,7 @@ CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldS
       start_(restart_limit_, solver.data, n_, columns_ ? columns_->count() : 0), t_now_(t0),
       t_restart_(t0), t_scanned_(t0), t_internal_(t0), x_internal_(state(), state() + n_) {
     if (roots_ != nullptr && roots_->n_cvode_roots > 0) {
-        screen_.emplace(impl_, solver_, *roots_, columns_ ? &columns_->sens() : nullptr);
+        screen_.emplace(impl_, solver_, *roots_, columns_ ? &columns_->sens() : nullptr, t0, t_end);
         screen_->start_at(t0, state());
     }
     if (columns_)

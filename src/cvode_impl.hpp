@@ -1785,6 +1785,7 @@ struct CvodeSimulator::Impl {
         return id;
     }
 
+    class HeldClock;
     class HeldStepScreen;
     class HeldTimers;
     class HeldFrames;

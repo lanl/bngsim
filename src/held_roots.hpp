@@ -176,31 +176,29 @@ struct HeldRootRuntime {
                 gout[re.cvode_offset + 1] = std::isfinite(re.hi) ? (re.hi - u) : 1.0;
             }
         }
-        if (!event_roots.empty()) {
-            const auto &events = model.events();
-            for (const EventRootEntry &er : event_roots) {
-                const int ei = er.event_idx;
-                if (event_dormant != nullptr && ei >= 0 &&
-                    static_cast<std::size_t>(ei) < event_dormant->size() &&
-                    (*event_dormant)[static_cast<std::size_t>(ei)] != 0) {
-                    gout[er.cvode_slot] = 1.0;
-                    continue;
-                }
-                if (event_start_hold != nullptr && ei >= 0 &&
-                    static_cast<std::size_t>(ei) < event_start_hold->size() &&
-                    (*event_start_hold)[static_cast<std::size_t>(ei)] != 0 && t < start_hold_end) {
-                    gout[er.cvode_slot] = -0.5;
-                    continue;
-                }
-                if (er.has_residual && er.residual_id >= 0) {
-                    gout[er.cvode_slot] = eval.evaluate(er.residual_id);
-                } else {
-                    const double v =
-                        eval.evaluate(events[static_cast<std::size_t>(ei)].trigger_expr_idx);
-                    gout[er.cvode_slot] = (v > 0.5) ? 0.5 : -0.5;
-                }
-            }
-        }
+        for (const EventRootEntry &er : event_roots)
+            gout[er.cvode_slot] = event_value(er, model, t);
+    }
+
+    bool is_dormant(int event) const {
+        return event_dormant != nullptr && event >= 0 &&
+               static_cast<std::size_t>(event) < event_dormant->size() &&
+               (*event_dormant)[static_cast<std::size_t>(event)] != 0;
+    }
+    bool is_held_at_the_start(int event) const {
+        return event_start_hold != nullptr && event >= 0 &&
+               static_cast<std::size_t>(event) < event_start_hold->size() &&
+               (*event_start_hold)[static_cast<std::size_t>(event)] != 0;
+    }
+    double event_value(const EventRootEntry &er, NetworkModel &model, double t) const {
+        if (is_dormant(er.event_idx))
+            return 1.0;
+        if (is_held_at_the_start(er.event_idx) && t < start_hold_end)
+            return -0.5;
+        if (er.has_residual && er.residual_id >= 0)
+            return model.evaluator().evaluate(er.residual_id);
+        const Event &event = model.events()[static_cast<std::size_t>(er.event_idx)];
+        return model.evaluator().evaluate(event.trigger_expr_idx) > 0.5 ? 0.5 : -0.5;
     }
 
     bool slid_along(int surface) const;

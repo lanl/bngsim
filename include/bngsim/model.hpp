@@ -404,6 +404,9 @@ class NetworkModel {
         // ascending and 0-based (issue #2349: with `observables`, the species a
         // reading moves with). Not refreshed: a caller writes the species.
         std::vector<int> species;
+        // The parameters they read that no function writes, ascending: what is
+        // read moves with the time, the species and these.
+        std::vector<int> parameters;
     };
     ReadPlan read_plan(const std::vector<int> &expr_ids) const;
 
