@@ -136,7 +136,7 @@ bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
     if (stop.stays)
         return triggers_.holds(ei); // true where a clock a rounding error past it turned it already
     if (stop.fires_after)
-        triggers_.rise_in_the_instant(ei, t_, /*strict=*/stop.moved_from_crossing);
+        triggers_.rise_in_the_instant(ei, t_);
     return stop.fires_after;
 }
 
@@ -430,7 +430,7 @@ void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
-    triggers_.note_before_write(ei, t_, x_);
+    triggers_.note_those_off_their_value(ei, t_, holds_);
     std::vector<double> x_before;
     std::vector<double> b_before;
     if (at_.records != nullptr) {
@@ -453,7 +453,7 @@ void Firing::execute(const Execution &one) {
         at_.on_after_fire(ei);
         m_.at(t_, x_);
     }
-    read_again_after(ei);
+    read_again_after(one);
 }
 
 // Records the fire of `one`, before which the state was `x` and the slots held `branches`.
@@ -478,9 +478,10 @@ void Firing::record(const Execution &one, const std::vector<double> &values, std
 
 // ─── What it changes ────────────────────────────────────────────────────────
 
-// Reads every trigger after event `fired`: one that turns true is armed at the same instant, and
-// one that turns false can call off what waits.
-void Firing::read_again_after(int fired) {
+// Reads every trigger after `one`: one that turns true is armed at the same instant, and one that
+// turns false can call off what waits.
+void Firing::read_again_after(const Execution &one) {
+    const int fired = one.event_idx;
     residuals_.forget_flows();
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
@@ -490,7 +491,7 @@ void Firing::read_again_after(int fired) {
         const bool written = reads_what_was_written(ei);
         run_.sides.let_go_if_moved(ei, residuals_, written);
         const bool was = holds_[ui];
-        const bool now = reads_after(ei, fired);
+        const bool now = reads_after(ei, one);
         const bool rescaled_by_it = m_.resizes(ei) && run_.jumps.follows(fired, ei);
         if (now && !was && !run_.repeats.asleep(ei) && !rescaled_by_it)
             arm(ei, m_.resizes(fired) && !m_.resizes(ei));
@@ -515,19 +516,20 @@ bool Firing::reads_what_was_written(int ei) const {
     });
 }
 
-// Trigger `ei` after event `fired`.
-bool Firing::reads_after(int ei, int fired) {
+// Trigger `ei` after `one`.
+bool Firing::reads_after(int ei, const Execution &one) {
     const auto ui = static_cast<std::size_t>(ei);
     const bool was = holds_[ui];
     if (!triggers_.scheduled(ei))
         return read(ei, was, /*hit=*/false);
-    // Where the batch wrote its clocks, or off its stops how fast they run, a clock a rounding
-    // short of a crossing taken, as integrated or as set, holds it (issue #2383). Its crossings
-    // are the schedule's elsewhere.
-    if (reads_what_was_written(ei) ||
-        (stop_of_[ui] == nullptr && triggers_.moves_trigger(fired, ei)))
-        return triggers_.read_after_write(ei, t_, x_, was);
-    return was;
+    // Its crossings are the schedule's, but where an event wrote its clocks, or off its stops how
+    // fast they run. A crossing still to come is lost with the plan that has it.
+    const HeldEventStop *stop = stop_of_[ui];
+    if (!triggers_.moves_trigger(one.event_idx, ei) ||
+        !(reads_what_was_written(ei) || stop == nullptr || stop->to_come))
+        return was;
+    const bool itself = ei == one.event_idx && !one.from_delay;
+    return triggers_.read_after_write(ei, t_, x_, was, written_, itself);
 }
 
 // Queues an event the last fire released: it reads what that one wrote, so its jump follows it.

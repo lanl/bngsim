@@ -152,6 +152,43 @@ TIMERS = {
         {},
         5,
     ),
+    # What holds on the threshold of a timer the run has integrated, a rounding error off it.
+    "holds as it is set back": (_timer(2, -0.3, BACK, COUNT("T >= 0")), (0, 40), {}, 0),
+    "holds as it is set up": (
+        _timer(0, 0.3, "R: at (T >= 2): T = 0;", COUNT("T <= 2")),
+        (0, 40),
+        {},
+        0,
+    ),
+    "a cap over a dose, strict": (
+        _timer(1.95, 0.1, "S: at (time >= 1): T = 5;", "E: at (T > 2): N = N + 1, T = 2;"),
+        (0, 0.4, 4),
+        {1: {"T": 3}},
+        1,
+    ),
+    "a delayed cap, strict": (
+        _timer(1.95, 0.1, "E: at 1 after (T > 2): N = N + 1, T = 2;"),
+        (0, 4),
+        {},
+        3,
+    ),
+    "a delayed cap": (
+        _timer(1.95, 0.1, "E: at 1 after (T >= 2): N = N + 1, T = 2;"),
+        (0, 4),
+        {},
+        1,
+    ),
+    "a cap, and one that sets it under": (
+        _timer(
+            1.95,
+            0.1,
+            "E: at (T > 2), priority=2: N = N + 1, T = 2;",
+            "S: at (T <= 2), priority=1: T = 1.9;",
+        ),
+        (0, 4),
+        {},
+        4,
+    ),
 }
 
 
@@ -160,6 +197,47 @@ def test_an_event_that_sets_a_timer_turns_the_triggers_that_read_it(name):
     text, cuts, between, fires = TIMERS[name]
     for rtol in (1e-5, 1e-8, 1e-11):
         assert _run(text, cuts, between, rtol).species["N"][-1] == fires
+
+
+@pytest.mark.parametrize("rate", [1, 0.5, 1 / 3, 0.3, 0.7])
+@pytest.mark.parametrize("at", [0.3, 0.7, 1.1, 5])
+def test_a_trigger_that_falls_as_the_timers_rate_is_set_rises_again(rate, at):
+    """T runs from 0 to 1.6*at and is set back, four times, and S sets its rate as it passes at."""
+    text = f"""species T, N, w; T = 0; N = 0; w = {rate!r}; T' = w;
+    R: at (T >= {1.6 * at!r}), priority=3: T = 0;
+    S: at (T >= {at!r}), priority=2: w = {rate!r};
+    E: at (T <= {at!r}), priority=1: N = N + 1;
+    """
+    assert _run(text, (0, 4.9 * 1.6 * at / rate)).species["N"][-1] == 4
+
+
+#: A trigger on T, which runs up to its threshold at a row, and whether the row is after its event.
+ON_A_ROW = {
+    "T >= {}": 1,
+    "T > {}": 0,
+    "!(T < {})": 1,
+    "!(T <= {})": 0,
+    "T >= {} && T < 1000": 1,
+    "T > {} || T < -1": 0,
+}
+
+
+@pytest.mark.parametrize("trigger", ON_A_ROW)
+def test_a_row_on_a_timers_threshold_shows_what_its_event_did(trigger):
+    tried = 0
+    for rate in (0.1, 0.2, 0.3, 0.6, 0.7, 1.1):
+        for t in (1, 2, 3, 5, 6, 7, 10):
+            at = float(f"{rate * t:.12g}")
+            if not at / rate == at * (1 / rate) == t:
+                continue  # the crossing is a rounding error before the row, or after it
+            tried += 1
+            text = _timer(0, rate, COUNT(trigger.format(repr(at))))
+            sim = bngsim.Simulator(
+                bngsim.Model.from_antimony_string(text), method="ode", switches="held"
+            )
+            out = sim.run(sample_times=[0, t, t + 1], rtol=1e-8, atol=1e-10)
+            assert list(out.species["N"]) == [0, ON_A_ROW[trigger], 1], text
+    assert tried > 20
 
 
 # ── Random timers, beside exact fractions ───────────────────────────────────
@@ -200,12 +278,9 @@ def _timer_model(seed):
 
 
 def _well_posed(m):
-    """Not so where the one instant of a crossing decides the count: an event that sets the timer
-    onto its own strict threshold, and two that both hold on one threshold, from either side."""
-    closed = {(op[0], at) for op, at, _ in m["events"] if "=" in op}
-    return all(op in ("<=", ">=") or to != at for op, at, to in m["events"]) and not any(
-        ("<", at) in closed for side, at in closed if side == ">"
-    )
+    """Not so with an event that sets the timer onto its own strict threshold, and fires again just
+    past it without end."""
+    return all(op in ("<=", ">=") or to != at for op, at, to in m["events"])
 
 
 def _exact_counts(m):

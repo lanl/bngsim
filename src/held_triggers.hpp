@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -187,13 +186,9 @@ class Triggers {
     // after (S >= 1.5), fromTrigger=true: S = S`, SBML 01798) set it to the threshold, where the
     // trigger holds, a rounding error short of it. It holds still and does not fire again.
     //
-    // Not so where the plan has it false at the crossing and true a double later (`strict`), and it
-    // read true before another event wrote (note_before_write): `S > 0`, where that event set S to
-    // 0. That write turned it false, and its event fires again. The plan can have a `>=` so too,
-    // where the write rounds to just short of its threshold.
-    void rise_in_the_instant(int ei, double t, bool strict);
-    // Notes what the triggers event `fired` moves read before it writes at (t, x).
-    void note_before_write(int fired, double t, const double *x);
+    // Not so one that does not hold on its threshold (`S > 0`), which an event set S to: that
+    // write turned it false, and its event fires again (read_after_write).
+    void rise_in_the_instant(int ei, double t);
 
     // On a touch at `t`, or `now` where the trigger is not on one still.
     bool on_the_same_touch(int ei, double t) const {
@@ -224,17 +219,17 @@ class Triggers {
         const bool raw = read(ei, t);
         return raw == held || !short_of_taken_crossing(ei, t, x, held) ? raw : held;
     }
-    // The same after an event has written at `t` what moves the trigger. A write that turned what
-    // the trigger reads turned the trigger, however close to its threshold: a countdown set back to
-    // its full time turns `T >= full` true there, for that instant alone. Not so one that set a
-    // clock on its threshold to that threshold again: it changed the clock's rounding alone.
-    bool read_after_write(int ei, double t, const double *x, bool held) {
-        const Before before = before_write_[static_cast<std::size_t>(ei)];
-        const bool raw = read(ei, t);
-        if (raw != held && before == (held ? Before::is_true : Before::is_false))
-            return raw;
-        return read_scheduled(ei, t, x, held);
-    }
+    // Before event `fired` writes at `t`: notes which of the triggers it moves read otherwise than
+    // they hold (`holds`).
+    void note_those_off_their_value(int fired, double t, const std::vector<bool> &holds);
+    // The same after an event has written at `t` what moves the trigger, and the events of its
+    // batch the species `written`. A clock none of them wrote keeps the crossing it has just taken.
+    // One they set onto the threshold stands on it for that instant, whichever way it runs from
+    // there: a countdown set back to its full time turns `T >= full` true, and `T > full` false.
+    // But an event that fires as its trigger turns true (`itself`), and sets the clock back onto
+    // the threshold, fires once: `at (T > 2): T = 2` would fire without end.
+    bool read_after_write(int ei, double t, const double *x, bool held,
+                          const std::vector<char> &written, bool itself);
     // What a trigger that reads the state, and holds `held`, holds now that it reads `raw`: `held`
     // where keep_on_sides keeps it on that side.
     bool kept(int ei, bool raw, bool held) const {
@@ -283,10 +278,10 @@ class Triggers {
     bool turns_at_once(int ei, double t0) const;
     void read_supports();
     double clock_reach(double xc, double rate, double t) const;
-    std::optional<bool> read_carried(int ei, double t, const double *x, double way);
-    bool short_of_taken_crossing(int ei, double t, const double *x, bool held);
-    // Whether trigger `ei`, which reads `now`, reads otherwise a rounding on or a rounding back.
-    bool on_its_threshold(int ei, double t, const double *x, bool now);
+    // Whether trigger `ei` stands as `held` on by the rounding of the clocks it reads, those not
+    // in `set` where that is given.
+    bool short_of_taken_crossing(int ei, double t, const double *x, bool held,
+                                 const std::vector<char> *set = nullptr);
 
     EventModel &m_;
     const HeldPlan &plan_;
@@ -299,10 +294,8 @@ class Triggers {
     // Where each last fell on what a batch of events wrote, or at a leg's start from where the
     // last leg left it, not on a crossing of its own (-inf where it has not).
     std::vector<double> fell_in_batch_at_;
-    std::vector<double> true_before_another_at_; // note_before_write, or -inf
-    // What each trigger read before the last event that wrote (note_before_write).
-    enum class Before : char { not_known, is_true, is_false, on_its_threshold };
-    std::vector<Before> before_write_;
+    std::vector<double> set_false_at_;  // where a write last turned each false, or -inf
+    std::vector<char> off_before_;      // note_those_off_their_value
     std::vector<char> off_their_value_; // the last leg's; empty where that is not known
     std::vector<bool> moves_schedule_;
     std::vector<bool> is_scheduled_;

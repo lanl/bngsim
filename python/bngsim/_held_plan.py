@@ -229,6 +229,9 @@ class Lines(NamedTuple):
     #: By line, whether the schedule places every crossing of it, and the probe it is read off.
     scheduled: tuple[bool, ...]
     probes: tuple[int, ...]
+    #: By switch, whether its line's trigger holds at a crossing of it that turns the trigger, for
+    #: a comparison whose clocks run through its threshold (``RootTables.holds_at_crossing``).
+    at_crossing: Mapping[int, bool]
 
 
 class SlotCrossings:
@@ -270,7 +273,7 @@ class SlotCrossings:
 class LineCrossings:
     """The crossings of one line."""
 
-    __slots__ = ("times", "touch", "strict", "time_only", "taus")
+    __slots__ = ("times", "touch", "strict", "time_only", "taus", "holds")
 
     def __init__(self) -> None:
         self.times: list[float] = []
@@ -280,14 +283,21 @@ class LineCrossings:
         #: Whether every crossing there is of a comparison of the time alone.
         self.time_only: dict[float, bool] = {}
         self.taus: dict[float, list[tuple[float, ...]]] = {}
+        #: Whether the trigger holds at a crossing itself that turns it, where that is known.
+        self.holds: dict[float, bool] = {}
 
-    def add(self, t: float, touch: bool, strict: bool, time_only: bool, rate) -> None:
+    def add(
+        self, t: float, touch: bool, strict: bool, time_only: bool, rate, holds: bool | None
+    ) -> None:
         if rate is not None:
             self.taus.setdefault(t, []).append(rate)
         if not self.times or self.times[-1] != t:
             self.times.append(t)
             self.touch[t], self.strict[t], self.time_only[t] = touch, strict, time_only
+            if holds is not None:
+                self.holds[t] = holds
         else:
+            self.holds.pop(t, None)
             self.touch[t] = self.touch[t] and touch
             self.strict[t] = self.strict[t] or strict
             self.time_only[t] = self.time_only[t] and time_only
@@ -297,7 +307,7 @@ class LineCrossings:
         out = LineCrossings()
         out.times = self.times[first:last]
         out.touch, out.strict = self.touch, self.strict
-        out.time_only, out.taus = self.time_only, self.taus
+        out.time_only, out.taus, out.holds = self.time_only, self.taus, self.holds
         return out
 
 
@@ -504,6 +514,7 @@ class Planner:
         slots = self.slots = [NO_SLOT_CROSSINGS] * len(eng.slots)
         lines = self.lines = [NO_LINE_CROSSINGS] * len(eng._lines.probes)
         passed = self._passed_over(crossings) | self.passed if lines else ()
+        at_crossing, moving = eng._lines.at_crossing, frozenset(i for i, _ in self.moving)
         if not all(eng._lines.scheduled):
             self._note_rounding(crossings)
         for c in crossings:
@@ -512,12 +523,15 @@ class Planner:
             sw = table[c.switch_id]
             if c.where == "event trigger":
                 strict = sw.holds in (">", "<") and not touch
+                holds = at_crossing.get(c.switch_id)
+                if holds is not None and (touch or c.parts > 1 or moving.isdisjoint(c.clocks)):
+                    holds = None
                 for ei in eng._lines.of_switch.get(c.switch_id, ()):
                     if (ei, t) in passed:
                         continue
                     if lines[ei] is NO_LINE_CROSSINGS:
                         lines[ei] = LineCrossings()
-                    lines[ei].add(t, touch, strict, sw.reads == "time", rate)
+                    lines[ei].add(t, touch, strict, sw.reads == "time", rate, holds)
                 continue
             for k in eng._slots_of.get(c.switch_id, ()):
                 if k in rooted:
@@ -921,7 +935,11 @@ class Planner:
         strict = line.strict[t]
         tau = _tau(line.taus.get(t)) if self.n_cols else []
         after = self._side_after(ei, j, before)
-        at_t = self.probe(t, self.eng._lines.probes[ei]) > 0.5
+        # A counter clock is worked out to a rounding, which can put it on either side of its
+        # threshold at the crossing: `>=` holds there, and `>` does not.
+        at_t = line.holds.get(t) if after != before else None
+        if at_t is None:
+            at_t = self.probe(t, self.eng._lines.probes[ei]) > 0.5
         make = _core.HeldEventStop
         # An equality's crossing is no touch where the trigger stays as it
         # turns there: `min(time, 3) == 3` holds from 3 on.

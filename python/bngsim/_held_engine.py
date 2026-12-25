@@ -690,14 +690,18 @@ class HeldEngine:
     def _trigger_lines(self) -> Lines:
         tables, ne = self._tables, self._n_events
         slots = tuple(sorted(self._trigger_slots - tables.rooted_slots))
-        of_switch = dict(tables.switch_to_events)
+        of_switch, at_crossing = dict(tables.switch_to_events), dict(tables.holds_at_crossing)
         for i, k in enumerate(slots):
-            of_switch[self.slots[k].switch] = (ne + i,)
+            sid = self.slots[k].switch
+            of_switch[sid] = (ne + i,)
+            if sid in at_crossing:  # the comparison alone, whatever it is under
+                at_crossing[sid] = self.held.table[sid].holds == ">="
         return Lines(
             slots,
             of_switch,
             tuple(meta.is_scheduled for meta in tables.event_meta) + (True,) * len(slots),
             (*self.held.event_probes, *slots),
+            at_crossing,
         )
 
     def _refresh_schedule(self) -> None:

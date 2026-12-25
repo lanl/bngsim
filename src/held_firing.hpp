@@ -110,8 +110,8 @@ class Firing {
                 std::vector<double> branches);
 
     // ── What it changes ─────────────────────────────────────────────────────
-    void read_again_after(int fired);
-    bool reads_after(int ei, int fired);
+    void read_again_after(const Execution &one);
+    bool reads_after(int ei, const Execution &one);
     bool reads_what_was_written(int ei) const;
     void arm(int ei, bool awaits_jumps);
     void disarm(int ei);

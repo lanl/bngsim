@@ -275,27 +275,42 @@ clock set further off, such as a reset to 0, is read as set.
 An event can also set a clock exactly onto the threshold, and the clock can run
 back from it at once: a countdown set back to its full time makes `T >= full`
 true at that instant alone. That is no rounding, and the rule above must not
-take it for one. So the runtime notes what each trigger read before the event
-wrote (`Triggers::note_before_write`), and a trigger that the write turned, on
-or off, has turned (`read_after_write`), however close to the threshold the
-clock then stands. One that stood on its threshold already, by a crossing at
-the same instant, was not turned: an event that sets the clock there again
-changes its rounding alone, and the rule above applies. Between two runs the
-question is the same, and the last run answers it: where a trigger read as it
-held when that run ended (`those_off_their_value`) and reads otherwise at the
-start of the next, something set between them turned it, and it is read as it
-stands.
+take it for one. So a trigger that an event's write moved is read by a rule of
+its own (`Triggers::read_after_write`). A clock no event of the batch wrote
+keeps the crossing it has just taken: the trigger read otherwise than it held
+before the write (`note_those_off_their_value`), and still does by that clock's
+rounding alone. A clock one of them wrote stands where it was set. On the
+threshold, the trigger holds what its comparisons hold there
+(`holds_on_threshold`, below), whatever the rounding of the value written: `S
+>= 1.5` stays true where `S = S` writes back the value S had at the crossing,
+and `S > 0` turns false where an event sets S to 0, and true a double later, so
+its event fires again there (#2477). An event that fires as its own trigger
+turns true, and sets the clock back onto the threshold, fires once: `at (T >
+2): T = 2` would fire without end. After a delay it has no such trouble, and
+counts as any other event does.
 
-A clock set further off is read as set, as above. So is one that
-another event sets onto the threshold of a strict trigger that read true until
-then: `S > 0` is false where that event sets S to 0 and true a double later,
-and its event fires again there (#2477). The event of a `>=` can fire again so
-too, where rounding leaves the clock another event sets just short of the
-threshold, as `last = time - 0.05` can for `time - last >= 0.05`: the plan has
-its crossing at the fire itself, and the trigger true a double later. Where
-rounding puts that crossing a double after the fire, the trigger holds still.
-An event that sets its own trigger's clock onto the threshold, where the
-trigger would turn true again without end, fires once.
+Between two runs the question is the same, and the last run answers it: where a
+trigger read as it held when that run ended (`those_off_their_value`) and reads
+otherwise at the start of the next, something set between them turned it, and it
+is read as it stands.
+
+The plan has the same question at every crossing of a counter clock: whether
+the trigger holds at the crossing itself, or a double later. The clock worked
+out there is a rounding off its threshold, on either side. So the plan takes
+the answer from the comparison (`RootTables.holds_at_crossing`): `T >= 2` holds
+at its crossing and `T > 2` does not, and each `not` over one turns that about.
+Where that is not known, it reads the trigger there as before: for a comparison
+that can jump over its threshold (`floor(T) > 2.5`), for one under `xor`, where
+two comparisons of the trigger cross at once, and for a counter that only
+events set, which has no rounding of the solver's. `holds_on_threshold` is the
+same for an event's trigger as a whole, where all its comparisons of a clock
+hold on their thresholds.
+
+A trigger can turn false a double after a crossing at which another event fires
+and moves the schedule: `T <= 2` for a rising T. The plan worked out again
+there starts from a clock that can stand past the crossing, and has no stop for
+it. So a trigger whose own stop is still to come is read after such an event
+too (`Firing::reads_after`).
 
 A probe reads a clock rounded once more than the schedule's crossing time is,
 so a crossing a few ulps before the run's end can leave the last stretch with
