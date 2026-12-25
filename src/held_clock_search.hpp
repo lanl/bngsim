@@ -9,6 +9,10 @@
 
 namespace bngsim::held {
 
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
+
 // Nothing bounds a step by how fast a condition on the time turns, so `sin(time()^2) > 0` may
 // cross many times in one. The function is read at many places (clock_places), and a part between
 // two of them is looked at again, at kHeldClockParts places, while the function bends enough there
@@ -51,5 +55,9 @@ class ClockSearch {
 // `n` + 1 places from `a` to `b`, both among them, scattered about even ones: a ripple whose
 // period fits an even spacing, or any other regular one, would read as a straight line.
 std::vector<double> clock_places(double a, double b, std::size_t n);
+
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 
 } // namespace bngsim::held

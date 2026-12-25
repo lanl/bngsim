@@ -224,6 +224,25 @@ def test_one_surface_written_twice_is_one_slide(second, above):
     np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
 
 
+@pytest.mark.parametrize("second", ["2*X < 2*th", "X >= th", "3*th - 3*X > 0"])
+def test_columns_across_one_surface_written_twice(second):
+    """The two conditions turn together, whatever moves the threshold, so the order they turn in is
+    no question. X = r·t crosses th at th/r: below it Y grows at k, above it at 5."""
+    first, then = ("1", "7") if second == "X >= th" else ("7", "1")
+    text = f"""
+species X, Y; X = 0; Y = 0; th = 1; r = 2; k = 3
+J0: -> X; r
+J1: -> Y; piecewise(k, X < th, 5)*piecewise({first}, {second}, {then})
+"""
+    # On either side the second condition's factor is 7 below and 1 above.
+    r = _run(text, 2.0, n=5, sensitivity_params=["th", "r", "k"])
+    ty = r.species["Y"][-1]
+    assert ty == pytest.approx(3 * 7 * 0.5 + 5 * 1.5, rel=1e-8)
+    y = np.asarray(r.sensitivities)[-1, 1]
+    want = [(3 * 7 - 5) / 2, -(3 * 7 - 5) / 4, 7 * 0.5]
+    np.testing.assert_allclose(y, want, rtol=1e-7)
+
+
 @pytest.mark.parametrize("on", ["X < 1", "X <= 1"])
 def test_two_conditions_on_one_surface_read_it_as_written(on):
     """Up below 1 and down above it. Where neither condition holds at 1 itself, a
