@@ -109,7 +109,7 @@ TYPED = {
     "after more state-dependent rate-law switches than": "#945/#1025, crossings over the cap",
     "after more event fires than are kept": "#945/#1025, fires over the cap (issue #1435)",
     "it resizes a compartment after an earlier event": "#936",
-    "the state is held on the surface of a state-dependent": "#926",
+    "it slides along the ": "#926",
     "and a probe step of": "#763, a probe step past a crossing",
     "bngsim refuses rather than apply it": "#763, a jump applied twice",
     "which starts exactly on its threshold": "#934",
@@ -127,6 +127,7 @@ TYPED = {
     "and non-strict twin '": "#2056, held #947 strict twin",
     "delayed event sensitivities are not": "#2056, held delayed event (#146)",
     "after an earlier same-instant held event": "#2056, held resize composition (#936)",
+    "It slides along the surface, on neither": "#2057, held slide (#926)",
 }
 
 

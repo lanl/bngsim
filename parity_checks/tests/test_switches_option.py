@@ -250,21 +250,23 @@ def test_the_discontinuity_sweep_gives_the_option_to_every_point_but_diffraxs(mo
 # The real engine, through a leg's adapter
 # --------------------------------------------------------------------------- #
 def test_held_runs_the_held_engine_through_a_legs_adapter(tmp_path):
-    """Today's engine runs a sliding-mode state switch; the held engine refuses
-    it by name (``held.slide`` until #2057). So the option, given to the
-    adapter, changes the engine that runs."""
+    """Today's engine gives an answer where two states are held on their surfaces
+    at once and a rate reads the two together, which no rule settles (#2063); the
+    held engine refuses it by name. So the option, given to the adapter, changes
+    the engine that runs."""
     import _bng_common as C
-    from bngsim._exceptions import NotSupportedError
+    from bngsim._exceptions import SimulationError
 
-    slide = tmp_path / "slide.net"
-    slide.write_text(
+    joint = tmp_path / "joint.net"
+    joint.write_text(
         "begin parameters\n  1 th 0.5\nend parameters\n"
-        "begin functions\n  1 f() if(Xobs>th,-1,1)\nend functions\n"
-        "begin species\n  1 X() 0\nend species\n"
-        "begin reactions\n  1 0 1 f\nend reactions\n"
-        "begin groups\n  1 Xobs 1\nend groups\n"
+        "begin functions\n  1 f() if(Xobs>th,-1,1)\n  2 g() if(Yobs>th,-1,1)\n"
+        "  3 h() if((Xobs>th)&&(Yobs>th),1,0)\nend functions\n"
+        "begin species\n  1 X() 0\n  2 Y() 0.1\n  3 Z() 0\nend species\n"
+        "begin reactions\n  1 0 1 f\n  2 0 2 g\n  3 0 3 h\nend reactions\n"
+        "begin groups\n  1 Xobs 1\n  2 Yobs 2\nend groups\n"
     )
-    C.bn_ode_net(slide, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False)
-    with pytest.raises(NotSupportedError) as err:
-        C.bn_ode_net(slide, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False, switches="held")
-    assert err.value.code == "held.slide"
+    C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False)
+    with pytest.raises(SimulationError) as err:
+        C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False, switches="held")
+    assert err.value.code == "solver.slide_not_unique"

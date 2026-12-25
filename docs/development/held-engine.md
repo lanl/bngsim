@@ -890,10 +890,10 @@ the run as `solver.chattering`, naming the switch, the time and the count:
   Two on the state are too close as well where the state went no further from the
   surface between them than its tolerance: which side it is on is then set by the
   run's error;
-- where the run is about to be refused for something else that it meets there, such
-  as a state at rest or a step that fails, and the last `kHeldClosingGaps` gaps
-  each were at most `kHeldClosingRatio` of the one before. The refusal then gives
-  the cause, and not what it led to.
+- where the run is about to be refused for a state that comes to rest on a surface,
+  or for a column that two crossings tie over, and the last `kHeldClosingGaps` gaps
+  between one switch's crossings were each at most `kHeldClosingRatio` of the one
+  before. The refusal then gives the cause, and not what it led to.
 
 Crossings that are spread out never count, however many there are.
 
