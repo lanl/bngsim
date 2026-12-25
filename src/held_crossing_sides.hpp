@@ -88,23 +88,24 @@ class EventResiduals {
 class CrossingSides {
   public:
     explicit CrossingSides(EventModel &model) : m_(model) {}
-    void attach(HeldRootRuntime *roots) { roots_ = roots; }
+    void attach(HeldRootRuntime *roots);
 
     // Whether there is any, and whether the trigger of event `ei` has one.
-    bool any() const { return !sides_.empty(); }
-    bool has(int ei) const {
-        const int k = sides_.empty() ? -1 : root_of(ei);
-        return k >= 0 && std::any_of(sides_.begin(), sides_.end(), [&](const Side &one) {
-                   return one.root == static_cast<std::size_t>(k);
-               });
-    }
+    bool any() const { return how_many_ > 0; }
+    bool has(int ei) const { return of(ei) != nullptr; }
     // Whether it has one of a hit of its root at the instant that is read.
     bool was_hit(int ei) const;
     // Adds those of event `ei` to the comparisons `given`, where the model stands.
     void add_to(int ei, HeldComparisons::Given &given) const;
     // What to add to the residual of event `ei` for its zero to be where the state is off the
     // side it is on. 0 where the trigger has no side, or is more than one comparison.
-    double residual_moved_by(int ei) const;
+    double residual_moved_by(int ei) const {
+        const std::vector<Side> *those = of(ei);
+        if (those == nullptr || !those->front().is_kept ||
+            !comparisons().is_whole(static_cast<std::size_t>(root_of(ei))))
+            return 0.0;
+        return those->front().side * those->front().band;
+    }
 
     // ── At an instant ───────────────────────────────────────────────────────
 
@@ -128,9 +129,8 @@ class CrossingSides {
 
     // ── On the way ──────────────────────────────────────────────────────────
 
-    // Lets go of those whose surface the state is off, where the model stands. Whether there were
-    // any.
-    bool let_go_of_those_off();
+    // Lets go of those whose surface the state is off at (t, x). Whether there were any.
+    bool let_go_of_those_off(double t, const double *x);
 
     // ── From run to run ─────────────────────────────────────────────────────
 
@@ -144,7 +144,6 @@ class CrossingSides {
     static constexpr double never = -std::numeric_limits<double>::infinity();
 
     struct Side {
-        std::size_t root = 0; // into HeldPlan::event_roots
         std::size_t comparison = 0;
         int side = 0;          // of its surface: 1 above it and -1 below it
         double residual = 0.0; // where it was last read
@@ -164,19 +163,29 @@ class CrossingSides {
     int root_of(int ei) const {
         return roots_ != nullptr && roots_->comparisons != nullptr ? comparisons().root_of(ei) : -1;
     }
-    double residual(const Side &one) const {
-        return comparisons().residual(one.root, one.comparison);
+    // Those of the trigger of event `ei`, null where it has none. Hundreds of triggers can stay on
+    // their thresholds, and every step reads each one's, so none looks through the others'.
+    const std::vector<Side> *of(int ei) const {
+        const int k = how_many_ == 0 ? -1 : root_of(ei);
+        if (k < 0 || sides_[static_cast<std::size_t>(k)].empty())
+            return nullptr;
+        return &sides_[static_cast<std::size_t>(k)];
     }
-    bool is_within(const Side &one, double how_far) const {
+    double residual(std::size_t root, const Side &one) const {
+        return comparisons().residual(root, one.comparison);
+    }
+    bool is_within(std::size_t root, const Side &one, double how_far) const {
         return one.hit_at == m_.model.current_time() ||
-               (one.is_kept && std::fabs(residual(one)) <= how_far);
+               (one.is_kept && std::fabs(residual(root, one)) <= how_far);
     }
     bool take(int ei, bool holds, EventResiduals &at, bool hit);
-    template <class Which> bool let_go(Which which);
+    void put(std::size_t root, std::vector<Side> sides);
+    template <class Which> bool let_go(std::size_t root, Which which);
 
     EventModel &m_;
     HeldRootRuntime *roots_ = nullptr;
-    std::vector<Side> sides_;
+    std::vector<std::vector<Side>> sides_; // by root, of HeldPlan::event_roots
+    std::size_t how_many_ = 0;
 };
 
 #if defined(__GNUC__)

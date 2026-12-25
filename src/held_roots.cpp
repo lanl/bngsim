@@ -114,8 +114,12 @@ bool HeldRootRuntime::sliding() const { return slides != nullptr && slides->any(
 
 bool HeldRootRuntime::slid_along(int surface) const { return sliding() && slides->on(surface); }
 
+bool HeldRootRuntime::any_slid_trigger() const {
+    return slides != nullptr && slides->triggers().any();
+}
+
 bool HeldRootRuntime::any_beside_a_surface() const {
-    return (slides != nullptr && slides->triggers().any()) || (sides != nullptr && sides->any());
+    return any_slid_trigger() || (sides != nullptr && sides->any());
 }
 
 int HeldRootRuntime::trigger_beside_a_surface(int ei) const {
@@ -136,18 +140,28 @@ double HeldRootRuntime::event_value(const EventRootEntry &er, NetworkModel &mode
         return -0.5;
     ExpressionEvaluator &eval = model.evaluator();
     const auto side_of = [&](int trigger) { return eval.evaluate(trigger) > 0.5 ? 0.5 : -0.5; };
-    // Every step reads this at several points, and few triggers have a side.
-    const bool has_a_side = sides != nullptr && sides->has(er.event_idx);
-    // A residual stays one, for the screen to find a pair of crossings by: its zero is moved to
-    // where the state is off the side it is kept on.
-    if (const double by = has_a_side ? sides->residual_moved_by(er.event_idx) : 0.0; by != 0.0)
+    if (const double by = sides != nullptr ? sides->residual_moved_by(er.event_idx) : 0.0;
+        by != 0.0)
         return eval.evaluate(er.residual_id) + by;
-    if (has_a_side || (slides != nullptr && slides->triggers().any()))
-        if (const int beside = trigger_beside_a_surface(er.event_idx); beside >= 0)
-            return side_of(beside);
+    if (const int beside = trigger_beside_a_surface(er.event_idx); beside >= 0)
+        return side_of(beside);
     if (er.residual_id >= 0)
         return eval.evaluate(er.residual_id);
     return side_of(model.events()[static_cast<std::size_t>(er.event_idx)].trigger_expr_idx);
+}
+
+// A residual stays one, for the screen to find a pair of crossings by: its zero is moved to where
+// the state is off the side it is kept on.
+void HeldRootRuntime::keep_on_sides(NetworkModel &model, double *gout) const {
+    ExpressionEvaluator &eval = model.evaluator();
+    for (const EventRootEntry &er : event_roots) {
+        if (!is_its_residual(er) || !sides->has(er.event_idx))
+            continue;
+        if (const double by = sides->residual_moved_by(er.event_idx); by != 0.0)
+            gout[er.cvode_slot] += by;
+        else if (const int beside = trigger_beside_a_surface(er.event_idx); beside >= 0)
+            gout[er.cvode_slot] = eval.evaluate(beside) > 0.5 ? 0.5 : -0.5;
+    }
 }
 
 void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const {

@@ -99,8 +99,10 @@ struct HeldRootRuntime {
     }
 
     bool sliding() const;
-    // Whether trigger_beside_a_surface() has an expression for any event.
+    // Whether trigger_beside_a_surface() has an expression for any event, and whether it has one
+    // for a slide.
     bool any_beside_a_surface() const;
+    bool any_slid_trigger() const;
     // The expression to read in place of event `ei`'s trigger where the model stands on a surface
     // it compares the state with: the run slides along it, has just left it
     // (held_slid_triggers.hpp) or has just crossed it. -1 for the trigger as written.
@@ -200,12 +202,12 @@ struct HeldRootRuntime {
         }
         // Every step reads these at several points, and most are a residual, read here with no
         // call.
-        const bool beside = any_beside_a_surface();
+        const bool slid = any_slid_trigger();
         for (const EventRootEntry &er : event_roots)
-            gout[er.cvode_slot] = !beside && er.residual_id >= 0 && !is_dormant(er.event_idx) &&
-                                          !is_held_at_the_start(er.event_idx)
-                                      ? eval.evaluate(er.residual_id)
-                                      : event_value(er, model, t);
+            gout[er.cvode_slot] = !slid && is_its_residual(er) ? eval.evaluate(er.residual_id)
+                                                               : event_value(er, model, t);
+        if (!slid && any_beside_a_surface())
+            keep_on_sides(model, gout);
     }
 
     bool is_dormant(int event) const {
@@ -218,7 +220,14 @@ struct HeldRootRuntime {
                static_cast<std::size_t>(event) < event_start_hold->size() &&
                (*event_start_hold)[static_cast<std::size_t>(event)] != 0;
     }
+    // Whether the root function of an event is its residual, but where a side is kept of it.
+    bool is_its_residual(const EventRootEntry &er) const {
+        return er.residual_id >= 0 && !is_dormant(er.event_idx) &&
+               !is_held_at_the_start(er.event_idx);
+    }
     double event_value(const EventRootEntry &er, NetworkModel &model, double t) const;
+    // Moves the residuals in `gout`, read as they stand, to the sides kept of their triggers.
+    void keep_on_sides(NetworkModel &model, double *gout) const;
 
     bool slid_along(int surface) const;
 

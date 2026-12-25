@@ -48,8 +48,10 @@ void CvodeSimulator::Impl::HeldStepScreen::move_on(double t, const double *x) {
     g_start_ = g_end_;
     if (roots_.sides == nullptr || !roots_.sides->any())
         return;
-    eval(t, x, g_start_);
-    if (roots_.sides->let_go_of_those_off())
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    if (roots_.sides->let_go_of_those_off(t, x))
         eval(t, x, g_start_);
 }
 

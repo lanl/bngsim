@@ -92,37 +92,41 @@ double EventResiduals::moves_in_an_instant(const HeldNormal &g) {
 
 // ─── The sides ──────────────────────────────────────────────────────────────
 
-template <class Which> bool CrossingSides::let_go(Which which) {
-    const auto end = std::remove_if(sides_.begin(), sides_.end(), which);
-    const bool any = end != sides_.end();
-    sides_.erase(end, sides_.end());
-    return any;
+void CrossingSides::attach(HeldRootRuntime *roots) {
+    roots_ = roots;
+    sides_.assign(roots->event_roots.size(), {});
+    how_many_ = 0;
+}
+
+void CrossingSides::put(std::size_t root, std::vector<Side> sides) {
+    how_many_ += sides.size();
+    how_many_ -= sides_[root].size();
+    sides_[root] = std::move(sides);
+}
+
+template <class Which> bool CrossingSides::let_go(std::size_t root, Which which) {
+    std::vector<Side> &those = sides_[root];
+    const auto end = std::remove_if(those.begin(), those.end(), which);
+    const auto gone = static_cast<std::size_t>(those.end() - end);
+    those.erase(end, those.end());
+    how_many_ -= gone;
+    return gone > 0;
 }
 
 bool CrossingSides::was_hit(int ei) const {
-    const int k = sides_.empty() ? -1 : root_of(ei);
-    return k >= 0 && std::any_of(sides_.begin(), sides_.end(), [&](const Side &one) {
-               return one.root == static_cast<std::size_t>(k) &&
-                      one.hit_at == m_.model.current_time();
+    const std::vector<Side> *those = of(ei);
+    return those != nullptr && std::any_of(those->begin(), those->end(), [&](const Side &one) {
+               return one.hit_at == m_.model.current_time();
            });
 }
 
 void CrossingSides::add_to(int ei, HeldComparisons::Given &given) const {
-    const int k = sides_.empty() ? -1 : root_of(ei);
-    for (const Side &one : sides_)
-        if (k >= 0 && one.root == static_cast<std::size_t>(k) && !given.has(one.comparison) &&
-            is_within(one, one.band))
-            given.add(one.comparison, comparisons().holds(one.root, one.comparison, one.side));
-}
-
-double CrossingSides::residual_moved_by(int ei) const {
-    const int k = sides_.empty() ? -1 : root_of(ei);
-    if (k < 0 || !comparisons().is_whole(static_cast<std::size_t>(k)))
-        return 0.0;
-    for (const Side &one : sides_)
-        if (one.root == static_cast<std::size_t>(k) && one.is_kept)
-            return one.side * one.band;
-    return 0.0;
+    if (!has(ei))
+        return;
+    const auto root = static_cast<std::size_t>(root_of(ei));
+    for (const Side &one : sides_[root])
+        if (!given.has(one.comparison) && is_within(root, one, one.band))
+            given.add(one.comparison, comparisons().holds(root, one.comparison, one.side));
 }
 
 bool CrossingSides::take(int ei, bool holds, EventResiduals &at, bool hit) {
@@ -141,7 +145,6 @@ bool CrossingSides::take(int ei, bool holds, EventResiduals &at, bool hit) {
             continue;
         const HeldNormal g = comparisons().read(root, c);
         Side one;
-        one.root = root;
         one.comparison = c;
         one.residual = g.g;
         one.band = at.rounding(g);
@@ -150,8 +153,8 @@ bool CrossingSides::take(int ei, bool holds, EventResiduals &at, bool hit) {
             one.hit_at = m_.model.current_time();
         }
         double near_it = one.band;
-        for (const Side &before : sides_)
-            if (before.root == root && before.comparison == c) {
+        for (const Side &before : sides_[root])
+            if (before.comparison == c) {
                 one.band = std::max(one.band, before.band);
                 one.hit_at = std::max(one.hit_at, before.hit_at);
                 near_it = std::max(one.band, before.reach);
@@ -169,40 +172,47 @@ bool CrossingSides::take(int ei, bool holds, EventResiduals &at, bool hit) {
     if (on.empty() ||
         (m_.eval.evaluate(roots_->comparisons->expression(root, given)) > 0.5) != holds)
         return false;
-    let_go([&](const Side &one) { return one.root == root; });
-    sides_.insert(sides_.end(), on.begin(), on.end());
+    put(root, std::move(on));
     return true;
 }
 
 // Of an instant read again a double later, a trigger is still on the side it took at a hit, but
 // where a switch has moved its threshold since: it is then read as it stands.
 void CrossingSides::begin_read(double t, const double *x) {
-    if (sides_.empty())
+    if (!any())
         return;
-    const auto is_again = [&](const Side &one) { return one.hit_at == t; };
-    if (std::any_of(sides_.begin(), sides_.end(), is_again)) {
+    const auto each = [&](const auto &visit) {
+        for (std::size_t root = 0; root < sides_.size(); ++root)
+            for (Side &one : sides_[root])
+                visit(root, one);
+    };
+    bool is_again = false;
+    each([&](std::size_t, const Side &one) { is_again = is_again || one.hit_at == t; });
+    if (is_again) {
         m_.at(std::nextafter(t, never), x);
-        for (Side &one : sides_)
-            if (is_again(one) && residual(one) != one.residual)
+        each([&](std::size_t root, Side &one) {
+            if (one.hit_at == t && residual(root, one) != one.residual)
                 one.hit_at = never;
+        });
         m_.at(t, x);
     }
-    for (Side &one : sides_) {
+    each([&](std::size_t root, Side &one) {
         if (one.hit_at != t)
             one.hit_at = never;
-        one.residual = residual(one);
-    }
-    let_go_of_those_off();
+        one.residual = residual(root, one);
+    });
+    let_go_of_those_off(t, x);
 }
 
 void CrossingSides::keep_against_the_flow(int ei, EventResiduals &at) {
     if (!has(ei))
         return;
-    for (Side &one : sides_) {
-        if (one.root != static_cast<std::size_t>(root_of(ei)) || !one.is_kept)
+    const auto root = static_cast<std::size_t>(root_of(ei));
+    for (Side &one : sides_[root]) {
+        if (!one.is_kept)
             continue;
-        const HeldNormal g = comparisons().read(one.root, one.comparison);
-        const auto read = [&] { return comparisons().residual(one.root, one.comparison); };
+        const HeldNormal g = comparisons().read(root, one.comparison);
+        const auto read = [&] { return comparisons().residual(root, one.comparison); };
         if (g.g * one.side < 0.0 && at.drift(g, read) * one.side > 0.0)
             one.band = one.reach;
     }
@@ -212,9 +222,7 @@ void CrossingSides::let_go_if_moved(int ei, EventResiduals &at, bool written) {
     if (!has(ei))
         return;
     const auto root = static_cast<std::size_t>(root_of(ei));
-    let_go([&](const Side &one) {
-        if (one.root != root)
-            return false;
+    let_go(root, [&](const Side &one) {
         const HeldNormal g = comparisons().read(root, one.comparison);
         if (g.g != one.residual || !written)
             return g.g != one.residual;
@@ -232,44 +240,50 @@ void CrossingSides::settle(int ei, bool holds, EventResiduals &at) {
     const bool is_kept = !roots_->reads_time_alone(roots_->event_roots[root].cvode_slot) &&
                          take(ei, holds, at, false);
     const double t = m_.model.current_time();
-    for (Side &one : sides_)
-        if (one.root == root) {
-            one.is_kept = is_kept;
-            one.hit_at = one.hit_at == t ? std::nextafter(t, -never) : never;
-        }
-    let_go(
-        [&](const Side &one) { return one.root == root && !one.is_kept && one.hit_at == never; });
+    for (Side &one : sides_[root]) {
+        one.is_kept = is_kept;
+        one.hit_at = one.hit_at == t ? std::nextafter(t, -never) : never;
+    }
+    let_go(root, [&](const Side &one) { return !one.is_kept && one.hit_at == never; });
 }
 
 void CrossingSides::let_go_of(int ei) {
-    if (const int k = sides_.empty() ? -1 : root_of(ei); k >= 0)
-        let_go([&](const Side &one) { return one.root == static_cast<std::size_t>(k); });
+    if (has(ei))
+        put(static_cast<std::size_t>(root_of(ei)), {});
 }
 
-bool CrossingSides::let_go_of_those_off() {
-    return let_go([&](const Side &one) { return !is_within(one, one.reach); });
+bool CrossingSides::let_go_of_those_off(double t, const double *x) {
+    m_.at(t, x);
+    bool any_gone = false;
+    for (std::size_t root = 0; root < sides_.size(); ++root)
+        if (!sides_[root].empty())
+            any_gone =
+                let_go(root, [&](const Side &one) { return !is_within(root, one, one.reach); }) ||
+                any_gone;
+    return any_gone;
 }
 
 void CrossingSides::leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const {
-    for (const Side &one : sides_)
-        if (one.is_kept && is_within(one, one.reach))
-            carried.push_back({comparisons().event_of(one.root), static_cast<int>(one.comparison),
-                               /*surface=*/"", one.side, one.band, residual(one)});
+    for (std::size_t root = 0; root < sides_.size(); ++root)
+        for (const Side &one : sides_[root])
+            if (one.is_kept && is_within(root, one, one.reach))
+                carried.push_back({comparisons().event_of(root), static_cast<int>(one.comparison),
+                                   /*surface=*/"", one.side, one.band, residual(root, one)});
 }
 
 void CrossingSides::take_over(const std::vector<NetworkModel::CarriedSide> &carried,
                               EventResiduals &at) {
     for (const NetworkModel::CarriedSide &from : carried) {
         const int k = root_of(from.event_idx);
+        const auto root = static_cast<std::size_t>(k);
         Side one;
-        one.root = static_cast<std::size_t>(k);
         one.comparison = static_cast<std::size_t>(from.comparison);
-        if (k < 0 || from.side == 0 || one.comparison >= comparisons().count(one.root) ||
+        if (k < 0 || from.side == 0 || one.comparison >= comparisons().count(root) ||
             (roots_->slides != nullptr &&
              roots_->slides->triggers().given(from.event_idx).has(one.comparison)))
             continue;
-        const HeldNormal g = comparisons().read(one.root, one.comparison);
-        const auto read = [&] { return comparisons().residual(one.root, one.comparison); };
+        const HeldNormal g = comparisons().read(root, one.comparison);
+        const auto read = [&] { return comparisons().residual(root, one.comparison); };
         if (std::fabs(g.g - from.residual) > at.rounding(g) ||
             !(at.drift(g, read) * from.side > 0.0))
             continue;
@@ -278,7 +292,8 @@ void CrossingSides::take_over(const std::vector<NetworkModel::CarriedSide> &carr
         one.band = from.band;
         one.reach = std::max(one.band, std::fabs(g.g));
         one.is_kept = true;
-        sides_.push_back(one);
+        sides_[root].push_back(one);
+        ++how_many_;
     }
 }
 
