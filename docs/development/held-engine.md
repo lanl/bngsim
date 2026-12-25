@@ -241,7 +241,7 @@ to tens of thousands of doubles short, the rounding of its many steps. Read
 there as integrated, the trigger fell back, and the plan worked out again
 from that clock put a second crossing a little later, where the event fired
 again, or again and again until the run was refused (issue #2383). The
-runtime (`HeldEventRuntime::read_scheduled_trigger`) reads such a trigger as
+runtime (`Triggers::read_scheduled`) reads such a trigger as
 integrated and, where that differs from the value it holds, carries the
 trigger's species forward along their rates, as far as the first of them
 reaches its rounding (`clock_reach`): two doubles for each step taken since
@@ -270,7 +270,23 @@ clock within its rounding short of a threshold it has crossed sets it at the
 threshold, as the run loop already takes it where such a trigger rises again
 within one instant (SBML 01798): the trigger holds, and a delayed,
 non-persistent execution it armed is kept, where the engine had dropped it. A
-clock set further off, such as a reset to 0, is read as set. So is one that
+clock set further off, such as a reset to 0, is read as set.
+
+An event can also set a clock exactly onto the threshold, and the clock can run
+back from it at once: a countdown set back to its full time makes `T >= full`
+true at that instant alone. That is no rounding, and the rule above must not
+take it for one. So the runtime notes what each trigger read before the event
+wrote (`Triggers::note_before_write`), and a trigger that the write turned, on
+or off, has turned (`read_after_write`), however close to the threshold the
+clock then stands. One that stood on its threshold already, by a crossing at
+the same instant, was not turned: an event that sets the clock there again
+changes its rounding alone, and the rule above applies. Between two runs the
+question is the same, and the last run answers it: where a trigger read as it
+held when that run ended (`those_off_their_value`) and reads otherwise at the
+start of the next, something set between them turned it, and it is read as it
+stands.
+
+A clock set further off is read as set, as above. So is one that
 another event sets onto the threshold of a strict trigger that read true until
 then: `S > 0` is false where that event sets S to 0 and true a double later,
 and its event fires again there (#2477). The event of a `>=` can fire again so
@@ -635,6 +651,17 @@ differ are folded into one by the schedule, with those columns NaN. At a tie,
 today's engine refuses every column of the run (`SensitivityUnsupportedError`);
 off it, it runs them, declining its analytic sensitivity right-hand side for
 `max` and `min` with a warning.
+
+A state that comes to rest on an event's threshold crosses it by the solver's
+error, at a time with no derivative either: V decays to 0, and `at (V < 0): V =
+0` guards it. Most such guards change nothing. Where no switch turns at that
+instant, and the events there change neither the state nor the column by more
+than the solver's error (`kHeldRestBand · √N` of its tolerances, for N
+species), the column is the same whenever they fire, and whether or not they
+do: it is carried across with a crossing time that does not move
+(`ColumnsBatch::fix_the_time_of_empty_fires`). Where one of them gives a dose,
+resets a timer or counts, the result depends on whether the state crossed at
+all, and the column is refused.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
