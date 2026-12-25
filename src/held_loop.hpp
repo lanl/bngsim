@@ -90,6 +90,8 @@ class Loop {
     // on the row, or a little before, by the timer's rounding alone, turns after the row. Not where
     // the row before was one of these already: of two rows a double apart, the second is past it.
     void leave_timers_past_the_row(double tout);
+    // Whether the next stop is a timer's crossing where the run is, but for the timer's rounding.
+    bool timers_turn_here();
     bool beside(const Stop *next, double tout) const;
     bool turns_at_the_row(const HeldEventStop &st, double tout);
     // Applies all that changes at `t`: the scheduled stop there, the roots found there, and the

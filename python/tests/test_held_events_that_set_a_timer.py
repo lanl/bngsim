@@ -378,6 +378,25 @@ def test_the_rows_of_a_repeating_dose_agree(op, more):
             assert list(out.species["N"]) == given, (rate, full, between)
 
 
+@pytest.mark.parametrize("op", [">", ">=", "<", "<="])
+@pytest.mark.parametrize("way", [-1, 1])
+def test_a_run_goes_on_from_a_timer_on_zero(way, op):
+    """A timer is on its threshold, 0, where one run ends and the next goes on from it. What the
+    trigger does just after it has a stop a few doubles past the start, too close for the solver
+    to step to, and the run was refused."""
+    for rate in (1 / 3, 0.3, 0.1, 0.7, 1, 2):
+        for t in (1, 3, 3.3, 0.1, 100):
+            text = _timer(-way * rate * t, repr(way * rate), f"E: at (T {op} 0): N = N + 1;")
+            model = bngsim.Model.from_antimony_string(text)
+            sim = bngsim.Simulator(model, method="ode", switches="held")
+            first = sim.run(sample_times=[0, t], rtol=1e-8, atol=1e-10)
+            then = sim.run(sample_times=[t, 2 * t], rtol=1e-8, atol=1e-10, start="live")
+            turns_on = op[0] == (">" if way > 0 else "<")
+            want = [int(turns_on and "=" in op), int(turns_on)]
+            got = [first.species["N"][-1], then.species["N"][-1]]
+            assert got == want, (rate, t)
+
+
 @pytest.mark.parametrize("on_time", ["==", ">", ">="])
 @pytest.mark.parametrize("op", [">", ">="])
 def test_a_condition_on_the_time_is_exact_beside_a_timer(op, on_time):

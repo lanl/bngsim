@@ -502,8 +502,9 @@ contract's terms:
 
   A counter clock can come to an event's threshold on the row but for its
   rounding (`Host::trigger_turns_on`), and the plan then has the crossing a
-  little to one side of the row. What the row shows is what the trigger holds
-  on its threshold. Where that is true (`HeldEventStop::on_timer`: `T >= 2`),
+  little to one side of the row. A row as near as that to the crossing, a few
+  parts in 1e14 of the time, is on it: which side it is on cannot be told. What
+  the row shows is what the trigger holds on its threshold. Where that is true (`HeldEventStop::on_timer`: `T >= 2`),
   an instant a little after the row is taken at the row
   (`Loop::take_timers_at_the_row`), as today's engine does. Where it is false
   (`HeldEventStop::past_timer`: `T > 2`), the event follows the row, as D17 has

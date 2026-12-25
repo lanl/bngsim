@@ -126,8 +126,9 @@ bool Loop::go_on(double tout) {
     if (integ.time() == target) {
         // Already there.
     } else if (integ.too_close(target)) {
-        // What is read again just past an instant is read at the state there.
-        if (target == tout || target != just_after(integ.time()))
+        // What is read again just past an instant is read at the state there, and so is a timer
+        // that turns there but for its rounding.
+        if (target == tout || (target != just_after(integ.time()) && !timers_turn_here()))
             host.in_band(integ.time(), target, integ.state());
     } else {
         found = integ.advance(tout, next_stop);
@@ -184,6 +185,15 @@ void Loop::leave_timers_past_the_row(double tout) {
         return std::find(late.begin(), late.end(), st.event_idx) != late.end();
     };
     sched.move(next->t, just_after(tout), is_late, /*switches=*/false);
+}
+
+bool Loop::timers_turn_here() {
+    const Stop *next = sched.peek();
+    if (!beside(next, integ.time()) || next->instant == nullptr || !next->instant->flips.empty())
+        return false;
+    const std::vector<HeldEventStop> &stops = next->instant->event_stops;
+    return std::all_of(stops.begin(), stops.end(),
+                       [&](const HeldEventStop &st) { return turns_at_the_row(st, integ.time()); });
 }
 
 bool Loop::beside(const Stop *next, double tout) const {
