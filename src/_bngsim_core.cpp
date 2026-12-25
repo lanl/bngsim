@@ -4235,7 +4235,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moved_slots", &bngsim::HeldEventMeta::moved_slots)
         .def_readwrite("clocks", &bngsim::HeldEventMeta::clocks)
         .def_readwrite("moved_triggers", &bngsim::HeldEventMeta::moved_triggers)
-        .def_readwrite("holds_on_threshold", &bngsim::HeldEventMeta::holds_on_threshold);
+        .def_readwrite("holds_on_threshold", &bngsim::HeldEventMeta::holds_on_threshold)
+        .def_readwrite("gives_back", &bngsim::HeldEventMeta::gives_back);
     py::class_<bngsim::HeldTimer>(m, "HeldTimer")
         .def(py::init([](int event_idx, std::string trigger, std::vector<std::string> times,
                          std::vector<bool> strict) {

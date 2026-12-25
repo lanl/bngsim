@@ -106,6 +106,7 @@ class Firing {
     void postpone(const Execution &one);
     std::vector<double> values_of(const Execution &one);
     void execute(const Execution &one);
+    void note_writes(const Execution &one, const std::vector<double> &values);
     void record(const Execution &one, const std::vector<double> &values, std::vector<double> x,
                 std::vector<double> branches);
 
@@ -130,7 +131,7 @@ class Firing {
     std::vector<bool> holds_; // the triggers, as the fires so far leave them
     std::vector<Execution> queue_;
     StrictTwins twins_;
-    std::vector<char> written_; // by species
+    std::vector<char> written_; // by species: a Triggers::Write
     double priority_ = 0.0;     // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;

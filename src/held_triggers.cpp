@@ -124,20 +124,18 @@ bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
         return held;
     const auto ui = static_cast<std::size_t>(ei);
     const bool on_threshold = short_of_taken_crossing(ei, t, x, held);
+    const auto &species = reads(ei);
+    const bool as_it_was =
+        off_before_[ui] != 0 || std::any_of(species.begin(), species.end(), [&](int sp) {
+            return sp >= 0 && sp < m_.ns && written[static_cast<std::size_t>(sp)] == GIVEN_BACK;
+        });
     if (on_threshold &&
-        (itself || (off_before_[ui] != 0 && short_of_taken_crossing(ei, t, x, held, &written))))
+        (itself || (as_it_was && short_of_taken_crossing(ei, t, x, held, &written))))
         return held;
     const bool closed = plan_.event_meta[ui].holds_on_threshold;
     if (held && !itself && !closed)
         set_false_at_[ui] = t;
     return on_threshold && closed ? true : raw;
-}
-
-std::vector<char> Triggers::those_off_their_value() {
-    std::vector<char> off(holds_.size(), 0);
-    for (int ei = 0; ei < m_.n_events; ++ei)
-        off[static_cast<std::size_t>(ei)] = scheduled(ei) && m_.trigger(ei) != holds(ei);
-    return off;
 }
 
 bool Triggers::read_just_past(int ei, double t, const double *x) {
@@ -194,7 +192,7 @@ bool Triggers::short_of_taken_crossing(int ei, double t, const double *x, bool h
         if (sp < 0 || sp >= m_.ns)
             continue;
         auto &rate = f[static_cast<std::size_t>(sp)];
-        if (set != nullptr && (*set)[static_cast<std::size_t>(sp)] != 0)
+        if (set != nullptr && (*set)[static_cast<std::size_t>(sp)] == SET)
             rate = 0.0;
         else if (rate == 0.0 && k < at_crossing.size())
             rate = at_crossing[k];

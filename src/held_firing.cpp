@@ -438,10 +438,8 @@ void Firing::execute(const Execution &one) {
         if (run_.branches != nullptr)
             b_before = *run_.branches;
     }
+    note_writes(one, values);
     write_values(m_, ei, values, t_, x_, at_.on_after_fire);
-    for (const auto &assigned : m_.event(ei).assignments)
-        if (assigned.first >= 0 && assigned.first < m_.ns)
-            written_[static_cast<std::size_t>(assigned.first)] = 1;
     wrote_ = true;
     at_.fired.push_back(ei);
     if (at_.records != nullptr)
@@ -454,6 +452,21 @@ void Firing::execute(const Execution &one) {
         m_.at(t_, x_);
     }
     read_again_after(one);
+}
+
+// Notes what `one` is about to do to the species, with the `values` it assigns.
+void Firing::note_writes(const Execution &one, const std::vector<double> &values) {
+    const auto &assigned = m_.event(one.event_idx).assignments;
+    for (std::size_t a = 0; a < assigned.size(); ++a) {
+        const int sp = assigned[a].first;
+        if (sp < 0 || sp >= m_.ns)
+            continue;
+        const bool gives_back = triggers_.gives_back(one.event_idx, sp);
+        if (gives_back && !one.from_delay && values[a] == x_[sp])
+            continue;
+        written_[static_cast<std::size_t>(sp)] =
+            gives_back && one.from_delay ? Triggers::GIVEN_BACK : Triggers::SET;
+    }
 }
 
 // Records the fire of `one`, before which the state was `x` and the slots held `branches`.

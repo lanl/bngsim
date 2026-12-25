@@ -11,11 +11,11 @@
 namespace bngsim::held {
 
 void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossing,
-                        const std::vector<char> &off_their_value) {
+                        const std::vector<double> &state) {
     if (rates_at_crossing.size() != rate_at_crossing_.size())
         return;
     rate_at_crossing_ = rates_at_crossing;
-    off_their_value_ = off_their_value;
+    left_at_ = state;
 }
 
 std::vector<int> Triggers::start(double t0, const double *x,
@@ -37,16 +37,24 @@ std::vector<int> Triggers::start(double t0, const double *x,
         // A leg that takes over a trigger true where the last one left it and reads it false: a
         // clock the last leg fired on, a rounding error short of its threshold (at (c >= 5) on a
         // leg ending at 5). One that something set false between the legs has fallen.
-        if (carry != nullptr && was && !holds_[ui] && !set_since(ei))
+        if (carry != nullptr && was && !holds_[ui] && !set_since(ei, x))
             fell_in_batch_at_[ui] = t0;
     }
     return rising;
 }
 
+bool Triggers::set_since(int ei, const double *x) const {
+    const std::vector<int> &species = reads(ei);
+    return scheduled(ei) && !left_at_.empty() &&
+           std::any_of(species.begin(), species.end(), [&](int sp) {
+               return sp >= 0 && sp < m_.ns && x[sp] != left_at_[static_cast<std::size_t>(sp)];
+           });
+}
+
 bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) {
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
-    if (set_since(ei))
+    if (set_since(ei, x))
         return m_.trigger(ei);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }

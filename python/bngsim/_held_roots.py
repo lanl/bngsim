@@ -1193,7 +1193,20 @@ class _Events:
         meta.holds_on_threshold = bool(of_clocks) and all(
             self.holds_at_crossing.get(sid, False) for sid in of_clocks
         )
+        if meta.moves_schedule:
+            meta.gives_back = [
+                sp
+                for sp, text in self._names.source.events[ei].assignments
+                if self._gives_back(parse(text, symbols=self._names.symbols), sp)
+            ]
         return meta
+
+    def _gives_back(self, value: Node, sp: int) -> bool:
+        """Whether ``value``, assigned to species ``sp``, is what it holds, or can be: ``S``, or
+        ``if(X > 5, 0, S)``."""
+        if isinstance(value, If):
+            return self._gives_back(value.then, sp) or self._gives_back(value.otherwise, sp)
+        return isinstance(value, Sym) and self._names.species.get(value.name) == sp
 
 
 def _held_comparison(node: Compare, of: HeldEventRoot) -> HeldComparison:

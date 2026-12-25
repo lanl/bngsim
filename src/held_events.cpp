@@ -56,7 +56,7 @@ bool CvodeSimulator::Impl::HeldEventRuntime::init_at_start(double t0, const doub
     const HeldClocksCarried &clocks = impl_.held_clocks_carried;
     if (carry != nullptr && carry->t == clocks.t) {
         run_.solver.before = clocks.steps;
-        run_.triggers.carry_on(clocks.rate_at_crossing, clocks.off_their_value);
+        run_.triggers.carry_on(clocks.rate_at_crossing, clocks.state);
     }
     if (carry != nullptr)
         for (const auto &ce : carry->pending)
@@ -105,8 +105,10 @@ void CvodeSimulator::Impl::HeldEventRuntime::publish_carry(double final_t) {
     run_.sides.leave_to_the_next(carry.sides);
     const bool continued = impl_.model.event_carry_for(t_start_, run_.model.n_events) != nullptr;
     impl_.model.publish_event_carry(std::move(carry), continued);
+    std::vector<double> state(static_cast<std::size_t>(run_.model.ns));
+    impl_.model.get_state_into(state.data());
     impl_.held_clocks_carried = {final_t, run_.solver.taken(), run_.triggers.rates_at_crossing(),
-                                 run_.triggers.those_off_their_value()};
+                                 std::move(state)};
 }
 
 } // namespace bngsim

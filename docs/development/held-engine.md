@@ -281,18 +281,20 @@ keeps the crossing it has just taken: the trigger read otherwise than it held
 before the write (`note_those_off_their_value`), and still does by that clock's
 rounding alone. A clock one of them wrote stands where it was set. On the
 threshold, the trigger holds what its comparisons hold there
-(`holds_on_threshold`, below), whatever the rounding of the value written: `S
->= 1.5` stays true where `S = S` writes back the value S had at the crossing,
-and `S > 0` turns false where an event sets S to 0, and true a double later, so
-its event fires again there (#2477). An event that fires as its own trigger
+(`holds_on_threshold`, below), whatever the rounding of the value written: `S >
+0` turns false where an event sets S to 0, and true a double later, so its
+event fires again there (#2477). An event that assigns a clock what the clock
+holds (`HeldEventMeta::gives_back`: `S = S`, or `S = piecewise(0, X > 5, S)`)
+sets nothing. After a delay it gives S back the value S had at the event's
+trigger, and a trigger on whose threshold that is holds there what it holds
+now: the event of `at 2 after (S > 1.5): S = S` fires once, as with `>=`. An
+event that fires as its own trigger
 turns true, and sets the clock back onto the threshold, fires once: `at (T >
 2): T = 2` would fire without end. After a delay it has no such trouble, and
 counts as any other event does.
 
-Between two runs the question is the same, and the last run answers it: where a
-trigger read as it held when that run ended (`those_off_their_value`) and reads
-otherwise at the start of the next, something set between them turned it, and it
-is read as it stands.
+Between two runs the question is the same: a trigger one of whose clocks has
+been set since the last run ended (`Triggers::set_since`) is read as it stands.
 
 The plan has the same question at every crossing of a counter clock: whether
 the trigger holds at the crossing itself, or a double later. The clock worked

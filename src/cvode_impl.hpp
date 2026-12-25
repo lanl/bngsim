@@ -1494,16 +1494,15 @@ struct CvodeSimulator::Impl {
     };
     SegmentCounters closed_segments;
     // The clocks of a chain of held runs, each going on where the last ended
-    // (`start="live"`): the time the last one ended, the steps taken since
-    // the chain began, the rates each trigger's clocks had at its last
-    // crossing, and whether each trigger read otherwise there than it held.
-    // A counter clock stands off the crossing schedule by the rounding of
-    // every one of those steps (issue #2383).
+    // (`start="live"`): the time the last one ended and the state it left, the
+    // steps taken since the chain began, and the rates each trigger's clocks
+    // had at its last crossing. A counter clock stands off the crossing
+    // schedule by the rounding of every one of those steps (issue #2383).
     struct HeldClocksCarried {
         double t = -std::numeric_limits<double>::infinity();
         long int steps = 0;
         std::vector<std::vector<double>> rate_at_crossing;
-        std::vector<char> off_their_value;
+        std::vector<double> state;
     } held_clocks_carried;
     // bngsim's own Jacobian quotients' f calls this run (CvodeUserData::
     // jac_rhs_evals points here), reset with closed_segments (issue #1333).

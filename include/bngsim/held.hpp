@@ -241,6 +241,7 @@ struct HeldEventMeta {
     std::vector<int> moved_triggers; // events whose triggers' scheduled crossings its firing moves
     // Whether its trigger holds on the threshold of each clock it reads (`T >= 2`, not `T > 2`).
     bool holds_on_threshold = false;
+    std::vector<int> gives_back; // species it assigns what they hold (`S = S`), or can do
 };
 
 // An event's trigger whose stops the run can place itself after a fire that moves them (issue
