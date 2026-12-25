@@ -557,8 +557,10 @@ class RestOnSurface {
     bool take(std::size_t r, char &arrived, bool from_root) {
         r_ = static_cast<int>(r);
         root_ = &roots_->plan->roots[r];
-        if (roots_->slid_along(r_))
+        if (roots_->slid_along(r_)) {
+            arrived = 0; // the model has it there, and says which side it leaves on
             return false;
+        }
         if (!root_->reads_state || !root_->has_jump || root_->surface_kind != HeldSurfaceKind::Zero)
             return false;
         g_ = held_eval_root(model_, roots_, r_, t_, x_);
