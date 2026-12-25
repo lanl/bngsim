@@ -104,62 +104,11 @@ bool holds_together(const std::vector<double> &m, std::size_t k) {
 
 } // namespace
 
-void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
-                      int surface, double boundary, HeldNormal &out) {
-    held_eval_root_grad(model, &roots, surface, t, x, out.species, out.gx, out.gt);
-    const int id = roots.roots[static_cast<std::size_t>(surface)].residual_id;
-    out.g = model.evaluator().evaluate(id) - boundary;
-}
-
-bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
-                       int surface, int other, int &way) {
-    const HeldRoot &ra = roots.plan->roots[static_cast<std::size_t>(surface)];
-    const HeldRoot &rb = roots.plan->roots[static_cast<std::size_t>(other)];
-    const auto n = static_cast<std::size_t>(model.n_species());
-    if (!ra.grad_complete || !rb.grad_complete)
-        return false;
-    double at_a = 0.0;
-    double at_b = 0.0;
-    if (!held::nearest_surface(ra, held_eval_root(model, &roots, surface, t, x), at_a) ||
-        !held::nearest_surface(rb, held_eval_root(model, &roots, other, t, x), at_b))
-        return false;
-    HeldNormal a;
-    HeldNormal b;
-    held_read_normal(model, roots, t, x, surface, at_a, a);
-    held_read_normal(model, roots, t, x, other, at_b, b);
-    std::vector<double> ga(n, 0.0);
-    std::vector<double> gb(n, 0.0);
-    for (std::size_t k = 0; k < a.species.size(); ++k)
-        ga[static_cast<std::size_t>(a.species[k])] += a.gx[k];
-    for (std::size_t k = 0; k < b.species.size(); ++k)
-        gb[static_cast<std::size_t>(b.species[k])] += b.gx[k];
-    const auto largest = static_cast<std::size_t>(
-        std::max_element(ga.begin(), ga.end(),
-                         [](double u, double v) { return std::fabs(u) < std::fabs(v); }) -
-        ga.begin());
-    if (n == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
-        return false;
-    const double ratio = gb[largest] / ga[largest];
-    const double few_ulps = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
-    double size = std::fabs(at_b) + std::fabs(ratio * at_a);
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!(std::fabs(gb[i] - ratio * ga[i]) <= few_ulps * std::fabs(gb[largest])))
-            return false;
-        size += 2.0 * std::fabs(gb[i] * x[i]);
-    }
-    size += (std::fabs(b.gt) + std::fabs(ratio * a.gt)) * std::fabs(t);
-    if (!(std::fabs(b.gt - ratio * a.gt) <=
-          few_ulps * (std::fabs(b.gt) + std::fabs(ratio * a.gt))) ||
-        !(std::fabs(b.g - ratio * a.g) <= few_ulps * size))
-        return false;
-    way = ratio > 0.0 ? 1 : -1;
-    return true;
-}
-
 HeldSlides::HeldSlides(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
-                       const std::vector<double> &branches)
+                       const std::vector<double> &branches, SlidTriggers::Compile compile)
     : model_(model), solver_(solver), roots_(roots), branches_(branches),
       n_(static_cast<std::size_t>(model.n_species())),
+      triggers_(model, solver, *roots.plan, std::move(compile)),
       view_(N_VNewEmpty_Serial(static_cast<sunindextype>(n_), solver.ctx)) {}
 
 HeldSlides::~HeldSlides() { release_solver(); }
@@ -239,6 +188,10 @@ bool HeldSlides::begin(double t, const double *x, int surface, double boundary,
         for (std::size_t j = 0; j < slots.size(); ++j)
             as_written.push_back(HeldFlip{slots[j].slot, m.on[j], slots[j].in_rhs, {}, {}});
     }
+    HeldNormal at;
+    const std::vector<double> on = held_put_on_surface(model_, roots_, t, x, surface, boundary);
+    read_normal(t, on.data(), surface, boundary, at);
+    triggers_.begin(t, on.data(), surface, at, boundary);
     slides_.push_back(std::move(slide));
     corners_of_.clear();
     return true;
@@ -248,6 +201,7 @@ void HeldSlides::end(int surface) {
     const Slide *slide = find(surface);
     if (slide == nullptr)
         return;
+    ended_.push_back({*slide, 0});
     slides_.erase(slides_.begin() + (slide - slides_.data()));
     corners_of_.clear();
 }
@@ -297,6 +251,87 @@ bool HeldSlides::holds(double t, const double *x) {
            std::all_of(weights_.begin(), weights_.end(),
                        [](double w) { return w > edge && w < 1.0 - edge; }) &&
            holds_together(A_, slides_.size());
+}
+
+// ─── Where a slide ends ─────────────────────────────────────────────────────
+
+void HeldSlides::leaves(int surface, int side) {
+    for (Ended &ended : ended_)
+        for (const Member &m : ended.slide)
+            if (m.surface == surface)
+                ended.side = side * m.way;
+}
+
+bool HeldSlides::put_on_sides(double t, double *x) {
+    bool moved = false;
+    for (const Ended &ended : std::exchange(ended_, {})) {
+        if (on(ended.slide.front().surface))
+            continue; // it slides on
+        for (const Member &m : ended.slide)
+            triggers_.end(m.surface, ended.side * m.way);
+        if (ended.side != 0)
+            moved = put_on_side(t, x, ended) || moved;
+    }
+    return moved;
+}
+
+void HeldSlides::comes_to(int surface) { triggers_.come_to(surface); }
+
+// A slide leaves the state as far off its surface as project() lets it be, on either side. Read as
+// it stands on the wrong one, a switch or an event would turn there, and turn back as the state
+// goes on. It is moved as project() moves it.
+bool HeldSlides::put_on_side(double t, double *x, const Ended &ended) {
+    const Member &first = ended.slide.front();
+    if (!(least_on_side(t, x, ended.slide, ended.side) < 0.0))
+        return false;
+    HeldNormal at;
+    read_normal(t, x, first.surface, first.boundary, at);
+    const std::vector<double> jump = jump_across(t, x, ended.slide);
+    const double speed = at.along(jump.data());
+    double past = std::numeric_limits<double>::epsilon() * at.size(t, x, first.boundary);
+    std::vector<double> there(x, x + n_);
+    for (int tries = 0; tries < 20; ++tries, past *= 2.0) {
+        const double by = (ended.side * past - at.g) / speed;
+        for (std::size_t i = 0; i < n_; ++i)
+            there[i] = x[i] + by * jump[i];
+        if (held::all_finite(there) &&
+            least_on_side(t, there.data(), ended.slide, ended.side) > 0.0) {
+            std::copy(there.begin(), there.end(), x);
+            return true;
+        }
+    }
+    return false;
+}
+
+double HeldSlides::least_on_side(double t, const double *x, const Slide &slide, int side) {
+    double least = std::numeric_limits<double>::infinity();
+    for (const Member &m : slide) {
+        const double g = held_eval_root(model_, &roots_, m.surface, t, x) - m.boundary;
+        least = std::min(
+            {least, side * m.way * g, triggers_.least_on_side(t, x, m.surface, side * m.way)});
+    }
+    return least;
+}
+
+std::vector<double> HeldSlides::jump_across(double t, const double *x, const Slide &slide) {
+    const auto flows_on = [&](const std::vector<double> Member::*side) {
+        std::vector<double> full = branches_;
+        for (const Member &m : slide)
+            for (std::size_t s = 0; s < (m.*side).size(); ++s)
+                full[static_cast<std::size_t>(root(m.surface).slots[s].slot)] = (m.*side)[s];
+        model_.set_branch_values(full);
+        bool rhs = false;
+        held_update_dependents(model_, &roots_, full, t, x, rhs);
+        std::vector<double> f(n_);
+        model_.compute_derivs(t, x, f.data());
+        return f;
+    };
+    std::vector<double> jump = flows_on(&Member::above);
+    const std::vector<double> below = flows_on(&Member::below);
+    model_.set_branch_values(branches_);
+    for (std::size_t i = 0; i < n_; ++i)
+        jump[i] -= below[i];
+    return jump;
 }
 
 // ─── The corners ────────────────────────────────────────────────────────────
@@ -517,37 +552,51 @@ const double *HeldSlides::outputs(double t, const double *x, std::size_t n,
 
 // ─── Joint branches ─────────────────────────────────────────────────────────
 
-// Every two of `k` slides, and all of them.
+// Every set of two or more of `k` slides, or, of more than kEverySetOf, those of two, all of them,
+// and all but one. A rate can ask for some of them above their surfaces and for the others below.
 std::vector<std::vector<std::size_t>> HeldSlides::joint_sets(std::size_t k) {
+    constexpr std::size_t kEverySetOf = 5;
     std::vector<std::vector<std::size_t>> sets;
-    for (std::size_t i = 0; i < k; ++i)
-        for (std::size_t j = i + 1; j < k; ++j)
-            sets.push_back({i, j});
-    if (k > 2) {
-        sets.emplace_back();
+    const auto add = [&](const std::function<bool(std::size_t)> &is_in) {
+        std::vector<std::size_t> set;
         for (std::size_t i = 0; i < k; ++i)
-            sets.back().push_back(i);
+            if (is_in(i))
+                set.push_back(i);
+        if (set.size() > 1)
+            sets.push_back(std::move(set));
+    };
+    if (k <= kEverySetOf) {
+        for (std::size_t bits = 0; bits < (std::size_t{1} << k); ++bits)
+            add([&](std::size_t i) { return (bits >> i & 1U) != 0; });
+        return sets;
     }
+    for (std::size_t a = 0; a < k; ++a)
+        for (std::size_t b = a + 1; b < k; ++b)
+            add([&](std::size_t i) { return i == a || i == b; });
+    for (std::size_t out = 0; out <= k; ++out)
+        add([&](std::size_t i) { return i != out; });
     return sets;
 }
 
 // A sum of terms that read one switch each moves, from the lower corner to that of several slides,
-// by the sum of its moves to the corner of each.
+// by the sum of its moves to the corner of each. One that at most one of those switches moves by
+// itself is, to the last bit, what it is at that one's corner, or else several move it together.
 const std::vector<std::size_t> *HeldSlides::joint_in(const std::vector<double> &value,
                                                      double size) const {
     for (std::size_t c = 0; c < joint_.size(); ++c) {
-        double apart = value[slides_.size() + 1 + c];
+        const double joint = value[slides_.size() + 1 + c];
+        double apart = joint;
         std::size_t moves = 0;
+        std::size_t moved = 0; // the last corner that differs from the lower one
         for (const std::size_t j : joint_[c]) {
-            const double by = value[j + 1] - value[0];
-            moves += by != 0.0 ? 1 : 0;
-            apart -= by;
+            if (!held::same_value(value[j + 1], value[0])) {
+                ++moves;
+                moved = j + 1;
+            }
+            apart -= value[j + 1] - value[0];
         }
         apart -= value[0];
-        // One that no slide's switch, or one's alone, moves can still be moved by several.
-        if (moves <= 1 && std::any_of(joint_[c].begin(), joint_[c].end(), [&](std::size_t j) {
-                return value[slides_.size() + 1 + c] == value[j + 1];
-            }))
+        if (moves <= 1 && held::same_value(joint, value[moved]))
             continue;
         if (!(std::fabs(apart) <= held::kHeldJointBand * size))
             return &joint_[c];

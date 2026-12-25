@@ -100,7 +100,9 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
         roots->branches = &branches_;
     }
     if (!plan.roots.empty() && sens == nullptr) {
-        roots->slides = &slides_.emplace(impl.model, solver_, *roots, branches_);
+        roots->slides = &slides_.emplace(
+            impl.model, solver_, *roots, branches_,
+            [&impl](const std::string &text) { return impl.compile_held_expr(text); });
         solver_.data.held_slides = roots->slides;
     }
     HeldEventRuntime *events = nullptr;

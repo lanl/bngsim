@@ -37,7 +37,10 @@ void AsWritten::replanned(double t, const HeldRescheduleResult &rr) {
 void AsWritten::rooted_at(double t, const double *x) {
     rooted_.clear();
     host_.eval_roots(t, x, u_);
+    const Slides *slides = host_.slides();
     for (int r = 0; r < host_.n_roots(); ++r) {
+        if (slides != nullptr && slides->on(r))
+            continue; // its slots hold what its conditions give on it
         const HeldRoot &root = plan_.roots[static_cast<std::size_t>(r)];
         const double u = u_[static_cast<std::size_t>(r)];
         for (std::size_t j = 0; j < root.slots.size(); ++j) {

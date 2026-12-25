@@ -225,6 +225,31 @@ def test_one_surface_written_twice_is_one_slide(second, above):
     np.testing.assert_allclose(r.species["Y"], y, rtol=1e-8, atol=1e-11)
 
 
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8])
+@pytest.mark.parametrize(
+    "second", ["X < 1/Z", "X/(X + 1/Z) < 0.5", "ln(X*Z) < 0", "sqrt(X*Z) < 1", "1/Z - X > 0"]
+)
+def test_one_curved_surface_written_two_ways_is_one_slide(second, rtol):
+    """X*Z stays at 1, so X = exp(t/10) = Z^-1, and `X*Z < 1` holds a share
+    1/2 + X/40 of the time from when 0.2 + 2t = exp(t/10). Y's condition is the
+    same one written in another way. The two gradients have one direction only
+    where the state is exactly on the surface."""
+    on = 0.4
+    for _ in range(50):
+        on = (math.exp(0.1 * on) - 0.2) / 2.0
+    share = 0.5 * (6.0 - on) + 0.25 * (math.exp(0.6) - math.exp(0.1 * on))
+    r = _run(
+        "species X, Z, Y, N; X = 0.2; Z = 1; Y = 0; N = 0\n"
+        "J0: -> X; piecewise(2, X*Z < 1, -2)\nJ1: Z -> ; 0.1*Z\n"
+        f"J2: -> Y; piecewise(1, {second}, 0)\n"
+        f"E: at (!({second}) && time > 2): N = N + 1\n",
+        6.0,
+        tol={"rtol": rtol, "atol": rtol / 100},
+    )
+    assert r.species["Y"][-1] == pytest.approx(on + share, rel=max(10 * rtol, 1e-7))
+    assert r.species["N"][-1] == 1.0
+
+
 @pytest.mark.parametrize("second", ["2*X < 2*th", "X >= th", "3*th - 3*X > 0"])
 def test_columns_across_one_surface_written_twice(second):
     """The two conditions turn together, whatever moves the threshold, so the order they turn in is
@@ -331,6 +356,116 @@ def test_rows_during_a_slide_move_nothing():
     np.testing.assert_array_equal(np.asarray(few.species)[-1], np.asarray(many.species)[-1])
 
 
+# ── Events on the surface slid along ────────────────────────────────────────
+
+#: S moves at 1 + 2·sin(t) below 1 and at 2·sin(t) - 1 above it, however it is
+#: made up. It gets to 1 at ARRIVES and slides there, leaves upward at LEAVES,
+#: where the flow above has just turned and S has no speed at all, and falls
+#: through 1 at FALLS, from where it stays below until t = 4.5.
+LEAVES = math.pi / 6.0
+SURFACES = {
+    "own": ("S", "species S; S = 0.5", "S' = {rate}", "S = S + {by}"),
+    "sum": (
+        "A + B",
+        "species A, B; A = 0.4; B = 0.1",
+        "B' = 0.4 - 0.7*B; A' = {rate} - (0.4 - 0.7*B)",
+        "A = A + {by}",
+    ),
+    "product": (
+        "A*(1 + B)",
+        "species A, B; A = 0.4; B = 0.25",
+        "B' = 0.4 - 0.7*B; A' = ({rate} - A*(0.4 - 0.7*B))/(1 + B)",
+        "A = A + {by}/(1 + B)",
+    ),
+}
+ARRIVES = 0.36689286  # t + 2·(1 - cos(t)) = 1/2
+FALLS = 3.81680192  # 2·(cos(LEAVES) - cos(t)) = t - LEAVES
+
+
+def _leaves_and_falls(surface: str, triggers: list[str], more: str = "") -> str:
+    """The model, with an event for each trigger that counts its fires and notes
+    when the first one was."""
+    s, start, moves, jump = SURFACES[surface]
+    lines = [start, moves.format(rate="(piecewise(1, @ < 1, -1) + 2*sin(time))")]
+    for i, trigger in enumerate(triggers):
+        lines.append(f"species N{i}, T{i}; N{i} = 0; T{i} = -1")
+        lines.append(
+            f"E{i}: at ({trigger}): N{i} = N{i} + 1, T{i} = piecewise(time, T{i} < 0, T{i})"
+        )
+    text = "\n".join([*lines, more.replace("JUMP", jump)]) + "\n"
+    return text.replace("@", s)
+
+
+def _fires(text: str, n: int, rtol: float, t_end: float = 4.5):
+    r = _run(text, t_end, n=4, tol={"rtol": rtol, "atol": rtol / 100})
+    counts = [int(r.species[f"N{i}"][-1]) for i in range(n)]
+    return counts, [float(r.species[f"T{i}"][-1]) for i in range(n)]
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("surface", SURFACES)
+def test_an_event_on_the_surface_slid_along_fires_as_on_it(surface, rtol):
+    """The state is on the surface but for the last digits, or, where the surface
+    is curved, a small part of the tolerance. An event read off those fired
+    hundreds of times, and more or fewer with each tolerance."""
+    text = _leaves_and_falls(surface, ["@ > 1", "@ >= 1", "@ < 1", "@ <= 1"])
+    counts, first = _fires(text, 4, rtol)
+    assert counts == [1, 1, 1, 1]
+    near = max(100 * rtol, 1e-7)
+    np.testing.assert_allclose(first, [LEAVES, ARRIVES, FALLS, FALLS], atol=near)
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("surface", SURFACES)
+def test_the_rest_of_a_trigger_is_read_as_ever_during_a_slide(surface, rtol):
+    """0.45 is during the slide, and 1 past its end."""
+    triggers = [
+        "@ >= 1 && time > 0.45",
+        "@ > 1 && time > 0.45",
+        "@ > 1 && time > 1",
+        "@ > 1 || time > 0.45",
+        "2*(@) >= 2 && time > 0.45",
+        "flag > 0.5 && time > 0.45",
+        "!(@ < 1)",
+    ]
+    text = _leaves_and_falls(surface, triggers, "flag := piecewise(1, @ >= 1, 0)")
+    counts, first = _fires(text.replace("@", SURFACES[surface][0]), 7, rtol)
+    assert counts == [1] * 7
+    np.testing.assert_allclose(
+        first, [0.45, LEAVES, 1.0, 0.45, 0.45, 0.45, ARRIVES], atol=max(100 * rtol, 1e-7)
+    )
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("surface", SURFACES)
+def test_an_event_that_moves_the_state_off_the_surface_has_it_read_there(surface, rtol):
+    """Put 0.002 above the surface at t = 0.45, S is back on it by t = 0.47 and
+    slides again until it leaves."""
+    text = _leaves_and_falls(
+        surface,
+        ["@ > 1", "@ >= 1", "@ < 1", "@ <= 1"],
+        "OFF: at (time > 0.45): JUMP".replace("JUMP", SURFACES[surface][3].format(by="0.002")),
+    )
+    counts, first = _fires(text, 4, rtol)
+    assert counts == [2, 1, 1, 2]
+    np.testing.assert_allclose(first[0], 0.45, atol=1e-6)
+
+
+@pytest.mark.parametrize("rtol", [1e-5, 1e-7, 1e-9])
+def test_an_event_during_a_slide_on_a_curved_surface_fires_once(rtol):
+    """X*Z stays at 1 to the end, with Z falling away under it."""
+    r = _run(
+        "species X, Z, N, M; X = 0; Z = 1; N = 0; M = 0\n"
+        "J0: -> X; piecewise(2, X*Z < 1, -2)\nJ1: Z -> ; 0.1*Z\n"
+        "E0: at (X*Z >= 1 && time > 3): N = N + 1\nE1: at (2*Z*X > 2): M = M + 1\n",
+        20.0,
+        tol={"rtol": rtol, "atol": rtol / 100},
+    )
+    on = np.asarray(r.time) >= 1.0
+    np.testing.assert_allclose((r.species["X"] * r.species["Z"])[on], 1.0, atol=10 * rtol)
+    assert (r.species["N"][-1], r.species["M"][-1]) == (1.0, 0.0)
+
+
 # ── Two surfaces ────────────────────────────────────────────────────────────
 
 #: Each of X1 and X2 slides along its own threshold, a third of the time below
@@ -386,6 +521,48 @@ def test_a_product_of_two_conditions_is_refused_as_their_conjunction_is():
             3.0,
         )
     assert err.value.code == "solver.slide_not_unique"
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        "piecewise(1, X1 >= 1 && X2 < 1, 0)",
+        "piecewise(1, X1 < 1 && X2 >= 1, 0)",
+        "piecewise(1, X1 >= 1 && X2 >= 1, 0)",
+        "piecewise(1, X1 < 1 || X2 >= 1, 0)",
+        "piecewise(1, X1 >= 1, 0)*piecewise(1, X2 < 1, 0)",
+        "piecewise(piecewise(1, X2 < 1, 0), X1 >= 1, 0)",
+    ],
+)
+def test_two_conditions_together_are_refused_on_any_pair_of_their_sides(rate):
+    """`X1 >= 1 && X2 < 1` is 0 where both are below and where only one is above
+    on X1's account, so it takes X1 above and X2 below to show it reads both."""
+    for text in (f"J2: -> Z; {rate}\n", f"seen := {rate}\n"):
+        with pytest.raises(SimulationError) as err:
+            _run(JOINT + text, 3.0)
+        assert err.value.code == "solver.slide_not_unique"
+
+
+@pytest.mark.parametrize("last", range(4))
+def test_four_conditions_together_are_refused_whichever_one_is_turned_round(last):
+    """Three on one side and the fourth on the other is one corner of sixteen."""
+    lines = [f"species X{i}; X{i} = {0.1 * i}" for i in range(4)] + ["species Z; Z = 0"]
+    lines += [f"X{i}' = piecewise(2, X{i} < 1, -1)" for i in range(4)]
+    reads = " && ".join(f"X{i} {'<' if i == last else '>='} 1" for i in range(4))
+    with pytest.raises(SimulationError) as err:
+        _run("\n".join(lines) + f"\nZ' = piecewise(1, {reads}, 0)\n", 3.0)
+    assert err.value.code == "solver.slide_not_unique"
+
+
+def test_conditions_that_are_nested_but_do_not_meet_are_not_refused():
+    """The inner condition is read only where X3, which never gets to 1, is."""
+    r = _run(
+        JOINT
+        + "species X3; X3 = 0; J3: -> X3; 0.1\n"
+        + "J2: -> Z; piecewise(1, X1 < 1, 0) + piecewise(piecewise(1, X2 < 1, 0), X3 >= 1, 0)\n",
+        3.5,
+    )
+    assert r.species["Z"][-1] == pytest.approx(0.5 + 3.0 / 3.0, rel=1e-8)
 
 
 def test_a_sum_of_terms_that_read_one_condition_each_is_not_refused():

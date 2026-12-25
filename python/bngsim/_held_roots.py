@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, NamedTuple, TypeVar
 
 from ._bngsim_core import (
+    HeldComparison,
     HeldDependent,
     HeldEventMeta,
     HeldEventRoot,
@@ -58,6 +59,7 @@ from ._expr_tree import (
     parse,
     to_exprtk,
 )
+from ._held import _rebuild, _with_children
 from ._switch_table import _RATE_OF_PREFIX, ModelText
 
 #: A partial by a parameter: its text, or ``None`` where it is 0 or not known; and whether it is
@@ -165,6 +167,8 @@ _PLAIN = {
         "gx",
         "has_residual",
         "has_steps",
+        "comparisons",
+        "around",
         "reads_state",
         "grad_complete",
         "is_equality",
@@ -1078,8 +1082,54 @@ class _Events:
                 root.gx = [
                     HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())
                 ]
+        if self._rooted:
+            root.around, root.comparisons = self._comparisons_of_state(ei)
         self.roots.append(root)
         self.residuals.append(residual)
+
+    def _comparisons_of_state(self, ei: int) -> tuple[list[str], list[Any]]:
+        """The comparisons of the state in the held copy's trigger of event ``ei``, none within
+        another, and its text before, between and after them (#2057). One whose residual has no
+        known partials is left in the text: no run can tell that it slides along its surface."""
+        names = self._names
+        tree = parse(names.text.events[ei].trigger, symbols=names.symbols)
+        mark = "__bngsim_held_comparison__"
+        while any(mark in name for name in names.symbols):
+            mark += "_"
+        found: dict[int, HeldComparison] = {}
+        todo: list[Node] = [tree]
+        while todo:
+            node = todo.pop()
+            comparison = self._comparison(node) if isinstance(node, Compare) else None
+            if comparison is None:
+                todo.extend(node.children)
+            else:
+                found[id(node)] = comparison
+        in_order: list[HeldComparison] = []
+
+        def visit(node: Node, _path, kids: list[Node], ancestors) -> Node:
+            if id(node) not in found or any(id(a) in found for a in ancestors):
+                return _with_children(node, kids)
+            in_order.append(found[id(node)])
+            return Sym(mark)
+
+        text = to_exprtk(_rebuild(tree, visit))
+        return text.split(mark), in_order
+
+    def _comparison(self, node: Compare) -> HeldComparison | None:
+        residual = _sub(node.left, node.right)
+        gradient = self._partials.gradient(residual)
+        if gradient is None or not gradient.by_species:
+            return None
+        out = HeldComparison()
+        out.text = to_exprtk(node)
+        out.residual_expr = to_exprtk(residual)
+        out.gt_expr = _text_or_zero(gradient.by_time)
+        out.gx = [HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())]
+        out.holds_below = node.op in ("<", "<=", "!=")
+        out.holds_on = node.op in (">=", "<=", "==")
+        out.holds_above = node.op in (">", ">=", "!=")
+        return out
 
     def _moves(self, ei: int, switches, is_found: bool):
         """What event ``ei`` moves of the schedule."""

@@ -111,6 +111,10 @@ bool HeldRootRuntime::sliding() const { return slides != nullptr && slides->any(
 
 bool HeldRootRuntime::slid_along(int surface) const { return sliding() && slides->on(surface); }
 
+int HeldRootRuntime::slid_trigger(int ei) const {
+    return slides != nullptr ? slides->triggers().on_a_step(ei) : -1;
+}
+
 void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const {
     slides->root_functions(t, x, gout);
 }

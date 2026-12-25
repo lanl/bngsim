@@ -230,6 +230,15 @@ class Slides {
     virtual int side_left_for(double t, const double *x, int surface) = 0;
     // Whether the slides the run is on hold the state at (t, x), all of them together.
     virtual bool holds(double t, const double *x) = 0;
+
+    // The state goes to `side` of `surface`, whose slide has ended.
+    virtual void leaves(int surface, int side) = 0;
+    // Puts the state `x`, at `t`, on the side it goes to of each surface whose slide has ended
+    // since this was last called, where a rounding, or what a slide may leave it off the surface
+    // by, has it on the other. Whether it moved it.
+    virtual bool put_on_sides(double t, double *x) = 0;
+    // The state has come to `surface`, along which the run may have slid before.
+    virtual void comes_to(int surface) = 0;
 };
 
 // What the loop asks of the run beyond the integrator: the model's slots,

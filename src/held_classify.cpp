@@ -800,8 +800,11 @@ class Classifier {
                 changed_.rhs = changed_.rhs || (flipped && sl.in_rhs);
             }
             changed_.any = changed_.any || out.flipped;
-            if (at_[k].slid || (slides_ != nullptr && slides_->on(out.surface)))
+            const bool slides = slides_ != nullptr && slides_->on(out.surface);
+            if (at_[k].slid || slides)
                 changed_.any = changed_.rhs = true; // on a slide until now, or from now on
+            if (at_[k].slid && !slides)
+                slides_->leaves(out.surface, out.chosen_side);
         }
         stand_on(all, sides);
         for (std::size_t d = 0; d < plan_.dependents.size(); ++d) {

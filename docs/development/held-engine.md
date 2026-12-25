@@ -862,6 +862,15 @@ values. In `J0: -> X; piecewise(2, X < 1, -1)` X stops at 1, and a rate that rea
   pointing into the surface. The state leaves on that side. An event, or another
   switch, can end one too, and the classification at that instant decides.
 
+**Events.** While the run slides, the state is on the surface but for the last
+digits, and those must not decide an event. So a comparison of an event's trigger
+that has the slide's surface is read as on it: `X >= 1` holds and `X > 1` does not
+(`SlidTriggers`, `src/held_slid_triggers.hpp`). The rest of the trigger is read as
+ever, so `X >= 1 && time > 5` turns true at 5. A slide ends where one side's flow
+turns along the surface, so the state leaves it slowly. The comparison is
+therefore read as on the side the state leaves for until the state is off the
+surface by more than its tolerance, or comes back to it.
+
 Two conditions with one surface, such as `X > 1` and `2*X < 2`, are one slide, and
 each takes its own side of it. Two slides on two surfaces are followed together,
 where each rate is a sum of terms that read one of the switches each.
@@ -1041,6 +1050,8 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_clock.hpp`, `held_clock.cpp` | the search ahead of the run for the crossings of the conditions that read the time alone |
 | `src/held_clock_search.hpp`, `held_clock_search.cpp` | how one function of the time is searched |
 | `src/held_slides.hpp`, `held_slides.cpp` | the surfaces a plain run slides along, and what CVODES needs for it |
+| `src/held_normal.hpp`, `held_normal.cpp` | the gradient of a surface, and whether two residuals have one surface |
+| `src/held_slid_triggers.hpp`, `held_slid_triggers.cpp` | the events' triggers while a run slides, and just after |
 | `src/held_guard.hpp`, `held_guard.cpp` | the refusal of a run whose crossings never end |
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |

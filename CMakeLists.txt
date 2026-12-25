@@ -896,6 +896,8 @@ set(BNGSIM_SOURCES
     src/held_turn_search.cpp
     src/held_turns.cpp
     src/held_settle.cpp
+    src/held_normal.cpp
+    src/held_slid_triggers.cpp
     src/held_slides.cpp
     src/held_classify.cpp
     src/held_surfaces.cpp

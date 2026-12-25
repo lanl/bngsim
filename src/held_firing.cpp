@@ -87,8 +87,9 @@ void Firing::take_sides_of_the_hits() {
         if (direction == 0 || root == nullptr || !root->has_residual || root->is_equality)
             continue;
         const bool rises = direction > 0;
-        // Where the trigger reads the side it goes to there is no side to take.
-        if (triggers_.read(ei, t_) == rises || triggers_.holds(ei) == rises)
+        // Where the trigger reads the side it goes to there is no side to take, nor where the run
+        // slides along its threshold.
+        if (m_.is_on_a_slide(ei) || triggers_.read(ei, t_) == rises || triggers_.holds(ei) == rises)
             continue;
         const double drift = residuals_.drift(ei);
         if (rises ? drift > 0.0 : drift < 0.0)

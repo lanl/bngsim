@@ -7,8 +7,10 @@
 #include "bngsim/held.hpp"
 #include "cvode_impl.hpp"
 #include "held_engine.hpp"
+#include "held_normal.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
+#include "held_slid_triggers.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -20,29 +22,6 @@ namespace bngsim {
 #if defined(__GNUC__)
 #pragma GCC visibility push(hidden)
 #endif
-
-// A residual at a state: its value from its boundary and its partials.
-struct HeldNormal {
-    double g = 0.0;
-    double gt = 0.0;
-    std::vector<int> species;
-    std::vector<double> gx;
-
-    double along(const double *f) const {
-        double v = 0.0;
-        for (std::size_t k = 0; k < species.size(); ++k)
-            v += gx[k] * f[species[k]];
-        return v;
-    }
-};
-
-void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
-                      int surface, double boundary, HeldNormal &out);
-
-// Whether two residuals have the same zeros at (t, x): one's partials and its value are a multiple
-// of the other's, to within rounding. `way` is -1 where that is less than 0.
-bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
-                       int surface, int other, int &way);
 
 // The slides a run is on, and what CVODES asks of them.
 //
@@ -61,7 +40,7 @@ bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double
 class HeldSlides final : public held::Slides {
   public:
     HeldSlides(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
-               const std::vector<double> &branches);
+               const std::vector<double> &branches, SlidTriggers::Compile compile);
     // Gives CVODES back what set_up_solver() took.
     ~HeldSlides() override;
     HeldSlides(const HeldSlides &) = delete;
@@ -79,6 +58,13 @@ class HeldSlides final : public held::Slides {
     int lead(int surface) const override;
     int side_left_for(double t, const double *x, int surface) override;
     bool holds(double t, const double *x) override;
+    void leaves(int surface, int side) override;
+    bool put_on_sides(double t, double *x) override;
+    void comes_to(int surface) override;
+
+    // The events' triggers while the run slides.
+    SlidTriggers &triggers() { return triggers_; }
+    const SlidTriggers &triggers() const { return triggers_; }
 
     // ── The flows ───────────────────────────────────────────────────────────
 
@@ -120,6 +106,11 @@ class HeldSlides final : public held::Slides {
         std::vector<double> above;
     };
     using Slide = std::vector<Member>;
+    // One that has ended, and the side of its first surface the state leaves it for, 0 where none.
+    struct Ended {
+        Slide slide;
+        int side = 0;
+    };
 
     const HeldRoot &root(int surface) const {
         return roots_.plan->roots[static_cast<std::size_t>(surface)];
@@ -131,6 +122,11 @@ class HeldSlides final : public held::Slides {
         held_read_normal(model_, roots_, t, x, surface, boundary, out);
     }
     bool reads_a_slot_of(const Slide &slide) const;
+    bool put_on_side(double t, double *x, const Ended &ended);
+    // How far the state is on `side` of the surfaces `slide` was along, by the least of them.
+    double least_on_side(double t, const double *x, const Slide &slide, int side);
+    // The flows above `slide` less those below it, on the branches set besides.
+    std::vector<double> jump_across(double t, const double *x, const Slide &slide);
 
     // The corners.
     void find_corners(double t, const double *x);
@@ -173,6 +169,8 @@ class HeldSlides final : public held::Slides {
     const std::vector<double> &branches_;
     const std::size_t n_;
     std::vector<Slide> slides_;
+    std::vector<Ended> ended_; // since put_on_sides()
+    SlidTriggers triggers_;
 
     // The slots that differ between the corners, their values at each, and as the run holds them;
     // good while `branches_` is `corners_of_`.

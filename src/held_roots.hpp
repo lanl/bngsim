@@ -76,6 +76,10 @@ struct HeldRootRuntime {
     HeldSlides *slides = nullptr;
 
     bool sliding() const;
+    // The expression to read in place of event `ei`'s trigger while the run slides along a surface
+    // it compares the state with, or has just left it (held_slid_triggers.hpp); -1 for the trigger
+    // as written.
+    int slid_trigger(int ei) const;
 
     void sync_directions() const {
         if (cvode_mem == nullptr || n_cvode_roots <= 0)
@@ -195,6 +199,8 @@ struct HeldRootRuntime {
             return 1.0;
         if (is_held_at_the_start(er.event_idx) && t < start_hold_end)
             return -0.5;
+        if (const int slid = slid_trigger(er.event_idx); slid >= 0)
+            return model.evaluator().evaluate(slid) > 0.5 ? 0.5 : -0.5;
         if (er.has_residual && er.residual_id >= 0)
             return model.evaluator().evaluate(er.residual_id);
         const Event &event = model.events()[static_cast<std::size_t>(er.event_idx)];
