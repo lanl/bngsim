@@ -10,6 +10,7 @@ out in its test.
 from __future__ import annotations
 
 import math
+import time
 
 import bngsim
 import numpy as np
@@ -416,6 +417,42 @@ def test_the_rounding_of_a_sum_is_not_a_joint_part(a, b, c):
     )
     held = 0.5 + 2.5 / 3.0
     assert r.species["Z"][-1] == pytest.approx((a + b) * held + c, rel=1e-8)
+
+
+@pytest.mark.parametrize("n", [3, 5, 8])
+def test_several_that_all_move_each_other_slide_together(n):
+    """Each switch pushes its own species by 1 and every other by 0.1. On all the
+    surfaces at once the pushes q cancel the drifts b: (0.9*I + 0.1*ones) q = -b,
+    and a condition holds (q + 1)/2 of the time."""
+    b = 0.3 * np.cos(np.arange(n))
+    push = 0.9 * np.eye(n) + 0.1
+    lines = [f"species X{i}, Z{i}; X{i} = 1; Z{i} = 0" for i in range(n)]
+    for i in range(n):
+        terms = [f"{push[i, j]:.17g}*piecewise(1, X{j} < 1, -1)" for j in range(n)]
+        lines.append(f"X{i}' = {' + '.join(terms)} + ({b[i]:.17g})")
+        lines.append(f"Z{i}' = piecewise(1, X{i} < 1, 0)")
+    r = _run("\n".join(lines) + "\n", 2.0, n=5)
+    share = (np.linalg.solve(push, -b) + 1.0) / 2.0
+    for i in range(n):
+        np.testing.assert_allclose(r.species[f"X{i}"], 1.0, rtol=1e-9)
+        np.testing.assert_allclose(r.species[f"Z{i}"], share[i] * np.asarray(r.time), rtol=1e-8)
+
+
+def test_two_that_move_each_other_slide_beside_many_that_do_not():
+    """Whether slides hold together was asked of every subset of them, which took
+    minutes with two dozen, though all but A and B keep to themselves."""
+    n = 24
+    lines = [f"species X{i}; X{i} = {0.2 + 0.01 * i}" for i in range(n)]
+    lines += [f"X{i}' = piecewise(1, X{i} < 1, {-1 - 0.01 * i})" for i in range(n)]
+    lines += [
+        "species A, B; A = 0.5; B = 0.4",
+        "A' = piecewise(1, A < 1, -1) + 0.4*piecewise(1, B < 1, -1)",
+        "B' = piecewise(1, B < 1, -1) + 0.4*piecewise(1, A < 1, -1)",
+    ]
+    began = time.process_time()
+    r = _run("\n".join(lines) + "\n", 3.0, n=4)
+    assert time.process_time() - began < 20.0
+    np.testing.assert_allclose(np.asarray(r.species)[1:], 1.0, rtol=1e-9)
 
 
 def test_a_function_no_rate_reads_is_refused_too():

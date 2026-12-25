@@ -53,14 +53,14 @@ bool solve_small(std::vector<double> m, std::vector<double> &b, std::size_t k,
     return held::all_finite(b);
 }
 
-// Whether every principal minor of `m` is positive: the slides then hold together, each kept on its
-// surface whatever the others do (a P-matrix).
-bool holds_together(const std::vector<double> &m, std::size_t k) {
-    for (std::size_t subset = 1; subset < (std::size_t{1} << k); ++subset) {
+// Whether every principal minor of `m` over the rows `of` is positive.
+bool minors_are_positive(const std::vector<double> &m, std::size_t k,
+                         const std::vector<std::size_t> &of) {
+    for (std::size_t subset = 1; subset < (std::size_t{1} << of.size()); ++subset) {
         std::vector<std::size_t> in;
-        for (std::size_t i = 0; i < k; ++i)
+        for (std::size_t i = 0; i < of.size(); ++i)
             if ((subset >> i & 1U) != 0)
-                in.push_back(i);
+                in.push_back(of[i]);
         std::vector<double> minor;
         for (const std::size_t r : in)
             for (const std::size_t c : in)
@@ -69,6 +69,34 @@ bool holds_together(const std::vector<double> &m, std::size_t k) {
         double det = 0.0;
         solve_small(std::move(minor), none, in.size(), &det);
         if (!(det > 0.0))
+            return false;
+    }
+    return true;
+}
+
+// Whether the slides hold together, each kept on its surface whatever the others do: every
+// principal minor of `m` is positive (a P-matrix). A minor is the product of those of the groups
+// of rows that move each other, round a loop, so each group is asked by itself: a run can slide
+// along many surfaces at once, of which few do.
+bool holds_together(const std::vector<double> &m, std::size_t k) {
+    std::vector<char> moves(k * k);
+    for (std::size_t i = 0; i < k * k; ++i)
+        moves[i] = m[i] != 0.0 ? 1 : 0;
+    for (std::size_t by = 0; by < k; ++by)
+        for (std::size_t r = 0; r < k; ++r)
+            for (std::size_t c = 0; moves[r * k + by] != 0 && c < k; ++c)
+                moves[r * k + c] |= moves[by * k + c];
+    std::vector<char> asked(k, 0);
+    for (std::size_t first = 0; first < k; ++first) {
+        if (asked[first] != 0)
+            continue;
+        std::vector<std::size_t> group;
+        for (std::size_t r = first; r < k; ++r)
+            if (r == first || (moves[first * k + r] != 0 && moves[r * k + first] != 0)) {
+                group.push_back(r);
+                asked[r] = 1;
+            }
+        if (!minors_are_positive(m, k, group))
             return false;
     }
     return true;
@@ -112,16 +140,17 @@ bool held_same_surface(NetworkModel &model, const HeldRootRuntime &roots, double
     if (n == 0 || ga[largest] == 0.0 || gb[largest] == 0.0)
         return false;
     const double ratio = gb[largest] / ga[largest];
-    const double near = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
+    const double few_ulps = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon();
     double size = std::fabs(at_b) + std::fabs(ratio * at_a);
     for (std::size_t i = 0; i < n; ++i) {
-        if (!(std::fabs(gb[i] - ratio * ga[i]) <= near * std::fabs(gb[largest])))
+        if (!(std::fabs(gb[i] - ratio * ga[i]) <= few_ulps * std::fabs(gb[largest])))
             return false;
         size += 2.0 * std::fabs(gb[i] * x[i]);
     }
     size += (std::fabs(b.gt) + std::fabs(ratio * a.gt)) * std::fabs(t);
-    if (!(std::fabs(b.gt - ratio * a.gt) <= near * (std::fabs(b.gt) + std::fabs(ratio * a.gt))) ||
-        !(std::fabs(b.g - ratio * a.g) <= near * size))
+    if (!(std::fabs(b.gt - ratio * a.gt) <=
+          few_ulps * (std::fabs(b.gt) + std::fabs(ratio * a.gt))) ||
+        !(std::fabs(b.g - ratio * a.g) <= few_ulps * size))
         return false;
     way = ratio > 0.0 ? 1 : -1;
     return true;

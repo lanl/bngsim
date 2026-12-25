@@ -582,12 +582,26 @@ class Classifier {
     // Surfaces that drive each other, of which one slid along or more: none agrees on its sides.
     // Those that are one surface are slid along, or stand on their sides of it, together.
     void slide_together(const Group &group, const std::vector<Alike> &alike) {
-        constexpr std::size_t most = 4; // 3^4 - 2^4 choices
-        if (slides_ == nullptr || alike.size() > most)
+        if (slides_ == nullptr)
             host_.refuse_slide(t_, slots_of(group));
         std::size_t choices = 1;
         for (std::size_t p = 0; p < alike.size(); ++p)
             choices *= 3;
+        // Where all of them slide and hold together, no other choice agrees: each speed falls as
+        // its own weight grows, whatever the others do.
+        const std::size_t all = choices / 2;
+        if (!(stand_or_slide(alike, all) && slides_agree(alike, all))) {
+            end_slides(alike);
+            stand_or_slide(alike, the_one_that_agrees(group, alike, choices));
+        }
+        for (const std::size_t k : group) {
+            out_[k].was_coupled = true;
+            out_[k].flow_jumps_on_surface = true;
+        }
+    }
+
+    std::size_t the_one_that_agrees(const Group &group, const std::vector<Alike> &alike,
+                                    std::size_t choices) {
         std::vector<std::size_t> agree;
         for (std::size_t c = 0; c < choices; ++c) {
             if (stand_or_slide(alike, c) && slides_agree(alike, c))
@@ -598,11 +612,7 @@ class Classifier {
             host_.refuse_slide(t_, slots_of(group));
         if (agree.size() > 1)
             host_.refuse_branch_not_unique(t_, slots_of(group));
-        stand_or_slide(alike, agree.front());
-        for (const std::size_t k : group) {
-            out_[k].was_coupled = true;
-            out_[k].flow_jumps_on_surface = true;
-        }
+        return agree.front();
     }
 
     // In the `c`-th choice, whether each is below its surface (-1), above it (1) or slides (0).

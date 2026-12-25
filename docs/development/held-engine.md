@@ -866,6 +866,11 @@ Two conditions with one surface, such as `X > 1` and `2*X < 2`, are one slide, a
 each takes its own side of it. Two slides on two surfaces are followed together,
 where each rate is a sum of terms that read one of the switches each.
 
+Slides whose switches move each other's species are found together, up to eight at
+one instant. If all of them hold the state at once, no other choice of sides can
+(their matrix is a P-matrix), so that is tried first. Any number of slides that
+keep to themselves can go on beside them.
+
 A rate that reads them together, as `if(X1 < 1 && X2 < 1, k, 0)` does, has no
 single value: the slides fix how much of the time each condition holds, and not
 how much of it both do. Such a run is refused as `solver.slide_not_unique`, which
