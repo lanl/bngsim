@@ -808,6 +808,35 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      while order-dependent ties (`state_time_and`) refuse only the columns
      whose order is undecided.
 
+## An event at its threshold
+
+An event fires with the state on its threshold, or beside it by a rounding error,
+on either side. A state that crosses slowly stays there for many steps, and a run
+that ends at the crossing leaves it there for the next one. Read off that state,
+the trigger would turn back and forth and the event would fire each time.
+
+So each comparison of the trigger keeps the side that the flow takes the state to
+(`CrossingSides`, `src/held_crossing_sides.hpp`), and the rest of the trigger is
+read as ever:
+
+- it keeps the side while the state is off the threshold by no more than rounding
+  can put it there: `kHeldRootTolUlps` doubles of the comparison's terms, and as
+  far as it moves in the time within which a root is located;
+- the solver's error is larger than that. A state that crosses more slowly than the
+  tolerance can come back over the threshold by that error, against the flow. The
+  side is remembered for `kHeldRestBand` tolerances, and such a crossing back is
+  none. One along the flow is read at once, however soon it comes;
+- it lets go of the side where an event moves the state or the threshold, or writes
+  something that turns the flow round.
+
+The sides kept at the end of a run go with the model's event state into a run that
+goes on from it (`event_carry()`), each with the value of its comparison there. A
+state or a threshold set between the two runs gives another value, and the trigger
+is then read as it stands: setting X to 1 makes `X >= 1` true, whatever X does next.
+
+A comparison whose derivatives the plan does not know, such as one of `rateOf(X)`,
+is read as it stands throughout.
+
 ## Conditions on the time (#2057)
 
 A condition such as `sin(time()^2) > 0` reads no state, and the planner cannot
@@ -1059,7 +1088,9 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_clock_search.hpp`, `held_clock_search.cpp` | how one function of the time is searched |
 | `src/held_slides.hpp`, `held_slides.cpp` | the surfaces a plain run slides along, and what CVODES needs for it |
 | `src/held_normal.hpp`, `held_normal.cpp` | the gradient of a surface, and whether two residuals have one surface |
+| `src/held_comparisons.hpp`, `held_comparisons.cpp` | the comparisons of the events' triggers, and a trigger with some of them given |
 | `src/held_slid_triggers.hpp`, `held_slid_triggers.cpp` | the events' triggers while a run slides, and just after |
+| `src/held_crossing_sides.hpp`, `held_crossing_sides.cpp` | the events' triggers at an ordinary crossing, until the state is off their threshold |
 | `src/held_guard.hpp`, `held_guard.cpp` | the refusal of a run whose crossings never end |
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
@@ -1105,6 +1136,8 @@ tests under `ctest`.
 `python/tests/test_held_slides.py`, `python/tests/test_held_chattering.py` and
 `python/tests/test_held_clock.py` hold the slides, the guard and the conditions on
 the time to closed forms (#2057).
+`python/tests/test_held_events_fire_once_a_crossing.py` holds the events to one fire a
+crossing, however slow it is and wherever a run is cut.
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the
