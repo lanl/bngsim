@@ -201,7 +201,7 @@ struct HeldRefusal {
 // One comparison of the state within an event's trigger (issue #2057).
 struct HeldComparison {
     std::string text;            // as the held copy's trigger has it
-    std::string residual_expr;   // left - right: zero on its surface
+    std::string residual_expr;   // zero on its surface, and above 0 where an inequality holds
     std::string gt_expr;         // the residual's partial by the time ("0" if none)
     std::vector<HeldPartial> gx; // and by the species
     // Whether it holds below its surface, where the residual is less than 0, on it, and above it.
@@ -226,7 +226,7 @@ struct HeldEventRoot {
     bool is_equality = false; // true for g == 0 state event trigger
     bool has_steps = false;   // whether something within the trigger steps (`floor(X) >= 3`)
     // The trigger's comparisons of the state, and its text before, between and after them: what a
-    // run that slides along the surface of one reads (issue #2057). Empty where no run can slide.
+    // run reads whose state is on the surface of one (issues #2056, #2057).
     std::vector<HeldComparison> comparisons;
     std::vector<std::string> around;
 };

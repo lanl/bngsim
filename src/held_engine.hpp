@@ -427,8 +427,10 @@ class Host {
     virtual bool timer_stops(double t_now, double t_end, const double *x,
                              const std::vector<int> &triggers, std::vector<TimerStop> &stops) = 0;
 
-    // Updates CVODES root directions for event roots after trigger_was_true changes.
-    virtual void sync_event_roots() = 0;
+    // The events of an instant are done with, or those of the start, and the run goes on from
+    // (t, x): settles the triggers on whose threshold that leaves the state
+    // (held_crossing_sides.hpp), and has CVODES look for the turns the triggers now have to come.
+    virtual void go_on_from(double t, const double *x) = 0;
 
     // Clears #1548 rest-arrival tracking for any state surface whose residual
     // was explicitly placed on g == 0 by event `fired_ei` (contract G9).

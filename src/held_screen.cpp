@@ -2,6 +2,7 @@
 
 #include "held_screen.hpp"
 
+#include "held_crossing_sides.hpp"
 #include "held_engine.hpp"
 
 #include <algorithm>
@@ -41,6 +42,15 @@ void CvodeSimulator::Impl::HeldStepScreen::eval(double t, const double *x,
     if (sens_ != nullptr)
         impl_.restore_nominal_params(*sens_);
     roots_.eval_all_cvode(impl_.model, t, x, out.data());
+}
+
+void CvodeSimulator::Impl::HeldStepScreen::move_on(double t, const double *x) {
+    g_start_ = g_end_;
+    if (roots_.sides == nullptr || !roots_.sides->any())
+        return;
+    eval(t, x, g_start_);
+    if (roots_.sides->let_go_of_those_off())
+        eval(t, x, g_start_);
 }
 
 const double *CvodeSimulator::Impl::HeldStepScreen::state_at(double t) {

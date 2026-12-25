@@ -15,6 +15,11 @@
 
 namespace bngsim {
 
+class HeldComparisons;
+namespace held {
+class CrossingSides;
+}
+
 // ─── The held engine (issues #2052, #2055) ──────────────────────────────────
 //
 // Compiled rooted surfaces for a held run (state switches, D11 (a) time
@@ -75,6 +80,10 @@ struct HeldRootRuntime {
     void *cvode_mem = nullptr;
     // The surfaces the run slides along (issue #2057); null in a run that follows none.
     HeldSlides *slides = nullptr;
+    // The comparisons of the events' triggers, and those whose surface the state is on still where
+    // it has crossed it (held_crossing_sides.hpp). The second is null in a run with no events.
+    HeldComparisons *comparisons = nullptr;
+    held::CrossingSides *sides = nullptr;
 
     // A surface of the plan by the text of its residual, which it has in every run of the model:
     // -1 for none, and none for -1.
@@ -90,12 +99,12 @@ struct HeldRootRuntime {
     }
 
     bool sliding() const;
-    // Whether slid_trigger() has an expression for any event.
-    bool any_slid_trigger() const;
-    // The expression to read in place of event `ei`'s trigger while the run slides along a surface
-    // it compares the state with, or has just left it (held_slid_triggers.hpp); -1 for the trigger
-    // as written.
-    int slid_trigger(int ei) const;
+    // Whether trigger_beside_a_surface() has an expression for any event.
+    bool any_beside_a_surface() const;
+    // The expression to read in place of event `ei`'s trigger where the model stands on a surface
+    // it compares the state with: the run slides along it, has just left it
+    // (held_slid_triggers.hpp) or has just crossed it. -1 for the trigger as written.
+    int trigger_beside_a_surface(int ei) const;
 
     void sync_directions() const {
         if (cvode_mem == nullptr || n_cvode_roots <= 0)
@@ -191,9 +200,9 @@ struct HeldRootRuntime {
         }
         // Every step reads these at several points, and most are a residual, read here with no
         // call.
-        const bool slid = any_slid_trigger();
+        const bool beside = any_beside_a_surface();
         for (const EventRootEntry &er : event_roots)
-            gout[er.cvode_slot] = !slid && er.residual_id >= 0 && !is_dormant(er.event_idx) &&
+            gout[er.cvode_slot] = !beside && er.residual_id >= 0 && !is_dormant(er.event_idx) &&
                                           !is_held_at_the_start(er.event_idx)
                                       ? eval.evaluate(er.residual_id)
                                       : event_value(er, model, t);
@@ -209,18 +218,7 @@ struct HeldRootRuntime {
                static_cast<std::size_t>(event) < event_start_hold->size() &&
                (*event_start_hold)[static_cast<std::size_t>(event)] != 0;
     }
-    double event_value(const EventRootEntry &er, NetworkModel &model, double t) const {
-        if (is_dormant(er.event_idx))
-            return 1.0;
-        if (is_held_at_the_start(er.event_idx) && t < start_hold_end)
-            return -0.5;
-        if (const int slid = slid_trigger(er.event_idx); slid >= 0)
-            return model.evaluator().evaluate(slid) > 0.5 ? 0.5 : -0.5;
-        if (er.residual_id >= 0)
-            return model.evaluator().evaluate(er.residual_id);
-        const Event &event = model.events()[static_cast<std::size_t>(er.event_idx)];
-        return model.evaluator().evaluate(event.trigger_expr_idx) > 0.5 ? 0.5 : -0.5;
-    }
+    double event_value(const EventRootEntry &er, NetworkModel &model, double t) const;
 
     bool slid_along(int surface) const;
 

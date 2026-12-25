@@ -1,9 +1,14 @@
-// A rooted event found on its threshold: which side of it the trigger goes to (issue #2056).
+// The events' triggers where the state is on their threshold: which side of it the run takes them
+// to be on (issue #2056).
 
 #pragma once
 
+#include "held_comparisons.hpp"
 #include "held_triggers.hpp"
 
+#include <cmath>
+#include <cstddef>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -36,55 +41,128 @@ class EventRoots {
 // The residuals of the rooted events where the run is, at (t, x).
 class EventResiduals {
   public:
-    EventResiduals(EventModel &model, const EventRoots &roots, double root_tol, double t,
-                   const double *x)
-        : m_(model), roots_(roots), root_tol_(root_tol), t_(t), x_(x) {}
+    EventResiduals(EventModel &model, const EventRoots &roots, const Tolerances &tol,
+                   double root_tol, double t, const double *x)
+        : m_(model), roots_(roots), tol_(tol), root_tol_(root_tol), t_(t), x_(x) {}
 
     double of(int ei) const;
     // Its rate along the flows, 0 where it has no residual. Where that is 0, the residual a root
     // tolerance on, whose sign is the side the state goes to.
     double drift(int ei);
-    // The flows, worked out where they are first asked for.
+    // The same of a residual at `g`, which `read` gives where the model stands.
+    double drift(const HeldNormal &g, const std::function<double()> &read);
+    // How far from its zero rounding alone can have a residual at `g`, and the solver's error; and
+    // how far `g` moves in a root tolerance, within which the roots of one instant are found.
+    double rounding(const HeldNormal &g) const;
+    double error(const HeldNormal &g) const;
+    double moves_in_an_instant(const HeldNormal &g);
+    // The flows, along the surfaces the run slides on, worked out where they are first asked for.
     const std::vector<double> &flows();
     void forget_flows() { flows_.clear(); }
 
   private:
+    double a_little_on(const std::function<double()> &read);
+
     EventModel &m_;
     const EventRoots &roots_;
+    const Tolerances &tol_;
     const double root_tol_;
     const double t_;
     const double *x_;
     std::vector<double> flows_;
 };
 
-// Per event, the side of its threshold the last read took for it. The state may stand a rounding
-// error short of that side.
+// The comparisons of the triggers whose surface the state is on, each on the side the flow takes
+// the state to.
+//
+// An event fires where its trigger turns true, and the state is then on the threshold, or beside it
+// by a rounding error, on either side. A state that crosses slowly is there for many steps, and a
+// run that ends at the crossing leaves it there for the next. Read off the state, the trigger would
+// turn back and forth, and the event would fire each time. So a trigger that has turned stands as
+// it is until the state is off the threshold by more than rounding, or an event moves it. Then it
+// is read off the state again.
+//
+// One that is off it by less than the solver's error can come back over it by that error alone,
+// against the flow. That is no crossing, and the trigger stands through it too.
 class CrossingSides {
   public:
-    explicit CrossingSides(int n_events)
-        : side_(static_cast<std::size_t>(n_events), 0),
-          residual_(static_cast<std::size_t>(n_events), 0.0) {}
+    explicit CrossingSides(EventModel &model) : m_(model) {}
+    void attach(HeldRootRuntime *roots) { roots_ = roots; }
 
-    // Starts a read at (t, x). Read again a double later, where the time alone has moved on, an
-    // event is still on the side it took: read as it stands, it would fall there, and rise and
-    // fire once more. A switch that has moved the threshold since has it read as it stands.
-    void begin_read(EventModel &model, const EventResiduals &residuals, double t, const double *x);
+    // Whether there is any, and whether the trigger of event `ei` has one.
+    bool any() const { return !sides_.empty(); }
+    bool has(int ei) const;
+    // Whether it has one of a hit of its root at the instant that is read.
+    bool was_hit(int ei) const;
+    // Adds those of event `ei` to the comparisons `given`, where the model stands.
+    void add_to(int ei, HeldComparisons::Given &given) const;
+    // What to add to the residual of event `ei` for its zero to be where the state is off the
+    // side it is on. 0 where the trigger has no side, or is more than one comparison.
+    double residual_moved_by(int ei) const;
 
-    // +1 or -1; 0 where the trigger is to be read as it stands.
-    int of(int ei) const { return side_[static_cast<std::size_t>(ei)]; }
-    void take(int ei, int side, double residual) {
-        side_[static_cast<std::size_t>(ei)] = static_cast<signed char>(side);
-        residual_[static_cast<std::size_t>(ei)] = residual;
-    }
-    // Lets go of the side of event `ei` where an event has moved its residual, or has written what
-    // its trigger reads (`written`) and left a state that does not go to that side: before it and
-    // after, `piecewise(X, Y < 0.6, 0) - 2` is -2 at Y = 0.6 and at Y = 1.6.
-    void let_go_if_moved(int ei, EventResiduals &residuals, bool written);
+    // ── At an instant ───────────────────────────────────────────────────────
+
+    // Starts a read at (t, x), where the model is.
+    void begin_read(double t, const double *x);
+    // Puts trigger `ei`, whose root was hit at the instant `at`, on the side the flow takes the
+    // state to, where it is `holds` there.
+    void take_at_a_hit(int ei, bool holds, EventResiduals &at) { take(ei, holds, at, true); }
+    // Keeps trigger `ei`, whose root was hit at the instant `at`, on a side the state has come back
+    // from against the flow.
+    void keep_against_the_flow(int ei, EventResiduals &at);
+    // Lets go of the sides of trigger `ei` where an event has moved its residual, or has written
+    // what the trigger reads (`written`) and left a state that does not go to that side: before it
+    // and after, `piecewise(X, Y < 0.6, 0) - 2` is -2 at Y = 0.6 and at Y = 1.6.
+    void let_go_if_moved(int ei, EventResiduals &at, bool written);
+    // The run goes on from the instant `at`, or starts there, with trigger `ei` as it `holds`: the
+    // trigger keeps that value for as long as the state is on its threshold, where the flow takes
+    // the state to the side that gives it.
+    void settle(int ei, bool holds, EventResiduals &at);
+    void let_go_of(int ei);
+
+    // ── On the way ──────────────────────────────────────────────────────────
+
+    // Lets go of those whose surface the state is off, where the model stands. Whether there were
+    // any.
+    bool let_go_of_those_off();
 
   private:
-    std::vector<signed char> side_;
-    std::vector<double> residual_; // where it took the side
-    double last_read_at_ = -std::numeric_limits<double>::infinity();
+    static constexpr double never = -std::numeric_limits<double>::infinity();
+
+    struct Side {
+        std::size_t root = 0; // into HeldPlan::event_roots
+        std::size_t comparison = 0;
+        int side = 0;          // of its surface: 1 above it and -1 below it
+        double residual = 0.0; // where it was last read
+        // Once the run has gone on it is kept (`is_kept`), and the comparison has it, while the
+        // residual is no further from 0 than `band`. It is let go of where that is off by more than
+        // `reach`, the solver's error.
+        double band = 0.0;
+        double reach = 0.0;
+        bool is_kept = false;
+        // A hit of the root finds the state on the surface, however far off its residual is, for
+        // one that steps has none in between: the time it is so at. An instant is read again a
+        // double later, where only the time has moved on.
+        double hit_at = never;
+    };
+
+    const HeldComparisons &comparisons() const { return *roots_->comparisons; }
+    int root_of(int ei) const {
+        return roots_ != nullptr && roots_->comparisons != nullptr ? comparisons().root_of(ei) : -1;
+    }
+    double residual(const Side &one) const {
+        return comparisons().residual(one.root, one.comparison);
+    }
+    bool is_within(const Side &one, double how_far) const {
+        return one.hit_at == m_.model.current_time() ||
+               (one.is_kept && std::fabs(residual(one)) <= how_far);
+    }
+    bool take(int ei, bool holds, EventResiduals &at, bool hit);
+    template <class Which> bool let_go(Which which);
+
+    EventModel &m_;
+    HeldRootRuntime *roots_ = nullptr;
+    std::vector<Side> sides_;
 };
 
 #if defined(__GNUC__)

@@ -53,7 +53,7 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
             /*on_crossing=*/true, [&](int ei) { after_fire(t, ei, now); }, events, nullptr);
         if (replan_after(t, now.moved_events, nullptr))
             now.rhs = true;
-        host.sync_event_roots();
+        host.go_on_from(t, integ.state());
     }
     // Where no branch changed the right-hand side did not, and the integrator goes on past `t`
     // without a restart: a graze, or a root an ulp of the interpolant off.

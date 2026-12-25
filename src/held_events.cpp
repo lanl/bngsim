@@ -24,8 +24,30 @@ void CvodeSimulator::Impl::HeldEventRuntime::attach_roots(HeldRootRuntime *roots
     run_.roots.runtime = roots;
     if (roots != nullptr) {
         roots->event_dormant = &run_.repeats.those_asleep();
+        roots->sides = &run_.sides;
+        run_.sides.attach(roots);
         run_.triggers.attach(roots);
     }
+}
+
+void CvodeSimulator::Impl::HeldEventRuntime::go_on_from(double t, const double *x) {
+    if (run_.roots.runtime == nullptr)
+        return;
+    held::EventResiduals here(run_.model, run_.roots, run_.tolerances, /*root_tol=*/0.0, t, x);
+    bool is_read = false;
+    for (const HeldRootRuntime::EventRootEntry &root : run_.roots.runtime->event_roots) {
+        const int ei = root.event_idx;
+        if (std::exchange(run_.unsettled[static_cast<std::size_t>(ei)], 0) == 0 &&
+            !run_.sides.has(ei))
+            continue;
+        if (!std::exchange(is_read, true))
+            run_.model.at(t, x);
+        if (run_.repeats.asleep(ei))
+            run_.sides.let_go_of(ei);
+        else
+            run_.sides.settle(ei, run_.triggers.holds(ei), here);
+    }
+    sync_event_roots();
 }
 
 bool CvodeSimulator::Impl::HeldEventRuntime::init_at_start(double t0, const double *x,
@@ -40,6 +62,14 @@ bool CvodeSimulator::Impl::HeldEventRuntime::init_at_start(double t0, const doub
         for (const auto &ce : carry->pending)
             if (ce.event_idx >= 0 && ce.event_idx < run_.model.n_events)
                 run_.pending.add({ce.event_idx, ce.apply_time, ce.frozen_values});
+    if (carry != nullptr && run_.roots.runtime != nullptr) {
+        // A run that ended at a crossing left the state on the threshold.
+        run_.model.at(t0, x);
+        held::EventResiduals here(run_.model, run_.roots, run_.tolerances, /*root_tol=*/0.0, t0, x);
+        for (const HeldRootRuntime::EventRootEntry &root : run_.roots.runtime->event_roots)
+            run_.sides.settle(root.event_idx,
+                              carry->trigger[static_cast<std::size_t>(root.event_idx)] != 0, here);
+    }
     t0_firing = run_.triggers.start(t0, x, carry);
     run_.pending.drop_lapsed(run_.model, run_.triggers);
     return !t0_firing.empty() || t0 >= earliest_pending();
@@ -52,7 +82,6 @@ void CvodeSimulator::Impl::HeldEventRuntime::finish_at_start(double t0, const do
         run_.pending.drop_lapsed(run_.model, run_.triggers);
     }
     run_.triggers.hold_those_on_a_threshold(t0, x);
-    sync_event_roots();
 }
 
 void CvodeSimulator::Impl::HeldEventRuntime::on_advance(double t_now, const double *x,

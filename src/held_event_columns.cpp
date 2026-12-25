@@ -86,7 +86,7 @@ void ColumnsBatch::apply_with_events() {
     if (!scheduled && !crossed && root.empty() && !any_fired && no_tau.empty() &&
         at_a_tie.empty()) {
         // Nothing happened: a trigger touched, or a surface nearly so.
-        host.sync_event_roots();
+        host.go_on_from(at.t, integ.state());
         s_after = at.s;
         finish(false);
         return;
@@ -106,7 +106,7 @@ void ColumnsBatch::apply_with_events() {
         cols.refuse_columns(at.t, at_a_tie, no_tau);
 
     loop.replan_after(at.t, after.moved_events, s_after.data());
-    host.sync_event_roots();
+    host.go_on_from(at.t, integ.state());
     // The columns reach the row only through a restart, at the last output too.
     restart = restart || any_fired || s_after != at.s;
     finish(sched_rhs || root_rhs || after.rhs || cells || any_fired);

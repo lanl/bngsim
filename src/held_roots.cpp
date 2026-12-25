@@ -1,6 +1,9 @@
 // The held engine's roots: see held_roots.hpp.
 
 #include "held_roots.hpp"
+
+#include "held_comparisons.hpp"
+#include "held_crossing_sides.hpp"
 #include "held_slides.hpp"
 #include "held_surfaces.hpp"
 
@@ -111,12 +114,38 @@ bool HeldRootRuntime::sliding() const { return slides != nullptr && slides->any(
 
 bool HeldRootRuntime::slid_along(int surface) const { return sliding() && slides->on(surface); }
 
-bool HeldRootRuntime::any_slid_trigger() const {
-    return slides != nullptr && slides->triggers().any();
+bool HeldRootRuntime::any_beside_a_surface() const {
+    return (slides != nullptr && slides->triggers().any()) || (sides != nullptr && sides->any());
 }
 
-int HeldRootRuntime::slid_trigger(int ei) const {
-    return slides != nullptr ? slides->triggers().expression_for(ei) : -1;
+int HeldRootRuntime::trigger_beside_a_surface(int ei) const {
+    HeldComparisons::Given given;
+    if (slides != nullptr)
+        given = slides->triggers().given(ei);
+    if (sides != nullptr)
+        sides->add_to(ei, given);
+    return given.any()
+               ? comparisons->expression(static_cast<std::size_t>(comparisons->root_of(ei)), given)
+               : -1;
+}
+
+double HeldRootRuntime::event_value(const EventRootEntry &er, NetworkModel &model, double t) const {
+    if (is_dormant(er.event_idx))
+        return 1.0;
+    if (is_held_at_the_start(er.event_idx) && t < start_hold_end)
+        return -0.5;
+    ExpressionEvaluator &eval = model.evaluator();
+    const auto side_of = [&](int trigger) { return eval.evaluate(trigger) > 0.5 ? 0.5 : -0.5; };
+    // A residual stays one, for the screen to find a pair of crossings by: its zero is moved to
+    // where the state is off the side it is kept on.
+    if (const double by = sides != nullptr ? sides->residual_moved_by(er.event_idx) : 0.0;
+        by != 0.0)
+        return eval.evaluate(er.residual_id) + by;
+    if (const int beside = trigger_beside_a_surface(er.event_idx); beside >= 0)
+        return side_of(beside);
+    if (er.residual_id >= 0)
+        return eval.evaluate(er.residual_id);
+    return side_of(model.events()[static_cast<std::size_t>(er.event_idx)].trigger_expr_idx);
 }
 
 void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const {

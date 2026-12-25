@@ -1072,6 +1072,7 @@ class _Events:
         root.grad_complete = False
         if residual is None:
             root.gp_complete = False
+            root.around, root.comparisons = self._comparisons_of_state(ei)
         else:
             gradient = self._partials.gradient(residual)
             root.residual_expr = to_exprtk(residual)
@@ -1082,15 +1083,15 @@ class _Events:
                 root.gx = [
                     HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())
                 ]
-        if self._rooted:
-            root.around, root.comparisons = self._comparisons_of_state(ei)
+            root.around = ["", ""]
+            root.comparisons = [_held_comparison(trigger, root)]
         self.roots.append(root)
         self.residuals.append(residual)
 
     def _comparisons_of_state(self, ei: int) -> tuple[list[str], list[Any]]:
         """The comparisons of the state in the held copy's trigger of event ``ei``, none within
         another, and its text before, between and after them (#2057). One whose residual has no
-        known partials is left in the text: no run can tell that it slides along its surface."""
+        known partials is left in the text: no run can tell on which side of it the state goes."""
         names = self._names
         tree = parse(names.text.events[ei].trigger, symbols=names.symbols)
         mark = "__bngsim_held_comparison__"
@@ -1117,19 +1118,15 @@ class _Events:
         return text.split(mark), in_order
 
     def _comparison(self, node: Compare) -> HeldComparison | None:
-        residual = _sub(node.left, node.right)
+        residual = _event_residual(node) or _sub(node.left, node.right)
         gradient = self._partials.gradient(residual)
         if gradient is None or not gradient.by_species:
             return None
-        out = HeldComparison()
-        out.text = to_exprtk(node)
-        out.residual_expr = to_exprtk(residual)
-        out.gt_expr = _text_or_zero(gradient.by_time)
-        out.gx = [HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())]
-        out.holds_below = node.op in ("<", "<=", "!=")
-        out.holds_on = node.op in (">=", "<=", "==")
-        out.holds_above = node.op in (">", ">=", "!=")
-        return out
+        of = HeldEventRoot()
+        of.residual_expr = to_exprtk(residual)
+        of.gt_expr = _text_or_zero(gradient.by_time)
+        of.gx = [HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())]
+        return _held_comparison(node, of)
 
     def _moves(self, ei: int, switches, is_found: bool):
         """What event ``ei`` moves of the schedule."""
@@ -1149,6 +1146,18 @@ class _Events:
         meta.moved_triggers = reads_any(moved, self.of_switch)
         meta.clocks = sorted(frozenset().union(*(s.clocks for s in switches)))
         return meta
+
+
+def _held_comparison(node: Compare, of: HeldEventRoot) -> HeldComparison:
+    """The comparison ``node``, with the residual that ``of`` has: that of an inequality is above
+    0 where it holds (``_event_residual``)."""
+    out = HeldComparison()
+    out.text = to_exprtk(node)
+    out.residual_expr, out.gt_expr, out.gx = of.residual_expr, of.gt_expr, of.gx
+    out.holds_below = node.op == "!="
+    out.holds_on = node.op in (">=", "<=", "==")
+    out.holds_above = node.op != "=="
+    return out
 
 
 def _event_residual(trigger: Node) -> Node | None:

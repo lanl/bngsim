@@ -2,8 +2,6 @@
 
 #include "held_triggers.hpp"
 
-#include "held_slides.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -71,12 +69,8 @@ void Triggers::read_supports() {
     }
 }
 
-int EventModel::slid_trigger(int ei) {
-    return slides != nullptr ? slides->triggers().expression_for(ei) : -1;
-}
-
 void Triggers::attach(HeldRootRuntime *roots) {
-    m_.slides = roots->slides;
+    m_.roots = roots;
     roots->event_start_hold = &start_hold_;
     roots->trigger_was_true = &holds_;
     roots->start_hold_end = start_hold_end_;

@@ -29,8 +29,9 @@ namespace bngsim::held {
 struct EventRun {
     EventRun(NetworkModel &m, const SolverSteps &steps, const HeldPlan &plan, std::uint64_t seed,
              double t_start, double t_end, const Tolerances &tol, bool columns)
-        : model(m), solver(steps), triggers(model, plan, solver, t_start, columns),
-          roots(plan, model.n_events), sides(model.n_events), jumps(model),
+        : model(m), solver(steps), tolerances(tol), triggers(model, plan, solver, t_start, columns),
+          roots(plan, model.n_events), sides(model),
+          unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
           repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
           draw_binding(m, draws) {}
     EventRun(const EventRun &) = delete;
@@ -38,9 +39,13 @@ struct EventRun {
 
     EventModel model;
     SolverSteps solver;
+    const Tolerances tolerances;
     Triggers triggers;
     EventRoots roots;
     CrossingSides sides;
+    // By event: its trigger, or what an event has written of what it reads, has changed since the
+    // run last went on, or it is the start.
+    std::vector<char> unsettled;
     PendingEvents pending;
     SizeJumps jumps;
     RepeatGuard repeats;

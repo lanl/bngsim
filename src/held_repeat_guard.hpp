@@ -15,17 +15,6 @@ namespace bngsim::held {
 #pragma GCC visibility push(hidden)
 #endif
 
-// The tolerances of a run. `each_atol` is by species, empty where one serves for all.
-struct Tolerances {
-    double rtol = 0.0;
-    double atol = 0.0;
-    const std::vector<double> &each_atol;
-
-    double atol_of(std::size_t species) const {
-        return each_atol.empty() ? atol : each_atol[species];
-    }
-};
-
 class RepeatGuard {
   public:
     RepeatGuard(const EventModel &model, const SolverSteps &solver, const Tolerances &tol,

@@ -105,10 +105,9 @@ bool holds_together(const std::vector<double> &m, std::size_t k) {
 } // namespace
 
 HeldSlides::HeldSlides(NetworkModel &model, const HeldSolver &solver, const HeldRootRuntime &roots,
-                       const std::vector<double> &branches, SlidTriggers::Compile compile)
+                       const std::vector<double> &branches)
     : model_(model), solver_(solver), roots_(roots), branches_(branches),
-      n_(static_cast<std::size_t>(model.n_species())),
-      triggers_(model, solver, roots, std::move(compile)),
+      n_(static_cast<std::size_t>(model.n_species())), triggers_(model, solver, roots),
       view_(N_VNewEmpty_Serial(static_cast<sunindextype>(n_), solver.ctx)) {}
 
 HeldSlides::~HeldSlides() { release_solver(); }
@@ -190,7 +189,7 @@ bool HeldSlides::begin(double t, const double *x, int surface, double boundary,
     }
     slides_.push_back(std::move(slide));
     corners_of_.clear();
-    if (triggers_.any_to_read()) {
+    if (roots_.comparisons->any()) {
         const std::vector<double> on = held_put_on_surface(model_, roots_, t, x, surface, boundary);
         triggers_.begin(t, on.data(), surface, boundary, those_moving(t, x));
     }
