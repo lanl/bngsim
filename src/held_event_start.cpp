@@ -36,8 +36,8 @@ std::vector<int> Triggers::start(double t0, const double *x,
             rising.push_back(ei);
         // A leg that takes over a trigger true where the last one left it and reads it false: a
         // clock the last leg fired on, a rounding error short of its threshold (at (c >= 5) on a
-        // leg ending at 5).
-        if (carry != nullptr && was && !holds_[ui])
+        // leg ending at 5). One that something set false between the legs has fallen.
+        if (carry != nullptr && was && !holds_[ui] && !set_since(ei))
             fell_in_batch_at_[ui] = t0;
     }
     return rising;
@@ -46,7 +46,7 @@ std::vector<int> Triggers::start(double t0, const double *x,
 bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) {
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
-    if (!off_their_value_.empty() && off_their_value_[static_cast<std::size_t>(ei)] == 0)
+    if (set_since(ei))
         return m_.trigger(ei);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }

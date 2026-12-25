@@ -343,10 +343,10 @@ bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector
                                                         const double *s,
                                                         const std::vector<double> &s_after) const {
     const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
+    const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
     const auto within = [&](double before, double after, double atol) {
         const double size = std::max(std::fabs(before), std::fabs(after));
-        return std::fabs(after - before) <=
-               held::kHeldRestBand * (solver_.rtol * size + atol);
+        return std::fabs(after - before) <= band * (solver_.rtol * size + atol);
     };
     for (std::size_t i = 0; i < x.size(); ++i) {
         const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];

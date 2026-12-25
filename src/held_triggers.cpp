@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,7 @@ Triggers::Triggers(EventModel &model, const HeldPlan &plan, const SolverSteps &s
     changed_at_.assign(n, never);
     fell_in_batch_at_.assign(n, never);
     true_before_another_at_.assign(n, never);
-    false_before_write_.assign(n, 0);
+    before_write_.assign(n, Before::not_known);
     moves_schedule_.assign(n, false);
     is_scheduled_.assign(n, false);
     start_hold_.assign(n, 0);
@@ -112,17 +113,23 @@ void Triggers::rise_in_the_instant(int ei, double t, bool strict) {
     }
 }
 
-void Triggers::note_before_write(int fired, double t) {
-    std::fill(false_before_write_.begin(), false_before_write_.end(), 0);
+void Triggers::note_before_write(int fired, double t, const double *x) {
+    std::fill(before_write_.begin(), before_write_.end(), Before::not_known);
     if (!moves_schedule(fired))
         return;
     for (int ei = 0; ei < m_.n_events; ++ei) {
         if (!moves_trigger(fired, ei))
             continue;
-        if (!read(ei, t))
-            false_before_write_[static_cast<std::size_t>(ei)] = 1;
-        else if (ei != fired)
-            true_before_another_at_[static_cast<std::size_t>(ei)] = t;
+        const auto ui = static_cast<std::size_t>(ei);
+        const bool now = read(ei, t);
+        if (now && ei != fired)
+            true_before_another_at_[ui] = t;
+        // Only one that turned at this instant can be on its threshold.
+        const double turned = changed_at_[ui];
+        const bool turned_here = std::isfinite(turned) && one_switch_instant(t, turned);
+        before_write_[ui] = turned_here && on_its_threshold(ei, t, x, now) ? Before::on_its_threshold
+                            : now                                         ? Before::is_true
+                                                                          : Before::is_false;
     }
 }
 
@@ -166,18 +173,16 @@ double Triggers::clock_reach(double xc, double rate, double t) const {
            (std::max(std::fabs(xc), 1.0) / std::fabs(rate) + t_size);
 }
 
-// Whether event `ei`'s trigger reads `held` with the clocks it reads carried on along their rates,
-// at the same time `t`, as far as the first of them reaches: a clock behind the schedule is short
-// of a crossing taken, and reads `held` there; one ahead of it is past a crossing still to come,
-// and does not. A clock that has stopped since the schedule took the trigger's last crossing (an
-// event set its rate to 0 there) stands as short of it as where it stopped, and is carried on along
-// the rate it had at that crossing. One with no rate now and none recorded (a counter events set, a
-// species nothing moves) stands where it was set, and is read as it stands. False where no clock is
-// carried.
-bool Triggers::short_of_taken_crossing(int ei, double t, const double *x, bool held) {
+// What event `ei`'s trigger reads with the clocks it reads carried along their rates, at the same
+// time `t`, as far as the first of them reaches: on, or back where `way` is -1. A clock that has
+// stopped since the schedule took the trigger's last crossing (an event set its rate to 0 there) is
+// carried along the rate it had at that crossing. One with no rate now and none recorded (a counter
+// events set, a species nothing moves) stands where it was set, and is read as it stands. Nothing
+// where no clock is carried.
+std::optional<bool> Triggers::read_carried(int ei, double t, const double *x, double way) {
     const auto ui = static_cast<std::size_t>(ei);
     if (!reads_a_moving_species(ei))
-        return false;
+        return std::nullopt;
     const auto &at_crossing = rate_at_crossing_[ui];
     std::vector<double> f = m_.flows(t, x);
     double dt = std::numeric_limits<double>::infinity();
@@ -194,16 +199,27 @@ bool Triggers::short_of_taken_crossing(int ei, double t, const double *x, bool h
     }
     if (!std::isfinite(dt) || !(dt > 0.0)) {
         m_.at(t, x);
-        return false;
+        return std::nullopt;
     }
     std::vector<double> xs(x, x + m_.ns);
     for (const int sp : support_[ui])
         if (sp >= 0 && sp < m_.ns && std::isfinite(f[static_cast<std::size_t>(sp)]))
-            xs[static_cast<std::size_t>(sp)] += dt * f[static_cast<std::size_t>(sp)];
+            xs[static_cast<std::size_t>(sp)] += way * dt * f[static_cast<std::size_t>(sp)];
     m_.at(t, xs.data());
-    const bool reads_held = m_.trigger(ei) == held;
+    const bool reads = m_.trigger(ei);
     m_.at(t, x);
-    return reads_held;
+    return reads;
+}
+
+// Whether trigger `ei` reads `held` a rounding on: a clock behind the schedule is short of a
+// crossing taken, and reads `held` there; one ahead of it is past a crossing still to come, and
+// does not. One that has stopped stands as short of it as where it stopped.
+bool Triggers::short_of_taken_crossing(int ei, double t, const double *x, bool held) {
+    return read_carried(ei, t, x, 1.0) == held;
+}
+
+bool Triggers::on_its_threshold(int ei, double t, const double *x, bool now) {
+    return read_carried(ei, t, x, 1.0) == !now || read_carried(ei, t, x, -1.0) == !now;
 }
 
 } // namespace bngsim::held

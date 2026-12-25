@@ -430,7 +430,7 @@ void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     std::vector<double> values = values_of(one);
     triggers_.note_those_held(t_);
-    triggers_.note_before_write(ei, t_);
+    triggers_.note_before_write(ei, t_, x_);
     std::vector<double> x_before;
     std::vector<double> b_before;
     if (at_.records != nullptr) {
