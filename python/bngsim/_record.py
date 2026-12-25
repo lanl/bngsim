@@ -396,16 +396,17 @@ def start_carry(state: Any) -> dict[str, Any] | None:
     ``events`` is ``None`` or ``{"t", "triggers", "pending"}``, each pending
     execution ``{"event", "apply_time", "values"}``: the delayed executions not
     yet applied, which a run that starts at ``t`` applies, and each trigger's
-    truth at ``t``. It has ``"slid"`` too where the last run slid along a
-    switch's threshold on the held engine: what ``core.event_carry()`` gives of
-    that, as lists. ``ssa_counts`` says the state is an SSA run's counts.
+    truth at ``t``. It has ``"thresholds"`` too where the last run, on the held
+    engine, slid along a switch's threshold or ended as the state crossed an
+    event's: what ``core.event_carry()`` gives of that, as lists.
+    ``ssa_counts`` says the state is an SSA run's counts.
     *state* is ``(core.event_carry(), core.ssa_counts_stored)``."""
     if state is None or isinstance(state, dict):
         return copy.deepcopy(state)
     carry, counts = state
     events = None
     if carry is not None:
-        t, triggers, pending, *slid = carry
+        t, triggers, pending, *thresholds = carry
         events = {
             "t": float(t),
             "triggers": [bool(x) for x in triggers],
@@ -414,8 +415,8 @@ def start_carry(state: Any) -> dict[str, Any] | None:
                 for i, at, vals in pending
             ],
         }
-        if slid:
-            events["slid"] = [[list(one) for one in part] for part in slid[0]]
+        if thresholds:
+            events["thresholds"] = [[list(one) for one in part] for part in thresholds[0]]
     if events is None and not counts:
         return None
     return {"events": events, "ssa_counts": bool(counts)}
@@ -434,8 +435,8 @@ def carry_state(held: dict[str, Any] | None) -> Any:
             list(events["triggers"]),
             [(p["event"], p["apply_time"], list(p["values"])) for p in events["pending"]],
         )
-        if "slid" in events:
-            carry += (tuple([tuple(one) for one in part] for part in events["slid"]),)
+        if "thresholds" in events:
+            carry += (tuple([tuple(one) for one in part] for part in events["thresholds"]),)
     return (carry, [], -math.inf, bool(held["ssa_counts"]))
 
 

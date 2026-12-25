@@ -259,7 +259,7 @@ bool CrossingSides::let_go_of_those_off() {
 
 void CrossingSides::leave_to_the_next(std::vector<NetworkModel::CarriedSide> &carried) const {
     for (const Side &one : sides_)
-        if (one.is_kept)
+        if (one.is_kept && is_within(one, one.reach))
             carried.push_back({comparisons().event_of(one.root), static_cast<int>(one.comparison),
                                /*surface=*/"", one.side, one.band, residual(one)});
 }

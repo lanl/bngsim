@@ -553,7 +553,7 @@ def test_what_a_run_slid_along_goes_with_the_models_event_state():
     carry = model._core.event_carry()
     slides, sides = carry[3]
     assert len(slides) == 1
-    assert [(event, side) for event, _, _, side, _ in sides] == [(i, 0) for i in range(4)]
+    assert [(event, side) for event, _, _, side, _, _ in sides] == [(i, 0) for i in range(4)]
 
     clone = model.clone()
     given = model.clone()
@@ -563,7 +563,7 @@ def test_what_a_run_slid_along_goes_with_the_models_event_state():
     assert [int(on.species[f"N{i}"][-1]) for i in range(4)] == [1, 1, 1, 1]
 
     record = json.loads(json.dumps(on.record))
-    assert record["run"]["start_carry"]["events"]["slid"] == [
+    assert record["run"]["start_carry"]["events"]["thresholds"] == [
         [list(one) for one in slides],
         [list(one) for one in sides],
     ]
