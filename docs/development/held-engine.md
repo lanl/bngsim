@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), slides and the guard against endless crossings (#2057), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -16,9 +16,10 @@ evaluation and finds crossings by root finding.
 It takes plain ODE runs and forward-sensitivity columns (`sensitivity_params`,
 `sensitivity_ic`, `carry_sensitivities=True`) of models with time switches
 (#2052), counter-clock switches (#2054), state switches, unbracketable time
-switches (`root_on_t`, #2055), and SBML/Antimony events (#2056). Sliding modes
-(#2057) come in the next part. What the engine does not take yet is refused by
-name, never run on today's engine in its place.
+switches (`root_on_t`, #2055), and SBML/Antimony events (#2056). A plain run
+follows a state that slides along a switch's surface, and a run whose crossings
+never end is refused by name (#2057). What the engine does not take yet is
+refused by name too, never run on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -72,7 +73,7 @@ why:
 
 | code | what | where it will be taken |
 |---|---|---|
-| `held.slide` | a sliding mode reached during a run (both flows point into a switch's surface) | #2057 |
+| `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
 | `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
@@ -94,6 +95,13 @@ a column whose parameter sits on a kink of a rate law (#1332) is refused as
 there, and the model given is asked, since the held copy reads the kink
 through a branch slot. Columns with no derivative at an instant are refused by
 the run, below.
+
+Two refusals are about where a run goes, and not about the model, so they are
+`SimulationError`s, each with a code of its own (#2057): `solver.slide_not_unique`,
+where a rate reads two slides' switches together, and `solver.chattering`, where
+one switch's crossings never end. "Slides" and "Crossings that never end" below
+say when. A run with columns that starts to slide is refused as
+`sens.refused_during_run` (contract D4), until the columns' rule is in (#2062).
 
 ## The plan
 
@@ -715,7 +723,8 @@ of `|g|` with `kHeldScreenGolden` (= 24) golden-section iterations (D14), and
 bisects any interior crossing or parked root exit to `kHeldRootTolUlps` (= 100)
 unit roundoffs of `|t| + |h|`, or, for a root on t, to the first double past it
 (D11). Roots that fall after the current output row are queued and delivered
-after that row is recorded.
+after that row is recorded. The roots that read the time alone are looked for in
+another way as well ("Conditions on the time", below).
 
 A step is searched at 15 times, so what the search reads there is most of its
 cost. It evaluates only the functions and observables its conditions read
@@ -727,6 +736,14 @@ evaluated at each time. A condition that reads the rate of a species
 of the surfaces, which the check for a state at rest takes for each surface at
 every output row, are read the same way.
 
+**A known limit.** 15 looks a step find a condition on the state that turns once or
+twice in a step, which is what the solver's own error control leaves of most. They
+do not find every turn of one that turns many times in a step, as
+`sin(30*X^2) > 0` does where X grows at a constant rate and nothing else holds the
+step down: some of its crossings are missed, and the run says nothing (contract
+D14 concedes a window narrower than the looks). The same condition written on the
+time is searched as below. Today's engine finds these.
+
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
 1. **Tarjan SCC surface classification (G9, D13, D16)**: rooted surfaces on
@@ -734,8 +751,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    (ordered dependencies first) by which flows read which branch slots. Each
    SCC evaluates `ġ = g_x·f + g_t` (using `dot_plus_scaled`, or a directional
    derivative along the flow when a switch reads `rateOf(S)`). A unique
-   consistent leaving assignment is chosen; opposing flows pointing into a
-   surface refuse with `NotSupportedError` (`held.slide`, until #2057);
+   consistent leaving assignment is chosen; where both flows point into a
+   surface the run slides along it (below);
    multiple valid leaving branches where the written condition holds on none
    refuse with `SimulationError` (`solver.branch_not_unique`, D16).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
@@ -791,6 +808,122 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      while order-dependent ties (`state_time_and`) refuse only the columns
      whose order is undecided.
 
+## Conditions on the time (#2057)
+
+A condition such as `sin(time()^2) > 0` reads no state, and the planner cannot
+list its crossings, so the run meets them as roots (contract D11 (a)). Nothing
+bounds a step by how fast such a condition turns: where the rates are constant the
+steps grow long, and 15 looks inside one that holds many crossings can miss the
+first.
+
+`HeldClock` (`src/held_clock.hpp`) therefore searches each such function ahead of
+the run, on its own, since nothing about the state moves it. It reads the function
+at places no farther apart than the run's length over `kHeldClockRunCells`,
+scattered so that no ripple keeps in step with them. From the readings about each
+part it takes how much the function bends there. Where that is enough to take the
+function to zero and back between two places, with `kHeldClockMargin` to spare,
+the part is read at `kHeldClockParts` places more, and so on
+(`src/held_clock_search.hpp`). What it finds, or that there is nothing to find,
+stands until the run gets there. It stands across restarts too, and is thrown away
+only where a parameter the function reads has changed, or the bounds of its cell.
+
+A pulse narrower than about two of the first cells can still be missed: one
+shorter than a 2,000th of the run, that stands on a function which gives no hint
+of it.
+
+## Slides (#2057)
+
+Where the flows on the two sides of a switch's surface both point into it, the
+state has nowhere to go but along the surface (contract G8). A plain run follows
+it there by Filippov's rule: the state moves on the blend of the two flows that
+keeps it on the surface,
+
+```
+f_s = (1 - w)·f⁻ + w·f⁺,    w = ġ⁻ / (ġ⁻ - ġ⁺)
+```
+
+A rate, or a function, that reads the switch gets the same blend of its two
+values. In `J0: -> X; piecewise(2, X < 1, -1)` X stops at 1, and a rate that reads
+`X < 1` is on a third of the time.
+
+`HeldSlides` (`src/held_slides.hpp`) keeps the slides a run is on, one or several:
+
+- **The flow** is read on each side of each surface, with the other slides'
+  switches as they are, and blended. The weights are those with which no residual
+  leaves its surface. For several surfaces that is a small linear system.
+- **CVODES** is given the Jacobian of the blend. The weights move with the state,
+  which adds a term of one rank for each surface, and the linear solve takes it in
+  beside the solver's own matrix (Woodbury's formula), so a sparse matrix stays as
+  sparse as it was.
+- **A curved surface** is left a little by each step's own error. Where that is
+  more than `kHeldSlideBand` of the tolerance, the state is put back along the
+  jump of the flow, so no total that both flows conserve moves.
+- **The end** of a slide is a root of its own: where one side's flow stops
+  pointing into the surface. The state leaves on that side. An event, or another
+  switch, can end one too, and the classification at that instant decides.
+
+**Events.** While the run slides, the state is on the surface but for the last
+digits, and those must not decide an event. So a comparison of an event's trigger
+that has the slide's surface is read as on it: `X >= 1` holds and `X > 1` does not
+(`SlidTriggers`, `src/held_slid_triggers.hpp`). The rest of the trigger is read as
+ever, so `X >= 1 && time > 5` turns true at 5. A comparison with another surface
+counts too, as long as the state is on that one as well: `T > 20`, where T is held
+at a set point that stands at 20, until an event moves the set point.
+
+A slide ends where one side's flow turns along the surface, so the state leaves it
+slowly. The comparison is therefore read as on the side the state leaves for until
+the state is off the surface by more than its tolerance, or crosses to the other
+side. A step whose error takes the state back over the surface, against the flow,
+is no such crossing. Where a schedule ends the slide by making the two flows the
+same, the state is put on that side along the flow, as there is no jump to put it
+back along. What is read so goes with the model's event state into a run that goes
+on from this one (`event_carry()`), so a run cut in two fires as the whole does.
+
+Two conditions with one surface, such as `X > 1` and `2*X < 2`, are one slide, and
+each takes its own side of it. Two slides on two surfaces are followed together,
+where each rate is a sum of terms that read one of the switches each.
+
+Slides whose switches move each other's species are found together, up to eight at
+one instant. If all of them hold the state at once, no other choice of sides can
+(their matrix is a P-matrix), so that is tried first. Any number of slides that
+keep to themselves can go on beside them.
+
+A rate that reads them together, as `if(X1 < 1 && X2 < 1, k, 0)` does, has no
+single value: the slides fix how much of the time each condition holds, and not
+how much of it both do. Such a run is refused as `solver.slide_not_unique`, which
+names the switches and what reads them, once both slides are on (contract D5). So
+is one where only a function of the model reads them together, since a row would
+have to report it. The rule that will take them is #2063.
+
+## Crossings that never end (#2057)
+
+A run goes from crossing to crossing, so it needs their number to be finite. Two
+kinds of model break that (contract G10, D6). The crossings of
+`sin(1/(5 - time())) > 0` pile up at t = 5. And a state can swing across a
+threshold in ever shorter swings, as a mass does that a constant force pushes back
+and dry friction slows. No run gets past
+such an instant by taking the crossings one by one.
+
+`CrossingGuard` (`src/held_guard.hpp`) counts each switch's crossings, and refuses
+the run as `solver.chattering`, naming the switch, the time and the count:
+
+- after `kHeldChatterCrossings` of them in a row, each too close to the one before.
+  Two are too close where they are less than `kHeldChatterSpan` of the run apart.
+  Two on the state are too close as well where the state went no further from the
+  surface between them than its tolerance: which side it is on is then set by the
+  run's error;
+- where the run is about to be refused for a state that comes to rest on a surface,
+  or for a column that two crossings tie over, and the last `kHeldClosingGaps` gaps
+  between one switch's crossings were each at most `kHeldClosingRatio` of the one
+  before. The refusal then gives the cause, and not what it led to.
+
+Crossings that are spread out never count, however many there are.
+
+Contract D6 (a) has a crossing that comes again at once taken for a slide that was
+misread, before the run is refused. Nothing special is needed for it: each crossing
+is classified afresh, on the flows at its own state, so a slide that was misread at
+one is entered at the next.
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
@@ -830,8 +963,6 @@ What later parts add to the interface:
 - **Events** (#2056). An event's assignment is an instant whose flips are the
   state's own values. It restarts as a flip does, and may move the schedule
   (`event_moves`).
-- **Sliding modes and D6 guard** (#2057). Filippov sliding continuation and
-  chattering/Zeno refusal.
 - **IDAS** (#2032, #2033). An integrator over the residual form, with its
   algebraic variables made consistent at each `restart`.
 - **Delays** (#525, #505). A record of past states that the integrator fills at
@@ -924,6 +1055,12 @@ The plan is worked out in Python, and the run is C++:
 | `src/integrator.hpp` | the interface it steps the solver through |
 | `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
 | `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |
+| `src/held_clock.hpp`, `held_clock.cpp` | the search ahead of the run for the crossings of the conditions that read the time alone |
+| `src/held_clock_search.hpp`, `held_clock_search.cpp` | how one function of the time is searched |
+| `src/held_slides.hpp`, `held_slides.cpp` | the surfaces a plain run slides along, and what CVODES needs for it |
+| `src/held_normal.hpp`, `held_normal.cpp` | the gradient of a surface, and whether two residuals have one surface |
+| `src/held_slid_triggers.hpp`, `held_slid_triggers.cpp` | the events' triggers while a run slides, and just after |
+| `src/held_guard.hpp`, `held_guard.cpp` | the refusal of a run whose crossings never end |
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
@@ -962,8 +1099,12 @@ columns, a continued run included).
 
 `tests/test_held_parts.cpp` holds the parts that need no model: the search for
 when a trigger turns (`held_turn_search`), whether the order of two crossings
-matters (`held_order`), and a run's stops (`held_schedule`, `held_turns`). It
-runs with the other C++ tests under `ctest`.
+matters (`held_order`), a run's stops (`held_schedule`, `held_turns`), and the
+search of a function of the time (`held_clock_search`). It runs with the other C++
+tests under `ctest`.
+`python/tests/test_held_slides.py`, `python/tests/test_held_chattering.py` and
+`python/tests/test_held_clock.py` hold the slides, the guard and the conditions on
+the time to closed forms (#2057).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the

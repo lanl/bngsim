@@ -552,6 +552,11 @@ void NetworkModel::set_branch_values(const std::vector<double> &values) {
     refresh_derived_params();
 }
 
+void NetworkModel::set_branch_value(int slot, double value) {
+    const int param = impl_->branch_params.at(static_cast<std::size_t>(slot));
+    impl_->parameters[static_cast<std::size_t>(param)].value = value;
+}
+
 const std::vector<int> &NetworkModel::branch_parameters() const { return impl_->branch_params; }
 
 std::vector<double> NetworkModel::branch_values() const {
@@ -1468,6 +1473,12 @@ void check_event_carry(const NetworkModel::EventCarry &carry, const std::vector<
                 "set_event_carry: " + std::to_string(pe.frozen_values.size()) +
                 " frozen values for an event with " + std::to_string(n) + " assignments");
     }
+    for (const auto &side : carry.sides)
+        if (side.event_idx < 0 || side.event_idx >= static_cast<int>(evs.size()) ||
+            side.comparison < 0)
+            throw std::invalid_argument("set_event_carry: no comparison " +
+                                        std::to_string(side.comparison) + " of event " +
+                                        std::to_string(side.event_idx));
 }
 } // namespace
 
@@ -2861,6 +2872,7 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
         std::set<int> observables;
         std::set<int> groups;
         std::set<int> species;
+        std::set<int> parameters;
         std::unordered_set<int> visited;
         std::vector<int> todo(sets[k].begin(), sets[k].end());
         while (!todo.empty() && !plan.full) {
@@ -2892,6 +2904,7 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
                 if (fg == group_of_param.end()) {
                     // A plain or derived parameter: evaluate_functions() does not
                     // write it, so it reads the same either way.
+                    parameters.insert(pa->second);
                     continue;
                 }
                 const int g = fg->second;
@@ -2909,6 +2922,7 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
         plan.observables.assign(observables.begin(), observables.end());
         plan.groups.assign(groups.begin(), groups.end());
         plan.species.assign(species.begin(), species.end());
+        plan.parameters.assign(parameters.begin(), parameters.end());
         std::set<int> functions;
         for (int g : plan.groups) {
             for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);

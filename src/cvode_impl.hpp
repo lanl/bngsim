@@ -85,6 +85,8 @@ struct HeldRestartLimit;
 
 struct HeldRootRuntime;
 
+class HeldSlides;
+
 // ─── Non-finite witness (GH #336) ────────────────────────────────────────────
 //
 // A rate law evaluated outside its own domain — `ln` of a transiently-negative
@@ -970,7 +972,17 @@ struct CvodeUserData {
     // a rooted held run.
     const HeldRestartLimit *held_restart_limit = nullptr;
     const HeldRootRuntime *held_roots = nullptr;
+    // Issue #2057: the surfaces a held run slides along. Null outside a plain rooted held run.
+    HeldSlides *held_slides = nullptr;
+    // The Jacobian CVODES was given (setup_linsol_and_jac): null for none, and where it is a
+    // difference quotient of the right-hand side CVODES was given.
+    CVLsJacFn jac_fn = nullptr;
 };
+
+// A right-hand side as cvode_rhs and cvode_codegen_rhs read it on the branches the model holds:
+// the one a run on `data` integrates (issue #2057).
+using RhsBody = int (*)(sunrealtype, N_Vector, N_Vector, void *);
+RhsBody rhs_body_of(const CvodeUserData &data);
 
 // One-sided limit of f at a restart sitting exactly on a surface (PR #2302,
 // issue #2055: e.g. atan(1/X) at X = 0 on X < 0). Returned only when CVODE
@@ -1773,6 +1785,7 @@ struct CvodeSimulator::Impl {
         return id;
     }
 
+    class HeldClock;
     class HeldStepScreen;
     class HeldTimers;
     class HeldFrames;

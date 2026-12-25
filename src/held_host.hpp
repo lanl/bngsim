@@ -155,11 +155,13 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         restore_nominal();
         check_departing_instant_d8(model_, roots_, branches_, t, x, instant, clocks);
     }
+    double root_tolerance(int r, const double *x, const std::vector<int> &species,
+                          const std::vector<double> &gx) override;
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override;
-    [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override {
-        held_throw_slide(t, slots);
-    }
+    bool same_surface(double t, const double *x, int r, int other, int &way) override;
+    held::Slides *slides() override;
+    [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override;
     [[noreturn]] void refuse_branch_not_unique(double t, const std::vector<int> &slots) override {
         held_throw_branch_not_unique(t, slots);
     }

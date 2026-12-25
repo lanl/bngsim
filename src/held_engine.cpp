@@ -24,7 +24,11 @@
 //   crossing::side_on_surface (with flow term scales for balanced one-species
 //   flows). Coupled switches located together are classified jointly; more than
 //   one valid solution without the written branch holding is refused by name
-//   (solver.branch_not_unique, D16). A slide is refused by name until #2057.
+//   (solver.branch_not_unique, D16).
+// * G8: where both flows point into the surface a plain run slides along it
+//   (held::Slides); a run with columns is refused by name (D4).
+// * G10, D6: crossings of one switch that never end are refused by name
+//   (solver.chattering, held_guard.hpp).
 // * D2 (a): two instants a double apart are two instants, the second applied
 //   with no step, so the solver's refusal of a step that short (CVODES'
 //   CV_TOO_CLOSE) never reaches the caller. A row within the solver's roundoff
@@ -40,6 +44,7 @@
 
 #include "held_engine.hpp"
 
+#include "bngsim/types.hpp"
 #include "held_columns_batch.hpp"
 #include "held_loop.hpp"
 
@@ -60,7 +65,8 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
       t_span((t_last > t0) ? (t_last - t0) : 1.0), n(integ.size()), nc(integ.columns()),
       has_roots(host.n_roots() > 0), has_events(host.n_events() > 0), sched(plan, t0),
-      as_written(integ, host, plan, sched, t0), f(static_cast<std::size_t>(n)),
+      as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
+      f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
 
 void Loop::run() {
@@ -101,7 +107,9 @@ void Loop::go_by_crossings(double tout) {
     }
     if (has_events)
         host.on_event_advance(tout, integ.state(), /*at_output=*/true);
-    host.check_rest(tout, t_prev_row, t_last, integ.state(), false);
+    unless_closing_in(tout, [&] {
+        host.check_rest(tout, t_prev_row, t_last, integ.state(), /*from_root=*/false);
+    });
     t_prev_row = tout;
 }
 
@@ -150,10 +158,25 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
 }
 
 void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
-    if (nc > 0)
-        ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
-    else
-        apply_plain(t, stop, hits, root_tol);
+    guard.stopped_at(t, hits);
+    unless_closing_in(t, [&] {
+        if (nc > 0)
+            ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
+        else
+            apply_plain(t, stop, hits, root_tol);
+    });
+}
+
+template <class Work> void Loop::unless_closing_in(double t, Work work) {
+    try {
+        work();
+    } catch (const StateAtRest &) {
+        guard.refuse_if_closing_in(t);
+        throw;
+    } catch (const SensitivityRefusedForParameters &) {
+        guard.refuse_if_closing_in(t);
+        throw;
+    }
 }
 
 } // namespace bngsim::held

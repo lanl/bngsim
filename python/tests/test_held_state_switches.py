@@ -16,7 +16,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim._exceptions import NotSupportedError, SimulationError
+from bngsim._exceptions import SimulationError
 from bngsim._held import held_model
 from bngsim._switch_table import ModelText, read_switches
 
@@ -373,8 +373,8 @@ end groups
     assert np.asarray(res.species)[-1, 0] == pytest.approx(expected_x1, rel=1e-9, abs=1e-11)
 
 
-def test_g9_slide_is_refused_by_name(tmp_path):
-    """Both flows point into the surface -> NotSupportedError(code='held.slide')."""
+def test_g9_flows_that_point_into_the_surface_hold_the_state_there(tmp_path):
+    """Both flows point into the surface: the state comes to it and stays (G8, issue #2057)."""
     model = _load_net(
         tmp_path,
         """\
@@ -395,10 +395,11 @@ begin groups
 end groups
 """,
     )
-    with pytest.raises(NotSupportedError) as err:
-        _sim(model).run(t_span=(0.0, 2.0), n_points=21)
-    assert err.value.code == "held.slide"
-    assert "switch 0" in str(err.value)
+    r = _sim(model).run(t_span=(0.0, 2.0), n_points=21)
+    np.testing.assert_allclose(
+        np.asarray(r.species)[:, 0], np.minimum(np.asarray(r.time), 1.0), rtol=1e-9
+    )
+    assert r.solver_stats["n_steps"] < 100
 
 
 def test_g9_balanced_one_species_flow_reads_as_zero(tmp_path):

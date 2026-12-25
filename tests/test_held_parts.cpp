@@ -1,10 +1,13 @@
 // bngsim/tests/test_held_parts.cpp: the parts of the held engine that need no model
-// (docs/development/held-engine.md): the search for when a trigger turns, whether the order of
-// two crossings matters, and the stops of a run.
+// (docs/development/held-engine.md): the search for when a trigger turns, the search for where
+// a condition on the time crosses, whether the order of two crossings matters, and the stops of a
+// run.
 //
 // Each expected value is worked out by hand from the small case beside it. What the parts do
 // together, in a run, is what python/tests/test_held_*.py checks.
 
+#include "held_clock_search.hpp"
+#include "held_engine.hpp"
 #include "held_order.hpp"
 #include "held_schedule.hpp"
 #include "held_turn_search.hpp"
@@ -868,6 +871,113 @@ int test_switches_a_rounding_error_apart_turn_at_one_instant() {
     return 0;
 }
 
+// ── Where a condition on the time crosses ───────────────────────────────────────────────────
+
+// The first crossing of `g` from `a` to `b`, looked for from `n` places, on the side it has at `a`.
+struct ClockLook {
+    std::optional<ClockSearch::Crossing> found;
+    int readings = 0; // beside the `n` + 1 it starts from
+};
+static ClockLook look(const std::function<double(double)> &g, double a, double b,
+                      std::size_t n = 16) {
+    ClockLook out;
+    const std::vector<double> t = clock_places(a, b, n);
+    Vec at(t.size());
+    std::transform(t.begin(), t.end(), at.begin(), g);
+    const double side = at.front() > 0.0 ? 1.0 : -1.0;
+    ClockSearch search(
+        [&](double u) {
+            ++out.readings;
+            return g(u);
+        },
+        [side](double v) { return v * side <= 0.0; }, 1e-13 * (std::fabs(a) + std::fabs(b)));
+    out.found = search.first(t, at);
+    return out;
+}
+
+int test_the_places_of_a_look_go_up_from_end_to_end_with_no_even_spacing() {
+    for (const std::size_t n : {std::size_t{1}, std::size_t{8}, std::size_t{4096}}) {
+        const std::vector<double> t = clock_places(2.0, 5.0, n);
+        CHECK(t.size() == n + 1 && t.front() == 2.0 && t.back() == 5.0);
+        const double even = 3.0 / static_cast<double>(n);
+        double narrowest = kInf;
+        double widest = 0.0;
+        for (std::size_t p = 1; p <= n; ++p) {
+            narrowest = std::min(narrowest, t[p] - t[p - 1]);
+            widest = std::max(widest, t[p] - t[p - 1]);
+        }
+        CHECK(narrowest >= 0.39 * even && widest <= 1.61 * even);
+        CHECK(n < 4096 || (narrowest < 0.5 * even && widest > 1.5 * even));
+    }
+    CHECK(clock_places(0.0, 1.0, 64) == clock_places(0.0, 1.0, 64));
+    return 0;
+}
+
+int test_a_crossing_on_the_time_is_the_first_double_past_it() {
+    const auto g = [](double t) { return t * t - 2.0; };
+    const ClockLook at = look(g, 0.0, 3.0);
+    CHECK(at.found.has_value());
+    CHECK(at.found->g >= 0.0 && at.found->g == g(at.found->t));
+    CHECK(g(std::nextafter(at.found->t, 0.0)) < 0.0);
+    CHECK(!look(g, 0.0, 1.41).found.has_value());
+    CHECK(!look(g, 1.42, 1e6).found.has_value());
+    return 0;
+}
+
+// `(t - 1.3)² - w²` is below zero for 2w, far less than there is between two places.
+int test_a_crossing_and_the_one_back_between_two_places_are_seen() {
+    for (const double w : {1e-2, 1e-4, 1e-6}) {
+        const ClockLook at = look([w](double t) { return (t - 1.3) * (t - 1.3) - w * w; }, 0.0, 10.0);
+        CHECK(at.found.has_value());
+        CHECK(std::fabs(at.found->t - (1.3 - w)) < 1e-9 * w + 1e-9);
+        CHECK(at.readings < 400);
+    }
+    CHECK(!look([](double t) { return (t - 1.3) * (t - 1.3) + 1e-9; }, 0.0, 10.0).found.has_value());
+    return 0;
+}
+
+// `sin(w·t + 0.5) > 0` turns first at (pi - 0.5)/w, for any w: also where the places are many
+// periods apart, and where a period fits the even spacing.
+int test_a_fast_wave_is_seen_from_places_many_periods_apart() {
+    const double pi = std::acos(-1.0);
+    for (const double w : {1.0, 2.0 * pi * 1.6, 2.0 * pi * 16.0, 1234.5, 98765.4}) {
+        const ClockLook at = look([w](double t) { return std::sin(w * t + 0.5); }, 0.0, 10.0);
+        CHECK(at.found.has_value());
+        CHECK(near(at.found->t, (pi - 0.5) / w, 1e-9));
+    }
+    return 0;
+}
+
+// The line `t - 5` with a ripple on it: it first gets to zero where the ripple takes it there, a
+// little before 5. Seen from the places it has one crossing.
+int test_a_ripple_on_a_crossing_makes_it_come_sooner() {
+    const auto g = [](double t) { return t - 5.0 + 1e-4 * std::sin(1e6 * t); };
+    const ClockLook at = look(g, 0.0, 10.0);
+    CHECK(at.found.has_value());
+    double first = 0.0;
+    for (double t = 5.0 - 1.1e-4; t < 5.0; t += 1e-9)
+        if (g(t) >= 0.0) {
+            first = t;
+            break;
+        }
+    CHECK(std::fabs(at.found->t - first) < 2e-9);
+    return 0;
+}
+
+// What a look costs where there is nothing to find: a wave that stays well away from zero is not
+// read again, and one a search can make nothing of is given up.
+int test_a_look_reads_no_more_than_it_must() {
+    CHECK(look([](double t) { return 3.0 + std::sin(t); }, 0.0, 10.0, 256).readings == 0);
+    std::mt19937_64 noise(7);
+    const ClockLook at =
+        look([&](double) { return 1.0 + std::uniform_real_distribution<>(0.0, 1.0)(noise); }, 0.0,
+             10.0, 256);
+    CHECK(!at.found.has_value());
+    CHECK(static_cast<std::size_t>(at.readings) >= kHeldClockMostReadings);
+    CHECK(static_cast<std::size_t>(at.readings) < kHeldClockMostReadings + 100);
+    return 0;
+}
+
 int test_the_clocks_of_a_plan_are_checked() {
     HeldClocks clocks;
     clocks.species = {1};
@@ -911,6 +1021,12 @@ int main() {
     RUN_TEST(test_an_event_that_may_stand_after_its_fire_leaves_the_timers_to_the_plan);
     RUN_TEST(test_a_held_crossing_of_a_timer_has_no_stop_by_itself);
     RUN_TEST(test_switches_a_rounding_error_apart_turn_at_one_instant);
+    RUN_TEST(test_the_places_of_a_look_go_up_from_end_to_end_with_no_even_spacing);
+    RUN_TEST(test_a_crossing_on_the_time_is_the_first_double_past_it);
+    RUN_TEST(test_a_crossing_and_the_one_back_between_two_places_are_seen);
+    RUN_TEST(test_a_fast_wave_is_seen_from_places_many_periods_apart);
+    RUN_TEST(test_a_ripple_on_a_crossing_makes_it_come_sooner);
+    RUN_TEST(test_a_look_reads_no_more_than_it_must);
     RUN_TEST(test_the_clocks_of_a_plan_are_checked);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return tests_passed == tests_run ? 0 : 1;

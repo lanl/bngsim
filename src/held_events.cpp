@@ -2,6 +2,8 @@
 
 #include "held_events.hpp"
 
+#include "held_slides.hpp"
+
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -55,6 +57,8 @@ void CvodeSimulator::Impl::HeldEventRuntime::finish_at_start(double t0, const do
 
 void CvodeSimulator::Impl::HeldEventRuntime::on_advance(double t_now, const double *x,
                                                         bool at_output) {
+    if (run_.roots.runtime != nullptr && run_.roots.runtime->slides != nullptr)
+        run_.roots.runtime->slides->triggers().go_on_to(t_now, x);
     if (run_.triggers.leave_touches(t_now))
         run_.pending.drop_lapsed(run_.model, run_.triggers);
     if (at_output && run_.repeats.wake(x))
@@ -69,6 +73,8 @@ void CvodeSimulator::Impl::HeldEventRuntime::publish_carry(double final_t) {
     carry.trigger.assign(held.begin(), held.end());
     for (held::PendingEvent &pe : run_.pending.all())
         carry.pending.push_back({pe.event_idx, pe.apply_time, std::move(pe.frozen_values)});
+    if (run_.roots.runtime != nullptr && run_.roots.runtime->slides != nullptr)
+        run_.roots.runtime->slides->leave_to_the_next(carry);
     const bool continued = impl_.model.event_carry_for(t_start_, run_.model.n_events) != nullptr;
     impl_.model.publish_event_carry(std::move(carry), continued);
     impl_.held_clocks_carried = {final_t, run_.solver.taken(), run_.triggers.rates_at_crossing()};

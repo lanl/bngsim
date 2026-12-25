@@ -260,9 +260,9 @@ Read the message for what does.
 (code-held-slide)=
 ### `held.slide`
 
-Raised as `NotSupportedError`. ``switches='held'`` reached a sliding mode (both flows point into a switch's surface), which the held engine does not follow yet.
+Raised as `NotSupportedError`. ``switches='held'`` reached a slide (the flows on both sides of a switch's surface point into it) that it cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of ``if(X < 1, 0, 1) + Y > 1.5`` does.
 
-Leave ``switches`` out until sliding mode support lands.
+Read the message: it names the switches and the instant. Leave ``switches`` out, or replace the switch by a smooth function.
 
 (code-held-not-supported)=
 ### `held.not_supported`
@@ -410,6 +410,20 @@ Read the message: it names the switch, the side held and the operation that is n
 Raised as `SimulationError`. Two or more switches reached their surfaces at one instant and their joint classification has more than one valid leaving branch, with the condition as written holding on none of them (contract D16).
 
 Read the message: it names the switches and the instant. Separate the thresholds or rewrite the rate laws so a single leaving branch is defined.
+
+(code-solver-slide-not-unique)=
+### `solver.slide_not_unique`
+
+Raised as `SimulationError`. The state slides along two or more switches' surfaces at once, and a rate law or a function reads two of the conditions together, as ``if(A < 1 && B < 2, k, 0)`` does. The slide fixes how much of the time each condition holds, not how much of it both do, so the value has no single answer (``switches='held'``).
+
+Read the message: it names the switches, the instant and what reads them. Write the rate as a sum of terms that read one condition each, or replace the switches by smooth functions.
+
+(code-solver-chattering)=
+### `solver.chattering`
+
+Raised as `SimulationError`. One switch's crossings go on without end: they come closer together than the run can tell apart, a thousand or more in a row, or close in on an instant that no run can reach by taking them one by one. ``sin(1/(5 - time())) > 0`` does so at ``t = 5``, and so does a state that a switch turns back towards its threshold again and again (``switches='held'``).
+
+``details`` gives the switch, the time and the number of crossings. End the run before that time, or replace the switch by a smooth function.
 
 (code-solver-error-test-failure)=
 ### `solver.error_test_failure`

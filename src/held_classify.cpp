@@ -178,13 +178,15 @@ class Classifier {
     Classifier(Integrator &integ, Host &host, const HeldPlan &plan, double t, const double *x,
                const std::vector<SurfaceTask> &tasks, bool second_order)
         : integ_(integ), host_(host), plan_(plan), t_(t), x_(x), n_(integ.size()),
-          second_order_(second_order), at_(tasks.size()), out_(tasks.size()) {
+          second_order_(second_order), slides_(host.slides()), at_(tasks.size()),
+          out_(tasks.size()) {
         for (std::size_t k = 0; k < tasks.size(); ++k)
             read_surface(tasks[k], at_[k], out_[k]);
     }
 
     SettledBranches classify() {
         remember_slots();
+        leave_slides();
         for (const Group &group : groups_in_order()) {
             if (group.size() == 1)
                 settle_one(group[0]);
@@ -202,7 +204,10 @@ class Classifier {
     // A surface to classify: what its slots hold on each side, and the side they hold on it.
     struct Surface {
         const HeldRoot *root = nullptr;
+        double boundary = 0.0;
         int parked_exit_side = 0;
+        int slide_exit_side = 0;
+        bool slid = false; // the run slid along it until now
         std::vector<double> below;
         std::vector<double> on;
         std::vector<double> above;
@@ -224,7 +229,9 @@ class Classifier {
 
     void read_surface(const SurfaceTask &task, Surface &s, SettledSurface &out) {
         s.root = &plan_.roots[static_cast<std::size_t>(task.surface)];
+        s.boundary = task.boundary;
         s.parked_exit_side = task.parked_exit_side;
+        s.slide_exit_side = task.slide_exit_side;
         const std::size_t n_slots = s.root->slots.size();
         s.below.resize(n_slots);
         s.on.resize(n_slots);
@@ -244,6 +251,25 @@ class Classifier {
         host_.eval_root_grad(task.surface, t_, x_, out.sp, out.gx, out.gt);
     }
 
+    // Every slide is found again, or not, on the flows as they are now. The state leaves one that
+    // has ended on the side whose flow stopped pointing into its surface, which reads as standing
+    // still there.
+    void leave_slides() {
+        if (slides_ == nullptr || !slides_->any())
+            return;
+        for (std::size_t k = 0; k < at_.size(); ++k)
+            at_[k].slid = slides_->on(out_[k].surface);
+        for (std::size_t k = 0; k < at_.size(); ++k) {
+            if (at_[k].slid)
+                slides_->end(out_[k].surface);
+            if (at_[k].slide_exit_side == 0)
+                continue;
+            out_[k].chosen_side = at_[k].slide_exit_side;
+            stand_on(k, out_[k].chosen_side);
+        }
+        integ_.parameters_changed();
+    }
+
     // The surfaces in groups to classify one after another. One whose residual reads a species
     // that another's branch drives comes after it, so a one-way cascade (`parked_zero_window`,
     // where `q - A` feeds `B`'s rate law and `B = 0` feeds only `Y`) is classified step by step;
@@ -251,6 +277,7 @@ class Classifier {
     std::vector<Group> groups_in_order() const {
         const std::size_t m = at_.size();
         std::vector<Group> dep_on(m);
+        const auto settled = [&](std::size_t k) { return at_[k].slide_exit_side != 0; };
         if (m > 1) {
             std::vector<std::unordered_set<int>> reads(m);
             std::vector<std::unordered_set<int>> drives(m);
@@ -261,18 +288,41 @@ class Classifier {
             }
             for (std::size_t a = 0; a < m; ++a)
                 for (std::size_t b = 0; b < m; ++b)
-                    if (a != b && intersects(reads[a], drives[b]))
+                    if (a != b && !settled(a) && !settled(b) && intersects(reads[a], drives[b]))
                         dep_on[a].push_back(b);
         }
-        return Components(dep_on).in_order();
+        std::vector<Group> groups = Components(dep_on).in_order();
+        groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                    [&](const Group &group) { return settled(group[0]); }),
+                     groups.end());
+        return groups;
     }
 
     void settle_one(std::size_t k) {
-        if (at_[k].two_sided)
+        if (slides_ != nullptr && slides_->on(out_[k].surface)) // with one settled before it
+            out_[k].chosen_side = at_[k].written_side;
+        else if (at_[k].two_sided)
             settle_two_sided(k);
         else
             settle_three_sided(k);
         stand_on(k, out_[k].chosen_side);
+    }
+
+    // The run slides along surface `k` from here on. Its slots hold what the condition as written
+    // gives on it (D13).
+    void slide_along(std::size_t k) {
+        if (!begin_slide(k))
+            host_.refuse_slide(t_, slots_of({k}));
+        out_[k].chosen_side = at_[k].written_side;
+    }
+
+    bool begin_slide(std::size_t k) {
+        std::vector<HeldFlip> as_written;
+        if (slides_ == nullptr ||
+            !slides_->begin(t_, x_, out_[k].surface, at_[k].boundary, as_written))
+            return false;
+        set_slots(as_written);
+        return true;
     }
 
     void settle_two_sided(std::size_t k) {
@@ -303,8 +353,12 @@ class Classifier {
         on.written_speed = on_written.speed;
         on.other_speed = on_other.speed;
         const crossing::Side found = crossing::side_on_surface(on);
-        if (found.motion == crossing::Motion::Slides)
-            host_.refuse_slide(t_, slots_of({k}));
+        if (found.motion == crossing::Motion::Slides) {
+            if (on_written.limited || on_other.limited) // not to be read on the surface
+                host_.refuse_slide(t_, slots_of({k}));
+            slide_along(k);
+            return;
+        }
         out.chosen_side = found.branch;
         out.parked = found.motion == crossing::Motion::Parks;
         out.more_than_one_solution = found.more_than_one_solution;
@@ -343,9 +397,19 @@ class Classifier {
         const int motion = sign_beyond_rounding(on_it.speed);
         if (motion != 0) {
             out.chosen_side = motion;
-            const Flow there = flow_on(k, motion);
-            if (there.finite() && sign_beyond_rounding(there.speed) * motion < 0)
-                host_.refuse_slide(t_, slots_of({k}));
+            Flow there = flow_on(k, motion);
+            if (there.finite() && sign_beyond_rounding(there.speed) * motion < 0) {
+                // It comes back from there: to slide, or to go on to the other side.
+                Flow beyond = flow_on(k, -motion);
+                if (!beyond.finite() || sign_beyond_rounding(beyond.speed) * motion > 0) {
+                    if (there.limited || beyond.limited || !beyond.finite())
+                        host_.refuse_slide(t_, slots_of({k}));
+                    slide_along(k);
+                    return;
+                }
+                out.chosen_side = -motion;
+                there = std::move(beyond);
+            }
             out.flow_jumps_on_surface = differ(on_it, there);
             out.from_parked_cascade = second_order_ && !out.from_hit && out.exact_on;
             keep_limit(k, there);
@@ -365,6 +429,44 @@ class Classifier {
             out.flow_jumps_on_surface = differ(on_it, flow_on(k, out.chosen_side));
     }
 
+    // Tasks on one surface: `way` is -1 for one whose residual falls as the first's rises.
+    struct Alike {
+        Group tasks;
+        std::vector<int> way;
+    };
+
+    std::vector<Alike> one_by_one(const Group &group) {
+        std::vector<Alike> alike;
+        for (const std::size_t k : group) {
+            int way = 1;
+            const auto it = std::find_if(alike.begin(), alike.end(), [&](const Alike &one) {
+                return host_.same_surface(t_, x_, out_[one.tasks.front()].surface, out_[k].surface,
+                                          way);
+            });
+            if (it == alike.end()) {
+                alike.push_back(Alike{{k}, {1}});
+            } else {
+                it->tasks.push_back(k);
+                it->way.push_back(way);
+            }
+        }
+        return alike;
+    }
+
+    // Whether the sides chosen for tasks on one surface are a place the state can be: one side of
+    // it, or the surface itself, where each condition gives what it gives as written.
+    bool is_one_place(const Alike &one) const {
+        const int first = out_[one.tasks.front()].chosen_side * one.way.front();
+        bool one_side = first != 0;
+        bool on_it = true;
+        for (std::size_t m = 0; m < one.tasks.size(); ++m) {
+            const int side = out_[one.tasks[m]].chosen_side;
+            one_side = one_side && side * one.way[m] == first;
+            on_it = on_it && (side == 0 || side == at_[one.tasks[m]].written_side);
+        }
+        return one_side || on_it;
+    }
+
     // Surfaces that drive each other: every choice of sides is tried, and the one that agrees
     // with the flow it gives is taken (G9, D16).
     void settle_together(const Group &group) {
@@ -372,10 +474,16 @@ class Classifier {
             throw std::runtime_error(
                 "run_held: too many coupled state switches on their surfaces at one instant (" +
                 std::to_string(group.size()) + " > 8)");
+        const std::vector<Alike> alike = one_by_one(group);
         std::vector<Sides> agree;
         std::vector<Sides> not_finite;
         Sides s;
         for (std::size_t c = 0; choice(group, c, s); ++c) {
+            for (std::size_t p = 0; p < group.size(); ++p)
+                out_[group[p]].chosen_side = s.side[p];
+            if (!std::all_of(alike.begin(), alike.end(),
+                             [&](const Alike &one) { return is_one_place(one); }))
+                continue;
             stand_on(group, s.side);
             const Agrees agrees = agrees_with_its_flow(group, s);
             if (agrees == Agrees::Yes) {
@@ -384,6 +492,10 @@ class Classifier {
                 s.motion.clear();
                 not_finite.push_back(s);
             }
+        }
+        if (agree.empty() && not_finite.empty()) {
+            slide_together(group, alike);
+            return;
         }
         const Sides pick = pick_of(group, agree, not_finite);
         for (std::size_t p = 0; p < group.size(); ++p) {
@@ -447,8 +559,6 @@ class Classifier {
                                 [&](const Sides &s) { return s.side == written; });
         };
         if (agree.empty()) {
-            if (not_finite.empty())
-                host_.refuse_slide(t_, slots_of(group));
             // For check_flows to refuse as not finite (D8): NaN is no slide.
             const auto it = as_written(not_finite);
             return it != not_finite.end() ? *it : not_finite.front();
@@ -467,6 +577,91 @@ class Classifier {
         if (std::count_if(agree.begin(), agree.end(), parks_as_written) != 1)
             host_.refuse_branch_not_unique(t_, slots_of(group));
         return *std::find_if(agree.begin(), agree.end(), parks_as_written);
+    }
+
+    // Surfaces that drive each other, of which one slid along or more: none agrees on its sides.
+    // Those that are one surface are slid along, or stand on their sides of it, together.
+    void slide_together(const Group &group, const std::vector<Alike> &alike) {
+        if (slides_ == nullptr)
+            host_.refuse_slide(t_, slots_of(group));
+        std::size_t choices = 1;
+        for (std::size_t p = 0; p < alike.size(); ++p)
+            choices *= 3;
+        // Where all of them slide and hold together, no other choice agrees: each speed falls as
+        // its own weight grows, whatever the others do.
+        const std::size_t all = choices / 2;
+        if (!(stand_or_slide(alike, all) && slides_agree(alike, all))) {
+            end_slides(alike);
+            stand_or_slide(alike, the_one_that_agrees(group, alike, choices));
+        }
+        for (const std::size_t k : group) {
+            out_[k].was_coupled = true;
+            out_[k].flow_jumps_on_surface = true;
+        }
+    }
+
+    std::size_t the_one_that_agrees(const Group &group, const std::vector<Alike> &alike,
+                                    std::size_t choices) {
+        std::vector<std::size_t> agree;
+        for (std::size_t c = 0; c < choices; ++c) {
+            if (stand_or_slide(alike, c) && slides_agree(alike, c))
+                agree.push_back(c);
+            end_slides(alike);
+        }
+        if (agree.empty())
+            host_.refuse_slide(t_, slots_of(group));
+        if (agree.size() > 1)
+            host_.refuse_branch_not_unique(t_, slots_of(group));
+        return agree.front();
+    }
+
+    // In the `c`-th choice, whether each is below its surface (-1), above it (1) or slides (0).
+    static int nth_side(std::size_t c, std::size_t p) {
+        for (; p > 0; --p)
+            c /= 3;
+        return static_cast<int>(c % 3) - 1;
+    }
+
+    // Sets the `c`-th choice. False where none slides, or the run cannot slide along one that does.
+    bool stand_or_slide(const std::vector<Alike> &alike, std::size_t c) {
+        bool any = false;
+        for (std::size_t p = 0; p < alike.size(); ++p) {
+            const int side = nth_side(c, p);
+            any = any || side == 0;
+            for (std::size_t m = 0; m < alike[p].tasks.size(); ++m) {
+                const std::size_t k = alike[p].tasks[m];
+                out_[k].chosen_side = side == 0 ? at_[k].written_side : side * alike[p].way[m];
+                stand_on(k, out_[k].chosen_side);
+            }
+        }
+        for (std::size_t p = 0; any && p < alike.size(); ++p)
+            if (nth_side(c, p) == 0 && !begin_slide(alike[p].tasks.front()))
+                return false;
+        return any;
+    }
+
+    void end_slides(const std::vector<Alike> &alike) {
+        for (const Alike &one : alike)
+            slides_->end(out_[one.tasks.front()].surface);
+        integ_.parameters_changed();
+    }
+
+    // Whether the slides of the choice set hold the state, and the flow along them takes it off
+    // every other surface to the side chosen.
+    bool slides_agree(const std::vector<Alike> &alike, std::size_t c) {
+        if (!slides_->holds(t_, x_))
+            return false;
+        Flow flow(n_);
+        integ_.flows_with_scale(t_, x_, flow.f.data(), flow.scale.data(), flow.terms.data());
+        for (std::size_t p = 0; p < alike.size(); ++p) {
+            const int side = nth_side(c, p);
+            if (side == 0)
+                continue;
+            flow.speed = speed_of(alike[p].tasks.front(), flow);
+            if (!flow.finite() || sign_beyond_rounding(flow.speed) != side)
+                return false;
+        }
+        return true;
     }
 
     // The flow with surface `k` on `side`, which is left set.
@@ -560,6 +755,10 @@ class Classifier {
                 flips.push_back(HeldFlip{sl.slot, s.value(sides[p], j), sl.in_rhs, {}, {}});
             }
         }
+        set_slots(flips);
+    }
+
+    void set_slots(const std::vector<HeldFlip> &flips) {
         host_.flip(flips);
         bool dep_rhs = false;
         host_.update_dependents(t_, x_, dep_rhs);
@@ -601,6 +800,11 @@ class Classifier {
                 changed_.rhs = changed_.rhs || (flipped && sl.in_rhs);
             }
             changed_.any = changed_.any || out.flipped;
+            const bool slides = slides_ != nullptr && slides_->on(out.surface);
+            if (at_[k].slid || slides)
+                changed_.any = changed_.rhs = true; // on a slide until now, or from now on
+            if (at_[k].slid && !slides)
+                slides_->leaves(out.surface, out.chosen_side);
         }
         stand_on(all, sides);
         for (std::size_t d = 0; d < plan_.dependents.size(); ++d) {
@@ -618,6 +822,7 @@ class Classifier {
     const double *x_;
     const int n_;
     const bool second_order_;
+    Slides *const slides_; // null in a run that follows none
     std::vector<Surface> at_;
     std::vector<SettledSurface> out_; // one a surface, in the same order
     std::vector<double> held_;        // the slots of `at_`, one after another, as found

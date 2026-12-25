@@ -38,6 +38,28 @@ class SolverFailure : public std::runtime_error {
     std::string flag_name_;
 };
 
+// A held run refused for a switch whose crossings never end (contract D6, issue #2057): which, by
+// its branch slot, when, and how many of them the run took.
+class Chattering : public SolverFailure {
+  public:
+    Chattering(const std::string &what, int slot, double t, long count)
+        : SolverFailure(what, "chattering"), slot_(slot), t_(t), count_(count) {}
+    int slot() const noexcept { return slot_; }
+    double t() const noexcept { return t_; }
+    long count() const noexcept { return count_; }
+
+  private:
+    int slot_;
+    double t_;
+    long count_;
+};
+
+// A run refused because its state has come to rest on a switch's surface (issue #1548).
+class StateAtRest : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
 // A forward-sensitivity run the solver declines partway, by declaration: it
 // reached a construct whose derivative it cannot produce, and refuses rather
 // than return columns it knows are wrong (issue #1279). The pybind11 layer

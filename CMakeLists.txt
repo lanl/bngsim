@@ -883,6 +883,9 @@ set(BNGSIM_SOURCES
     src/held_engine.cpp
     src/held_start.cpp
     src/held_batch.cpp
+    src/held_clock.cpp
+    src/held_clock_search.cpp
+    src/held_guard.cpp
     src/held_columns_batch.cpp
     src/held_event_columns.cpp
     src/held_event_jump.cpp
@@ -893,6 +896,9 @@ set(BNGSIM_SOURCES
     src/held_turn_search.cpp
     src/held_turns.cpp
     src/held_settle.cpp
+    src/held_normal.cpp
+    src/held_slid_triggers.cpp
+    src/held_slides.cpp
     src/held_classify.cpp
     src/held_surfaces.cpp
     src/held_column_jump.cpp

@@ -87,6 +87,7 @@ add_test(NAME crossing_record_test COMMAND test_crossing_record)
 # ─── The parts of the held engine that need no model (#2428) ────────────────────
 # Each is compiled in here: on a shared bngsim their symbols are hidden.
 add_executable(test_held_parts test_held_parts.cpp
+    ${CMAKE_SOURCE_DIR}/src/held_clock_search.cpp
     ${CMAKE_SOURCE_DIR}/src/held_order.cpp
     ${CMAKE_SOURCE_DIR}/src/held_schedule.cpp
     ${CMAKE_SOURCE_DIR}/src/held_turn_search.cpp

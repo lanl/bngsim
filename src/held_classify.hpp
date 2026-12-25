@@ -1,6 +1,7 @@
 // The side each switch standing on its surface goes to, by G9 of the contract
 // (docs/development/integrator-contract.md): the flow on each side is read, and the switch
-// follows it, parks, or is refused where the flows meet.
+// follows it or parks. Where both flows point into the surface the run slides along it (G8), or is
+// refused where it does not follow a slide.
 
 #pragma once
 
@@ -43,6 +44,7 @@ struct SurfaceTask {
     bool exact_on = false;
     bool from_hit = false;
     int parked_exit_side = 0; // non-zero if a parked switch strictly left 0 to this side
+    int slide_exit_side = 0;  // non-zero if a slide along it ended to this side
 };
 
 // What settling some switches changed.

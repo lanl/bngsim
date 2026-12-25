@@ -5,6 +5,7 @@
 #pragma once
 
 #include "cvode_impl.hpp"
+#include "held_clock.hpp"
 #include "held_roots.hpp"
 #include "integrator.hpp"
 
@@ -19,6 +20,7 @@ struct HeldSolver {
     void *mem;
     SUNContext ctx;
     N_Vector y;
+    SUNLinearSolver ls;
     CvodeUserData &data;
     // What a compiled right-hand side reads the parameters from.
     std::vector<double> &codegen_param_buf;
@@ -38,9 +40,9 @@ struct HeldSolver {
 // columns have no answer.
 class CvodeSimulator::Impl::HeldStepScreen {
   public:
-    // `sens`: the run's columns, null in a plain run.
+    // `sens`: the run's columns, null in a plain run. The run goes from `t0` to `t_end`.
     HeldStepScreen(Impl &impl, const HeldSolver &solver, HeldRootRuntime &roots,
-                   const SensitivityState *sens);
+                   const SensitivityState *sens, double t0, double t_end);
 
     // The earliest crossing found, with every other one within the root tolerance of it.
     struct Found {
@@ -49,8 +51,12 @@ class CvodeSimulator::Impl::HeldStepScreen {
         bool any() const { return !hits.empty(); }
     };
 
-    // The functions' values at the start of the stretch to be screened, and at its end.
-    void start_at(double t, const double *x) { eval(t, x, g_start_); }
+    // The functions' values at the start of the stretch to be screened, and at its end. A stretch
+    // starts anew where the run has restarted or a root has been handled.
+    void start_at(double t, const double *x) {
+        clock_.inputs_may_have_changed();
+        eval(t, x, g_start_);
+    }
     void end_at(double t, const double *x) { eval(t, x, g_end_); }
     // Whether the stretch carried a switch surface further across, to the side the branch
     // held does not have.
@@ -103,6 +109,15 @@ class CvodeSimulator::Impl::HeldStepScreen {
     bool flat_at_the_end(int j);
     bool sign_change(int j, double side, bool with_end, int &lowest);
     void go_down_a_dip(int j, double side, int lowest);
+    // A golden-section descent to where function `j` comes closest to zero from `side`.
+    struct Dip {
+        double from = 0.0; // the function is still on `side` here, before `t`
+        double t = 0.0;    // where the descent ended
+        double g = 0.0;    // how far above zero it is there
+        bool crosses() const { return g <= 0.0; }
+    };
+    Dip descend(int j, double side, double a, double b);
+    void screen_on_the_clock(int j, bool with_end);
     void near_miss(int j, double t_min, double g_min);
     void add(int j, double t, int direction, bool parked_exit = false);
     double width_of_root(int j) const;
@@ -127,6 +142,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     std::vector<double> x_read_;
     int order_ = 0;
     sunrealtype t_end_ = 0.0;
+    HeldClock clock_;
     std::vector<double> g_start_;
     std::vector<double> g_end_;
     std::vector<double> g_tmp_;
@@ -135,6 +151,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // there, one row a point.
     double t_a_ = 0.0;
     double t_b_ = 0.0;
+    bool on_polynomials_ = false; // whether take_polynomials() read the step
     double root_tol_ = 0.0;
     int last_ = 0;
     std::vector<double> t_pts_;

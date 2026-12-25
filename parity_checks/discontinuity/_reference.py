@@ -377,9 +377,12 @@ class NoReference:
     why: str
     invariants: tuple[Invariant, ...] = ()
     expect_refusal: type[BaseException] | str | None = None
-    #: A refusal owed by a point with columns only (``expect_refusal`` is owed by
-    #: every point): where the species can be checked but the columns have no
-    #: value, as on a slide whose Filippov blend is not unique (#1915).
+    #: The stable code ``expect_refusal`` must carry as well, where its class alone
+    #: is too broad (``Owed.code``).
+    refusal_code: str = ""
+    #: The refusal owed by a point with columns, in place of ``expect_refusal``. On
+    #: its own it is owed by those points only: the species can be checked where the
+    #: columns have no value.
     columns_refusal: type[BaseException] | str | None = None
     kind: str = field(default="none", init=False)
 
@@ -387,10 +390,10 @@ class NoReference:
         return ()
 
     def owed(self, params: dict, sens: Sequence[str]) -> Owed | None:
-        if self.expect_refusal is not None:
-            return Owed(self.why, self.expect_refusal)
         if sens and self.columns_refusal is not None:
             return Owed(self.why, self.columns_refusal)
+        if self.expect_refusal is not None:
+            return Owed(self.why, self.expect_refusal, self.refusal_code)
         return None
 
     def check_case(self, case) -> None:

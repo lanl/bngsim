@@ -25,11 +25,13 @@ bool holds(const std::vector<RootHit> &hits, const RootHit &one) {
 
 CvodeSimulator::Impl::HeldStepScreen::HeldStepScreen(Impl &impl, const HeldSolver &solver,
                                                      HeldRootRuntime &roots,
-                                                     const SensitivityState *sens)
+                                                     const SensitivityState *sens, double t0,
+                                                     double t_end)
     : impl_(impl), solver_(solver), roots_(roots), sens_(sens), n_(impl.model.n_species()),
       m_(roots.n_cvode_roots), dky_(N_VNew_Serial(static_cast<sunindextype>(n_), solver.ctx)),
-      g_start_(static_cast<std::size_t>(m_), 0.0), g_end_(static_cast<std::size_t>(m_), 0.0),
-      g_tmp_(static_cast<std::size_t>(m_), 0.0), rootsfound_(static_cast<std::size_t>(m_), 0) {}
+      clock_(impl, solver_, roots, sens, t0, t_end), g_start_(static_cast<std::size_t>(m_), 0.0),
+      g_end_(static_cast<std::size_t>(m_), 0.0), g_tmp_(static_cast<std::size_t>(m_), 0.0),
+      rootsfound_(static_cast<std::size_t>(m_), 0) {}
 
 // CVODES' own differencing moves a parameter to read a column's right-hand side, so a run
 // with columns puts the parameters back first.
@@ -58,9 +60,11 @@ bool CvodeSimulator::Impl::HeldStepScreen::eval_at(double t) {
 }
 
 // CVODES' polynomials on the last step, by their derivatives at its end. False where the
-// functions may read more than their species' values, or CVODES does not give them.
+// functions may read more than their species' values (one that ends a slide reads the flows), or
+// CVODES does not give them.
 bool CvodeSimulator::Impl::HeldStepScreen::take_polynomials() {
-    if (roots_.reads.full || CVodeGetCurrentTime(solver_.mem, &t_end_) != CV_SUCCESS ||
+    if (roots_.reads.full || roots_.sliding() ||
+        CVodeGetCurrentTime(solver_.mem, &t_end_) != CV_SUCCESS ||
         CVodeGetLastOrder(solver_.mem, &order_) != CV_SUCCESS || order_ < 1)
         return false;
     while (static_cast<int>(derivatives_.size()) <= order_)
@@ -174,11 +178,11 @@ void CvodeSimulator::Impl::HeldStepScreen::sample() {
     const auto row = [&](int p) { return g_pts_.begin() + static_cast<std::ptrdiff_t>(p) * m_; };
     std::copy(g_start_.begin(), g_start_.end(), row(0));
     std::copy(g_end_.begin(), g_end_.end(), row(last_));
-    const bool on_polynomials = take_polynomials();
+    on_polynomials_ = take_polynomials();
     for (int p = 1; p < last_; ++p) {
-        if (on_polynomials)
+        if (on_polynomials_)
             eval_on_polynomials(t_at(p));
-        if (on_polynomials || eval_at(t_at(p)))
+        if (on_polynomials_ || eval_at(t_at(p)))
             std::copy(g_tmp_.begin(), g_tmp_.end(), row(p));
     }
 }
@@ -192,8 +196,12 @@ CvodeSimulator::Impl::HeldStepScreen::screen(double t_a, double t_b, double root
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     found_.clear();
     sample();
-    for (int j = 0; j < m_; ++j)
-        screen_slot(j, with_end);
+    for (int j = 0; j < m_; ++j) {
+        if (roots_.reads_time_alone(j))
+            screen_on_the_clock(j, with_end);
+        else
+            screen_slot(j, with_end);
+    }
     Found first;
     for (const Candidate &c : found_)
         first.t = std::min(first.t, c.t);
@@ -309,23 +317,30 @@ void CvodeSimulator::Impl::HeldStepScreen::go_down_a_dip(int j, double side, int
           g_right * side > 0.0 &&
           std::fabs(g_at(lowest, j)) < std::min(std::fabs(g_left), std::fabs(g_right))))
         return;
+    const Dip dip = descend(j, side, t_at(lowest - 1), t_at(lowest + 1));
+    if (dip.crosses())
+        add(j, bisect_sign(j, dip.from, dip.t, g_left), side > 0.0 ? -1 : +1);
+    else
+        near_miss(j, dip.t, dip.g);
+}
+
+CvodeSimulator::Impl::HeldStepScreen::Dip
+CvodeSimulator::Impl::HeldStepScreen::descend(int j, double side, double a, double b) {
     const double inv_phi = 0.6180339887498949;
     const auto above_zero = [&](double t) {
         if (eval_at(t) && std::isfinite(g_tmp_[static_cast<std::size_t>(j)]))
             return g_tmp_[static_cast<std::size_t>(j)] * side;
         return std::numeric_limits<double>::infinity();
     };
-    double a = t_at(lowest - 1);
-    double b = t_at(lowest + 1);
     double c = b - inv_phi * (b - a);
     double d = a + inv_phi * (b - a);
     double fc = above_zero(c);
     double fd = above_zero(d);
     for (int it = 0; it < held::kHeldScreenGolden; ++it) {
-        if (fc <= 0.0 || fd <= 0.0) {
-            add(j, bisect_sign(j, a, fc <= 0.0 ? c : d, g_left), side > 0.0 ? -1 : +1);
-            return;
-        }
+        if (fc <= 0.0)
+            return {a, c, fc};
+        if (fd <= 0.0)
+            return {a, d, fd};
         if (fc < fd) {
             b = d;
             d = c;
@@ -340,7 +355,32 @@ void CvodeSimulator::Impl::HeldStepScreen::go_down_a_dip(int j, double side, int
             fd = above_zero(d);
         }
     }
-    near_miss(j, 0.5 * (a + b), std::min(fc, fd));
+    return {a, 0.5 * (a + b), std::min(fc, fd)};
+}
+
+// Function `j` reads the time alone: its first crossing of the stretch (held_clock.hpp).
+// The points of the stretch are read in any case, and a crossing they show counts too.
+void CvodeSimulator::Impl::HeldStepScreen::screen_on_the_clock(int j, bool with_end) {
+    const double g0 = g_at(0, j);
+    if (!std::isfinite(g0))
+        return;
+    if (g0 != 0.0 && roots_.is_wrong_side(j, g0)) {
+        from_the_wrong_side(j, with_end);
+        return;
+    }
+    const double side = g0 > 0.0 ? 1.0 : g0 < 0.0 ? -1.0 : 0.0;
+    if (side != 0.0 && !roots_.is_crossing_root(j, -side))
+        return;
+    auto found = clock_.first(j, t_a_, t_b_, side, root_tol_);
+    for (int p = 1; p <= last_ && !(found && found->t <= t_at(p)); ++p)
+        if (clock_.is_off(j, side, g_at(p, j)))
+            found = clock_.between(j, t_at(p - 1), g_at(p - 1, j), t_at(p), g_at(p, j), side,
+                                   root_tol_);
+    evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
+    if (!found ||
+        (found->t >= t_b_ - 2.0 * root_tol_ && !with_end && !(side != 0.0 && flat_at_the_end(j))))
+        return;
+    add(j, found->t, side != 0.0 ? (side > 0.0 ? -1 : +1) : found->g > 0.0 ? +1 : -1);
 }
 
 // A surface that jumps, whose function comes down to `g_min` at `t_min` and does not

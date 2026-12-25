@@ -19,10 +19,13 @@ that moves with the edge, as today's engine carries it (issue #545).
 What it takes is switches on the time, on parameters, on a counter clock
 (contract D7), on the state, unbracketable ``root_on_t`` time switches
 (contract D11(a)), and SBML/Antimony events (contract G7, issue #2056), in
-plain runs and with forward-sensitivity columns alike. Everything else is
-refused by name, each with a code of its own: sliding modes (``held.slide``,
-#2057) and what the engine does not take yet (``held.not_supported``). The
-engine never steps over a switch and never hands a run to today's engine.
+plain runs and with forward-sensitivity columns alike. A plain run follows a
+slide along a switch's surface (contract G8, issue #2057); one with columns is
+refused once it slides. Everything else is refused by name, each with a code of
+its own: a slide the run cannot follow (``held.slide``,
+``solver.slide_not_unique``), crossings that never end (``solver.chattering``)
+and what the engine does not take yet (``held.not_supported``). The engine never
+steps over a switch and never hands a run to today's engine.
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -45,7 +48,7 @@ import numpy as np
 
 from . import _bngsim_core as _core
 from . import _held_replan, _held_timers
-from ._exceptions import NotSupportedError, SimulationError, SimulationTimeout
+from ._exceptions import BngsimError, NotSupportedError, SimulationError, SimulationTimeout
 from ._held_plan import (
     Lines,
     Planner,
@@ -1051,21 +1054,9 @@ class HeldEngine:
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
-            if e.code == "held.slide":
-                raise NotSupportedError(
-                    self._named(str(e), list(plan.branches)),
-                    code="held.slide",
-                    details=e.details,
-                    remedies=e.remedies,
-                ) from e
-            if e.code not in ("solver.branch_not_finite", "solver.branch_not_unique"):
+            if e.code not in _NAMES_SWITCHES:
                 raise
-            raise SimulationError(
-                self._named(str(e), list(plan.branches)),
-                code=e.code,
-                details=e.details,
-                remedies=e.remedies,
-            ) from e
+            raise self._by_switch(e, list(plan.branches)) from e
         finally:
             opts.timeout_seconds = limit
             self._rows = None
@@ -1119,6 +1110,16 @@ class HeldEngine:
                 own[n_p + k] = 1.0
         return {i: tuple(row) for i, row in rows.items()}
 
+    def _by_switch(self, e: SimulationError, start: Sequence[float]) -> BngsimError:
+        """``e`` again, where its message and its details give a branch slot, by
+        the switch that sets it."""
+        details = dict(e.details)
+        if "slot" in details:
+            s = self.held.table[self.slots[details.pop("slot")].switch]
+            details = {"switch": s.id, "owner": s.owner, **details}
+        kind = NotSupportedError if e.code == "held.slide" else type(e)
+        return kind(self._named(str(e), start), code=e.code, details=details, remedies=e.remedies)
+
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
         branches the run starts on (``start``) listed where it names them."""
@@ -1129,9 +1130,11 @@ class HeldEngine:
 
         def name(m: re.Match) -> str:
             k = int(m.group(1))
-            return switch(k) if 0 <= k < len(self.slots) else m.group(0)
+            if not 0 <= k < len(self.slots):
+                return m.group(0)
+            return switch(k)[: -1 if m.group(2) else None] + m.group(2)
 
-        out = re.sub(r"branch slot (\d+)", name, message)
+        out = re.sub(r"branch slot (\d+)([,.;:)]?)", name, message)
         if start:
             listed = ", ".join(f"{switch(k)} = {v:.17g}" for k, v in enumerate(start[:_NAMED]))
             if len(start) > _NAMED:
@@ -1139,6 +1142,18 @@ class HeldEngine:
             out = out.replace("the run starts on", f"the run starts on ({listed})", 1)
         return out
 
+
+#: The refusals of a run whose messages name branch slots.
+_NAMES_SWITCHES = frozenset(
+    {
+        "held.slide",
+        "sens.refused_during_run",
+        "solver.branch_not_finite",
+        "solver.branch_not_unique",
+        "solver.chattering",
+        "solver.slide_not_unique",
+    }
+)
 
 #: The plan worked out in full, which ``BNGSIM_HELD_CHECK_REPLANS`` checks a
 #: kept plan's replan against: the method itself, past any wrapper on it.

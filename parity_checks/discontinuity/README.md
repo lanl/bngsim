@@ -115,7 +115,7 @@ opinion.
 | limit | `_reference.py` | a steady state written by hand (`Limit`), for `SteadyState` grids. The run must also report `converged=True` |
 | branch by branch | `_branchwise.py` | the spec integrated one smooth branch at a time by mpmath's Taylor method at 30 digits, with sensitivity columns. Each crossing is located on its branch's own solution, and the columns jump by the saltation formula. An event (`Reset`) sets the state at its trigger's root; every branch is then read afresh, and the columns jump by the reset's own formula (`reset_saltation`, #1915). With `slides=True` it follows a slide along one surface by Filippov's rule: the sliding field and its weight come from the spec, the columns enter the slide by the saltation formula with that field as the flow past it, and the slide ends with no jump where the weight leaves (0, 1) (#1915). It refuses rather than guesses at a start on a surface or on a true trigger, a grazing crossing, a slide without `slides=True` or on two surfaces at once, a reset that lands on a surface, fires another event at once or leaves its own state trigger true, or a crossing count other than the case declares |
 | frozen | `_frozen.py` | enclosures recorded offline by validated integrators. Ariadne certifies the crossing structure, CAPD encloses the columns, and both enclose the species, whose bands must overlap. Both are GPL-3.0, so they are never a dependency: their output is committed as data, tied to its case by a fingerprint. No case needs them yet: every one has a closed form or a branch-by-branch reference, apart from `slide_pair_joint`, to which a validated integrator could not give one answer either. The recorders come with the first case that does (#2006) |
-| none | `_reference.py` | no reference exists (`slide_pair_joint`: two slides whose joint branch Filippov's rule leaves open). The case checks only invariants and an expected refusal, and says why; `columns_refusal` names a refusal owed by its points with columns only |
+| none | `_reference.py` | no reference exists (`slide_pair_joint`: two slides whose joint branch Filippov's rule leaves open). The case checks only invariants or an expected refusal, and says why: `expect_refusal` names the refusal owed, `refusal_code` its code, and `columns_refusal` the one a point with columns owes in its place |
 
 **A refusal owed.** Where a column has no derivative (the answer jumps as a
 parameter crosses a value, or has a kink there), no number is right. The
@@ -1016,19 +1016,23 @@ flow is 0 (the #1279 and #1451 line).
 **What the frame gains.** `Branchwise(slides=True)`, above. `Permitted.match`,
 the words a permitted refusal's message must hold where its class alone is too
 broad (#1548's rest is a plain `SimulationError`). `NoReference.columns_refusal`,
-a refusal owed by the points with columns only, where the species can be
-checked but the columns have no value. `slide_pair_joint` is the suite's first
-case with no reference: once both slide, Y2 reads their joint branch, whose
-Filippov weight only the two marginals bound, so Y2 and its columns have no
-single value, and a run with any columns returns Y2's. It checks S1, S2 and Y1 exactly, Y2 inside the band Filippov's set
-allows, and that a run with columns refuses them. A validated integrator (#2006)
-would not give it one answer either.
+a refusal owed by the points with columns, whose species may still be checked.
+`slide_pair_joint` is the suite's first case with no reference: once both slide,
+Y2 reads their joint branch, whose Filippov weight only the two marginals bound,
+so Y2 and its columns have no single value, and every run returns Y2. So every
+run of it owes a refusal by name (contract D5): a plain one a `SimulationError`
+with the code `solver.slide_not_unique` (#2057, which added
+`NoReference.refusal_code` for it), one with columns
+`SensitivityRefusedDuringRunError`. The case also keeps what a run that comes
+back must hold, once D5's rule is in (#2063): S1, S2 and Y1 exactly, and Y2
+inside the band Filippov's set allows. A validated integrator (#2006) would not
+give it one answer either.
 
 **The refusals.** A sensitivity run of a slide may refuse its columns by name,
 which #1781 lets an engine do: each slide case with columns permits
 `SensitivityRefusedDuringRunError`, its message saying the state is held on the
 surface, once its slide begins (`slide_pair` has no columns, and
-`slide_pair_joint` owes the refusal), and bngsim refuses every one today. A stretch parked on a surface may be refused where its exit
+`slide_pair_joint` owes its refusals), and bngsim refuses every one today. A stretch parked on a surface may be refused where its exit
 lies inside the run (#1279's rule), and must be answered where it outlasts it.
 A state at rest within the run's tolerance of a step may be refused as come to
 rest (#1548), and must not take the far branch.

@@ -198,6 +198,18 @@ struct HeldRefusal {
     std::string op_text;
 };
 
+// One comparison of the state within an event's trigger (issue #2057).
+struct HeldComparison {
+    std::string text;            // as the held copy's trigger has it
+    std::string residual_expr;   // left - right: zero on its surface
+    std::string gt_expr;         // the residual's partial by the time ("0" if none)
+    std::vector<HeldPartial> gx; // and by the species
+    // Whether it holds below its surface, where the residual is less than 0, on it, and above it.
+    bool holds_below = false;
+    bool holds_on = false;
+    bool holds_above = false;
+};
+
 // One event whose trigger must be rooted by the integrator and screened by D14
 // because it reads non-clock state, a D11 (a) root_on_t switch, or an
 // expression the crossing schedule cannot place (issue #2056).
@@ -213,6 +225,10 @@ struct HeldEventRoot {
     bool gp_complete = true;
     bool is_equality = false; // true for g == 0 state event trigger
     bool has_steps = false;   // whether something within the trigger steps (`floor(X) >= 3`)
+    // The trigger's comparisons of the state, and its text before, between and after them: what a
+    // run that slides along the surface of one reads (issue #2057). Empty where no run can slide.
+    std::vector<HeldComparison> comparisons;
+    std::vector<std::string> around;
 };
 
 // Per-event metadata supplied by the crossing schedule (issue #2056).

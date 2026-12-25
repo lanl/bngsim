@@ -267,8 +267,15 @@ class SimulationError(BngsimError):
                 # Issue #2055 (contract D16): switches located together whose
                 # joint classification has more than one valid leaving branch.
                 code = "solver.branch_not_unique"
+            elif solver_flag == "slide_not_unique":
+                # Issue #2057 (contract G8): a slide along two surfaces at once
+                # where a rate reads both conditions together.
+                code = "solver.slide_not_unique"
+            elif solver_flag == "chattering":
+                # Issue #2057 (contract D6): a switch whose crossings never end.
+                code = "solver.chattering"
             elif solver_flag == "held_slide":
-                # Issue #2055: a sliding mode refused by name until #2057.
+                # Issue #2057: a slide switches='held' cannot follow.
                 code = "held.slide"
             else:
                 code = SOLVER_FLAGS.get(solver_flag, "solver.failed")

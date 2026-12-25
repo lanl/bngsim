@@ -14,7 +14,7 @@ import math
 import bngsim
 import numpy as np
 import pytest
-from bngsim._exceptions import NotSupportedError, SimulationError
+from bngsim._exceptions import SimulationError
 
 
 def _held(model: bngsim.Model, **kwargs) -> bngsim.Simulator:
@@ -1487,8 +1487,9 @@ def test_event_landing_on_equality_surface_parked_and_exits():
     assert res.species["Y"][-1] == pytest.approx(t_star - 1.0, rel=1e-8)
 
 
-def test_event_landing_on_sliding_surface_is_refused_with_held_slide():
-    """G9: event landing on a sliding surface refuses with held.slide until #2057."""
+def test_event_landing_on_a_surface_starts_a_slide():
+    """G8, G9: X comes to th at te, where the event sets it to th as well. The flows there are 1
+    from below and -3 from above, so X stays, a quarter of the time above (issue #2057)."""
     text = (
         "species X, Y; X = 0; Y = 0; th = 1; te = 1; a = -3; b = 1\n"
         "J0: -> X; piecewise(a, X > th, b)\n"
@@ -1496,9 +1497,9 @@ def test_event_landing_on_sliding_surface_is_refused_with_held_slide():
         "E1: at (time >= te): X = th\n"
     )
     m = bngsim.Model.from_antimony_string(text)
-    with pytest.raises(NotSupportedError) as exc:
-        _held(m).run(sample_times=[0.0, 2.0], rtol=1e-8, atol=1e-10)
-    assert exc.value.code == "held.slide"
+    r = _held(m).run(sample_times=[0.0, 2.0], rtol=1e-8, atol=1e-10)
+    assert r.species["X"][-1] == pytest.approx(1.0, rel=1e-12)
+    assert r.species["Y"][-1] == pytest.approx(0.5, rel=1e-7)
 
 
 # ── Run-state round trips & codegen parity ──────────────────────────────────

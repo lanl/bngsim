@@ -30,7 +30,9 @@ struct EventModel {
     ExpressionEvaluator &eval;
     const int ns;
     const int n_events;
+    HeldSlides *slides = nullptr; // null in a run that follows none
 
+    int slid_trigger(int ei);
     const Event &event(int ei) const { return events[static_cast<std::size_t>(ei)]; }
     // Whether event `ei` is a jump of a compartment's size.
     bool resizes(int ei) const { return !event(ei).size_jump_compartment.empty(); }
@@ -41,8 +43,13 @@ struct EventModel {
 
     // Puts the model at (t, x).
     void at(double t, const double *x) { sync_model(model, t, x, ns); }
-    // Event `ei`'s trigger where the model is, and its residual, 0 where it has none.
-    bool trigger(int ei) { return eval.evaluate(event(ei).trigger_expr_idx) > 0.5; }
+    // Event `ei`'s trigger where the model is, and its residual, 0 where it has none. A run that
+    // slides along a surface the trigger compares the state with is on it.
+    bool trigger(int ei) {
+        const int slid = slid_trigger(ei);
+        return eval.evaluate(slid >= 0 ? slid : event(ei).trigger_expr_idx) > 0.5;
+    }
+    bool is_on_a_slide(int ei) { return slid_trigger(ei) >= 0; }
     double residual(int ei) {
         const int gidx = model.event_trigger_residual_expr(ei);
         return gidx >= 0 ? eval.evaluate(gidx) : 0.0;

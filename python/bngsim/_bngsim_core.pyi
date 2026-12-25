@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -71,6 +71,21 @@ class HeldClocks:
     @t_start.setter
     def t_start(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class HeldComparison:
+    gt_expr: str
+    holds_above: bool
+    holds_below: bool
+    holds_on: bool
+    residual_expr: str
+    text: str
+    def __init__(self) -> None:
+        ...
+    @property
+    def gx(self) -> list[HeldPartial]:
+        ...
+    @gx.setter
+    def gx(self, arg0: collections.abc.Sequence[HeldPartial]) -> None:
+        ...
 class HeldDependent:
     in_rhs: bool
     probe_expr: str
@@ -119,6 +134,18 @@ class HeldEventRoot:
     reads_state: bool
     residual_expr: str
     def __init__(self) -> None:
+        ...
+    @property
+    def around(self) -> list[str]:
+        ...
+    @around.setter
+    def around(self, arg0: collections.abc.Sequence[str]) -> None:
+        ...
+    @property
+    def comparisons(self) -> list[HeldComparison]:
+        ...
+    @comparisons.setter
+    def comparisons(self, arg0: collections.abc.Sequence[HeldComparison]) -> None:
         ...
     @property
     def event_idx(self) -> int:
@@ -858,7 +885,7 @@ class NetworkModel:
         """
     def event_carry(self) -> typing.Any:
         """
-        The event state the last run left for a run that continues it (issue #693): None, or (t, trigger truth per event, [(event index, apply time, frozen values)] for the delayed executions not yet applied). A run starting at t continues it; any other run is a fresh start.
+        The event state the last run left for a run that continues it (issue #693): None, or (t, trigger truth per event, [(event index, apply time, frozen values)] for the delayed executions not yet applied). After a held run that slid along a switch's threshold there is a fourth, what it leaves of that. A run starting at t continues it; any other run is a fresh start.
         """
     def event_carry_state(self) -> typing.Any:
         """
