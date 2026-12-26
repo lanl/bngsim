@@ -159,6 +159,34 @@ double CvodeSimulator::Impl::HeldStepScreen::bisect_parked_exit(int j, double lo
     return hi;
 }
 
+double CvodeSimulator::Impl::HeldStepScreen::rounding_of(int j, double t) {
+    int surface = -1, boundary = 0;
+    roots_.decode_cvode_slot(j, surface, boundary);
+    if (surface < 0 || boundary != 0 || roots_.slid_along(surface))
+        return 0.0;
+    const HeldRoot &root = roots_.plan->roots[static_cast<std::size_t>(surface)];
+    if (!root.reads_state || root.surface_kind != HeldSurfaceKind::Zero)
+        return 0.0;
+    const double *x = state_at(t);
+    if (x == nullptr)
+        return 0.0;
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    held_eval_root_grad(impl_.model, &roots_, surface, t, x, species, gx, gt);
+    const double rounding = held_rounding_g(x, species, gx, gt * t);
+    return std::isfinite(rounding) ? rounding : 0.0;
+}
+
+bool CvodeSimulator::Impl::HeldStepScreen::stood_on(int j) {
+    double furthest = 0.0;
+    for (int p = 0; p <= last_; ++p)
+        furthest = std::max(furthest, std::fabs(g_at(p, j)));
+    return furthest <= rounding_of(j, t_b_);
+}
+
 // Function `j` crosses at `t`, or just after the start of the stretch where the bracket
 // closed on that.
 void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, bool parked_exit) {
@@ -169,7 +197,7 @@ void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, b
     hit.event_idx = roots_.decode_event_idx(j);
     hit.direction = direction;
     hit.parked_exit = hit.surface >= 0 && hit.boundary == 0 && (parked_exit || g_at(0, j) == 0.0);
-    if (hit.surface >= 0 || hit.event_idx >= 0)
+    if (hit.event_idx >= 0 || (hit.surface >= 0 && !stood_on(j)))
         found_.push_back({t, hit});
 }
 
@@ -481,10 +509,20 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
 
 // A root CVODES reports is left out where it re-crosses onto the side the branch already
 // holds, as after a restart one double short of the surface (BIOMD0000000696's
-// |x9 - 9000| > 1e-15, where one double is far more than 1e-15).
-std::vector<RootHit> CvodeSimulator::Impl::HeldStepScreen::cvodes_roots() {
+// |x9 - 9000| > 1e-15, where one double is far more than 1e-15). So is one of a function that
+// is on its surface to rounding from the start of the stretch to the end of the step.
+std::vector<RootHit> CvodeSimulator::Impl::HeldStepScreen::cvodes_roots(double t_end,
+                                                                        const double *x_end) {
     CVodeGetRootInfo(solver_.mem, rootsfound_.data());
     std::vector<RootHit> hits;
+    const auto stood_on_it = [&](int j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const double rounding = rounding_of(j, t_end);
+        if (!(std::fabs(g_start_[uj]) <= rounding && std::fabs(g_end_[uj]) <= rounding))
+            return false;
+        eval(t_end, x_end, g_tmp_);
+        return std::fabs(g_tmp_[uj]) <= rounding;
+    };
     for (int j = 0; j < m_; ++j) {
         const int dir = rootsfound_[static_cast<std::size_t>(j)];
         if (dir == 0 || !roots_.is_crossing_root(j, static_cast<double>(dir)))
@@ -493,7 +531,7 @@ std::vector<RootHit> CvodeSimulator::Impl::HeldStepScreen::cvodes_roots() {
         roots_.decode_cvode_slot(j, hit.surface, hit.boundary);
         hit.event_idx = roots_.decode_event_idx(j);
         hit.direction = dir;
-        if (hit.surface >= 0 || hit.event_idx >= 0)
+        if (hit.event_idx >= 0 || (hit.surface >= 0 && !stood_on_it(j)))
             hits.push_back(hit);
     }
     return hits;

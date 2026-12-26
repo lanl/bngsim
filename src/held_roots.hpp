@@ -295,12 +295,16 @@ struct HeldRootRuntime {
 
     // Whether a step that went from the root values `from` to `to` carried any
     // switch surface further across, to the side that contradicts the branch
-    // held. A state too large for the step to move it stays where it was.
-    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to) const {
+    // held. A state too large for the step to move it stays where it was, and so does one that is
+    // on the surface to rounding at both ends (`stands_on`, of a root slot).
+    template <class StandsOn>
+    bool goes_on_across(const std::vector<double> &from, const std::vector<double> &to,
+                        StandsOn stands_on) const {
         for (int j = 0; j < n_cvode_roots; ++j) {
             const auto uj = static_cast<std::size_t>(j);
             if (decode_event_idx(j) < 0 && is_wrong_side(j, to[uj]) &&
-                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])))
+                !(is_wrong_side(j, from[uj]) && std::fabs(to[uj]) <= std::fabs(from[uj])) &&
+                !stands_on(j))
                 return true;
         }
         return false;
@@ -470,6 +474,11 @@ std::string held_slots_text(const std::vector<int> &slots);
 double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
                         const double *x, const std::vector<int> &species,
                         const std::vector<double> &gx);
+// How far from its surface a residual can be and be on it to rounding (kHeldOnToRounding), from its
+// gradient in the species and `others`, the size of the terms that read none of them.
+double held_rounding_g(const double *x, const std::vector<int> &species,
+                       const std::vector<double> &gx, double others);
+
 double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
                        const std::vector<double> &atol_v, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx);

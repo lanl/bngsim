@@ -115,7 +115,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
 
     // With roots.
     AdvanceResult step_to_rooted(double tout, double stop);
-    Step take_step(double target, double horizon, bool ladder);
+    Step take_step(double target, double horizon, bool ladder, int &standing_still);
     std::optional<Root> root_on(const Step &step);
     std::optional<Root> root_on_the_rest(double root_tol);
     void screened_to_the_end();
@@ -161,7 +161,6 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool mid_step_ = false;
     std::optional<Root> pending_;
     bool single_steps_ = false;
-    int standing_still_ = 0; // the steps in a row that have not moved the time
 };
 
 } // namespace bngsim

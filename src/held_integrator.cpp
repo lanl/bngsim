@@ -404,10 +404,9 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
     }
     set_stop(stop);
     const bool ladder = columns_ && columns_->ladder_open(t_now_);
-    if (!single_steps_)
-        standing_still_ = 0;
+    int standing_still = 0;
     while (true) {
-        const Step step = take_step(target, horizon, ladder);
+        const Step step = take_step(target, horizon, ladder, standing_still);
         if (std::optional<Root> root = root_on(step))
             return deliver(std::move(*root), target);
         if (mid_step_) {
@@ -430,9 +429,11 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
     }
 }
 
-// One step of CVODES.
+// One step of CVODES. `standing_still` counts the steps in a row that have not moved the
+// time.
 CvodeSimulator::Impl::CvodesIntegrator::Step
-CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon, bool ladder) {
+CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon, bool ladder,
+                                                  int &standing_still) {
     void *mem = solver_.mem;
     check_budget();
     if (columns_)
@@ -461,15 +462,15 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon,
     step.at_stop = flag == CV_TSTOP_RETURN;
 
     if (step.at_root || step.at_stop || step.end > t_internal_) {
-        standing_still_ = 0;
+        standing_still = 0;
         start_.stepped(state());
     } else {
         start_.refuse_if_unresolved();
-        if (++standing_still_ >= solver_.max_steps)
+        if (++standing_still >= solver_.max_steps)
             throw SolverFailure("CVODE stalled at t = " + std::to_string(step.end) +
                                     ": step size collapsed below double precision (t + h == t) "
                                     "for " +
-                                    std::to_string(standing_still_) + " consecutive steps.",
+                                    std::to_string(standing_still) + " consecutive steps.",
                                 "stalled");
     }
 
@@ -496,7 +497,7 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
         screened = screen_->screen(from, to, step.root_tol, /*with_end=*/false);
     std::vector<RootHit> hits;
     if (step.at_root)
-        hits = screen_->cvodes_roots();
+        hits = screen_->cvodes_roots(step.end, x_internal_.data());
     if (screened.any() && (hits.empty() || screened.t < to - step.root_tol))
         return root_at(screened.t, std::move(screened.hits), step.root_tol, nullptr);
     if (!hits.empty()) {

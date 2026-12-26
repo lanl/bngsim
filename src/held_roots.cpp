@@ -886,6 +886,14 @@ double held_state_tol_g(double rtol, double atol, const std::vector<double> &ato
     return std::sqrt(sum_sq);
 }
 
+double held_rounding_g(const double *x, const std::vector<int> &species,
+                       const std::vector<double> &gx, double others) {
+    double terms = std::fabs(others);
+    for (std::size_t k = 0; k < species.size(); ++k)
+        terms += std::fabs(gx[k] * x[species[k]]);
+    return held::kHeldOnToRounding * terms;
+}
+
 double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
                        const std::vector<double> &atol_v, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx) {
