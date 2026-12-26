@@ -582,7 +582,6 @@ def test_a_model_with_no_species_is_refused(tmp_path):
 @pytest.mark.parametrize(
     "call",
     [
-        lambda s: s.steady_state(),
         lambda s: s.run_batch([{"k1": 1.0}], t_span=(0, 1), n_points=2),
         lambda s: s.run_replicates(2, t_span=(0, 1), n_points=2),
         lambda s: s.parameter_scan("k1", [1.0, 2.0], t_span=(0, 1), n_points=2),
@@ -591,7 +590,6 @@ def test_a_model_with_no_species_is_refused(tmp_path):
         lambda s: s.run(t_span=(0, 1), n_points=2, steady_state=True),
     ],
     ids=[
-        "steady_state",
         "run_batch",
         "run_replicates",
         "parameter_scan",

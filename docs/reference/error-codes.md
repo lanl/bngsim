@@ -267,7 +267,7 @@ Read the message: it names the switches and the instant. Leave ``switches`` out,
 (code-held-not-supported)=
 ### `held.not_supported`
 
-Raised as `NotSupportedError`. ``switches='held'`` was asked of a model, a call or an option the held engine does not take yet: another method than ODE, a batch or a steady state, among others.
+Raised as `NotSupportedError`. ``switches='held'`` was asked of a model, a call or an option the held engine does not take yet: another method than ODE, a batch or a scan, among others.
 
 Read the message, or leave ``switches`` out.
 
@@ -410,6 +410,13 @@ Read the message: it names the switch, the side held and the operation that is n
 Raised as `SimulationError`. Two or more switches reached their surfaces at one instant and their joint classification has more than one valid leaving branch, with the condition as written holding on none of them (contract D16).
 
 Read the message: it names the switches and the instant. Separate the thresholds or rewrite the rate laws so a single leaving branch is defined.
+
+(code-solver-branches-not-settled)=
+### `solver.branches_not_settled`
+
+Raised as `SimulationError`. ``steady_state(method='newton')`` of a model whose state comes to rest on the surface of a switch, held there by the rates on its two sides. The root of the rates on each side lies on the other, so Newton's method, which solves on one side at a time, settles on neither (``switches='held'``).
+
+Pass ``method='integration'``, which follows the state along the surface to its rest. The message names the switch.
 
 (code-solver-slide-not-unique)=
 ### `solver.slide_not_unique`

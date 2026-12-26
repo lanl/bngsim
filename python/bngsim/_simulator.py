@@ -1294,13 +1294,13 @@ class Simulator:
         #2052, phase 3.5 of the integrator refactor #1781): it holds each
         switch's branch between the instants where the switch flips, stops on
         each instant exactly, sets the branch that holds just after it, and
-        restarts there. It takes switches on the time, on parameters and on
+        restarts there. It takes switches on the time, on parameters, on
         a counter clock (a species no reaction consumes, made at constant
-        rates), in functions and derived parameters, in plain runs and with
+        rates) and on the state, and events, in plain runs and with
         forward-sensitivity columns, which jump at each instant by how its
-        time moves with each parameter and with the state the clock starts
-        from. A model or a call it does not take yet (events, switches on the
-        state, batches) is refused by name, a
+        time moves with each parameter and with the state the run starts
+        from. :meth:`steady_state` runs on it too. A model or a call it does
+        not take yet (:meth:`run_batch`, among others) is refused by name, a
         :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
@@ -11466,6 +11466,15 @@ class Simulator:
           any model in the benchmark corpus, but at ``max_time=1e3`` several
           models flip.
 
+        On ``Simulator(model, switches="held")`` (issue #2058) the march stops
+        at each switch a clock or the state turns on the way, and follows a
+        state that slides along a switch's surface to its rest there. A state
+        at rest only until a clock turns a switch is not at rest. Newton's root
+        is taken only where each switch reads there as it was solved with, and
+        ``"newton"`` is refused where the state rests on the surface of a
+        switch, held there by the rates on its two sides (code
+        ``solver.branches_not_settled``); ``"integration"`` returns that rest.
+
         Parameters
         ----------
         tol : float
@@ -15012,11 +15021,6 @@ class HeldSimulator(Simulator):
 
     def _refuses_by_name(self, e: RuntimeError) -> bool:
         return isinstance(e, BngsimError) and _held_engine.refuses_by_name(e)
-
-    def _steady_state_rests(self, model: Model, state, max_time: float) -> bool:
-        # Read with each switch as its condition gives it at the state: the
-        # held copy's hold what the solve left.
-        return super()._steady_state_rests(self._held.source, state, max_time)
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.

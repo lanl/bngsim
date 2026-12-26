@@ -13,7 +13,6 @@
 #include <exception>
 #include <limits>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -21,9 +20,6 @@
 namespace bngsim {
 
 namespace {
-
-// How far off a surface, over what it is the difference of, a state is on it to rounding.
-constexpr double kOnToRounding = 16.0 * std::numeric_limits<double>::epsilon();
 
 // Has the model's species hold `x` for as long as it lives. A run reads its start from them, and
 // the solver keeps its own state there.
@@ -52,8 +48,6 @@ template <class Run> bool unless_it_gives_up(Run run) {
     } catch (const SolverFailure &e) {
         if (e.flag_name().rfind("CV_", 0) != 0 && e.flag_name() != "stalled")
             throw RunRefused{std::current_exception()};
-    } catch (const StateAtRest &) {
-        throw RunRefused{std::current_exception()};
     } catch (const TimeSpanOutOfReach &) {
     }
     return false;
@@ -90,23 +84,22 @@ class CvodeSimulator::Impl::HeldMarch::OnTheSimulator {
 
 CvodeSimulator::Impl::HeldMarch::HeldMarch(Impl &impl, std::shared_ptr<const HeldPlan> plan,
                                            double end, std::shared_ptr<const SolverOptions> opts,
-                                           const std::vector<double> &x,
-                                           const NetworkModel::EventCarry *before)
+                                           const std::vector<double> &x)
     : impl_(impl), plan_(std::move(plan)), opts_(std::move(opts)), t_out_{0.0, end},
       user_data_{&impl.model}, rows_(impl.model.n_species()) {
     const OnTheSimulator here(*this);
-    set_up(x, before);
+    set_up(x);
     parts_->integrator().take_single_steps();
+    parts_->host().take_rest();
     loop_.emplace(parts_->integrator(), parts_->host(), *plan_, t_out_);
     loop_->begin();
-    own_ = parts_->branches();
+    first_ = parts_->branches();
 }
 
 CvodeSimulator::Impl::HeldMarch::~HeldMarch() = default;
 
 // As run_held_columns sets up a run.
-void CvodeSimulator::Impl::HeldMarch::set_up(const std::vector<double> &x,
-                                             const NetworkModel::EventCarry *before) {
+void CvodeSimulator::Impl::HeldMarch::set_up(const std::vector<double> &x) {
     NetworkModel &model = impl_.model;
     const int ns = model.n_species();
     const SpeciesAt start(model, x);
@@ -129,7 +122,6 @@ void CvodeSimulator::Impl::HeldMarch::set_up(const std::vector<double> &x,
     user_data_.budget = budget_;
     user_data_.event_dormant = nullptr;
     impl_.start_clamp_kept(*opts_, user_data_);
-    impl_.run_cvode_mem = cvode_mem_;
     if (opts_->quiet_solver_errors) {
         SUNLogger logger = nullptr;
         if (SUNContext_GetLogger(ctx_, &logger) == SUN_SUCCESS && logger != nullptr)
@@ -151,15 +143,13 @@ void CvodeSimulator::Impl::HeldMarch::set_up(const std::vector<double> &x,
                             opts_->atol,
                             opts_->atol_vec,
                             std::max(1, opts_->max_steps)};
-    parts_.emplace(impl_, solver, *plan_, *opts_, 0.0, t_out_, budget_, rows_, before);
+    parts_.emplace(impl_, solver, *plan_, *opts_, 0.0, t_out_, budget_, rows_, /*before=*/nullptr);
 }
 
 bool CvodeSimulator::Impl::HeldMarch::step(double tout) {
     const OnTheSimulator here(*this);
     stepped_ = true;
-    const bool reached = loop_->step(std::min(tout, end()));
-    own_ = parts_->branches();
-    return reached;
+    return loop_->step(std::min(tout, end()));
 }
 
 void CvodeSimulator::Impl::HeldMarch::restart() {
@@ -238,8 +228,7 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
         : engine_(engine), opts_(opts), quiet_(quiet),
           x_(static_cast<std::size_t>(engine.impl_.model.n_species())) {
         engine_.impl_.model.get_state_into(x_.data());
-        march_ = engine_.start(x_, opts_, quiet_, /*slides_on=*/true);
-        stood_at_ = engine_.generation_;
+        march_ = engine_.start(x_, opts_, quiet_);
     }
 
     double time() const override { return offset_ + march_->time(); }
@@ -249,14 +238,13 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     Step step() override {
         Step took = Step::Failed;
         unless_it_gives_up([&] {
-            if (t_stop_ - offset_ > march_->end() && march_->time() >= march_->end()) {
-                stand_on_its_own();
-                start_over(/*slides_on=*/true);
-            }
-            stand_on_its_own();
+            if (ended_)
+                start_over();
             const long crossings = march_->crossings();
-            const bool reached = march_->step(t_stop_ - offset_);
-            took = reached && !(time() < t_stop_)    ? Step::Stop
+            const double to = t_stop_ - offset_;
+            const bool reached = march_->step(to); // or stands where it is no nearer in doubles
+            ended_ = reached && to > march_->end();
+            took = reached && !ended_                ? Step::Stop
                    : march_->crossings() > crossings ? Step::Root
                                                      : Step::Took;
         });
@@ -265,13 +253,10 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     }
 
     bool restart() override {
-        return unless_it_gives_up([&] {
-            stand_on_its_own();
-            march_->restart();
-        });
+        return unless_it_gives_up([&] { march_->restart(); });
     }
     bool put_back() override {
-        return unless_it_gives_up([&] { start_over(/*slides_on=*/false); });
+        return unless_it_gives_up([&] { start_over(); });
     }
 
     // The march has restarted on the crossing already, and refuses by name a run of them that does
@@ -282,8 +267,7 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     }
     int roots() const override { return roots_; }
     bool roots_dropped() const override { return false; }
-    // Each crossing has restarted it, so it has no history across one.
-    bool stall_is_a_failure() const override { return false; }
+    bool roots_are_few() const override { return false; }
     long scheduled_taken() const override { return scheduled_before_ + march_->instants(); }
 
     long steps() const override { return steps_before_ + march_->steps(); }
@@ -297,26 +281,19 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     void clamp_nonfinite() override {}
 
   private:
-    // Has the solver's evaluations read the branches this march is on.
-    void stand_on_its_own() {
-        if (stood_at_ != engine_.generation_)
-            engine_.stand_on(march_, march_->own_branches());
-    }
-
     void read_the_state() {
         const double *x = march_->state();
         std::copy(x, x + x_.size(), x_.begin());
         engine_.note_a_step(march_);
-        stood_at_ = engine_.generation_;
     }
 
     // A march from x_.
-    void start_over(bool slides_on) {
-        std::shared_ptr<HeldMarch> next = engine_.start(x_, opts_, quiet_, slides_on);
-        stood_at_ = engine_.generation_;
+    void start_over() {
+        std::shared_ptr<HeldMarch> next = engine_.start(x_, opts_, quiet_);
         if (next == march_)
             return;
         offset_ = time();
+        ended_ = false;
         steps_before_ += march_->steps();
         rhs_evals_before_ += march_->rhs_evals();
         scheduled_before_ += march_->instants();
@@ -330,9 +307,9 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     const bool quiet_;
     std::vector<double> x_;
     std::shared_ptr<HeldMarch> march_;
-    std::uint64_t stood_at_ = 0; // the engine's generation as this last left it
     double offset_ = 0.0;
     double t_stop_ = 0.0;
+    bool ended_ = false; // the march has gone to its end, short of t_stop_
     int roots_ = 0;
     int error_test_failures_ = 0;
     // Of the marches before this one.
@@ -374,19 +351,13 @@ CvodeSimulator::Impl::HeldMarchEngine::settings(const SteadyStateOptions &opts, 
     return settings_;
 }
 
-std::shared_ptr<CvodeSimulator::Impl::HeldMarch> CvodeSimulator::Impl::HeldMarchEngine::start(
-    const std::vector<double> &x, const SteadyStateOptions &opts, bool quiet, bool slides_on) {
+std::shared_ptr<CvodeSimulator::Impl::HeldMarch>
+CvodeSimulator::Impl::HeldMarchEngine::start(const std::vector<double> &x,
+                                             const SteadyStateOptions &opts, bool quiet) {
     const std::shared_ptr<const SolverOptions> run = settings(opts, quiet);
-    const bool slides = slides_on && sliding();
-    if (on_ != nullptr && !on_->stepped() && &on_->options() == run.get() && starts_from_ == x &&
-        slides == sliding()) {
-        stand_on(on_, on_->own_branches());
+    if (on_ != nullptr && !on_->stepped() && &on_->options() == run.get() && starts_from_ == x) {
+        stand_on(on_, on_->first_branches());
         return on_;
-    }
-    NetworkModel::EventCarry before;
-    if (slides) {
-        before.valid = true;
-        on_->slides()->leave_to_the_next(before);
     }
     // Twice as long as one march of the solver's: a ladder's go on where the last one ended.
     const double end = 2.0 * opts.max_time;
@@ -397,10 +368,8 @@ std::shared_ptr<CvodeSimulator::Impl::HeldMarch> CvodeSimulator::Impl::HeldMarch
         throw RunRefused{std::current_exception()};
     }
     std::shared_ptr<HeldMarch> march;
-    const bool started = unless_it_gives_up([&] {
-        march = std::make_shared<HeldMarch>(impl_, std::move(plan), end, run, x,
-                                            slides ? &before : nullptr);
-    });
+    const bool started = unless_it_gives_up(
+        [&] { march = std::make_shared<HeldMarch>(impl_, std::move(plan), end, run, x); });
     if (!started)
         throw std::runtime_error("the integrator could not be started (steady_state)");
     on_ = std::move(march);
@@ -449,7 +418,7 @@ void CvodeSimulator::Impl::HeldMarchEngine::stand(const std::shared_ptr<const St
 void CvodeSimulator::Impl::HeldMarchEngine::stand_at_start(const double *y,
                                                            const SteadyStateOptions &opts,
                                                            bool quiet) {
-    start(std::vector<double>(y, y + impl_.model.n_species()), opts, quiet, /*slides_on=*/false);
+    start(std::vector<double>(y, y + impl_.model.n_species()), opts, quiet);
 }
 
 void CvodeSimulator::Impl::HeldMarchEngine::flows(const double *y, double *f) {
@@ -468,7 +437,6 @@ double CvodeSimulator::Impl::HeldMarchEngine::tolerance_of(int r, const double *
 void CvodeSimulator::Impl::HeldMarchEngine::set_by_signs(const double *y, bool as_written) {
     const HeldPlan &plan = on_->plan();
     held::Host &host = on_->host();
-    const HeldSlides *slides = on_->slides();
     std::vector<double> u;
     // Whether the state is on the surface next to it, to within the root finder's tolerance, and
     // slot `sl` holds one of the values it has there.
@@ -496,8 +464,6 @@ void CvodeSimulator::Impl::HeldMarchEngine::set_by_signs(const double *y, bool a
         host.eval_roots(0.0, y, u);
         std::vector<HeldFlip> flips;
         for (int r = 0; r < host.n_roots(); ++r) {
-            if (slides != nullptr && slides->on(r))
-                continue; // its slots hold what its conditions give on it
             const HeldRoot &root = plan.roots[static_cast<std::size_t>(r)];
             for (std::size_t j = 0; j < root.slots.size(); ++j) {
                 const HeldRootSlot &sl = root.slots[j];
@@ -518,11 +484,11 @@ void CvodeSimulator::Impl::HeldMarchEngine::set_by_signs(const double *y, bool a
     }
 }
 
-bool CvodeSimulator::Impl::HeldMarchEngine::agree_at(const double *y) {
+bool CvodeSimulator::Impl::HeldMarchEngine::agree_at(const double *y, bool as_written) {
     if (on_ == nullptr || sliding())
         return true;
     const std::vector<double> before = on_->branches();
-    set_by_signs(y, /*as_written=*/false);
+    set_by_signs(y, as_written);
     const std::vector<double> &now = on_->branches();
     if (same_values(before, now))
         return true;
@@ -593,35 +559,6 @@ CvodeSimulator::Impl::HeldMarchEngine::outputs(const double *y, std::size_t n,
     return values;
 }
 
-// A rate that reads a switch reads what the switch's surface does, and what the surfaces of the
-// switches that one reads do.
-void CvodeSimulator::Impl::HeldMarchEngine::add_reads(
-    std::vector<std::vector<int>> &read_by) const {
-    if (on_ == nullptr)
-        return;
-    const std::vector<HeldRoot> &roots = on_->plan().roots;
-    std::map<int, std::size_t> of_slot;
-    for (std::size_t r = 0; r < roots.size(); ++r)
-        for (const HeldRootSlot &sl : roots[r].slots)
-            of_slot.emplace(sl.slot, r);
-    for (const HeldRoot &root : roots) {
-        std::set<int> species;
-        const auto add = [&](const HeldRoot &r) {
-            for (const HeldPartial &gx : r.gx)
-                species.insert(gx.species);
-        };
-        add(root);
-        for (const int slot : root.reads_slots)
-            if (const auto it = of_slot.find(slot); it != of_slot.end())
-                add(roots[it->second]);
-        for (const HeldRootSlot &sl : root.slots)
-            for (const int i : sl.affects) {
-                std::vector<int> &reads = read_by[static_cast<std::size_t>(i)];
-                reads.insert(reads.end(), species.begin(), species.end());
-            }
-    }
-}
-
 // ─── The surfaces a steady state is on ──────────────────────────────────────
 
 std::vector<int> CvodeSimulator::Impl::HeldMarchEngine::surfaces_at(const double *y, bool in_rhs) {
@@ -639,11 +576,10 @@ std::vector<int> CvodeSimulator::Impl::HeldMarchEngine::surfaces_at(const double
         double boundary = 0.0;
         if (read != in_rhs || !std::isfinite(g) || !held::nearest_surface(root, g, boundary))
             continue;
+        std::vector<int> species;
         std::vector<double> gx;
-        surface(r, y, &gx);
-        double terms = std::fabs(boundary);
-        for (std::size_t i = 0; i < gx.size(); ++i)
-            terms += std::fabs(gx[i] * y[i]);
+        double gt = 0.0;
+        host.eval_root_grad(r, 0.0, y, species, gx, gt, false);
         const double off = std::fabs(g - boundary);
         // Past it: a switch the right-hand side reads is on its other side.
         const auto past = [&] {
@@ -656,7 +592,7 @@ std::vector<int> CvodeSimulator::Impl::HeldMarchEngine::surfaces_at(const double
             }
             return false;
         };
-        if (off <= kOnToRounding * terms || (in_rhs && past()))
+        if (off <= held_rounding_g(y, species, gx, boundary) || (in_rhs && past()))
             out.push_back(r);
     }
     return out;

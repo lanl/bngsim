@@ -128,6 +128,8 @@ double CvodeSimulator::Impl::HeldHost::root_tolerance(int r, const double *x,
 
 void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double t_end,
                                                 const double *x, bool from_root) {
+    if (takes_rest_)
+        return;
     restore_nominal();
     held_check_rest(model_, roots_, branches_, rest_arrived_, solver_.rtol, solver_.atol,
                     solver_.atol_v, t, t_prev, t_end, x, from_root);

@@ -51,6 +51,8 @@ from . import _bngsim_core as _core
 from . import _held_replan, _held_timers
 from ._exceptions import BngsimError, NotSupportedError, SimulationError, SimulationTimeout
 from ._held_plan import (
+    OF_A_MARCH,
+    OF_A_RUN,
     Lines,
     Planner,
     _refuse,
@@ -251,6 +253,13 @@ class HeldEngine:
         # clocks' start rows (:meth:`_start_columns`).
         self._reads_a_clock = any(s.reads == "clock" or s.clocks for s in table)
         self._in_rhs = [table[s.switch].in_rhs for s in held.slots]
+        #: The slots that only outputs read, and that turn on the time. steady_state() has no
+        #: value for such an output, and reports it as NaN.
+        self._outputs_of_time = frozenset(
+            k
+            for k, s in enumerate(held.slots)
+            if not self._in_rhs[k] and table[s.switch].reads == "time"
+        )
         #: Of those, the slots the held copy's rates read themselves, not only in the condition
         #: of another switch.
         self._bends_rhs = [r and k in held.in_rates for k, r in enumerate(self._in_rhs)]
@@ -279,6 +288,7 @@ class HeldEngine:
         #: its condition gives it there, which the plan works out only for a
         #: crossing a row is on (HeldInstant.row_flips).
         self._rows: _Rows | None = None
+        self._stops = OF_A_RUN
         #: The crossings the last plan worked out was told no row is on: a
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
@@ -432,6 +442,8 @@ class HeldEngine:
                 key += (tuple(sorted(standing)),)
             if turned:
                 key += (tuple(sorted(turned.items())),)
+            if self._stops is OF_A_MARCH:  # which has no crossing of `_outputs_of_time`
+                key += (OF_A_MARCH,)
         kept = self._plans.get(key) if key is not None else None
         # A plan kept reads what a row reads at each crossing it was told a
         # row is on (HeldInstant.row_flips); it is given to a run that has no
@@ -882,6 +894,8 @@ class HeldEngine:
         self.model._last_run_reached = self.source._last_run_reached
         self.model._conc_set = _copied(self.source._conc_set)
         self.model._baseline_conc_set = _copied(self.source._baseline_conc_set)
+        # One record of the rows of dx0/dθ the caller declared, for both models.
+        self.model._declared_ic_sens = self.source._declared_ic_sens
         # Where the event stream of a model that draws goes on from (issue
         # #2351): unset by the model given's reset(), so the copy starts it again.
         self.model._event_seed_next = self.source._event_seed_next
@@ -1080,14 +1094,13 @@ class HeldEngine:
         then the same solve."""
         from bngsim._bngsim_core import find_steady_state
 
-        self._refresh_schedule()
         if not self.slots and not self.schedule.pulses:
             return find_steady_state(self.model._core, opts)
         starts: list[float] = []
 
         def plan_from(state, t_end):
             # No row to read at: a march has none.
-            self._rows = _NO_ROWS
+            self._rows, self._stops = _NO_ROWS, OF_A_MARCH
             try:
                 plan = self._plan_from(
                     0.0,
@@ -1104,7 +1117,7 @@ class HeldEngine:
                     {},
                 )
             finally:
-                self._rows = None
+                self._rows, self._stops = None, OF_A_RUN
             starts[:] = plan.branches
             return plan
 

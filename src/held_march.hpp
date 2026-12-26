@@ -23,16 +23,16 @@ namespace bngsim {
 // set up as run_held_columns sets up a run, with no columns and no rows.
 class CvodeSimulator::Impl::HeldMarch {
   public:
-    // To `end` at most, which the plan is for. `x` is the state, and `before` the slides it is on
-    // (null: none). The run is on its first branches when this returns.
+    // From the state `x`, and to `end` at most, which the plan is for. The run is on its first
+    // branches when this returns.
     HeldMarch(Impl &impl, std::shared_ptr<const HeldPlan> plan, double end,
-              std::shared_ptr<const SolverOptions> opts, const std::vector<double> &x,
-              const NetworkModel::EventCarry *before);
+              std::shared_ptr<const SolverOptions> opts, const std::vector<double> &x);
     ~HeldMarch();
     HeldMarch(const HeldMarch &) = delete;
     HeldMarch &operator=(const HeldMarch &) = delete;
 
-    // The run. The slots hold own_branches() where it is stepped or started again.
+    // The run. Where it is stepped or started again the slots hold the branches it left them on:
+    // who moves them puts them back.
     double time() const { return parts_->time(); }
     double end() const { return t_out_.back(); }
     const double *state() { return parts_->integrator().state(); }
@@ -58,9 +58,8 @@ class CvodeSimulator::Impl::HeldMarch {
     const std::vector<double> &branches() const { return parts_->branches(); }
     // Has the slots hold `values`, on the model too, which another march may have moved.
     void set_branches(const std::vector<double> &values);
-    // Those the run itself left, which step() and restart() go on from.
-    const std::vector<double> &own_branches() const { return own_; }
-    void set_own_branches() { set_branches(own_); }
+    // Those the run began on.
+    const std::vector<double> &first_branches() const { return first_; }
 
     // The switches the plan's clocks turn that the right-hand side reads, and the values they have
     // yet to take together after `t`. None where there are more than kMostAhead.
@@ -91,7 +90,7 @@ class CvodeSimulator::Impl::HeldMarch {
     };
     const Ahead &ahead();
     SegmentCounters open() const { return impl_.read_segment_counters(cvode_mem_); }
-    void set_up(const std::vector<double> &x, const NetworkModel::EventCarry *before);
+    void set_up(const std::vector<double> &x);
 
     Impl &impl_;
     const std::shared_ptr<const HeldPlan> plan_;
@@ -110,7 +109,7 @@ class CvodeSimulator::Impl::HeldMarch {
     NoRows rows_;
     std::optional<HeldRunParts> parts_;
     std::optional<held::Loop> loop_;
-    std::vector<double> own_;
+    std::vector<double> first_;
     bool stepped_ = false;
     std::optional<Ahead> ahead_;
 };
@@ -131,11 +130,11 @@ class CvodeSimulator::Impl::HeldMarchEngine final : public SteadyMarchEngine {
     std::shared_ptr<const Standing> standing() const override;
     void stand(const std::shared_ptr<const Standing> &at) override;
     void stand_at_start(const double *y, const SteadyStateOptions &opts, bool quiet) override;
-    bool agree_at(const double *y) override;
+    using SteadyMarchEngine::agree_at;
+    bool agree_at(const double *y, bool as_written) override;
     bool on_all_ahead(const double *y, const std::function<bool()> &holds) override;
     const double *outputs(const double *y, std::size_t n,
                           const std::function<const double *()> &read) override;
-    void add_reads(std::vector<std::vector<int>> &read_by) const override;
     std::vector<int> surfaces_at(const double *y, bool in_rhs) override;
     double surface(int r, const double *y, std::vector<double> *gradient) override;
     void stand_beside(int r, const double *y, bool above) override;
@@ -150,9 +149,9 @@ class CvodeSimulator::Impl::HeldMarchEngine final : public SteadyMarchEngine {
         bool same_branches(const Standing &other) const override;
     };
 
-    // A march from `x`, on which the engine then stands. `slides_on`: with the slides it stood on.
+    // A march from `x`, on which the engine then stands.
     std::shared_ptr<HeldMarch> start(const std::vector<double> &x, const SteadyStateOptions &opts,
-                                     bool quiet, bool slides_on);
+                                     bool quiet);
     std::shared_ptr<const SolverOptions> settings(const SteadyStateOptions &opts, bool quiet);
     void stand_on(const std::shared_ptr<HeldMarch> &march, const std::vector<double> &branches);
     // `march` has taken a step.

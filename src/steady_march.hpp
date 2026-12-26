@@ -56,8 +56,9 @@ class SteadyStepper {
     // The crossings restart_on_root() was called at, and whether it has stopped looking for more.
     virtual int roots() const = 0;
     virtual bool roots_dropped() const = 0;
-    // Whether a march that no longer settles is the integrator's failure, not the model's.
-    virtual bool stall_is_a_failure() const { return roots() > 0; }
+
+    // Whether it stops looking for crossings after so many (roots_dropped()).
+    virtual bool roots_are_few() const { return true; }
 
     // How many times a clock has turned a switch.
     virtual long scheduled_taken() const { return 0; }
@@ -107,8 +108,9 @@ class SteadyMarchEngine {
     virtual void stand_at_start(const double *y, const SteadyStateOptions &opts, bool quiet) = 0;
     // Stands on the branches the signs of the surfaces give at `y`, and says whether they were
     // those the right-hand side was read on. A surface `y` is on, to within the root finder's
-    // tolerance, agrees with either.
-    virtual bool agree_at(const double *y) = 0;
+    // tolerance, agrees with either, unless `as_written`.
+    virtual bool agree_at(const double *y, bool as_written) = 0;
+    bool agree_at(const double *y) { return agree_at(y, false); }
     // Whether `holds` is true at `y` on each of the branches a clock has yet to put the run on,
     // with the switches that read the state on the side their signs give at `y`. A state that is at
     // rest only until the next of them is not at rest. Not asked of the branches it stands on.
@@ -117,8 +119,6 @@ class SteadyMarchEngine {
     // along a slide the blend of them a run's row has. Null where `read` gives none.
     virtual const double *outputs(const double *y, std::size_t n,
                                   const std::function<const double *()> &read) = 0;
-    // Adds to `read_by`, by species, the species its rate reads through a switch's condition.
-    virtual void add_reads(std::vector<std::vector<int>> &read_by) const = 0;
 
     // For the derivatives of a steady state, which on the surface of a switch are one side's.
     //
