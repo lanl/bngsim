@@ -248,6 +248,7 @@ GIVEN_BACK = {
     "at once": ("at (time >= {t})", "T >= {c}", 1),
     "at once, strict": ("at (time > {t})", "T > {c}", 1),
     "after a delay": ("at 2 after (T >= {c}), fromTrigger=true", "T >= {c}", 1),
+    "after a delay, `>` reads it": ("at 2 after (T >= {c}), fromTrigger=true", "T > {c}", 2),
     "after a delay, from below": ("at 2 after (T >= {c}), fromTrigger=true", "T < {c}", 0),
     "strict, after a delay": ("at 2 after (T > {c}), fromTrigger=true", "T > {c}", 1),
     "strict, `>=` reads it": ("at 2 after (T > {c}), fromTrigger=true", "T >= {c}", 1),
@@ -272,13 +273,14 @@ def test_an_event_that_gives_a_timer_back_what_it_held_turns_nothing(name, value
             assert _run(text, (0, c / rate + 2.5)).species["N"][-1] == fires, text
 
 
-@pytest.mark.parametrize("trigger", ["T >= 5 && U >= {}", "T >= 5 && U > {}"])
-def test_a_timer_set_between_runs_leaves_another_on_its_crossing(trigger):
+@pytest.mark.parametrize("stop", ["", "O: at (time >= {!r}): T = 5.5;"], ids=["", "an event"])
+@pytest.mark.parametrize("trigger", ["T >= 5 && U >= {}", "T >= 5 && U > {}", "T > 9 || U >= {}"])
+def test_a_timer_set_between_runs_leaves_another_on_its_crossing(trigger, stop):
     """The first run ends where U crosses and E fires. T is set from 6 to 7 before the second."""
     for rate in (1, 0.1, 0.3, 1 / 3, 0.7, 2.2, 3.3):
         for c in (0.7, 1.1, 3, 33.3):
             text = f"species T, U, N; T = 6; U = 0; N = 0; T' = 0.001; U' = {rate!r};\n"
-            text += COUNT(trigger.format(c))
+            text += COUNT(trigger.format(c)) + stop.format(c / rate / 2)
             out = _run(text, (0, c / rate, c / rate + 1), {1: {"T": 7}})
             assert out.species["N"][-1] == 1, text
 
