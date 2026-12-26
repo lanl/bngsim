@@ -5,8 +5,7 @@ adaptive stepper are all JIT-compiled into a single fused computation.
 No Python↔C++ boundary crossings during the solve.
 
 Uses Kvaerno5 (5th-order implicit Runge-Kutta, L-stable) for stiff
-biochemical systems, with PID step size control; next to a switch on the clock,
-Kvaerno3 (see below).
+biochemical systems, with PID step size control.
 
 The RHS, the parameter values and the initial state all come from the built
 model (issue #803 step 4). They used to be re-read from the ``.net`` text by
@@ -16,17 +15,21 @@ written as an expression was looked up as a parameter name.
 
 A rate law that switches on the clock, ``if(time() > t*, ...)``, jumps there.
 Stepped across, such a jump cost several times CVODE's error, and at a tight
-tolerance the whole step budget (issue #865). The run is split at each such time
-and restarted just past it, and the last stretch before a switch is solved with
-Kvaerno3, whose stages stay within its step. A switch on the model's state,
-whose times are not known before the run, is refused, as events are.
+tolerance the whole step budget (issue #865). So the run is split at the times
+the model's crossing schedule places (:mod:`bngsim._crossing_schedule`), and each
+piece holds its side of every switch throughout: it integrates the model's held
+copy (:mod:`bngsim._held`), whose rate laws read a branch in place of each
+comparison (issue #2058). The run also stops at the centre of a narrow smooth
+pulse of the clock, which it would step over (issue #1795). A switch on the
+model's state, whose times are not known before the run, is refused, as events
+are.
 
 Optional dependency: ``pip install diffrax``.
 """
 
 from __future__ import annotations
 
-import logging
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -37,19 +40,12 @@ from bngsim._jax_rhs import (
     jax_available,
 )
 
-logger = logging.getLogger("bngsim")
-
 # ─── Availability check ────────────────────────────────────────────
 
 _DIFFRAX_AVAILABLE: bool | None = None
 
-# Kvaerno5 stretches before Kvaerno3 in a piece that ends at a switch: each takes
-# four fifths of what is left (issue #865).
-_KVAERNO5_STRETCHES = 3
-
-# A stretch of a split run shorter than this, times the run's span, is narrow:
-# a piece that short is one Kvaerno3 stretch, and a narrow stretch Kvaerno3 fails
-# on is solved again with Tsit5 (issue #865).
+# A piece of a split run shorter than this, times the run's span, is narrow: one
+# Kvaerno5 fails on is solved again with Tsit5 (issue #865).
 _NARROW = 1e-3
 
 
@@ -114,8 +110,7 @@ def run_diffrax(
         Solver tolerances.
     max_steps : int
         Maximum internal solver steps: of the run, or, for a run split at its
-        switches, of each stretch of it one solver integrates. ``n_steps`` counts
-        them all.
+        switches and pulses, of each piece. ``n_steps`` counts them all.
 
     Returns
     -------
@@ -128,7 +123,7 @@ def run_diffrax(
     ValueError
         If the model has events, or a rate law that switches on the model's
         state, neither of which this solver implements; if its switches on the
-        clock cannot all be placed (see :func:`_switch_times`); or if it has a
+        clock cannot all be placed (see :func:`_pieces`); or if it has a
         construct the JAX RHS does not implement or misdescribes (see
         :func:`bngsim._jax_rhs.check_rhs_against_engine`).
     """
@@ -179,15 +174,15 @@ def run_diffrax(
     # written as `max(0, 1 - abs(u)/w)` is stepped over where nothing roots it.
     # At this run's parameter values: a condition they decide, such as the
     # `.net` loader's Hill guard at h = 2, switches nothing (issue #1636).
-    state_switches = model._state_switch_roots_at_run_values()
+    state_switches = _on_the_state(model, model._state_switch_roots_at_run_values())
     if state_switches:
         raise _use_ode(
             "run_diffrax does not integrate a rate law that switches on the model's state, "
             "with a comparison or a step or bend call such as floor(), max() or abs(), "
             "whose switch times are not known before the run, and this model has "
-            f"{list(state_switches)}; use Simulator(method='ode')."
+            f"{state_switches}; use Simulator(method='ode')."
         )
-    switch_ts = _switch_times(model, float(t_start), float(t_end))
+    model, pieces = _pieces(model, float(t_start), float(t_end))
     from bngsim._exceptions import UsageError
 
     try:
@@ -198,15 +193,22 @@ def run_diffrax(
         if any(r.get("argument") == "jacobian" for r in e.remedies):
             raise _use_ode(str(e)) from None
         raise
-    span = float(t_end) - float(t_start)
-    check_rhs_against_engine(
-        model, rhs, times=[float(t_start) + f * span for f in (0.0, 0.37, 0.81, 1.0)]
-    )
-
-    # Parameters in the model's order, derived ones at their evaluated values --
-    # the array the RHS indexes -- and the model's own initial state.
     core = model._core
-    params = jnp.array([core.get_param(n) for n in core.param_names], dtype=jnp.float64)
+    span = float(t_end) - float(t_start)
+    # The parameters in the model's order, derived ones at their evaluated values
+    # -- the array the RHS indexes. A held copy's branches are parameters of it, so
+    # each piece has an array of its own.
+    checked = [float(t_start) + f * span for f in (0.0, 0.37, 0.81, 1.0)]
+    params = []
+    for piece in pieces:
+        if piece.branches is not None:
+            core._set_branch_values(piece.branches)
+        params.append(jnp.array([core.get_param(n) for n in core.param_names], dtype=jnp.float64))
+        to = [t for t in checked if min(piece[:2]) <= t <= max(piece[:2])]
+        if to:
+            check_rhs_against_engine(model, rhs, times=to)
+
+    # The model's own initial state.
     y0 = jnp.array(np.asarray(core.get_initial_state()), dtype=jnp.float64)
     sp_names = list(model.species_names)
 
@@ -217,33 +219,22 @@ def run_diffrax(
     stepsize_controller = diffrax.PIDController(rtol=rtol, atol=atol)
     term = diffrax.ODETerm(lambda t, y, args: rhs(y, t, args))
 
-    # Issue #865. The run is split at the times its rate laws switch at
-    # (_switch_times): each piece ends at the float just before a switch, and the
-    # next begins at the float just after it, so that no step is taken across the
-    # jump (to within the few floats a crossing the engine scans is placed to).
-    # Kvaerno5 reads one of its stages at 1.23 steps, past the end of the step,
-    # and in a piece's last step that is past the switch: a step that ends just
-    # before one read the other branch, and was turned down until the steps ran
-    # out. That held for diffrax's own jump_ts as well. Kvaerno3's stages all lie
-    # within its step (c <= 1), but it is of third order, and over a whole piece
-    # of fast dynamics it took ten to thirty times main's steps. So in a piece
-    # that ends at a switch, Kvaerno5 takes four fifths of what is left, where no
-    # stage can reach past 1.23 * 4/5 of it, three times over, and Kvaerno3 the
-    # last 0.8%; the last piece, and a run with no switch, are Kvaerno5's as
-    # before. Reading the time clamped to the piece instead kept the branch, but
-    # froze the rate laws' smooth dependence on the time in each last step, past
-    # the tolerance, which the error estimate does not see. One compiled solve per
-    # solver serves every piece: its bounds, start state and output times are
-    # arguments, the output times padded with the piece's end, the last of which
-    # is the state the next piece starts from.
+    # Issue #865. The run is split at the times its rate laws switch at and at its
+    # smooth pulses (_pieces). Each piece reads the branches it holds, in every
+    # stage of every step (Kvaerno5 reads one at 1.23 steps, past the end of the
+    # step, and in a piece's last step past the switch), so that its rate laws have
+    # no jump in it and it ends on the switch itself. One compiled solve per solver
+    # serves every piece: its bounds, start state, branches and output times are
+    # arguments, the output times padded with the piece's end, the last of which is
+    # the state the next piece starts from.
     #
-    # The implicit solvers' Newton iteration reads roundoff as divergence on a
-    # step as short as some pieces are, and a switch 1e-6 after t_start made the
-    # solve turn its steps down until they ran out; Kvaerno5 also failed or took
-    # thousands of steps on pieces up to 1e-4 long. A piece shorter than
-    # _NARROW of the run's span is one Kvaerno3 stretch, and a narrow stretch
-    # Kvaerno3 fails on goes to Tsit5 (see below). A run with no switch keeps
-    # main's controller exactly, and raises what it raised.
+    # Kvaerno5's Newton iteration reads roundoff as divergence on a step a few
+    # hundred floats long, as a piece can be (a switch 1e-12 before t_end), and the
+    # solve turned its steps down until they ran out. Such a solve gives up at the
+    # least step here, and a narrow piece it gives up on is solved again with Tsit5,
+    # which has no Newton iteration. Tsit5's step is bound by stiffness, so a piece
+    # that is not narrow is refused instead. A run with one piece keeps the
+    # controller it was given, and raises what diffrax raises.
     def _compiled(solver, controller, throw):
         @jax.jit
         def _solve(a, b, y_a, seg_ts, params):
@@ -271,132 +262,59 @@ def run_diffrax(
 
         return _solve
 
-    if switch_ts:
-        span = abs(float(t_end) - float(t_start))
-        # A stretch shorter than this is narrow. Relative to the run's span: at
-        # t ~ 1e6 a piece 1.37 long is no narrower than at t ~ 1.
-        narrow = _NARROW * span
+    split = len(pieces) > 1
+    if split:
         # The least step: 128 floats of the run's time, the step below which a
         # step is roundoff.
         dtmin = (
-            128.0 * np.finfo(np.float64).eps * max(abs(float(t_start)), abs(float(t_end)), span)
+            128.0
+            * np.finfo(np.float64).eps
+            * max(abs(float(t_start)), abs(float(t_end)), abs(span))
         )
-
-        # A solve that would need a shorter step gives up, and the run is refused.
-        # Made to take the least step whatever its error estimate (force_dtmin),
-        # Kvaerno5 crawled to max_steps on a short stretch, and Kvaerno3 brought a
-        # stiff transient at t ~ 1e6, where the least step is 3e-8, back negative
-        # with nothing said.
+        # A solve that would need a shorter step gives up. Made to take the least
+        # step whatever its error estimate (force_dtmin), Kvaerno5 crawled to
+        # max_steps on a short piece, and brought a stiff transient at t ~ 1e6,
+        # where the least step is 3e-8, back negative with nothing said.
         controller = diffrax.PIDController(rtol=rtol, atol=atol, dtmin=dtmin, force_dtmin=False)
-        solve_k5 = _compiled(diffrax.Kvaerno5(), controller, throw=False)
-        solve_k3 = _compiled(diffrax.Kvaerno3(), controller, throw=False)
-        # A stretch can be too short for the implicit solvers' Newton iteration,
-        # which reads roundoff as divergence there (a switch 1e-6 after t_start,
-        # or 1e-12 before t_end, ran their steps out). A narrow one that Kvaerno3
-        # fails on is solved again with Tsit5, which has no Newton iteration and
-        # whose stages also lie within its step. Kvaerno3 is tried first: Tsit5's
-        # step is bound by stiffness, and a narrow stretch is narrow against the
-        # span, so it can be long, and a stiff model took Tsit5 tens of thousands
-        # of steps there, or more than max_steps, where main took a hundred.
-        solve_explicitly = _compiled(diffrax.Tsit5(), controller, throw=False)
+        solves = [
+            _compiled(s(), controller, throw=False) for s in (diffrax.Kvaerno5, diffrax.Tsit5)
+        ]
     else:
-        solve_k5 = _compiled(diffrax.Kvaerno5(), stepsize_controller, throw=True)
+        solves = [_compiled(diffrax.Kvaerno5(), stepsize_controller, throw=True)]
 
-    def solve_span(solve, a, b, y_a, out_idx):
-        """Solve from *a* to *b* from *y_a*, filling the output times *out_idx*:
-        the state at *b*, the steps taken, and whether the solve succeeded."""
-        seg_ts = np.full(n_points + 1, b)
-        seg_ts[: out_idx.size] = np.clip(out_ts[out_idx], min(a, b), max(a, b))
-        ys, n, ok = solve(
-            jnp.float64(a), jnp.float64(b), y_a, jnp.asarray(seg_ts, dtype=jnp.float64), params
-        )
-        ys = np.asarray(ys)
-        species_out[out_idx] = ys[: out_idx.size]
-        return jnp.asarray(ys[-1]), int(n), bool(ok)
-
-    def stretch(a, b, y_a, out_idx, kvaerno5: bool):
-        """One stretch of a split run: with Kvaerno5 where its stages cannot
-        reach a switch (*kvaerno5*, and not narrow) and Kvaerno3 otherwise, each
-        failure tried again with the next: a Kvaerno5 stretch with Kvaerno3,
-        which carries one run up to a switch (a guard on the bound above), and a
-        narrow stretch with Tsit5."""
-        solves: tuple = ()
-        if abs(b - a) < narrow:
-            solves = (solve_k3, solve_explicitly)
-        elif kvaerno5:
-            solves = (solve_k5, solve_k3)
-        else:
-            solves = (solve_k3,)
-        tried = 0
-        for solve in solves:
-            y_b, n, ok = solve_span(solve, a, b, y_a, out_idx)
-            tried += n
-            if ok:
-                return y_b, tried
-        raise _use_ode(
-            f"run_diffrax could not integrate the run from {a!r} to {b!r}, next to a "
-            f"switch, within max_steps={max_steps} and with no step shorter than {dtmin:.3g}; "
-            "use Simulator(method='ode')."
-        )
-
-    # Piece i runs from just past switch i-1 to just short of switch i. A switch
-    # is a group of crossings within the ODE path's one instant (_same_instant),
-    # its lo the first and its hi the last; the piece before it ends short of lo
-    # and the one after begins past hi, so no piece is turned backward or to
-    # nothing by two crossings a float apart.
-    n_pieces = len(switch_ts) + 1
     species_out = np.empty((n_points, len(sp_names)), dtype=np.float64)
     y_a = y0
     n_steps = 0
-    for i in range(n_pieces):
-        a = float(t_start) if i == 0 else float(np.nextafter(switch_ts[i - 1][1], np.inf))
-        last = i == n_pieces - 1
-        b = float(t_end) if last else float(np.nextafter(switch_ts[i][0], -np.inf))
-        # A piece reports the output times up to the end of its switch, the first
-        # also t_start. One on a switch is the piece's before it, read at the float
-        # just before: the state does not jump there, only its derivative. A run
-        # with no switch is one piece, forward or backward, and reports them all.
-        if n_pieces == 1:
-            mine = np.arange(n_points)
+    for piece, p in zip(pieces, params, strict=True):
+        a, b = piece.start, piece.end
+        # A piece reports the output times up to its end, the first also t_start:
+        # one on a switch is the piece's before it, as the state does not jump there,
+        # only its derivative. A run of one piece, forward or backward, reports them
+        # all.
+        mine = np.arange(n_points)
+        if split:
+            past = (out_ts > a) if b > a else (out_ts < a)
+            upto = (out_ts <= b) if b > a else (out_ts >= b)
+            mine = np.flatnonzero((past | (piece is pieces[0])) & (upto | (piece is pieces[-1])))
+        seg_ts = np.full(n_points + 1, b)
+        seg_ts[: mine.size] = np.clip(out_ts[mine], min(a, b), max(a, b))
+        narrow = split and abs(b - a) < _NARROW * abs(span)
+        for solve in solves if narrow else solves[:1]:
+            ys, n, ok = solve(
+                jnp.float64(a), jnp.float64(b), y_a, jnp.asarray(seg_ts, dtype=jnp.float64), p
+            )
+            n_steps += int(n)
+            if ok or not split:
+                break
         else:
-            after = switch_ts[i - 1][1] if i else -np.inf
-            upto = float(t_end) if last else switch_ts[i][1]
-            mine = np.flatnonzero((out_ts > after) & (out_ts <= upto))
-        if i > 0:
-            # A counter clock reaches its threshold at the switch only to within
-            # the integration's error, and a few floats short the next piece read
-            # the branch that had just ended: a dozen rejected steps, and an
-            # accepted one on the wrong branch. It is put just past its threshold,
-            # as the core puts it before CVODE restarts (issue #82). (A counter
-            # that runs ahead reads the next branch before the piece ends instead,
-            # which this cannot repair.)
-            y_np = np.array(y_a, dtype=np.float64)
-            for idx, threshold in switch_ts[i - 1][2]:
-                y_np[idx] = max(y_np[idx], float(np.nextafter(threshold, np.inf)))
-            y_a = jnp.asarray(y_np)
-        if n_pieces == 1:
-            y_a, n, _ = solve_span(solve_k5, a, b, y_a, mine)
-            n_steps += n
-        elif abs(b - a) < narrow:
-            # A piece this short (a switch 1e-6 after t_start, a pulse 2e-8
-            # wide) took Kvaerno5 thousands of steps, or failed it; it is one
-            # stretch, Kvaerno3's (or Tsit5's).
-            y_a, n = stretch(a, b, y_a, mine, kvaerno5=False)
-            n_steps += n
-        elif last:
-            y_a, n = stretch(a, b, y_a, mine, kvaerno5=True)
-            n_steps += n
-        else:
-            lo = a
-            for _ in range(_KVAERNO5_STRETCHES):
-                m = lo + 0.8 * (b - lo)
-                here = mine[(out_ts[mine] <= m) & ((out_ts[mine] > lo) | (lo == a))]
-                y_a, n = stretch(lo, m, y_a, here, kvaerno5=True)
-                n_steps += n
-                lo = m
-            rest = mine[(out_ts[mine] > lo) | (lo == a)]
-            y_a, n = stretch(lo, b, y_a, rest, kvaerno5=False)
-            n_steps += n
+            raise _use_ode(
+                f"run_diffrax could not integrate the run from {a!r} to {b!r}, next to a "
+                f"switch or a pulse, within max_steps={max_steps} and with no step shorter "
+                f"than {dtmin:.3g}; use Simulator(method='ode')."
+            )
+        ys = np.asarray(ys)
+        species_out[mine] = ys[: mine.size]
+        y_a = jnp.asarray(ys[-1])
 
     return {
         "time": np.asarray(ts),
@@ -406,118 +324,149 @@ def run_diffrax(
     }
 
 
-def _switch_times(model, t_start: float, t_end: float) -> list[tuple[float, float, tuple]]:
-    """The instants in ``(t_start, t_end)`` at which a rate law of *model* switches
-    on the clock, which run_diffrax splits the run at (issue #865), as
-    ``(lo, hi, counters)``: crossings within one instant of each other
-    (``_same_instant``) are one switch from ``lo`` to ``hi``, and *counters* are the
-    counter clocks that cross there, as ``(species index, threshold)``.
+class _Piece(NamedTuple):
+    """A stretch of a run on which no rate law switches."""
 
-    A condition on the clock, ``if(time() > 1.37, 5, 0.1)``, is a jump in the
-    right-hand side, and the step-size controller stepped across it: several
-    times CVODE's error at ``rtol=1e-6``, and at ``rtol=1e-8`` it spent its whole
-    step budget there and failed. The crossings are constants of the run, the
-    ones CVODE stops on (:func:`bngsim._switch_sensitivity.crossings_with_periodic`).
-    These are the crossings themselves, a periodic condition's included, not the
-    stops CVODE places a little past one. A condition only a reporting function
-    reads changes an output, not the trajectory, which is all run_diffrax returns,
-    and is left out (as :func:`~bngsim._switch_sensitivity.conditions_a_rate_law_reads`
-    tells them apart, by whether a rate law's text holds the condition's): a
-    split there cost a model whose rate laws never switch hundreds of steps, and
-    changed its answer.
+    start: float
+    end: float
+    #: The value of each branch of the held copy there; None on the model itself.
+    branches: list[float] | None = None
 
-    A condition a rate law reads that switches more often than a run's budget of
-    stops has none placed, and one that cannot be placed, or a failure to place
-    them, would leave the run stepping across them: each raises ``ValueError``
-    rather than returning the trajectory #865 did. So does a run backward in time
-    across a switch on the clock, or on a model with a switch on a counter clock.
-    """
-    conditions = model.time_discontinuity_conditions()
-    if conditions:
-        conditions = _conditions_the_run_switches_on(model, conditions)
+
+def _on_the_state(model, conditions: tuple[str, ...]) -> list[str]:
+    """Those of *conditions*, as :meth:`bngsim.Model.state_switch_root_conditions` writes
+    them, that read more than clocks and parameters. It lists a counter that does not go
+    up by 1 per unit of time with the state, and the schedule places its crossings too."""
     if not conditions:
         return []
+    from bngsim._crossing_schedule import crossing_schedule
+    from bngsim._jacobian import _IDENT_CALL_RE, _IDENT_RE
+    from bngsim._switch_table import ModelText
+
+    text = ModelText.of(model)
+    clocks = crossing_schedule(model).clocks
+    known = {name for name, _ in text.parameters} - {name for name, _ in text.functions}
+    known.update(name for i, name in enumerate(text.species) if i in clocks)
+    known.update(name for name, parts in text.observables if all(i in clocks for i, _ in parts))
+    return [
+        c
+        for c in conditions
+        if not known.union(_IDENT_CALL_RE.findall(c)).issuperset(_IDENT_RE.findall(c))
+    ]
+
+
+def _pieces(model, t_start: float, t_end: float) -> tuple[Any, list[_Piece]]:
+    """The model a run integrates, and the pieces of it: split where a rate law of
+    *model* switches on the clock, and at the centre of each smooth pulse of the
+    clock in one, as the model's crossing schedule places them (#2050).
+
+    Where a rate law switches on the clock, literal time or a counter, the model
+    integrated is the held copy of *model*, and each piece holds the branches its
+    switches take within it. A switch only a reporting function reads
+    changes an output, not the trajectory, which is all run_diffrax returns, and
+    splits nothing: a split there cost a model whose rate laws never switch hundreds
+    of steps, and changed its answer.
+
+    A switch whose crossings the schedule cannot place before the run, or that
+    crosses more often than a run may stop, is refused by name: a run that stepped
+    across it would be the wrong one #865 returned. So is a run backward in time
+    across a switch, or on a model with a switch on a counter clock, whose crossings
+    are placed forward.
+
+    A condition on the state that switches nothing on the way is read as the model
+    reads it, in a held copy too: an equality, as in ``if(X == 0, 0, a/X)``, which
+    a state passes in an instant, or one the parameters decide
+    (:meth:`bngsim.Model._state_switch_roots_at_run_values`). Any other is refused."""
+    from bngsim._crossing_schedule import crossing_schedule
+    from bngsim._expr_tree import to_exprtk
+    from bngsim._held import HeldCopyError, held_model
+    from bngsim._held_plan import _READ_AT
     from bngsim._switch_sensitivity import (
         _PLAIN_INSTANT_FLOOR,
-        _rewrite_counter_clock,
+        _RUN_STOP_BUDGET,
         _same_instant,
-        crossings_with_periodic,
-        switch_condition_scope,
     )
 
-    # A condition on two counters is one no resolver can place, and the
-    # resolvers pass it over without a word: the run then stepped across it,
-    # which is the issue again.
-    scope = switch_condition_scope(model._core)
-    rewrites = {c: _rewrite_counter_clock(model._core, c, scope, t_start) for c in conditions}
-    unplaced = [c for c, rewrite in rewrites.items() if rewrite is None]
-    if unplaced:
+    schedule = crossing_schedule(model)
+    switches = {s.id: s for s in schedule.table if s.in_rhs}
+
+    def named(ids) -> str:
+        found = {(to_exprtk(switches[i].node), switches[i].owner) for i in ids}
+        return "; ".join(f"{text} in {owner!r}" for text, owner in sorted(found))
+
+    of_the_state = {i for i, s in switches.items() if s.reads == "state"}
+    crossed = [i for i in of_the_state if switches[i].holds not in ("==", "!=")]
+    # A loader that registers a condition on the state with those on the clock leaves
+    # it out of the ones a run roots on.
+    if crossed and (
+        not _on_the_state(model, model.state_switch_root_conditions())
+        or _on_the_state(model, model.time_discontinuity_conditions())
+    ):
         raise _use_ode(
-            f"run_diffrax cannot place the times these conditions switch at: {unplaced}; "
-            "use Simulator(method='ode')."
+            "run_diffrax does not integrate a rate law that switches on the model's state, "
+            f"whose switch times are not known before the run, and this model has "
+            f"{named(crossed)}; use Simulator(method='ode')."
         )
+    on_the_clock = [i for i, s in switches.items() if s.reads in ("time", "clock")]
     backward = t_end < t_start
-    if backward and any(rewrite is not None and rewrite[1] >= 0 for rewrite in rewrites.values()):
-        # A counter's crossing is placed from its value at t_start, forward.
+    lo, hi = min(t_start, t_end), max(t_start, t_end)
+    if backward and any(switches[i].reads == "clock" for i in on_the_clock):
         raise _use_ode(
             "run_diffrax cannot run backward in time on a model that switches on a "
             "counter clock, whose crossings are placed forward; use "
             "Simulator(method='ode') or run forward."
         )
-    over_budget: list = []
-    try:
-        crossings, _stops, periodic_at = crossings_with_periodic(
-            model._core,
-            min(t_start, t_end),
-            max(t_start, t_end),
-            conditions,
-            touches=getattr(model, "_event_disc_conditions", frozenset()),
-            over_budget=over_budget,
-        )
-    except Exception as e:
+    found = schedule.evaluate(model, lo, hi, t_ref=t_start, include_triggers=False)
+    if found.root_on_t:
         raise _use_ode(
-            f"run_diffrax could not place the times this model's rate laws switch at ({e}); "
+            "run_diffrax cannot place the times these conditions switch at: "
+            f"{named(found.root_on_t)}; use Simulator(method='ode')."
+        )
+    often = {o.switch_id for o in found.over_budget}
+    if len(found.crossings) > _RUN_STOP_BUDGET:
+        often.update(c.switch_id for c in found.crossings)
+    if often:
+        raise _use_ode(
+            "run_diffrax cannot stop at every switch of this model, which switches more often "
+            f"than a run may stop: {named(often)}; use Simulator(method='ode')."
+        )
+    crossings = sorted({float(c.time) for c in found.crossings if lo < c.time < hi})
+    if backward and crossings:
+        raise _use_ode(
+            "run_diffrax cannot run backward in time across a switch on the clock, and this "
+            f"run crosses {crossings}; use Simulator(method='ode') or run forward."
+        )
+    stops = {float(t) for t in found.pulses if lo < t < hi}
+    edges = [t_start]
+    for t in sorted(stops.union(crossings), reverse=backward):
+        # Crossings within the ODE path's one instant are one.
+        if not _same_instant(edges[-1], t, _PLAIN_INSTANT_FLOOR):
+            edges.append(t)
+    if len(edges) > 1 and _same_instant(edges[-1], t_end, _PLAIN_INSTANT_FLOOR):
+        edges.pop()
+    edges.append(t_end)
+    spans = list(zip(edges, edges[1:], strict=False))
+    if not on_the_clock:
+        return model, [_Piece(a, b) for a, b in spans]
+
+    try:
+        held = held_model(model, as_written=of_the_state)
+    except HeldCopyError as e:
+        raise _use_ode(
+            f"run_diffrax cannot hold the switches of this model's rate laws ({e}); "
             "use Simulator(method='ode')."
         ) from e
-    if over_budget:
-        raise _use_ode(
-            "run_diffrax cannot stop at every switch of this model: "
-            f"{len(over_budget)} condition(s) switch more often than a run may stop, or "
-            "too irregularly to count; use Simulator(method='ode')."
-        )
-    lo_t, hi_t = min(t_start, t_end), max(t_start, t_end)
-    found = sorted((float(c.time), c) for c in (*crossings, *periodic_at) if lo_t < c.time < hi_t)
-    if backward:
-        # Over literal time alone, the crossings are the same either way; a run
-        # backward over one is refused, and one with none in it is main's.
-        if found:
-            raise _use_ode(
-                "run_diffrax cannot run backward in time across a switch on the clock, "
-                f"and this run crosses {[t for t, _ in found]}; use "
-                "Simulator(method='ode') or run forward."
-            )
-        return []
-    groups: list[list] = []
-    for t, c in found:
-        if groups and _same_instant(groups[-1][1], t, _PLAIN_INSTANT_FLOOR):
-            groups[-1][1] = t
-        else:
-            groups.append([t, t, set()])
-        if c.clock_species_idx >= 0:
-            groups[-1][2].add((int(c.clock_species_idx), float(c.threshold)))
-    return [(lo, hi, tuple(sorted(counters))) for lo, hi, counters in groups]
-
-
-def _conditions_the_run_switches_on(model, conditions) -> list:
-    """Those of *conditions* a rate law reads, or a loader registered as the
-    run's own, as the ODE path counts them (``Simulator._switches_the_run``)."""
-    from bngsim._switch_sensitivity import conditions_a_rate_law_reads
-
-    registered = set(getattr(model, "_time_disc_conditions", None) or ())
-    asked = [c for c in conditions if c not in registered]
-    try:
-        read = conditions_a_rate_law_reads(model._core, asked)
-    except Exception as e:  # pragma: no cover - defensive: then all of them count
-        logger.debug("which conditions a rate law reads: not read (%s)", e)
-        read = frozenset(asked)
-    return [c for c in conditions if c in registered or c in read]
+    y = np.asarray(model._core.get_initial_state(), dtype=float)
+    rates = schedule.clock_rates(model, t_start)
+    pieces = []
+    for a, b in spans:
+        # Each switch reads the time and the clocks alone, and crosses nowhere within
+        # the piece, so its side at one time is its side throughout. The exception is
+        # an equality, `t == 2`, which holds at 2 alone. Such times are round, as is the
+        # middle of (0, 4), so the piece is read at a time that is not.
+        t = a + (b - a) * _READ_AT[0]
+        there = y.copy()
+        for i, rate in rates.items():
+            there[i] += rate * (t - t_start)
+        pieces.append(_Piece(a, b, held.live_branches(t, there.tolist())))
+    return held.model, pieces

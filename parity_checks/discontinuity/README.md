@@ -706,7 +706,7 @@ off the bug's row or grid, unless the note says why none can.
 | `table_index_function` | #1657 | a step tfun indexed by `h() = time()` gets no stops; A(50) = 0 for 10 on every grid |
 | `clock_triangle_weak`, `clock_step_weak`, `clock_sawtooth_weak`, `clock_sawtooth_literal` | #1779 | a crossing the clock carries far faster than its species: stalls, time-outs and wrong columns |
 | `steady_counter_window` | #1794 | `steady_state()` steps over a window on a unit-rate counter clock |
-| `diffrax_gaussian` | #1795 | `run_diffrax` steps over a narrow Gaussian pulse: X(100) = 0 for 100 |
+| `diffrax_gaussian` | #1795, fixed | `run_diffrax` stepped over a narrow Gaussian pulse: X(100) = 0 for 100. Its points now pass |
 | `steady_slow_threshold` | #1796 | `steady_state()` stalls one ulp short of a slowly approached threshold |
 | `table_step_switch_time`, `table_kink_switch_time` | #1797 | a switch time on a step tfun's breakpoint takes the table's jump into its column, or returns neither side of a kink |
 | `parked_zero_window` | #1798 | `if(Bobs<=0&&Bobs>=0, kb, 0)` on a state parked at 0 loses the exit time's columns |
@@ -1398,7 +1398,8 @@ returned.
   parameters first (6 points).
 - **`steady_slide`** and **`steady_slide_newton`** (D9): the slide's rest comes
   back right with `converged=False` by integration, and by Newton where a
-  refusal is owed (#2058). `steady_switch` and `steady_clock_window` are right.
+  refusal is owed. `steady_switch` and `steady_clock_window` are right. The held
+  engine gives all of them as owed (#2058, `--switches held`).
 - **The JAX path** (D9): `diffrax_window` is right, and `diffrax_state` is
   refused by name as owed.
 - **The near ties** (D15): the columns the order decides are refused at rtol
