@@ -448,6 +448,21 @@ def test_two_events_of_one_crossing_are_on_the_same_side_of_a_row(op):
             assert out["N"][-1] == 1, (rate, t)
 
 
+def test_an_output_of_the_time_stays_on_the_row_a_strict_trigger_follows():
+    """The event of `T > c` is moved off the row. What `b` reads there is not."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            text = _timer(
+                0, rate, COUNT(f"T > {rate * t!r}"), f"b := piecewise(1, time == {t}, 0);"
+            )
+            model = bngsim.Model.from_antimony_string(text)
+            out = bngsim.Simulator(model, method="ode", switches="held").run(
+                sample_times=[0, t, 2 * t]
+            )
+            assert list(out.species["N"]) == [0, 0, 1], (rate, t)
+            assert list(out.expressions["b"]) == [0, 1, 0], (rate, t)
+
+
 def test_an_output_of_a_time_whose_event_was_called_off():
     """E would fire at 5, and R puts it off to 8. What `b` reads at 5 is left."""
     text = """species last, N, A; last = 0; N = 0; A = 0; A' = 0.1;
