@@ -8,6 +8,9 @@ saltation jumps on them, and the initial-condition seed of a primary that
 reaches a species through a derived parameter. A window inside one step came
 back as if it never opened, and dB/dR0 through ``B() Rt``, ``Rt = 3*R0`` came
 back 0, with no warning.
+
+Every test runs on both engines: the bridge passes its ``switches`` option on
+(issue #2058).
 """
 
 from __future__ import annotations
@@ -77,6 +80,9 @@ end groups
 """
 
 
+ON_BOTH = pytest.mark.parametrize("switches", ["live", "held"])
+
+
 def _model(tmp_path, text, name):
     p = tmp_path / name
     p.write_text(text)
@@ -87,26 +93,32 @@ def _p0(model):
     return jnp.array([model.get_param(n) for n in model.primary_param_names])
 
 
-def test_a_primary_reaching_an_ic_through_a_derived_parameter_is_seeded(tmp_path):
+@ON_BOTH
+def test_a_primary_reaching_an_ic_through_a_derived_parameter_is_seeded(tmp_path, switches):
     """#913: jacfwd on the default (single-call) path, dB/dR0 = 3·e^(−kd·t)."""
     model = _model(tmp_path, DERIVED_IC, "ic.net")
     assert list(model.primary_param_names) == ["R0", "kd"]
 
     def solve(p):
-        return differentiable_solve(model, p, (0.0, 2.0), 3, rtol=1e-10, atol=1e-12)
+        return differentiable_solve(
+            model, p, (0.0, 2.0), 3, rtol=1e-10, atol=1e-12, switches=switches
+        )
 
     jac = jax.jacfwd(solve)(_p0(model))
     t = np.array([0.0, 1.0, 2.0])
     np.testing.assert_allclose(np.asarray(jac)[:, 0, 0], 3.0 * np.exp(-0.5 * t), rtol=1e-6)
 
 
-def test_a_time_window_inside_one_step_is_integrated(tmp_path):
+@ON_BOTH
+def test_a_time_window_inside_one_step_is_integrated(tmp_path, switches):
     """#902: the accumulator gets k over [100, 140], A = 40·k = 4 and dA/dk = 40,
     where the bridge gave 0 and 0."""
     model = _model(tmp_path, TIME_WINDOW, "tw.net")
 
     def final_a(p):
-        return differentiable_solve(model, p, (0.0, 240.0), 3, rtol=1e-8, atol=1e-10)[-1, 0]
+        return differentiable_solve(
+            model, p, (0.0, 240.0), 3, rtol=1e-8, atol=1e-10, switches=switches
+        )[-1, 0]
 
     p0 = _p0(model)
     assert float(final_a(p0)) == pytest.approx(4.0, rel=1e-6)
@@ -115,14 +127,20 @@ def test_a_time_window_inside_one_step_is_integrated(tmp_path):
     # jacfwd and the chunked path agree with grad on the same quantity.
     def solve(p, chunk):
         return differentiable_solve(
-            model, p, (0.0, 240.0), 3, rtol=1e-8, atol=1e-10, chunk_size=chunk
+            model, p, (0.0, 240.0), 3, rtol=1e-8, atol=1e-10, chunk_size=chunk, switches=switches
         )
 
     assert float(jax.jacfwd(lambda p: solve(p, 0))(p0)[-1, 0, 0]) == pytest.approx(40.0, rel=1e-6)
+    if switches == "held":  # which does not take a chunked sensitivity run yet
+        with pytest.raises(bngsim.NotSupportedError, match="chunk_size") as refused:
+            solve(p0, 2)
+        assert refused.value.code == "held.not_supported"
+        return
     assert float(jax.jacfwd(lambda p: solve(p, 2))(p0)[-1, 0, 0]) == pytest.approx(40.0, rel=1e-6)
 
 
-def test_a_state_window_inside_one_step_is_integrated(tmp_path):
+@ON_BOTH
+def test_a_state_window_inside_one_step_is_integrated(tmp_path, switches):
     """#902 on #897's model: Y = k·(t2 − t1) with crossing times independent of k,
     so dY/dk = Y/k. The bridge gave 0 and 0."""
     model = _model(tmp_path, STATE_WINDOW, "sw.net")
@@ -133,7 +151,9 @@ def test_a_state_window_inside_one_step_is_integrated(tmp_path):
     assert y_ref == pytest.approx(0.0540116, rel=1e-5)
 
     def final_y(p):
-        return differentiable_solve(model, p, (0.0, 10.0), 3, rtol=1e-10, atol=1e-12)[-1, 1]
+        return differentiable_solve(
+            model, p, (0.0, 10.0), 3, rtol=1e-10, atol=1e-12, switches=switches
+        )[-1, 1]
 
     p0 = _p0(model)
     assert float(final_y(p0)) == pytest.approx(y_ref, rel=1e-8)
@@ -181,7 +201,8 @@ end groups
 """
 
 
-def test_a_counter_clock_switch_matches_its_closed_form(tmp_path):
+@ON_BOTH
+def test_a_counter_clock_switch_matches_its_closed_form(tmp_path, switches):
     """#902's counter-clock case. C = c0 + rc·t crosses sigma at t* = (sigma − c0)/rc
     = 2.5, and X(5) = k·(5 − t*), so dX/d[c0, rc, sigma, k] = [2, 5, −2, 2.5]. The
     clock's own columns need issue #725's term."""
@@ -189,8 +210,40 @@ def test_a_counter_clock_switch_matches_its_closed_form(tmp_path):
     assert list(model.primary_param_names) == ["c0", "rc", "sigma", "k"]
 
     def final_x(p):
-        return differentiable_solve(model, p, (0.0, 5.0), 3, rtol=1e-10, atol=1e-12)[-1, 1]
+        return differentiable_solve(
+            model, p, (0.0, 5.0), 3, rtol=1e-10, atol=1e-12, switches=switches
+        )[-1, 1]
 
     np.testing.assert_allclose(
         np.asarray(jax.grad(final_x)(_p0(model))), [2.0, 5.0, -2.0, 2.5], rtol=1e-6
     )
+
+
+def test_an_engine_the_bridge_does_not_have_is_refused(tmp_path):
+    # Before anything runs, in the words Simulator uses.
+    model = _model(tmp_path, TIME_WINDOW, "tw.net")
+    with pytest.raises(bngsim.UsageError, match="switches must be one of"):
+        differentiable_solve(model, _p0(model), (0.0, 1.0), 2, switches="frozen")
+
+
+def test_the_primal_runs_on_the_engine_asked_for(tmp_path, monkeypatch):
+    # Both engines agree on these models, so what they return does not show which ran.
+    from bngsim import _held_engine
+
+    built = []
+    init = _held_engine.HeldEngine.__init__
+
+    def counted(self, *args, **kwargs):
+        built.append(1)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "__init__", counted)
+    model = _model(tmp_path, TIME_WINDOW, "tw.net")
+    differentiable_solve(model, _p0(model), (0.0, 1.0), 2)
+    assert not built
+    differentiable_solve(model, _p0(model), (0.0, 1.0), 2, switches="held")
+    assert len(built) == 1
+    jax.jacfwd(lambda p: differentiable_solve(model, p, (0.0, 1.0), 2, switches="held"))(
+        _p0(model)
+    )
+    assert len(built) == 2
