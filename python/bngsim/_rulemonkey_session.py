@@ -250,13 +250,11 @@ class RuleMonkeySession:
             int_argument,
             refuse_context_tags,
             refuse_rulemonkey_compartments,
-            refuse_rulemonkey_unbonded_context,
             rulemonkey_clock,
         )
 
         refuse_rulemonkey_compartments(self._xml_path)
         refuse_context_tags(self._xml_path, "rulemonkey")
-        refuse_rulemonkey_unbonded_context(self._xml_path)
         # The functions that read the clock, for which a segment's labels must
         # be the session clock (see simulate). Where the model reads it through
         # its functions alone, the core reads it as time() + __bngsim_t0, set

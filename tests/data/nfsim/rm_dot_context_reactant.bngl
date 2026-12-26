@@ -1,6 +1,7 @@
-# Rules method="rm" is refused (bngsim issue #2290): two reactants, one of
-# them a pattern the rule does not change whose molecules no bond of the
-# pattern joins (F().G()). RuleMonkey 3.14.1 never fires such a rule.
+# Rules of two reactants, one of them a pattern the rule does not change whose
+# molecules no bond of the pattern joins (F().G()).
+# RuleMonkey 3.14.1 through 3.14.3 never fired such a rule, and bngsim refused
+# it on method="rm". RuleMonkey 3.15.0 runs each as BNG2.pl's network does.
 #
 # Each pool: X0 substrates and E0 catalyst complexes F.G.F.G, each rule at k per
 # substrate and catalyst complex, since BioNetGen counts a reactant a rule does

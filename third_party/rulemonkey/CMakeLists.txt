@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(RuleMonkey VERSION 3.14.3 LANGUAGES CXX)
+project(RuleMonkey VERSION 3.15.0 LANGUAGES CXX)
 
 if(CMAKE_VERSION VERSION_LESS 3.21)
     if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -307,6 +307,18 @@ endif()
 # ---------------------------------------------------------------------------
 if(RULEMONKEY_ENABLE_ASAN OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(rulemonkey PRIVATE RULEMONKEY_DELETED_ROW_SELFCHECK)
+endif()
+
+# ---------------------------------------------------------------------------
+# Recount audit (issue #129).  Works every rule's per-molecule rows, totals,
+# samplers and propensity out again from the molecule pool and aborts if a
+# stored value differs: at the end of a run_ssa call, and after every Nth
+# event with RM_RECOUNT_AUDIT_EVERY=N.  O(rules x molecules) an audit,
+# compiled IN for Debug and ASan and OUT of Release, matching the self-checks
+# above.
+# ---------------------------------------------------------------------------
+if(RULEMONKEY_ENABLE_ASAN OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(rulemonkey PRIVATE RULEMONKEY_RECOUNT_AUDIT)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@
 // no simulator.
 //
 // `extract_complex` (engine -> ComplexGraph) is deliberately NOT
-// declared here: AgentPool is TU-local to engine.cpp by design, so the
+// declared here: this header does not depend on AgentPool, so the
 // engine->graph bridge lives with the engine.  See the plan handoff /
 // the step-0 report.
 //
