@@ -91,6 +91,7 @@ from ._switch_table import (
     SwitchTable,
     TableSpec,
     _deciding_if,
+    breaking_knots,
     read_switches,
 )
 
@@ -250,6 +251,43 @@ def _number(x: float) -> Node:
 def _written(text: str) -> Node:
     """A literal as a table function's data writes it (with its sign)."""
     return Neg(Num(text[1:])) if text.startswith("-") else Num(text)
+
+
+def _table_data(
+    node: Node, tables: Mapping[str, TableSpec]
+) -> tuple[Node, list[Node], list[Node], bool]:
+    """What a table read is read at, its knots, its values at them, and whether
+    it is a step table, the numbers as literals."""
+    if isinstance(node, TableFunction):
+        x = node.index if node.index is not None else Time()
+        xs, ys = [_written(t) for t in node.xs], [_written(t) for t in node.ys]
+        return x, xs, ys, (node.method or "linear").lower() == "step"
+    assert isinstance(node, Call)
+    t = tables[node.name]
+    x = Time() if t.index is None else Sym(t.index)
+    xs, ys = [_number(v) for v in t.xs], [_number(v) for v in t.ys]
+    return x, xs, ys, (t.method or "linear").lower() == "step"
+
+
+def table_breaks(node: Node, tables: Mapping[str, TableSpec]) -> tuple[int, ...]:
+    """The knots, by index, that part the pieces of a table read."""
+    if isinstance(node, TableFunction):
+        x, y = [float(v) for v in node.xs], [float(v) for v in node.ys]
+        return breaking_knots(node.method or "linear", x, y)
+    assert isinstance(node, Call)
+    t = tables[node.name]
+    return breaking_knots(t.method or "linear", t.xs, t.ys)
+
+
+def table_piece(node: Node, at: Node, tables: Mapping[str, TableSpec]) -> Node:
+    """The number of the piece a table read is on where its index is ``at``:
+    how many of the knots it breaks at that is at or past."""
+    _, xs, _, _ = _table_data(node, tables)
+    count: Node = _ZERO
+    for i, j in enumerate(table_breaks(node, tables)):
+        passed = Compare(">=", at, xs[j])
+        count = Arith("+", count, passed) if i else passed
+    return If(Compare("==", at, at), count, at)
 
 
 def _is_name(n: Node) -> TypeGuard[Sym | Call]:
@@ -486,33 +524,25 @@ class _Build:
         raise HeldCopyError(f"no held form for a switch on {c}")
 
     def _held_table(self, node: Node, kids: list[Node], b: Node) -> Node:
-        """A table read as its piece numbered ``b``: 0 below the first knot,
-        j + 1 on the j-th interval, n past the last knot, as
+        """A table read as its piece numbered ``b``: how many of the knots it
+        breaks at its index has passed (:func:`table_breaks`), as
         ``TableFunction::evaluate_at`` reads it."""
-        if isinstance(node, TableFunction):
-            x = kids[0] if kids else Time()
-            xs = [_written(t) for t in node.xs]
-            ys = [_written(t) for t in node.ys]
-            step = (node.method or "linear").lower() == "step"
-        else:
-            assert isinstance(node, Call)
-            t = self.tables[node.name]
-            x = Time() if t.index is None else Sym(t.index)
-            xs = [_number(v) for v in t.xs]
-            ys = [_number(v) for v in t.ys]
-            step = (t.method or "linear").lower() == "step"
-        n = len(xs)
+        x, xs, ys, step = _table_data(node, self.tables)
+        if isinstance(node, TableFunction) and kids:
+            x = kids[0]
+        breaks = table_breaks(node, self.tables)
         pieces: list[Node] = [ys[0]]
-        for j in range(n - 1):
+        for j, k in zip(breaks, breaks[1:], strict=False):
             if step:
                 pieces.append(ys[j])
             else:
-                frac = Arith("/", Arith("-", x, xs[j]), Arith("-", xs[j + 1], xs[j]))
-                pieces.append(Arith("+", ys[j], Arith("*", frac, Arith("-", ys[j + 1], ys[j]))))
-        pieces.append(ys[n - 1])
+                frac = Arith("/", Arith("-", x, xs[j]), Arith("-", xs[k], xs[j]))
+                pieces.append(Arith("+", ys[j], Arith("*", frac, Arith("-", ys[k], ys[j]))))
+        if breaks:
+            pieces.append(ys[-1])
         # Highest first, so a b that is not a number falls through to itself.
         out: Node = _iff(Compare("<", b, Num("0.5")), pieces[0], b)
-        for j in range(1, n + 1):
+        for j in range(1, len(pieces)):
             out = _iff(Compare(">=", b, Num(f"{j - 0.5}")), pieces[j], out)
         return out
 
@@ -929,18 +959,7 @@ def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
         two_v = Arith("*", Num("2"), v)
         return to_exprtk(If(Compare("<=", two_v, Arith("+", hi, lo)), _ONE, _ZERO))
     if c == "table":
-        if isinstance(node, TableFunction):
-            x = node.index if node.index is not None else Time()
-            xs = [_written(t) for t in node.xs]
-        else:
-            assert isinstance(node, Call)
-            t = tables[node.name]
-            x = Time() if t.index is None else Sym(t.index)
-            xs = [_number(v) for v in t.xs]
-        count: Node = Compare(">", x, xs[0])
-        for knot in xs[1:]:
-            count = Arith("+", count, Compare(">=", x, knot))
-        return to_exprtk(If(Compare("==", x, x), count, x))
+        return to_exprtk(table_piece(node, _table_data(node, tables)[0], tables))
     raise HeldCopyError(f"no probe for a switch on {c}")
 
 
@@ -1229,9 +1248,11 @@ def _read_by_rates(text: ModelText, bodies: Mapping[str, str]) -> set[str]:
     return read
 
 
-def held_model(model) -> HeldModel:
+def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     """The held copy of a loaded :class:`bngsim.Model`. Raises
-    :class:`HeldCopyError` where a D8 branch cannot be put on its surface."""
+    :class:`HeldCopyError` where a D8 branch cannot be put on its surface.
+    The switches numbered in ``as_written`` get no slot: the copy reads them as
+    the model does."""
     core = model._core
     text = ModelText.of(model)
     table = read_switches(text)
@@ -1253,7 +1274,7 @@ def held_model(model) -> HeldModel:
         tables=tables,
     )
 
-    held_switches = [s for s in table if s.where in _HELD_WHERE]
+    held_switches = [s for s in table if s.where in _HELD_WHERE and s.id not in as_written]
     by_owner: dict[str, list[Switch]] = {}
     for s in held_switches:
         by_owner.setdefault(s.owner, []).append(s)

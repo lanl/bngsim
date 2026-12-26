@@ -57,6 +57,7 @@ from bngsim._switch_table import (
     Switch,
     SwitchTable,
     TableSpec,
+    breaking_knots,
     read_switches,
 )
 
@@ -107,8 +108,6 @@ _STEP_FUNCTIONS = ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
 # Smooth-pulse reach factors (issue #1286): exp(-6^2) ~ 2.3e-16, 4*exp(-2*19) ~ 1.2e-16.
 _REACH_EXP = 6.0
 _REACH_HYPERBOLIC = 19.0
-# Table linearity tolerance in ulps (matches `_switch_sensitivity._TABLE_STRAIGHT_ULPS`).
-_TABLE_STRAIGHT_ULPS = 16.0
 
 _ZERO = Num("0")
 _ONE = Num("1")
@@ -2266,7 +2265,7 @@ def _step_residuals(cond: Node, var: str) -> list[tuple[Node, str]]:
     stack = [cond]
     while stack:
         n = stack.pop()
-        if isinstance(n, Logic) or (isinstance(n, Func) and n.name in ("not", "mand", "mor")):
+        if isinstance(n, Logic) or (isinstance(n, Func) and n.name in _LOGICAL_FUNCS):
             stack.extend(n.children)
         elif not _contains_sym(n, var):
             continue
@@ -2322,11 +2321,46 @@ def _jump_flips(holds: str, then: Node, otherwise: Node) -> Node:
     )
 
 
+_LOGICAL_FUNCS = ("not", "mand", "mor")
+_TRUTH_FUNCS = (*_LOGICAL_FUNCS, "equal", "not_equal", "inrange")
+
+
+def _numbers_of_conditions(root: Node, var: str) -> Node:
+    """``root`` with each condition on ``var`` that it reads as a number written as an ``if``
+    of 1 and 0, which has pieces to split: ``(t > 2)*(t < 5)`` as ``if(t > 2, 1, 0)*...``."""
+
+    def number(n: Node) -> Node:
+        truth = isinstance(n, (Compare, Logic)) or (isinstance(n, Func) and n.name in _TRUTH_FUNCS)
+        return If(n, _ONE, _ZERO) if truth and _contains_sym(n, var) else n
+
+    def combine(n: Node, kids: list[Node]) -> Node:
+        if not kids or isinstance(n, Logic) or (isinstance(n, Func) and n.name in _LOGICAL_FUNCS):
+            return _rebuild(n, kids) if kids else n
+        if isinstance(n, If):
+            return If(kids[0], number(kids[1]), number(kids[2]))
+        return _rebuild(n, [number(k) for k in kids])
+
+    return number(cast(Node, fold(root, combine)))
+
+
+def _with_condition(root: Node, cond: Node, holds: bool) -> Node:
+    """``root`` with every ``if`` on ``cond`` replaced by the value it takes where ``cond``
+    ``holds``, or where it does not."""
+
+    def combine(n: Node, kids: list[Node]) -> Node:
+        if isinstance(n, If) and n.cond == cond:
+            return kids[1] if holds else kids[2]
+        return _rebuild(n, kids) if kids else n
+
+    return cast(Node, fold(root, combine))
+
+
 def _split_branches(
     node: Node, var: str, max_branches: int = _MAX_BRANCHES
 ) -> list[tuple[Node, Node | None]]:
     """Split ``if``/``abs``/``max``/``min``/``clamp`` that depend on ``var``
-    into ``[(branch_expr, branch_guard_in_var), ...]``.
+    into ``[(branch_expr, branch_guard_in_var), ...]``. Every ``if`` on one condition is
+    split together, as two functions that read one schedule of times do.
 
     If splitting would exceed ``max_branches``, returns ``[(node, None)]``
     unsplit, which still holds a split site: the caller makes such a residual
@@ -2342,8 +2376,13 @@ def _split_branches(
                 next_branches.append((expr, guard))
                 continue
             changed = True
-            for val, cond in _pieces(site):
-                next_branches.append((_replace_node(expr, site, val), _and(guard, cond)))
+            for i, (val, cond) in enumerate(_pieces(site)):
+                piece = (
+                    _with_condition(expr, site.cond, holds=i == 0)
+                    if isinstance(site, If)
+                    else _replace_node(expr, site, val)
+                )
+                next_branches.append((piece, _and(guard, cond)))
             if len(next_branches) > max_branches:
                 return [(node, None)]
         branches = next_branches
@@ -4104,7 +4143,7 @@ def _schedule_zero_expr(
     label: str = "",
 ) -> SwitchSchedule:
     """Build a :class:`SwitchSchedule` for a zero-surface equation ``expr_in_var = 0``."""
-    expanded = _expand_mod_for_solve(expr_in_var)
+    expanded = _numbers_of_conditions(_expand_mod_for_solve(expr_in_var), _T_VAR)
     # Unwrap trivial `abs(u) - 0` / `-abs(u)` BEFORE branch splitting so `abs(u) > 0`
     # is recognized as a touch (`touch=True`) rather than a sign-changing crossing.
     eff_holds = holds
@@ -4236,33 +4275,10 @@ def _schedule_zero_expr(
 def _active_table_knots(
     spec: TableSpec | None, fallback_knots: tuple[float, ...]
 ) -> tuple[float, ...]:
-    """Knots where a table function actually breaks (matches ``table_function_breaks``)."""
+    """The knots a table breaks at (:func:`breaking_knots`)."""
     if spec is None or not spec.ys or len(spec.xs) != len(spec.ys) or len(spec.xs) < 2:
         return fallback_knots
-    xs, ys = spec.xs, spec.ys
-    y_max = max(abs(y) for y in ys)
-    eps = _TABLE_STRAIGHT_ULPS * math.ulp(y_max) if y_max > 0.0 else 0.0
-    if spec.method == "step":
-        # Step table holds ys[0] for x < xs[1]; jumps at xs[j] (j >= 1) where ys[j] != ys[j-1].
-        return tuple(xs[j] for j in range(1, len(xs)) if abs(ys[j] - ys[j - 1]) > eps)
-    # Linear table: flat (slope 0) outside [xs[0], xs[-1]].
-    widths = [xs[j + 1] - xs[j] for j in range(len(xs) - 1)]
-    slopes = (
-        [0.0]
-        + [
-            (ys[j + 1] - ys[j]) / widths[j] if widths[j] != 0.0 else 0.0
-            for j in range(len(widths))
-        ]
-        + [0.0]
-    )
-    out: list[float] = []
-    for j in range(len(xs)):
-        left_w = widths[0] if j == 0 else widths[j - 1]
-        right_w = widths[-1] if j == len(xs) - 1 else widths[j]
-        reach = min(left_w, right_w)
-        if abs((slopes[j + 1] - slopes[j]) * reach) > eps:
-            out.append(xs[j])
-    return tuple(out)
+    return tuple(spec.xs[j] for j in breaking_knots(spec.method, spec.xs, spec.ys))
 
 
 def _schedule_step_surfaces(
@@ -4586,7 +4602,7 @@ def _schedule_table_switch(
             form="constant",
         )
 
-    # Identify the table spec to filter out non-breaking knots (matching table_function_breaks).
+    # Only the knots the table breaks at.
     spec: TableSpec | None = None
     if isinstance(sw.node, Call) and sw.node.name.startswith("tfun_"):
         spec = ctx.table_specs.get(sw.node.name[5:])

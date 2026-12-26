@@ -48,11 +48,9 @@ double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale) {
         return roundn_scale != 1.0 ? k / roundn_scale : k;
     }
     case HeldSurfaceKind::Knots: {
-        if (sl.knots.empty())
-            return 0.0;
-        int count = u > sl.knots[0] ? 1 : 0;
-        for (std::size_t j = 1; j < sl.knots.size(); ++j)
-            if (u >= sl.knots[j])
+        int count = 0;
+        for (const double kv : sl.knots)
+            if (u >= kv)
                 ++count;
         return static_cast<double>(count);
     }

@@ -96,7 +96,7 @@ import hashlib
 import itertools
 import math
 import operator
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial, reduce
 from types import MappingProxyType
@@ -214,6 +214,51 @@ class TableSpec:
     method: str
     xs: tuple[float, ...]
     ys: tuple[float, ...] = ()
+
+
+#: How far, in ulps of a table's largest value, a table may turn or jump at a
+#: knot, or leave the line through two others, and still be straight there.
+_TABLE_STRAIGHT_ULPS = 16.0
+
+
+def breaking_knots(method: str, xs: Sequence[float], ys: Sequence[float]) -> tuple[int, ...]:
+    """The knots a table breaks at, by index: where a ``linear`` table bends, or
+    a ``step`` table jumps (never its first knot, below which it holds the same
+    value). Between two of them the table is one line, or one value; before the
+    first and after the last it is its first and its last value.
+
+    The run stops where a table on the time or a clock passes one of these and
+    nowhere else (:mod:`._crossing_schedule`), and the held copy numbers the
+    table's pieces by them (:mod:`._held`, :mod:`._held_roots`)."""
+    n = len(xs)
+    step = method.lower() == "step"
+    every = range(1 if step else 0, n)
+    if not all(map(math.isfinite, (*xs, *ys))):
+        return tuple(every)
+    eps = _TABLE_STRAIGHT_ULPS * math.ulp(max(map(abs, ys)))
+    if step:
+        found = [j for j in every if abs(ys[j] - ys[j - 1]) > eps]
+    else:
+        width = [xs[j + 1] - xs[j] for j in range(n - 1)]
+        # Flat outside the table, so that it may bend at its ends too.
+        slope = [0.0, *((ys[j + 1] - ys[j]) / width[j] for j in range(n - 1)), 0.0]
+        beside = [width[0], *width, width[-1]]
+        found = [
+            j
+            for j in every
+            if abs((slope[j + 1] - slope[j]) * min(beside[j], beside[j + 1])) > eps
+        ]
+    # Turns that are each within rounding add up along a stretch of many knots.
+    # Where they do, the stretch breaks at every knot of it.
+    out = set(found)
+    ends = [0, *found, n - 1]
+    for i, (a, b) in enumerate(zip(ends, ends[1:], strict=False)):
+        level = step or i in (0, len(found))
+        turn = 0.0 if level or a == b else (ys[b] - ys[a]) / (xs[b] - xs[a])
+        inside = range(a, b if step and b in out else b + 1)
+        if any(abs(ys[a] + turn * (xs[k] - xs[a]) - ys[k]) > eps for k in inside):
+            out.update(k for k in range(a, b + 1) if k in every)
+    return tuple(sorted(out))
 
 
 @dataclass(frozen=True)
