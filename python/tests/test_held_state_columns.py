@@ -1731,6 +1731,49 @@ def test_a_power_opening_at_a_counter_of_another_rate_matches_the_closed_form_20
     np.testing.assert_allclose(np.asarray(res.sensitivities_ic)[-1, w, 0], -exact, rtol=2e-5)
 
 
+@pytest.mark.parametrize("p", [0.1, 0.5, 0.8])
+@pytest.mark.parametrize("after", [1e-9, 1e-7, 1e-6, 5e-6])
+def test_a_run_cut_short_just_past_an_opening_2059(p, after):
+    """The counter's model, where a row, the run's end, or an event falls just after the
+    crossing, inside the short window the columns are taken past the opening over. dW/dth is
+    -(C - th)^p/r at each. At p = 0.1 a row 1e-7 after the crossing had 4% of its value, and
+    a run that ended there left the next one, which carries its columns, 16% off."""
+    th, c0, rate, end = 1.0, 0.1, 2.0, 5.0
+    t_star = (th - c0) / rate
+    text = (
+        f"species C, W, Q; C = {c0}; W = 0; Q = 0; th = {th}; r = {rate}; p = {p}\n"
+        "J1: -> C; r\n"
+        "J2: -> W; piecewise((C - th)^p, C >= th, 0)\n"
+    )
+    how = {"rtol": 1e-8, "atol": 1e-10, "timeout": 60}
+
+    def exact(t):
+        return -((c0 + rate * np.asarray(t) - th) ** p) / rate
+
+    def column(res):
+        w = list(res.species_names).index("W")
+        return np.asarray(res.sensitivities)[1:, w, 0]
+
+    def sim(extra=""):
+        model = bngsim.Model.from_antimony_string(text + extra)
+        return _sim(model, sensitivity_params=["th"])
+
+    cut = t_star + after
+    near = {"rtol": 2e-5, "atol": 1e-9}
+    rows = [0.0, cut, end]
+    np.testing.assert_allclose(
+        column(sim().run(sample_times=rows, **how)), exact(rows[1:]), **near
+    )
+    carried = sim()
+    carried.run(sample_times=[0.0, cut], **how)
+    res = carried.run(sample_times=[cut, 1.0, end], carry_sensitivities=True, **how)
+    np.testing.assert_allclose(column(res), exact([1.0, end]), **near)
+    event = sim(f"E1: at (time >= {cut!r}): Q = 1\n")
+    np.testing.assert_allclose(
+        column(event.run(sample_times=[0.0, end], **how)), exact([end]), **near
+    )
+
+
 def test_a_later_failure_is_not_blamed_on_the_column_start_2377():
     """X crosses Xth = 4 at t = 4 and its column starts from inside the branch;
     Z = 0.1 / (1 - 0.1 t) blows up at t = 10. The run fails there, as the live

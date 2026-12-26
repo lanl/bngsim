@@ -48,6 +48,7 @@ const double *CvodeSimulator::Impl::CvodesIntegrator::sensitivities() {
 // happen outside a step.
 bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, double *f,
                                                    const double *s, double *fs) {
+    check_budget();
     if (columns_)
         impl_.restore_nominal_params(columns_->sens());
     if (roots_ != nullptr && roots_->sliding())
@@ -173,7 +174,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::restart(double t, const double *x, 
     restart_limit_.active = false;
     solver_.data.nonfinite_witness = {};
     if (columns_) {
-        start_.restarted(t, y);
+        start_.restarted(t, y, s);
         columns_->hand_over(t, y, s);
     }
     begin_at(t);

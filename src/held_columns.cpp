@@ -284,6 +284,9 @@ bool HeldColumnStart::open(double t, const double *x, const Integrator::ColumnsO
     limit_.cols_end = opening.at_end;
     limit_.cols_x_end = opening.x_end;
     limit_.cols_s_end = opening.s_end;
+    limit_.cols_s_start = opening.s_start;
+    limit_.cols_powers = opening.powers;
+    limit_.cols_past = opening.past;
     limit_.cols_refusal = std::move(refusal);
     limit_.cols_steps = 0;
     return true;
@@ -324,9 +327,13 @@ bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &s
     return true;
 }
 
-void HeldColumnStart::restarted(double t, const double *x) {
-    if ((limit_.cols_active || limit_.cols_window > 0.0 || limit_.cols_refusal) &&
-        (limit_.cols_t != t || !std::equal(x, x + n_, limit_.cols_x.begin())))
+void HeldColumnStart::restarted(double t, const double *x, const double *s) {
+    if (!limit_.cols_active && !(limit_.cols_window > 0.0) && !limit_.cols_refusal)
+        return;
+    const auto &from = limit_.cols_s_start;
+    const bool other_columns =
+        limit_.cols_window > 0.0 && s != nullptr && !std::equal(from.begin(), from.end(), s);
+    if (limit_.cols_t != t || !std::equal(x, x + n_, limit_.cols_x.begin()) || other_columns)
         drop();
 }
 
@@ -405,6 +412,20 @@ namespace {
 
 } // namespace
 
+// What CVODES has of the columns at `t`, inside the window of an opening, as they are there
+// (HeldRestartLimit::read_column). One in a frame does not go along the opening's line.
+void CvodeSimulator::Impl::HeldColumns::past_an_opening(double t) {
+    const HeldRestartLimit *limit = solver_.data.held_restart_limit;
+    if (limit == nullptr || !(limit->cols_window > 0.0))
+        return;
+    const ComovingFrames &frames = sens_.comoving;
+    for (int c = 0; c < nc_; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        if (!frames.enabled || uc >= frames.plist.size() || frames.plist[uc] < 0)
+            limit->read_column(t, n_, c, N_VGetArrayPointer(sens_.yS[c]));
+    }
+}
+
 // Read from CVODES' interpolant as run() reads a row's. CVODES' own array is left holding
 // them, as run() leaves it, for the error floor's refresh and the carried seed.
 const double *CvodeSimulator::Impl::HeldColumns::read(double t, const double *x) {
@@ -413,6 +434,7 @@ const double *CvodeSimulator::Impl::HeldColumns::read(double t, const double *x)
     const int flag = CVodeGetSensDky(solver_.mem, t, 0, sens_.yS.arr);
     if (flag != CV_SUCCESS)
         refuse_unread_columns(t, flag);
+    past_an_opening(t);
     from_cvodes(cols_);
     if (frames_.any()) {
         f_at(t, x, f_scratch_);
@@ -431,6 +453,7 @@ void CvodeSimulator::Impl::HeldColumns::read_on_step(double t, const double *x,
     }
     if (flag != CV_SUCCESS)
         refuse_unread_columns(t, flag);
+    past_an_opening(t);
     from_cvodes(out);
     if (frames_.any()) {
         f_at(t, x, f_scratch_);

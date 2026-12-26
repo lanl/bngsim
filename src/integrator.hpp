@@ -177,6 +177,12 @@ class Integrator {
         // them, and the power it goes on with is of the distance the state has gone.
         std::vector<double> x_end;
         std::vector<double> s_end;
+        // For a time inside the window, where the straight line has another part of the
+        // integral than the power has: the columns at `t`, each marked entry's exponent
+        // plus 1, and how long before `t` the state was on the surface.
+        std::vector<double> s_start;
+        std::vector<double> powers;
+        double past = 0.0;
     };
     virtual bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
                                      std::exception_ptr refusal) {

@@ -121,8 +121,9 @@ class HeldColumnStart {
     // There, the state and the columns the opening has.
     void go_on_from_the_end(double *x, std::vector<double> &s) const;
     // A restart at (t, x): a start set for that point stays for it (issue #2377), and so
-    // does a watch on one (issue #2407). Any other is dropped.
-    void restarted(double t, const double *x);
+    // does a watch on one (issue #2407). Any other is dropped, and so is an opening worked out
+    // from other columns than `s`.
+    void restarted(double t, const double *x, const double *s);
 
     // Columns that CVODES fails on, or moves only by steps too small to move its clock, on
     // its way from such a start are not resolved at the tolerance. The run is refused as
@@ -225,6 +226,7 @@ class CvodeSimulator::Impl::HeldColumns {
     void f_at(double t, const double *x, std::vector<double> &f);
     void to_cvodes();
     void from_cvodes(std::vector<double> &out);
+    void past_an_opening(double t);
 
     Impl &impl_;
     const HeldSolver solver_;

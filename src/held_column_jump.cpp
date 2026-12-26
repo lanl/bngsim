@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -214,6 +215,7 @@ struct Power {
     double p = 1.0;            // the least exponent among the entries, plus 1
     std::vector<double> b;     // each entry's power there
     std::vector<double> still; // and the rest of it
+    std::vector<double> of;    // each entry's own exponent, plus 1
     // How long before the restart the state was on the surface. A restart that lands
     // past it has that much less of the integral ahead: what is behind is in the
     // columns' jump, which reads the flows where the restart is.
@@ -265,10 +267,16 @@ class Powers {
     bool at(std::size_t j, Power &out) const {
         if (!(worst(j) < kRepeats))
             return false;
-        out = Power{reads_[j].w, 1.0, std::vector<double>(on.size()), reads_[j].fs, 0.0};
+        out = Power{reads_[j].w,
+                    1.0,
+                    std::vector<double>(on.size()),
+                    reads_[j].fs,
+                    std::vector<double>(on.size(), 1.0),
+                    0.0};
         for (std::size_t k = 0; k < on.size(); ++k)
             if (grows_[k])
-                out.p = std::min(out.p, 1.0 - std::log2(std::max(ratio(best_, k), 1.0)));
+                out.of[k] = 1.0 - std::log2(std::max(ratio(best_, k), 1.0));
+        out.p = std::min(out.p, *std::min_element(out.of.begin(), out.of.end()));
         if (!(out.p < 1.0) || !(out.p > 0.0))
             return false;
         for (std::size_t k = 0; k < on.size(); ++k) {
@@ -513,61 +521,86 @@ class Window {
     double q_end_;
 };
 
-// The columns' first window past the surface. Two marches are made over each, with the
-// powers read at two distances from the surface and the second in twice the steps: the
-// longest over which they agree to a tenth of `agree`, or else the one where they
-// agree best: the longer it is, the less is left of the power for the solver after it.
-// False where none agrees to `agree` of what the columns move by.
-bool open_window(Integrator &integ, double t, const double *x, const std::vector<double> &f,
-                 const double *s, const Powers &powers, double agree,
-                 Integrator::ColumnsOpening &out) {
-    static constexpr int kSteps = 32;
+// How far apart the marches of `fine` and of the others are, for the worst of the entries
+// `on`, as a part of what the entry moves by from `s`.
+double apart(const std::vector<char> &on, const double *s, const std::vector<double> &fine,
+             std::initializer_list<const std::vector<double> *> others) {
+    double off = 0.0;
+    for (std::size_t k = 0; k < on.size(); ++k) {
+        if (!on[k] || fine[k] == s[k])
+            continue;
+        for (const std::vector<double> *other : others)
+            off = std::max(off, std::fabs(fine[k] - (*other)[k]) / std::fabs(fine[k] - s[k]));
+    }
+    return off;
+}
+
+// A window of `q_end` past the surface. Two marches are made over it, with the powers read at
+// two distances from the surface and the second in twice the steps, and a third with its
+// reads between, so that two that agree by chance are not taken. Taken in `out` where they
+// agree better than `best`, which is then how well they do.
+void try_window(Integrator &integ, double t, const double *x, const std::vector<double> &f,
+                const double *s, const Powers &powers, double q_end, int steps, double enough,
+                double &best, Integrator::ColumnsOpening &out) {
     static constexpr std::size_t kApart = 4;
-    const double enough = 0.1 * agree;
-    double best = agree;
     Power far_read;
     Power near_read;
-    for (double q_end = powers.longest; best > enough; q_end /= 64.0) {
-        std::vector<double> before;
-        for (std::size_t j = powers.size(); j-- > 2 && best > enough;) {
-            if (j + kApart >= powers.size() || !powers.at(j, far_read) ||
-                !powers.at(j + kApart, near_read) || !(q_end > 4.0 * far_read.w)) {
-                before.clear();
-                continue;
-            }
-            Window coarse(integ, t, x, f, far_read, q_end);
-            Window fine(integ, t, x, f, near_read, q_end);
-            std::vector<double> at_end;
-            if (!(fine.length() > 0.0) || !coarse.run(kSteps, s) || !fine.run(2 * kSteps, s) ||
-                !fine.end(at_end) || !all_finite(at_end)) {
-                before.clear();
-                continue;
-            }
-            // The march before, with its reads twice as near, is asked too, so that two
-            // that agree by chance are not taken.
-            const bool asked = !before.empty();
-            double off = 0.0; // of what the entry moves by, the worst of them
-            for (std::size_t k = 0; k < powers.on.size(); ++k) {
-                if (!powers.on[k] || fine.s[k] == s[k])
-                    continue;
-                double apart = std::fabs(fine.s[k] - coarse.s[k]);
-                if (asked)
-                    apart = std::max(apart, std::fabs(fine.s[k] - before[k]));
-                off = std::max(off, apart / std::fabs(fine.s[k] - s[k]));
-            }
-            before = fine.s;
-            if (!asked || !(off < best))
-                continue;
+    std::vector<double> before;
+    double last = std::numeric_limits<double>::infinity();
+    // From the read furthest from the surface: the march has the least way to go from there,
+    // and from each one nearer more, in as many steps.
+    for (std::size_t j = 2; j + kApart < powers.size() && best > enough; ++j) {
+        if (!powers.at(j, far_read) || !powers.at(j + kApart, near_read) ||
+            !(q_end > 4.0 * far_read.w)) {
+            before.clear();
+            continue;
+        }
+        Window fine(integ, t, x, f, near_read, q_end);
+        std::vector<double> at_end;
+        if (!(fine.length() > 0.0) || !fine.run(2 * steps, s) || !fine.end(at_end) ||
+            !all_finite(at_end)) {
+            before.clear();
+            continue;
+        }
+        const std::vector<double> was = std::exchange(before, fine.s);
+        Window coarse(integ, t, x, f, far_read, q_end);
+        if (was.empty() || !coarse.run(steps, s))
+            continue;
+        const double off = apart(powers.on, s, fine.s, {&coarse.s, &was});
+        if (off < best) {
             best = off;
             out.window = fine.length();
             out.on = powers.on;
             out.at_end = std::move(at_end);
             out.at_start = out.at_end;
-            out.x_end = fine.x;
-            out.s_end = fine.s;
             for (std::size_t k = 0; k < powers.on.size(); ++k)
                 out.at_start[k] = 2.0 * (fine.s[k] - s[k]) / out.window - out.at_end[k];
+            out.x_end = fine.x;
+            out.s_end = fine.s;
+            out.s_start.assign(s, s + powers.on.size());
+            out.powers = near_read.of;
+            out.past = near_read.past;
+        } else if (off > 2.0 * last) {
+            return;
         }
+        last = off;
+    }
+}
+
+// The columns' first window past the surface: the longest over which the marches agree to a
+// tenth of `agree`, or else the one where they agree best. The longer it is, the less is
+// left of the power for the solver after it. False where none agrees to `agree` of what the
+// columns move by.
+bool open_window(Integrator &integ, double t, const double *x, const std::vector<double> &f,
+                 const double *s, const Powers &powers, double agree,
+                 Integrator::ColumnsOpening &out) {
+    static constexpr int kSteps = 32;
+    const double enough = 0.1 * agree;
+    double best = agree;
+    for (double q_end = powers.longest; best > enough; q_end /= 64.0) {
+        // Half the steps do at most tolerances.
+        for (int steps = kSteps / 2; steps <= kSteps && best > enough; steps *= 2)
+            try_window(integ, t, x, f, s, powers, q_end, steps, enough, best, out);
         if (!(q_end > 256.0 * powers.nearest()))
             break;
     }
