@@ -109,11 +109,21 @@ class HeldColumnStart {
 
     bool set(double t, const double *x, const double *s, const double *fs,
              std::exception_ptr refusal);
+    bool open(double t, const double *x, const Integrator::ColumnsOpening &opening,
+              std::exception_ptr refusal);
     bool watch(double t, const double *x, const std::vector<int> &species,
                std::exception_ptr refusal);
+    // Where the opening's straight line ends; NaN with none.
+    double opening_end() const {
+        return limit_.cols_window > 0.0 ? limit_.cols_t + limit_.cols_window
+                                        : std::numeric_limits<double>::quiet_NaN();
+    }
+    // There, the state and the columns the opening has.
+    void go_on_from_the_end(double *x, std::vector<double> &s) const;
     // A restart at (t, x): a start set for that point stays for it (issue #2377), and so
-    // does a watch on one (issue #2407). Any other is dropped.
-    void restarted(double t, const double *x);
+    // does a watch on one (issue #2407). Any other is dropped, and so is an opening worked out
+    // from other columns than `s`.
+    void restarted(double t, const double *x, const double *s);
 
     // Columns that CVODES fails on, or moves only by steps too small to move its clock, on
     // its way from such a start are not resolved at the tolerance. The run is refused as
@@ -133,9 +143,12 @@ class HeldColumnStart {
   private:
     static constexpr long kColumnStartSteps = 10000;
 
-    // The right-hand side reads the start only where this restart limit is wired in, with
-    // switch roots; elsewhere D8 refuses the run as before.
+    // The right-hand side reads the start only where this restart limit is wired in, as it
+    // is in every held run; elsewhere D8 refuses the run at the surface.
     bool wired() const { return data_.held_restart_limit == &limit_; }
+
+    // The start set, if any, is no longer read.
+    void drop();
 
     HeldRestartLimit &limit_;
     const CvodeUserData &data_;
@@ -194,6 +207,7 @@ class CvodeSimulator::Impl::HeldColumns {
     // as a restart at (t, x) would integrate them: a column that enters a frame there,
     // V = S + c·f, by the comoving right-hand side. `f` is the flow there.
     bool flows(double t, const double *x, double *f, const double *s, double *fs);
+    std::vector<char> in_frames(double t) const;
 
     // The rungs of the error floor's ladder. Whether they are taken from `t` on:
     bool ladder_open(double t) const { return !(t < last_moving_instant_); }
@@ -213,6 +227,7 @@ class CvodeSimulator::Impl::HeldColumns {
     void f_at(double t, const double *x, std::vector<double> &f);
     void to_cvodes();
     void from_cvodes(std::vector<double> &out);
+    void past_an_opening(double t);
 
     Impl &impl_;
     const HeldSolver solver_;

@@ -80,7 +80,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
                                                        last_instant_a_column_moves(plan));
     integ_.emplace(impl, solver, budget, t_start, t_out.back(), roots, &branches_,
                    std::move(cvodes_columns));
-    put_roots_in_cvodes(sens != nullptr);
+    put_roots_in_cvodes();
 }
 
 // Where the run goes on from one that slid along a surface, it does so too, until the start has
@@ -92,12 +92,9 @@ void CvodeSimulator::Impl::HeldRunParts::go_on_sliding(NetworkModel &model, doub
         set_held_branches(model, branches_, as_written);
 }
 
-void CvodeSimulator::Impl::HeldRunParts::put_roots_in_cvodes(bool columns) {
+void CvodeSimulator::Impl::HeldRunParts::put_roots_in_cvodes() {
     const bool any = roots_.has_value() && roots_->n_cvode_roots > 0;
-    // With columns and no root, the right-hand side does not read the restart's limit
-    // (HeldColumnStart::wired): D8 refuses the run.
-    if (any || !columns)
-        solver_.data.held_restart_limit = integ_->restart_limit_ptr();
+    solver_.data.held_restart_limit = integ_->restart_limit_ptr();
     if (!any)
         return;
     solver_.data.held_roots = &*roots_;

@@ -69,6 +69,17 @@ class Jump {
 void columns_inside(Integrator &integ, Host &host, double t, const double *x,
                     const std::vector<double> &f, const double *s, std::vector<double> &fs);
 
+// Issue #2059: at a restart (t, x) on or just past a surface where an entry of
+// the columns' right-hand side grows without bound and its integral does not,
+// as a power of the time since with an exponent between -1 and 0, hands the
+// integrator the straight line with that integral for the first moments past
+// it, and writes its value at `t` in `fs`. d/dXth of (X - Xth)^p does, for p
+// under 1. Leaves `fs` as it is where no entry grows so. False where one does
+// and its integral cannot be told to the run's tolerance: `fs` is then infinite
+// there, as it is on the surface, for D8 to refuse.
+bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
+                     const std::vector<double> &f, const double *s, std::vector<double> &fs);
+
 // Issue #2407: a state crossing can restart a few ulps past its surface
 // rather than on it (an event earlier in the run moves the steps, and X -
 // Xth lands at 2 ulps). Where the columns' right-hand side is not finite on

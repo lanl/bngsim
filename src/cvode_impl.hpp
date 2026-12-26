@@ -1018,6 +1018,61 @@ struct HeldRestartLimit {
     std::exception_ptr cols_refusal;
     long cols_steps = 0;
     std::vector<int> cols_species;
+    // Issue #2059: with a window, the entries `cols_on` marks go from
+    // `cols_fs` at cols_t to `cols_end` at its end, whatever the state and the
+    // columns are (Integrator::set_columns_opening).
+    double cols_window = 0.0;
+    std::vector<char> cols_on;
+    std::vector<double> cols_end;
+    std::vector<double> cols_x_end;
+    std::vector<double> cols_s_end;
+    std::vector<double> cols_s_start;
+    std::vector<double> cols_powers;
+    double cols_past = 0.0;
+
+    // Writes those entries of column `iS` at `t_eval`, inside the window.
+    void open_column(double t_eval, int n, int iS, double *ySdot) const {
+        if (!(cols_window > 0.0) || iS < 0 || t_eval < cols_t || t_eval >= cols_t + cols_window)
+            return;
+        const auto un = static_cast<std::size_t>(n);
+        const std::size_t off = static_cast<std::size_t>(iS) * un;
+        if (off + un > cols_on.size())
+            return;
+        const double part = (t_eval - cols_t) / cols_window;
+        for (std::size_t i = 0; i < un; ++i)
+            if (cols_on[off + i])
+                ySdot[i] = cols_fs[off + i] + part * (cols_end[off + i] - cols_fs[off + i]);
+    }
+
+    // Inside the window the line has another part of its integral behind it than the power
+    // it stands for, and the two are one at its end alone. Moves column `iS`, as CVODES has
+    // it at `t_read`, by the difference, for a row, an event or a run's end there.
+    void read_column(double t_read, int n, int iS, double *yS) const {
+        const double q = t_read - cols_t;
+        if (!(cols_window > 0.0) || !(q > 0.0) || !(q < cols_window))
+            return;
+        const auto un = static_cast<std::size_t>(n);
+        const std::size_t off = static_cast<std::size_t>(iS) * un;
+        for (std::size_t i = 0; i < un && off + un <= cols_on.size(); ++i)
+            if (cols_on[off + i])
+                yS[i] += off_the_line(off + i, q);
+    }
+
+    // The power a·((q + past)^p - past^p) + b·q that moves entry `k` over the window as the
+    // columns do, and ends at their rate there, less the line, a time `q` into it.
+    double off_the_line(std::size_t k, double q) const {
+        const double w = cols_window;
+        const double p = cols_powers[k];
+        const double at_past = std::pow(cols_past, p);
+        const double rate = p * std::pow(w + cols_past, p - 1.0);
+        const double bend = std::pow(w + cols_past, p) - at_past - rate * w;
+        if (!(p < 1.0) || !(bend > 0.0))
+            return 0.0;
+        const double a = (cols_s_end[k] - cols_s_start[k] - cols_end[k] * w) / bend;
+        const double b = cols_end[k] - a * rate;
+        const double line = q * (cols_fs[k] + 0.5 * (q / w) * (cols_end[k] - cols_fs[k]));
+        return a * (std::pow(q + cols_past, p) - at_past) + b * q - line;
+    }
 
     // Column `iS`'s start where CVODES evaluates it at (cols_t, cols_x) with
     // that column as cols_s has it, to the bit; null anywhere else.

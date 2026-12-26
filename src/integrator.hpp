@@ -68,6 +68,9 @@ class Integrator {
     // The number of forward-sensitivity columns: 0 in a plain run.
     virtual int columns() const = 0;
 
+    // The relative tolerance it steps to.
+    virtual double relative_tolerance() const { return 1e-8; }
+
     // The time state() stands at: the last time advance() reached or
     // restart() put the integrator at.
     virtual double time() const = 0;
@@ -105,6 +108,14 @@ class Integrator {
     // integrate: an integrator that carries a column in a frame of its own
     // there (CVODES' comoving frames) gives the frame's.
     virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
+
+    // Which columns a restart at `t` carries in such a frame, one for each; empty where none
+    // is. `flows` gives the frame's right-hand side at `t` alone: a time after it there is no
+    // instant to enter the frame at.
+    virtual std::vector<char> columns_in_frames(double t) const {
+        (void)t;
+        return {};
+    }
 
     // The right-hand side alone.
     void flows(double t, const double *x, double *f) { flows(t, x, f, nullptr, nullptr); }
@@ -152,6 +163,40 @@ class Integrator {
         (void)x;
         (void)s;
         (void)fs;
+        (void)refusal;
+        return false;
+    }
+
+    // Issue #2059: the columns' right-hand side over the first `window` of a
+    // restart at `(t, x)` on or just past a surface where it is infinite and
+    // its integral is not, as d/dXth of (X - Xth)^p for 0 < p < 1. For each
+    // entry (column by column) that `on` marks, the integrator returns
+    // `at_start` at `t`, on a straight line to `at_end` at `t + window`, and
+    // its own right-hand side everywhere else. Kept, dropped and given up on
+    // as a start of set_columns_start's is. False where the integrator cannot
+    // take it.
+    struct ColumnsOpening {
+        double window = 0.0;
+        std::vector<char> on;
+        std::vector<double> at_start;
+        std::vector<double> at_end;
+        // The state at `t + window`, and the marked entries of the columns, which the
+        // integrator goes on from once it is there: closer than its own tolerances put
+        // them, and the power it goes on with is of the distance the state has gone.
+        std::vector<double> x_end;
+        std::vector<double> s_end;
+        // For a time inside the window, where the straight line has another part of the
+        // integral than the power has: the columns at `t`, each marked entry's exponent
+        // plus 1, and how long before `t` the state was on the surface.
+        std::vector<double> s_start;
+        std::vector<double> powers;
+        double past = 0.0;
+    };
+    virtual bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
+                                     std::exception_ptr refusal) {
+        (void)t;
+        (void)x;
+        (void)opening;
         (void)refusal;
         return false;
     }

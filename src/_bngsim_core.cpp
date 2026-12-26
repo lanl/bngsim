@@ -4280,6 +4280,309 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("timers", &bngsim::HeldPlan::timers)
         .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers);
 
+    // --- SteadyStateOptions ---
+    py::class_<bngsim::SteadyStateOptions>(m, "SteadyStateOptions")
+        .def(py::init<>())
+        .def_readwrite("tol", &bngsim::SteadyStateOptions::tol)
+        // Issue #1001 — what `converged` asks: "residual" or "scaled".
+        .def_readwrite("criterion", &bngsim::SteadyStateOptions::criterion)
+        .def_readwrite("max_time", &bngsim::SteadyStateOptions::max_time)
+        // Issue #524 — "newton" from the given state, no burst, stability reported.
+        .def_readwrite("newton_burst", &bngsim::SteadyStateOptions::newton_burst)
+        // Issue #1191 — the burst-free solve without its stability certificate.
+        .def_readwrite("certify_root", &bngsim::SteadyStateOptions::certify_root)
+        // Issue #1191 — certify the given state as the root, with no Newton step.
+        .def_readwrite("certify_start", &bngsim::SteadyStateOptions::certify_start)
+        .def_readwrite("rtol", &bngsim::SteadyStateOptions::rtol)
+        .def_readwrite("atol", &bngsim::SteadyStateOptions::atol)
+        // Issue #196 — per-species absolute tolerance for the march. Empty
+        // keeps the scalar `atol` above.
+        .def_readwrite("atol_vec", &bngsim::SteadyStateOptions::atol_vec)
+        // Issue #213 — decades below `atol_vec` the march keeps resolving a
+        // species relatively. 0 (the default) is off.
+        .def_readwrite("atol_track_decades", &bngsim::SteadyStateOptions::atol_track_decades)
+        .def_readwrite("max_steps", &bngsim::SteadyStateOptions::max_steps)
+        .def_readwrite("method", &bngsim::SteadyStateOptions::method)
+        .def_readwrite("jacobian", &bngsim::SteadyStateOptions::jacobian)
+        // Issue #128 — the same dense/sparse overrides SolverOptions carries,
+        // read by the same rule, so steady_state() routes where run() routes.
+        .def_readwrite("force_dense_linear_solver",
+                       &bngsim::SteadyStateOptions::force_dense_linear_solver)
+        .def_readwrite("force_sparse_linear_solver",
+                       &bngsim::SteadyStateOptions::force_sparse_linear_solver)
+        .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
+        // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
+        // std::optional, so the generated stub says it may be None, as it may.
+        .def_property(
+            "codegen_library",
+            [](const bngsim::SteadyStateOptions &self)
+                -> std::optional<std::shared_ptr<bngsim::LoadedLibrary>> {
+                if (!self.codegen_library)
+                    return std::nullopt;
+                return std::const_pointer_cast<bngsim::LoadedLibrary>(self.codegen_library);
+            },
+            [](bngsim::SteadyStateOptions &self,
+               std::optional<std::shared_ptr<bngsim::LoadedLibrary>> lib) {
+                self.codegen_library = lib ? std::move(*lib) : nullptr;
+            })
+        .def_readwrite("codegen_c_source", &bngsim::SteadyStateOptions::codegen_c_source)
+        .def_readwrite("sensitivity_params", &bngsim::SteadyStateOptions::sensitivity_params)
+        .def(
+            "set_ic_param_sens",
+            [](bngsim::SteadyStateOptions &self,
+               const std::vector<std::tuple<int, int, double>> &triples) {
+                self.ic_param_sens.clear();
+                self.ic_param_sens.reserve(triples.size());
+                for (const auto &t : triples) {
+                    self.ic_param_sens.push_back({std::get<0>(t), std::get<1>(t), std::get<2>(t)});
+                }
+            },
+            py::arg("triples"),
+            "Set the initial-condition seeds dx_i(0)/dp as (species_idx0, param_idx0, "
+            "coefficient) triples, as SolverOptions.set_ic_param_sens does for a time "
+            "course. A conserved total moves with them (issue #704).")
+        .def_readwrite("steady_state_mask", &bngsim::SteadyStateOptions::steady_state_mask)
+        .def_readwrite("state_switch_conditions",
+                       &bngsim::SteadyStateOptions::state_switch_conditions,
+                       "Rate-law conditions over model state the march roots, so a "
+                       "window on the approach is not stepped over (issue #904).");
+
+    // --- SteadyStateResult ---
+    py::class_<bngsim::SteadyStateResult>(m, "SteadyStateResultCore")
+        .def(py::init<>())
+        .def_readonly("concentrations", &bngsim::SteadyStateResult::concentrations)
+        .def_readonly("species_names", &bngsim::SteadyStateResult::species_names)
+        .def_readonly("residual", &bngsim::SteadyStateResult::residual)
+        .def_readonly("newton_distance", &bngsim::SteadyStateResult::newton_distance)
+        .def_readonly("continued_run_distance", &bngsim::SteadyStateResult::continued_run_distance)
+        .def_readonly("criterion", &bngsim::SteadyStateResult::criterion)
+        .def_readonly("method_used", &bngsim::SteadyStateResult::method_used)
+        .def_readonly("converged", &bngsim::SteadyStateResult::converged)
+        .def_readonly("n_steps", &bngsim::SteadyStateResult::n_steps)
+        .def_readonly("n_rhs_evals", &bngsim::SteadyStateResult::n_rhs_evals)
+        // Issue #74 — what the convergence test covered and why it failed.
+        .def_readonly("n_residual_species", &bngsim::SteadyStateResult::n_residual_species)
+        .def_readonly("excluded_species", &bngsim::SteadyStateResult::excluded_species)
+        .def_readonly("unconverged_pure_sinks", &bngsim::SteadyStateResult::unconverged_pure_sinks)
+        // Issue #78 — can the system rest on the returned root, and how many
+        // candidate roots were discarded because it cannot.
+        .def_readonly("root_stability", &bngsim::SteadyStateResult::root_stability)
+        .def_readonly("n_unstable_roots_rejected",
+                      &bngsim::SteadyStateResult::n_unstable_roots_rejected)
+        // Issue #523 — the spectrum the certificate read the verdict off, as a
+        // complex128 ndarray (n_unknowns,); empty when it did not compute one.
+        .def_property_readonly(
+            "eigenvalues",
+            [](const bngsim::SteadyStateResult &r) {
+                const auto n = static_cast<py::ssize_t>(r.eigenvalues.size());
+                py::array_t<std::complex<double>> out(n);
+                auto o = out.mutable_unchecked<1>();
+                for (py::ssize_t i = 0; i < n; ++i)
+                    o(i) = r.eigenvalues[static_cast<size_t>(i)];
+                return out;
+            },
+            "Eigenvalues of the Jacobian restricted to the species the Newton polish "
+            "solved for, sorted by descending real part (issue #523). Empty when the "
+            "certificate did not compute a spectrum: an integration result, or a "
+            "root it declined on (more than 512 unknowns, a solver failure).")
+        .def_readonly("n_sens_params", &bngsim::SteadyStateResult::n_sens_params)
+        .def_readonly("sens_param_names", &bngsim::SteadyStateResult::sens_param_names)
+        // Issue #63 — which numerical path actually ran, so a caller can tell an
+        // interpreted solve from a compiled one and a closed-form dY_ss/dp from
+        // a finite-differenced one.
+        .def_readonly("rhs_backend", &bngsim::SteadyStateResult::rhs_backend)
+        // Issue #127 — which Newton matrix the march and the polish factored,
+        // reported on every solve (not just a sensitivity one).
+        .def_readonly("solver_jacobian_source", &bngsim::SteadyStateResult::solver_jacobian_source)
+        .def_readonly("solver_jacobian_retried",
+                      &bngsim::SteadyStateResult::solver_jacobian_retried)
+        // Issue #2441 — whether the solve returned ended on a hard failure of
+        // the integrator, not at max_time.
+        .def_readonly("integrator_failed", &bngsim::SteadyStateResult::integrator_failed)
+        // Issue #128 — "klu" / "dense" / "lapack-dense" for the march's Newton
+        // matrix; the only outward sign of the routing, which changes the cost
+        // and not the answer.
+        .def_readonly("linear_solver", &bngsim::SteadyStateResult::linear_solver)
+        .def_readonly("sens_jacobian_source", &bngsim::SteadyStateResult::sens_jacobian_source)
+        .def_readonly("sens_dfdp_source", &bngsim::SteadyStateResult::sens_dfdp_source)
+        // Issues #75, #1002 — "codegen" / "partial" / "none": how much of the
+        // d(func)/dp block the compiled chain rule answered (the rest is NaN).
+        .def_readonly("sens_output_source", &bngsim::SteadyStateResult::sens_output_source)
+        .def_readonly("sens_output_evaluated", &bngsim::SteadyStateResult::sens_output_evaluated)
+        .def_readonly("sens_jacobian_rcond", &bngsim::SteadyStateResult::sens_jacobian_rcond)
+        // Issue #995 — whether the steady state is an isolated root of the
+        // system dY_ss/dp was solved on, and the returned state on it.
+        .def_readonly("sens_root_determinant_ratio",
+                      &bngsim::SteadyStateResult::sens_root_determinant_ratio)
+        .def_readonly("sens_root_condition", &bngsim::SteadyStateResult::sens_root_condition)
+        .def_readonly("sens_root_column_shift", &bngsim::SteadyStateResult::sens_root_column_shift)
+        .def_readonly("sens_root_determinant_species",
+                      &bngsim::SteadyStateResult::sens_root_determinant_species)
+        .def_readonly("sens_root_condition_species",
+                      &bngsim::SteadyStateResult::sens_root_condition_species)
+        .def_readonly("sens_root_column_param", &bngsim::SteadyStateResult::sens_root_column_param)
+        .def_readonly("sens_root_relaxation", &bngsim::SteadyStateResult::sens_root_relaxation)
+        .def_readonly("sens_root_relaxation_param",
+                      &bngsim::SteadyStateResult::sens_root_relaxation_param)
+        .def_readonly("sens_root_pivot_share", &bngsim::SteadyStateResult::sens_root_pivot_share)
+        .def_readonly("sens_root_hold_drift", &bngsim::SteadyStateResult::sens_root_hold_drift)
+        .def_readonly("sens_root_hold_shift", &bngsim::SteadyStateResult::sens_root_hold_shift)
+        .def_readonly("sens_root_hold_param", &bngsim::SteadyStateResult::sens_root_hold_param)
+        .def_readonly("sens_root_newton_steps", &bngsim::SteadyStateResult::sens_root_newton_steps)
+        .def_readonly("sens_root_state_shift", &bngsim::SteadyStateResult::sens_root_state_shift)
+        .def_readonly("sens_root_state_species",
+                      &bngsim::SteadyStateResult::sens_root_state_species)
+        .def_readonly("sens_root_hold_steps", &bngsim::SteadyStateResult::sens_root_hold_steps)
+        .def_readonly("sens_species_scale", &bngsim::SteadyStateResult::sens_species_scale)
+        .def_readonly("sens_root_hold_time", &bngsim::SteadyStateResult::sens_root_hold_time)
+        .def_readonly("sens_root_growth_rate", &bngsim::SteadyStateResult::sens_root_growth_rate)
+        .def_readonly("sens_root_spectral_radius",
+                      &bngsim::SteadyStateResult::sens_root_spectral_radius)
+        .def_readonly("sens_root_pivot_species",
+                      &bngsim::SteadyStateResult::sens_root_pivot_species)
+        .def_readonly("sens_root_hold_species", &bngsim::SteadyStateResult::sens_root_hold_species)
+        .def_readonly("sens_mask_held_species", &bngsim::SteadyStateResult::sens_mask_held_species)
+        .def_readonly("sens_mask_reader_species",
+                      &bngsim::SteadyStateResult::sens_mask_reader_species)
+        .def_readonly("n_state_switch_roots", &bngsim::SteadyStateResult::n_state_switch_roots)
+        .def_readonly("state_switch_roots_dropped",
+                      &bngsim::SteadyStateResult::state_switch_roots_dropped)
+        .def_readonly("sens_fd_own_step_species",
+                      &bngsim::SteadyStateResult::sens_fd_own_step_species)
+        .def_readonly("sens_fd_half_step_species",
+                      &bngsim::SteadyStateResult::sens_fd_half_step_species)
+        .def_readonly("sens_fd_disagree_species",
+                      &bngsim::SteadyStateResult::sens_fd_disagree_species)
+        .def_readonly("sens_fd_disagree_param", &bngsim::SteadyStateResult::sens_fd_disagree_param)
+        .def_readonly("sens_fd_floored", &bngsim::SteadyStateResult::sens_fd_floored)
+        .def_readonly("sens_fd_own_step", &bngsim::SteadyStateResult::sens_fd_own_step)
+        .def_readonly("sens_fd_half_step", &bngsim::SteadyStateResult::sens_fd_half_step)
+        .def_readonly("sens_tie_species", &bngsim::SteadyStateResult::sens_tie_species)
+        .def_readonly("sens_tie_param", &bngsim::SteadyStateResult::sens_tie_param)
+        .def_readonly("sens_tie_value", &bngsim::SteadyStateResult::sens_tie_value)
+        .def_readonly("sens_tie_above", &bngsim::SteadyStateResult::sens_tie_above)
+        .def_readonly("sens_tie_below", &bngsim::SteadyStateResult::sens_tie_below)
+        .def_readonly("sens_tie_jump", &bngsim::SteadyStateResult::sens_tie_jump)
+        .def_readonly("sens_held_species", &bngsim::SteadyStateResult::sens_held_species)
+        .def_readonly("sens_held_before", &bngsim::SteadyStateResult::sens_held_before)
+        .def_readonly("sens_held_after", &bngsim::SteadyStateResult::sens_held_after)
+        .def_property_readonly(
+            "sensitivity_data",
+            [](const bngsim::SteadyStateResult &r) {
+                int ns = static_cast<int>(r.concentrations.size());
+                int np = r.n_sens_params;
+                if (np == 0 || r.sensitivity.empty()) {
+                    return py::array_t<double>(py::array::ShapeContainer{0, 0});
+                }
+                auto *vec = new std::vector<double>(r.sensitivity);
+                auto capsule =
+                    py::capsule(vec, [](void *p) { delete static_cast<std::vector<double> *>(p); });
+                return py::array_t<double>({ns, np},
+                                           {static_cast<py::ssize_t>(np * sizeof(double)),
+                                            static_cast<py::ssize_t>(sizeof(double))},
+                                           vec->data(), capsule);
+            })
+        // GH #12 — observable/expression output sensitivities at steady state.
+        // Both blocks are recorded per RAW observable / function. ``observable_*``
+        // leave out bngsim's internal ``__bngsim_`` observables (a legacy .net
+        // Sat/Hill law's rewrite, issues #61 and #2239), as a run's Result does;
+        // ``expression_*`` filter the auto-generated _rateLawN rows and the
+        // internal functions (mirroring Result.expression_names /
+        // .expression_sensitivity_data), and ``raw_expression_*`` keep them.
+        .def_property_readonly("observable_names",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<std::string> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       filtered.push_back(r.observable_names[i]);
+                                   }
+                                   return filtered;
+                               })
+        .def_property_readonly("observable_sensitivity_data",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   return matrix_to_ndarray_2d_rows(
+                                       r.observable_sensitivity, r.n_sens_params,
+                                       bngsim::public_observable_indices(r.observable_names));
+                               })
+        .def_property_readonly("expression_names",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   const auto keep = user_function_indices(r.function_names);
+                                   std::vector<std::string> filtered;
+                                   filtered.reserve(keep.size());
+                                   for (size_t i : keep) {
+                                       filtered.push_back(r.function_names[i]);
+                                   }
+                                   return filtered;
+                               })
+        .def_property_readonly("expression_sensitivity_data",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   return matrix_to_ndarray_2d_rows(
+                                       r.function_sensitivity, r.n_sens_params,
+                                       user_function_indices(r.function_names));
+                               })
+        // Which species with no dY_ss/dp row each expression's derivative read
+        // (-1 for none), filtered as ``expression_names`` is so the two stay
+        // index-parallel.
+        .def_property_readonly("expression_sens_missing_species",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<int> filtered;
+                                   if (r.function_sens_missing_species.empty()) {
+                                       return filtered;
+                                   }
+                                   for (size_t i : user_function_indices(r.function_names)) {
+                                       filtered.push_back(r.function_sens_missing_species[i]);
+                                   }
+                                   return filtered;
+                               })
+        // Whether each expression's row was left NaN because its dual-number
+        // derivative depends on the side (issue #1330), filtered as
+        // ``expression_names`` is.
+        .def_property_readonly("expression_sens_tied",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<bool> filtered;
+                                   if (r.function_sens_tied.empty()) {
+                                       return filtered;
+                                   }
+                                   for (size_t i : user_function_indices(r.function_names)) {
+                                       filtered.push_back(r.function_sens_tied[i] != 0);
+                                   }
+                                   return filtered;
+                               })
+        .def_readonly("raw_expression_names", &bngsim::SteadyStateResult::function_names)
+        .def_property_readonly("raw_expression_sensitivity_data",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   return matrix_to_ndarray_2d(r.function_sensitivity,
+                                                               r.n_sens_params);
+                               })
+        // Issue #247 — observable / function VALUES at the returned state, on
+        // every solve. ``observable_values`` and ``expression_values`` filter by
+        // the same rules ``observable_names`` and ``expression_names`` do, so
+        // each pair stays index-parallel; ``raw_expression_values`` keeps them.
+        .def_property_readonly("observable_values",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<double> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       if (i < r.observable_values.size()) {
+                                           filtered.push_back(r.observable_values[i]);
+                                       }
+                                   }
+                                   return filtered;
+                               })
+        .def_property_readonly("expression_values",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   const auto keep = user_function_indices(r.function_names);
+                                   std::vector<double> filtered;
+                                   filtered.reserve(keep.size());
+                                   for (size_t i : keep) {
+                                       if (i < r.function_values.size()) {
+                                           filtered.push_back(r.function_values[i]);
+                                       }
+                                   }
+                                   return filtered;
+                               })
+        .def_readonly("raw_expression_values", &bngsim::SteadyStateResult::function_values);
+
     py::class_<bngsim::CvodeSimulator>(m, "CvodeSimulator")
         .def(py::init<bngsim::NetworkModel &>(), py::arg("model"),
              py::keep_alive<1, 2>(), // simulator keeps model alive
@@ -5537,309 +5840,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(py::init<>())
         .def("__enter__", [](CNumericLocaleBlock &b) { b.scope.emplace(); })
         .def("__exit__", [](CNumericLocaleBlock &b, const py::args &) { b.scope.reset(); });
-
-    // --- SteadyStateOptions ---
-    py::class_<bngsim::SteadyStateOptions>(m, "SteadyStateOptions")
-        .def(py::init<>())
-        .def_readwrite("tol", &bngsim::SteadyStateOptions::tol)
-        // Issue #1001 — what `converged` asks: "residual" or "scaled".
-        .def_readwrite("criterion", &bngsim::SteadyStateOptions::criterion)
-        .def_readwrite("max_time", &bngsim::SteadyStateOptions::max_time)
-        // Issue #524 — "newton" from the given state, no burst, stability reported.
-        .def_readwrite("newton_burst", &bngsim::SteadyStateOptions::newton_burst)
-        // Issue #1191 — the burst-free solve without its stability certificate.
-        .def_readwrite("certify_root", &bngsim::SteadyStateOptions::certify_root)
-        // Issue #1191 — certify the given state as the root, with no Newton step.
-        .def_readwrite("certify_start", &bngsim::SteadyStateOptions::certify_start)
-        .def_readwrite("rtol", &bngsim::SteadyStateOptions::rtol)
-        .def_readwrite("atol", &bngsim::SteadyStateOptions::atol)
-        // Issue #196 — per-species absolute tolerance for the march. Empty
-        // keeps the scalar `atol` above.
-        .def_readwrite("atol_vec", &bngsim::SteadyStateOptions::atol_vec)
-        // Issue #213 — decades below `atol_vec` the march keeps resolving a
-        // species relatively. 0 (the default) is off.
-        .def_readwrite("atol_track_decades", &bngsim::SteadyStateOptions::atol_track_decades)
-        .def_readwrite("max_steps", &bngsim::SteadyStateOptions::max_steps)
-        .def_readwrite("method", &bngsim::SteadyStateOptions::method)
-        .def_readwrite("jacobian", &bngsim::SteadyStateOptions::jacobian)
-        // Issue #128 — the same dense/sparse overrides SolverOptions carries,
-        // read by the same rule, so steady_state() routes where run() routes.
-        .def_readwrite("force_dense_linear_solver",
-                       &bngsim::SteadyStateOptions::force_dense_linear_solver)
-        .def_readwrite("force_sparse_linear_solver",
-                       &bngsim::SteadyStateOptions::force_sparse_linear_solver)
-        .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
-        // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
-        // std::optional, so the generated stub says it may be None, as it may.
-        .def_property(
-            "codegen_library",
-            [](const bngsim::SteadyStateOptions &self)
-                -> std::optional<std::shared_ptr<bngsim::LoadedLibrary>> {
-                if (!self.codegen_library)
-                    return std::nullopt;
-                return std::const_pointer_cast<bngsim::LoadedLibrary>(self.codegen_library);
-            },
-            [](bngsim::SteadyStateOptions &self,
-               std::optional<std::shared_ptr<bngsim::LoadedLibrary>> lib) {
-                self.codegen_library = lib ? std::move(*lib) : nullptr;
-            })
-        .def_readwrite("codegen_c_source", &bngsim::SteadyStateOptions::codegen_c_source)
-        .def_readwrite("sensitivity_params", &bngsim::SteadyStateOptions::sensitivity_params)
-        .def(
-            "set_ic_param_sens",
-            [](bngsim::SteadyStateOptions &self,
-               const std::vector<std::tuple<int, int, double>> &triples) {
-                self.ic_param_sens.clear();
-                self.ic_param_sens.reserve(triples.size());
-                for (const auto &t : triples) {
-                    self.ic_param_sens.push_back({std::get<0>(t), std::get<1>(t), std::get<2>(t)});
-                }
-            },
-            py::arg("triples"),
-            "Set the initial-condition seeds dx_i(0)/dp as (species_idx0, param_idx0, "
-            "coefficient) triples, as SolverOptions.set_ic_param_sens does for a time "
-            "course. A conserved total moves with them (issue #704).")
-        .def_readwrite("steady_state_mask", &bngsim::SteadyStateOptions::steady_state_mask)
-        .def_readwrite("state_switch_conditions",
-                       &bngsim::SteadyStateOptions::state_switch_conditions,
-                       "Rate-law conditions over model state the march roots, so a "
-                       "window on the approach is not stepped over (issue #904).");
-
-    // --- SteadyStateResult ---
-    py::class_<bngsim::SteadyStateResult>(m, "SteadyStateResultCore")
-        .def(py::init<>())
-        .def_readonly("concentrations", &bngsim::SteadyStateResult::concentrations)
-        .def_readonly("species_names", &bngsim::SteadyStateResult::species_names)
-        .def_readonly("residual", &bngsim::SteadyStateResult::residual)
-        .def_readonly("newton_distance", &bngsim::SteadyStateResult::newton_distance)
-        .def_readonly("continued_run_distance", &bngsim::SteadyStateResult::continued_run_distance)
-        .def_readonly("criterion", &bngsim::SteadyStateResult::criterion)
-        .def_readonly("method_used", &bngsim::SteadyStateResult::method_used)
-        .def_readonly("converged", &bngsim::SteadyStateResult::converged)
-        .def_readonly("n_steps", &bngsim::SteadyStateResult::n_steps)
-        .def_readonly("n_rhs_evals", &bngsim::SteadyStateResult::n_rhs_evals)
-        // Issue #74 — what the convergence test covered and why it failed.
-        .def_readonly("n_residual_species", &bngsim::SteadyStateResult::n_residual_species)
-        .def_readonly("excluded_species", &bngsim::SteadyStateResult::excluded_species)
-        .def_readonly("unconverged_pure_sinks", &bngsim::SteadyStateResult::unconverged_pure_sinks)
-        // Issue #78 — can the system rest on the returned root, and how many
-        // candidate roots were discarded because it cannot.
-        .def_readonly("root_stability", &bngsim::SteadyStateResult::root_stability)
-        .def_readonly("n_unstable_roots_rejected",
-                      &bngsim::SteadyStateResult::n_unstable_roots_rejected)
-        // Issue #523 — the spectrum the certificate read the verdict off, as a
-        // complex128 ndarray (n_unknowns,); empty when it did not compute one.
-        .def_property_readonly(
-            "eigenvalues",
-            [](const bngsim::SteadyStateResult &r) {
-                const auto n = static_cast<py::ssize_t>(r.eigenvalues.size());
-                py::array_t<std::complex<double>> out(n);
-                auto o = out.mutable_unchecked<1>();
-                for (py::ssize_t i = 0; i < n; ++i)
-                    o(i) = r.eigenvalues[static_cast<size_t>(i)];
-                return out;
-            },
-            "Eigenvalues of the Jacobian restricted to the species the Newton polish "
-            "solved for, sorted by descending real part (issue #523). Empty when the "
-            "certificate did not compute a spectrum: an integration result, or a "
-            "root it declined on (more than 512 unknowns, a solver failure).")
-        .def_readonly("n_sens_params", &bngsim::SteadyStateResult::n_sens_params)
-        .def_readonly("sens_param_names", &bngsim::SteadyStateResult::sens_param_names)
-        // Issue #63 — which numerical path actually ran, so a caller can tell an
-        // interpreted solve from a compiled one and a closed-form dY_ss/dp from
-        // a finite-differenced one.
-        .def_readonly("rhs_backend", &bngsim::SteadyStateResult::rhs_backend)
-        // Issue #127 — which Newton matrix the march and the polish factored,
-        // reported on every solve (not just a sensitivity one).
-        .def_readonly("solver_jacobian_source", &bngsim::SteadyStateResult::solver_jacobian_source)
-        .def_readonly("solver_jacobian_retried",
-                      &bngsim::SteadyStateResult::solver_jacobian_retried)
-        // Issue #2441 — whether the solve returned ended on a hard failure of
-        // the integrator, not at max_time.
-        .def_readonly("integrator_failed", &bngsim::SteadyStateResult::integrator_failed)
-        // Issue #128 — "klu" / "dense" / "lapack-dense" for the march's Newton
-        // matrix; the only outward sign of the routing, which changes the cost
-        // and not the answer.
-        .def_readonly("linear_solver", &bngsim::SteadyStateResult::linear_solver)
-        .def_readonly("sens_jacobian_source", &bngsim::SteadyStateResult::sens_jacobian_source)
-        .def_readonly("sens_dfdp_source", &bngsim::SteadyStateResult::sens_dfdp_source)
-        // Issues #75, #1002 — "codegen" / "partial" / "none": how much of the
-        // d(func)/dp block the compiled chain rule answered (the rest is NaN).
-        .def_readonly("sens_output_source", &bngsim::SteadyStateResult::sens_output_source)
-        .def_readonly("sens_output_evaluated", &bngsim::SteadyStateResult::sens_output_evaluated)
-        .def_readonly("sens_jacobian_rcond", &bngsim::SteadyStateResult::sens_jacobian_rcond)
-        // Issue #995 — whether the steady state is an isolated root of the
-        // system dY_ss/dp was solved on, and the returned state on it.
-        .def_readonly("sens_root_determinant_ratio",
-                      &bngsim::SteadyStateResult::sens_root_determinant_ratio)
-        .def_readonly("sens_root_condition", &bngsim::SteadyStateResult::sens_root_condition)
-        .def_readonly("sens_root_column_shift", &bngsim::SteadyStateResult::sens_root_column_shift)
-        .def_readonly("sens_root_determinant_species",
-                      &bngsim::SteadyStateResult::sens_root_determinant_species)
-        .def_readonly("sens_root_condition_species",
-                      &bngsim::SteadyStateResult::sens_root_condition_species)
-        .def_readonly("sens_root_column_param", &bngsim::SteadyStateResult::sens_root_column_param)
-        .def_readonly("sens_root_relaxation", &bngsim::SteadyStateResult::sens_root_relaxation)
-        .def_readonly("sens_root_relaxation_param",
-                      &bngsim::SteadyStateResult::sens_root_relaxation_param)
-        .def_readonly("sens_root_pivot_share", &bngsim::SteadyStateResult::sens_root_pivot_share)
-        .def_readonly("sens_root_hold_drift", &bngsim::SteadyStateResult::sens_root_hold_drift)
-        .def_readonly("sens_root_hold_shift", &bngsim::SteadyStateResult::sens_root_hold_shift)
-        .def_readonly("sens_root_hold_param", &bngsim::SteadyStateResult::sens_root_hold_param)
-        .def_readonly("sens_root_newton_steps", &bngsim::SteadyStateResult::sens_root_newton_steps)
-        .def_readonly("sens_root_state_shift", &bngsim::SteadyStateResult::sens_root_state_shift)
-        .def_readonly("sens_root_state_species",
-                      &bngsim::SteadyStateResult::sens_root_state_species)
-        .def_readonly("sens_root_hold_steps", &bngsim::SteadyStateResult::sens_root_hold_steps)
-        .def_readonly("sens_species_scale", &bngsim::SteadyStateResult::sens_species_scale)
-        .def_readonly("sens_root_hold_time", &bngsim::SteadyStateResult::sens_root_hold_time)
-        .def_readonly("sens_root_growth_rate", &bngsim::SteadyStateResult::sens_root_growth_rate)
-        .def_readonly("sens_root_spectral_radius",
-                      &bngsim::SteadyStateResult::sens_root_spectral_radius)
-        .def_readonly("sens_root_pivot_species",
-                      &bngsim::SteadyStateResult::sens_root_pivot_species)
-        .def_readonly("sens_root_hold_species", &bngsim::SteadyStateResult::sens_root_hold_species)
-        .def_readonly("sens_mask_held_species", &bngsim::SteadyStateResult::sens_mask_held_species)
-        .def_readonly("sens_mask_reader_species",
-                      &bngsim::SteadyStateResult::sens_mask_reader_species)
-        .def_readonly("n_state_switch_roots", &bngsim::SteadyStateResult::n_state_switch_roots)
-        .def_readonly("state_switch_roots_dropped",
-                      &bngsim::SteadyStateResult::state_switch_roots_dropped)
-        .def_readonly("sens_fd_own_step_species",
-                      &bngsim::SteadyStateResult::sens_fd_own_step_species)
-        .def_readonly("sens_fd_half_step_species",
-                      &bngsim::SteadyStateResult::sens_fd_half_step_species)
-        .def_readonly("sens_fd_disagree_species",
-                      &bngsim::SteadyStateResult::sens_fd_disagree_species)
-        .def_readonly("sens_fd_disagree_param", &bngsim::SteadyStateResult::sens_fd_disagree_param)
-        .def_readonly("sens_fd_floored", &bngsim::SteadyStateResult::sens_fd_floored)
-        .def_readonly("sens_fd_own_step", &bngsim::SteadyStateResult::sens_fd_own_step)
-        .def_readonly("sens_fd_half_step", &bngsim::SteadyStateResult::sens_fd_half_step)
-        .def_readonly("sens_tie_species", &bngsim::SteadyStateResult::sens_tie_species)
-        .def_readonly("sens_tie_param", &bngsim::SteadyStateResult::sens_tie_param)
-        .def_readonly("sens_tie_value", &bngsim::SteadyStateResult::sens_tie_value)
-        .def_readonly("sens_tie_above", &bngsim::SteadyStateResult::sens_tie_above)
-        .def_readonly("sens_tie_below", &bngsim::SteadyStateResult::sens_tie_below)
-        .def_readonly("sens_tie_jump", &bngsim::SteadyStateResult::sens_tie_jump)
-        .def_readonly("sens_held_species", &bngsim::SteadyStateResult::sens_held_species)
-        .def_readonly("sens_held_before", &bngsim::SteadyStateResult::sens_held_before)
-        .def_readonly("sens_held_after", &bngsim::SteadyStateResult::sens_held_after)
-        .def_property_readonly(
-            "sensitivity_data",
-            [](const bngsim::SteadyStateResult &r) {
-                int ns = static_cast<int>(r.concentrations.size());
-                int np = r.n_sens_params;
-                if (np == 0 || r.sensitivity.empty()) {
-                    return py::array_t<double>(py::array::ShapeContainer{0, 0});
-                }
-                auto *vec = new std::vector<double>(r.sensitivity);
-                auto capsule =
-                    py::capsule(vec, [](void *p) { delete static_cast<std::vector<double> *>(p); });
-                return py::array_t<double>({ns, np},
-                                           {static_cast<py::ssize_t>(np * sizeof(double)),
-                                            static_cast<py::ssize_t>(sizeof(double))},
-                                           vec->data(), capsule);
-            })
-        // GH #12 — observable/expression output sensitivities at steady state.
-        // Both blocks are recorded per RAW observable / function. ``observable_*``
-        // leave out bngsim's internal ``__bngsim_`` observables (a legacy .net
-        // Sat/Hill law's rewrite, issues #61 and #2239), as a run's Result does;
-        // ``expression_*`` filter the auto-generated _rateLawN rows and the
-        // internal functions (mirroring Result.expression_names /
-        // .expression_sensitivity_data), and ``raw_expression_*`` keep them.
-        .def_property_readonly("observable_names",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   std::vector<std::string> filtered;
-                                   for (size_t i :
-                                        bngsim::public_observable_indices(r.observable_names)) {
-                                       filtered.push_back(r.observable_names[i]);
-                                   }
-                                   return filtered;
-                               })
-        .def_property_readonly("observable_sensitivity_data",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d_rows(
-                                       r.observable_sensitivity, r.n_sens_params,
-                                       bngsim::public_observable_indices(r.observable_names));
-                               })
-        .def_property_readonly("expression_names",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   const auto keep = user_function_indices(r.function_names);
-                                   std::vector<std::string> filtered;
-                                   filtered.reserve(keep.size());
-                                   for (size_t i : keep) {
-                                       filtered.push_back(r.function_names[i]);
-                                   }
-                                   return filtered;
-                               })
-        .def_property_readonly("expression_sensitivity_data",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d_rows(
-                                       r.function_sensitivity, r.n_sens_params,
-                                       user_function_indices(r.function_names));
-                               })
-        // Which species with no dY_ss/dp row each expression's derivative read
-        // (-1 for none), filtered as ``expression_names`` is so the two stay
-        // index-parallel.
-        .def_property_readonly("expression_sens_missing_species",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   std::vector<int> filtered;
-                                   if (r.function_sens_missing_species.empty()) {
-                                       return filtered;
-                                   }
-                                   for (size_t i : user_function_indices(r.function_names)) {
-                                       filtered.push_back(r.function_sens_missing_species[i]);
-                                   }
-                                   return filtered;
-                               })
-        // Whether each expression's row was left NaN because its dual-number
-        // derivative depends on the side (issue #1330), filtered as
-        // ``expression_names`` is.
-        .def_property_readonly("expression_sens_tied",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   std::vector<bool> filtered;
-                                   if (r.function_sens_tied.empty()) {
-                                       return filtered;
-                                   }
-                                   for (size_t i : user_function_indices(r.function_names)) {
-                                       filtered.push_back(r.function_sens_tied[i] != 0);
-                                   }
-                                   return filtered;
-                               })
-        .def_readonly("raw_expression_names", &bngsim::SteadyStateResult::function_names)
-        .def_property_readonly("raw_expression_sensitivity_data",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d(r.function_sensitivity,
-                                                               r.n_sens_params);
-                               })
-        // Issue #247 — observable / function VALUES at the returned state, on
-        // every solve. ``observable_values`` and ``expression_values`` filter by
-        // the same rules ``observable_names`` and ``expression_names`` do, so
-        // each pair stays index-parallel; ``raw_expression_values`` keeps them.
-        .def_property_readonly("observable_values",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   std::vector<double> filtered;
-                                   for (size_t i :
-                                        bngsim::public_observable_indices(r.observable_names)) {
-                                       if (i < r.observable_values.size()) {
-                                           filtered.push_back(r.observable_values[i]);
-                                       }
-                                   }
-                                   return filtered;
-                               })
-        .def_property_readonly("expression_values",
-                               [](const bngsim::SteadyStateResult &r) {
-                                   const auto keep = user_function_indices(r.function_names);
-                                   std::vector<double> filtered;
-                                   filtered.reserve(keep.size());
-                                   for (size_t i : keep) {
-                                       if (i < r.function_values.size()) {
-                                           filtered.push_back(r.function_values[i]);
-                                       }
-                                   }
-                                   return filtered;
-                               })
-        .def_readonly("raw_expression_values", &bngsim::SteadyStateResult::function_values);
 
     // --- find_steady_state ---
     m.def(

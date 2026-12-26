@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -189,6 +190,474 @@ bool Jump::both_orders(double t, const double *x, const double *s,
     return true;
 }
 
+namespace {
+
+// The entries of the columns' right-hand side that go as a power of the time
+// since a restart at (t, x) just past it, and a window over which they can be
+// handed to the integrator (issue #2059). `fs` is that right-hand side at
+// (t, x) itself, where an entry on its surface is not finite.
+//
+// Between crossings the state leaves the surface at a steady rate over a time
+// short enough, so (X - Xth)^(p - 1) is b·w^(p - 1) a time w after, beside
+// terms that hold still. No step of the solver's gets the integral of that:
+// CVODES cannot take one shorter than a double of the time, over which such a
+// power moves by most of itself. So it is worked out here (Window), and the
+// integrator is given a straight line with that integral, which ends at the
+// value the entry has there.
+//
+// The powers are found from reads at w, w/2, w/4, ...: the differences of such
+// an entry are in the ratio 2^(1 - p), and any of them gives b. They are read
+// where the ratio repeats best from one halving to the next: too close, and
+// the state is only a few doubles from its surface; too far, and it does not
+// leave at a steady rate.
+struct Power {
+    double w = 0.0;            // the time after the restart it was read at
+    double p = 1.0;            // the least exponent among the entries, plus 1
+    std::vector<double> b;     // each entry's power there
+    std::vector<double> still; // and the rest of it
+    std::vector<double> of;    // each entry's own exponent, plus 1
+    // How long before the restart the state was on the surface. A restart that lands
+    // past it has that much less of the integral ahead: what is behind is in the
+    // columns' jump, which reads the flows where the restart is.
+    double past = 0.0;
+};
+
+class Powers {
+  public:
+    Powers(Integrator &integ, double t, const double *x, const std::vector<double> &f,
+           const double *s, const std::vector<double> &fs)
+        : integ_(integ), t_(t), x_(x), f_(f), s_(s), here_(fs), framed_(integ.columns_in_frames(t)),
+          grows_(fs.size()), on(fs.size()) {
+        std::transform(fs.begin(), fs.end(), on.begin(),
+                       [](double v) { return static_cast<char>(!std::isfinite(v)); });
+    }
+
+    // Whether an entry grows without bound towards the surface, or could not be told not to.
+    bool find() {
+        longest = longest_window();
+        if (!(longest > 0.0) || !read(longest) || !read(0.5 * longest))
+            return false;
+        if (!mark_growing())
+            return false;
+        for (int j = 2; j < kHalvings; ++j)
+            if (!read(std::ldexp(longest, -j)))
+                break;
+        if (reads_.size() < 4) {
+            grows_ = on;
+            return true;
+        }
+        if (!tell_growing())
+            return false;
+        for (std::size_t j = 1; j < size(); ++j)
+            if (worst(j) < worst(best_))
+                best_ = j;
+        return true;
+    }
+
+    bool grows(std::size_t k) const { return grows_[k] != 0; }
+
+    // How many reads a power can be taken at.
+    std::size_t size() const { return reads_.size() < 4 ? 0 : reads_.size() - 3; }
+
+    // The nearest to the surface that they were read.
+    double nearest() const { return reads_.back().w; }
+
+    // The powers as read `j` has them, with the exponents of the read whose ratios repeat
+    // best. False where they do not repeat to kRepeats, or are none of a power with an
+    // integral.
+    bool at(std::size_t j, Power &out) const {
+        if (!(worst(j) < kRepeats))
+            return false;
+        out = Power{reads_[j].w,
+                    1.0,
+                    std::vector<double>(on.size()),
+                    reads_[j].fs,
+                    std::vector<double>(on.size(), 1.0),
+                    0.0};
+        for (std::size_t k = 0; k < on.size(); ++k)
+            if (grows_[k])
+                out.of[k] = 1.0 - std::log2(std::max(ratio(best_, k), 1.0));
+        out.p = std::min(out.p, *std::min_element(out.of.begin(), out.of.end()));
+        if (!(out.p < 1.0) || !(out.p > 0.0))
+            return false;
+        for (std::size_t k = 0; k < on.size(); ++k) {
+            const double r = grows_[k] ? ratio(best_, k) : 1.0;
+            if (!(r > 1.0))
+                continue;
+            out.b[k] = gain(j, k) / (r - 1.0);
+            out.still[k] -= out.b[k];
+            const double grown = (here_[k] - out.still[k]) / out.b[k];
+            if (std::isfinite(grown) && grown > 1.0)
+                out.past = std::max(out.past, out.w * std::pow(grown, 1.0 / (out.p - 1.0)));
+        }
+        return true;
+    }
+
+  private:
+    static constexpr int kHalvings = 28;
+    static constexpr double kRepeats = 1.0 / 256.0;
+    static constexpr double kSmooth = 1.0 / 1024.0;
+
+    struct Read {
+        double w;
+        std::vector<double> fs;
+    };
+
+    // 2^-16 of the shorter of the time the state takes to move by its own size and the
+    // time itself, whose doubles the window has to be long beside.
+    double longest_window() const {
+        double x_scale = 0.0;
+        double f_max = 0.0;
+        for (std::size_t i = 0; i < f_.size(); ++i) {
+            x_scale = std::max(x_scale, std::fabs(x_[i]));
+            f_max = std::max(f_max, std::fabs(f_[i]));
+        }
+        if (!(f_max > 0.0))
+            return 0.0;
+        const double own = (x_scale > 0.0 ? x_scale : 1.0) / f_max;
+        return std::ldexp(t_ != 0.0 ? std::min(own, std::fabs(t_)) : own, -16);
+    }
+
+    // The right-hand side a time `w` after the restart. False where the clock is not moved
+    // by it, or an entry is not finite there.
+    bool read(double w) {
+        const double at = t_ + w;
+        w = at - t_;
+        if (!(w > 0.0))
+            return false;
+        std::vector<double> xp(x_, x_ + f_.size());
+        for (std::size_t i = 0; i < f_.size(); ++i)
+            xp[i] += w * f_[i];
+        std::vector<double> fp(f_.size());
+        std::vector<double> fs(on.size());
+        if (!integ_.flows(at, xp.data(), fp.data(), s_, fs.data()))
+            return false;
+        for (std::size_t k = 0; k < on.size(); ++k)
+            if (on[k] && !std::isfinite(fs[k]))
+                return false;
+        // A frame takes the power out of its column, so that one is left to the integrator. It
+        // is read here in no frame, where it would seem to grow.
+        for (std::size_t k = 0; !framed_.empty() && k < on.size(); ++k)
+            if (framed_[k / f_.size()])
+                fs[k] = here_[k];
+        reads_.push_back({w, std::move(fs)});
+        return true;
+    }
+
+    // Marks the entries that move over the longest window as none that is smooth
+    // there does. Whether any is marked.
+    bool mark_growing() {
+        bool any = false;
+        for (std::size_t k = 0; k < on.size(); ++k) {
+            const double size = std::max(std::fabs(reads_[0].fs[k]), std::fabs(reads_[1].fs[k]));
+            if (std::isfinite(size) && std::fabs(gain(0, k)) > kSmooth * size)
+                on[k] = 1;
+            any = any || on[k];
+        }
+        return any;
+    }
+
+    // What entry `k` gains from read `j` to the next, half as far from the surface.
+    double gain(std::size_t j, std::size_t k) const {
+        return reads_[j + 1].fs[k] - reads_[j].fs[k];
+    }
+
+    // The ratio of an entry's gains, 2^(1 - p). 1 where it moves by its rounding
+    // alone, as one that a column of 0 multiplies does.
+    double ratio(std::size_t j, std::size_t k) const {
+        const double g = gain(j, k);
+        const double size = std::max(std::fabs(reads_[j].fs[k]), std::fabs(reads_[j + 1].fs[k]));
+        if (std::fabs(g) <= 64.0 * std::numeric_limits<double>::epsilon() * size)
+            return 1.0;
+        return gain(j + 1, k) / g;
+    }
+
+    // How far the ratios of the entries at read `j` are from those at the next,
+    // for the worst of them; infinite where one is no power with an integral.
+    double worst(std::size_t j) const {
+        double off = 0.0;
+        for (std::size_t k = 0; k < on.size(); ++k) {
+            if (!grows_[k])
+                continue;
+            const double r = ratio(j, k);
+            const double next = ratio(j + 1, k);
+            if (r == 1.0 && next == 1.0)
+                continue;
+            if (!(r > 0.0) || !(r < 2.0) || !(next < 2.0))
+                return std::numeric_limits<double>::infinity();
+            off = std::max(off, std::fabs(next / r - 1.0));
+        }
+        return off;
+    }
+
+    // Marks as growing the entries that gain more from a halving than from the one before
+    // it, close to the surface: w^p·log(w) does so further off, and is 0 on it. The others
+    // are left to the integrator but where they are not finite on the surface. Whether
+    // any grows.
+    bool tell_growing() {
+        bool any = false;
+        for (std::size_t k = 0; k < on.size(); ++k) {
+            grows_[k] = on[k] && !(ratio(size() / 2, k) <= 1.0);
+            on[k] = grows_[k] || !std::isfinite(here_[k]);
+            any = any || grows_[k];
+        }
+        return any;
+    }
+
+    Integrator &integ_;
+    double t_;
+    const double *x_;
+    const std::vector<double> &f_;
+    const double *s_;
+    const std::vector<double> &here_;
+    const std::vector<char> framed_;
+    std::vector<Read> reads_;
+    std::vector<char> grows_;
+    std::size_t best_ = 0; // the read whose ratios repeat best
+
+  public:
+    std::vector<char> on; // the entries a window has to carry
+    double longest = 0.0;
+};
+
+// The state and the columns over the first `q_end` of time past the surface, by the
+// classical Runge-Kutta method, in two parts and in variables in which such a power keeps
+// the method's order: u = (q/w)^(p/4) up to the time w the powers were read at, and log(q)
+// from there on.
+class Window {
+  public:
+    Window(Integrator &integ, double t, const double *x0, const std::vector<double> &f,
+           const Power &power, double q_end)
+        : integ_(integ), t_(t), x0_(x0), f_(f), of_(power), q_end_(q_end) {}
+
+    double length() const { return q_end_ - of_.past; }
+
+    bool run(int steps, const double *s0) {
+        x.assign(x0_, x0_ + f_.size());
+        s.assign(s0, s0 + of_.b.size());
+        const double from = std::pow(of_.past / of_.w, 0.25 * of_.p);
+        const double log_w = std::log(of_.w);
+        const double log_end = std::log(q_end_);
+        return march(steps, from, 1.0, &Window::by_the_read) &&
+               march(steps, log_w, log_end, &Window::by_the_flows) && all_finite(x) &&
+               all_finite(s);
+    }
+
+    // The columns' right-hand side at the end.
+    bool end(std::vector<double> &fs) {
+        std::vector<double> fp(f_.size());
+        fs.resize(s.size());
+        return integ_.flows(t_ + length(), x.data(), fp.data(), s.data(), fs.data());
+    }
+
+    std::vector<double> x;
+    std::vector<double> s;
+
+  private:
+    struct Slope {
+        std::vector<double> x;
+        std::vector<double> s;
+    };
+    using Slopes = bool (Window::*)(double v, const std::vector<double> &xr,
+                                    const std::vector<double> &sr, Slope &d);
+
+    bool march(int steps, double from, double to, Slopes slopes) {
+        static constexpr double share[] = {0.0, 0.5, 0.5, 1.0};
+        static constexpr double weight[] = {1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0};
+        const double h = (to - from) / steps;
+        Slope d{std::vector<double>(x.size()), std::vector<double>(s.size())};
+        for (int i = 0; i < steps; ++i) {
+            const std::vector<double> x_was = x;
+            const std::vector<double> s_was = s;
+            std::vector<double> xr = x;
+            std::vector<double> sr = s;
+            for (int r = 0; r < 4; ++r) {
+                for (std::size_t k = 0; r > 0 && k < x.size(); ++k)
+                    xr[k] = x_was[k] + share[r] * h * d.x[k];
+                for (std::size_t k = 0; r > 0 && k < s.size(); ++k)
+                    sr[k] = s_was[k] + share[r] * h * d.s[k];
+                if (!(this->*slopes)(from + (i + share[r]) * h, xr, sr, d))
+                    return false;
+                for (std::size_t k = 0; k < x.size(); ++k)
+                    x[k] += weight[r] * h * d.x[k];
+                for (std::size_t k = 0; k < s.size(); ++k)
+                    s[k] += weight[r] * h * d.s[k];
+            }
+        }
+        return true;
+    }
+
+    // d/du up to the read. The state is only a few doubles from the surface here, so the
+    // right-hand sides are read at the read, and the powers carried in by their exponent.
+    bool by_the_read(double u, const std::vector<double> &, const std::vector<double> &sr,
+                     Slope &d) {
+        std::vector<double> at(x0_, x0_ + f_.size());
+        for (std::size_t i = 0; i < at.size(); ++i)
+            at[i] += (of_.w - of_.past) * f_[i];
+        if (!integ_.flows(t_ + of_.w - of_.past, at.data(), d.x.data(), sr.data(), d.s.data()))
+            return false;
+        const double to = 4.0 / of_.p;
+        const double dq = to * of_.w * std::pow(u, to - 1.0);
+        const double carried = to * of_.w * u * u * u; // (q/w)^(p - 1)·dq
+        for (double &v : d.x)
+            v *= dq;
+        for (std::size_t k = 0; k < d.s.size(); ++k)
+            d.s[k] = of_.b[k] != 0.0 ? of_.still[k] * dq + (d.s[k] - of_.still[k]) * carried
+                                     : d.s[k] * dq;
+        return true;
+    }
+
+    // d/dlog(q) from the read on.
+    bool by_the_flows(double log_q, const std::vector<double> &xr, const std::vector<double> &sr,
+                      Slope &d) {
+        const double q = std::exp(log_q);
+        if (!integ_.flows(t_ + q - of_.past, xr.data(), d.x.data(), sr.data(), d.s.data()))
+            return false;
+        for (double &v : d.x)
+            v *= q;
+        for (double &v : d.s)
+            v *= q;
+        return true;
+    }
+
+    Integrator &integ_;
+    double t_;
+    const double *x0_;
+    const std::vector<double> &f_;
+    const Power &of_;
+    double q_end_;
+};
+
+// How far apart the marches of `fine` and of the others are, for the worst of the entries
+// `on`, as a part of what the entry moves by from `s`.
+double apart(const std::vector<char> &on, const double *s, const std::vector<double> &fine,
+             std::initializer_list<const std::vector<double> *> others) {
+    double off = 0.0;
+    for (std::size_t k = 0; k < on.size(); ++k) {
+        if (!on[k] || fine[k] == s[k])
+            continue;
+        for (const std::vector<double> *other : others)
+            off = std::max(off, std::fabs(fine[k] - (*other)[k]) / std::fabs(fine[k] - s[k]));
+    }
+    return off;
+}
+
+// A window of `q_end` past the surface. Two marches are made over it, with the powers read at
+// two distances from the surface and the second in twice the steps, and a third with its
+// reads between, so that two that agree by chance are not taken. Taken in `out` where they
+// agree better than `best`, which is then how well they do.
+void try_window(Integrator &integ, double t, const double *x, const std::vector<double> &f,
+                const double *s, const Powers &powers, double q_end, int steps, double enough,
+                double &best, Integrator::ColumnsOpening &out) {
+    static constexpr std::size_t kApart = 4;
+    Power far_read;
+    Power near_read;
+    std::vector<double> before;
+    double last = std::numeric_limits<double>::infinity();
+    // From the read furthest from the surface: the march has the least way to go from there,
+    // and from each one nearer more, in as many steps.
+    for (std::size_t j = 2; j + kApart < powers.size() && best > enough; ++j) {
+        if (!powers.at(j, far_read) || !powers.at(j + kApart, near_read) ||
+            !(q_end > 4.0 * far_read.w)) {
+            before.clear();
+            continue;
+        }
+        Window fine(integ, t, x, f, near_read, q_end);
+        std::vector<double> at_end;
+        if (!(fine.length() > 0.0) || !fine.run(2 * steps, s) || !fine.end(at_end) ||
+            !all_finite(at_end)) {
+            before.clear();
+            continue;
+        }
+        const std::vector<double> was = std::exchange(before, fine.s);
+        Window coarse(integ, t, x, f, far_read, q_end);
+        if (was.empty() || !coarse.run(steps, s))
+            continue;
+        const double off = apart(powers.on, s, fine.s, {&coarse.s, &was});
+        if (off < best) {
+            best = off;
+            out.window = fine.length();
+            out.on = powers.on;
+            out.at_end = std::move(at_end);
+            out.at_start = out.at_end;
+            for (std::size_t k = 0; k < powers.on.size(); ++k)
+                out.at_start[k] = 2.0 * (fine.s[k] - s[k]) / out.window - out.at_end[k];
+            out.x_end = fine.x;
+            out.s_end = fine.s;
+            out.s_start.assign(s, s + powers.on.size());
+            out.powers = near_read.of;
+            out.past = near_read.past;
+        } else if (off > 2.0 * last) {
+            return;
+        }
+        last = off;
+    }
+}
+
+// The columns' first window past the surface: the longest over which the marches agree to a
+// tenth of `agree`, or else the one where they agree best. The longer it is, the less is
+// left of the power for the solver after it. False where none agrees to `agree` of what the
+// columns move by.
+bool open_window(Integrator &integ, double t, const double *x, const std::vector<double> &f,
+                 const double *s, const Powers &powers, double agree,
+                 Integrator::ColumnsOpening &out) {
+    static constexpr int kSteps = 32;
+    const double enough = 0.1 * agree;
+    double best = agree;
+    for (double q_end = powers.longest; best > enough; q_end /= 64.0) {
+        // Half the steps do at most tolerances.
+        for (int steps = kSteps / 2; steps <= kSteps && best > enough; steps *= 2)
+            try_window(integ, t, x, f, s, powers, q_end, steps, enough, best, out);
+        if (!(q_end > 256.0 * powers.nearest()))
+            break;
+    }
+    return out.window > 0.0;
+}
+
+// D8's refusal of a restart at (t, x) with these right-hand sides; null where they are finite.
+std::exception_ptr refused(Host &host, double t, const double *x, const std::vector<double> &f,
+                           const std::vector<double> &fs) {
+    try {
+        host.require_finite(t, x, f.data(), fs.data());
+    } catch (...) {
+        return std::current_exception();
+    }
+    return nullptr;
+}
+
+} // namespace
+
+bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
+                     const std::vector<double> &f, const double *s, std::vector<double> &fs) {
+    if (!all_finite(f) || !std::all_of(s, s + fs.size(), [](double v) { return std::isfinite(v); }))
+        return true;
+    Integrator::ColumnsOpening opening;
+    Powers powers(integ, t, x, f, s, fs);
+    if (!powers.find())
+        return true;
+    // What the columns move by over the window is a small part of what they do over the
+    // run, by the time of the first rows a twentieth or less, and an error in it counts
+    // for as much less there.
+    static constexpr double kAgree = 1e-4;
+    static constexpr double kAgreeTolerances = 1e4;
+    const double agree = std::min(kAgree, kAgreeTolerances * integ.relative_tolerance());
+    // The refusal of a run that cannot leave this start is of the surface, where the
+    // entries that grow are infinite.
+    std::vector<double> on_it = fs;
+    for (std::size_t k = 0; k < fs.size(); ++k)
+        if (powers.grows(k))
+            on_it[k] = std::copysign(std::numeric_limits<double>::infinity(), fs[k]);
+    if (!open_window(integ, t, x, f, s, powers, agree, opening) ||
+        !integ.set_columns_opening(t, x, opening, refused(host, t, x, f, on_it))) {
+        fs = std::move(on_it);
+        return false;
+    }
+    for (std::size_t k = 0; k < fs.size(); ++k)
+        if (opening.on[k])
+            fs[k] = opening.at_start[k];
+    return true;
+}
+
 void columns_inside(Integrator &integ, Host &host, double t, const double *x,
                     const std::vector<double> &f, const double *s, std::vector<double> &fs) {
     const int n = integ.size();
@@ -221,12 +690,7 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
     }
     if (!all_finite(start))
         return;
-    std::exception_ptr refusal;
-    try {
-        host.require_finite(t, x, f.data(), fs.data());
-    } catch (...) {
-        refusal = std::current_exception();
-    }
+    const std::exception_ptr refusal = refused(host, t, x, f, fs);
     if (refusal && integ.set_columns_start(t, x, s, start.data(), refusal))
         fs = std::move(start);
 }

@@ -342,6 +342,8 @@ class _Build:
     function_text: dict[str, str]
     tables: dict[str, TableSpec]
     slots: dict[int, Slot] = field(default_factory=dict)
+    # By switch, the slot name its held text reads (:func:`_slots_read`).
+    reads: dict[int, str] = field(default_factory=dict)
     owners: dict[str, _Owner] = field(default_factory=dict)
     held: dict[str, Node] = field(default_factory=dict)
     opening: set[str] = field(default_factory=set)
@@ -353,6 +355,25 @@ class _Build:
     held_g: dict[int, Node] = field(default_factory=dict)
     held_probe: dict[int, Node] = field(default_factory=dict)
     trees: dict[str, Node] = field(default_factory=dict)
+
+    # ── slots ──
+
+    def give_slots(
+        self, switches: Sequence[Switch], by_owner: dict[str, list[Switch]], taken: set[str]
+    ) -> dict[int, int]:
+        """Give each switch its slot, and return whose slot the held texts
+        read for it (:func:`_same_condition`)."""
+        for s in switches:
+            self.slots[s.id] = Slot(
+                switch=s.id,
+                name=_fresh(f"{SLOT_PREFIX}{s.id}", taken),
+                construct=s.construct,
+                owner=s.owner,
+                probe=_probe(s, by_owner[s.owner], self.tables),
+            )
+        first = _same_condition(switches)
+        self.reads = {i: self.slots[j].name for i, j in first.items()}
+        return first
 
     # ── names ──
 
@@ -423,7 +444,7 @@ class _Build:
             if truth is not None:
                 self.held_g[truth.id] = out
                 self.held_probe[truth.id] = If(out, _ONE, _ZERO)
-                out = _slot(self.slots[truth.id].name)
+                out = _slot(self.reads[truth.id])
             elif isinstance(node, If) and path in deciding:
                 # An `if` its truth slot stands for reads neither arm, and
                 # has none to clamp.
@@ -435,7 +456,7 @@ class _Build:
     def _held_node(self, node: Node, kids: list[Node], parts: list[Switch]) -> Node:
         """A switched node with its slots in place of its comparisons."""
         c = parts[0].construct
-        b = [_slot(self.slots[s.id].name) for s in parts]
+        b = [_slot(self.reads[s.id]) for s in parts]
         if c in ("equal", "not_equal", "mod"):
             # Read as the engine reads them: `equal` and `not_equal` within its
             # tolerance, and `%` as fmod, whose quotient trunc(a/m) misses where
@@ -566,7 +587,7 @@ class _Build:
             if pol == 0:
                 # The arm either side may pick: the state is past the side the
                 # slot holds.
-                b = _slot(self.slots[s.id].name)
+                b = _slot(self.reads[s.id])
                 past = _iff(b, _past(s.holds, 0, g), _past(s.holds, 1, g))
                 then = _iff(past, self._put(s, (0, 1), then, g), then)
                 otherwise = _iff(past, self._put(s, (0, 1), otherwise, g), otherwise)
@@ -963,6 +984,28 @@ def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
     raise HeldCopyError(f"no probe for a switch on {c}")
 
 
+def _same_condition(switches: Sequence[Switch]) -> dict[int, int]:
+    """By switch, the first of ``switches`` that is the same condition written
+    again, itself where there is none before it (issue #2059).
+
+    Models write one selection in many functions: SIR_v4's four parameters
+    each pick their year by ``if(t < 365, ..., if(t < 730, ...))``. The held
+    texts read one slot for all the copies, so a law that reads the four
+    functions has a case a year, as the model has, and not one a combination
+    of years. Split a combination at a time, that law has more cases than
+    :func:`bngsim._codegen._slot_cells` will split, and its derivative cannot
+    be written.
+
+    Every copy keeps its own slot, which the run sets at the same crossings.
+    A switch the rates read and one that only outputs read are kept apart,
+    since a run restarts at the crossings of the first alone."""
+    first: dict[tuple, int] = {}
+    return {
+        s.id: first.setdefault((s.where, s.in_rhs, s.construct, s.part, to_exprtk(s.node)), s.id)
+        for s in switches
+    }
+
+
 def _fresh(base: str, taken: set[str]) -> str:
     name = base
     while name in taken:
@@ -1070,6 +1113,7 @@ class HeldModel:
         event_probes: Sequence[int] = (),
         event_probe_texts: Sequence[str] = (),
         in_rates: AbstractSet[int] = frozenset(),
+        read_slots: Sequence[int] = (),
     ):
         from ._model import Model
 
@@ -1086,6 +1130,8 @@ class HeldModel:
         #: The slots the rates of this copy read. Not the inner ``floor`` of
         #: ``floor(floor(time())/24)``: the outer one's slot holds the outer value.
         self.in_rates: frozenset[int] = frozenset(in_rates)
+        # By slot, the slot this copy's texts read for it (:func:`_same_condition`).
+        self._read_slots: tuple[int, ...] = tuple(read_slots) or tuple(range(len(self.slots)))
 
     # ── b ──
 
@@ -1163,11 +1209,12 @@ class HeldModel:
         y_list = [float(v) for v in y]
         t_f = float(t)
         core = self.model._core
+        read = self._read_slots
         try:
             # First: does flipping a single candidate make the RHS finite?
             for r, side, g in late_hits:
                 trial = list(b)
-                trial[r.slot] = 0.0 if b[r.slot] != 0 else 1.0
+                trial[read[r.slot]] = 0.0 if b[r.slot] != 0 else 1.0
                 core._set_branch_values(trial)
                 if all(math.isfinite(v) for v in core._eval_rhs(t_f, y_list)):
                     raise self._refusal(r, side, t, g)
@@ -1177,8 +1224,8 @@ class HeldModel:
                 for r, side, g in late_hits:
                     trial = list(b)
                     for other, _, _ in late_hits:
-                        if other.slot != r.slot:
-                            trial[other.slot] = 0.0 if b[other.slot] != 0 else 1.0
+                        if read[other.slot] != read[r.slot]:
+                            trial[read[other.slot]] = 0.0 if b[other.slot] != 0 else 1.0
                     core._set_branch_values(trial)
                     if not all(math.isfinite(v) for v in core._eval_rhs(t_f, y_list)):
                         raise self._refusal(r, side, t, g)
@@ -1278,15 +1325,7 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     by_owner: dict[str, list[Switch]] = {}
     for s in held_switches:
         by_owner.setdefault(s.owner, []).append(s)
-    for s in held_switches:
-        parts = by_owner[s.owner]
-        build.slots[s.id] = Slot(
-            switch=s.id,
-            name=_fresh(f"{SLOT_PREFIX}{s.id}", taken),
-            construct=s.construct,
-            owner=s.owner,
-            probe=_probe(s, parts, tables),
-        )
+    first = build.give_slots(held_switches, by_owner, taken)
     slots = [build.slots[s.id] for s in held_switches]
     # A side refused on its surface is never read past it: no clamp.
     refused = {(m.switch, m.side) for m in table.marks if m.on_surface}
@@ -1366,4 +1405,5 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
         range(first_trigger, len(probes)),
         trigger_probes,
         frozenset(k for k, s in enumerate(slots) if s.name in read),
+        [index[first[s.switch]] if s.switch in first else k for k, s in enumerate(slots)],
     )

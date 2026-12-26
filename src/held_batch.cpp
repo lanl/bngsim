@@ -211,7 +211,11 @@ void Loop::check_flows(double t, const double *s, const std::vector<double> *lim
     const bool cols = integ.flows(t, integ.state(), f.data(), nc > 0 ? s : nullptr,
                                   nc > 0 ? fs.data() : nullptr) &&
                       nc > 0;
-    if (cols && !all_finite(fs))
+    // Either is the edge of a power: a branch the plan marks not finite past its surface,
+    // or columns that are not finite here.
+    const bool opened = !cols || (plan.refusals.empty() && all_finite(fs)) ||
+                        columns_opening(integ, host, t, integ.state(), f, s, fs);
+    if (cols && opened && !all_finite(fs))
         columns_inside(integ, host, t, integ.state(), f, s, fs);
     host.require_finite(t, integ.state(), f.data(), cols ? fs.data() : nullptr);
 }

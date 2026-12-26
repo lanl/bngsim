@@ -69,6 +69,13 @@ a trigger on `c > 5` alone turns, so the two events fire at the same instant
 (issue #2375). Such a slot is in no function or derived parameter and marks
 no branch of the right-hand side.
 
+Where a model writes one condition again in other functions, as SIR_v4's four
+parameters each pick their year by `if(t < 365, …)`, every copy keeps its slot,
+and the run sets them all at the same crossings, but the held texts read the
+first copy's slot for all of them (`_same_condition`, #2059). A law that reads
+the four functions then has one case a year, not one for each combination of
+years, which would be too many for its derivative to be written.
+
 | construct | the slot | the copy reads |
 |---|---|---|
 | a comparison, a value read as a truth value, `equal`, `not_equal` | 1 where the first side holds, else 0 | the slot |
