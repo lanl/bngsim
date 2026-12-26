@@ -2435,11 +2435,11 @@ def _furthest_apart(mean_a, mean_b, names, differ) -> str:
 
 
 def _nonfinite_note(v: dict) -> str:
-    """The cells an ensemble verdict counted as failing for disagreeing on a
-    non-finite mean (issue #2304), for a note that otherwise gives only the
-    fraction of cells within K standard errors."""
+    """The cells an ensemble verdict counted as failing for the share of their
+    replicates that is not finite (issues #2304, #2314), for a note that
+    otherwise gives only the fraction of cells within K standard errors."""
     n = v.get("n_nonfinite_diff", 0)
-    return f", {n} cell(s) disagreeing on a non-finite mean" if n else ""
+    return f", {n} cell(s) disagreeing on how many replicates are not finite" if n else ""
 
 
 def _ssa_verdict(job, interp, comp, no_compiler, differ, oracles, seeds=None) -> Verdict:
@@ -2464,10 +2464,12 @@ def _ssa_verdict(job, interp, comp, no_compiler, differ, oracles, seeds=None) ->
             f"(first at seed {seeds[differing[0]]})",
             {"seeds_differing": [seeds[j] for j in differing]},
         )
-    mean_a, sem_a = oracles.ensemble_stats(np.stack(interp))
-    mean_b, sem_b = oracles.ensemble_stats(np.stack(comp))
+    mean_a, sem_a, counts_a = oracles.ensemble_stats_finite(np.stack(interp))
+    mean_b, sem_b, counts_b = oracles.ensemble_stats_finite(np.stack(comp))
     k = differ.ensemble_k_for(n)
-    v = differ.ensemble_verdict(mean_a, sem_a, mean_b, sem_b, k=k)
+    v = differ.ensemble_verdict(
+        mean_a, sem_a, mean_b, sem_b, k=k, counts_a=counts_a, counts_b=counts_b
+    )
     note = (
         f"{len(differing)} of {n} seeds differ draw for draw (functional laws); in "
         f"distribution {v['frac_pass']:.3f} of cells within {k:.2f} SE, max z {v['max_z']:.2f}"
@@ -2582,11 +2584,13 @@ def check_nf(job: Job, checks=NF_CHECKS) -> dict[str, Verdict]:
             )
 
         def judge(a, b):
-            mean_a, sem_a = oracles.ensemble_stats(a[1])
-            mean_b, sem_b = oracles.ensemble_stats(b[1])
+            mean_a, sem_a, counts_a = oracles.ensemble_stats_finite(a[1])
+            mean_b, sem_b, counts_b = oracles.ensemble_stats_finite(b[1])
             n = a[1].shape[0]
             k = differ.ensemble_k_for(n)
-            v = differ.ensemble_verdict(mean_a, sem_a, mean_b, sem_b, k=k)
+            v = differ.ensemble_verdict(
+                mean_a, sem_a, mean_b, sem_b, k=k, counts_a=counts_a, counts_b=counts_b
+            )
             worst = _furthest_apart(mean_a, mean_b, names_r, differ)
             judged[:] = [v, worst]
             note = (

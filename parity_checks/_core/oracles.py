@@ -19,6 +19,8 @@ Two metrics cover the suites:
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 # A floor on the denominator of the relative term: below this magnitude a
@@ -78,6 +80,66 @@ def ensemble_stats(replicates: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     mean = rep.mean(axis=0)
     sem = rep.std(axis=0, ddof=1) / np.sqrt(n) if n > 1 else np.zeros_like(mean)
     return mean, sem
+
+
+class NonfiniteCounts(NamedTuple):
+    """How many replicates of an ensemble are not finite, per cell (issue #2314).
+
+    ``n`` is the number of replicates; ``nan``, ``posinf`` and ``neginf`` are
+    integer arrays of the cells' shape.
+    """
+
+    n: int
+    nan: np.ndarray
+    posinf: np.ndarray
+    neginf: np.ndarray
+
+    @property
+    def finite(self) -> np.ndarray:
+        """The finite replicates per cell."""
+        return self.n - self.nan - self.posinf - self.neginf
+
+
+def ensemble_stats_finite(
+    replicates: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, NonfiniteCounts]:
+    """:func:`ensemble_stats` over the finite replicates of each cell, with the
+    count of those that are not (issue #2314).
+
+    A quantity that is not finite in some replicates (a ratio whose
+    denominator reaches 0, a logarithm at 0) has a non-finite mean as soon as
+    one replicate is, so its mean says only whether any replicate blew up.
+    Here a cell's mean and standard error are those of its finite replicates
+    (the standard error over their number, 0 where there is one), and
+    ``counts`` says how many were NaN, ``+inf`` and ``-inf``, for
+    ``differ.ensemble_verdict`` to compare as proportions. A cell with no
+    finite replicate has a mean of NaN and a standard error of 0.
+
+    A cell finite in every replicate has the mean and standard error
+    :func:`ensemble_stats` gives, to the bit.
+    """
+    rep = np.asarray(replicates, float)
+    n = rep.shape[0]
+    with np.errstate(invalid="ignore"):  # inf - inf, in a cell replaced below
+        mean, sem = ensemble_stats(rep)
+    nan = np.isnan(rep).sum(axis=0)
+    posinf = np.isposinf(rep).sum(axis=0)
+    neginf = np.isneginf(rep).sum(axis=0)
+    counts = NonfiniteCounts(n, nan, posinf, neginf)
+    touched = counts.finite < n
+    if np.any(touched):
+        mean, sem = mean.copy(), sem.copy()
+        cells = rep[:, touched]  # (n, cells touched)
+        kept = np.isfinite(cells)
+        m = kept.sum(axis=0)
+        values = np.where(kept, cells, 0.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mu = values.sum(axis=0) / m
+            spread = np.where(kept, (cells - mu) ** 2, 0.0).sum(axis=0)
+            se = np.sqrt(spread / (m - 1)) / np.sqrt(m)
+        mean[touched] = np.where(m > 0, mu, np.nan)
+        sem[touched] = np.where(m > 1, se, 0.0)
+    return mean, sem, counts
 
 
 # Registry so the runner can dispatch on a manifest oracle's metric name.
