@@ -734,7 +734,15 @@ p = 0). Where only its right-hand side is, the column is finite and owed
 (the contract's Refusals table), and is carried in its frame (above), whose
 right-hand side is the one checked: a pulse that starts as `((t − on)/D)^0.1`
 or ends as `(1 − (t − on)/D)^0.1` gives its columns, at the rows on its edges
-too, as today's engine does. Where the state's own right-hand side is infinite
+too, as today's engine does. A right-hand side in no frame can be infinite on
+the surface with a finite integral too, as d/dXth of `(X − Xth)^p` with
+0 < p < 1 is where X crosses Xth, or a counter whose rate is not 1 does. CVODES
+cannot take that integral: over a double of the time such a power moves by most
+of itself. So the loop works the columns out apart from the solver over a short
+window past the surface (`columns_opening` in `src/held_column_jump.cpp`,
+#2059), twice, with the power read at two distances from the surface, and gives
+the integrator the result (`Integrator::set_columns_opening`). Where no window's
+two results agree, the run is refused by name, as on the surface. Where the state's own right-hand side is infinite
 at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
@@ -773,7 +781,11 @@ another window opens on, on the time, with a power regular there. Where the
 opening power is singular, each window with parameters of its own, the
 opening window's columns are given and the closing window's are refused (the
 integrator enters their frame after the instant too). On a counter clock the
-closing window's columns are refused in both, as on today's engine. A crossing within an instant after an edge a
+closing window's columns are refused in both, as on today's engine. Where a
+switch on the time picks the onset of a pulse whose closing power is singular
+(`onset = if(t < tsw, on, on2)` beside `(1 − (t − onset)/D)^0.1`), the held
+engine gives the columns, and refuses by name those of two such pulses that
+close at one time; today's engine runs neither (#2059). A crossing within an instant after an edge a
 column's frame moves is refused on both engines, by another message: on the
 held engine, as a restart too soon after a switch time.
 
@@ -893,7 +905,13 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      scheduled stop or another state crossing runs a 4-corner commutativity and
      surface-coupling check so commuting ties (`state_time_sum`) return values
      while order-dependent ties (`state_time_and`) refuse only the columns
-     whose order is undecided.
+     whose order is undecided. **Known limit** (#2059): σ_t is the crossing
+     time's uncertainty from one step's tolerance, and the error a run has
+     gathered can be several hundred of them at a loose tolerance. Two
+     crossings less than about 2e-5 apart, at `rtol` of 5e-7 and looser, can
+     then come in the wrong order outside the band, with the columns of that
+     order and no refusal. A tighter tolerance gives the right ones. Today's
+     engine confirms the order there with a second run at `rtol/100`.
 
 ## An event at its threshold
 

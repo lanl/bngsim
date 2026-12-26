@@ -142,8 +142,8 @@ class HeldColumnStart {
   private:
     static constexpr long kColumnStartSteps = 10000;
 
-    // The right-hand side reads the start only where this restart limit is wired in, with
-    // switch roots; elsewhere D8 refuses the run as before.
+    // The right-hand side reads the start only where this restart limit is wired in, as it
+    // is in every held run; elsewhere D8 refuses the run at the surface.
     bool wired() const { return data_.held_restart_limit == &limit_; }
 
     // The start set, if any, is no longer read.

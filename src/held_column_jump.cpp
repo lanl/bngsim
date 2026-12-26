@@ -447,8 +447,8 @@ class Window {
                                     const std::vector<double> &sr, Slope &d);
 
     bool march(int steps, double from, double to, Slopes slopes) {
-        static constexpr double kAt[] = {0.0, 0.5, 0.5, 1.0};
-        static constexpr double kOf[] = {1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0};
+        static constexpr double share[] = {0.0, 0.5, 0.5, 1.0};
+        static constexpr double weight[] = {1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0};
         const double h = (to - from) / steps;
         Slope d{std::vector<double>(x.size()), std::vector<double>(s.size())};
         for (int i = 0; i < steps; ++i) {
@@ -458,15 +458,15 @@ class Window {
             std::vector<double> sr = s;
             for (int r = 0; r < 4; ++r) {
                 for (std::size_t k = 0; r > 0 && k < x.size(); ++k)
-                    xr[k] = x_was[k] + kAt[r] * h * d.x[k];
+                    xr[k] = x_was[k] + share[r] * h * d.x[k];
                 for (std::size_t k = 0; r > 0 && k < s.size(); ++k)
-                    sr[k] = s_was[k] + kAt[r] * h * d.s[k];
-                if (!(this->*slopes)(from + (i + kAt[r]) * h, xr, sr, d))
+                    sr[k] = s_was[k] + share[r] * h * d.s[k];
+                if (!(this->*slopes)(from + (i + share[r]) * h, xr, sr, d))
                     return false;
                 for (std::size_t k = 0; k < x.size(); ++k)
-                    x[k] += kOf[r] * h * d.x[k];
+                    x[k] += weight[r] * h * d.x[k];
                 for (std::size_t k = 0; k < s.size(); ++k)
-                    s[k] += kOf[r] * h * d.s[k];
+                    s[k] += weight[r] * h * d.s[k];
             }
         }
         return true;
@@ -598,7 +598,9 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     // What the columns move by over the window is a small part of what they do over the
     // run, by the time of the first rows a twentieth or less, and an error in it counts
     // for as much less there.
-    const double agree = std::min(1e-4, 1e4 * integ.relative_tolerance());
+    static constexpr double kAgree = 1e-4;
+    static constexpr double kAgreeTolerances = 1e4;
+    const double agree = std::min(kAgree, kAgreeTolerances * integ.relative_tolerance());
     // The refusal of a run that cannot leave this start is of the surface, where the
     // entries that grow are infinite.
     std::vector<double> on_it = fs;
