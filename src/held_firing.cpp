@@ -465,7 +465,7 @@ void Firing::execute(const Execution &one) {
 void Firing::note_writes(const Execution &one, const std::vector<double> &values) {
     // A strict trigger fires a hair past its threshold: a clock its event puts back onto it moves
     // by no more than that, and is set there all the same.
-    static constexpr double FAR = std::numeric_limits<double>::infinity();
+    static constexpr double any_distance = std::numeric_limits<double>::infinity();
     const auto &assigned = m_.event(one.event_idx).assignments;
     for (std::size_t a = 0; a < assigned.size(); ++a) {
         const int sp = assigned[a].first;
@@ -476,7 +476,7 @@ void Firing::note_writes(const Execution &one, const std::vector<double> &values
         if (gives_back && !one.from_delay && values[a] == x_[sp])
             continue;
         moved_by_[usp] =
-            std::max(moved_by_[usp], one.hair_past ? FAR : std::fabs(values[a] - x_[sp]));
+            std::max(moved_by_[usp], one.hair_past ? any_distance : std::fabs(values[a] - x_[sp]));
         written_[usp] = gives_back && one.from_delay && !triggers_.holds_on_threshold(one.event_idx)
                             ? Triggers::GIVEN_BACK
                             : Triggers::SET;
