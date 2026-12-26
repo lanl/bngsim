@@ -827,7 +827,7 @@ static std::string time_text(double t) {
     return out.str();
 }
 
-static std::string slots_text(const std::vector<int> &slots) {
+std::string held_slots_text(const std::vector<int> &slots) {
     std::ostringstream out;
     for (std::size_t k = 0; k < slots.size(); ++k)
         out << (k > 0 ? ", " : "") << "branch slot " << slots[k];
@@ -836,7 +836,7 @@ static std::string slots_text(const std::vector<int> &slots) {
 
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
     throw SolverFailure("At t = " + time_text(t) + " the flows on both sides of the surface of " +
-                            slots_text(slots) +
+                            held_slots_text(slots) +
                             " point into it, and switches='held' cannot follow the slide along "
                             "it: a rate there has no value on the surface itself, or the surface "
                             "has no gradient, or moves with the switch.",
@@ -846,7 +846,7 @@ static std::string slots_text(const std::vector<int> &slots) {
 [[noreturn]] void held_throw_slide_not_unique(double t, const std::vector<int> &slots,
                                               const std::string &what) {
     throw SolverFailure("At t = " + time_text(t) + " the state slides along the surfaces of " +
-                            slots_text(slots) + " at once, and " + what +
+                            held_slots_text(slots) + " at once, and " + what +
                             " reads whether they hold together. The slide fixes how much of the "
                             "time each holds, but not how much of it both do, so that has no "
                             "single value there, and bngsim refuses rather than pick one.",
@@ -857,7 +857,7 @@ static std::string slots_text(const std::vector<int> &slots) {
     throw SensitivityUnsupported(
         "Forward sensitivity: at t = " + time_text(t) +
         " the state is held on the surface of a state-dependent rate-law switch (" +
-        slots_text(slots) +
+        held_slots_text(slots) +
         "), with the flow on each side pointing into it. It slides along the surface, on neither "
         "branch of the rate law, and the sensitivity there is that of neither. Drop sensitivities "
         "for this run, or write the held value as an algebraic constraint.");
@@ -866,7 +866,7 @@ static std::string slots_text(const std::vector<int> &slots) {
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots) {
     throw SolverFailure("At t = " + time_text(t) +
                             " the joint classification of switches located together (" +
-                            slots_text(slots) +
+                            held_slots_text(slots) +
                             ") has more than one valid leaving branch, and the condition as "
                             "written holds on none of them (contract D16).",
                         "branch_not_unique");

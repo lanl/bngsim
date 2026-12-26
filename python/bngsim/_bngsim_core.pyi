@@ -24,6 +24,10 @@ class CvodeSimulator:
         """
         Run a held copy on the held engine by its plan (releases GIL)
         """
+    def steady_state_held(self, opts: SteadyStateOptions, written: NetworkModel, plan_from: collections.abc.Callable) -> SteadyStateResultCore:
+        """
+        Find the steady state of a held copy on the held engine (releases GIL)
+        """
     def set_max_steps(self, max_steps: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @typing.overload

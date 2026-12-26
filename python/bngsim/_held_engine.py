@@ -42,6 +42,7 @@ import struct
 import time
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -1072,6 +1073,48 @@ class HeldEngine:
             self._note_leg_end()
         return result
 
+    def steady_state_core(self, sim, opts):
+        """The core's solve for the steady state of the held copy at ``opts``: on
+        the held engine where the model has a switch or a pulse on a clock, by a
+        plan for each of its marches, and today's where it has neither, which is
+        then the same solve."""
+        from bngsim._bngsim_core import find_steady_state
+
+        self._refresh_schedule()
+        if not self.slots and not self.schedule.pulses:
+            return find_steady_state(self.model._core, opts)
+        starts: list[float] = []
+
+        def plan_from(state, t_end):
+            # No row to read at: a march has none.
+            self._rows = _NO_ROWS
+            try:
+                plan = self._plan_from(
+                    0.0,
+                    t_end,
+                    [float(v) for v in state],
+                    lambda: None,
+                    [],
+                    0,
+                    {},
+                    False,
+                    {},
+                    frozenset(),
+                    frozenset(),
+                    {},
+                )
+            finally:
+                self._rows = None
+            starts[:] = plan.branches
+            return plan
+
+        try:
+            return sim.steady_state_held(opts, self.source._core, plan_from)
+        except SimulationError as e:
+            if e.code not in _NAMES_SWITCHES:
+                raise
+            raise self._by_switch(e, starts) from e
+
     def _past_the_end(self, t_start: float, t_end: float) -> float:
         """The time a run's plan is worked out to. An event's timer that comes to its threshold at
         the run's end can do so a rounding past it, and the run takes that crossing on its last
@@ -1163,12 +1206,24 @@ _NAMES_SWITCHES = frozenset(
     {
         "held.slide",
         "sens.refused_during_run",
+        "sens.refused_for_parameters",
         "solver.branch_not_finite",
         "solver.branch_not_unique",
+        "solver.branches_not_settled",
         "solver.chattering",
         "solver.slide_not_unique",
     }
 )
+
+#: A march's rows, for its plans: it has none.
+_NO_ROWS = _Rows(SimpleNamespace(t_start=0.0, t_end=0.0, n_points=0, sample_times=[math.nan]))
+
+
+def refuses_by_name(e: BngsimError) -> bool:
+    """Whether ``e``, which a steady-state solve raised, refuses the model or
+    what was asked of it, and is no failure of the solver's."""
+    return e.code in _NAMES_SWITCHES or e.code.startswith(("held.", "sens."))
+
 
 #: The plan worked out in full, which ``BNGSIM_HELD_CHECK_REPLANS`` checks a
 #: kept plan's replan against: the method itself, past any wrapper on it.
@@ -1375,6 +1430,18 @@ def _carry(source: Model, held: Model) -> None:
     held._source = copy.deepcopy(source._source)
     held._conc_set = _copied(source._conc_set)
     held._baseline_conc_set = _copied(source._baseline_conc_set)
+
+
+def solved(solve):
+    """``Simulator.steady_state`` on the held engine: the model given carried
+    into the held copy before it. A solve moves no model."""
+
+    @functools.wraps(solve)
+    def wrapper(self, *args, **kwargs):
+        self._held.sync_in()
+        return solve(self, *args, **kwargs)
+
+    return wrapper
 
 
 def synced(run):

@@ -7057,6 +7057,135 @@ static void ss_confirm_dual_sides(SteadyStateRhs &rhs, SteadyStateResult &result
     }
 }
 
+// The parameters that move a steady state off surface `r` of a switch, which it is
+// on, or the surface off it, as places in `pidx`: by dg/dp = Σ ∂g/∂x_i·dY_ss_i/dp +
+// ∂g/∂p for g, 0 on the surface. The columns are `sensitivity`'s. ∂g/∂p is a
+// difference, which is 0 for a parameter g does not read.
+static std::vector<int> ss_parameters_that_cross(NetworkModel &model, SteadyStateRhs &rhs, int r,
+                                                 const double *y,
+                                                 const std::vector<double> &sensitivity,
+                                                 const std::vector<int> &pidx) {
+    SteadyMarchEngine &engine = *rhs.engine();
+    auto &params = const_cast<std::vector<Parameter> &>(model.parameters());
+    const size_t ns = static_cast<size_t>(model.n_species());
+    const size_t np = pidx.size();
+    std::vector<double> gx;
+    const double g = engine.surface(r, y, &gx);
+    std::vector<int> out;
+    for (size_t p = 0; p < np; ++p) {
+        double &value = params[static_cast<size_t>(pidx[p])].value;
+        const double at = value;
+        double largest = 0.0;
+        for (size_t i = 0; i < ns; ++i)
+            if (std::isfinite(sensitivity[i * np + p]))
+                largest = std::max(largest, std::abs(sensitivity[i * np + p]));
+        double moved = 0.0, terms = 0.0;
+        for (size_t i = 0; i < ns; ++i) {
+            const double entry = sensitivity[i * np + p];
+            if (gx[i] == 0.0 || !std::isfinite(entry) ||
+                !ss_species_moves(entry, y[i], at, largest))
+                continue;
+            moved += gx[i] * entry;
+            terms += std::abs(gx[i] * entry);
+        }
+        double stepped = 0.0;
+        const double h = fd_probe(at, param_fd_step(at), &stepped);
+        value = stepped;
+        rhs.sync_params(pidx[p]);
+        const double gp = (engine.surface(r, y, nullptr) - g) / h;
+        value = at;
+        rhs.sync_params(pidx[p]);
+        moved += gp;
+        terms += std::abs(gp);
+        // To what the difference tells of them.
+        if (!(std::abs(moved) <= 1e-6 * terms))
+            out.push_back(static_cast<int>(p));
+    }
+    return out;
+}
+
+// What ss_confirm_dual_sides is to a law read as it is written, for one read on
+// the branches the held engine stands on (issue #2058), which has no tie. Where
+// the state is on the surface of a switch, the columns are solved again on the
+// branches of each side. A parameter that leaves the state on the surface has the
+// column of the branches the state is on. One that takes it off has a derivative
+// only where the two sides give one column and no rate jumps between them, and is
+// refused by name where they do not (contract G5, G9).
+template <class Solve>
+static void ss_refuse_where_the_side_decides(NetworkModel &model, SteadyStateRhs &rhs,
+                                             const SteadyStateResult &result, const double *J,
+                                             std::vector<double> &dfdp,
+                                             const std::vector<int> &pidx,
+                                             const ResidualSubspace &sub, bool want_analytical,
+                                             const SsColumnSystem &system, Solve &&solve_columns) {
+    if (rhs.engine() == nullptr) {
+        return;
+    }
+    const int ns = model.n_species();
+    const size_t np = pidx.size();
+    const double *y = result.concentrations.data();
+    for (const int r : rhs.engine()->surfaces_at(y, /*in_rhs=*/true)) {
+        const std::vector<int> crossing =
+            ss_parameters_that_cross(model, rhs, r, y, result.sensitivity, pidx);
+        if (crossing.empty()) {
+            continue;
+        }
+        const std::vector<double> dfdp_kept = dfdp;
+        std::vector<double> sides[2], flow[2];
+        for (int k = 0; k < 2; ++k) {
+            const SsStandsBack back(rhs);
+            rhs.engine()->stand_beside(r, y, /*above=*/k == 1);
+            std::vector<double> J_side(static_cast<size_t>(ns) * ns, 0.0);
+            ss_fill_state_jacobian(rhs, y, ns, sub, want_analytical, J_side.data());
+            system.fill_dfdp(y, J_side.data(), dfdp);
+            sides[k] = result.sensitivity;
+            solve_columns(J_side.data(), sides[k], nullptr);
+            flow[k].resize(static_cast<size_t>(ns));
+            rhs.eval(0.0, y, flow[k].data());
+        }
+        dfdp = dfdp_kept;
+        std::vector<double> terms;
+        rhs_term_scale(J, y, ns, terms);
+        bool jumps = false;
+        for (int i = 0; i < ns; ++i) {
+            const auto ui = static_cast<size_t>(i);
+            jumps = jumps || !(std::abs(flow[1][ui] - flow[0][ui]) <= kDualSidesAgree * terms[ui]);
+        }
+        std::string refused;
+        for (const int p : crossing) {
+            double largest = 0.0;
+            for (const int i : sub.included) {
+                for (const auto &side : sides) {
+                    const double v = side[static_cast<size_t>(i) * np + static_cast<size_t>(p)];
+                    largest = std::isfinite(v) ? std::max(largest, std::abs(v)) : largest;
+                }
+            }
+            bool apart = jumps;
+            for (const int i : sub.included) {
+                const size_t k = static_cast<size_t>(i) * np + static_cast<size_t>(p);
+                const double held_to = std::max(std::abs(sides[0][k]), kDualEntryFloor * largest);
+                apart =
+                    apart || !(std::abs(sides[1][k] - sides[0][k]) <= kDualSidesAgree * held_to);
+            }
+            if (apart) {
+                refused +=
+                    (refused.empty() ? "" : ", ") +
+                    model.parameters()[static_cast<size_t>(pidx[static_cast<size_t>(p)])].name;
+            }
+        }
+        if (!refused.empty()) {
+            throw RunRefused{std::make_exception_ptr(SensitivityRefusedForParameters(
+                "steady_state(sensitivity_params=...): the steady state is on the surface of " +
+                rhs.engine()->name(r) + ", and a change of " + refused +
+                " takes it off. The two sides of the surface do not give one derivative there, so "
+                "the steady state has none in " +
+                refused + ". Leave " + (crossing.size() > 1 ? "them" : "it") +
+                " out of sensitivity_params, or ask at a value that puts the steady state beside "
+                "the surface."))};
+        }
+    }
+}
+
 static void
 compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResult &result,
                        const std::vector<std::string> &param_names,
@@ -7486,6 +7615,8 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
         ss_confirm_differenced_columns(rhs, result, J.data(), ns, np, sub, solve_columns);
         ss_confirm_dual_sides(rhs, result, J.data(), dfdp, pidx, ns, np, sub,
                               column_system.param_values, jacobian_tied, dfdp_tied, solve_columns);
+        ss_refuse_where_the_side_decides(model, rhs, result, J.data(), dfdp, pidx, sub,
+                                         want_analytical, column_system, solve_columns);
 
         // Issue #995: whether this was an isolated root, and the state on it,
         // asked of the same system. The totals and the fixed species force the
@@ -7564,6 +7695,8 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
         ss_confirm_differenced_columns(rhs, result, J.data(), ns, np, sub, solve_columns);
         ss_confirm_dual_sides(rhs, result, J.data(), dfdp, pidx, ns, np, sub,
                               column_system.param_values, jacobian_tied, dfdp_tied, solve_columns);
+        ss_refuse_where_the_side_decides(model, rhs, result, J.data(), dfdp, pidx, sub,
+                                         want_analytical, column_system, solve_columns);
 
         // Issue #995: whether this was an isolated root, and the state on it.
         std::vector<int> every_species(static_cast<size_t>(ns));
@@ -8402,6 +8535,100 @@ static void ss_read_outputs(NetworkModel &model, SteadyStateRhs &rhs, SteadyStat
     result.function_values.assign(functions, all.end());
 }
 
+// The derivatives of the observables and functions, read as ss_read_outputs reads
+// their values: on the held engine with each switch as its condition gives it at
+// the state (issue #2058). A function whose switch the state is on the surface of
+// has none in a parameter that takes the state off it, where the two sides differ.
+static void ss_output_columns(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResult &result,
+                              const std::vector<std::string> &names) {
+    SteadyMarchEngine *const engine = rhs.engine();
+    if (engine == nullptr) {
+        compute_ss_output_sensitivity(model, rhs, result, names);
+        return;
+    }
+    const double *y = result.concentrations.data();
+    // The columns and the values of the functions, on the branches above or below
+    // surface `r`, or on neither's (r < 0).
+    const auto columns = [&](SteadyStateResult &of, int r, bool above) {
+        std::vector<double> values;
+        engine->outputs(y, 0, [&]() -> const double * {
+            if (r >= 0) {
+                engine->stand_beside(r, y, above);
+            }
+            compute_ss_output_sensitivity(model, rhs, of, names);
+            rhs.sync_params();
+            model.update_observables(y);
+            model.evaluate_functions(0.0);
+            values = model.function_value_cache();
+            return nullptr;
+        });
+        return values;
+    };
+    columns(result, -1, false);
+    std::vector<int> pidx;
+    for (const std::string &name : names) {
+        const auto &params = model.parameters();
+        const auto it = std::find_if(params.begin(), params.end(),
+                                     [&](const Parameter &p) { return p.name == name; });
+        pidx.push_back(static_cast<int>(it - params.begin()));
+    }
+    const size_t np = names.size();
+    for (const bool in_rhs : {true, false}) {
+        for (const int r : engine->surfaces_at(y, in_rhs)) {
+            const std::vector<int> crossing =
+                ss_parameters_that_cross(model, rhs, r, y, result.sensitivity, pidx);
+            if (crossing.empty()) {
+                continue;
+            }
+            SteadyStateResult above = result, below = result;
+            const std::vector<double> value_above = columns(above, r, true);
+            const std::vector<double> value_below = columns(below, r, false);
+            const auto differ = [](double a, double b) {
+                return !(std::abs(a - b) <= kDualSidesAgree * std::max(std::abs(a), std::abs(b)));
+            };
+            for (size_t m = 0; m < value_above.size(); ++m) {
+                bool tied = differ(value_above[m], value_below[m]);
+                for (const int p : crossing) {
+                    const size_t k = m * np + static_cast<size_t>(p);
+                    tied = tied ||
+                           (std::isfinite(result.function_sensitivity[k]) &&
+                            differ(above.function_sensitivity[k], below.function_sensitivity[k]));
+                }
+                if (tied) {
+                    result.function_sens_tied[m] = 1;
+                    std::fill_n(result.function_sensitivity.begin() +
+                                    static_cast<std::ptrdiff_t>(m * np),
+                                np, std::numeric_limits<double>::quiet_NaN());
+                }
+            }
+        }
+    }
+}
+
+// Ends a solve on the held engine whose state comes to rest on a slide (issue
+// #2058), where what was asked of it has no answer there: Newton's method, which
+// solves on one branch (contract G12, D9), and the derivatives (D4).
+static void ss_refuse_on_a_slide(const SteadyStateRhs &rhs, bool newton, bool columns) {
+    if (!rhs.sliding() || (!newton && !columns)) {
+        return;
+    }
+    const std::string where = rhs.engine()->name_of_the_slide();
+    if (newton) {
+        throw RunRefused{std::make_exception_ptr(SolverFailure(
+            "steady_state(method=\"newton\"): the state comes to rest on the surface of " + where +
+                ", held there by the flows on its two sides, which point into it. The root of the "
+                "rates on each side lies on the other, so Newton's method, which solves on one "
+                "side at a time, settles on neither. method=\"integration\" follows the state "
+                "along the surface to its rest.",
+            "branches_not_settled"))};
+    }
+    throw RunRefused{std::make_exception_ptr(SensitivityUnsupported(
+        "steady_state(sensitivity_params=...): the state comes to rest on the surface of " + where +
+        ", held there by the flows on its two sides, which point into it. It is at rest on neither "
+        "branch of the rate law, and its derivative is that of neither. Leave sensitivity_params "
+        "out, or write the held value as an algebraic constraint."))};
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -8968,6 +9195,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         }
     }
 
+    if (result.converged) {
+        ss_refuse_on_a_slide(rhs, method == "newton", !opts.sensitivity_params.empty());
+    }
+
     // ── Why did it fail? (issue #74) ──────────────────────────────────────────
     // A failed solve used to say only converged=false, which reads as "needs more
     // time" — the one thing that cannot help when the residual has a structural
@@ -9081,6 +9312,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         bool held = false, hold_failed = false;
         {
             const auto take_on = [&](const SteadyStateOptions &with) {
+                const SsStandsBack where_it_rests(rhs);
                 for (int i = 0; i < ns; ++i) {
                     // The golden ratio's multiples, in (−1, 1): no two alike.
                     const double share = 2.0 * std::fmod((i + 1) * 0.6180339887498949, 1.0) - 1.0;
@@ -9144,11 +9376,17 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             for (int i = 0; i < ns; ++i) {
                 species[i].concentration = result.concentrations[i];
             }
+            if (engine != nullptr && !engine->agree_at(result.concentrations.data())) {
+                throw RunRefused{std::make_exception_ptr(SensitivityUnsupported(
+                    "steady_state(sensitivity_params=...): the steady state is so near the surface "
+                    "of a switch that the solver cannot tell its side, and the derivative is one "
+                    "side's. Ask at a value that puts it further off."))};
+            }
             ss_read_outputs(model, rhs, result);
         }
         // GH #12 — project dY_ss/dp onto observables/functions for direct
         // d(output)/dp access (mirrors Result.output_sensitivities).
-        compute_ss_output_sensitivity(model, rhs, result, opts.sensitivity_params);
+        ss_output_columns(model, rhs, result, opts.sensitivity_params);
     }
 
     // What `converged` was decided by, and under "scaled" the Newton step from

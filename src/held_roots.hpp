@@ -459,6 +459,9 @@ void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
                      double atol, const std::vector<double> &atol_v, double t, double t_prev,
                      double t_end, const double *x, bool from_root);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
+// "branch slot 1, branch slot 4": the switches a refusal names, which Python then names as written.
+std::string held_slots_text(const std::vector<int> &slots);
+
 [[noreturn]] void held_throw_slide_not_unique(double t, const std::vector<int> &slots,
                                               const std::string &what);
 [[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots);

@@ -14,6 +14,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace bngsim {
@@ -118,6 +119,20 @@ class SteadyMarchEngine {
                                   const std::function<const double *()> &read) = 0;
     // Adds to `read_by`, by species, the species its rate reads through a switch's condition.
     virtual void add_reads(std::vector<std::vector<int>> &read_by) const = 0;
+
+    // For the derivatives of a steady state, which on the surface of a switch are one side's.
+    //
+    // The surfaces `y` is on to rounding, or has gone past on the branches the engine stands on by
+    // less than the root finder tells: of the switches the right-hand side reads (`in_rhs`), or of
+    // the others. Each by its index, for the calls below.
+    virtual std::vector<int> surfaces_at(const double *y, bool in_rhs) = 0;
+    // What is 0 on the surface, at `y`; and its partials by the species, where they are asked for.
+    virtual double surface(int r, const double *y, std::vector<double> *gradient) = 0;
+    // Stands on the branches of one side of the surface, at `y` near it.
+    virtual void stand_beside(int r, const double *y, bool above) = 0;
+    // The surface, and those the state slides along, by the branch slots of their switches.
+    virtual std::string name(int r) const = 0;
+    virtual std::string name_of_the_slide() const = 0;
 };
 
 } // namespace bngsim

@@ -6408,9 +6408,7 @@ class Simulator:
         it, so both start from ``state``; and a second solve that raises
         leaves the first one's result standing.
         """
-        from bngsim._bngsim_core import find_steady_state
-
-        result = find_steady_state(model._core, opts)
+        result = self._core_steady_state(model, opts)
         if result.converged or not result.integrator_failed:
             return result, False, 0, 0
         retry = self._steady_state_retry_atol(first, state)
@@ -6418,7 +6416,7 @@ class Simulator:
             return result, False, 0, 0
         self._resolve_atol(retry, opts.rtol, where=where).apply_to(opts)
         try:
-            again = find_steady_state(model._core, opts)
+            again = self._core_steady_state(model, opts)
         except RuntimeError:
             return result, False, 0, 0
         if again.converged and self._steady_state_rests(
@@ -6426,6 +6424,11 @@ class Simulator:
         ):
             return again, True, result.n_steps, result.n_rhs_evals
         return result, False, again.n_steps, again.n_rhs_evals
+
+    def _core_steady_state(self, model: Model, opts: Any):
+        from bngsim._bngsim_core import find_steady_state
+
+        return find_steady_state(model._core, opts)
 
     #: The most species a second solve's answer is asked its eigenvalues for.
     _SS_RETRY_RESTS_MAX_SPECIES = 512
@@ -11794,7 +11797,7 @@ class Simulator:
             # for A <-> B started at A0, where the totals held fixed gave
             # [0, 0]. From the same triples run() seeds with, so the two cannot
             # drift; with none injected the core's identity seeding applies.
-            triples, injected = self._model._ic_sensitivity_triples()
+            triples, injected = self.model._ic_sensitivity_triples()
             if injected:
                 opts.set_ic_param_sens([t for t in triples if t[2] != 0.0] or [(-1, 0, 0.0)])
         # GH #247 — an AssignmentRule-target species is emitted ``fixed``, so its
@@ -11818,11 +11821,13 @@ class Simulator:
                 self._model, opts, own_atol, start, "steady_state(atol=...)"
             )
         except RuntimeError as e:
+            if self._refuses_by_name(e):
+                raise
             raise SimulationError(f"Steady-state computation failed: {e}") from e
 
         result = SteadyStateResult(core_result)
         result._count_second_solve(retried, steps, rhs_evals)
-        result._expressions_reading_clock = frozenset(self._model._core.functions_reading_clock)
+        result._expressions_reading_clock = frozenset(self.model._core.functions_reading_clock)
         self._note_ss_unsupported(result)
         self._apply_ss_ar_report_map(result)
         self._apply_ss_ar_sensitivity_map(result)
@@ -11850,6 +11855,11 @@ class Simulator:
             # tie, and a difference quotient their average: only this finds it.
             self._raise_if_param_on_a_kink(list(sensitivity_params), conditions=True)
         return result
+
+    def _refuses_by_name(self, e: RuntimeError) -> bool:
+        """Whether a solve that raised ``e`` refused the model by name, where
+        the error is raised as it is. Only the held engine's do."""
+        return False
 
     @staticmethod
     def _rule_sizes_that_move(model: Model, ruled: list[str], params: Sequence[str]) -> list[str]:
@@ -12646,7 +12656,7 @@ class Simulator:
         """
         # The checks are bngsim._describe.steady_state_refusals, which
         # Model.describe() reports from too (issue #1844).
-        refusals = steady_state_refusals(self._model, where)
+        refusals = steady_state_refusals(self.model, where)
         if refusals:
             raise SimulationError(refusals[0][1])
 
@@ -14980,6 +14990,7 @@ class HeldSimulator(Simulator):
         super().__init__(self._held.model, method, switches=switches, **kwargs)
 
     run = _held_engine.synced(Simulator.run)
+    steady_state = _held_engine.solved(Simulator.steady_state)
 
     @property
     def model(self) -> Model:
@@ -14995,6 +15006,17 @@ class HeldSimulator(Simulator):
             columns=list(self._sensitivity_params or ()),
             ic=list(self._sensitivity_ic or ()),
         )
+
+    def _core_steady_state(self, model: Model, opts: Any):
+        return self._held.steady_state_core(self._sim, opts)
+
+    def _refuses_by_name(self, e: RuntimeError) -> bool:
+        return isinstance(e, BngsimError) and _held_engine.refuses_by_name(e)
+
+    def _steady_state_rests(self, model: Model, state, max_time: float) -> bool:
+        # Read with each switch as its condition gives it at the state: the
+        # held copy's hold what the solve left.
+        return super()._steady_state_rests(self._held.source, state, max_time)
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
@@ -15063,7 +15085,6 @@ for _name in (
     "parameter_scan",
     "bifurcate",
     "compute_all_sensitivities",
-    "steady_state",
     "steady_state_batch",
     "steady_states",
     "add_stop_condition",

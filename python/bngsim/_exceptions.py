@@ -271,6 +271,10 @@ class SimulationError(BngsimError):
                 # Issue #2057 (contract G8): a slide along two surfaces at once
                 # where a rate reads both conditions together.
                 code = "solver.slide_not_unique"
+            elif solver_flag == "branches_not_settled":
+                # Issue #2058 (contract G12, D9): a steady state that Newton's
+                # method finds on no branch of a switch, resting on its surface.
+                code = "solver.branches_not_settled"
             elif solver_flag == "chattering":
                 # Issue #2057 (contract D6): a switch whose crossings never end.
                 code = "solver.chattering"

@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace bngsim {
@@ -135,6 +136,11 @@ class CvodeSimulator::Impl::HeldMarchEngine final : public SteadyMarchEngine {
     const double *outputs(const double *y, std::size_t n,
                           const std::function<const double *()> &read) override;
     void add_reads(std::vector<std::vector<int>> &read_by) const override;
+    std::vector<int> surfaces_at(const double *y, bool in_rhs) override;
+    double surface(int r, const double *y, std::vector<double> *gradient) override;
+    void stand_beside(int r, const double *y, bool above) override;
+    std::string name(int r) const override;
+    std::string name_of_the_slide() const override;
 
   private:
     friend class HeldStepper;
@@ -154,6 +160,8 @@ class CvodeSimulator::Impl::HeldMarchEngine final : public SteadyMarchEngine {
     // Sets each switch the signs at `y` give another side of: to within the root finder's tolerance
     // for one the right-hand side reads, or, `as_written`, to the bit.
     void set_by_signs(const double *y, bool as_written);
+    // How far off surface `r` the root finder takes `y` to be on it.
+    double tolerance_of(int r, const double *y);
 
     Impl &impl_;
     const HeldPlanFrom plan_from_;

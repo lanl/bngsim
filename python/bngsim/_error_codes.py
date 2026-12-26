@@ -440,6 +440,16 @@ _CODES = (
         "thresholds or rewrite the rate laws so a single leaving branch is defined.",
     ),
     ErrorCode(
+        "solver.branches_not_settled",
+        "SimulationError",
+        "``steady_state(method='newton')`` of a model whose state comes to rest on the "
+        "surface of a switch, held there by the rates on its two sides. The root of the "
+        "rates on each side lies on the other, so Newton's method, which solves on one side "
+        "at a time, settles on neither (``switches='held'``).",
+        "Pass ``method='integration'``, which follows the state along the surface to its "
+        "rest. The message names the switch.",
+    ),
+    ErrorCode(
         "solver.slide_not_unique",
         "SimulationError",
         "The state slides along two or more switches' surfaces at once, and a rate law or "

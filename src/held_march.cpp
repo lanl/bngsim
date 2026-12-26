@@ -22,6 +22,9 @@ namespace bngsim {
 
 namespace {
 
+// How far off a surface, over what it is the difference of, a state is on it to rounding.
+constexpr double kOnToRounding = 16.0 * std::numeric_limits<double>::epsilon();
+
 // Has the model's species hold `x` for as long as it lives. A run reads its start from them, and
 // the solver keeps its own state there.
 class SpeciesAt {
@@ -453,6 +456,14 @@ void CvodeSimulator::Impl::HeldMarchEngine::flows(const double *y, double *f) {
     on_->slides()->flows(0.0, y, f);
 }
 
+double CvodeSimulator::Impl::HeldMarchEngine::tolerance_of(int r, const double *y) {
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    on_->host().eval_root_grad(r, 0.0, y, species, gx, gt, false);
+    return on_->host().root_tolerance(r, y, species, gx);
+}
+
 // As AsWritten::set and the start of a run set them, a switch at a time until none moves.
 void CvodeSimulator::Impl::HeldMarchEngine::set_by_signs(const double *y, bool as_written) {
     const HeldPlan &plan = on_->plan();
@@ -475,11 +486,7 @@ void CvodeSimulator::Impl::HeldMarchEngine::set_by_signs(const double *y, bool a
         if (!held::same_value(now, below) && !held::same_value(now, on) &&
             !held::same_value(now, above))
             return false;
-        std::vector<int> species;
-        std::vector<double> gx;
-        double gt = 0.0;
-        host.eval_root_grad(r, 0.0, y, species, gx, gt, false);
-        return std::fabs(g - boundary) <= host.root_tolerance(r, y, species, gx);
+        return std::fabs(g - boundary) <= tolerance_of(r, y);
     };
     const std::size_t passes =
         plan.dependents.size() + static_cast<std::size_t>(host.n_roots()) + 1;
@@ -613,6 +620,100 @@ void CvodeSimulator::Impl::HeldMarchEngine::add_reads(
                 reads.insert(reads.end(), species.begin(), species.end());
             }
     }
+}
+
+// ─── The surfaces a steady state is on ──────────────────────────────────────
+
+std::vector<int> CvodeSimulator::Impl::HeldMarchEngine::surfaces_at(const double *y, bool in_rhs) {
+    std::vector<int> out;
+    if (on_ == nullptr)
+        return out;
+    held::Host &host = on_->host();
+    std::vector<double> u;
+    host.eval_roots(0.0, y, u);
+    for (int r = 0; r < host.n_roots(); ++r) {
+        const HeldRoot &root = on_->plan().roots[static_cast<std::size_t>(r)];
+        const bool read = std::any_of(root.slots.begin(), root.slots.end(),
+                                      [](const HeldRootSlot &sl) { return sl.in_rhs; });
+        const double g = u[static_cast<std::size_t>(r)];
+        double boundary = 0.0;
+        if (read != in_rhs || !std::isfinite(g) || !held::nearest_surface(root, g, boundary))
+            continue;
+        std::vector<double> gx;
+        surface(r, y, &gx);
+        double terms = std::fabs(boundary);
+        for (std::size_t i = 0; i < gx.size(); ++i)
+            terms += std::fabs(gx[i] * y[i]);
+        const double off = std::fabs(g - boundary);
+        // Past it: a switch the right-hand side reads is on its other side.
+        const auto past = [&] {
+            for (std::size_t j = 0; j < root.slots.size(); ++j) {
+                const HeldRootSlot &sl = root.slots[j];
+                const double scale = host.eval_roundn_scale(r, static_cast<int>(j), 0.0, y);
+                if (sl.in_rhs &&
+                    !held::same_value(held::slot_value_at(sl, g, scale), host.branch(sl.slot)))
+                    return off <= tolerance_of(r, y);
+            }
+            return false;
+        };
+        if (off <= kOnToRounding * terms || (in_rhs && past()))
+            out.push_back(r);
+    }
+    return out;
+}
+
+double CvodeSimulator::Impl::HeldMarchEngine::surface(int r, const double *y,
+                                                      std::vector<double> *gradient) {
+    held::Host &host = on_->host();
+    if (gradient != nullptr) {
+        std::vector<int> species;
+        std::vector<double> gx;
+        double gt = 0.0;
+        host.eval_root_grad(r, 0.0, y, species, gx, gt, false);
+        gradient->assign(static_cast<std::size_t>(impl_.model.n_species()), 0.0);
+        for (std::size_t k = 0; k < species.size(); ++k)
+            (*gradient)[static_cast<std::size_t>(species[k])] = gx[k];
+    }
+    std::vector<double> u;
+    host.eval_roots(0.0, y, u);
+    return u[static_cast<std::size_t>(r)];
+}
+
+void CvodeSimulator::Impl::HeldMarchEngine::stand_beside(int r, const double *y, bool above) {
+    const HeldRoot &root = on_->plan().roots[static_cast<std::size_t>(r)];
+    held::Host &host = on_->host();
+    double boundary = 0.0;
+    held::nearest_surface(root, surface(r, y, nullptr), boundary);
+    std::vector<HeldFlip> flips;
+    for (std::size_t j = 0; j < root.slots.size(); ++j) {
+        const HeldRootSlot &sl = root.slots[j];
+        double low = 0.0;
+        double on = 0.0;
+        double high = 0.0;
+        held::slot_values_at_boundary(
+            sl, boundary, host.eval_roundn_scale(r, static_cast<int>(j), 0.0, y), low, on, high);
+        flips.push_back(HeldFlip{sl.slot, above ? high : low, sl.in_rhs, {}, {}});
+    }
+    host.row_branches(flips);
+    bool rhs = false;
+    host.update_dependents(0.0, y, rhs);
+    ++generation_;
+}
+
+std::string CvodeSimulator::Impl::HeldMarchEngine::name(int r) const {
+    std::vector<int> slots;
+    for (const HeldRootSlot &sl : on_->plan().roots[static_cast<std::size_t>(r)].slots)
+        slots.push_back(sl.slot);
+    return held_slots_text(slots);
+}
+
+std::string CvodeSimulator::Impl::HeldMarchEngine::name_of_the_slide() const {
+    std::vector<int> slots;
+    for (std::size_t r = 0; r < on_->plan().roots.size(); ++r)
+        if (on_->slides()->on(static_cast<int>(r)))
+            for (const HeldRootSlot &sl : on_->plan().roots[r].slots)
+                slots.push_back(sl.slot);
+    return held_slots_text(slots);
 }
 
 // ─── The solve ──────────────────────────────────────────────────────────────
