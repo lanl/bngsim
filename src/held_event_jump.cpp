@@ -16,6 +16,10 @@ namespace bngsim::held {
 
 namespace {
 
+// How many of the solver's estimated errors a rate may be off 0 by and count as 0
+// (sets_only_flags). A rate that is not 0 is off by about 1 / rtol of them.
+constexpr double kErrorsApart = 10.0;
+
 // Whether some column moves the value that row `r` of `fire` writes: by its own parameter, or
 // through a species it moves, `species_moves`, that the value reads.
 bool carries(const crossing::Fire &fire, std::size_t r, const std::vector<char> &species_moves) {
@@ -71,6 +75,56 @@ void EventJump::apply() {
         else
             jump_apart(j);
     }
+}
+
+bool EventJump::sets_only_flags(int j) const {
+    const auto none = [](const std::vector<double> &v) { // NaN is one
+        return std::all_of(v.begin(), v.end(), [](double d) { return d == 0.0; });
+    };
+    // One that moves a trigger or a switch's time decides what comes later.
+    if (!b_.after.moved_events.empty() || b_.cols.events_move_triggers())
+        return false;
+    std::vector<std::size_t> flags;
+    for (const crossing::Fire &fire : b_.fires) {
+        if (!none(fire.h_x) || !none(fire.h_p) || !none(fire.h_t))
+            return false;
+        flags.insert(flags.end(), fire.rows.begin(), fire.rows.end());
+    }
+    const std::size_t row = static_cast<std::size_t>(j) * n_;
+    // How far the rates after the events are from those before, of the state and then the column.
+    // Empty where they cannot be read.
+    const auto apart_at = [&](const std::vector<double> &x, std::vector<double> s) {
+        std::vector<crossing::Sum> apart;
+        std::vector<double> f(n_);
+        std::vector<double> fs(s.size());
+        std::vector<double> f_past(n_);
+        std::vector<double> fs_past(s.size());
+        if (!b_.integ.flows(b_.at.t, x.data(), f.data(), s.data(), fs.data()))
+            return apart;
+        const Replay past = fire_again(b_.host, b_.at.t, b_.records, all_of(b_.records), x, x);
+        for (const std::size_t i : flags)
+            f[i] = fs[row + i] = s[row + i] = 0.0;
+        b_.integ.flows(b_.at.t, past.x.data(), f_past.data(), s.data(), fs_past.data());
+        for (std::size_t i = 0; i < n_; ++i)
+            apart.push_back({f[i] - f_past[i], std::fabs(f[i]) + std::fabs(f_past[i]), 2});
+        for (std::size_t i = row; i < row + n_; ++i)
+            apart.push_back({fs[i] - fs_past[i], std::fabs(fs[i]) + std::fabs(fs_past[i]), 2});
+        return apart;
+    };
+    std::vector<double> x = b_.at.x;
+    std::vector<double> s = b_.at.s;
+    const std::vector<crossing::Sum> here = apart_at(x, s);
+    b_.cols.move_by_error(j, x, s.data() + row);
+    const std::vector<crossing::Sum> beside = apart_at(x, s);
+    b_.set_slots({}, b_.x_after);
+    if (here.empty() || beside.empty())
+        return false;
+    for (std::size_t i = 0; i < here.size(); ++i) // NaN is not
+        if (!(std::fabs(here[i].value) <=
+              crossing::rounding_bound(here[i]) +
+                  kErrorsApart * std::fabs(beside[i].value - here[i].value)))
+            return false;
+    return true;
 }
 
 std::vector<double> EventJump::taus_in(int j) {

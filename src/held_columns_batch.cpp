@@ -264,8 +264,7 @@ bool ColumnsBatch::flows_meet_on(int surface) {
     // apart by what is left to go, `off`, at the rate they come apart in a step off it.
     const auto meet_by = [&](std::vector<double> x) {
         host.eval_root_grad(surface, at.t, x.data(), sp, gx, gt);
-        double moved = 0.0;
-        const double off = move_onto_surface(host, surface, at.t, sp, gx, x, moved);
+        const double off = move_onto_surface(host, surface, at.t, sp, gx, x);
         if (!(std::fabs(off) <= cols.root_tol_g(surface, x.data(), sp, gx)))
             return false;
         const std::vector<crossing::Sum> apart = apart_at(x);
@@ -295,7 +294,7 @@ bool ColumnsBatch::flows_meet_on(int surface) {
     for (std::size_t i = 0; i < un; ++i) {
         const int size = contains(sp, static_cast<int>(i)) ? -21 : -11;
         const double part = std::ldexp(1.0 + static_cast<double>(i % 7) / 7.0, size);
-        elsewhere[i] += part * (stands[i] != 0.0 ? stands[i] : largest);
+        elsewhere[i] += part * (stands[i] != 0.0 ? stands[i] : largest > 0.0 ? largest : 1.0);
     }
     if (!meet_by(elsewhere))
         return false;

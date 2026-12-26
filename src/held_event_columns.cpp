@@ -285,7 +285,9 @@ void ColumnsBatch::fix_the_time_of_empty_fires() {
                         [&](const auto &of) { return std::isfinite(of.second[uj]); }))
             continue;
         const double *s = at.s.data() + uj * static_cast<std::size_t>(n);
-        if (!cols.is_the_same(j, at.x, x_after, s, EventJump(*this).at_a_fixed_time(j)))
+        const EventJump jump(*this);
+        if (!cols.is_the_same(j, at.x, x_after, s, jump.at_a_fixed_time(j)) &&
+            !jump.sets_only_flags(j))
             continue;
         for (auto &[ei, tau] : event_tau)
             if (!std::isfinite(tau[uj]))

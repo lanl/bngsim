@@ -82,9 +82,9 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
 
 // Moves `x` along the gradient `gx`, by the species `sp`, onto the point of `surface` it is next
 // to, and gives the residual there: 0 where it lands on it to the bit, NaN where the gradient shows
-// no way. `moved` is the most a species moved by.
+// no way.
 double move_onto_surface(Host &host, int surface, double t, const std::vector<int> &sp,
-                         const std::vector<double> &gx, std::vector<double> &x, double &moved);
+                         const std::vector<double> &gx, std::vector<double> &x);
 
 // Issue #2407: a state crossing can restart a few ulps past its surface
 // rather than on it (an event earlier in the run moves the steps, and X -

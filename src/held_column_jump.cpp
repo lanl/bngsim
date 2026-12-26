@@ -711,23 +711,18 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
 }
 
 double move_onto_surface(Host &host, int surface, double t, const std::vector<int> &sp,
-                         const std::vector<double> &gx, std::vector<double> &x, double &moved) {
+                         const std::vector<double> &gx, std::vector<double> &x) {
     double norm2 = 0.0;
     for (const double v : gx)
         norm2 += v * v;
     if (sp.empty() || !(norm2 > 0.0) || !std::isfinite(norm2))
         return std::numeric_limits<double>::quiet_NaN();
-    const std::vector<double> from = x;
     double g = host.eval_root(surface, t, x.data());
     for (int step = 0; step < 2 && g != 0.0 && std::isfinite(g); ++step) {
         for (std::size_t k = 0; k < sp.size(); ++k)
             x[static_cast<std::size_t>(sp[k])] -= g * gx[k] / norm2;
         g = host.eval_root(surface, t, x.data());
     }
-    moved = 0.0;
-    for (const int i : sp)
-        moved = std::max(
-            moved, std::fabs(x[static_cast<std::size_t>(i)] - from[static_cast<std::size_t>(i)]));
     return g;
 }
 
@@ -749,12 +744,15 @@ void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &
         double gt = 0.0;
         host.eval_root_grad(ss.surface, t, x, sp, gx, gt);
         std::vector<double> xs(x, x + n);
-        double moved = 0.0;
-        if (move_onto_surface(host, ss.surface, t, sp, gx, xs, moved) != 0.0)
+        if (move_onto_surface(host, ss.surface, t, sp, gx, xs) != 0.0)
             continue;
         double scale = 1.0;
-        for (const int i : sp)
+        double moved = 0.0;
+        for (const int i : sp) {
+            const auto u = static_cast<std::size_t>(i);
             scale = std::max(scale, std::fabs(x[i]));
+            moved = std::max(moved, std::fabs(xs[u] - x[i]));
+        }
         if (!(moved < std::ldexp(scale, -20)))
             continue;
         std::vector<double> f_on(un);

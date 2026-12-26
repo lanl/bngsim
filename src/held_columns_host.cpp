@@ -356,6 +356,18 @@ bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector
     return true;
 }
 
+void CvodeSimulator::Impl::HeldColumnsHost::move_by_error(int j, std::vector<double> &x,
+                                                          double *s) const {
+    const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
+    const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
+        const double part = band * (1.0 + static_cast<double>(i % 7) / 7.0);
+        x[i] += part * (solver_.rtol * std::fabs(x[i]) + atol);
+        s[i] += part * (solver_.rtol * std::fabs(s[i]) + atol_s[i]);
+    }
+}
+
 // Whether a residual that is `residual` at (t, x) and goes at the speed `gdot` was elsewhere than
 // that puts it a time `back` before: `piecewise(X, Y < 0.6, 0) - 2` jumps as Y passes 0.6, and may
 // land as near 0 as it comes to where it crosses.

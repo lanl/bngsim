@@ -10,10 +10,14 @@ Each case below came from a run of 634 real and test models on both engines:
   jump. Long plain runs of that model were refused as well;
 * two events at one instant, the second of which reads a value the first one wrote and no
   parameter moves, as in BioModels' MODEL1108260014;
+* a state that settles on an event's threshold, as in BioModels' BIOMD0000000148. The events there
+  only set a flag, and the flag multiplies a rate that is 0 on the threshold, so when they fire
+  makes no difference;
 * a rate that starts as a small power ``w^p``, whose derivative in `p`, ``w^p * log(w)``, turns
   back to 0 only very near the threshold.
 
-The same shapes with a jump in place of the bend have no such derivative, and are still refused.
+The same shapes with a jump in place of the bend, or a count in place of the flag, have no such
+derivative, and are still refused.
 
 Every expected value is a central finite difference of plain runs on the default engine, or exact.
 """
@@ -194,3 +198,57 @@ X -> ; k*X
 def test_the_column_of_a_small_exponent(p):
     text = _POWER.format(p=p)
     np.testing.assert_allclose(_column(text, "p"), _by_differences(text, "p", p), atol=1e-5)
+
+
+# X falls to q = a/b and stays there, where the solver's error alone sets the flags.
+_FLAGS = """
+species X, Z, N, up, dn; X = 2; Z = 1; N = 0; up = 1; dn = 0
+a = 1.5; b = 1; k = 3; q := a/b
+-> X; a
+X -> ; b*X
+-> Z; {rate}
+at (X > q): up = 1
+at (X <= q): up = 0{also}
+at (X < q): dn = 1
+at (X >= q): dn = 0
+"""
+_RAMP = "k*up*(X - q) + k*dn*(X - q)"
+
+
+def _settled(text, param, rtol):
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=[param])
+    run = sim.run(sample_times=[0.0, 1.0, 5.0, 20.0, 100.0], rtol=rtol, atol=rtol * 1e-2)
+    return np.asarray(run.sensitivities)[-1, :2, 0]
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8, 1e-10])
+# At the end X = a/b and Z = 1 + k*(2 - a/b)/b.
+@pytest.mark.parametrize("param, right", [("a", (1, -3)), ("b", (-1.5, 3)), ("k", (0, 0.5))])
+def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
+    got = _settled(_FLAGS.format(rate=_RAMP, also=""), param, rtol)
+    np.testing.assert_allclose(got, right, rtol=100 * rtol, atol=100 * rtol)
+
+
+@pytest.mark.parametrize(
+    "rate, also",
+    [
+        ("k*up", ""),
+        (_RAMP, ", N = N + 1"),
+        (_RAMP, ", Z = X + 5"),
+        (_RAMP, "\nat (up < 0.5): Z = Z + 5"),
+        (_RAMP, ", N = 9\nat (time > 60 + N): Z = Z + 5"),
+    ],
+    ids=[
+        "the flag multiplies a rate that is not 0",
+        "a count",
+        "a dose",
+        "a trigger reads the flag",
+        "the time of a dose reads the flag",
+    ],
+)
+def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
+    ):
+        _settled(_FLAGS.format(rate=rate, also=also), "b", 1e-8)

@@ -203,6 +203,10 @@ class ColumnsHost {
                              const std::vector<double> &x_after, const double *s,
                              const std::vector<double> &s_after) const = 0;
 
+    // Moves the state `x` and its column `s` in `j` by the solver's error in them, each species by
+    // a part of its own.
+    virtual void move_by_error(int j, std::vector<double> &x, double *s) const = 0;
+
     // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
     // held branches and writes the assigned species into `x_target` (leaving
     // unassigned species untouched).
