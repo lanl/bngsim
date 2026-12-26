@@ -207,6 +207,7 @@ class CvodeSimulator::Impl::HeldColumns {
     // as a restart at (t, x) would integrate them: a column that enters a frame there,
     // V = S + c·f, by the comoving right-hand side. `f` is the flow there.
     bool flows(double t, const double *x, double *f, const double *s, double *fs);
+    std::vector<char> in_frames(double t) const;
 
     // The rungs of the error floor's ladder. Whether they are taken from `t` on:
     bool ladder_open(double t) const { return !(t < last_moving_instant_); }

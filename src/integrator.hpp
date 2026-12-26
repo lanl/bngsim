@@ -109,6 +109,14 @@ class Integrator {
     // there (CVODES' comoving frames) gives the frame's.
     virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
 
+    // Which columns a restart at `t` carries in such a frame, one for each; empty where none
+    // is. `flows` gives the frame's right-hand side at `t` alone: a time after it there is no
+    // instant to enter the frame at.
+    virtual std::vector<char> columns_in_frames(double t) const {
+        (void)t;
+        return {};
+    }
+
     // The right-hand side alone.
     void flows(double t, const double *x, double *f) { flows(t, x, f, nullptr, nullptr); }
 

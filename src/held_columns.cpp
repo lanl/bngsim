@@ -550,6 +550,16 @@ bool CvodeSimulator::Impl::HeldColumns::flows(double t, const double *x, double 
     return true;
 }
 
+std::vector<char> CvodeSimulator::Impl::HeldColumns::in_frames(double t) const {
+    const std::vector<HeldFrames::Entry> entries = frames_.entries_at(t);
+    if (!HeldFrames::enters(entries))
+        return {};
+    std::vector<char> in(entries.size());
+    std::transform(entries.begin(), entries.end(), in.begin(),
+                   [](const HeldFrames::Entry &e) { return static_cast<char>(e.case_idx >= 0); });
+    return in;
+}
+
 bool CvodeSimulator::Impl::HeldColumns::rung_before(double target) const {
     if (rung_ >= rungs_.size())
         return false;

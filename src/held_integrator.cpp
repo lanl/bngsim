@@ -58,6 +58,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, do
     return columns_ && s != nullptr && fs != nullptr && columns_->flows(t, x, f, s, fs);
 }
 
+std::vector<char> CvodeSimulator::Impl::CvodesIntegrator::columns_in_frames(double t) const {
+    return columns_ ? columns_->in_frames(t) : std::vector<char>{};
+}
+
 void CvodeSimulator::Impl::CvodesIntegrator::flows_with_scale(double t, const double *x, double *f,
                                                               double *f_scale,
                                                               std::size_t *f_terms) {

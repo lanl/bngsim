@@ -1355,3 +1355,24 @@ def test_two_singular_closes_at_one_time_are_refused_where_a_switch_picks_an_ons
     )
     with pytest.raises(bngsim.SimulationError, match="column of parameter 'D2'.*t=7"):
         sim.run(sample_times=[0.0, 7.5], rtol=1e-10, atol=1e-12, timeout=60)
+
+
+@pytest.mark.parametrize("gap", [1e-8, 1e-6, 6e-6, 1e-3])
+def test_another_switch_just_after_a_pulses_singular_onset_2059(gap):
+    """Z' = ((t - ton)/D)^0.5 from ton on, so dZ/dton = -((t - ton)/D)^0.5, whose
+    own rate is infinite at ton. A frame takes that power out of the column. The
+    window past a surface was opened for the column as well, and a restart inside
+    it, at the other switch, left dZ/dton off by up to 3e-4 for the rest of the
+    run. The default engine had it right."""
+    ton, width = 0.45, 2.0
+    model = bngsim.Model.from_antimony_string(
+        f"species W, Z; W = 0; Z = 0; ton = {ton}; D = {width}\n"
+        "J1: -> Z; piecewise(((time - ton)/D)^0.5, time >= ton && time <= ton + D, 0)\n"
+        f"J2: -> W; piecewise(1, time >= {ton + gap!r}, 0)\n"
+    )
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=["ton", "D"])
+    res = sim.run(sample_times=[0.0, 1.0, 2.0], rtol=1e-8, atol=1e-10, timeout=60)
+    s = (np.array([1.0, 2.0]) - ton) / width
+    got = np.asarray(res.sensitivities)[1:, list(res.species_names).index("Z")]
+    np.testing.assert_allclose(got[:, 0], -(s**0.5), rtol=0, atol=1e-6)
+    np.testing.assert_allclose(got[:, 1], -(s**1.5) / 3, rtol=0, atol=1e-6)

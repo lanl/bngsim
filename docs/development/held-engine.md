@@ -744,9 +744,12 @@ window past the surface (`columns_opening` in `src/held_column_jump.cpp`,
 the integrator the result (`Integrator::set_columns_opening`). It goes along a
 straight line with the window's integral, so columns read inside the window (at a
 row, an event, another crossing or the run's end) are moved from the line to the
-power (`HeldRestartLimit::read_column`). Where no window's
-two results agree, the run is refused by name, as on the surface. Where the state's own right-hand side is infinite
-at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
+power (`HeldRestartLimit::read_column`). A column in a frame needs no window and
+gets none. Where no window's two results agree, the run is refused by name, as on
+the surface; so is one where two powers of different exponents open at one
+crossing. At p of about 0.2 and less the columns are good to about 2e-6 of
+themselves, however tight `rtol` is. Where the state's own right-hand side is
+infinite at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
 `(1 − s)^0.2` at 1 − s = −2.2e-16: the refusal names the switches and the

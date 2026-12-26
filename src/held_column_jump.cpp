@@ -226,7 +226,8 @@ class Powers {
   public:
     Powers(Integrator &integ, double t, const double *x, const std::vector<double> &f,
            const double *s, const std::vector<double> &fs)
-        : integ_(integ), t_(t), x_(x), f_(f), s_(s), here_(fs), grows_(fs.size()), on(fs.size()) {
+        : integ_(integ), t_(t), x_(x), f_(f), s_(s), here_(fs), framed_(integ.columns_in_frames(t)),
+          grows_(fs.size()), on(fs.size()) {
         std::transform(fs.begin(), fs.end(), on.begin(),
                        [](double v) { return static_cast<char>(!std::isfinite(v)); });
     }
@@ -334,6 +335,11 @@ class Powers {
         for (std::size_t k = 0; k < on.size(); ++k)
             if (on[k] && !std::isfinite(fs[k]))
                 return false;
+        // A frame takes the power out of its column, so that one is left to the integrator. It
+        // is read here in no frame, where it would seem to grow.
+        for (std::size_t k = 0; !framed_.empty() && k < on.size(); ++k)
+            if (framed_[k / f_.size()])
+                fs[k] = here_[k];
         reads_.push_back({w, std::move(fs)});
         return true;
     }
@@ -404,6 +410,7 @@ class Powers {
     const std::vector<double> &f_;
     const double *s_;
     const std::vector<double> &here_;
+    const std::vector<char> framed_;
     std::vector<Read> reads_;
     std::vector<char> grows_;
     std::size_t best_ = 0; // the read whose ratios repeat best
