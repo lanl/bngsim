@@ -699,7 +699,7 @@ class Planner:
                 b, crossing = bounds[j + 1], True
             else:
                 b, crossing = self._last_bound(k, beyond)
-            values.append(self._value_on(k, slot, j, values, a, b, crossing))
+            values.append(self._value_on(k, slot, j, values, a, b, crossing, beyond))
         return values
 
     def _last_bound(self, k: int, beyond: float | None) -> tuple[float, bool]:
@@ -748,11 +748,13 @@ class Planner:
         a: float,
         b: float,
         crossing: bool,
+        beyond: float | None = None,
     ) -> float:
         """Slot ``k``'s value on ``(a, b)``, the ``j``-th piece of its run: the
         side that holds just after ``a`` (contract G7 step 2), read off the
         slot's probe inside the piece, never on a crossing nor on the run's end. ``values``:
         those of the pieces before it. ``crossing``: whether the slot crosses at ``b``.
+        ``beyond``: :meth:`_values`'s.
 
         It is read at the two points of ``_READ_AT``, not at the piece's middle
         or its end: MODEL1708310001's `0 < r - floor(r)` is false at each whole
@@ -781,8 +783,37 @@ class Planner:
         if self.eng._two_state[k]:
             # A switch its expression holds can cross at a, and where that turns
             # this one is a crossing of its own too: else it keeps its side.
-            return 1.0 - before if own and before in (0.0, 1.0) else before
+            if not own:
+                return before
+            # Its own crossing need not turn it: the phase of a beat jumps from T to 0 there,
+            # and `phase >= 0` holds on both sides.
+            after = self._value_past(k, slot, j, beyond)
+            if after is not None:
+                return after
+            return 1.0 - before if before in (0.0, 1.0) else before
         raise self._untold(k, a, b, own)
+
+    def _value_past(self, k: int, slot: SlotCrossings, j: int, beyond: float | None):
+        """The value of slot ``k``, a switch of two values, on a ``j``-th piece with no double
+        inside, read past the crossings at its end: those of switches its expression holds,
+        which do not turn it. ``None`` where the slot's own switch crosses before there is a
+        time to read it at."""
+        times = slot.times
+        for i in range(j, len(times)):
+            at = times[i]
+            if at in slot.own:
+                return None
+            last = i + 1 == len(times)
+            end, crossing = self._last_bound(k, beyond) if last else (times[i + 1], True)
+            inside = _inside(at, end)
+            if inside:
+                past, again = self.probe(inside[0], k), self.probe(inside[-1], k)
+                # Two that differ are a counter clock's rounding, or a crossing the schedule
+                # missed, which the piece they are in is refused for.
+                return past if _same(past, again) else None
+            if not crossing and end > at:
+                return self.probe(end, k)
+        return None
 
     def _crossing_missed(self, k, inside, first, last) -> NotSupportedError:
         sw = self.eng.held.table[self.eng.slots[k].switch]

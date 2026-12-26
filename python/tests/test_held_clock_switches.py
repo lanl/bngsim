@@ -881,3 +881,67 @@ def test_rerun_makes_a_clock_run_again_on_the_held_engine(tmp_path):
     np.testing.assert_allclose(
         _col(first, 1), _step(np.asarray(first.time), c=8.1, k=1.7), rtol=0, atol=1e-11
     )
+
+
+def _two_paces(f1: int, f2: int, beats: int) -> str:
+    """Z is made at f() over the first third of each beat: ``beats`` beats at f1 a minute, then
+    beats at f2. Like MODEL1006230027's piecewise, f() has no value where no piece holds."""
+    phase = "if(time()<=D,time()-T1*floor(time()/T1),(time()-D)-T2*floor((time()-D)/T2))"
+    return f"""begin parameters
+    1 f1 {f1}
+    2 f2 {f2}
+    3 T1 60/f1
+    4 T2 60/f2
+    5 D {beats}*T1
+    6 k 1
+end parameters
+begin functions
+    1 ph() {phase}
+    2 T() if(time()<=D,T1,T2)
+    3 f() if(ph()>=0&&ph()<T()/3,if(time()<=D,1,2),if(ph()>=T()/3&&ph()<T(),0,0/0))
+end functions
+begin species
+    1 Z() 1
+end species
+begin reactions
+    1 0 1 f
+    2 1 0 k
+end reactions
+begin groups
+    1 Zobs 1
+end groups
+"""
+
+
+def _two_paces_exact(f1: int, f2: int, beats: int, t_end: float, k: float = 1.0) -> float:
+    t1, t2 = 60 / f1, 60 / f2
+    on = beats * t1
+    edges = [e for i in range(beats) for e in ((i * t1, 1.0), (i * t1 + t1 / 3, 0.0))]
+    for i in range(int((t_end - on) / t2) + 1):
+        edges += [(on + i * t2, 2.0), (on + i * t2 + t2 / 3, 0.0)]
+    edges = [e for e in edges if e[0] < t_end] + [(t_end, 0.0)]
+    z = 1.0
+    for (a, made), (b, _) in zip(edges, edges[1:], strict=False):
+        z = made / k + (z - made / k) * math.exp(k * (a - b))
+    return z
+
+
+@pytest.mark.parametrize("f1, f2, beats", [(135, 220, 5), (60, 110, 5), (85, 40, 9)])
+def test_a_beat_that_another_pace_ticks_beside_starts_on_its_first_piece(tmp_path, f1, f2, beats):
+    """Where a beat starts, its phase jumps from T to 0, and ``phase >= 0`` holds on both sides.
+    A beat of the other pace, whose branch is not the one in use, falls on the same instant but
+    for the rounding of the two times: with no double between them, the plan took
+    ``phase >= 0`` for turned there, so that no piece held, and the run was refused for a rate
+    that is not a number (MODEL1006230027, 135 beats a minute and then 220; issue #2059)."""
+    model = _load(tmp_path, _two_paces(f1, f2, beats))
+    res = _sim(model).run(t_span=(0.0, 65.0), n_points=3, **TIGHT)
+    exact = _two_paces_exact(f1, f2, beats, 65.0)
+    np.testing.assert_allclose(_col(res, 0)[-1], exact, rtol=0, atol=1e-8)
+
+    model = _load(tmp_path, _two_paces(f1, f2, beats), "column")
+    res = _sim(model, sensitivity_params=["k"]).run(t_span=(0.0, 65.0), n_points=66, **TIGHT)
+    h = 1e-4
+    up, down = (_two_paces_exact(f1, f2, beats, 65.0, k=k) for k in (1 + h, 1 - h))
+    np.testing.assert_allclose(_col(res, 0)[-1], exact, rtol=0, atol=1e-8)
+    column = np.asarray(res.sensitivities)[-1, 0, 0]
+    np.testing.assert_allclose(column, (up - down) / (2 * h), rtol=0, atol=1e-7)
