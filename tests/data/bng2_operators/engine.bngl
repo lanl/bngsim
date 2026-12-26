@@ -1,5 +1,5 @@
-# An energy pattern, an activation energy, a table's wrapper and a local
-# function, each with an operator only BNG2.pl has. See README.md.
+# An energy pattern, an activation energy and a table's wrapper, each with an
+# operator only BNG2.pl has. See README.md.
 begin model
 begin parameters
   k 2
