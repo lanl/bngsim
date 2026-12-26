@@ -201,6 +201,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::finish() {
 // ─── Advancing ──────────────────────────────────────────────────────────────
 
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, double stop) {
+    if (single_steps_)
+        return step_toward(tout, std::min(tout, stop));
     return columns_ ? advance_with_columns(tout, stop) : step_toward(tout, stop);
 }
 
@@ -295,7 +297,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
 }
 
 // To min(tout, stop) in one call of CVODES, as today's engine integrates to an output; or
-// step by step while a rung of the columns' error floor lies before it.
+// step by step while a rung of the columns' error floor lies before it, or where the caller
+// is to have each step.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, double stop) {
     void *mem = solver_.mem;
     const double target = std::min(tout, stop);
@@ -307,7 +310,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, doubl
             break;
         if (columns_)
             columns_->skip_rungs_to(t_now_);
-        const bool one_step = ladder && columns_->rung_before(target);
+        const bool one_step = single_steps_ || (ladder && columns_->rung_before(target));
         const double t_before = t_now_;
         refuse_a_restart_too_far(mem, impl_.model, solver_.y, target, solver_.rtol, solver_.atol,
                                  solver_.atol_v);
@@ -324,6 +327,11 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, doubl
             fail(flag, target);
         t_now_ = static_cast<double>(t_ret);
         stepped_ = true;
+        if (single_steps_) {
+            if (flag != CV_TSTOP_RETURN && t_now_ < target)
+                return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
+            break;
+        }
         if (one_step && flag == CV_SUCCESS) {
             columns_->took_single_step(t_before, t_now_);
             if (t_now_ <= target)
@@ -396,9 +404,10 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
     }
     set_stop(stop);
     const bool ladder = columns_ && columns_->ladder_open(t_now_);
-    int standing_still = 0;
+    if (!single_steps_)
+        standing_still_ = 0;
     while (true) {
-        const Step step = take_step(target, horizon, ladder, standing_still);
+        const Step step = take_step(target, horizon, ladder);
         if (std::optional<Root> root = root_on(step))
             return deliver(std::move(*root), target);
         if (mid_step_) {
@@ -414,15 +423,16 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
             set_stop(stop);
         } else if (step.end >= target || step.at_stop) {
             return row_at(target);
+        } else if (single_steps_) {
+            t_now_ = step.end;
+            return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
         }
     }
 }
 
-// One step of CVODES. `standing_still` counts the steps in a row that have not moved the
-// time.
+// One step of CVODES.
 CvodeSimulator::Impl::CvodesIntegrator::Step
-CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon, bool ladder,
-                                                  int &standing_still) {
+CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon, bool ladder) {
     void *mem = solver_.mem;
     check_budget();
     if (columns_)
@@ -451,15 +461,15 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon,
     step.at_stop = flag == CV_TSTOP_RETURN;
 
     if (step.at_root || step.at_stop || step.end > t_internal_) {
-        standing_still = 0;
+        standing_still_ = 0;
         start_.stepped(state());
     } else {
         start_.refuse_if_unresolved();
-        if (++standing_still >= solver_.max_steps)
+        if (++standing_still_ >= solver_.max_steps)
             throw SolverFailure("CVODE stalled at t = " + std::to_string(step.end) +
                                     ": step size collapsed below double precision (t + h == t) "
                                     "for " +
-                                    std::to_string(standing_still) + " consecutive steps.",
+                                    std::to_string(standing_still_) + " consecutive steps.",
                                 "stalled");
     }
 

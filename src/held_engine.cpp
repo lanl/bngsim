@@ -132,6 +132,8 @@ bool Loop::go_on(double tout) {
             host.in_band(integ.time(), target, integ.state());
     } else {
         found = integ.advance(tout, next_stop);
+        if (found.outcome == AdvanceOutcome::Step)
+            return false;
         if (has_events)
             host.on_event_advance(integ.time(), integ.state(), /*at_output=*/false);
     }
@@ -217,7 +219,10 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
         stop = sched.next();
         as_written.took(stop->instant.get());
         sched.advance();
+        ++instants_;
     }
+    if (!hits.empty())
+        ++crossings_;
     apply_at(t, stop ? &*stop : nullptr, hits, root_tol);
 }
 
