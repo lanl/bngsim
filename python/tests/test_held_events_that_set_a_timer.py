@@ -13,6 +13,7 @@ derivative, and the sensitivities were refused, though the event changes nothing
 
 from __future__ import annotations
 
+import math
 import random
 from fractions import Fraction
 
@@ -358,6 +359,61 @@ def test_a_run_that_ends_as_a_timer_gets_there_has_its_event(down, stops):
                 model.set_concentration("T", start)
             out = sim.run(sample_times=[t, 2.5 * t], start="live")
             assert out.species["N"][-1] == 1 + set_back, (t, set_back)
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+def test_a_row_clear_of_a_timers_threshold_is_on_its_own_side(op):
+    """Rows just before the timer gets there and just after, further off than any rounding."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            model = bngsim.Model.from_antimony_string(
+                _timer(0, rate, COUNT(f"T {op} {rate * t!r}"))
+            )
+            for off in (1e-10, 1e-12):
+                rows = [0, t * (1 - off), t * (1 + off)]
+                sim = bngsim.Simulator(model.clone(), method="ode", switches="held")
+                assert list(sim.run(sample_times=rows).species["N"]) == [0, 0, 1], (rate, t, off)
+
+
+def test_a_strict_trigger_follows_one_row_and_no_more():
+    """The event of `T > 2` follows the row at the crossing. A row on the next double shows it."""
+    for t in ARRIVALS:
+        for rate in (1.0, 2.0):
+            text = _timer(0, rate, COUNT(f"T > {rate * t!r}"))
+            sim = bngsim.Simulator(
+                bngsim.Model.from_antimony_string(text), method="ode", switches="held"
+            )
+            after = math.nextafter(t, 99)
+            rows = [0, t, after, math.nextafter(after, 99), 2 * t]
+            assert list(sim.run(sample_times=rows).species["N"]) == [0, 0, 1, 1, 1], (rate, t)
+
+
+def test_two_events_on_one_threshold_part_at_the_row():
+    """`T >= c` fires on the row, and `T > c` just after it, though the plan made at the first has
+    the crossing a rounding from the row again."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            both = COUNT(f"T > {rate * t!r}"), f"O: at (T >= {rate * t!r}): Z = Z + 1;"
+            model = bngsim.Model.from_antimony_string(
+                _timer(0, rate, *both, more="species Z; Z = 0;")
+            )
+            sim = bngsim.Simulator(model, method="ode", switches="held")
+            out = sim.run(sample_times=[0, t, 2 * t]).species
+            assert (list(out["N"]), list(out["Z"])) == ([0, 0, 1], [0, 1, 1]), (rate, t)
+
+
+def test_an_event_on_the_time_too_near_the_start_is_still_refused():
+    """What a run passes over at its start is a timer's crossing, which its rounding put there. An
+    event two doubles after the start, beside a state that moves in them, is no such thing."""
+    fast = "A = 1; thr = 5; A' = -1e9*A;"
+    text = _timer(
+        0, 1, COUNT("T >= 100"), "O: at (time >= thr): Z = 1;", fast, more="species A; Z = 0;"
+    )
+    model = bngsim.Model.from_antimony_string(text)
+    model.set_param("thr", 1 + 2 * np.spacing(1.0))
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    with pytest.raises(bngsim.UsageError, match="after the time the run stands at"):
+        sim.run(sample_times=[1, 2])
 
 
 @pytest.mark.parametrize("more", ["", "species A = 1, B = 0; A -> B; 2000*A - 1000*B;"])
