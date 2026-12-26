@@ -240,13 +240,15 @@ Parameters and counts:
   RuleMonkey takes a parameter only while no session is live (issue #1482). The
   seed amounts are kept too, until the next `initialize()`: a
   fixed (`$`) species stays at the count it has (issue #2193).
-  Refused, with nothing set, if the value is NaN or makes a parameter NaN
+  Refused, with nothing set, if the value is NaN, makes a parameter NaN, or
+  reaches a derived parameter RuleMonkey cannot evaluate
 - **`set_params(values)`** — Set several parameters from a mapping of names to
   values as one change, before or after initialization, in the same way. The
   parameters derived from them are checked once, on the result, so a valid
   point is not refused on the way there, as one `set_param` at a time can be
   where `d = sqrt(b - a)` and a moves before b (issue #1788). Refused, with
-  nothing set, if a name is unknown or the values make a parameter NaN
+  nothing set, if a name is unknown, or the values make a parameter NaN or
+  reach one RuleMonkey cannot evaluate
 - **`clear_param_overrides()`** — Clear parameter overrides, before or after
   initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides

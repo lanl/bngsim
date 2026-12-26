@@ -334,8 +334,9 @@ def test_a_save_and_load_after_a_live_change_go_on_as_the_session_would(tmp_path
 
 
 def test_load_state_refuses_a_file_cut_short_and_keeps_the_live_session(tmp_path):
-    """Half of a state file used to reach RuleMonkey's reader, which can crash
-    the process on one."""
+    """Half of a state file used to reach RuleMonkey's reader, which could
+    crash the process on one before 3.15.0. RuleMonkey refuses it now, but only
+    once it has replaced the live session."""
     with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as s:
         s.initialize(seed=1)
         s.simulate(0.0, 1.0, n_points=2)
@@ -368,19 +369,24 @@ def test_a_load_state_rulemonkey_refuses_leaves_no_half_built_session(tmp_path):
             s.simulate(1.0, 2.0, n_points=2)
 
 
-def test_a_damaged_state_rulemonkey_reads_with_another_error_leaves_no_session(tmp_path):
-    """A pool size of -1 ends with END, and RuleMonkey's reader raises
-    ValueError on it (std::length_error), not RuntimeError: the session was
-    left half built, and simulate ran from the seed state at t = 0."""
-    with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as s:
+@pytest.mark.parametrize("model", [BIRTH_DEATH, DATA / "time_switch.xml"], ids=lambda p: p.stem)
+def test_a_damaged_state_is_refused_by_name_and_leaves_no_session(tmp_path, model):
+    """A molecule count of -1 in a file that ends with END. RuleMonkey's reader
+    raised a ValueError of one word on it before 3.15.0, and the session was
+    left half built, so simulate ran from the seed state at t = 0. The error now
+    names the fault and the file: the caller's, also where the model reads the
+    clock and the core is given a copy with its time set back."""
+    state = tmp_path / "state"
+    with bngsim.RuleMonkeySession(str(model)) as s:
         s.initialize(seed=1)
         s.simulate(0.0, 1.0, n_points=2)
-        s.save_state(tmp_path / "state")
-        lines = (tmp_path / "state").read_text().split("\n")
+        s.save_state(state)
+        lines = state.read_text().split("\n")
         lines[5] = "-1"  # the pool's molecule count, after the five header lines
-        (tmp_path / "state").write_text("\n".join(lines))
-        with pytest.raises(bngsim.SimulationError, match="load_state failed"):
-            s.load_state(tmp_path / "state")
+        state.write_text("\n".join(lines))
+        with pytest.raises(bngsim.SimulationError) as caught:
+            s.load_state(state)
+        assert f"State file '{state}': the molecule count is -1" in str(caught.value)
         assert not s.initialized
         assert not s._core.has_session()
 

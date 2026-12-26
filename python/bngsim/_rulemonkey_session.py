@@ -118,14 +118,16 @@ _RULEMONKEY_XML_ERRORS = ("XML: ", "XML parse error: ")
 
 #: RuleMonkey's refusal, at load, of a ``<Parameter value=>`` it cannot
 #: evaluate (an undefined symbol, a syntax error), one that depends on itself
-#: (``a = b; b = a``), or one that evaluates to NaN
+#: (``a = b; b = a``), one that reads ``time()`` in its ``value=`` or
+#: ``expr=``, or one that evaluates to NaN
 #: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp). RuleMonkey 3.14.2
-#: and earlier loaded the first two as 0; BNG2.pl refuses them, so only
-#: hand-written XML reaches them. BNG2.pl writes the third, for ``k^0.5`` at
-#: ``k = -1``, as ``value="NaN"``.
+#: and earlier loaded the first two as 0, and 3.14.3 and earlier read
+#: ``time()`` as 0; BNG2.pl refuses all three, so only hand-written XML
+#: reaches them. BNG2.pl writes the last, for ``k^0.5`` at ``k = -1``, as
+#: ``value="NaN"``.
 _RULEMONKEY_PARAMETER_ERROR = re.compile(
-    r"parameter '[^']+' \(.*\) "
-    r"(?:cannot be evaluated: |depends on itself: |evaluates to NaN\Z)",
+    r"parameter '[^']+'(?: expr)? \(.*\) "
+    r"(?:cannot be evaluated: |depends on itself: |reads time\(\), but |evaluates to NaN\Z)",
     re.DOTALL,
 )
 
@@ -158,8 +160,9 @@ def _require_whole_state(path: str | Path) -> None:
     """Raise ``RuntimeError`` unless the RuleMonkey state file at *path* ends
     with the ``END`` line RuleMonkey writes last (``Engine::write_state``).
     RuleMonkey checks its stream before the last buffer is flushed, so a file
-    cut short by a full disk comes out with no error, and loading a cut file
-    can crash the process (issue #2193)."""
+    cut short by a full disk comes out with no error (issue #2193). RuleMonkey
+    refuses to load one, but only once it has replaced the live session, which
+    this check keeps."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - 64))
@@ -338,8 +341,9 @@ class RuleMonkeySession:
         ------
         ParameterError
             If the model has no parameter *name*, if *value* is NaN, or if it
-            makes a parameter evaluate to NaN. The parameters are left as they
-            were, and a live session as it was.
+            makes a parameter evaluate to NaN or reaches one RuleMonkey cannot
+            evaluate. The parameters are left as they were, and a live session
+            as it was.
         SimulationError
             If the live session's state cannot be saved, which leaves the
             session as it was, or loaded back, which leaves it uninitialized
@@ -379,8 +383,9 @@ class RuleMonkeySession:
         ------
         ParameterError
             If the model has no parameter by one of the names, if a value is
-            NaN, or if the values together make a parameter evaluate to NaN.
-            None is set, and a live session is left as it was.
+            NaN, or if the values together make a parameter evaluate to NaN or
+            reach one RuleMonkey cannot evaluate. None is set, and a live
+            session is left as it was.
         SimulationError
             As for :meth:`set_param`.
         """
@@ -635,8 +640,10 @@ class RuleMonkeySession:
             self._core.add_molecules(mol_type, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey add_molecules failed: {e}") from e
-        # After the call: one RuleMonkey refuses changes nothing, and leaves
-        # an unset start as it was (see _place_segment).
+        # After the call: one RuleMonkey refuses leaves an unset start as it was
+        # (see _place_segment). A refusal of the count or the type changes
+        # nothing. One of a rate the added molecules make negative or not finite
+        # leaves them in the pool, and the next event is refused for it too.
         self._start_unset = False
         if mol_type in self._fixed_types:
             self._hold_fixed_species()
@@ -710,8 +717,8 @@ class RuleMonkeySession:
             self._core.add_species(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey add_species failed: {e}") from e
-        # After the call: one RuleMonkey refuses changes nothing, and leaves
-        # an unset start as it was (see _place_segment).
+        # After the call: one RuleMonkey refuses leaves an unset start as it was
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -742,8 +749,8 @@ class RuleMonkeySession:
             self._core.remove_species(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey remove_species failed: {e}") from e
-        # After the call: one RuleMonkey refuses changes nothing, and leaves
-        # an unset start as it was (see _place_segment).
+        # After the call: one RuleMonkey refuses leaves an unset start as it was
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -770,8 +777,8 @@ class RuleMonkeySession:
             self._core.set_species_count(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey set_species_count failed: {e}") from e
-        # After the call: one RuleMonkey refuses changes nothing, and leaves
-        # an unset start as it was (see _place_segment).
+        # After the call: one RuleMonkey refuses leaves an unset start as it was
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -944,12 +951,14 @@ class RuleMonkeySession:
             _require_whole_state(path)
         except (RuntimeError, OSError) as e:
             raise SimulationError(f"RuleMonkey load_state failed: {e}") from e
+        read_from = str(path)
         try:
             if self._offset:
                 from bngsim._rulemonkey_clock import OFFSET_PARAM, state_at_elapsed_zero
 
                 # The session restarts its elapsed clock at the snapshot's time.
                 with state_at_elapsed_zero(path) as (at_zero, t0):
+                    read_from = at_zero
                     self._core.destroy_session()  # no set_param while a session lives
                     self._core.set_param(OFFSET_PARAM, t0)
                     self._core.load_state(at_zero)
@@ -957,12 +966,14 @@ class RuleMonkeySession:
             else:
                 self._core.load_state(str(path))
         except Exception as e:
-            # RuleMonkey replaces the live session before it reads the file, and
-            # left the half-built one there. Its reader raises more than
-            # RuntimeError on a damaged file: ValueError, MemoryError.
+            # RuleMonkey replaces the live session before it reads the file, so
+            # a file it refuses leaves none.
             self._core.destroy_session()
             self._initialized = False
-            raise SimulationError(f"RuleMonkey load_state failed: {e}") from e
+            # Its error names the file it read: a copy of the caller's, removed
+            # by now, where the session runs on elapsed time.
+            message = str(e).replace(read_from, str(path))
+            raise SimulationError(f"RuleMonkey load_state failed: {message}") from e
         self._initialized = True
         self._seed = None
         self._start_unset = False

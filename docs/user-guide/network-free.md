@@ -202,6 +202,11 @@ would make d NaN. In a `RuleMonkeySession`, set such parameters together with
 `set_params`: one `set_param` at a time is checked after each call, and can be
 refused on the way.
 
+A changed parameter also reaches the parameters derived from it that use the
+BNGL operators `**`, `!`, `~` and `~=`, which RuleMonkey reads as BNG2.pl does.
+A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
+`1D3*k` (write `1e3*k`), is refused, naming that parameter, and nothing is set.
+
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state
 takes nothing from it, and a rule that makes more of it adds nothing. In a
@@ -356,6 +361,11 @@ RuleMonkey reads the clock as `time()`, a bare `time`, or `t` (or `t()`). A bare
 instead. BNG2.pl accepts an observable named `time`, so `k*time` then reads its
 count, while `time()` is still the clock. BNGsim reads a model the same way when
 it decides whether the model reads the clock.
+
+Only a function follows the clock. RuleMonkey works out a parameter, a seed
+amount, an energy and a rate constant once, when it reads the XML, so it refuses
+one that reads `time()`. BNG2.pl refuses `time()` in a parameter or a rate law
+too, so only hand-edited XML has one. Write the rate as a function instead.
 
 **NFsim** refuses a function that reads `time()`. It runs a table function
 indexed by time on the time elapsed since `t_start`, as BNG2.pl's `simulate_nf`
