@@ -1,0 +1,564 @@
+// BNG2.pl's operators `**`, `!`, `~` and `~=`, respelled for the engine. See
+// bng2_operators.hpp.
+
+#include "bng2_operators.hpp"
+
+#include "bngsim/utf8.hpp"
+#include "seed_count_rounding.hpp" // detail::make_temp_xml_path
+#include "tfun_paths.hpp"          // detail: tags, attributes and entities
+
+#include <fstream>
+#include <iterator>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace bngsim::bng2 {
+
+namespace {
+
+constexpr std::size_t kNone = std::string::npos;
+
+bool is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+bool is_name_start(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+bool is_word(char c) { return is_name_start(c) || is_digit(c); }
+
+// The index of the quote that closes the one at `i`, or the text's length.
+std::size_t closing_quote(const std::string &s, std::size_t i) {
+    const std::size_t close = s.find(s[i], i + 1);
+    return close == std::string::npos ? s.size() : close;
+}
+
+// The first of the four operators in `s`, and where it stands; none is "".
+std::pair<std::string_view, std::size_t> first_operator(const std::string &s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '\'' || c == '"') {
+            i = closing_quote(s, i); // a table's file may be '~/doses.tfun'
+        } else if (c == '*' && i + 1 < s.size() && s[i + 1] == '*') {
+            return {"**", i};
+        } else if (c == '~') {
+            return {i + 1 < s.size() && s[i + 1] == '=' ? "~=" : "~", i};
+        } else if (c == '!') {
+            // `!=`, and `! =`, which the engine joins into it.
+            std::size_t j = i + 1;
+            while (j < s.size() && is_space(s[j])) {
+                ++j;
+            }
+            if (j == s.size() || s[j] != '=') {
+                return {"!", i};
+            }
+            i = j;
+        }
+    }
+    return {"", kNone};
+}
+
+// Reads a text in BNG2.pl's grammar and notes the changes that spell it for the
+// engine. The brackets and calls being read are on a stack of its own, so no
+// text runs the thread's out.
+class Respeller {
+  public:
+    Respeller(const std::string &text, NotAs not_as)
+        : s_(text), not_as_(not_as), opens_(text.size() + 1), closes_(text.size() + 1) {}
+
+    std::string run() {
+        frames_.emplace_back(/*call=*/false);
+        for (;;) {
+            i_ = past_spaces(i_);
+            Frame &f = frames_.back();
+            if (f.wants_operand) {
+                operand(f);
+            } else if (i_ == s_.size() && frames_.size() == 1) {
+                finish_chain(f);
+                return spelled();
+            } else {
+                after_operand(f);
+            }
+        }
+    }
+
+  private:
+    // An operand with the powers it is raised to.
+    struct Chain {
+        // Each operand's first character, a sign or a `!` before it included,
+        // and the one past its last. The first is the base.
+        std::vector<std::pair<std::size_t, std::size_t>> operands;
+        std::size_t begin = kNone; // of the operand being read; kNone before it
+        std::string closers;       // of the `!` and `~` before it
+        bool starred = false;      // whether one of the powers is `**`
+    };
+    // The text between a bracket and the one that closes it, or the whole.
+    struct Frame {
+        explicit Frame(bool is_call) : call(is_call) {}
+        bool call;
+        bool wants_operand = true;
+        bool has_argument = false; // whether a call has one yet
+        std::size_t begin = kNone; // of its text, or of a call's argument
+        bool after_or = false;     // whether an `||` stands in it so far
+        Chain chain;
+    };
+    struct Replacement {
+        std::size_t begin;
+        std::size_t end;
+        std::string text;
+    };
+
+    [[noreturn]] void fail() const {
+        std::string where;
+        if (i_ >= s_.size()) {
+            where = "the expression ends too soon";
+        } else {
+            const std::size_t n = utf8_char_length(s_, i_);
+            where = "BNG2.pl's grammar has no place for the '" +
+                    shown_as_utf8(s_.substr(i_, n == 0 ? 1 : n)) + "' at character " +
+                    std::to_string(i_ + 1);
+        }
+        throw OperatorError(OperatorError::Kind::kNotBng2,
+                            "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
+                                std::string(first_operator(s_).first) +
+                                "', but is not an expression BNG2.pl reads: " + where);
+    }
+
+    [[noreturn]] void two_readings(const std::string &part, const std::string &bng2,
+                                   const std::string &engine) const {
+        throw OperatorError(OperatorError::Kind::kTwoReadings,
+                            "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
+                                std::string(first_operator(s_).first) + "', and its '" +
+                                shown_as_utf8(part) + "' has two readings: to BNG2.pl " + bng2 +
+                                ", and to BNGsim " + engine +
+                                ". Write the brackets it is meant to have");
+    }
+
+    std::size_t past_spaces(std::size_t i) const {
+        while (i < s_.size() && is_space(s_[i])) {
+            ++i;
+        }
+        return i;
+    }
+
+    // One piece of an operand: a sign, a `!` or `~`, a number, a name, or the
+    // bracket that opens a group or a call.
+    void operand(Frame &f) {
+        if (i_ == s_.size()) {
+            fail();
+        }
+        const char c = s_[i_];
+        if (c == ')') {
+            // `f()`, a call with no arguments.
+            if (!f.call || f.has_argument || f.chain.begin != kNone) {
+                fail();
+            }
+            close();
+            return;
+        }
+        const std::size_t begin = i_;
+        if (c == '-' || c == '+') {
+            ++i_;
+        } else if (c == '!' || c == '~') {
+            const std::size_t next = past_spaces(i_ + 1);
+            if (next < s_.size() && s_[next] == '=') {
+                fail();
+            }
+            // Apart from a word written against it, as in `x and!y`.
+            const std::string gap = i_ > 0 && is_word(s_[i_ - 1]) ? " " : "";
+            if (not_as_ == NotAs::kEqualsZero) {
+                replacements_.push_back({i_, next, gap + "("});
+                f.chain.closers += "==0)";
+            } else if (next < s_.size() && s_[next] == '(') {
+                replacements_.push_back({i_, next, gap + "not"}); // `!(a>b)` is `not(a>b)`
+            } else {
+                replacements_.push_back({i_, next, gap + "not("});
+                f.chain.closers += ")";
+            }
+            i_ = next;
+        } else if (is_digit(c) || (c == '.' && i_ + 1 < s_.size() && is_digit(s_[i_ + 1]))) {
+            number();
+            finish_operand(f, begin);
+            return;
+        } else if (is_name_start(c)) {
+            name(f, begin);
+            return;
+        } else if (c == '(') {
+            begin_operand(f, begin);
+            ++i_;
+            frames_.emplace_back(/*call=*/false); // `f` may have moved
+            return;
+        } else {
+            fail();
+        }
+        begin_operand(f, begin);
+    }
+
+    static void begin_operand(Frame &f, std::size_t begin) {
+        if (f.chain.begin == kNone) {
+            f.chain.begin = begin;
+        }
+        if (f.begin == kNone) {
+            f.begin = begin;
+        }
+    }
+
+    void finish_operand(Frame &f, std::size_t begin) {
+        begin_operand(f, begin);
+        closes_[i_] += f.chain.closers;
+        f.chain.closers.clear();
+        f.chain.operands.emplace_back(f.chain.begin, i_);
+        f.chain.begin = kNone;
+        f.wants_operand = false;
+        f.has_argument = true;
+    }
+
+    // Digits with a point, and an exponent marked by e or E. BNG2.pl takes D, F
+    // and G for the marker too, and Perl then reads `1D3` as 1: it is refused
+    // with every number a letter runs into.
+    void number() {
+        while (i_ < s_.size() && is_digit(s_[i_])) {
+            ++i_;
+        }
+        if (i_ < s_.size() && s_[i_] == '.') {
+            ++i_;
+            while (i_ < s_.size() && is_digit(s_[i_])) {
+                ++i_;
+            }
+        }
+        if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
+            std::size_t j = i_ + 1;
+            if (j < s_.size() && (s_[j] == '+' || s_[j] == '-')) {
+                ++j;
+            }
+            if (j < s_.size() && is_digit(s_[j])) {
+                i_ = j;
+                while (i_ < s_.size() && is_digit(s_[i_])) {
+                    ++i_;
+                }
+            }
+        }
+        if (i_ < s_.size() && (is_word(s_[i_]) || s_[i_] == '.')) {
+            fail();
+        }
+    }
+
+    void name(Frame &f, std::size_t begin) {
+        while (i_ < s_.size() && is_word(s_[i_])) {
+            ++i_;
+        }
+        const std::size_t open = past_spaces(i_);
+        if (open == s_.size() || s_[open] != '(') {
+            finish_operand(f, begin);
+            return;
+        }
+        const std::string_view called = std::string_view(s_).substr(begin, i_ - begin);
+        i_ = open + 1;
+        if (called == "tfun" || called == "TFUN") {
+            // A table's data and file are not an expression.
+            past_table();
+            finish_operand(f, begin);
+            return;
+        }
+        begin_operand(f, begin);
+        frames_.emplace_back(/*call=*/true); // `f` may have moved
+    }
+
+    // From inside a table function's bracket to past the one that closes it.
+    void past_table() {
+        std::size_t depth = 1;
+        for (; i_ < s_.size(); ++i_) {
+            const char c = s_[i_];
+            if (c == '\'' || c == '"') {
+                i_ = closing_quote(s_, i_);
+                if (i_ == s_.size()) {
+                    break;
+                }
+            } else if (c == '(') {
+                ++depth;
+            } else if (c == ')' && --depth == 0) {
+                ++i_;
+                return;
+            }
+        }
+        fail();
+    }
+
+    // What follows an operand: a binary operator, a `,` or a `)`.
+    void after_operand(Frame &f) {
+        if (i_ == s_.size()) {
+            fail();
+        }
+        if (s_[i_] == ')') {
+            if (frames_.size() == 1) {
+                fail();
+            }
+            finish_chain(f);
+            close();
+            return;
+        }
+        if (s_[i_] == ',') {
+            if (!f.call) {
+                fail();
+            }
+            finish_chain(f);
+            f.begin = kNone;
+            f.after_or = false;
+            f.wants_operand = true;
+            ++i_;
+            return;
+        }
+        const std::string_view op = binary_operator();
+        if (op.empty()) {
+            fail();
+        }
+        const std::size_t at = i_;
+        i_ += op.size();
+        f.wants_operand = true;
+        if (op == "**" || op == "^") {
+            if (op == "**") {
+                f.chain.starred = true;
+                replacements_.push_back({at, i_, "^"});
+            }
+            return;
+        }
+        finish_chain(f);
+        if (op == "~=") {
+            replacements_.push_back({at, i_, "!="});
+        } else if (op == "||" || op == "or") {
+            f.after_or = true;
+        } else if (f.after_or && (op == "&&" || op == "and")) {
+            two_readings(s_.substr(f.begin, i_ - f.begin) + "...", "the '||' comes first",
+                         "the '&&' does");
+        }
+    }
+
+    // Pops the bracket that `)` at the cursor closes, and reads what it holds
+    // as an operand of the level outside it.
+    void close() {
+        ++i_;
+        frames_.pop_back();
+        finish_operand(frames_.back(), frames_.back().chain.begin);
+    }
+
+    // The binary operator at the cursor, or "". BNG2.pl writes `&&` and `||`
+    // into the XML as `and` and `or`.
+    std::string_view binary_operator() const {
+        for (const std::string_view op :
+             {"**", "~=", "!=", "==", ">=", "<=", "&&", "||", "^", "*", "/", "+", "-", "<", ">"}) {
+            if (s_.compare(i_, op.size(), op) == 0) {
+                return op;
+            }
+        }
+        for (const std::string_view word : {"and", "or"}) {
+            const std::size_t end = i_ + word.size();
+            if (s_.compare(i_, word.size(), word) == 0 && (end == s_.size() || !is_word(s_[end]))) {
+                return word;
+            }
+        }
+        return "";
+    }
+
+    // The brackets a chain of powers needs for the engine to group it as
+    // BNG2.pl does: a sign with the base, and the powers from the left. Only
+    // BNG2.pl has `**`, so its grouping is the one a chain with a `**` has. One
+    // of `^` alone has the engine's in every other text, and is refused where
+    // that is not BNG2.pl's.
+    void finish_chain(Frame &f) {
+        const Chain chain = std::exchange(f.chain, Chain{});
+        const auto &operands = chain.operands;
+        const std::size_t powers = operands.size() - 1;
+        if (powers == 0) {
+            return;
+        }
+        const std::size_t begin = operands.front().first;
+        const bool minus = s_[begin] == '-';
+        if (chain.starred) {
+            if (minus || s_[begin] == '+') {
+                opens_[begin] += '(';
+                closes_[operands.front().second] += ')';
+            }
+            for (std::size_t k = 1; k < powers; ++k) {
+                opens_[begin] += '(';
+                closes_[operands[k].second] += ')';
+            }
+            return;
+        }
+        if (powers == 1 && !minus) {
+            return;
+        }
+        // '(-a)^b' and '-(a^b)'; '(a^b)^c' and 'a^(b^c)'.
+        const auto text = [&](std::size_t k) {
+            return s_.substr(operands[k].first, operands[k].second - operands[k].first);
+        };
+        const std::string base = text(0);
+        std::string bng2 = minus ? "(" + base + ")" : base;
+        for (std::size_t k = 1; k <= powers; ++k) {
+            bng2 = (k > 1 ? "(" + bng2 + ")" : bng2) + "^" + text(k);
+        }
+        std::string engine = text(powers);
+        for (std::size_t k = powers; k-- > 1;) {
+            engine = "(" + text(k) + "^" + engine + ")";
+        }
+        engine = (minus ? base.substr(1) : base) + "^" + engine;
+        if (minus) {
+            engine = "-(" + engine + ")";
+        }
+        two_readings(s_.substr(begin, operands.back().second - begin), "it is " + bng2, engine);
+    }
+
+    std::string spelled() const {
+        std::string out;
+        out.reserve(s_.size() + 16);
+        std::size_t next = 0; // of the replacements, which are in order
+        for (std::size_t i = 0; i <= s_.size();) {
+            out += closes_[i];
+            out += opens_[i];
+            if (next < replacements_.size() && replacements_[next].begin == i) {
+                out += replacements_[next].text;
+                i = replacements_[next].end;
+                ++next;
+            } else {
+                if (i < s_.size()) {
+                    out += s_[i];
+                }
+                ++i;
+            }
+        }
+        return out;
+    }
+
+    const std::string &s_;
+    const NotAs not_as_;
+    std::size_t i_ = 0;
+    std::vector<Frame> frames_;
+    // What to write before the character at each index: what closes there comes
+    // first.
+    std::vector<std::string> opens_;
+    std::vector<std::string> closes_;
+    std::vector<Replacement> replacements_;
+};
+
+} // namespace
+
+bool has_operator(const std::string &text) { return first_operator(text).second != kNone; }
+
+std::string respell(const std::string &text, NotAs not_as) {
+    return has_operator(text) ? Respeller(text, not_as).run() : text;
+}
+
+std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
+                                                         bool reads_parameters) {
+    namespace fs = std::filesystem;
+    namespace xml = bngsim::tfunpath::detail;
+    std::ifstream in(src_xml_path, std::ios::binary);
+    if (!in) {
+        return std::nullopt; // the engine says so
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    std::string out;
+    std::size_t copied = 0;
+    // Respells text[begin, end), the expression of `what`.
+    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what,
+                                bool engine_refuses) {
+        const auto written = xml::xml_unescape(text.substr(begin, end - begin));
+        if (!written || !has_operator(*written)) {
+            return;
+        }
+        std::string spelled;
+        try {
+            spelled = respell(*written, NotAs::kEqualsZero);
+        } catch (const OperatorError &e) {
+            if (e.kind() == OperatorError::Kind::kNotBng2 && engine_refuses) {
+                return;
+            }
+            throw OperatorError(e.kind(), what + ": " + e.what());
+        }
+        out.append(text, copied, begin - copied);
+        out += xml::xml_escape(spelled);
+        copied = end;
+    };
+
+    std::string function; // the id of the one whose <Expression> comes next
+    std::size_t i = 0;
+    while ((i = text.find('<', i)) != std::string::npos) {
+        if (text.compare(i, 4, "<!--") == 0) {
+            const std::size_t e = text.find("-->", i + 4);
+            i = e == std::string::npos ? text.size() : e + 3;
+            continue;
+        }
+        if (text.compare(i, 9, "<![CDATA[") == 0) {
+            const std::size_t e = text.find("]]>", i + 9);
+            i = e == std::string::npos ? text.size() : e + 3;
+            continue;
+        }
+        const char *tag = nullptr;
+        for (const char *name : {"Parameter", "EnergyPattern", "Function", "Expression"}) {
+            if (xml::tag_named_at(text, i, name)) {
+                tag = name;
+                break;
+            }
+        }
+        if (tag == nullptr) {
+            ++i;
+            continue;
+        }
+        const std::string_view named = tag;
+        std::size_t tag_end = 0;
+        bool self_closing = false;
+        const auto attrs =
+            xml::read_attributes(text, i + 1 + named.size(), &tag_end, &self_closing);
+        i = tag_end < text.size() ? tag_end + 1 : text.size();
+        if (named == "Expression") {
+            const std::size_t end = text.find('<', i);
+            if (!self_closing && end != std::string::npos &&
+                xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
+                respell_at(i, end, "function '" + function + "'", /*engine_refuses=*/true);
+            }
+            continue;
+        }
+        const std::string_view wanted = named == "Parameter"       ? "expr"
+                                        : named == "EnergyPattern" ? "expression"
+                                                                   : "id";
+        std::string id;
+        for (const auto &a : attrs) {
+            if (a.name == "id") {
+                id = shown_as_utf8(text.substr(a.begin, a.end - a.begin));
+            }
+        }
+        if (named == "Function") {
+            function = id;
+            continue;
+        }
+        if (named == "Parameter" && !reads_parameters) {
+            continue;
+        }
+        for (const auto &a : attrs) {
+            if (a.name == wanted && a.quote != 0) {
+                const bool pattern = named == "EnergyPattern";
+                respell_at(a.begin, a.end,
+                           (pattern ? "energy pattern '" : "parameter '") + id + "'",
+                           /*engine_refuses=*/pattern);
+            }
+        }
+    }
+    if (copied == 0) {
+        return std::nullopt;
+    }
+    out.append(text, copied, std::string::npos);
+
+    const fs::path tmp = bngsim::seedround::detail::make_temp_xml_path();
+    std::ofstream file(tmp, std::ios::binary);
+    file << out;
+    file.close();
+    if (!file) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write a copy of '" + src_xml_path + "' to '" +
+                                 tmp.string() + "'");
+    }
+    return tmp;
+}
+
+} // namespace bngsim::bng2

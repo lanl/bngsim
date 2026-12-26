@@ -338,7 +338,9 @@ class NfsimSession:
         Uses the same ExprTk evaluator that powers ``set_param``
         propagation, so expressions can reference any BNG parameter,
         BNG built-in (``_pi``, ``_NA``, ...), or BNG-style construct
-        (``if(cond, then, else)``, ``&&``, ``||``, ``mratio``).
+        (``if(cond, then, else)``, ``&&``, ``||``, ``mratio``). BNG2.pl's
+        ``**``, ``!``, ``~`` and ``~=`` have its meaning, so ``-x**2`` is
+        ``(-x)**2``.
 
         Parameters
         ----------

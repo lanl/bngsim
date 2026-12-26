@@ -604,6 +604,10 @@ read correctly, rather than guess:
   after the rate law is refused, as `run_network` refuses it. BNGsim reads no
   per-reaction modifiers, such as a delay. A factor before the type
   (`2*MM kcat Km`) is read as the reaction's statistical factor.
+- **`**`, `!`, `~` and `~=`** in an expression have BNG2.pl's meaning and
+  precedence. An expression with one of them that BNG2.pl and BNGsim would
+  otherwise group differently is refused. See
+  [the operators](../reference/expressions.md#logical-operators).
 - **`MM` reactions** take two reactants, an enzyme and a substrate. More are
   refused. To model several enzymes on one substrate, write a functional rate
   law over the enzymes' total, such as `S -> P` at

@@ -243,6 +243,48 @@ Forward sensitivity is refused for a model with a symbol named `and`, `or`,
 symbol: the sensitivity code reads those words as operators. Plain runs are not
 affected. Rename the symbol to compute sensitivities.
 
+### `**`, `!`, `~` and `~=`
+
+BNG2.pl also takes these four, and writes them into the `.net` and the XML as
+they are. BNGsim reads them there with BNG2.pl's meaning:
+
+| BNG2.pl | Read as | Meaning |
+|---|---|---|
+| `a**b` | `a^b` | power |
+| `!a`, `~a` | `not(a)` | 1 if `a` is 0, else 0 |
+| `a~=b` | `a!=b` | not equal |
+
+They are rewritten as the file is loaded, so `parse_net_file` and anything
+BNGsim writes show the second column. BNG2.pl's own `run_network` refuses all
+four, so a model that uses one has no ODE or SSA run there to compare with.
+
+BNG2.pl groups some expressions differently from BNGsim:
+
+- **A sign, `!` or `~` binds more tightly than a power.** `-a**b` is `(-a)**b`,
+  and `!a**b` is `(!a)**b`.
+- **Powers group from the left.** `a**b**c` is `(a**b)**c`.
+- **`&&` and `||` are on one level.** `a || b && c` is `(a || b) && c`.
+
+BNG2.pl 2.9.5 and later write the brackets, so this matters only for a file from
+an older version, such as 2.9.3, or one edited by hand. `**` gets BNG2.pl's
+grouping. `-a^b`, `a^b^c` and `a || b && c` keep BNGsim's grouping, which is
+`-(a^b)`, `a^(b^c)` and `a || (b && c)`, in an expression with none of the four
+operators. In an expression with one of the four, they are refused with an error
+that shows both readings. Write the brackets you mean.
+
+A `.net` model that has a parameter, function or observable named `not`, and
+uses `!` or `~`, is refused by name. Rename the symbol.
+
+Watch for a zero written `0.0` or `0e0`. BNG2.pl, a Perl program, counts it as
+true, so it computes `!x` as 0 for a parameter written `x 0.0`, and that number
+is the `value=` in the XML. BNGsim computes 1. A network-free run starts from
+the XML's `value=`, so it has BNG2.pl's number until a `set_param` recomputes
+the parameters. Write the zero as `0`.
+
+This applies to a `.net` file, a BNG XML file, and the BNG expression you give
+`NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML
+formulas refuse all four: write `^`, `not(x)` and `!=`.
+
 ## Case Sensitivity
 
 BNGsim treats all identifiers as **case-sensitive**. Parameters `k3` and `K3`

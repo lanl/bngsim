@@ -1,0 +1,90 @@
+#ifndef BNGSIM_BNG2_OPERATORS_HPP
+#define BNGSIM_BNG2_OPERATORS_HPP
+
+// The operators BNG2.pl takes in an expression, copies into the .net and the
+// BNG XML as they are, and ExprTk does not have: `**` (power), `!` and `~`
+// (not) and `~=` (not equal).
+//
+// respell() rewrites them where a text of one of those files enters bngsim, so
+// that every reader past that point (the interpreter, the code generators, the
+// switch and sensitivity analyses, the writers, NFsim and RuleMonkey) meets
+// text it already reads. It is not part of src/expression.cpp, which RuleMonkey
+// keeps a copy of, and text from Python (ModelBuilder) or from SBML does not
+// come through here: neither is written in BNG2.pl's grammar.
+//
+// BNG2.pl's grammar (Expression.pm: readString, arrayToExpression) is not
+// ExprTk's. A sign, `!` or `~` takes the one operand after it and binds more
+// tightly than a power, so `-x**2` is `(-x)**2`; powers group from the left, so
+// `a**b**c` is `(a**b)**c`; and `&&` and `||` are on one level. BNG2.pl 2.9.5
+// and later bracket every operation inside another, which leaves nothing to
+// that. 2.9.3 leaves off the brackets of a negative number: `-2**k`.
+
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace bngsim::bng2 {
+
+// A text that holds one of the four operators and is not rewritten. what()
+// quotes the text and says why.
+class OperatorError : public std::runtime_error {
+  public:
+    enum class Kind {
+        // Not an expression in BNG2.pl's grammar, so it has no value to give.
+        kNotBng2,
+        // BNG2.pl and bngsim's engine group a part of it without one of the
+        // four operators differently (`-a^b`, `a^b^c`, `a||b&&c`). The engine's
+        // reading of that part is the one a text without the four operators
+        // gets, so neither reading can be taken here without a wrong value for
+        // someone.
+        kTwoReadings,
+    };
+    OperatorError(Kind kind, const std::string &what) : std::runtime_error(what), kind_(kind) {}
+    Kind kind() const { return kind_; }
+
+  private:
+    Kind kind_;
+};
+
+// Whether `text` holds one of the four operators, outside quotes.
+bool has_operator(const std::string &text);
+
+// How `!a` and `~a` are written. A model may have a symbol named `not`, and
+// `not(a)` then calls it. The .net's loader refuses that by name, as it does any
+// scalar called as a function. RuleMonkey reads it as the product `not*a`, so
+// what the network-free engines read has the other form, which no name changes.
+// The .net has `not(a)`, because the switch analyses follow a comparison through
+// a `not` and refuse one compared with a number.
+enum class NotAs {
+    kCall,       // not(a)
+    kEqualsZero, // (a==0)
+};
+
+// `text` with the four operators as the engine writes them, and brackets where
+// BNG2.pl groups a power otherwise than the engine: `a**b` is `a^b`, `-a**b` is
+// `(-a)^b`, `a**b**c` is `(a^b)^c`, and `a~=b` is `a!=b`. Everything else is
+// copied, white space included, and a text with none of the operators is
+// returned as it is. Throws OperatorError.
+std::string respell(const std::string &text, NotAs not_as);
+
+// Write a temp copy of the BNG XML `src_xml_path` with the four operators
+// respelled wherever the engine that will load it reads an expression: a
+// function's <Expression>, an energy pattern's expression= and, with
+// `reads_parameters`, a parameter's expr= (RuleMonkey's set_param reads it;
+// NFsim drops it, and XmlParamTable respells the one it reads). The caller
+// removes the copy. nullopt when there is nothing to rewrite, or no file to
+// read, which the engine reports.
+//
+// Throws std::runtime_error where the copy cannot be written, and OperatorError,
+// naming the function, energy pattern or parameter, where an expression has two
+// readings. A function or an energy pattern whose text is not in BNG2.pl's
+// grammar is copied as it is, for the engine to refuse. A parameter is refused
+// here: RuleMonkey says nothing of an expr= it cannot read, and leaves the
+// parameter at its old value.
+std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
+                                                         bool reads_parameters);
+
+} // namespace bngsim::bng2
+
+#endif // BNGSIM_BNG2_OPERATORS_HPP

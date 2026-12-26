@@ -48,7 +48,10 @@ def parse_net_file(path: str | Path) -> dict[str, Any]:
     dict
         Structured contents of the ``.net`` file, with keys::
 
-            parameters   : list of (name, value, expression, is_expression)
+            parameters   : list of (name, value, expression, is_expression). An
+                           expression, here and in functions, has BNG2.pl's
+                           ``**``, ``!x``, ``~x`` and ``~=`` as ``^``,
+                           ``not(x)`` and ``!=``
             species      : list of (name, init_conc, is_fixed)
             species_ic_params : list of (species_idx0, param_name) for each
                            species whose IC column names a parameter

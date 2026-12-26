@@ -1024,6 +1024,15 @@ struct NfsimSimulator::Impl {
             xml_to_load = tfun_guard->path();
         }
 
+        // BNG2.pl's `**`, `!`, `~` and `~=`, which ExprTk does not have, in the
+        // functions and the energy patterns.
+        std::optional<TempXmlGuard> operators_guard;
+        if (auto respelled = bngsim::bng2::write_respelled_xml(xml_to_load.string(),
+                                                               /*reads_parameters=*/false)) {
+            operators_guard.emplace(*respelled);
+            xml_to_load = operators_guard->path();
+        }
+
         // Pass through the same-complex-binding-block flag (NFsim ``-bscb``).
         // When ``false``, NFsim still auto-enables complex tracking if the
         // model declares any Species-typed observable.
@@ -1348,7 +1357,7 @@ NfsimSimulator::evaluate_expression(const std::string &expr,
     }
     int id;
     try {
-        id = evaluator.compile(expr);
+        id = evaluator.compile(bng2::respell(expr, bng2::NotAs::kEqualsZero));
     } catch (const std::exception &e) {
         throw std::runtime_error("NfsimSimulator::evaluate_expression: failed to compile '" + expr +
                                  "': " + e.what());

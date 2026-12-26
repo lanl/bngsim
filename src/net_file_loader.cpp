@@ -9,6 +9,7 @@
 // graph coloring, SSA precompute) is handled by ModelBuilder::build().
 
 #include "bngsim/net_file_loader.hpp"
+#include "bng2_operators.hpp"
 #include "bngsim/c_locale_numbers.hpp"
 #include "bngsim/model_builder.hpp"
 #include "bngsim/types.hpp"
@@ -237,6 +238,17 @@ static std::string directory_of(const std::string &filepath) {
 
 // ─── Parse blocks ────────────────────────────────────────────────────────────
 
+// `expression`, written for the `what` named `name`, with BNG2.pl's operators
+// `**`, `!`, `~` and `~=` as the engine writes them (see bng2_operators.hpp).
+static std::string respelled(const std::string &what, const std::string &name,
+                             const std::string &expression) {
+    try {
+        return bng2::respell(expression, bng2::NotAs::kCall);
+    } catch (const bng2::OperatorError &e) {
+        throw std::runtime_error(what + " '" + name + "': " + e.what());
+    }
+}
+
 static std::vector<ParsedParam> parse_parameters(std::ifstream &file) {
     std::vector<ParsedParam> params;
     std::string line;
@@ -295,6 +307,8 @@ static std::vector<ParsedParam> parse_parameters(std::ifstream &file) {
             p.is_expression = true;
             p.value = 0.0;
         }
+        if (p.is_expression)
+            p.expression = respelled("parameter", p.name, p.expression);
 
         params.push_back(std::move(p));
     }
@@ -473,7 +487,8 @@ parse_species(std::ifstream &file, std::unordered_map<std::string, int> &param_n
 
                 ParsedParam lifted;
                 lifted.name = synthetic;
-                lifted.expression = conc_str;
+                lifted.expression =
+                    respelled("the initial concentration of species", s.name, conc_str);
                 lifted.is_expression = true;
                 lifted.value = 0.0; // seed; build() evaluates and re-resolves
                 param_name_to_idx[synthetic] = static_cast<int>(params.size());
@@ -634,6 +649,7 @@ static std::vector<ParsedFunction> parse_functions(std::ifstream &file) {
         func.expression = tokens[2];
         for (size_t i = 3; i < tokens.size(); ++i)
             func.expression += " " + tokens[i];
+        func.expression = respelled("function", func.name, func.expression);
 
         functions.push_back(std::move(func));
     }

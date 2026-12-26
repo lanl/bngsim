@@ -1,0 +1,1633 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Created by BioNetGen 2.9.6  -->
+<sbml xmlns="http://www.sbml.org/sbml/level3" level="3" version="1">
+  <model id="operators">
+    <ListOfParameters>
+      <Parameter id="a" type="Constant" value="2" expr="2"/>
+      <Parameter id="b" type="Constant" value="3" expr="3"/>
+      <Parameter id="c" type="Constant" value="0.5" expr="0.5"/>
+      <Parameter id="d" type="Constant" value="1" expr="1"/>
+      <Parameter id="z" type="Constant" value="0" expr="0"/>
+      <Parameter id="n" type="Constant" value="4" expr="4"/>
+      <Parameter id="p0" type="Constant" value="8" expr="a**b"/>
+      <Parameter id="p1" type="Constant" value="-8" expr="(-a)**b"/>
+      <Parameter id="p2" type="Constant" value="64" expr="(a**b)**2"/>
+      <Parameter id="p3" type="Constant" value="64" expr="((-a)**2)**b"/>
+      <Parameter id="p4" type="Constant" value="0.125" expr="a**(-b)"/>
+      <Parameter id="p5" type="Constant" value="64" expr="(a^b)**2"/>
+      <Parameter id="p6" type="Constant" value="64" expr="(a**b)^2"/>
+      <Parameter id="p7" type="Constant" value="4" expr="(-a)^2"/>
+      <Parameter id="p8" type="Constant" value="64" expr="(a^b)^2"/>
+      <Parameter id="p9" type="Constant" value="1" expr="!z"/>
+      <Parameter id="p10" type="Constant" value="1" expr="~z"/>
+      <Parameter id="p11" type="Constant" value="0" expr="!a"/>
+      <Parameter id="p12" type="Constant" value="1" expr="~(a&gt;b)"/>
+      <Parameter id="p13" type="Constant" value="0" expr="(!a)**2"/>
+      <Parameter id="p14" type="Constant" value="1" expr="(!z)^2"/>
+      <Parameter id="p15" type="Constant" value="1" expr="(!a)==0"/>
+      <Parameter id="p16" type="Constant" value="2" expr="2*(!z)"/>
+      <Parameter id="p17" type="Constant" value="1" expr="~0"/>
+      <Parameter id="p18" type="Constant" value="0" expr="!2"/>
+      <Parameter id="p19" type="Constant" value="-1" expr="-(!z)"/>
+      <Parameter id="p20" type="Constant" value="0" expr="!(-a)"/>
+      <Parameter id="p21" type="Constant" value="1" expr="a~=b"/>
+      <Parameter id="p22" type="Constant" value="0" expr="a~=2"/>
+      <Parameter id="p23" type="Constant" value="1" expr="(a~=2)~=1"/>
+      <Parameter id="p24" type="Constant" value="0" expr="(a+1)~=b"/>
+      <Parameter id="p25" type="Constant" value="1" expr="(a&gt;1)~=0"/>
+      <Parameter id="p26" type="Constant" value="0" expr="(!a)~=z"/>
+      <Parameter id="p27" type="Constant" value="1" expr="((a~=b)!=0) and ((!z)!=0)"/>
+      <Parameter id="p28" type="Constant" value="1" expr="(((z!=0) and (b!=0))!=0) or ((!z)!=0)"/>
+      <Parameter id="p29" type="Constant" value="0" expr="(((a!=0) or (z!=0))!=0) and ((!a)!=0)"/>
+      <Parameter id="p30" type="Constant" value="0.5" expr="if((a~=2),b,c)"/>
+      <Parameter id="p31" type="Constant" value="9" expr="if((!(a&gt;b)),(b**2),c)"/>
+      <Parameter id="p32" type="Constant" value="8" expr="abs(((-a)**b))"/>
+      <Parameter id="p33" type="Constant" value="1" expr="min((!z),(a**2))"/>
+      <Parameter id="p34" type="Constant" value="-5" expr="((-a)**2)-(b**2)"/>
+      <Parameter id="p35" type="Constant" value="0.5" expr="2**(-1)"/>
+      <Parameter id="p36" type="Constant" value="4" expr="(-2)**2"/>
+      <Parameter id="p37" type="Constant" value="2" expr="b-(!z)"/>
+      <Parameter id="p38" type="Constant" value="-3" expr="(-3)-((!b)/b)"/>
+      <Parameter id="p39" type="Constant" value="0" expr="z*(abs((+n))^(!1))"/>
+      <Parameter id="p40" type="Constant" value="-0.1" expr="(-1e1)**(-d)"/>
+      <Parameter id="p41" type="Constant" value="0" expr="((~b)!=0) and (((~b)^(~((~z)**(+(-d)))))!=0)"/>
+      <Parameter id="p42" type="Constant" value="1" expr="a^(+abs((((+if((-1),z,(-b)))!=0) and (((!n)&gt;=(n^(!(~n))))!=0))))"/>
+      <Parameter id="p43" type="Constant" value="-1" expr="-(c&lt;=((!b)**(!abs((a~=((!if(d,3,(-c)))^(~d)))))))"/>
+      <Parameter id="p44" type="Constant" value="1" expr="((-z)+((-b)**(-b)))!=(-((-(-1))&lt;(+n)))"/>
+      <Parameter id="p45" type="Constant" value="1" expr="((-if((!n),(~b),2))!=0) or ((!(~a))!=0)"/>
+      <Parameter id="p46" type="Constant" value="-2" expr="(2.0*(!a))-2.0"/>
+      <Parameter id="p47" type="Constant" value="1" expr="((((1e1&lt;(!c))!=0) or (1e1!=0))!=0) and (c!=0)"/>
+      <Parameter id="p48" type="Constant" value="-2" expr="(-d)-(c~=(-c))"/>
+      <Parameter id="p49" type="Constant" value="1" expr="((+a)*(-a))~=2.0"/>
+      <Parameter id="p50" type="Constant" value="1" expr="(~(-b))**(!d)"/>
+      <Parameter id="p51" type="Constant" value="1" expr="((~c)!=0) or ((-c)!=0)"/>
+      <Parameter id="p52" type="Constant" value="0" expr="~(+n)"/>
+      <Parameter id="p53" type="Constant" value="1" expr="((!(((b^(!b))-a)!=c))**if((d~=((-a)**(!z))),(((+abs((-2.0)))!=0) and (((-(~b))-d)!=0)),(b^(-a))))~=(-b)"/>
+      <Parameter id="p54" type="Constant" value="1" expr="(((n!=0) or ((~1)!=0))!=0) or ((!(!n))!=0)"/>
+      <Parameter id="p55" type="Constant" value="0" expr="((!c)!=0) or (((-c)==(-3))!=0)"/>
+      <Parameter id="p56" type="Constant" value="1" expr="((-3)!=0) or (((1e1**(-z))~=2.0)!=0)"/>
+      <Parameter id="p57" type="Constant" value="0" expr="(+(~d))**+2"/>
+      <Parameter id="p58" type="Constant" value="1" expr="(((((-((-2.0)^(!d)))**(-a))~=0.5)&gt;=(-b))^1e1)^(-(b==d))"/>
+      <Parameter id="p59" type="Constant" value="0" expr="((((!b)!=0) and (0.5!=0))!=0) or ((!0.5)!=0)"/>
+      <Parameter id="p60" type="Constant" value="1" expr="(((((-a)^(!if(b,(~1e1),z)))!=0) or ((!z)!=0))-b)!=(~d)"/>
+      <Parameter id="p61" type="Constant" value="0" expr="1e1&lt;=min(((-if((-b),(!2.0),(-n)))-(-(-d))),2)"/>
+      <Parameter id="p62" type="Constant" value="1" expr="(+a)**(!b)"/>
+      <Parameter id="p63" type="Constant" value="0" expr="((+if((if((-d),(-c),(-3))&lt;((!d)-(-n))),(-z),(-a)))!=0) and ((-n)!=0)"/>
+      <Parameter id="p64" type="Constant" value="0" expr="(((!abs(z))^(!c))~=c)&gt;a"/>
+      <Parameter id="p65" type="Constant" value="1" expr="(!c)**min((a==b),2)"/>
+      <Parameter id="p66" type="Constant" value="1" expr="if((((((!b)!=0) and ((-1)!=0))!=0) and (z!=0)),if((-1),(-a),(!z)),(((!b)**b)*z))&lt;=(!2.0)"/>
+      <Parameter id="p67" type="Constant" value="1" expr="(~d)**(-z)"/>
+      <Parameter id="p68" type="Constant" value="1" expr="((!(~n))!=0) and (d!=0)"/>
+      <Parameter id="p69" type="Constant" value="1" expr="((-0.5)!=0) or ((+2/(((-1)!=0) or (((+(~n))**(~1))!=0)))!=0)"/>
+      <Parameter id="p70" type="Constant" value="0" expr="(!c)~=((!z)*(!n))"/>
+      <Parameter id="p71" type="Constant" value="1" expr="(~1)&lt;=((((!(+d))&lt;=(-3))!=0) and ((~(+a))!=0))"/>
+      <Parameter id="p72" type="Constant" value="2" expr="((+n)^(!2.0))-(-1)"/>
+      <Parameter id="p73" type="Constant" value="1" expr="abs((((~(((-1)!=c)~=(!d)))!=0) and ((-n)!=0)))&gt;=(if((+1**(!z)),(-d),(z!=(min((((-min((-2.0),2))**(-if((-1e1),(-n),(-z))))-(!n)),2)**(-1))))+(+1e1&gt;=(if((1e1~=(!1e1)),((+c)!=((!2.0)-b)),(((~a)**(!(!a)))**(-(!b))))**(-(-b)))))"/>
+      <Parameter id="p74" type="Constant" value="1" expr="(~if((-a),(-2.0),(!0.5)))^(!n)"/>
+      <Parameter id="p75" type="Constant" value="0" expr="((-2.0)&gt;=(!d))&gt;=(+c)"/>
+      <Parameter id="p76" type="Constant" value="16777216" expr="(n^(-n))**(-3)"/>
+      <Parameter id="_InitialConc1" type="Constant" value="20" expr="10*a"/>
+      <Parameter id="_InitialConc2" type="Constant" value="30" expr="10*b"/>
+      <Parameter id="_InitialConc3" type="Constant" value="5" expr="10*c"/>
+      <Parameter id="_InitialConc4" type="Constant" value="10" expr="10*d"/>
+      <Parameter id="_InitialConc5" type="Constant" value="0" expr="10*z"/>
+      <Parameter id="_InitialConc6" type="Constant" value="40" expr="10*n"/>
+      <Parameter id="_InitialConc7" type="Constant" value="9" expr="(a+1)**2"/>
+      <Parameter id="_rateLaw1" type="Constant" value="1" expr="abs((!z))"/>
+      <Parameter id="_rateLaw2" type="Constant" value="1" expr="abs((~z))"/>
+      <Parameter id="_rateLaw3" type="Constant" value="0" expr="abs((!a))"/>
+      <Parameter id="_rateLaw4" type="Constant" value="1" expr="abs((~(a&gt;b)))"/>
+      <Parameter id="_rateLaw5" type="Constant" value="0" expr="abs(((!a)**2))"/>
+      <Parameter id="_rateLaw6" type="Constant" value="1" expr="abs(((!z)^2))"/>
+      <Parameter id="_rateLaw7" type="Constant" value="1" expr="abs(((!a)==0))"/>
+      <Parameter id="_rateLaw8" type="Constant" value="2" expr="abs((2*(!z)))"/>
+      <Parameter id="_rateLaw9" type="Constant" value="1" expr="abs((~0))"/>
+      <Parameter id="_rateLaw10" type="Constant" value="0" expr="abs((!2))"/>
+      <Parameter id="_rateLaw11" type="Constant" value="1" expr="abs((-(!z)))"/>
+      <Parameter id="_rateLaw12" type="Constant" value="0" expr="abs((!(-a)))"/>
+    </ListOfParameters>
+    <ListOfMoleculeTypes>
+      <MoleculeType id="M">
+        <ListOfComponentTypes>
+          <ComponentType id="s">
+            <ListOfAllowedStates>
+              <AllowedState id="a"/>
+              <AllowedState id="b"/>
+              <AllowedState id="c"/>
+              <AllowedState id="d"/>
+              <AllowedState id="z"/>
+              <AllowedState id="n"/>
+            </ListOfAllowedStates>
+          </ComponentType>
+        </ListOfComponentTypes>
+      </MoleculeType>
+      <MoleculeType id="X"/>
+    </ListOfMoleculeTypes>
+    <ListOfCompartments>
+    </ListOfCompartments>
+    <ListOfSpecies>
+      <Species id="S1"  concentration="_InitialConc1" name="M(s~a)">
+        <ListOfMolecules>
+          <Molecule id="S1_M1" name="M">
+            <ListOfComponents>
+              <Component id="S1_M1_C1" name="s" state="a" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S2"  concentration="_InitialConc2" name="M(s~b)">
+        <ListOfMolecules>
+          <Molecule id="S2_M1" name="M">
+            <ListOfComponents>
+              <Component id="S2_M1_C1" name="s" state="b" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S3"  concentration="_InitialConc3" name="M(s~c)">
+        <ListOfMolecules>
+          <Molecule id="S3_M1" name="M">
+            <ListOfComponents>
+              <Component id="S3_M1_C1" name="s" state="c" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S4"  concentration="_InitialConc4" name="M(s~d)">
+        <ListOfMolecules>
+          <Molecule id="S4_M1" name="M">
+            <ListOfComponents>
+              <Component id="S4_M1_C1" name="s" state="d" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S5"  concentration="_InitialConc5" name="M(s~z)">
+        <ListOfMolecules>
+          <Molecule id="S5_M1" name="M">
+            <ListOfComponents>
+              <Component id="S5_M1_C1" name="s" state="z" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S6"  concentration="_InitialConc6" name="M(s~n)">
+        <ListOfMolecules>
+          <Molecule id="S6_M1" name="M">
+            <ListOfComponents>
+              <Component id="S6_M1_C1" name="s" state="n" numberOfBonds="0"/>
+            </ListOfComponents>
+          </Molecule>
+        </ListOfMolecules>
+      </Species>
+      <Species id="S7"  concentration="_InitialConc7" name="X()">
+        <ListOfMolecules>
+          <Molecule id="S7_M1" name="X"/>
+        </ListOfMolecules>
+      </Species>
+    </ListOfSpecies>
+    <ListOfReactionRules>
+      <ReactionRule id="RR1" name="_R1" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR1_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR1_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR1_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw1"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR1_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR2" name="_R2" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR2_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR2_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR2_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw2"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR2_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR3" name="_R3" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR3_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR3_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR3_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw3"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR3_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR4" name="_R4" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR4_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR4_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR4_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw4"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR4_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR5" name="_R5" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR5_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR5_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR5_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw5"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR5_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR6" name="_R6" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR6_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR6_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR6_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw6"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR6_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR7" name="_R7" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR7_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR7_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR7_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw7"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR7_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR8" name="_R8" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR8_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR8_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR8_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw8"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR8_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR9" name="_R9" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR9_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR9_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR9_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw9"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR9_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR10" name="_R10" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR10_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR10_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR10_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw10"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR10_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR11" name="_R11" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR11_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR11_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR11_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw11"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR11_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+      <ReactionRule id="RR12" name="_R12" symmetry_factor="1">
+        <ListOfReactantPatterns>
+        </ListOfReactantPatterns>
+        <ListOfProductPatterns>
+          <ProductPattern id="RR12_PP1">
+            <ListOfMolecules>
+              <Molecule id="RR12_PP1_M1" name="X"/>
+            </ListOfMolecules>
+          </ProductPattern>
+        </ListOfProductPatterns>
+        <RateLaw id="RR12_RateLaw" type="Ele" totalrate="0">
+          <ListOfRateConstants>
+            <RateConstant value="_rateLaw12"/>
+          </ListOfRateConstants>
+        </RateLaw>
+        <Map>
+        </Map>
+        <ListOfOperations>
+          <Add id="RR12_PP1_M1"/>
+        </ListOfOperations>
+      </ReactionRule>
+    </ListOfReactionRules>
+    <ListOfObservables>
+      <Observable id="O1" name="Ta" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O1_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O1_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O1_P1_M1_C1" name="s" state="a" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O2" name="Tb" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O2_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O2_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O2_P1_M1_C1" name="s" state="b" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O3" name="Tc" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O3_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O3_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O3_P1_M1_C1" name="s" state="c" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O4" name="Td" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O4_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O4_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O4_P1_M1_C1" name="s" state="d" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O5" name="Tz" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O5_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O5_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O5_P1_M1_C1" name="s" state="z" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O6" name="Tn" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O6_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O6_P1_M1" name="M">
+                <ListOfComponents>
+                  <Component id="O6_P1_M1_C1" name="s" state="n" numberOfBonds="0"/>
+                </ListOfComponents>
+              </Molecule>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+      <Observable id="O7" name="Xt" type="Molecules" output="1">
+        <ListOfPatterns>
+          <Pattern id="O7_P1" automorphisms="1">
+            <ListOfMolecules>
+              <Molecule id="O7_P1_M1" name="X"/>
+            </ListOfMolecules>
+          </Pattern>
+        </ListOfPatterns>
+      </Observable>
+    </ListOfObservables>
+    <ListOfFunctions>
+      <Function id="ua">
+        <ListOfReferences>
+          <Reference name="Ta" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Ta/10 </Expression>
+      </Function>
+      <Function id="ub">
+        <ListOfReferences>
+          <Reference name="Tb" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Tb/10 </Expression>
+      </Function>
+      <Function id="uc">
+        <ListOfReferences>
+          <Reference name="Tc" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Tc/10 </Expression>
+      </Function>
+      <Function id="ud">
+        <ListOfReferences>
+          <Reference name="Td" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Td/10 </Expression>
+      </Function>
+      <Function id="uz">
+        <ListOfReferences>
+          <Reference name="Tz" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Tz/10 </Expression>
+      </Function>
+      <Function id="un">
+        <ListOfReferences>
+          <Reference name="Tn" type="Observable"/>
+        </ListOfReferences>
+        <Expression> Tn/10 </Expression>
+      </Function>
+      <Function id="f0">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> a**b </Expression>
+      </Function>
+      <Function id="f1">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (-a)**b </Expression>
+      </Function>
+      <Function id="f2">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a**b)**2 </Expression>
+      </Function>
+      <Function id="f3">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-a)**2)**b </Expression>
+      </Function>
+      <Function id="f4">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> a**(-b) </Expression>
+      </Function>
+      <Function id="f5">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a^b)**2 </Expression>
+      </Function>
+      <Function id="f6">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a**b)^2 </Expression>
+      </Function>
+      <Function id="f7">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (-a)^2 </Expression>
+      </Function>
+      <Function id="f8">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a^b)^2 </Expression>
+      </Function>
+      <Function id="f9">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> !z </Expression>
+      </Function>
+      <Function id="f10">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ~z </Expression>
+      </Function>
+      <Function id="f11">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> !a </Expression>
+      </Function>
+      <Function id="f12">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ~(a&gt;b) </Expression>
+      </Function>
+      <Function id="f13">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!a)**2 </Expression>
+      </Function>
+      <Function id="f14">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!z)^2 </Expression>
+      </Function>
+      <Function id="f15">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!a)==0 </Expression>
+      </Function>
+      <Function id="f16">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> 2*(!z) </Expression>
+      </Function>
+      <Function id="f17">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> ~0 </Expression>
+      </Function>
+      <Function id="f18">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> !2 </Expression>
+      </Function>
+      <Function id="f19">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> -(!z) </Expression>
+      </Function>
+      <Function id="f20">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> !(-a) </Expression>
+      </Function>
+      <Function id="f21">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> a~=b </Expression>
+      </Function>
+      <Function id="f22">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> a~=2 </Expression>
+      </Function>
+      <Function id="f23">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a~=2)~=1 </Expression>
+      </Function>
+      <Function id="f24">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a+1)~=b </Expression>
+      </Function>
+      <Function id="f25">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (a&gt;1)~=0 </Expression>
+      </Function>
+      <Function id="f26">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!a)~=z </Expression>
+      </Function>
+      <Function id="f27">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((a~=b)!=0) and ((!z)!=0) </Expression>
+      </Function>
+      <Function id="f28">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((z!=0) and (b!=0))!=0) or ((!z)!=0) </Expression>
+      </Function>
+      <Function id="f29">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((a!=0) or (z!=0))!=0) and ((!a)!=0) </Expression>
+      </Function>
+      <Function id="f30">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> if((a~=2),b,c) </Expression>
+      </Function>
+      <Function id="f31">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> if((!(a&gt;b)),(b**2),c) </Expression>
+      </Function>
+      <Function id="f32">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> abs(((-a)**b)) </Expression>
+      </Function>
+      <Function id="f33">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> min((!z),(a**2)) </Expression>
+      </Function>
+      <Function id="f34">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-a)**2)-(b**2) </Expression>
+      </Function>
+      <Function id="f35">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> 2**(-1) </Expression>
+      </Function>
+      <Function id="f36">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> (-2)**2 </Expression>
+      </Function>
+      <Function id="f37">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> b-(!z) </Expression>
+      </Function>
+      <Function id="f38">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (-3)-((!b)/b) </Expression>
+      </Function>
+      <Function id="f39">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> z*(abs((+n))^(!1)) </Expression>
+      </Function>
+      <Function id="f40">
+        <ListOfReferences>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (-1e1)**(-d) </Expression>
+      </Function>
+      <Function id="f41">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((~b)!=0) and (((~b)^(~((~z)**(+(-d)))))!=0) </Expression>
+      </Function>
+      <Function id="f42">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> a^(+abs((((+if((-1),z,(-b)))!=0) and (((!n)&gt;=(n^(!(~n))))!=0)))) </Expression>
+      </Function>
+      <Function id="f43">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> -(c&lt;=((!b)**(!abs((a~=((!if(d,3,(-c)))^(~d))))))) </Expression>
+      </Function>
+      <Function id="f44">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-z)+((-b)**(-b)))!=(-((-(-1))&lt;(+n))) </Expression>
+      </Function>
+      <Function id="f45">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-if((!n),(~b),2))!=0) or ((!(~a))!=0) </Expression>
+      </Function>
+      <Function id="f46">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (2.0*(!a))-2.0 </Expression>
+      </Function>
+      <Function id="f47">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((((1e1&lt;(!c))!=0) or (1e1!=0))!=0) and (c!=0) </Expression>
+      </Function>
+      <Function id="f48">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (-d)-(c~=(-c)) </Expression>
+      </Function>
+      <Function id="f49">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((+a)*(-a))~=2.0 </Expression>
+      </Function>
+      <Function id="f50">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (~(-b))**(!d) </Expression>
+      </Function>
+      <Function id="f51">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((~c)!=0) or ((-c)!=0) </Expression>
+      </Function>
+      <Function id="f52">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ~(+n) </Expression>
+      </Function>
+      <Function id="f53">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((!(((b^(!b))-a)!=c))**if((d~=((-a)**(!z))),(((+abs((-2.0)))!=0) and (((-(~b))-d)!=0)),(b^(-a))))~=(-b) </Expression>
+      </Function>
+      <Function id="f54">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((n!=0) or ((~1)!=0))!=0) or ((!(!n))!=0) </Expression>
+      </Function>
+      <Function id="f55">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((!c)!=0) or (((-c)==(-3))!=0) </Expression>
+      </Function>
+      <Function id="f56">
+        <ListOfReferences>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-3)!=0) or (((1e1**(-z))~=2.0)!=0) </Expression>
+      </Function>
+      <Function id="f57">
+        <ListOfReferences>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (+(~d))**+2 </Expression>
+      </Function>
+      <Function id="f58">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((((-((-2.0)^(!d)))**(-a))~=0.5)&gt;=(-b))^1e1)^(-(b==d)) </Expression>
+      </Function>
+      <Function id="f59">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((((!b)!=0) and (0.5!=0))!=0) or ((!0.5)!=0) </Expression>
+      </Function>
+      <Function id="f60">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((((-a)^(!if(b,(~1e1),z)))!=0) or ((!z)!=0))-b)!=(~d) </Expression>
+      </Function>
+      <Function id="f61">
+        <ListOfReferences>
+          <Reference name="b" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> 1e1&lt;=min(((-if((-b),(!2.0),(-n)))-(-(-d))),2) </Expression>
+      </Function>
+      <Function id="f62">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (+a)**(!b) </Expression>
+      </Function>
+      <Function id="f63">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((+if((if((-d),(-c),(-3))&lt;((!d)-(-n))),(-z),(-a)))!=0) and ((-n)!=0) </Expression>
+      </Function>
+      <Function id="f64">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (((!abs(z))^(!c))~=c)&gt;a </Expression>
+      </Function>
+      <Function id="f65">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!c)**min((a==b),2) </Expression>
+      </Function>
+      <Function id="f66">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> if((((((!b)!=0) and ((-1)!=0))!=0) and (z!=0)),if((-1),(-a),(!z)),(((!b)**b)*z))&lt;=(!2.0) </Expression>
+      </Function>
+      <Function id="f67">
+        <ListOfReferences>
+          <Reference name="d" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (~d)**(-z) </Expression>
+      </Function>
+      <Function id="f68">
+        <ListOfReferences>
+          <Reference name="d" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((!(~n))!=0) and (d!=0) </Expression>
+      </Function>
+      <Function id="f69">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-0.5)!=0) or ((+2/(((-1)!=0) or (((+(~n))**(~1))!=0)))!=0) </Expression>
+      </Function>
+      <Function id="f70">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (!c)~=((!z)*(!n)) </Expression>
+      </Function>
+      <Function id="f71">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (~1)&lt;=((((!(+d))&lt;=(-3))!=0) and ((~(+a))!=0)) </Expression>
+      </Function>
+      <Function id="f72">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((+n)^(!2.0))-(-1) </Expression>
+      </Function>
+      <Function id="f73">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="b" type="Constant"/>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+          <Reference name="z" type="Constant"/>
+        </ListOfReferences>
+        <Expression> abs((((~(((-1)!=c)~=(!d)))!=0) and ((-n)!=0)))&gt;=(if((+1**(!z)),(-d),(z!=(min((((-min((-2.0),2))**(-if((-1e1),(-n),(-z))))-(!n)),2)**(-1))))+(+1e1&gt;=(if((1e1~=(!1e1)),((+c)!=((!2.0)-b)),(((~a)**(!(!a)))**(-(!b))))**(-(-b))))) </Expression>
+      </Function>
+      <Function id="f74">
+        <ListOfReferences>
+          <Reference name="a" type="Constant"/>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (~if((-a),(-2.0),(!0.5)))^(!n) </Expression>
+      </Function>
+      <Function id="f75">
+        <ListOfReferences>
+          <Reference name="c" type="Constant"/>
+          <Reference name="d" type="Constant"/>
+        </ListOfReferences>
+        <Expression> ((-2.0)&gt;=(!d))&gt;=(+c) </Expression>
+      </Function>
+      <Function id="f76">
+        <ListOfReferences>
+          <Reference name="n" type="Constant"/>
+        </ListOfReferences>
+        <Expression> (n^(-n))**(-3) </Expression>
+      </Function>
+      <Function id="g0">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ua()**ub() </Expression>
+      </Function>
+      <Function id="g1">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (-ua())**ub() </Expression>
+      </Function>
+      <Function id="g2">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()**ub())**2 </Expression>
+      </Function>
+      <Function id="g3">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-ua())**2)**ub() </Expression>
+      </Function>
+      <Function id="g4">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ua()**(-ub()) </Expression>
+      </Function>
+      <Function id="g5">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()^ub())**2 </Expression>
+      </Function>
+      <Function id="g6">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()**ub())^2 </Expression>
+      </Function>
+      <Function id="g7">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (-ua())^2 </Expression>
+      </Function>
+      <Function id="g8">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()^ub())^2 </Expression>
+      </Function>
+      <Function id="g9">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> !uz() </Expression>
+      </Function>
+      <Function id="g10">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ~uz() </Expression>
+      </Function>
+      <Function id="g11">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> !ua() </Expression>
+      </Function>
+      <Function id="g12">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ~(ua()&gt;ub()) </Expression>
+      </Function>
+      <Function id="g13">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!ua())**2 </Expression>
+      </Function>
+      <Function id="g14">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!uz())^2 </Expression>
+      </Function>
+      <Function id="g15">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!ua())==0 </Expression>
+      </Function>
+      <Function id="g16">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> 2*(!uz()) </Expression>
+      </Function>
+      <Function id="g17">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> ~0 </Expression>
+      </Function>
+      <Function id="g18">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> !2 </Expression>
+      </Function>
+      <Function id="g19">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> -(!uz()) </Expression>
+      </Function>
+      <Function id="g20">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> !(-ua()) </Expression>
+      </Function>
+      <Function id="g21">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ua()~=ub() </Expression>
+      </Function>
+      <Function id="g22">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> ua()~=2 </Expression>
+      </Function>
+      <Function id="g23">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()~=2)~=1 </Expression>
+      </Function>
+      <Function id="g24">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()+1)~=ub() </Expression>
+      </Function>
+      <Function id="g25">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (ua()&gt;1)~=0 </Expression>
+      </Function>
+      <Function id="g26">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!ua())~=uz() </Expression>
+      </Function>
+      <Function id="g27">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((ua()~=ub())!=0) and ((!uz())!=0) </Expression>
+      </Function>
+      <Function id="g28">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((uz()!=0) and (ub()!=0))!=0) or ((!uz())!=0) </Expression>
+      </Function>
+      <Function id="g29">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((ua()!=0) or (uz()!=0))!=0) and ((!ua())!=0) </Expression>
+      </Function>
+      <Function id="g30">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> if((ua()~=2),ub(),uc()) </Expression>
+      </Function>
+      <Function id="g31">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> if((!(ua()&gt;ub())),(ub()**2),uc()) </Expression>
+      </Function>
+      <Function id="g32">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> abs(((-ua())**ub())) </Expression>
+      </Function>
+      <Function id="g33">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> min((!uz()),(ua()**2)) </Expression>
+      </Function>
+      <Function id="g34">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-ua())**2)-(ub()**2) </Expression>
+      </Function>
+      <Function id="g35">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> 2**(-1) </Expression>
+      </Function>
+      <Function id="g36">
+        <ListOfReferences>
+        </ListOfReferences>
+        <Expression> (-2)**2 </Expression>
+      </Function>
+      <Function id="g37">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ub()-(!uz()) </Expression>
+      </Function>
+      <Function id="g38">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (-3)-((!ub())/ub()) </Expression>
+      </Function>
+      <Function id="g39">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> uz()*(abs((+un()))^(!1)) </Expression>
+      </Function>
+      <Function id="g40">
+        <ListOfReferences>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (-1e1)**(-ud()) </Expression>
+      </Function>
+      <Function id="g41">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((~ub())!=0) and (((~ub())^(~((~uz())**(+(-ud())))))!=0) </Expression>
+      </Function>
+      <Function id="g42">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ua()^(+abs((((+if((-1),uz(),(-ub())))!=0) and (((!un())&gt;=(un()^(!(~un()))))!=0)))) </Expression>
+      </Function>
+      <Function id="g43">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> -(uc()&lt;=((!ub())**(!abs((ua()~=((!if(ud(),3,(-uc())))^(~ud()))))))) </Expression>
+      </Function>
+      <Function id="g44">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-uz())+((-ub())**(-ub())))!=(-((-(-1))&lt;(+un()))) </Expression>
+      </Function>
+      <Function id="g45">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-if((!un()),(~ub()),2))!=0) or ((!(~ua()))!=0) </Expression>
+      </Function>
+      <Function id="g46">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> (2.0*(!ua()))-2.0 </Expression>
+      </Function>
+      <Function id="g47">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((((1e1&lt;(!uc()))!=0) or (1e1!=0))!=0) and (uc()!=0) </Expression>
+      </Function>
+      <Function id="g48">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (-ud())-(uc()~=(-uc())) </Expression>
+      </Function>
+      <Function id="g49">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((+ua())*(-ua()))~=2.0 </Expression>
+      </Function>
+      <Function id="g50">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (~(-ub()))**(!ud()) </Expression>
+      </Function>
+      <Function id="g51">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((~uc())!=0) or ((-uc())!=0) </Expression>
+      </Function>
+      <Function id="g52">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> ~(+un()) </Expression>
+      </Function>
+      <Function id="g53">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((!(((ub()^(!ub()))-ua())!=uc()))**if((ud()~=((-ua())**(!uz()))),(((+abs((-2.0)))!=0) and (((-(~ub()))-ud())!=0)),(ub()^(-ua()))))~=(-ub()) </Expression>
+      </Function>
+      <Function id="g54">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((un()!=0) or ((~1)!=0))!=0) or ((!(!un()))!=0) </Expression>
+      </Function>
+      <Function id="g55">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((!uc())!=0) or (((-uc())==(-3))!=0) </Expression>
+      </Function>
+      <Function id="g56">
+        <ListOfReferences>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-3)!=0) or (((1e1**(-uz()))~=2.0)!=0) </Expression>
+      </Function>
+      <Function id="g57">
+        <ListOfReferences>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (+(~ud()))**+2 </Expression>
+      </Function>
+      <Function id="g58">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((((-((-2.0)^(!ud())))**(-ua()))~=0.5)&gt;=(-ub()))^1e1)^(-(ub()==ud())) </Expression>
+      </Function>
+      <Function id="g59">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((((!ub())!=0) and (0.5!=0))!=0) or ((!0.5)!=0) </Expression>
+      </Function>
+      <Function id="g60">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((((-ua())^(!if(ub(),(~1e1),uz())))!=0) or ((!uz())!=0))-ub())!=(~ud()) </Expression>
+      </Function>
+      <Function id="g61">
+        <ListOfReferences>
+          <Reference name="ub" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> 1e1&lt;=min(((-if((-ub()),(!2.0),(-un())))-(-(-ud()))),2) </Expression>
+      </Function>
+      <Function id="g62">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+        </ListOfReferences>
+        <Expression> (+ua())**(!ub()) </Expression>
+      </Function>
+      <Function id="g63">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((+if((if((-ud()),(-uc()),(-3))&lt;((!ud())-(-un()))),(-uz()),(-ua())))!=0) and ((-un())!=0) </Expression>
+      </Function>
+      <Function id="g64">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="uc" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (((!abs(uz()))^(!uc()))~=uc())&gt;ua() </Expression>
+      </Function>
+      <Function id="g65">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!uc())**min((ua()==ub()),2) </Expression>
+      </Function>
+      <Function id="g66">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> if((((((!ub())!=0) and ((-1)!=0))!=0) and (uz()!=0)),if((-1),(-ua()),(!uz())),(((!ub())**ub())*uz()))&lt;=(!2.0) </Expression>
+      </Function>
+      <Function id="g67">
+        <ListOfReferences>
+          <Reference name="ud" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (~ud())**(-uz()) </Expression>
+      </Function>
+      <Function id="g68">
+        <ListOfReferences>
+          <Reference name="ud" type="Function"/>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((!(~un()))!=0) and (ud()!=0) </Expression>
+      </Function>
+      <Function id="g69">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-0.5)!=0) or ((+2/(((-1)!=0) or (((+(~un()))**(~1))!=0)))!=0) </Expression>
+      </Function>
+      <Function id="g70">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> (!uc())~=((!uz())*(!un())) </Expression>
+      </Function>
+      <Function id="g71">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> (~1)&lt;=((((!(+ud()))&lt;=(-3))!=0) and ((~(+ua()))!=0)) </Expression>
+      </Function>
+      <Function id="g72">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((+un())^(!2.0))-(-1) </Expression>
+      </Function>
+      <Function id="g73">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="ub" type="Function"/>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+          <Reference name="un" type="Function"/>
+          <Reference name="uz" type="Function"/>
+        </ListOfReferences>
+        <Expression> abs((((~(((-1)!=uc())~=(!ud())))!=0) and ((-un())!=0)))&gt;=(if((+1**(!uz())),(-ud()),(uz()!=(min((((-min((-2.0),2))**(-if((-1e1),(-un()),(-uz()))))-(!un())),2)**(-1))))+(+1e1&gt;=(if((1e1~=(!1e1)),((+uc())!=((!2.0)-ub())),(((~ua())**(!(!ua())))**(-(!ub()))))**(-(-ub()))))) </Expression>
+      </Function>
+      <Function id="g74">
+        <ListOfReferences>
+          <Reference name="ua" type="Function"/>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> (~if((-ua()),(-2.0),(!0.5)))^(!un()) </Expression>
+      </Function>
+      <Function id="g75">
+        <ListOfReferences>
+          <Reference name="uc" type="Function"/>
+          <Reference name="ud" type="Function"/>
+        </ListOfReferences>
+        <Expression> ((-2.0)&gt;=(!ud()))&gt;=(+uc()) </Expression>
+      </Function>
+      <Function id="g76">
+        <ListOfReferences>
+          <Reference name="un" type="Function"/>
+        </ListOfReferences>
+        <Expression> (un()^(-un()))**(-3) </Expression>
+      </Function>
+    </ListOfFunctions>
+  </model>
+</sbml>

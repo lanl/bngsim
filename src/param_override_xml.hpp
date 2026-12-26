@@ -23,9 +23,11 @@
 // this. Kept in its own translation-unit-free header so both wrappers share one
 // implementation.
 
+#include "bng2_operators.hpp"
 #include "bngsim/c_locale_numbers.hpp"
 #include "bngsim/expression.hpp"
 #include "bngsim/platform_compat.hpp" // POSIX getpid() shim for Windows (GH #150)
+#include "tfun_paths.hpp"             // detail::xml_unescape
 
 #include <atomic>
 #include <cctype>
@@ -165,7 +167,8 @@ class XmlParamTable {
             XmlParam p;
             p.name = *id;
             if (auto e = extract_xml_attr(trimmed, "expr")) {
-                p.expr = *e;
+                // BNG2.pl writes `k>1` as `k&gt;1`.
+                p.expr = tfunpath::detail::xml_unescape(*e).value_or(*e);
             }
             // With an `expr=`, `value=` only seeds the slot the expression is
             // re-evaluated into. Without one it IS the value, and gets baked into
@@ -278,7 +281,7 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
             continue;
         }
         try {
-            compiled[i] = evaluator.compile(p.expr);
+            compiled[i] = evaluator.compile(bng2::respell(p.expr, bng2::NotAs::kEqualsZero));
         } catch (const std::exception &e) {
             throw std::runtime_error("XmlParamTable: failed to compile expression for parameter '" +
                                      p.name + "' (expr='" + p.expr + "'): " + e.what());

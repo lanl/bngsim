@@ -1,20 +1,25 @@
 // bngsim/src/rulemonkey_simulator.cpp — RuleMonkey simulator wrapper
 
 #include "bngsim/rulemonkey_simulator.hpp"
+#include "bng2_operators.hpp"
 #include "bngsim/c_locale_numbers.hpp"
 #include "bngsim/wallclock.hpp"
 #include "seed_count_rounding.hpp" // round_half_up_count — the GH #51 policy
+#include "tfun_paths.hpp"
 
 #include <rulemonkey/simulator.hpp>
 #include <rulemonkey/types.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -203,6 +208,49 @@ bool on_session_clock(double t, double session_t) {
     return std::fabs(t - session_t) <= 1e-9 * std::max(1.0, std::fabs(session_t));
 }
 
+// The XML RuleMonkey loads for the one the user gave: that file, or while this
+// lives a temp copy with BNG2.pl's operators `**`, `!`, `~` and `~=` as the
+// engine writes them. RuleMonkey reads the file once, as it loads.
+class RespelledXml {
+  public:
+    explicit RespelledXml(const std::string &xml_path) : to_load_(xml_path) {
+        std::optional<std::filesystem::path> copy;
+        try {
+            copy = bng2::write_respelled_xml(xml_path, /*reads_parameters=*/true);
+        } catch (const bng2::OperatorError &e) {
+            // As RuleMonkey starts what it says of an XML it cannot read.
+            throw std::runtime_error(std::string("XML: ") + e.what());
+        }
+        if (!copy) {
+            return;
+        }
+        keep(*copy);
+        // RuleMonkey looks for a table function's relative `file=` beside the
+        // XML and then one directory up, neither of which the copy is in.
+        const auto dir = std::filesystem::absolute(xml_path).parent_path();
+        if (auto absolute = tfunpath::write_tfun_absolute_xml(copy->string(), dir, dir / "..")) {
+            keep(*absolute);
+        }
+    }
+    ~RespelledXml() {
+        for (const auto &copy : copies_) {
+            std::error_code ec;
+            std::filesystem::remove(copy, ec);
+        }
+    }
+    RespelledXml(const RespelledXml &) = delete;
+    RespelledXml &operator=(const RespelledXml &) = delete;
+    const std::string &to_load() const { return to_load_; }
+
+  private:
+    void keep(const std::filesystem::path &copy) {
+        copies_.push_back(copy);
+        to_load_ = copy.string();
+    }
+    std::string to_load_;
+    std::vector<std::filesystem::path> copies_;
+};
+
 } // namespace
 
 struct RuleMonkeySimulator::Impl {
@@ -212,7 +260,8 @@ struct RuleMonkeySimulator::Impl {
             // std::stod: under a decimal-comma LC_NUMERIC a table's 0.5 read 0,
             // and the run went on with no error (#1235).
             const ScopedCNumericLocale c_numbers;
-            sim = std::make_unique<rulemonkey::RuleMonkeySimulator>(xml_path,
+            const RespelledXml xml(xml_path);
+            sim = std::make_unique<rulemonkey::RuleMonkeySimulator>(xml.to_load(),
                                                                     rulemonkey::Method::NfExact);
         }
         reject_unsupported_errors(*sim);
@@ -424,7 +473,7 @@ void RuleMonkeySimulator::save_species(const std::string &path) const {
 double
 RuleMonkeySimulator::evaluate_expression(const std::string &expr,
                                          const std::unordered_map<std::string, double> &extra) {
-    return impl_->sim->evaluate_expression(expr, extra);
+    return impl_->sim->evaluate_expression(bng2::respell(expr, bng2::NotAs::kEqualsZero), extra);
 }
 
 std::vector<std::string> RuleMonkeySimulator::get_observable_names() const {
