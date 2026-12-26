@@ -56,7 +56,7 @@ class CvodeSimulator::Impl::HeldRunParts {
                 CVodeRootInit(solver.mem, 0, nullptr);
         }
     };
-    void put_roots_in_cvodes(bool columns);
+    void put_roots_in_cvodes();
     void go_on_sliding(NetworkModel &model, double t_start, const NetworkModel::EventCarry &before);
 
     const HeldSolver solver_;

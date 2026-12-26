@@ -68,6 +68,9 @@ class Integrator {
     // The number of forward-sensitivity columns: 0 in a plain run.
     virtual int columns() const = 0;
 
+    // The relative tolerance it steps to.
+    virtual double relative_tolerance() const { return 1e-8; }
+
     // The time state() stands at: the last time advance() reached or
     // restart() put the integrator at.
     virtual double time() const = 0;
@@ -152,6 +155,34 @@ class Integrator {
         (void)x;
         (void)s;
         (void)fs;
+        (void)refusal;
+        return false;
+    }
+
+    // Issue #2059: the columns' right-hand side over the first `window` of a
+    // restart at `(t, x)` on or just past a surface where it is infinite and
+    // its integral is not, as d/dXth of (X - Xth)^p for 0 < p < 1. For each
+    // entry (column by column) that `on` marks, the integrator returns
+    // `at_start` at `t`, on a straight line to `at_end` at `t + window`, and
+    // its own right-hand side everywhere else. Kept, dropped and given up on
+    // as a start of set_columns_start's is. False where the integrator cannot
+    // take it.
+    struct ColumnsOpening {
+        double window = 0.0;
+        std::vector<char> on;
+        std::vector<double> at_start;
+        std::vector<double> at_end;
+        // The state at `t + window`, and the marked entries of the columns, which the
+        // integrator goes on from once it is there: closer than its own tolerances put
+        // them, and the power it goes on with is of the distance the state has gone.
+        std::vector<double> x_end;
+        std::vector<double> s_end;
+    };
+    virtual bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
+                                     std::exception_ptr refusal) {
+        (void)t;
+        (void)x;
+        (void)opening;
         (void)refusal;
         return false;
     }

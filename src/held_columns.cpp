@@ -260,6 +260,7 @@ bool HeldColumnStart::set(double t, const double *x, const double *s, const doub
     if (!wired())
         return false;
     const std::size_t m = static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_);
+    drop();
     limit_.cols_active = true;
     limit_.cols_t = t;
     limit_.cols_x.assign(x, x + n_);
@@ -267,8 +268,39 @@ bool HeldColumnStart::set(double t, const double *x, const double *s, const doub
     limit_.cols_fs.assign(fs, fs + m);
     limit_.cols_refusal = std::move(refusal);
     limit_.cols_steps = 0;
-    limit_.cols_species.clear();
     return true;
+}
+
+bool HeldColumnStart::open(double t, const double *x, const Integrator::ColumnsOpening &opening,
+                           std::exception_ptr refusal) {
+    if (!wired())
+        return false;
+    drop();
+    limit_.cols_t = t;
+    limit_.cols_x.assign(x, x + n_);
+    limit_.cols_window = opening.window;
+    limit_.cols_on = opening.on;
+    limit_.cols_fs = opening.at_start;
+    limit_.cols_end = opening.at_end;
+    limit_.cols_x_end = opening.x_end;
+    limit_.cols_s_end = opening.s_end;
+    limit_.cols_refusal = std::move(refusal);
+    limit_.cols_steps = 0;
+    return true;
+}
+
+void HeldColumnStart::go_on_from_the_end(double *x, std::vector<double> &s) const {
+    std::copy(limit_.cols_x_end.begin(), limit_.cols_x_end.end(), x);
+    for (std::size_t k = 0; k < s.size(); ++k)
+        if (limit_.cols_on[k])
+            s[k] = limit_.cols_s_end[k];
+}
+
+void HeldColumnStart::drop() {
+    limit_.cols_active = false;
+    limit_.cols_window = 0.0;
+    limit_.cols_refusal = nullptr;
+    limit_.cols_species.clear();
 }
 
 bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &species,
@@ -277,14 +309,13 @@ bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &s
         return false;
     // A start set for this point (set(), or a watch for another surface) keeps its own
     // right-hand side and refusal.
-    if (!((limit_.cols_active || limit_.cols_refusal) && limit_.cols_t == t &&
-          std::equal(x, x + n_, limit_.cols_x.begin()))) {
-        limit_.cols_active = false;
+    if (!((limit_.cols_active || limit_.cols_window > 0.0 || limit_.cols_refusal) &&
+          limit_.cols_t == t && std::equal(x, x + n_, limit_.cols_x.begin()))) {
+        drop();
         limit_.cols_t = t;
         limit_.cols_x.assign(x, x + n_);
         limit_.cols_refusal = std::move(refusal);
         limit_.cols_steps = 0;
-        limit_.cols_species.clear();
     }
     auto &watched = limit_.cols_species;
     for (const int i : species)
@@ -294,12 +325,9 @@ bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &s
 }
 
 void HeldColumnStart::restarted(double t, const double *x) {
-    if ((limit_.cols_active || limit_.cols_refusal) &&
-        (limit_.cols_t != t || !std::equal(x, x + n_, limit_.cols_x.begin()))) {
-        limit_.cols_active = false;
-        limit_.cols_refusal = nullptr;
-        limit_.cols_species.clear();
-    }
+    if ((limit_.cols_active || limit_.cols_window > 0.0 || limit_.cols_refusal) &&
+        (limit_.cols_t != t || !std::equal(x, x + n_, limit_.cols_x.begin())))
+        drop();
 }
 
 void HeldColumnStart::refuse_if_unresolved() const {

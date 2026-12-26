@@ -185,10 +185,28 @@ void CvodeSimulator::Impl::CvodesIntegrator::restart(double t, const double *x, 
 // The frames' stop at `at`, reached: every frame left, and the columns
 // that enter ahead of the next crossing entered, against f here, where
 // nothing flips. CVODES restarts on them.
-void CvodeSimulator::Impl::CvodesIntegrator::take_frame_stop(double at) {
-    sensitivities();
-    columns_->hand_over_at_frame_stop(at, state());
+void CvodeSimulator::Impl::CvodesIntegrator::take_columns_stop(double at) {
+    if (at == columns_->frames().stop()) {
+        sensitivities();
+        columns_->hand_over_at_frame_stop(at, state());
+    } else if (columns_->frames().any()) {
+        // The end of an opening, with a column in a frame: every column goes on as it is.
+        columns_->hold(at);
+    } else {
+        const double *read = sensitivities();
+        std::vector<double> s(read, read + static_cast<std::size_t>(n_) * columns_->count());
+        start_.go_on_from_the_end(state(), s);
+        columns_->hand_over(at, state(), s.data());
+    }
     begin_at(at);
+}
+
+double CvodeSimulator::Impl::CvodesIntegrator::columns_stop() const {
+    const double frames = columns_->frames().stop();
+    const double opening = start_.opening_end();
+    if (!(opening > t_now_))
+        return frames;
+    return frames > t_now_ ? std::min(frames, opening) : opening;
 }
 
 void CvodeSimulator::Impl::CvodesIntegrator::finish() {
@@ -210,14 +228,13 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, doubl
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance_with_columns(double tout,
                                                                            double stop) {
     const double target = std::min(tout, stop);
-    const HeldFrames &frames = columns_->frames();
     columns_->unread();
-    while (frames.stop() > t_now_ && frames.stop() <= target) {
-        const double at = frames.stop();
+    while (columns_stop() > t_now_ && columns_stop() <= target) {
+        const double at = columns_stop();
         AdvanceResult result = step_toward(at, at);
         if (result.outcome == AdvanceOutcome::Root)
             return result;
-        take_frame_stop(at);
+        take_columns_stop(at);
     }
     if (t_now_ < target) {
         if (too_close(target)) {
@@ -227,17 +244,17 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance_with_columns(doubl
                                                  solver_.rtol, solver_.atol, solver_.atol_v);
             t_now_ = target;
         } else {
-            // CVODES never steps past a frame stop still ahead: it could
-            // not be set on a later call.
-            const bool frame_first = frames.stop() > t_now_ && frames.stop() < stop;
-            AdvanceResult result = step_toward(tout, frame_first ? frames.stop() : stop);
+            // CVODES never steps past a stop of the columns' still ahead: it
+            // could not be set on a later call.
+            const double at = columns_stop();
+            AdvanceResult result = step_toward(tout, at > t_now_ && at < stop ? at : stop);
             if (result.outcome == AdvanceOutcome::Root)
                 return result;
         }
     }
     // The columns in a frame are read on the branches they were
     // integrated on, before the loop flips any.
-    if (frames.any())
+    if (columns_->frames().any())
         sensitivities();
     return AdvanceResult{};
 }

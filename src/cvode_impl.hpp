@@ -1018,6 +1018,28 @@ struct HeldRestartLimit {
     std::exception_ptr cols_refusal;
     long cols_steps = 0;
     std::vector<int> cols_species;
+    // Issue #2059: with a window, the entries `cols_on` marks go from
+    // `cols_fs` at cols_t to `cols_end` at its end, whatever the state and the
+    // columns are (Integrator::set_columns_opening).
+    double cols_window = 0.0;
+    std::vector<char> cols_on;
+    std::vector<double> cols_end;
+    std::vector<double> cols_x_end;
+    std::vector<double> cols_s_end;
+
+    // Writes those entries of column `iS` at `t_eval`, inside the window.
+    void open_column(double t_eval, int n, int iS, double *ySdot) const {
+        if (!(cols_window > 0.0) || iS < 0 || t_eval < cols_t || t_eval >= cols_t + cols_window)
+            return;
+        const auto un = static_cast<std::size_t>(n);
+        const std::size_t off = static_cast<std::size_t>(iS) * un;
+        if (off + un > cols_on.size())
+            return;
+        const double part = (t_eval - cols_t) / cols_window;
+        for (std::size_t i = 0; i < un; ++i)
+            if (cols_on[off + i])
+                ySdot[i] = cols_fs[off + i] + part * (cols_end[off + i] - cols_fs[off + i]);
+    }
 
     // Column `iS`'s start where CVODES evaluates it at (cols_t, cols_x) with
     // that column as cols_s has it, to the bit; null anywhere else.

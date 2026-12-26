@@ -3722,6 +3722,11 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
     int rc = sens_fn(Ns, static_cast<double>(t), y_ptr, N_VGetArrayPointer(ydot), iS,
                      N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
                      N_VGetArrayPointer(tmp2));
+    // Issue #2059: just past a surface where it is infinite and its integral is
+    // not. A column in a frame has a right-hand side that is finite there.
+    if (!comoving && data->held_restart_limit != nullptr)
+        data->held_restart_limit->open_column(static_cast<double>(t),
+                                              static_cast<int>(N_VGetLength(y)), iS, ySdot_ptr);
 
     // GH #336 captured the witness here. GH #395 makes it a recoverable error as
     // well, and the reason is that the sentence this comment used to end with —

@@ -37,6 +37,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
 
     int size() const override { return n_; }
     int columns() const override { return columns_ ? columns_->count() : 0; }
+    double relative_tolerance() const override { return solver_.rtol; }
     double time() const override { return t_now_; }
     double *state() override { return N_VGetArrayPointer(solver_.y); }
     const double *sensitivities() override;
@@ -63,6 +64,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                            std::exception_ptr refusal) override {
         return columns_ != nullptr && start_.set(t, x, s, fs, std::move(refusal));
+    }
+    bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
+                             std::exception_ptr refusal) override {
+        return columns_ != nullptr && start_.open(t, x, opening, std::move(refusal));
     }
     bool watch_columns_start(double t, const double *x, const std::vector<int> &species,
                              std::exception_ptr refusal) override {
@@ -104,7 +109,11 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
                                  std::size_t *f_terms);
 
     AdvanceResult advance_with_columns(double tout, double stop);
-    void take_frame_stop(double at);
+    // The columns' own next stop: the frames', or the end of an opening
+    // (set_columns_opening), where their right-hand side bends. Not past time() when
+    // there is none.
+    double columns_stop() const;
+    void take_columns_stop(double at);
     AdvanceResult step_toward(double tout, double stop) {
         return screen_ ? step_to_rooted(tout, stop) : step_to(tout, stop);
     }

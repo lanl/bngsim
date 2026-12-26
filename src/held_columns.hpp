@@ -109,8 +109,17 @@ class HeldColumnStart {
 
     bool set(double t, const double *x, const double *s, const double *fs,
              std::exception_ptr refusal);
+    bool open(double t, const double *x, const Integrator::ColumnsOpening &opening,
+              std::exception_ptr refusal);
     bool watch(double t, const double *x, const std::vector<int> &species,
                std::exception_ptr refusal);
+    // Where the opening's straight line ends; NaN with none.
+    double opening_end() const {
+        return limit_.cols_window > 0.0 ? limit_.cols_t + limit_.cols_window
+                                        : std::numeric_limits<double>::quiet_NaN();
+    }
+    // There, the state and the columns the opening has.
+    void go_on_from_the_end(double *x, std::vector<double> &s) const;
     // A restart at (t, x): a start set for that point stays for it (issue #2377), and so
     // does a watch on one (issue #2407). Any other is dropped.
     void restarted(double t, const double *x);
@@ -136,6 +145,9 @@ class HeldColumnStart {
     // The right-hand side reads the start only where this restart limit is wired in, with
     // switch roots; elsewhere D8 refuses the run as before.
     bool wired() const { return data_.held_restart_limit == &limit_; }
+
+    // The start set, if any, is no longer read.
+    void drop();
 
     HeldRestartLimit &limit_;
     const CvodeUserData &data_;
