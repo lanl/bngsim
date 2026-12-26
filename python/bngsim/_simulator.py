@@ -15027,6 +15027,9 @@ class HeldSimulator(Simulator):
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
     def _apply_crossing_stops(self, opts, t_start, t_end, model=None, sensitivities=None):
+        if isinstance(self._held, _held_engine.RulesAlone):
+            # No plan refuses a column here, so today's check of the rules' steps does.
+            return super()._apply_crossing_stops(opts, t_start, t_end, model, sensitivities)
         return ()
 
     def _apply_state_switch_roots(self, opts, model, covered=None) -> None:

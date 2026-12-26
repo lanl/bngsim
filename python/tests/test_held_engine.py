@@ -587,6 +587,16 @@ def test_a_model_with_no_species_runs_as_on_todays_engine():
     assert _same(first.expressions[:], today.run(t_span=(0, 2), n_points=5).expressions[:])
 
 
+@pytest.mark.parametrize("switches", ["live", "held"])
+def test_a_column_of_a_rule_that_steps_is_refused_on_both_engines(switches):
+    """floor(time*p) steps at times that move with p. A model with no species has no
+    plan to refuse its column, so the held engine asks today's check."""
+    model = bngsim.Model.from_antimony_string("model m\n p = 1; q := floor(time*p)\nend")
+    sim = bngsim.Simulator(model, switches=switches, sensitivity_params=["p"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        sim.run(t_span=(0, 2), n_points=5)
+
+
 @pytest.mark.parametrize("kwargs", [{"method": "ssa"}, {"jacobian": "jax"}], ids=["ssa", "jax"])
 def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
     model = bngsim.Model.from_antimony_string(RULES_ALONE)
