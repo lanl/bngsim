@@ -477,3 +477,46 @@ def test_a_strict_event_and_its_twin_with_priorities(priorities):
     # Both fire where X is 1.3, at log(1.3)/k.
     want = [2.0 * end, 0.0, -at / 0.2]
     assert np.asarray(r.sensitivities)[-1, :, 0] == pytest.approx(want, rel=1e-6, abs=1e-7)
+
+
+def test_round_trips_after_events_that_write_a_parameter_and_a_species():
+    """What a run leaves on the model after its events, a run from the start again, with
+    columns, and a plain run from that state saved as the start (issue #2056's round trips).
+    The dose writes the rate constant k too, so neither it nor X is left where the run began."""
+    text = (
+        "species X; X = 2; k = 0.4; te = 1.0; D = 3; k2 = 0.1\n"
+        "J0: X -> ; k*X\n"
+        "E1: at (time >= te): X = X + D, k = k2\n"
+    )
+    how = {"sample_times": [0.0, 2.0, 4.0], "start": "initial", "rtol": 1e-10, "atol": 1e-12}
+    out = {}
+    for switches in ("held", "live"):
+        m = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(
+            m, method="ode", switches=switches, sensitivity_params=["te", "D", "k2"]
+        )
+        first = sim.run(**how)
+        left = [float(m.get_concentration(n)) for n in ("k", "X")]
+        again = sim.run(**how)
+        m.save_concentrations()
+        m.set_concentration("X", 50.0)
+        m.reset()
+        saved = bngsim.Simulator(m, method="ode", switches=switches).run(**how)
+        out[switches] = first, left, again, saved
+    first, left, again, saved = out["held"]
+    # X(4) = (2·e^(-0.4) + 3)·e^(-0.3), and k is k2 from the dose on.
+    at_te, decay = 2 * math.exp(-0.4), math.exp(-0.3)
+    x4 = (at_te + 3) * decay
+    assert left == pytest.approx([0.1, x4], rel=1e-8)
+    want = [(-0.4 * at_te + 0.1 * (at_te + 3)) * decay, decay, -3 * x4]
+    for run in (first, again):
+        assert np.asarray(run.species["X"])[-1] == pytest.approx(x4, rel=1e-8)
+        np.testing.assert_allclose(np.asarray(run.sensitivities)[-1, 0], want, rtol=1e-7)
+    # From the saved start, at k = 0.1, the dose comes again.
+    want = (x4 * math.exp(-0.1) + 3) * decay
+    assert np.asarray(saved.species["X"])[-1] == pytest.approx(want, rel=1e-8)
+    for mine, today in zip(
+        (first, again, saved), (out["live"][i] for i in (0, 2, 3)), strict=True
+    ):
+        np.testing.assert_allclose(mine.species["X"], today.species["X"], rtol=1e-8)
+    assert left == pytest.approx(out["live"][1], rel=1e-8)

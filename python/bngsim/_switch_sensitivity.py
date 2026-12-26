@@ -2002,6 +2002,9 @@ class SwitchConditionScope(NamedTuple):
     # body reads from a scan of the call site, so :func:`condition_cannot_cross`
     # declines rather than guess.
     function_names: frozenset[str]
+    # A held copy's branch slots (:mod:`bngsim._held`); none in any other model. A run
+    # sets one at a crossing it located, and nothing moves it in between.
+    branch_slots: frozenset[str] = frozenset()
 
 
 @functools.lru_cache(maxsize=16384)
@@ -2077,6 +2080,8 @@ def switch_condition_scope(core, ctx=None, *, clock_candidates=None) -> SwitchCo
             if not is_expr[i] and n not in function_names and n not in clock_symbols
         ),
         function_names=function_names,
+        # The held copy's own, added after the parameters the model has.
+        branch_slots=frozenset(param_names[len(param_names) - len(core._branch_values) :]),
     )
 
 
@@ -12100,6 +12105,8 @@ def uncompensated_condition_reason(
             # since an atom may have two (issue #421) and only one of them be
             # the unreadable one.
             unreadable = [t for t in split[1] if not _threshold_compensated(t, scope)]
+            if all(_held_between_crossings(t, scope) for t in unreadable):
+                continue
             return UncompensatedCrossingReason(
                 "the clock crossing "
                 + " and ".join(repr(t) for t in unreadable)
@@ -12110,6 +12117,26 @@ def uncompensated_condition_reason(
                 "would be the whole gradient"
             )
     return None
+
+
+def _held_between_crossings(threshold: str, scope: SwitchConditionScope) -> bool:
+    """Whether *threshold* reads a held copy's branch slots, and beside them parameters
+    alone (issue #2059): ``on2`` or ``on2b`` by a slot, plus ``D2``, the end of a pulse whose
+    onset a switch picks.
+
+    The one comparison on the clock a held copy writes itself is contract D8's guard,
+    which reads an arm on its surface once the clock is past it. The arm has the same
+    value on both sides of the guard, so nothing jumps there, and what the switch does at
+    that time is the jump of its own slot's flip. Refused, the whole law's columns went
+    to a difference quotient with a line in the log: a pulse of width ``D2`` that closes
+    as ``(1 - s)^0.1`` had its ``D2`` column 11% off."""
+    if not scope.branch_slots:
+        return False
+    flat = _inline_derived_param_refs(threshold, scope.derived_exprs) or threshold
+    # The splitter gives a threshold in sympy's spelling.
+    names = set(_names_read(flat)) - {"Piecewise", "True"}
+    constants = scope.run_constants | scope.branch_slots
+    return not names.isdisjoint(scope.branch_slots) and names <= constants
 
 
 def _not_a_clock_threshold(

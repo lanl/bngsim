@@ -58,6 +58,8 @@ What is checked here:
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import subprocess
 import sys
@@ -69,6 +71,7 @@ import numpy as np
 import pytest
 from bngsim import _bngsim_core as _core
 from bngsim import _held_engine
+from bngsim._held import held_model
 
 # The suite imports test modules by path (--import-mode=importlib), so their
 # directory is not on sys.path for the sibling modules this one reuses.
@@ -1209,3 +1212,146 @@ def test_a_restart_too_close_before_a_singular_edge_is_refused_as_today(tmp_path
     sim = _sim(_step_on_the_close(tmp_path, "closing", 7.0 - 1e-12), sensitivity_params=["D"])
     with pytest.raises(Exception, match="before a switch time.*forcing is unbounded there"):
         sim.run(sample_times=closing.T, rtol=1e-8, atol=1e-10)
+
+
+# ── Laws the held copy's own texts kept from being differentiated (issue #2059) ──
+
+#: How many parameters pick their value by year, and the years.
+_PICKS, _YEARS = 4, 5
+
+
+def _yearly(tmp_path) -> bngsim.Model:
+    """X' = f0·f1·f2·f3 - kd·X, where each f picks one of its five parameters
+    by the same chain of conditions on the time: SIR_v4's shape."""
+    params = ["kd 0.3"] + [
+        f"p{i}_{y} {0.6 + 0.1 * i + 0.15 * y:.2f}" for i in range(_PICKS) for y in range(_YEARS)
+    ]
+
+    def chain(i, y=0):
+        if y == _YEARS - 1:
+            return f"p{i}_{y}"
+        return f"if(time()<{y + 1},p{i}_{y},{chain(i, y + 1)})"
+
+    path = tmp_path / "yearly.net"
+    path.write_text(
+        "begin parameters\n"
+        + "".join(f"  {n} {p}\n" for n, p in enumerate(params, 1))
+        + "end parameters\nbegin functions\n"
+        + "".join(f"  {i + 1} f{i}() {chain(i)}\n" for i in range(_PICKS))
+        + f"  {_PICKS + 1} make() {'*'.join(f'f{i}()' for i in range(_PICKS))}\n"
+        "end functions\nbegin species\n  1 X() 0.2\nend species\n"
+        "begin reactions\n  1 0 1 make\n  2 1 0 kd\nend reactions\n"
+        "begin groups\n  1 Xobs 1\nend groups\n"
+    )
+    return bngsim.Model.from_net(str(path))
+
+
+def test_functions_that_repeat_one_selection_give_their_columns(tmp_path, caplog):
+    """Each function picks its year by the same four conditions. The held copy
+    read a slot of its own for each copy, so the law had a case for every
+    combination of years, too many to differentiate one by one, and its columns
+    went to a difference quotient: SIR_v4's came back up to 2.1% off, with only
+    a line in the log. X(5) is a sum over the years, and so is dX/dp."""
+    names = ["p0_0", "p1_2", "p3_4", "kd"]
+    kd, end = 0.3, float(_YEARS)
+    value = [[0.6 + 0.1 * i + 0.15 * y for y in range(_YEARS)] for i in range(_PICKS)]
+    rate = [math.prod(value[i][y] for i in range(_PICKS)) for y in range(_YEARS)]
+    # Year y feeds rate·∫ e^(-kd(end - s)) ds over [y, y + 1] into X(end).
+    held = [
+        (math.exp(-kd * (end - y - 1)) - math.exp(-kd * (end - y))) / kd for y in range(_YEARS)
+    ]
+    # And its derivative in kd.
+    d_held = [
+        (
+            -(end - y - 1) * math.exp(-kd * (end - y - 1))
+            + (end - y) * math.exp(-kd * (end - y))
+            - held[y]
+        )
+        / kd
+        for y in range(_YEARS)
+    ]
+    exact = [
+        rate[0] / value[0][0] * held[0],
+        rate[2] / value[1][2] * held[2],
+        rate[4] / value[3][4] * held[4],
+        -end * 0.2 * math.exp(-kd * end) + sum(r * d for r, d in zip(rate, d_held, strict=True)),
+    ]
+    with caplog.at_level(logging.INFO, logger="bngsim"):
+        sim = bngsim.Simulator(_yearly(tmp_path), switches="held", sensitivity_params=names)
+        res = sim.run(sample_times=[0.0, 2.5, end], rtol=1e-9, atol=1e-11, timeout=60)
+    assert sim.sens_rhs_decline_reason is None
+    assert "difference quotient" not in caplog.text
+    np.testing.assert_allclose(np.asarray(res.sensitivities)[-1, 0], exact, rtol=1e-7)
+
+
+def test_the_copies_of_one_condition_share_the_slot_the_laws_read(tmp_path):
+    """Every copy keeps a slot, which the run sets, and the held texts read the
+    first one's for them all."""
+    held = held_model(_yearly(tmp_path))
+    n = _YEARS - 1
+    assert len(held.slots) == _PICKS * n
+    texts = " ".join(held.model._core.function_expressions)
+    assert {s.name for s in held.slots if s.name in texts} == {s.name for s in held.slots[:n]}
+
+
+def _picked_pulse(tmp_path, on2b, a=1.1) -> bngsim.Model:
+    """X' = k0 + k1·s(1 - s)^(a - 1) for s = (t - on)/D, and again for a second
+    window whose onset is ``on2`` before t = 5 and ``on2b`` after."""
+    path = tmp_path / f"picked_{on2b}_{a}.net"
+    path.write_text(
+        "begin parameters\n"
+        "  1 k0 0.1\n  2 k1 2.0\n"
+        f"  3 a {a}\n"
+        "  4 on 3.0\n  5 D 4.0\n  6 kd 0.3\n  7 on2 1.0\n  8 D2 1.0\n"
+        f"  9 on2b {on2b}\n"
+        "end parameters\nbegin functions\n"
+        "  1 s() (time()-on)/D\n"
+        "  2 start() if(time()<5,on2,on2b)\n"
+        "  3 s2() (time()-start())/D2\n"
+        "  4 make() k0+if(time()>=on,if(time()<=(on+D),k1*s()*((1-s())^(a-1)),0),0)"
+        "+if(time()>=start(),if(time()<=(start()+D2),k1*s2()*((1-s2())^(a-1)),0),0)\n"
+        "end functions\nbegin species\n  1 X() 0.2\nend species\n"
+        "begin reactions\n  1 0 1 make\n  2 1 0 kd\nend reactions\n"
+        "begin groups\n  1 Xobs 1\nend groups\n"
+    )
+    return bngsim.Model.from_net(str(path))
+
+
+@pytest.mark.parametrize("a", [1.1, 1.5])
+def test_a_singular_close_of_a_pulse_whose_onset_a_switch_picks(tmp_path, a):
+    """The end of the second window is ``start() + D2``, whose value a switch on
+    the time picks. The held copy's guard at that end compares the time with it,
+    and was refused as a crossing nothing jumps at, so the columns went to a
+    difference quotient: D2's came back 0.7186 for 0.8049 at a = 1.1, with only
+    a line in the log. Today's engine does not get through this run."""
+    names = ["D2", "on2", "on2b", "D", "on", "a"]
+    times = [0.0, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 10.0]
+
+    def species(**moved):
+        model = _picked_pulse(tmp_path, 5.3, a)
+        for name, value in moved.items():
+            model.set_param(name, value)
+        run = bngsim.Simulator(model).run(sample_times=times, rtol=1e-12, atol=1e-14)
+        return np.asarray(run.species)[:, 0]
+
+    model = _picked_pulse(tmp_path, 5.3, a)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=names)
+    res = sim.run(sample_times=times, rtol=1e-10, atol=1e-12, timeout=60)
+    assert sim.sens_rhs_decline_reason is None
+    for j, name in enumerate(names):
+        x = model.get_param(name)
+        h = 1e-5 * x
+        want = (species(**{name: x + h}) - species(**{name: x - h})) / (2 * h)
+        np.testing.assert_allclose(
+            np.asarray(res.sensitivities)[:, 0, j], want, atol=5e-6, err_msg=name
+        )
+
+
+def test_two_singular_closes_at_one_time_are_refused_where_a_switch_picks_an_onset(tmp_path):
+    """At on2b = 6 both windows close at t = 7, each as a singular power, and no
+    one frame takes both powers out of D2's column. It was returned, wrong."""
+    sim = bngsim.Simulator(
+        _picked_pulse(tmp_path, 6.0), switches="held", sensitivity_params=["D2"]
+    )
+    with pytest.raises(bngsim.SimulationError, match="column of parameter 'D2'.*t=7"):
+        sim.run(sample_times=[0.0, 7.5], rtol=1e-10, atol=1e-12, timeout=60)
