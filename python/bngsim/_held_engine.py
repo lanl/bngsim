@@ -174,6 +174,48 @@ class _LegEnd(NamedTuple):
     params: dict[int, tuple[float, ...]]
 
 
+def _require_ode(method: str, jacobian: str) -> None:
+    """Refuse a method or a Jacobian the held engine does not take."""
+    if method != "ode":
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' runs the ODE engine only, and this Simulator's method is "
+            f"{method!r}. Leave switches out, or pass method='ode'.",
+            method=method,
+        )
+    if jacobian == "jax":
+        raise _refuse(
+            "held.not_supported",
+            "switches='held' does not take jacobian='jax'. Pass another jacobian.",
+        )
+
+
+class RulesAlone:
+    """In place of a :class:`HeldEngine` for a model with no species. Nothing is
+    integrated: each output row is the model's rules read at the row's time, so
+    there is no branch to hold and no crossing to stop at. The model runs as it
+    is given, and gives today's result to the bit."""
+
+    slots: tuple = ()
+
+    def __init__(self, model: Model, method: str, *, jacobian: str = "auto") -> None:
+        _require_ode(method, jacobian)
+        self.source = self.model = model
+
+    def sync_in(self) -> None:
+        """The model given is the one that runs, so there is nothing to carry."""
+
+    sync_out = sync_in
+
+    def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
+        return sim.run(times, opts)
+
+    def steady_state_core(self, sim, opts):
+        from bngsim._bngsim_core import find_steady_state
+
+        return find_steady_state(self.model._core, opts)  # refused: it has no state
+
+
 class HeldEngine:
     """The held copy of a model, its crossing schedule, and the plans of its
     runs. Raises :class:`NotSupportedError` for a model the engine does not
@@ -188,25 +230,8 @@ class HeldEngine:
     ) -> None:
         from ._held import HeldCopyError, held_model
 
-        if method != "ode":
-            raise _refuse(
-                "held.not_supported",
-                f"switches='held' runs the ODE engine only, and this Simulator's method is "
-                f"{method!r}. Leave switches out, or pass method='ode'.",
-                method=method,
-            )
-        if jacobian == "jax":
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not take jacobian='jax'. Pass another jacobian.",
-            )
+        _require_ode(method, jacobian)
         core = model._core
-        if core.n_species == 0:
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not run a model with no species yet: this model's "
-                "outputs are its rules alone. Leave switches out.",
-            )
         with warnings.catch_warnings():
             # The table's own notes (an unread name, say) are today's engine's
             # to give, and the run gives them.

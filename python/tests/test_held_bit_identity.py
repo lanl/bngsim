@@ -318,9 +318,10 @@ def test_what_is_new_in_every_recording_is_left_out():
         assert read[0] == read[1] != read[2]
 
 
-def _no_species(text="species A; A = 1; J: A -> ; 0.1*A"):
+def _make(method="ode"):
     R.label("made")
-    bngsim.Simulator(bngsim.Model.from_antimony_string(text), switches="held")
+    model = bngsim.Model.from_antimony_string("species A; A = 1; J: A -> ; 0.1*A")
+    bngsim.Simulator(model, method=method, switches="held")
 
 
 def test_a_simulator_that_is_refused_is_recorded_with_its_words(record, monkeypatch):
@@ -330,11 +331,11 @@ def test_a_simulator_that_is_refused_is_recorded_with_its_words(record, monkeypa
 
     def refused():
         with pytest.raises(bngsim.NotSupportedError):
-            _no_species("k = 1")
+            _make("ssa")
 
-    a, made = record(refused), record(_no_species)
+    a, made = record(refused), record(_make)
     raised = a["made", "built0"]["raised"]
-    assert raised["code"] == "held.not_supported" and "no species" in raised["message"]
+    assert raised["code"] == "held.not_supported" and "'ssa'" in raised["message"]
     assert _differ(a, record(refused)) == []
     assert "raised.code" in _differ(a, made) and "raised.code" in _differ(made, a)
     refuse = _held_engine._refuse

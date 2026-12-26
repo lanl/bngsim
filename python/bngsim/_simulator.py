@@ -14993,7 +14993,10 @@ class HeldSimulator(Simulator):
         if not isinstance(model, Model):
             _require_model(model)
         _, dispatch = normalize_method(method)
-        self._held = _held_engine.HeldEngine(
+        # A model with no species has nothing to integrate, and so nothing to hold.
+        rules_alone = model._core.n_species == 0
+        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
+        self._held = engine(
             model, dispatch, jacobian=kwargs.get("jacobian", "auto")
         )
         super().__init__(self._held.model, method, switches=switches, **kwargs)

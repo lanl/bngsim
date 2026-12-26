@@ -71,7 +71,8 @@ with `sensitivity_params` ([below](#the-steady-state-2058)); as on today's engin
 a steady state of a model with events or with a rate that reads the time is
 refused. A model with no switch at all runs on it as on today's engine, to the bit:
 the same rows, the same columns and the same solver counts, and the same steady
-state.
+state. A model with no species runs as on today's engine too, whatever switches its rules
+hold: nothing is integrated, and each output row is the rules read at the row's time.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
 why:
@@ -79,7 +80,7 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
-| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
