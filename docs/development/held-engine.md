@@ -741,7 +741,10 @@ cannot take that integral: over a double of the time such a power moves by most
 of itself. So the loop works the columns out apart from the solver over a short
 window past the surface (`columns_opening` in `src/held_column_jump.cpp`,
 #2059), twice, with the power read at two distances from the surface, and gives
-the integrator the result (`Integrator::set_columns_opening`). Where no window's
+the integrator the result (`Integrator::set_columns_opening`). It goes along a
+straight line with the window's integral, so columns read inside the window (at a
+row, an event, another crossing or the run's end) are moved from the line to the
+power (`HeldRestartLimit::read_column`). Where no window's
 two results agree, the run is refused by name, as on the surface. Where the state's own right-hand side is infinite
 at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
