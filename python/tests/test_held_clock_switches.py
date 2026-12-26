@@ -913,7 +913,7 @@ end groups
 """
 
 
-def _two_paces_exact(f1: int, f2: int, beats: int, t_end: float) -> float:
+def _two_paces_exact(f1: int, f2: int, beats: int, t_end: float, k: float = 1.0) -> float:
     t1, t2 = 60 / f1, 60 / f2
     on = beats * t1
     edges = [e for i in range(beats) for e in ((i * t1, 1.0), (i * t1 + t1 / 3, 0.0))]
@@ -922,7 +922,7 @@ def _two_paces_exact(f1: int, f2: int, beats: int, t_end: float) -> float:
     edges = [e for e in edges if e[0] < t_end] + [(t_end, 0.0)]
     z = 1.0
     for (a, made), (b, _) in zip(edges, edges[1:], strict=False):
-        z = made + (z - made) * math.exp(a - b)
+        z = made / k + (z - made / k) * math.exp(k * (a - b))
     return z
 
 
@@ -937,3 +937,11 @@ def test_a_beat_that_another_pace_ticks_beside_starts_on_its_first_piece(tmp_pat
     res = _sim(model).run(t_span=(0.0, 65.0), n_points=3, **TIGHT)
     exact = _two_paces_exact(f1, f2, beats, 65.0)
     np.testing.assert_allclose(_col(res, 0)[-1], exact, rtol=0, atol=1e-8)
+
+    model = _load(tmp_path, _two_paces(f1, f2, beats), "column")
+    res = _sim(model, sensitivity_params=["k"]).run(t_span=(0.0, 65.0), n_points=66, **TIGHT)
+    h = 1e-4
+    up, down = (_two_paces_exact(f1, f2, beats, 65.0, k=k) for k in (1 + h, 1 - h))
+    np.testing.assert_allclose(_col(res, 0)[-1], exact, rtol=0, atol=1e-8)
+    column = np.asarray(res.sensitivities)[-1, 0, 0]
+    np.testing.assert_allclose(column, (up - down) / (2 * h), rtol=0, atol=1e-7)

@@ -803,11 +803,15 @@ class Planner:
             at = times[i]
             if at in slot.own:
                 return None
-            end = times[i + 1] if i + 1 < len(times) else self._last_bound(k, beyond)[0]
+            last = i + 1 == len(times)
+            end, crossing = self._last_bound(k, beyond) if last else (times[i + 1], True)
             inside = _inside(at, end)
             if inside:
-                return self.probe(inside[0], k)
-            if i + 1 == len(times) and end > at:
+                past, again = self.probe(inside[0], k), self.probe(inside[-1], k)
+                # Two that differ are a counter clock's rounding, or a crossing the schedule
+                # missed, which the piece they are in is refused for.
+                return past if _same(past, again) else None
+            if not crossing and end > at:
                 return self.probe(end, k)
         return None
 

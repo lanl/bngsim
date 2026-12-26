@@ -149,8 +149,9 @@ two reads that differ mean the schedule missed a crossing there: the run is
 refused with `held.not_supported`. Where two crossings are a double apart there is no middle
 (contract D2 (a)), and the value is read from its neighbours: the run's first
 stretch is read at the start; a crossing that only touches its surface keeps
-the value; a switch with two sides takes the other one. A switch with more than
-two values and no double between its crossings is refused.
+the value; a switch with two sides takes the other one, unless the later
+crossing is not its own (below). A switch with more than two values and no
+double between its crossings is refused.
 
 A switch on a counter clock is placed as a time switch is (contract D7): the
 schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
@@ -352,8 +353,12 @@ nothing flips. The same goes on the time alone: `floor(if(time()>p,1.5,0.5))`
 changes where its `if` crosses, at `t = p`, and nowhere else. A flip at an inner
 switch's crossing carries that crossing's τ, so `max(if(time()>1,1,0),
 if(time()>p,2,0))` gives its column in `p` there. Where two such crossings are a
-double apart and one of them is not the slot's own, the plan cannot tell the
-value between them and the run is refused.
+double apart and one of them is not the slot's own, that one does not turn a
+switch of two values: the switch keeps its side if it is the earlier, and if it
+is the later the value is read past it. So `phase >= 0`, which holds on both
+sides of a beat's start, holds there too where another beat's start falls a
+double later (MODEL1006230027). For a switch of more values the plan cannot
+tell the value between them, and the run is refused.
 
 A crossing on the run's last row is followed past the end, over a span as long
 as the run's, to read the side after it, which the row reads where the
