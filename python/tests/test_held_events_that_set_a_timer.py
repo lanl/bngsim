@@ -50,6 +50,12 @@ BACK = "R: at (T <= 0): T = 2;"
 #: By name: a model, its cuts, what is set between runs, and how often E fires.
 TIMERS = {
     "countdown set to its full time": (_timer(2, -1, BACK, COUNT("T >= 2")), (0, 9), {}, 4),
+    "with a comparison of each kind": (
+        _timer(2, -1, BACK, COUNT("T > 1.9 && T <= 2 && T >= 2")),
+        (0, 9),
+        {},
+        4,
+    ),
     "the same, beside a fast exchange": (
         _timer(
             2, -1, BACK, COUNT("T >= 2"), "A -> B; 2000*A - 1000*B;", more="species A = 1, B = 0;"
@@ -306,6 +312,31 @@ def test_a_row_on_a_timers_threshold_shows_what_its_event_did(trigger):
     assert tried > 20
 
 
+#: By trigger: another that reads the same comparison, and never fires, and what a row at the
+#: crossing shows. Under `xor`, and in a `piecewise`, the comparison can turn the trigger either
+#: way.
+READ_TWO_WAYS = {
+    "!(T < {})": ("T < {} && N > 50", 1),
+    "!(T <= {})": ("T <= {} && N > 50", 0),
+    "xor(T < {}, T < 1000)": ("N > 50", 1),
+    "xor(T <= {}, T < 1000)": ("N > 50", 0),
+    "piecewise(0, T < {}, 1) > 0.5": ("N > 50", 1),
+}
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("trigger", READ_TWO_WAYS)
+def test_a_trigger_keeps_its_own_side_of_a_comparison_it_shares(trigger, first):
+    other, on_the_row = READ_TWO_WAYS[trigger]
+    for rate, t in ((1.0, 3.3), (2.0, 7.0), (1.0, 24.0)):
+        events = [COUNT(trigger.format(rate * t)), f"O: at ({other.format(rate * t)}): w = 0;"]
+        text = _timer(0, rate, *(reversed(events) if first else events))
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, method="ode", switches="held")
+        out = sim.run(sample_times=[0, t, 2 * t])
+        assert list(out.species["N"]) == [0, on_the_row, 1], text
+
+
 #: The rates and the times at which a timer gets to its threshold in what follows. The timer is a
 #: rounding off it there for about half of them.
 RATES_OF_A_TIMER = (0.1, 0.3, 0.7, 1.0, 2.0, 1 / 3, 1.7, 3.0)
@@ -402,6 +433,34 @@ def test_two_events_on_one_threshold_part_at_the_row():
             assert (list(out["N"]), list(out["Z"])) == ([0, 0, 1], [0, 1, 1]), (rate, t)
 
 
+@pytest.mark.parametrize("op", [">", ">="])
+def test_two_events_of_one_crossing_are_on_the_same_side_of_a_row(op):
+    """One of them reads the state too. They fire together, before the row or after it."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            there = f"T {op} {rate * t!r}"
+            both = COUNT(there), f"O: at ({there} && A > 0.5), priority=2: Z = Z + 1;"
+            text = _timer(0, rate, *both, "A' = -0.01*A;", more="species A, Z; A = 1; Z = 0;")
+            model = bngsim.Model.from_antimony_string(text)
+            sim = bngsim.Simulator(model, method="ode", switches="held")
+            out = sim.run(sample_times=[0, t, 2 * t]).species
+            assert list(out["N"]) == list(out["Z"]), (rate, t)
+            assert out["N"][-1] == 1, (rate, t)
+
+
+def test_an_output_of_a_time_whose_event_was_called_off():
+    """E would fire at 5, and R puts it off to 8. What `b` reads at 5 is left."""
+    text = """species last, N, A; last = 0; N = 0; A = 0; A' = 0.1;
+    b := piecewise(1, time == 5, 0);
+    E: at (time - last >= 5): last = time, N = N + 1;
+    R: at (time >= 3): last = 3;
+    """
+    model = bngsim.Model.from_antimony_string(text)
+    out = bngsim.Simulator(model, method="ode", switches="held").run(sample_times=[0, 3, 5, 8, 10])
+    assert list(out.expressions["b"]) == [0, 0, 1, 0, 0]
+    assert list(out.species["N"]) == [0, 0, 0, 1, 1]
+
+
 def test_an_event_on_the_time_too_near_the_start_is_still_refused():
     """What a run passes over at its start is a timer's crossing, which its rounding put there. An
     event two doubles after the start, beside a state that moves in them, is no such thing."""
@@ -451,6 +510,27 @@ def test_a_run_goes_on_from_a_timer_on_zero(way, op):
             want = [int(turns_on and "=" in op), int(turns_on)]
             got = [first.species["N"][-1], then.species["N"][-1]]
             assert got == want, (rate, t)
+
+
+@pytest.mark.parametrize("op", [">", ">="])
+def test_a_timer_set_just_short_of_its_threshold_between_runs_gets_there(op):
+    """The next run has the crossing a few doubles past its start, and it is not one that the run
+    before it has taken."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            text = _timer(0, rate, COUNT(f"T {op} {rate * t!r}"))
+            just_short = {1: {"T": math.nextafter(rate * t, 0)}}
+            assert _run(text, (0, t / 2, t), just_short).species["N"][-1] == 1, (rate, t)
+
+
+@pytest.mark.parametrize("does", ["U = 0", "U = 3", "T = T, U = 1"])
+def test_an_event_at_the_start_of_a_run_leaves_a_timer_on_its_crossing(does):
+    """S fires at once in the second run, and sets the other timer E reads. E has fired."""
+    for rate in RATES_OF_A_TIMER:
+        for t in ARRIVALS:
+            events = COUNT(f"T >= {rate * t!r} && U > -1"), f"S: at (X > 5): {does};"
+            text = _timer(0, rate, *events, "U' = 1;", more="species U, X; U = 0; X = 0;")
+            assert _run(text, (0, t, 2 * t), {1: {"X": 10}}).species["N"][-1] == 1, (rate, t)
 
 
 @pytest.mark.parametrize("on_time", ["==", ">", ">="])
