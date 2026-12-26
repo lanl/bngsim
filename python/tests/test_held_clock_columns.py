@@ -1220,11 +1220,26 @@ def test_a_restart_too_close_before_a_singular_edge_is_refused_as_today(tmp_path
 _PICKS, _YEARS = 4, 5
 
 
+def _picked(i: int, y: int) -> float:
+    return round(1.2 + 0.1 * i + 0.15 * y, 2)
+
+
+def _yearly_rate(f0, f1, f2, f3):
+    top = ((f0 - 1) / (f0 * f1 - 1)) ** (1 / f0)
+    at = (f2 + f3) / 10
+
+    def curve(u):
+        return f0 * f1 * u ** (f0 - 1) * (1 - u**f0) ** (f1 - 1)
+
+    return curve(at) / curve(top)
+
+
 def _yearly(tmp_path) -> bngsim.Model:
-    """X' = f0·f1·f2·f3 - kd·X, where each f picks one of its five parameters
-    by the same chain of conditions on the time: SIR_v4's shape."""
+    """X' = rate(f0, f1, f2, f3) - kd·X, where each f picks one of its five parameters
+    by the same chain of conditions on the time, and the rate is SIR_v4's: a curve of
+    exponents f0 and f1 over its own maximum, at (f2 + f3)/10."""
     params = ["kd 0.3"] + [
-        f"p{i}_{y} {0.6 + 0.1 * i + 0.15 * y:.2f}" for i in range(_PICKS) for y in range(_YEARS)
+        f"p{i}_{y} {_picked(i, y)!r}" for i in range(_PICKS) for y in range(_YEARS)
     ]
 
     def chain(i, y=0):
@@ -1238,7 +1253,10 @@ def _yearly(tmp_path) -> bngsim.Model:
         + "".join(f"  {n} {p}\n" for n, p in enumerate(params, 1))
         + "end parameters\nbegin functions\n"
         + "".join(f"  {i + 1} f{i}() {chain(i)}\n" for i in range(_PICKS))
-        + f"  {_PICKS + 1} make() {'*'.join(f'f{i}()' for i in range(_PICKS))}\n"
+        + "  5 top() ((f0()-1)/(f0()*f1()-1))^(1/f0())\n"
+        "  6 fmax() ((f0()*f1())*(top()^(f0()-1)))*((1-(top()^f0()))^(f1()-1))\n"
+        "  7 at() (f2()+f3())/10\n"
+        "  8 make() (((1/fmax())*f0())*f1()*(at()^(f0()-1)))*((1-(at()^f0()))^(f1()-1))\n"
         "end functions\nbegin species\n  1 X() 0.2\nend species\n"
         "begin reactions\n  1 0 1 make\n  2 1 0 kd\nend reactions\n"
         "begin groups\n  1 Xobs 1\nend groups\n"
@@ -1251,11 +1269,16 @@ def test_functions_that_repeat_one_selection_give_their_columns(tmp_path, caplog
     read a slot of its own for each copy, so the law had a case for every
     combination of years, too many to differentiate one by one, and its columns
     went to a difference quotient: SIR_v4's came back up to 2.1% off, with only
-    a line in the log. X(5) is a sum over the years, and so is dX/dp."""
+    a line in the log. X(5) is a sum over the years, and so is dX/dp. A rate's
+    derivative is its imaginary part over a step of 1e-30·i."""
     names = ["p0_0", "p1_2", "p3_4", "kd"]
     kd, end = 0.3, float(_YEARS)
-    value = [[0.6 + 0.1 * i + 0.15 * y for y in range(_YEARS)] for i in range(_PICKS)]
-    rate = [math.prod(value[i][y] for i in range(_PICKS)) for y in range(_YEARS)]
+    rate = [_yearly_rate(*(_picked(i, y) for i in range(_PICKS))) for y in range(_YEARS)]
+
+    def d_rate(of, y):
+        moved = [_picked(i, y) + (1e-30j if i == of else 0) for i in range(_PICKS)]
+        return _yearly_rate(*moved).imag / 1e-30
+
     # Year y feeds rate·∫ e^(-kd(end - s)) ds over [y, y + 1] into X(end).
     held = [
         (math.exp(-kd * (end - y - 1)) - math.exp(-kd * (end - y))) / kd for y in range(_YEARS)
@@ -1271,9 +1294,9 @@ def test_functions_that_repeat_one_selection_give_their_columns(tmp_path, caplog
         for y in range(_YEARS)
     ]
     exact = [
-        rate[0] / value[0][0] * held[0],
-        rate[2] / value[1][2] * held[2],
-        rate[4] / value[3][4] * held[4],
+        d_rate(0, 0) * held[0],
+        d_rate(1, 2) * held[2],
+        d_rate(3, 4) * held[4],
         -end * 0.2 * math.exp(-kd * end) + sum(r * d for r, d in zip(rate, d_held, strict=True)),
     ]
     with caplog.at_level(logging.INFO, logger="bngsim"):
