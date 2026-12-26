@@ -59,12 +59,16 @@
 #include "bngsim/sparse_jacobian.hpp"
 #include "bngsim/sundials_guards.hpp"
 
+#include "steady_march.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -106,7 +110,8 @@ static constexpr const char *kAutomaticDifferentiation = "automatic-differentiat
 
 class SteadyStateRhs {
   public:
-    SteadyStateRhs(NetworkModel &model, const SteadyStateOptions &opts) : model_(model) {
+    SteadyStateRhs(NetworkModel &model, const SteadyStateOptions &opts)
+        : model_(model), engine_(opts.march_engine) {
         const bool use_jit = !opts.codegen_c_source.empty();
         if (!use_jit && opts.codegen_so_path.empty()) {
             return; // interpreted
@@ -163,6 +168,14 @@ class SteadyStateRhs {
 
     const std::string &backend() const { return backend_; }
 
+    // The held engine, where the model is a held copy with switches (issue
+    // #2058): it moves the branches this right-hand side is read on. Null
+    // elsewhere.
+    SteadyMarchEngine *engine() const { return engine_; }
+    // Whether the state slides along a surface. f is then the flow along it,
+    // and no branch's Jacobian is its derivative.
+    bool sliding() const { return engine_ != nullptr && engine_->sliding(); }
+
     // Re-mirror the model's live parameter values into the buffer the compiled
     // code reads, re-deriving constant-expression parameters first.
     //
@@ -203,6 +216,11 @@ class SteadyStateRhs {
     // both for pure mass-action models where they are dead work (the GH #106/T1
     // gate). The compiled RHS evaluates observables and functions internally.
     void eval(double t, const double *y, double *ydot) {
+        follow();
+        if (sliding()) {
+            engine_->flows(y, ydot);
+            return;
+        }
         if (rhs_fn_) {
             rhs_fn_(t, const_cast<double *>(y), ydot, &so_data_);
             return;
@@ -238,6 +256,7 @@ class SteadyStateRhs {
     // rests on is enforced by test_emitted_c_has_no_nonzero_return rather than
     // left to this comment.
     void fill_dense_jacobian(double t, const double *y, double *jac) {
+        follow();
         if (jac_fn_) {
             jac_fn_(t, const_cast<double *>(y), jac, &so_data_);
             return;
@@ -268,6 +287,7 @@ class SteadyStateRhs {
     // clears the buffer it fills) and the same dropped return code, for the
     // reason given there and in bngsim/codegen_abi.hpp.
     void fill_sparse_jacobian(double t, const double *y, double *vals) {
+        follow();
         if (jac_sparse_fn_) {
             jac_sparse_fn_(t, const_cast<double *>(y), vals, &so_data_);
             return;
@@ -322,6 +342,7 @@ class SteadyStateRhs {
     // product, not a difference quotient), leaving the analytical ∂f/∂p column —
     // the same derivative CVODES integrates against on the time-course path.
     void eval_dfdp(double t, const double *y, int param_index, double *out) {
+        follow();
         const int ns = model_.n_species();
         zero_seed_.assign(static_cast<size_t>(ns), 0.0);
         tmp1_.assign(static_cast<size_t>(ns), 0.0);
@@ -360,11 +381,20 @@ class SteadyStateRhs {
     void eval_output_sens(double t, const double *y, const double *const *state_sens,
                           const int *plist, int n_sens, double *obs_sens_out,
                           double *func_sens_out) {
+        follow();
         output_sens_fn_(t, y, so_data_.param_values, state_sens, plist, n_sens, obs_sens_out,
                         func_sens_out, &so_data_);
     }
 
   private:
+    // Reads the branches again where the engine moved them.
+    void follow() {
+        if (engine_ != nullptr && engine_->generation() != seen_) {
+            seen_ = engine_->generation();
+            sync_params();
+        }
+    }
+
     // Trampoline the codegen .so calls to evaluate a table function; ctx is the
     // owning NetworkModel (mirrors codegen_tfun_eval_thunk in cvode_simulator).
     static double tfun_eval_thunk(int tf_id, double x, void *ctx) {
@@ -372,6 +402,8 @@ class SteadyStateRhs {
     }
 
     NetworkModel &model_;
+    SteadyMarchEngine *const engine_;
+    std::uint64_t seen_ = 0;
     std::shared_ptr<const LoadedLibrary> lib_;
     std::shared_ptr<const MirJit> jit_;
     CodegenRhsFn rhs_fn_ = nullptr;
@@ -1574,36 +1606,10 @@ static int cvode_ss_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *
     });
 }
 
-// A CVODE session held across successive marches of the SAME trajectory.
-//
-// The two-tier solver's burst ladder (solve_by_newton_two_tier) walks one
-// trajectory to a progressively tighter residual, so building a SUNContext,
-// CVODE memory, dense SUNMatrix and linear solver per rung is pure overhead —
-// and worse, it restarts BDF at order 1 with a fresh initial step, discarding
-// the step-size/order history the previous rung paid to build up. Holding one
-// session across the rungs makes the ladder what its header claims: a single
-// march to the tightest rung, not a restart per rung. solve_by_integration is
-// then just the one-leg case of the same code.
-class SteadyStateMarcher {
+// Today's engine under the march: CVODE, one internal step at a time, on the right-hand side as it
+// is, whose switches read the state live.
+class LiveStepper final : public SteadyStepper {
   public:
-    // Consecutive steps with no meaningful residual improvement before the march
-    // decides BDF has been captured and re-initializes (issue #235). Generous on
-    // purpose: a slow approach still improves, however gradually, and only a
-    // genuinely frozen march trips this. The observed capture holds its residual
-    // constant to five significant figures for >100,000 steps, so any threshold
-    // in the hundreds separates the two cleanly.
-    static constexpr long STAGNATION_STEPS = 400;
-
-    // How many times one march may escape before concluding the model, not the
-    // integrator, is what will not settle. A limit cycle would otherwise buy a
-    // fresh restart every 400 steps forever.
-    static constexpr int MAX_REINITS = 4;
-
-    // Improvement smaller than this counts as none: without it, a residual
-    // drifting in the last bits would read as progress and the capture would
-    // never be recognized.
-    static constexpr double STAGNATION_RTOL = 1e-3;
-
     // How many crossings of a rate-law condition one session restarts on
     // (issue #904) before it roots them no more. A state that slides along a
     // threshold, its rate switching on one side and off the other, crosses it
@@ -1611,10 +1617,8 @@ class SteadyStateMarcher {
     // marched as it was before roots, over the switch.
     static constexpr int MAX_ROOT_RESTARTS = 1000;
 
-    SteadyStateMarcher(NetworkModel &model, SteadyStateRhs &rhs, const SteadyStateOptions &opts,
-                       const ResidualSubspace &sub)
-        : model_(model), rhs_(rhs), opts_(opts), sub_(sub), ud_{&rhs, &model},
-          ns_(model.n_species()) {
+    LiveStepper(NetworkModel &model, SteadyStateRhs &rhs, const SteadyStateOptions &opts)
+        : ud_{&rhs, &model}, ns_(model.n_species()) {
 
         if (!ctx_) {
             throw std::runtime_error(sun_context_failure(ctx_, " (steady_state)"));
@@ -1694,623 +1698,44 @@ class SteadyStateMarcher {
         }
     }
 
-    // March forward one internal CVODE step at a time, checking the BNG2.pl
-    // parity criterion ||f(y)||_2 / n_species < tol after each step. This is
-    // the SAME rule Simulator.run(steady_state=True) applies (run_network -c);
-    // the old geometric time-horizon (t = 10, 100, 1000, ...) has been
-    // removed so there is one convergence rule everywhere. Each march is capped
-    // at max_time of ADDITIONAL simulated time via CVodeSetStopTime, so a
-    // non-equilibrating system returns unconverged rather than running forever
-    // — and a ladder rung gets exactly the budget it got back when every rung
-    // built its own integrator starting from t = 0.
-    bool march(double tol, double *residual_out) {
-        const sunrealtype t_stop = t_ + static_cast<sunrealtype>(opts_.max_time);
-        CVodeSetStopTime(cvode_mem_, t_stop);
+    double time() const override { return static_cast<double>(t_); }
+    double *state() override { return y_.data(); }
 
-        double *y_data = y_.data();
-        bool converged = false;
-        march_failed_ = false;
-        march_stalled_ = false;
-        departed_ = 0.0;
-
-        // Stagnation escape (issue #235). BDF can reach a configuration where the
-        // state, the step size, the order and the accumulated history are
-        // mutually self-consistent at a point that is NOT a steady state, and
-        // then reproduce it indefinitely: measured on
-        // ltype_calcium_discontinuous_jacobian.net, the march held h = 8.091,
-        // q = 2, every failure counter frozen and the residual constant at
-        // 1.7400e-07 for over 100,000 steps, until the budget ran out. It was not
-        // chattering and not struggling — it was captured.
-        //
-        // The state it was captured at is 2e-9 (relative) from the true root, and
-        // the trap is in the integrator's history rather than in the problem: a
-        // fresh march started from that exact state converges in FOUR steps. So
-        // the escape is to keep the state and throw the history away.
-        //
-        // This is why the failure looked like a lottery in two unrelated
-        // parameters — the parking gap in #176 and max_time here. Neither creates
-        // the trap; they only decide whether a given trajectory falls into it,
-        // max_time because CVODE also derives the initial step from the `tout` it
-        // is handed. Tuning either one just re-rolls that dice, which is why this
-        // fixes the mechanism instead.
-        double best_resid = std::numeric_limits<double>::infinity();
-        long stagnant = 0;
-        int reinits = 0;
-        // Whether the state the march stops at was asked by ss_accepts
-        // (accept_by_distance), which is only every so many steps.
-        bool asked = false;
-        // The last state that passed the residual test (accept_by_distance),
-        // its residual, and whether ss_accepts was asked there.
-        std::vector<double> passed;
-        double passed_resid = 0.0;
-        bool passed_asked = false;
-        // Issue #1526: the least the masked inputs' residual has been (a
-        // march that waits for these); and this march's steps at which the
-        // kept species passed and the inputs' residual did not, with the
-        // count the inputs are next asked at.
-        double best_inputs_resid = std::numeric_limits<double>::infinity();
-        long inputs_steps = 0;
-        long inputs_check_at = 1;
-        // Whether the inputs were asked at the state the march stops at.
-        bool inputs_asked = false;
-        // Issue #2207: the state nearest a root the march came to, its start
-        // included, for a march that runs away (ran_away_from). Kept by a
-        // solve's march alone: a run that is taken on is asked where it goes.
-        Nearest nearest;
-        if (step_budget_ < 0) {
-            const double start_resid = compute_residual(rhs_, y_data, ns_, sub_);
-            if (std::isfinite(start_resid)) {
-                nearest.y.assign(y_data, y_data + ns_);
-                nearest.resid = nearest.peak_before = start_resid;
-                nearest.at_start = !marched_;
-            }
-        }
-        marched_ = true;
-
-        while (t_ < t_stop) {
-            // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
-            // after one internal step whatever tout is, so tout only picks the
-            // integration direction and bounds the FIRST step: cvHin starts from
-            // the geometric mean of its bracket, whose upper end is
-            // proportional to |tout - t|, making h0 ∝ √tout. Passing t_stop there
-            // therefore made a knob documented as "max integration time" set the
-            // initial step, and with it the whole trajectory — measurably so:
-            // max_time 1e6 vs 2e6 gave h0 1.4901161193847657e-10 vs
-            // 2.1073424255447016e-10, exactly √2 apart, and the marches then
-            // diverged from step 1 (563 steps to converge vs 124189 and a
-            // give-up). The budget is enforced by CVodeSetStopTime above and by
-            // this loop, which is where a budget belongs.
-            int flag = CVode(cvode_mem_, t_stop, y_, &t_, CV_ONE_STEP);
-            if (flag < 0) {
-                // A callback that threw is the cause, not a solver failure to
-                // retry on difference quotients: raise it as it was raised.
-                rethrow_ss_callback_error(ud_);
-                // Integration failed -- report unconverged. Remembered, not just
-                // broken out of: under jacobian="auto" a hard integrator failure
-                // is what triggers the retry on difference quotients (issue #127,
-                // mirroring GH #176 on the time-course path).
-                integrator_failed_ = march_failed_ = true;
-                break;
-            }
-
-            // compute_residual evaluates f at y through the same backend the
-            // integrator just used, refreshing observables/functions internally.
-            // Issue #1526: a stop by the residual test waits for the masked
-            // inputs too, by the tolerance this march is taken to. Both norms
-            // come from the one evaluation of f.
-            double inputs_resid = 0.0;
-            double resid = reads_inputs_resid_ ? ss_residual_and(rhs_, y_data, ns_, sub_,
-                                                                 sub_.inputs, &inputs_resid)
-                                               : compute_residual(rhs_, y_data, ns_, sub_);
-            if (step_budget_ < 0 && std::isfinite(resid)) {
-                if (resid < 0.5 * nearest.resid) {
-                    nearest.y.assign(y_data, y_data + ns_);
-                    nearest.resid = resid;
-                    nearest.at_start = false;
-                    nearest.peak_before = std::max(nearest.peak_before, nearest.peak_after);
-                    nearest.peak_after = 0.0;
-                } else {
-                    nearest.peak_after = std::max(nearest.peak_after, resid);
-                }
-            }
-            bool reached = resid < tol && inputs_resid < tol;
-            // Inputs over tol at a state the kept species pass may be at
-            // rest all the same, which no step brings under tol
-            // (ss_inputs_within_tolerance). Asked at the first such step and
-            // then at each doubling of the count, as the criterion's step is
-            // below: the test factors a Jacobian.
-            inputs_asked = waits_for_inputs_ && resid < tol && !reached &&
-                           (++inputs_steps >= inputs_check_at || flag == CV_TSTOP_RETURN);
-            if (inputs_asked) {
-                inputs_check_at = 2 * inputs_steps;
-                reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
-            }
-            asked = false;
-            if (by_distance_) {
-                reached = false;
-                if (++distance_steps_ >= distance_check_at_ || flag == CV_TSTOP_RETURN) {
-                    distance_check_at_ = 2 * distance_steps_;
-                    reached = stops_at(y_data, resid);
-                    asked = true;
-                }
-                // Issue #1526: not a state a masked input the step holds is
-                // moving at. With T' = 1 and X' = ks T - kd X, the first step
-                // passed (X' = 5e-10) and came back as the march's state from
-                // t = 50, where X is 96.
-                if (resid < tol &&
-                    ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, opts_.tol)) {
-                    passed.assign(y_data, y_data + ns_);
-                    passed_resid = resid;
-                    passed_asked = asked;
-                }
-            }
-            if (reached) {
-                converged = true;
-                *residual_out = resid;
-                break;
-            }
-
-            if (flag == CV_TSTOP_RETURN) {
-                // Exhausted this march's time budget without converging.
-                break;
-            }
-            if (flag == CV_ROOT_RETURN) {
-                // A rate-law condition crossed (issue #904): start again on the
-                // root, as run() does on one, so the steps after it read the
-                // law on its new side and not a history across the switch.
-                if (!restart_on_root(resid)) {
-                    integrator_failed_ = march_failed_ = true;
-                    break;
-                }
-                CVodeSetStopTime(cvode_mem_, t_stop);
-                continue;
-            }
-            if (step_budget_ >= 0 && ++steps_taken_ >= step_budget_) {
-                // A run that is taken on (take_on_for): out of steps.
-                break;
-            }
-
-            // Issue #1526: a march that waits for masked inputs is making
-            // progress while the inputs' residual falls. Read off the kept residual
-            // alone, a kept species at rest beside two masked ones ringing
-            // down over 400 time units was "not settling" after 2,000 steps,
-            // and came back unconverged 2.8e-7 from a steady state the same
-            // model reaches with no mask. Each residual is read against its
-            // own least: read off the larger of the two, kept species still
-            // ringing down beside inputs whose rates are rounding (1e-2, and
-            // not falling) stalled the same way. And the inputs' residual
-            // counts only at a step the kept species pass, which is where a
-            // march waits for its inputs. Until then its progress is the
-            // kept residual's, as with no mask: counted at every step, the
-            // creep of one masked species kept a march from being called
-            // stalled that had to be. ltype_calcium_discontinuous_jacobian
-            // with its first species masked marched 1,105,643 steps along
-            // its switch to a state that is not the steady one (0.0027 for
-            // 0.0131), where the stall after 2,000 is what sends the solve
-            // to difference quotients, which reach it in 603; and a network
-            // that does not settle took 106,791 steps of a max_time of 10
-            // for 2,460. At a step the kept species pass, the progress is the
-            // inputs' alone. The kept residual going on falling under tol is
-            // not progress: hawse_reduced_boolean with only its 16th species
-            // kept, which comes to rest while the species it reads never do,
-            // marched 10,024,846 steps of a max_time of 100 on a kept
-            // residual falling from 1e-9 to 7e-44, and is given up on after
-            // 1,520,862, the steps that bring that species under tol. Nor is
-            // the kept residual's least taken at such a step, where a rate
-            // that changes sign is under tol for one step and over it again
-            // at the next.
-            bool falling = false;
-            if (waits_by_step_) {
-                // The solve taken again (wait_for_moving_inputs): the kept
-                // species and the inputs together, as a march with no mask
-                // reads every species. hawse_reduced_boolean with only its
-                // 16th species kept, read at a step the kept species pass
-                // only, marched 1,520,864 steps on its kept residual before
-                // it was given up on, where the solve before it took 1.
-                const double both = resid + inputs_resid;
-                falling = both < best_resid * (1.0 - STAGNATION_RTOL);
-                if (falling)
-                    best_resid = both;
-            } else if (waits_for_inputs_ && resid < tol) {
-                falling = inputs_resid < best_inputs_resid * (1.0 - STAGNATION_RTOL);
-                if (falling)
-                    best_inputs_resid = inputs_resid;
-            } else {
-                falling = resid < best_resid * (1.0 - STAGNATION_RTOL);
-                if (falling)
-                    best_resid = resid;
-            }
-            if (falling) {
-                stagnant = 0;
-            } else if (++stagnant >= STAGNATION_STEPS) {
-                stagnant = 0;
-                if (++reinits > MAX_REINITS && step_budget_ < 0) {
-                    stalled_ = march_stalled_ = true;
-                    // Escaped as often as it is worth escaping and still not
-                    // settling: this is the model, not the history. Stop here
-                    // rather than spend the rest of the budget confirming it.
-                    // (A run that is taken on has its steps for a budget, and
-                    // goes on: its residual is not asked to fall.)
-                    break;
-                }
-                // Banked before the reset, which zeroes them.
-                long int nst_so_far = 0, nfe_so_far = 0;
-                CVodeGetNumSteps(cvode_mem_, &nst_so_far);
-                CVodeGetNumRhsEvals(cvode_mem_, &nfe_so_far);
-                steps_before_reinit_ += nst_so_far;
-                rhs_evals_before_reinit_ += nfe_so_far;
-
-                // Keep the state and t; discard the step, the order and the BDF
-                // history. Tolerances, user data and the linear solver survive
-                // CVodeReInit, so the only thing that changes is what the
-                // integrator believes about where it has been.
-                if (CVodeReInit(cvode_mem_, t_, y_) != CV_SUCCESS) {
-                    integrator_failed_ = march_failed_ = true;
-                    break;
-                }
-                CVodeSetStopTime(cvode_mem_, t_stop);
-                best_resid = std::numeric_limits<double>::infinity();
-                best_inputs_resid = std::numeric_limits<double>::infinity();
-            }
-        }
-
-        if (!converged) {
-            // Starts the integrator again where the state was put back to,
-            // its counts banked first, which the restart zeroes.
-            const auto reinit_here = [&]() {
-                long int nst_so_far = 0, nfe_so_far = 0;
-                CVodeGetNumSteps(cvode_mem_, &nst_so_far);
-                CVodeGetNumRhsEvals(cvode_mem_, &nfe_so_far);
-                steps_before_reinit_ += nst_so_far;
-                rhs_evals_before_reinit_ += nfe_so_far;
-                return CVodeReInit(cvode_mem_, t_, y_) == CV_SUCCESS;
-            };
-            *residual_out = compute_residual(rhs_, y_data, ns_, sub_);
-            // Issue #2207: where the march ran away (ran_away_from), the state
-            // it ran to, which is not returned: the state it passed is, or
-            // else the one nearest a root it came to (below).
-            std::vector<double> ran_to;
-            if (ran_away_from(nearest))
-                ran_to.assign(y_data, y_data + ns_);
-            // Marched over a switch the state slides along (past
-            // MAX_ROOT_RESTARTS) and ended further from a steady state than
-            // where it stopped rooting: BDF with a history across the switch
-            // can run away there: an SBML slide, held at S = 0.5 by its flow
-            // from both sides, came back at S = 253 under jacobian="fd" and
-            // rtol 1e-8, a value its flow (at most 2) cannot reach. Neither is
-            // a steady state; return the state where it stopped rooting,
-            // which is where the flow holds it.
-            if (roots_dropped_ && step_budget_ < 0 && !(*residual_out <= dropped_residual_)) {
-                std::copy(dropped_at_.begin(), dropped_at_.end(), y_data);
-                *residual_out = dropped_residual_;
-                asked = false;
-                inputs_asked = false;
-                ran_to.clear();
-                if (!reinit_here()) {
-                    integrator_failed_ = march_failed_ = true;
-                }
-            }
-            // A march stopped between the steps the criterion is asked at, for
-            // not settling or by the integrator, is asked where it stopped
-            // (issue #1001): BIOMD0000000252 stalled at step 5411, between the
-            // asks at 4096 and 8192, at a state within its tolerance (0.88),
-            // and came back unconverged.
-            if (by_distance_ && !asked) {
-                converged = stops_at(y_data, *residual_out);
-            }
-            // So is a march that waits for masked inputs (issue #2074), whose
-            // inputs are asked only at the 1st, 2nd, 4th, ... step at which
-            // the kept species pass and the inputs do not (inputs_steps). With
-            // the inputs at rest and a kept species coming within its
-            // tolerance between the 1,024th and 2,048th such step, a march
-            // called stalled at the 2,005th came back unconverged, X 2e-9
-            // (relative) from its steady state.
-            if (waits_for_inputs_ && !inputs_asked && *residual_out < tol) {
-                converged = ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
-            }
-            // Stopped at a state the residual test refuses, the march returns
-            // the last state it passed, asked there, where it was not, whether
-            // the step takes it (issue #1001). The step only says where to
-            // stop, and the runs decide. On a species at 2e12 f is rounding, 0
-            // at one step and 2.6e-6 at the next: Monro2008 passed at step
-            // 517, between asks, and stopped at its max_time at step 518 with
-            // a residual of 1.3e-6. Where the step cannot be had (across a
-            // jump), or is 1e52 tolerances (a species at 5e19), the march was
-            // taken on past the state the residual test stops at, which a run
-            // from it does not move, until it ran away: BIOMD0000000463 to a
-            // residual of 2e16, MODEL1102210001 to 1.5e-4. Or on until the
-            // integrator failed, and a retry on difference quotients failed the
-            // same way: glioblastoma-egfrviii-signaling passed at step 2075 and
-            // came back with a residual of NaN. A failure is still reported,
-            // so that a state the step does not take is retried on difference
-            // quotients: MODEL1712050008's retry comes to rest.
-            //
-            // With a mask, the kept species can pass where they are at rest
-            // only for now, beside a masked species they read that is still
-            // moving (issue #2042). With 0 -> M, M -> 0, M -> M + X, X -> 0
-            // and only X kept, X' = M passed in the first steps, and a state
-            // from those steps came back from max_time 1, 3 and 10,
-            // unconverged (M = 1.9e-10 to 3.4e-10), where the model is at
-            // M = 0.63 to 1 and X = 0.31 to 1.97. So the
-            // state passed is returned where the step takes it, where the
-            // march ended at a state that is no number or failed, or where the
-            // masked inputs are at rest there too (passed_inputs_rest); a
-            // march that ended where it could go on returns that state, as it
-            // does with no mask and nothing passed. With no inputs, as with no
-            // mask, this is the rule above.
-            if (by_distance_ && !converged && !passed.empty() && !(*residual_out < tol)) {
-                const bool taken = !passed_asked && stops_at(passed.data(), passed_resid);
-                // A failure of this march, as integrator_failed() reports one
-                // (a stall after root restarts is retried as a failure), or a
-                // state that is no number.
-                const bool ended_unusable = march_failed_ ||
-                                            (march_stalled_ && root_restarts_ > 0) ||
-                                            !std::isfinite(*residual_out) || !state_finite();
-                if (taken || ended_unusable || !ran_to.empty() ||
-                    passed_inputs_rest(passed.data())) {
-                    std::copy(passed.begin(), passed.end(), y_data);
-                    *residual_out = passed_resid;
-                    converged = taken;
-                    if (!ran_to.empty()) {
-                        departed_ = departure(passed.data(), ran_to.data());
-                        ran_to.clear();
-                    }
-                    if (!reinit_here()) {
-                        integrator_failed_ = march_failed_ = true;
-                    }
-                }
-            }
-            // Issue #2207: a march that ran away with nothing passed returns
-            // the state nearest a root it came to, and not the one it ran to,
-            // which is no steady state: a concentration is far below zero
-            // there, at a residual far above any the march had read.
-            // BIOMD0000000463's march came to within 4e-9 to 6e-9 of its root
-            // near t = 960 to 1200 and, a species stepped below zero beside
-            // one it reacts with, ran on in four time units to a residual of
-            // 4.6e17 with a species at -8.5e5; compiled with KLU, it passed
-            // once, at 6.7e-10, and ran to -5.4. Whether a march passes the
-            // residual test before it runs away is in the last digits: the
-            // compiled and interpreted right-hand sides differ there by an ulp
-            // of their terms. Either way the move it ran from the state it
-            // returns is kept (departed()): the march is a run from that state
-            // that left it.
-            if (!ran_to.empty() && !converged) {
-                std::copy(nearest.y.begin(), nearest.y.end(), y_data);
-                *residual_out = nearest.resid;
-                departed_ = departure(nearest.y.data(), ran_to.data());
-                if (!reinit_here()) {
-                    integrator_failed_ = march_failed_ = true;
-                }
-            }
-        }
-        return converged;
+    void stop_at(double t) override {
+        t_stop_ = static_cast<sunrealtype>(t);
+        CVodeSetStopTime(cvode_mem_, t_stop_);
     }
 
-    // Issue #2207: the largest move of a measured species from the march's
-    // last ran-away-from state to where it ran, over its tolerance at that
-    // state (the run test's measure, ss_continued_run_once); 0 where the march
-    // did not run away.
-    double departed() const { return departed_; }
-
-    // Snapshot the march so far as a solver result. Step / RHS-eval counts are
-    // cumulative over every march on this session, which is what a caller that
-    // laddered through several rungs wants to see.
-    SteadyStateResult make_result(bool converged, double residual) {
-        SteadyStateResult result;
-        result.method_used = "integration";
-        result.species_names = model_.species_names();
-        const double *y_data = y_.data();
-        result.concentrations.assign(y_data, y_data + ns_);
-        result.converged = converged;
-        result.residual = residual;
-        result.n_residual_species = static_cast<int>(sub_.included.size());
-        result.excluded_species = sub_.excluded;
-
-        // CVodeReInit zeroes CVODE's own counters, so a march that escaped a
-        // stagnation (issue #235) would otherwise report only the work done since
-        // its last escape — understating the cost of exactly the runs a caller
-        // most wants to see the cost of. Carry the pre-escape totals forward.
-        long int nst = 0, nfe = 0;
-        CVodeGetNumSteps(cvode_mem_, &nst);
-        CVodeGetNumRhsEvals(cvode_mem_, &nfe);
-        result.n_steps = static_cast<int>(nst + steps_before_reinit_);
-        result.n_rhs_evals = static_cast<int>(nfe + rhs_evals_before_reinit_);
-        result.n_state_switch_roots = root_restarts_;
-        result.state_switch_roots_dropped = roots_dropped_;
-        return result;
-    }
-
-    // Did CVODE give up on a march (any negative flag), as opposed to running
-    // out of this march's time budget? Sticky across the ladder's rungs.
-    //
-    // A march that rooted a crossing (issue #904) and then stopped settling
-    // counts as one. l-type-calcium-channel-dynamics' `if((-70+V)<-20, ...)`
-    // failed the error test at hmin with the closed-form Jacobian, which is
-    // what calls that Jacobian off for a difference quotient (GH #176, issue
-    // #127). Restarted on the crossing, the same march no longer fails there;
-    // it is captured after it, and without this it returned unconverged
-    // where the retry converges.
-    bool integrator_failed() const {
-        return integrator_failed_ || (stalled_ && root_restarts_ > 0);
-    }
-
-    // The time this session's marches have reached.
-    double time() const { return static_cast<double>(t_); }
-
-    // Let a step fail its error test this many times before the integrator
-    // gives up (CVODE allows 7). A march from a state moved off a steady state
-    // has to bring its first step down to the time of the fastest mode, 5e-15
-    // for a rate of 1e14, and each failure brings it down by a factor of five
-    // at most.
-    void allow_error_test_failures(int n) { CVodeSetMaxErrTestFails(cvode_mem_, n); }
-
-    // Retry a NaN f and Jacobian at the clamped state, as the time course does
-    // (GH #135), for the run test (issue #1357; ss_eval_rhs).
-    void clamp_nonfinite_as_the_time_course() { ud_.clamp_nonfinite = true; }
-
-    // Make the marches of this session a run that is taken on: `steps` steps
-    // in all, and no stopping because the residual has ceased to fall, which
-    // at a steady state it has. A march of a solve stops there, having no
-    // steady state to find; this one is asked whether it gets to its time.
-    void take_on_for(long steps) { step_budget_ = steps; }
-    // Stop the march by the caller's criterion (ss_accepts) and not by the
-    // residual alone (issue #1001). The Newton step costs a factorization, so
-    // it is asked at the first, second, fourth, eighth... step of the march,
-    // and where it stops.
-    void accept_by_distance() { by_distance_ = opts_.criterion_by_distance; }
-
-    // Whether the march may stop at y where the criterion is asked
-    // (accept_by_distance): the criterion's own test, and the masked inputs
-    // such a stop waits for at rest (issue #1526).
-    bool stops_at(const double *y, double resid) {
-        return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
-               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol) &&
-               ss_waited_inputs_let_a_stop(model_, rhs_, opts_, sub_, y);
-    }
-
-    // Whether the masked species the kept ones read (the inputs, issue #1526)
-    // are at rest at a state the kept species passed, for the state a march
-    // that stops unconverged returns (issue #2042), by the measure a root or
-    // a start is held to (ss_inputs_within_tolerance): the Newton step moves
-    // no input or kept species by more than its tolerance, which tol in the
-    // model's units cannot say, or where the step cannot be had, every rate
-    // is rounding. True with no inputs. Asked once, where the march stops.
-    // Where it is false the march returns the state it stopped at, which is
-    // where the dynamics went.
-    bool passed_inputs_rest(const double *y) {
-        return ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y);
-    }
-
-    // Whether such a run used up its steps.
-    bool out_of_steps() const { return step_budget_ >= 0 && steps_taken_ >= step_budget_; }
-
-    // Issue #2207: the state nearest a root a march came to, its residual, and
-    // the largest residuals the march read up to it and after it. Taken again
-    // each time the residual halves, so that it is copied tens of times a
-    // march and not at every step, and its residual is within twice the
-    // least.
-    struct Nearest {
-        std::vector<double> y;
-        double resid = std::numeric_limits<double>::infinity();
-        double peak_before = 0.0;
-        double peak_after = 0.0;
-        // Whether it is still the state the solve started from (the first
-        // march's start; a rung of the ladder starts where the last one ended).
-        bool at_start = false;
-    };
-
-    // How many times its least residual a march's residual has to rise to,
-    // after it, to have run away (ran_away_from). A run-away grows its
-    // residual by orders of magnitude, in a few units of time: from 4e-9 to
-    // 4.6e17 in BIOMD0000000463. A species drained at a steady rate past zero
-    // keeps it (BIOMD0000000231: 0.0098 to 0.016 over 1e6, NADH to -9.3e4),
-    // which is where the model takes it.
-    static constexpr double kRunAwayGrowth = 1e6;
-
-    // Issue #2207: whether a solve's march that ended at y_, unconverged, ran
-    // away from the state nearest a root it came to, a state past the solve's
-    // start (at under half its residual): to a finite state, its
-    // residual after that state above every residual before it and
-    // kRunAwayGrowth times its own (or tol's, where its own is less), with a
-    // measured species that is a concentration (nonneg_clamp_mask_of: not
-    // $-fixed, not set by a rule, not declared negative by its initial
-    // value) further below zero than its tolerance and kRunAwayGrowth times
-    // further than it was from zero at that state. That is the march's error,
-    // grown from zero: two species that react with each other, both below
-    // zero, react at a positive rate and are drained on. A species the model
-    // takes below zero from where it was is not: a quantity drained from 1 to
-    // its rest at -2 past an unstable root the march starts at, or one a mask
-    // leaves out, drained below zero by a species the kept one reads. Nor does
-    // a march that came nearest a root at its start: a species at 0 there, at
-    // its rest until an unstable start's variable grows, and then taken to -3.
-    bool ran_away_from(const Nearest &nearest) const {
-        if (step_budget_ >= 0 || nearest.y.empty() || nearest.at_start || !state_finite() ||
-            !(nearest.peak_after > nearest.peak_before) ||
-            !(nearest.peak_after > kRunAwayGrowth * std::max(nearest.resid, opts_.tol)))
-            return false;
-        const double *y = y_.data();
-        const double largest = ss_largest_species(model_, opts_, nearest.y.data());
-        const std::vector<char> mask = nonneg_clamp_mask_of(model_);
-        for (int i : sub_.included) {
-            const auto ui = static_cast<size_t>(i);
-            const double below = -y[i];
-            if (mask[ui] && below > ss_scaled_tolerance(opts_, i, 0.0, largest) &&
-                below >= kRunAwayGrowth * std::abs(nearest.y[ui]))
-                return true;
+    Step step() override {
+        // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
+        // after one internal step whatever tout is, so tout only picks the
+        // integration direction and bounds the FIRST step: cvHin starts from
+        // the geometric mean of its bracket, whose upper end is
+        // proportional to |tout - t|, making h0 ∝ √tout. Passing t_stop there
+        // therefore made a knob documented as "max integration time" set the
+        // initial step, and with it the whole trajectory — measurably so:
+        // max_time 1e6 vs 2e6 gave h0 1.4901161193847657e-10 vs
+        // 2.1073424255447016e-10, exactly √2 apart, and the marches then
+        // diverged from step 1 (563 steps to converge vs 124189 and a
+        // give-up). The budget is enforced by CVodeSetStopTime (stop_at) and by
+        // the march's own loop, which is where a budget belongs.
+        const int flag = CVode(cvode_mem_, t_stop_, y_, &t_, CV_ONE_STEP);
+        if (flag < 0) {
+            // A callback that threw is the cause, not a solver failure to
+            // retry on difference quotients: raise it as it was raised.
+            rethrow_ss_callback_error(ud_);
+            return Step::Failed;
         }
-        return false;
+        if (flag == CV_ROOT_RETURN)
+            return Step::Root;
+        return flag == CV_TSTOP_RETURN ? Step::Stop : Step::Took;
     }
 
-    // The largest move of a measured species from `from` to `to`, over its
-    // tolerance at `from`, as the run test measures one; +inf where a move is
-    // not a number.
-    double departure(const double *from, const double *to) const {
-        const double largest = ss_largest_species(model_, opts_, from);
-        double most = 0.0;
-        for (int i : sub_.included) {
-            if (model_.species()[i].fixed)
-                continue;
-            const double d = std::abs(to[i] - from[i]);
-            if (!std::isfinite(d))
-                return std::numeric_limits<double>::infinity();
-            if (d > 0.0)
-                most = std::max(most, d / ss_scaled_tolerance(opts_, i, from[i], largest));
-        }
-        return most;
-    }
-
-    // Whether every species is a number where the march stopped. One that
-    // overflowed is not on its way to zero, where restart_at_zero puts it.
-    bool state_finite() const {
-        const double *y_data = y_.data();
-        for (int i = 0; i < ns_; ++i) {
-            if (!std::isfinite(y_data[i]))
-                return false;
-        }
-        return true;
-    }
-
-    // Start again where a march the integrator gave up on stopped, with every
-    // species that `was` not below zero and is now put at zero. A species on
-    // its way to zero is stepped below it, and a rate that has no value there
-    // (a Hill exponent of 2.5) ends the march; at zero it has one. False if
-    // the integrator cannot be started again.
-    bool restart_at_zero(const std::vector<double> &was) {
-        double *y_data = y_.data();
-        for (int i = 0; i < ns_; ++i) {
-            if (was[static_cast<size_t>(i)] >= 0.0 && !(y_data[i] >= 0.0)) {
-                y_data[i] = 0.0;
-            }
-        }
-        long int nst = 0, nfe = 0;
-        CVodeGetNumSteps(cvode_mem_, &nst);
-        CVodeGetNumRhsEvals(cvode_mem_, &nfe);
-        steps_before_reinit_ += nst;
-        rhs_evals_before_reinit_ += nfe;
-        if (CVodeReInit(cvode_mem_, t_, y_) != CV_SUCCESS) {
-            return false;
-        }
-        integrator_failed_ = false;
-        stalled_ = false;
-        return true;
-    }
-
-  private:
-    // Restart on a root the march returned at (issue #904), or, past
-    // MAX_ROOT_RESTARTS of them, root no more and go on as the march went
-    // before it rooted anything: with its history, over the switch. A fresh
-    // start on a threshold the state slides along is what the history spares
-    // it; one failed the corrector at hmin there. The state and residual
-    // where it stops rooting are kept, for a march that then ends further
-    // from a steady state than that (see the end of march()).
-    bool restart_on_root(double residual) {
-        if (++root_restarts_ > MAX_ROOT_RESTARTS) {
-            roots_dropped_ = true;
-            const double *y_data = y_.data();
-            dropped_at_.assign(y_data, y_data + ns_);
-            dropped_residual_ = residual;
-            return CVodeRootInit(cvode_mem_, 0, nullptr) == CV_SUCCESS;
-        }
+    // Keeps the state and t; discards the step, the order and the BDF history.
+    // Tolerances, user data and the linear solver survive CVodeReInit, so the
+    // only thing that changes is what the integrator believes about where it
+    // has been. The counts are banked first, which CVodeReInit zeroes.
+    bool restart() override {
         long int nst = 0, nfe = 0;
         CVodeGetNumSteps(cvode_mem_, &nst);
         CVodeGetNumRhsEvals(cvode_mem_, &nfe);
@@ -2318,7 +1743,42 @@ class SteadyStateMarcher {
         rhs_evals_before_reinit_ += nfe;
         return CVodeReInit(cvode_mem_, t_, y_) == CV_SUCCESS;
     }
+    bool put_back() override { return restart(); }
 
+    // Restart on a root the march returned at (issue #904), or, past
+    // MAX_ROOT_RESTARTS of them, root no more and go on as the march went
+    // before it rooted anything: with its history, over the switch. A fresh
+    // start on a threshold the state slides along is what the history spares
+    // it; one failed the corrector at hmin there.
+    bool restart_on_root() override {
+        if (++root_restarts_ > MAX_ROOT_RESTARTS) {
+            roots_dropped_ = true;
+            return CVodeRootInit(cvode_mem_, 0, nullptr) == CV_SUCCESS;
+        }
+        return restart();
+    }
+    int roots() const override { return root_restarts_; }
+    bool roots_dropped() const override { return roots_dropped_; }
+
+    // CVodeReInit zeroes CVODE's own counters, so a march that escaped a
+    // stagnation (issue #235) would otherwise report only the work done since
+    // its last escape — understating the cost of exactly the runs a caller
+    // most wants to see the cost of.
+    long steps() const override {
+        long int nst = 0;
+        CVodeGetNumSteps(cvode_mem_, &nst);
+        return nst + steps_before_reinit_;
+    }
+    long rhs_evals() const override {
+        long int nfe = 0;
+        CVodeGetNumRhsEvals(cvode_mem_, &nfe);
+        return nfe + rhs_evals_before_reinit_;
+    }
+
+    void allow_error_test_failures(int n) override { CVodeSetMaxErrTestFails(cvode_mem_, n); }
+    void clamp_nonfinite() override { ud_.clamp_nonfinite = true; }
+
+  private:
     // The Newton matrix and the solver that factors it.
     //
     // Two decisions, taken the way CvodeSimulator::run takes them:
@@ -2400,6 +1860,629 @@ class SteadyStateMarcher {
         }
     }
 
+    SteadyStateUserData ud_;
+    int ns_;
+    // Declared in construction order; the guards tear down in reverse, so the
+    // SUNContext outlives everything created from it.
+    SunContextGuard ctx_;
+    NVectorGuard y_;
+    CvodeMemGuard cvode_mem_;
+    SUNMatrixGuard A_;
+    SUNLinSolGuard LS_;
+    sunrealtype t_ = 0.0;
+    sunrealtype t_stop_ = 0.0;
+    // Work done before each restart; CVodeReInit resets CVODE's counters, and
+    // these carry the total across the resets.
+    long int steps_before_reinit_ = 0;
+    long int rhs_evals_before_reinit_ = 0;
+    // The discontinuity triggers and residuals the march roots (issue #904),
+    // which ud_ points at, and the crossings it restarted on.
+    std::vector<int> discontinuity_roots_;
+    std::vector<int> state_switch_roots_;
+    int root_restarts_ = 0;
+    bool roots_dropped_ = false;
+};
+
+// A CVODE session held across successive marches of the SAME trajectory.
+//
+// The two-tier solver's burst ladder (solve_by_newton_two_tier) walks one
+// trajectory to a progressively tighter residual, so building a SUNContext,
+// CVODE memory, dense SUNMatrix and linear solver per rung is pure overhead —
+// and worse, it restarts BDF at order 1 with a fresh initial step, discarding
+// the step-size/order history the previous rung paid to build up. Holding one
+// session across the rungs makes the ladder what its header claims: a single
+// march to the tightest rung, not a restart per rung. solve_by_integration is
+// then just the one-leg case of the same code.
+class SteadyStateMarcher {
+  public:
+    // Consecutive steps with no meaningful residual improvement before the march
+    // decides BDF has been captured and re-initializes (issue #235). Generous on
+    // purpose: a slow approach still improves, however gradually, and only a
+    // genuinely frozen march trips this. The observed capture holds its residual
+    // constant to five significant figures for >100,000 steps, so any threshold
+    // in the hundreds separates the two cleanly.
+    static constexpr long STAGNATION_STEPS = 400;
+
+    // How many times one march may escape before concluding the model, not the
+    // integrator, is what will not settle. A limit cycle would otherwise buy a
+    // fresh restart every 400 steps forever.
+    static constexpr int MAX_REINITS = 4;
+
+    // Improvement smaller than this counts as none: without it, a residual
+    // drifting in the last bits would read as progress and the capture would
+    // never be recognized.
+    static constexpr double STAGNATION_RTOL = 1e-3;
+
+    SteadyStateMarcher(NetworkModel &model, SteadyStateRhs &rhs, const SteadyStateOptions &opts,
+                       const ResidualSubspace &sub)
+        : model_(model), rhs_(rhs), opts_(opts), sub_(sub), ns_(model.n_species()),
+          stepper_(rhs.engine() != nullptr ? rhs.engine()->stepper(opts)
+                                           : std::make_unique<LiveStepper>(model, rhs, opts)),
+          y_(stepper_->state()) {}
+
+    // March forward one internal CVODE step at a time, checking the BNG2.pl
+    // parity criterion ||f(y)||_2 / n_species < tol after each step. This is
+    // the SAME rule Simulator.run(steady_state=True) applies (run_network -c);
+    // the old geometric time-horizon (t = 10, 100, 1000, ...) has been
+    // removed so there is one convergence rule everywhere. Each march is capped
+    // at max_time of ADDITIONAL simulated time via CVodeSetStopTime, so a
+    // non-equilibrating system returns unconverged rather than running forever
+    // — and a ladder rung gets exactly the budget it got back when every rung
+    // built its own integrator starting from t = 0.
+    bool march(double tol, double *residual_out) {
+        const double t_stop = stepper_->time() + opts_.max_time;
+        stepper_->stop_at(t_stop);
+
+        double *y_data = y_;
+        bool converged = false;
+        march_failed_ = false;
+        march_stalled_ = false;
+        departed_ = 0.0;
+
+        // Stagnation escape (issue #235). BDF can reach a configuration where the
+        // state, the step size, the order and the accumulated history are
+        // mutually self-consistent at a point that is NOT a steady state, and
+        // then reproduce it indefinitely: measured on
+        // ltype_calcium_discontinuous_jacobian.net, the march held h = 8.091,
+        // q = 2, every failure counter frozen and the residual constant at
+        // 1.7400e-07 for over 100,000 steps, until the budget ran out. It was not
+        // chattering and not struggling — it was captured.
+        //
+        // The state it was captured at is 2e-9 (relative) from the true root, and
+        // the trap is in the integrator's history rather than in the problem: a
+        // fresh march started from that exact state converges in FOUR steps. So
+        // the escape is to keep the state and throw the history away.
+        //
+        // This is why the failure looked like a lottery in two unrelated
+        // parameters — the parking gap in #176 and max_time here. Neither creates
+        // the trap; they only decide whether a given trajectory falls into it,
+        // max_time because CVODE also derives the initial step from the `tout` it
+        // is handed. Tuning either one just re-rolls that dice, which is why this
+        // fixes the mechanism instead.
+        double best_resid = std::numeric_limits<double>::infinity();
+        long stagnant = 0;
+        int reinits = 0;
+        // Whether the state the march stops at was asked by ss_accepts
+        // (accept_by_distance), which is only every so many steps.
+        bool asked = false;
+        // The last state that passed the residual test (accept_by_distance),
+        // its residual, and whether ss_accepts was asked there.
+        std::vector<double> passed;
+        double passed_resid = 0.0;
+        bool passed_asked = false;
+        // Issue #1526: the least the masked inputs' residual has been (a
+        // march that waits for these); and this march's steps at which the
+        // kept species passed and the inputs' residual did not, with the
+        // count the inputs are next asked at.
+        double best_inputs_resid = std::numeric_limits<double>::infinity();
+        long inputs_steps = 0;
+        long inputs_check_at = 1;
+        // Whether the inputs were asked at the state the march stops at.
+        bool inputs_asked = false;
+        // Issue #2207: the state nearest a root the march came to, its start
+        // included, for a march that runs away (ran_away_from). Kept by a
+        // solve's march alone: a run that is taken on is asked where it goes.
+        Nearest nearest;
+        if (step_budget_ < 0) {
+            const double start_resid = compute_residual(rhs_, y_data, ns_, sub_);
+            if (std::isfinite(start_resid)) {
+                nearest.y.assign(y_data, y_data + ns_);
+                nearest.resid = nearest.peak_before = start_resid;
+                nearest.at_start = !marched_;
+            }
+        }
+        marched_ = true;
+
+        while (stepper_->time() < t_stop) {
+            const SteadyStepper::Step took = stepper_->step();
+            if (took == SteadyStepper::Step::Failed) {
+                // Integration failed -- report unconverged. Remembered, not just
+                // broken out of: under jacobian="auto" a hard integrator failure
+                // is what triggers the retry on difference quotients (issue #127,
+                // mirroring GH #176 on the time-course path).
+                integrator_failed_ = march_failed_ = true;
+                break;
+            }
+            const bool at_stop = took == SteadyStepper::Step::Stop;
+
+            // compute_residual evaluates f at y through the same backend the
+            // integrator just used, refreshing observables/functions internally.
+            // Issue #1526: a stop by the residual test waits for the masked
+            // inputs too, by the tolerance this march is taken to. Both norms
+            // come from the one evaluation of f.
+            double inputs_resid = 0.0;
+            double resid = reads_inputs_resid_ ? ss_residual_and(rhs_, y_data, ns_, sub_,
+                                                                 sub_.inputs, &inputs_resid)
+                                               : compute_residual(rhs_, y_data, ns_, sub_);
+            if (step_budget_ < 0 && std::isfinite(resid)) {
+                if (resid < 0.5 * nearest.resid) {
+                    nearest.y.assign(y_data, y_data + ns_);
+                    nearest.resid = resid;
+                    nearest.at_start = false;
+                    nearest.peak_before = std::max(nearest.peak_before, nearest.peak_after);
+                    nearest.peak_after = 0.0;
+                } else {
+                    nearest.peak_after = std::max(nearest.peak_after, resid);
+                }
+            }
+            bool reached = resid < tol && inputs_resid < tol;
+            // Inputs over tol at a state the kept species pass may be at
+            // rest all the same, which no step brings under tol
+            // (ss_inputs_within_tolerance). Asked at the first such step and
+            // then at each doubling of the count, as the criterion's step is
+            // below: the test factors a Jacobian.
+            inputs_asked = waits_for_inputs_ && resid < tol && !reached &&
+                           (++inputs_steps >= inputs_check_at || at_stop);
+            if (inputs_asked) {
+                inputs_check_at = 2 * inputs_steps;
+                reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
+            }
+            asked = false;
+            if (by_distance_) {
+                reached = false;
+                if (++distance_steps_ >= distance_check_at_ || at_stop) {
+                    distance_check_at_ = 2 * distance_steps_;
+                    reached = stops_at(y_data, resid);
+                    asked = true;
+                }
+                // Issue #1526: not a state a masked input the step holds is
+                // moving at. With T' = 1 and X' = ks T - kd X, the first step
+                // passed (X' = 5e-10) and came back as the march's state from
+                // t = 50, where X is 96.
+                if (resid < tol &&
+                    ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, opts_.tol)) {
+                    passed.assign(y_data, y_data + ns_);
+                    passed_resid = resid;
+                    passed_asked = asked;
+                }
+            }
+            if (reached) {
+                converged = true;
+                *residual_out = resid;
+                break;
+            }
+
+            if (at_stop) {
+                // Exhausted this march's time budget without converging.
+                break;
+            }
+            if (took == SteadyStepper::Step::Root) {
+                // A rate-law condition crossed (issue #904): start again on the
+                // root, as run() does on one, so the steps after it read the
+                // law on its new side and not a history across the switch.
+                const bool rooting = !stepper_->roots_dropped();
+                const bool restarted = stepper_->restart_on_root();
+                if (rooting && stepper_->roots_dropped()) {
+                    // Past the most crossings it restarts on. The state and
+                    // residual here are kept, for a march that then ends
+                    // further from a steady state than this (below).
+                    dropped_at_.assign(y_data, y_data + ns_);
+                    dropped_residual_ = resid;
+                }
+                if (!restarted) {
+                    integrator_failed_ = march_failed_ = true;
+                    break;
+                }
+                stepper_->stop_at(t_stop);
+                continue;
+            }
+            if (step_budget_ >= 0 && ++steps_taken_ >= step_budget_) {
+                // A run that is taken on (take_on_for): out of steps.
+                break;
+            }
+
+            // Issue #1526: a march that waits for masked inputs is making
+            // progress while the inputs' residual falls. Read off the kept residual
+            // alone, a kept species at rest beside two masked ones ringing
+            // down over 400 time units was "not settling" after 2,000 steps,
+            // and came back unconverged 2.8e-7 from a steady state the same
+            // model reaches with no mask. Each residual is read against its
+            // own least: read off the larger of the two, kept species still
+            // ringing down beside inputs whose rates are rounding (1e-2, and
+            // not falling) stalled the same way. And the inputs' residual
+            // counts only at a step the kept species pass, which is where a
+            // march waits for its inputs. Until then its progress is the
+            // kept residual's, as with no mask: counted at every step, the
+            // creep of one masked species kept a march from being called
+            // stalled that had to be. ltype_calcium_discontinuous_jacobian
+            // with its first species masked marched 1,105,643 steps along
+            // its switch to a state that is not the steady one (0.0027 for
+            // 0.0131), where the stall after 2,000 is what sends the solve
+            // to difference quotients, which reach it in 603; and a network
+            // that does not settle took 106,791 steps of a max_time of 10
+            // for 2,460. At a step the kept species pass, the progress is the
+            // inputs' alone. The kept residual going on falling under tol is
+            // not progress: hawse_reduced_boolean with only its 16th species
+            // kept, which comes to rest while the species it reads never do,
+            // marched 10,024,846 steps of a max_time of 100 on a kept
+            // residual falling from 1e-9 to 7e-44, and is given up on after
+            // 1,520,862, the steps that bring that species under tol. Nor is
+            // the kept residual's least taken at such a step, where a rate
+            // that changes sign is under tol for one step and over it again
+            // at the next.
+            bool falling = false;
+            if (waits_by_step_) {
+                // The solve taken again (wait_for_moving_inputs): the kept
+                // species and the inputs together, as a march with no mask
+                // reads every species. hawse_reduced_boolean with only its
+                // 16th species kept, read at a step the kept species pass
+                // only, marched 1,520,864 steps on its kept residual before
+                // it was given up on, where the solve before it took 1.
+                const double both = resid + inputs_resid;
+                falling = both < best_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_resid = both;
+            } else if (waits_for_inputs_ && resid < tol) {
+                falling = inputs_resid < best_inputs_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_inputs_resid = inputs_resid;
+            } else {
+                falling = resid < best_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_resid = resid;
+            }
+            if (falling) {
+                stagnant = 0;
+            } else if (++stagnant >= STAGNATION_STEPS) {
+                stagnant = 0;
+                if (++reinits > MAX_REINITS && step_budget_ < 0) {
+                    stalled_ = march_stalled_ = true;
+                    // Escaped as often as it is worth escaping and still not
+                    // settling: this is the model, not the history. Stop here
+                    // rather than spend the rest of the budget confirming it.
+                    // (A run that is taken on has its steps for a budget, and
+                    // goes on: its residual is not asked to fall.)
+                    break;
+                }
+                // Keep the state and t; discard the integrator's history.
+                if (!stepper_->restart()) {
+                    integrator_failed_ = march_failed_ = true;
+                    break;
+                }
+                stepper_->stop_at(t_stop);
+                best_resid = std::numeric_limits<double>::infinity();
+                best_inputs_resid = std::numeric_limits<double>::infinity();
+            }
+        }
+
+        if (!converged) {
+            *residual_out = compute_residual(rhs_, y_data, ns_, sub_);
+            // Issue #2207: where the march ran away (ran_away_from), the state
+            // it ran to, which is not returned: the state it passed is, or
+            // else the one nearest a root it came to (below).
+            std::vector<double> ran_to;
+            if (ran_away_from(nearest))
+                ran_to.assign(y_data, y_data + ns_);
+            // Marched over a switch the state slides along (past
+            // MAX_ROOT_RESTARTS) and ended further from a steady state than
+            // where it stopped rooting: BDF with a history across the switch
+            // can run away there: an SBML slide, held at S = 0.5 by its flow
+            // from both sides, came back at S = 253 under jacobian="fd" and
+            // rtol 1e-8, a value its flow (at most 2) cannot reach. Neither is
+            // a steady state; return the state where it stopped rooting,
+            // which is where the flow holds it.
+            if (stepper_->roots_dropped() && step_budget_ < 0 &&
+                !(*residual_out <= dropped_residual_)) {
+                std::copy(dropped_at_.begin(), dropped_at_.end(), y_data);
+                *residual_out = dropped_residual_;
+                asked = false;
+                inputs_asked = false;
+                ran_to.clear();
+                if (!stepper_->put_back()) {
+                    integrator_failed_ = march_failed_ = true;
+                }
+            }
+            // A march stopped between the steps the criterion is asked at, for
+            // not settling or by the integrator, is asked where it stopped
+            // (issue #1001): BIOMD0000000252 stalled at step 5411, between the
+            // asks at 4096 and 8192, at a state within its tolerance (0.88),
+            // and came back unconverged.
+            if (by_distance_ && !asked) {
+                converged = stops_at(y_data, *residual_out);
+            }
+            // So is a march that waits for masked inputs (issue #2074), whose
+            // inputs are asked only at the 1st, 2nd, 4th, ... step at which
+            // the kept species pass and the inputs do not (inputs_steps). With
+            // the inputs at rest and a kept species coming within its
+            // tolerance between the 1,024th and 2,048th such step, a march
+            // called stalled at the 2,005th came back unconverged, X 2e-9
+            // (relative) from its steady state.
+            if (waits_for_inputs_ && !inputs_asked && *residual_out < tol) {
+                converged = ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
+            }
+            // Stopped at a state the residual test refuses, the march returns
+            // the last state it passed, asked there, where it was not, whether
+            // the step takes it (issue #1001). The step only says where to
+            // stop, and the runs decide. On a species at 2e12 f is rounding, 0
+            // at one step and 2.6e-6 at the next: Monro2008 passed at step
+            // 517, between asks, and stopped at its max_time at step 518 with
+            // a residual of 1.3e-6. Where the step cannot be had (across a
+            // jump), or is 1e52 tolerances (a species at 5e19), the march was
+            // taken on past the state the residual test stops at, which a run
+            // from it does not move, until it ran away: BIOMD0000000463 to a
+            // residual of 2e16, MODEL1102210001 to 1.5e-4. Or on until the
+            // integrator failed, and a retry on difference quotients failed the
+            // same way: glioblastoma-egfrviii-signaling passed at step 2075 and
+            // came back with a residual of NaN. A failure is still reported,
+            // so that a state the step does not take is retried on difference
+            // quotients: MODEL1712050008's retry comes to rest.
+            //
+            // With a mask, the kept species can pass where they are at rest
+            // only for now, beside a masked species they read that is still
+            // moving (issue #2042). With 0 -> M, M -> 0, M -> M + X, X -> 0
+            // and only X kept, X' = M passed in the first steps, and a state
+            // from those steps came back from max_time 1, 3 and 10,
+            // unconverged (M = 1.9e-10 to 3.4e-10), where the model is at
+            // M = 0.63 to 1 and X = 0.31 to 1.97. So the
+            // state passed is returned where the step takes it, where the
+            // march ended at a state that is no number or failed, or where the
+            // masked inputs are at rest there too (passed_inputs_rest); a
+            // march that ended where it could go on returns that state, as it
+            // does with no mask and nothing passed. With no inputs, as with no
+            // mask, this is the rule above.
+            if (by_distance_ && !converged && !passed.empty() && !(*residual_out < tol)) {
+                const bool taken = !passed_asked && stops_at(passed.data(), passed_resid);
+                // A failure of this march, as integrator_failed() reports one
+                // (a stall after root restarts is retried as a failure), or a
+                // state that is no number.
+                const bool ended_unusable = march_failed_ ||
+                                            (march_stalled_ && stepper_->roots() > 0) ||
+                                            !std::isfinite(*residual_out) || !state_finite();
+                if (taken || ended_unusable || !ran_to.empty() ||
+                    passed_inputs_rest(passed.data())) {
+                    std::copy(passed.begin(), passed.end(), y_data);
+                    *residual_out = passed_resid;
+                    converged = taken;
+                    if (!ran_to.empty()) {
+                        departed_ = departure(passed.data(), ran_to.data());
+                        ran_to.clear();
+                    }
+                    if (!stepper_->put_back()) {
+                        integrator_failed_ = march_failed_ = true;
+                    }
+                }
+            }
+            // Issue #2207: a march that ran away with nothing passed returns
+            // the state nearest a root it came to, and not the one it ran to,
+            // which is no steady state: a concentration is far below zero
+            // there, at a residual far above any the march had read.
+            // BIOMD0000000463's march came to within 4e-9 to 6e-9 of its root
+            // near t = 960 to 1200 and, a species stepped below zero beside
+            // one it reacts with, ran on in four time units to a residual of
+            // 4.6e17 with a species at -8.5e5; compiled with KLU, it passed
+            // once, at 6.7e-10, and ran to -5.4. Whether a march passes the
+            // residual test before it runs away is in the last digits: the
+            // compiled and interpreted right-hand sides differ there by an ulp
+            // of their terms. Either way the move it ran from the state it
+            // returns is kept (departed()): the march is a run from that state
+            // that left it.
+            if (!ran_to.empty() && !converged) {
+                std::copy(nearest.y.begin(), nearest.y.end(), y_data);
+                *residual_out = nearest.resid;
+                departed_ = departure(nearest.y.data(), ran_to.data());
+                if (!stepper_->put_back()) {
+                    integrator_failed_ = march_failed_ = true;
+                }
+            }
+        }
+        return converged;
+    }
+
+    // Issue #2207: the largest move of a measured species from the march's
+    // last ran-away-from state to where it ran, over its tolerance at that
+    // state (the run test's measure, ss_continued_run_once); 0 where the march
+    // did not run away.
+    double departed() const { return departed_; }
+
+    // Snapshot the march so far as a solver result. Step / RHS-eval counts are
+    // cumulative over every march on this session, which is what a caller that
+    // laddered through several rungs wants to see.
+    SteadyStateResult make_result(bool converged, double residual) {
+        SteadyStateResult result;
+        result.method_used = "integration";
+        result.species_names = model_.species_names();
+        result.concentrations.assign(y_, y_ + ns_);
+        result.converged = converged;
+        result.residual = residual;
+        result.n_residual_species = static_cast<int>(sub_.included.size());
+        result.excluded_species = sub_.excluded;
+
+        result.n_steps = static_cast<int>(stepper_->steps());
+        result.n_rhs_evals = static_cast<int>(stepper_->rhs_evals());
+        result.n_state_switch_roots = stepper_->roots();
+        result.state_switch_roots_dropped = stepper_->roots_dropped();
+        return result;
+    }
+
+    // Did CVODE give up on a march (any negative flag), as opposed to running
+    // out of this march's time budget? Sticky across the ladder's rungs.
+    //
+    // A march that rooted a crossing (issue #904) and then stopped settling
+    // counts as one. l-type-calcium-channel-dynamics' `if((-70+V)<-20, ...)`
+    // failed the error test at hmin with the closed-form Jacobian, which is
+    // what calls that Jacobian off for a difference quotient (GH #176, issue
+    // #127). Restarted on the crossing, the same march no longer fails there;
+    // it is captured after it, and without this it returned unconverged
+    // where the retry converges.
+    bool integrator_failed() const {
+        return integrator_failed_ || (stalled_ && stepper_->roots() > 0);
+    }
+
+    // The time this session's marches have reached.
+    double time() const { return stepper_->time(); }
+
+    // Let a step fail its error test this many times before the integrator
+    // gives up (CVODE allows 7). A march from a state moved off a steady state
+    // has to bring its first step down to the time of the fastest mode, 5e-15
+    // for a rate of 1e14, and each failure brings it down by a factor of five
+    // at most.
+    void allow_error_test_failures(int n) { stepper_->allow_error_test_failures(n); }
+
+    // Retry a NaN f and Jacobian at the clamped state, as the time course does
+    // (GH #135), for the run test (issue #1357; ss_eval_rhs).
+    void clamp_nonfinite_as_the_time_course() { stepper_->clamp_nonfinite(); }
+
+    // Make the marches of this session a run that is taken on: `steps` steps
+    // in all, and no stopping because the residual has ceased to fall, which
+    // at a steady state it has. A march of a solve stops there, having no
+    // steady state to find; this one is asked whether it gets to its time.
+    void take_on_for(long steps) { step_budget_ = steps; }
+    // Stop the march by the caller's criterion (ss_accepts) and not by the
+    // residual alone (issue #1001). The Newton step costs a factorization, so
+    // it is asked at the first, second, fourth, eighth... step of the march,
+    // and where it stops.
+    void accept_by_distance() { by_distance_ = opts_.criterion_by_distance; }
+
+    // Whether the march may stop at y where the criterion is asked
+    // (accept_by_distance): the criterion's own test, and the masked inputs
+    // such a stop waits for at rest (issue #1526).
+    bool stops_at(const double *y, double resid) {
+        return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
+               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol) &&
+               ss_waited_inputs_let_a_stop(model_, rhs_, opts_, sub_, y);
+    }
+
+    // Whether the masked species the kept ones read (the inputs, issue #1526)
+    // are at rest at a state the kept species passed, for the state a march
+    // that stops unconverged returns (issue #2042), by the measure a root or
+    // a start is held to (ss_inputs_within_tolerance): the Newton step moves
+    // no input or kept species by more than its tolerance, which tol in the
+    // model's units cannot say, or where the step cannot be had, every rate
+    // is rounding. True with no inputs. Asked once, where the march stops.
+    // Where it is false the march returns the state it stopped at, which is
+    // where the dynamics went.
+    bool passed_inputs_rest(const double *y) {
+        return ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y);
+    }
+
+    // Whether such a run used up its steps.
+    bool out_of_steps() const { return step_budget_ >= 0 && steps_taken_ >= step_budget_; }
+
+    // Issue #2207: the state nearest a root a march came to, its residual, and
+    // the largest residuals the march read up to it and after it. Taken again
+    // each time the residual halves, so that it is copied tens of times a
+    // march and not at every step, and its residual is within twice the
+    // least.
+    struct Nearest {
+        std::vector<double> y;
+        double resid = std::numeric_limits<double>::infinity();
+        double peak_before = 0.0;
+        double peak_after = 0.0;
+        // Whether it is still the state the solve started from (the first
+        // march's start; a rung of the ladder starts where the last one ended).
+        bool at_start = false;
+    };
+
+    // How many times its least residual a march's residual has to rise to,
+    // after it, to have run away (ran_away_from). A run-away grows its
+    // residual by orders of magnitude, in a few units of time: from 4e-9 to
+    // 4.6e17 in BIOMD0000000463. A species drained at a steady rate past zero
+    // keeps it (BIOMD0000000231: 0.0098 to 0.016 over 1e6, NADH to -9.3e4),
+    // which is where the model takes it.
+    static constexpr double kRunAwayGrowth = 1e6;
+
+    // Issue #2207: whether a solve's march that ended at y_, unconverged, ran
+    // away from the state nearest a root it came to, a state past the solve's
+    // start (at under half its residual): to a finite state, its
+    // residual after that state above every residual before it and
+    // kRunAwayGrowth times its own (or tol's, where its own is less), with a
+    // measured species that is a concentration (nonneg_clamp_mask_of: not
+    // $-fixed, not set by a rule, not declared negative by its initial
+    // value) further below zero than its tolerance and kRunAwayGrowth times
+    // further than it was from zero at that state. That is the march's error,
+    // grown from zero: two species that react with each other, both below
+    // zero, react at a positive rate and are drained on. A species the model
+    // takes below zero from where it was is not: a quantity drained from 1 to
+    // its rest at -2 past an unstable root the march starts at, or one a mask
+    // leaves out, drained below zero by a species the kept one reads. Nor does
+    // a march that came nearest a root at its start: a species at 0 there, at
+    // its rest until an unstable start's variable grows, and then taken to -3.
+    bool ran_away_from(const Nearest &nearest) const {
+        if (step_budget_ >= 0 || nearest.y.empty() || nearest.at_start || !state_finite() ||
+            !(nearest.peak_after > nearest.peak_before) ||
+            !(nearest.peak_after > kRunAwayGrowth * std::max(nearest.resid, opts_.tol)))
+            return false;
+        const double *y = y_;
+        const double largest = ss_largest_species(model_, opts_, nearest.y.data());
+        const std::vector<char> mask = nonneg_clamp_mask_of(model_);
+        for (int i : sub_.included) {
+            const auto ui = static_cast<size_t>(i);
+            const double below = -y[i];
+            if (mask[ui] && below > ss_scaled_tolerance(opts_, i, 0.0, largest) &&
+                below >= kRunAwayGrowth * std::abs(nearest.y[ui]))
+                return true;
+        }
+        return false;
+    }
+
+    // The largest move of a measured species from `from` to `to`, over its
+    // tolerance at `from`, as the run test measures one; +inf where a move is
+    // not a number.
+    double departure(const double *from, const double *to) const {
+        const double largest = ss_largest_species(model_, opts_, from);
+        double most = 0.0;
+        for (int i : sub_.included) {
+            if (model_.species()[i].fixed)
+                continue;
+            const double d = std::abs(to[i] - from[i]);
+            if (!std::isfinite(d))
+                return std::numeric_limits<double>::infinity();
+            if (d > 0.0)
+                most = std::max(most, d / ss_scaled_tolerance(opts_, i, from[i], largest));
+        }
+        return most;
+    }
+
+    // Whether every species is a number where the march stopped. One that
+    // overflowed is not on its way to zero, where restart_at_zero puts it.
+    bool state_finite() const {
+        for (int i = 0; i < ns_; ++i) {
+            if (!std::isfinite(y_[i]))
+                return false;
+        }
+        return true;
+    }
+
+    // Start again where a march the integrator gave up on stopped, with every
+    // species that `was` not below zero and is now put at zero. A species on
+    // its way to zero is stepped below it, and a rate that has no value there
+    // (a Hill exponent of 2.5) ends the march; at zero it has one. False if
+    // the integrator cannot be started again.
+    bool restart_at_zero(const std::vector<double> &was) {
+        for (int i = 0; i < ns_; ++i) {
+            if (was[static_cast<size_t>(i)] >= 0.0 && !(y_[i] >= 0.0)) {
+                y_[i] = 0.0;
+            }
+        }
+        if (!stepper_->put_back()) {
+            return false;
+        }
+        integrator_failed_ = false;
+        stalled_ = false;
+        return true;
+    }
+
+  private:
     NetworkModel &model_;
     SteadyStateRhs &rhs_;
     const SteadyStateOptions &opts_;
@@ -2422,34 +2505,17 @@ class SteadyStateMarcher {
     bool by_distance_ = false;
     long distance_steps_ = 0;
     long distance_check_at_ = 1;
-    SteadyStateUserData ud_;
     int ns_;
-    // Declared in construction order; the guards tear down in reverse, so the
-    // SUNContext outlives everything created from it.
-    SunContextGuard ctx_;
-    NVectorGuard y_;
-    CvodeMemGuard cvode_mem_;
-    SUNMatrixGuard A_;
-    SUNLinSolGuard LS_;
-    sunrealtype t_ = 0.0;
+    const std::unique_ptr<SteadyStepper> stepper_;
+    double *const y_; // the stepper's state
     bool integrator_failed_ = false;
     // Whether the current march failed or stalled, where integrator_failed_
     // and stalled_ keep those of an earlier march on the same marcher (a
     // burst).
     bool march_failed_ = false;
     bool march_stalled_ = false;
-    // Work done before each stagnation escape (issue #235); CVodeReInit resets
-    // CVODE's counters, and these carry the total across the resets.
-    long int steps_before_reinit_ = 0;
-    long int rhs_evals_before_reinit_ = 0;
     long step_budget_ = -1; // of a run that is taken on; none for a solve
     long steps_taken_ = 0;
-    // The discontinuity triggers and residuals the march roots (issue #904),
-    // which ud_ points at, and the crossings it restarted on.
-    std::vector<int> discontinuity_roots_;
-    std::vector<int> state_switch_roots_;
-    int root_restarts_ = 0;
-    bool roots_dropped_ = false;
     // The state, and its residual, where the march stopped rooting.
     std::vector<double> dropped_at_;
     double dropped_residual_ = 0.0;

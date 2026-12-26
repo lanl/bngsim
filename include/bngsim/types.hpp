@@ -1321,6 +1321,8 @@ struct SensitivityOptions {
     std::vector<EventTimeSens> event_times;
 };
 
+class SteadyMarchEngine; // src/steady_march.hpp
+
 // --- Steady-state options -----------------------------------------------------
 //
 // Steady-state solver. Default method "integration" runs CVODE with early
@@ -1519,6 +1521,12 @@ struct SteadyStateOptions {
     // not stepped over (issue #904): a rate on while 0.5 < S < 0.505 left Y at
     // 0 for 0.199, with converged=True. Empty roots nothing, as before.
     std::vector<std::string> state_switch_conditions;
+
+    // The held engine (src/steady_march.hpp), which marches a held copy with
+    // switches and says on which branches its right-hand side is read (issue
+    // #2058). CvodeSimulator::steady_state_held sets it for one solve; null
+    // everywhere else, and the solve is then today's.
+    SteadyMarchEngine *march_engine = nullptr;
 };
 
 // --- Steady-state result ------------------------------------------------------
