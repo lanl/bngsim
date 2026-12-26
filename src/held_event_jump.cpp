@@ -14,6 +14,23 @@
 
 namespace bngsim::held {
 
+namespace {
+
+// Whether some column moves the value that row `r` of `fire` writes: by its own parameter, or
+// through a species it moves, `species_moves`, that the value reads.
+bool carries(const crossing::Fire &fire, std::size_t r, const std::vector<char> &species_moves) {
+    const std::size_t n = species_moves.size();
+    for (std::size_t i = 0; i < n; ++i)
+        if (species_moves[i] != 0 && fire.h_x[r * n + i] != 0.0) // NaN is one
+            return true;
+    const std::size_t nc = fire.rows.empty() ? 0 : fire.h_p.size() / fire.rows.size();
+    return std::any_of(fire.h_p.begin() + static_cast<std::ptrdiff_t>(r * nc),
+                       fire.h_p.begin() + static_cast<std::ptrdiff_t>((r + 1) * nc),
+                       [](double v) { return v != 0.0; });
+}
+
+} // namespace
+
 std::vector<crossing::Fire> differentiate(ColumnsHost &cols, double t,
                                           const std::vector<HeldEventFireInfo> &records,
                                           std::vector<char> species_moves, bool any_tau_moves,
@@ -26,9 +43,13 @@ std::vector<crossing::Fire> differentiate(ColumnsHost &cols, double t,
         cols.build_event_fire_jacobian(t, records[fi], assigned_before, species_moves,
                                        any_tau_moves, fires[fi]);
         fires[fi].place = fi;
-        for (const std::size_t row : fires[fi].rows) {
+        const std::vector<char> read = species_moves;
+        for (std::size_t r = 0; r < fires[fi].rows.size(); ++r) {
+            const std::size_t row = fires[fi].rows[r];
             assigned_before[row] = 1;
-            species_moves[row] = 1;
+            // Never taken off: a later fire may read the value as it was before them all.
+            if (any_tau_moves || carries(fires[fi], r, read))
+                species_moves[row] = 1;
         }
     }
     return fires;

@@ -747,7 +747,7 @@ class RestOnSurface {
         std::vector<double> own_off;
         std::vector<double> far_off;
         if (step != 0.0) {
-            const std::vector<double> x_on = moved_by(-step);
+            const std::vector<double> x_on = moved_onto(norm2);
             own_on = flow(x_on.data(), false);
             far_on = flow(x_on.data(), true);
             if (!held::all_finite(own_on) || !held::all_finite(far_on)) {
@@ -772,6 +772,21 @@ class RestOnSurface {
                 largest = {static_cast<int>(i), size};
         }
         return largest;
+    }
+
+    // The state moved onto the surface. One step along a gradient read by differences leaves a
+    // thousandth of the way, and there a bend `v*(p - 1/2)` of a large `v` looks like a jump.
+    std::vector<double> moved_onto(double norm2) const {
+        double way = -g_ / norm2;
+        std::vector<double> x = moved_by(way);
+        for (int again = 0; again < 3; ++again) {
+            const double g = held_eval_root(model_, roots_, r_, t_, x.data());
+            if (!(std::fabs(g) < std::fabs(g_)) || g == 0.0) // NaN is not
+                break;
+            way -= g / norm2;
+            x = moved_by(way);
+        }
+        return x;
     }
 
     std::vector<double> moved_by(double step) const {

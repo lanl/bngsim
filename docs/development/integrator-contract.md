@@ -434,6 +434,18 @@ there, and the run owes the refusal of that column (D12). At the edge of a slide
 the run may refuse it (the crossing record says when). At a bend the column
 exists, grazing or not.
 
+Which crossings bend is read off the expression, and an expression can bend
+without showing it: `if(v > 0, k*v, 0)`. That matters only where a jump would be
+refused, for want of a `τ`. There, and nowhere else, the flows of the two sides
+are compared on the surface, at two of its points (#2059). Where they are the
+same it is a bend. One case is refused still: a state that comes to rest on the
+surface to within rounding stays with the branches set there, and in
+`if(v > 0, k*v, 0) - if(v < 0, -k*v, 0)` both are off at `v = 0`, so that a
+column that goes on moving on either side would stop.
+
+Which of two bends is crossed first changes no column, so a column that moves
+them apart is not refused (D15).
+
 A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
 or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
 any other, that of the step or corner that turned it, though its own gradient at

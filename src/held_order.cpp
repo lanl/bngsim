@@ -95,14 +95,19 @@ bool share_a_slot(const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b
                        [&](const HeldFlip &fl) { return slots.count(fl.slot) > 0; });
 }
 
-// Whether column `j` moves a flip of `a` and one of `b` apart, jumps and bends alike.
+// Whether flip `fl` is a bend that column `j` moves: it has `moves` alone. The flows are the
+// same on both of its sides (G5).
+bool bends(const HeldFlip &fl, int j) { return tau_of(fl, j) == 0.0 && moves_of(fl, j) != 0.0; }
+
+// Whether column `j` moves a jump of `a` and one of `b` apart. A bend changes neither the flows nor
+// how fast the state meets another surface, so that the column is the same whichever comes first.
 bool moves_apart(const std::vector<HeldFlip> &a, const std::vector<HeldFlip> &b, int j) {
     for (const HeldFlip &fa : a) {
-        if (!fa.in_rhs)
+        if (!fa.in_rhs || bends(fa, j))
             continue;
-        const double rate = rate_of(fa, j);
+        const double tau = tau_of(fa, j);
         for (const HeldFlip &fb : b)
-            if (fb.in_rhs && !taus_agree(rate, rate_of(fb, j)))
+            if (fb.in_rhs && !bends(fb, j) && !taus_agree(tau, tau_of(fb, j)))
                 return true;
     }
     return false;

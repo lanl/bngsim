@@ -909,7 +909,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      flips (including second-order parked exits such as `parked_zero_window`
      and `mod_state` inner switches) in one batch with `τ = −(g_p + g_x·s⁻)/ġ⁻`.
      Continuous bends keep `s⁺ = s⁻`; grazing and cubic-touch jumps refuse only
-     moving columns (`sens.refused_for_parameters`); starts on a jumping
+     moving columns (`sens.refused_for_parameters`), unless the flows of the two
+     sides turn out to be the same there (`ColumnsBatch::flows_meet_on`, G5); starts on a jumping
      surface (G9/D13) refuse off-surface and kind-border columns.
    - **Coupled SCC ties & D15 near-ties**: two coupled surfaces in one SCC
      whose `τ` values differ in column `j` refuse column `j` (`at_a_tie`); a
@@ -1130,6 +1131,12 @@ is no crossing. So a change of sign is not taken for one where the residual has 
 within `kHeldOnToRounding` of zero, a few roundings of the terms it is the difference
 of, over the whole step (`HeldStepScreen::stood_on`). This holds for plain runs as for
 a march.
+
+Whether both sides give the same rate is read with the state moved onto the surface
+(`RestOnSurface::largest_jump`). It is moved until the residual stops shrinking: a
+gradient taken by differences leaves a thousandth of the way after one step, and there a
+large `v` still makes `v*(p - 1/2)` look like a jump. A state that settles beside the
+surface keeps the branch of its own side, and so do its columns (#2059).
 
 ## The integrator interface
 

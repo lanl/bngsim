@@ -256,6 +256,19 @@ class Powers {
 
     bool grows(std::size_t k) const { return grows_[k] != 0; }
 
+    // Whether those that grow do so slightly enough for the integrator to resolve, as
+    // w^p·log(w) for a small p > 0, which turns back only far closer than any read: what is
+    // left of them inside the nearest read is a millionth or less of what the window has.
+    bool slight() const {
+        const Read &first = reads_.front();
+        const Read &last = reads_.back();
+        for (std::size_t k = 0; k < on.size(); ++k)
+            if (grows_[k] &&
+                !(std::fabs(last.fs[k]) * last.w <= 0x1p-20 * std::fabs(first.fs[k]) * first.w))
+                return false;
+        return true;
+    }
+
     // How many reads a power can be taken at.
     std::size_t size() const { return reads_.size() < 4 ? 0 : reads_.size() - 3; }
 
@@ -641,14 +654,16 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     static constexpr double kAgree = 1e-4;
     static constexpr double kAgreeTolerances = 1e4;
     const double agree = std::min(kAgree, kAgreeTolerances * integ.relative_tolerance());
+    const bool opens = open_window(integ, t, x, f, s, powers, agree, opening);
+    if (!opens && all_finite(fs) && powers.slight())
+        return true;
     // The refusal of a run that cannot leave this start is of the surface, where the
     // entries that grow are infinite.
     std::vector<double> on_it = fs;
     for (std::size_t k = 0; k < fs.size(); ++k)
         if (powers.grows(k))
             on_it[k] = std::copysign(std::numeric_limits<double>::infinity(), fs[k]);
-    if (!open_window(integ, t, x, f, s, powers, agree, opening) ||
-        !integ.set_columns_opening(t, x, opening, refused(host, t, x, f, on_it))) {
+    if (!opens || !integ.set_columns_opening(t, x, opening, refused(host, t, x, f, on_it))) {
         fs = std::move(on_it);
         return false;
     }
@@ -695,6 +710,27 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
         fs = std::move(start);
 }
 
+double move_onto_surface(Host &host, int surface, double t, const std::vector<int> &sp,
+                         const std::vector<double> &gx, std::vector<double> &x, double &moved) {
+    double norm2 = 0.0;
+    for (const double v : gx)
+        norm2 += v * v;
+    if (sp.empty() || !(norm2 > 0.0) || !std::isfinite(norm2))
+        return std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> from = x;
+    double g = host.eval_root(surface, t, x.data());
+    for (int step = 0; step < 2 && g != 0.0 && std::isfinite(g); ++step) {
+        for (std::size_t k = 0; k < sp.size(); ++k)
+            x[static_cast<std::size_t>(sp[k])] -= g * gx[k] / norm2;
+        g = host.eval_root(surface, t, x.data());
+    }
+    moved = 0.0;
+    for (const int i : sp)
+        moved = std::max(
+            moved, std::fabs(x[static_cast<std::size_t>(i)] - from[static_cast<std::size_t>(i)]));
+    return g;
+}
+
 void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &plan, double t,
                                  const double *x, const double *s,
                                  const std::vector<SettledSurface> &surfaces) {
@@ -712,27 +748,13 @@ void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &
         std::vector<double> gx;
         double gt = 0.0;
         host.eval_root_grad(ss.surface, t, x, sp, gx, gt);
-        double norm2 = 0.0;
-        for (const double v : gx)
-            norm2 += v * v;
-        if (sp.empty() || !(norm2 > 0.0) || !std::isfinite(norm2))
-            continue;
         std::vector<double> xs(x, x + n);
-        double g = host.eval_root(ss.surface, t, x);
-        for (int step = 0; step < 2 && g != 0.0 && std::isfinite(g); ++step) {
-            for (std::size_t k = 0; k < sp.size(); ++k)
-                xs[static_cast<std::size_t>(sp[k])] -= g * gx[k] / norm2;
-            g = host.eval_root(ss.surface, t, xs.data());
-        }
-        if (g != 0.0)
+        double moved = 0.0;
+        if (move_onto_surface(host, ss.surface, t, sp, gx, xs, moved) != 0.0)
             continue;
         double scale = 1.0;
-        double moved = 0.0;
-        for (const int i : sp) {
-            const auto u = static_cast<std::size_t>(i);
+        for (const int i : sp)
             scale = std::max(scale, std::fabs(x[i]));
-            moved = std::max(moved, std::fabs(xs[u] - x[i]));
-        }
         if (!(moved < std::ldexp(scale, -20)))
             continue;
         std::vector<double> f_on(un);

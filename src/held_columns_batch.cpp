@@ -2,11 +2,15 @@
 // its events add is in held_event_columns.cpp.
 
 #include "held_columns_batch.hpp"
+#include "held_roots.hpp"
+#include "held_surfaces.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -98,11 +102,9 @@ void ColumnsBatch::find_crossing_speeds() {
                 sigma_t = std::max(sigma_t, speed.sigma_t);
         }
         // A column that moves a graze of a jump is refused though the state turns back off the
-        // surface without flipping (`graze_exact`).
-        if (speed.has_rhs_jump && speed.grazing)
-            for (int j = 0; j < nc; ++j)
-                if (!std::isfinite(speed.tau[static_cast<std::size_t>(j)]))
-                    add_unique(no_tau, j);
+        // surface without flipping (`graze_exact`). Of one it crosses, list_flips() decides.
+        if (speed.has_rhs_jump && h.grazing_near_miss && !flows_meet_on(h.surface))
+            add_no_tau(speed);
         crossings.emplace(h.surface, std::move(speed));
     }
 }
@@ -215,15 +217,164 @@ std::vector<double> ColumnsBatch::tau_of_root_flip(const HeldFlip &fl, int surfa
     return tau;
 }
 
+bool ColumnsBatch::flows_meet_on(int surface) {
+    const HeldRoot &root_here = plan.roots[static_cast<std::size_t>(surface)];
+    if (root_here.surface_kind != HeldSurfaceKind::Zero)
+        return false;
+    // Its slots below the surface, above it, and as they are.
+    std::vector<HeldFlip> below;
+    std::vector<HeldFlip> above;
+    std::vector<HeldFlip> now;
+    for (std::size_t k = 0; k < root_here.slots.size(); ++k) {
+        const HeldRootSlot &sl = root_here.slots[k];
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const double scale =
+            host.eval_roundn_scale(surface, static_cast<int>(k), at.t, at.x.data());
+        below.push_back({sl.slot, slot_value_at(sl, -tiny, scale), sl.in_rhs, {}, {}});
+        above.push_back({sl.slot, slot_value_at(sl, tiny, scale), sl.in_rhs, {}, {}});
+        now.push_back({sl.slot, host.branch(sl.slot), sl.in_rhs, {}, {}});
+    }
+    const std::vector<double> stands(integ.state(), integ.state() + n);
+    std::vector<int> sp;
+    std::vector<double> gx;
+    double gt = 0.0;
+    const auto un = static_cast<std::size_t>(n);
+    struct Flow {
+        std::vector<double> f;
+        std::vector<double> scale;
+        std::vector<std::size_t> terms;
+    };
+    const auto flow_on = [&](const std::vector<HeldFlip> &flips, const std::vector<double> &x) {
+        set_slots(flips, x);
+        Flow out{std::vector<double>(un), std::vector<double>(un), std::vector<std::size_t>(un)};
+        integ.flows_with_scale(at.t, x.data(), out.f.data(), out.scale.data(), out.terms.data());
+        return out;
+    };
+    // How far the flows below are from those above, at `x`.
+    const auto apart_at = [&](const std::vector<double> &x) {
+        const Flow a = flow_on(below, x);
+        const Flow b = flow_on(above, x);
+        set_slots(now, stands);
+        std::vector<crossing::Sum> out(un);
+        for (std::size_t i = 0; i < un; ++i)
+            out[i] = {a.f[i] - b.f[i], a.scale[i] + b.scale[i], a.terms[i] + b.terms[i]};
+        return out;
+    };
+    // At the point of the surface next to `x`. Where no double lands on it, the flows of a bend are
+    // apart by what is left to go, `off`, at the rate they come apart in a step off it.
+    const auto meet_by = [&](std::vector<double> x) {
+        host.eval_root_grad(surface, at.t, x.data(), sp, gx, gt);
+        double moved = 0.0;
+        const double off = move_onto_surface(host, surface, at.t, sp, gx, x, moved);
+        if (!(std::fabs(off) <= cols.root_tol_g(surface, x.data(), sp, gx)))
+            return false;
+        const std::vector<crossing::Sum> apart = apart_at(x);
+        std::vector<double> left(un, 0.0);
+        if (off != 0.0) {
+            for (std::size_t k = 0; k < sp.size(); ++k)
+                x[static_cast<std::size_t>(sp[k])] *= 1.0 + std::copysign(0x1p-20, gx[k]);
+            const double way = host.eval_root(surface, at.t, x.data()) - off;
+            const std::vector<crossing::Sum> further = apart_at(x);
+            for (std::size_t i = 0; way != 0.0 && i < un; ++i)
+                left[i] = 2.0 * std::fabs((further[i].value - apart[i].value) / way * off);
+        }
+        for (std::size_t i = 0; i < un; ++i) // NaN is not
+            if (!(std::fabs(apart[i].value) <= crossing::rounding_bound(apart[i]) + left[i]))
+                return false;
+        return true;
+    };
+    // They may be the same at the one point because a species they jump by happens to be 0 there,
+    // so another is read, with every species moved by a part of its own: by less for those the
+    // surface reads, for the way back onto it.
+    if (!meet_by(stands))
+        return false;
+    std::vector<double> elsewhere = stands;
+    double largest = 0.0;
+    for (const double v : stands)
+        largest = std::max(largest, std::fabs(v));
+    for (std::size_t i = 0; i < un; ++i) {
+        const int size = contains(sp, static_cast<int>(i)) ? -21 : -11;
+        const double part = std::ldexp(1.0 + static_cast<double>(i % 7) / 7.0, size);
+        elsewhere[i] += part * (stands[i] != 0.0 ? stands[i] : largest);
+    }
+    if (!meet_by(elsewhere))
+        return false;
+    // A state that passes, however slowly, is on the surface for no time, and one that settles
+    // beside it goes on with the branch of its own side.
+    host.eval_root_grad(surface, at.t, stands.data(), sp, gx, gt);
+    const bool rests = gt == 0.0 &&
+                       std::fabs(host.eval_root(surface, at.t, stands.data())) <=
+                           held_rounding_g(stands.data(), sp, gx, 0.0) &&
+                       std::all_of(sp.begin(), sp.end(), [&](int i) {
+                           const auto k = static_cast<std::size_t>(i);
+                           return std::fabs(at.f[k]) <=
+                                  crossing::rounding_bound({at.f[k], at.f_scale[k], at.f_terms[k]});
+                       });
+    return !rests || columns_meet(stands, below, above, now);
+}
+
+bool ColumnsBatch::columns_meet(const std::vector<double> &x, const std::vector<HeldFlip> &below,
+                                const std::vector<HeldFlip> &above,
+                                const std::vector<HeldFlip> &now) {
+    const auto un = static_cast<std::size_t>(n);
+    const auto rates_on = [&](const std::vector<HeldFlip> &flips) {
+        set_slots(flips, x);
+        std::vector<double> f(un);
+        std::vector<double> fs(at.s.size());
+        if (!integ.flows(at.t, x.data(), f.data(), at.s.data(), fs.data()))
+            fs.clear();
+        return fs;
+    };
+    const std::vector<double> a = rates_on(below);
+    const std::vector<double> b = rates_on(above);
+    const std::vector<double> c = rates_on(now); // and leaves them set
+    if (a.empty() || b.empty() || c.empty())
+        return false;
+    // Their rounding is that of a column turned over as fast as the state is.
+    double turnover = 0.0;
+    double largest = 0.0;
+    for (std::size_t i = 0; i < un; ++i) {
+        turnover = std::max(turnover, at.f_scale[i]);
+        largest = std::max(largest, std::fabs(x[i]));
+    }
+    for (std::size_t j = 0; j < static_cast<std::size_t>(nc); ++j) {
+        double column = 0.0;
+        for (std::size_t i = 0; i < un; ++i)
+            column = std::max(column, std::fabs(at.s[j * un + i]));
+        const double noise = largest > 0.0 ? 1e-9 * turnover * column / largest : 0.0;
+        for (std::size_t k = j * un; k < (j + 1) * un; ++k) {
+            const auto [low, high] = std::minmax({a[k], b[k], c[k]});
+            if (!(high - low <= noise + 1e-6 * std::max(std::fabs(low), std::fabs(high))))
+                return false;
+        }
+    }
+    return true;
+}
+
+void ColumnsBatch::add_no_tau(const RootTauInfo &speed) {
+    for (int j = 0; j < nc; ++j)
+        if (!std::isfinite(speed.tau[static_cast<std::size_t>(j)]))
+            add_unique(no_tau, j);
+}
+
 void ColumnsBatch::list_flips() {
-    for (const auto &[surface, speed] : crossings)
-        if (!speed.grazing_near_miss)
-            root.surfaces.push_back(surface);
+    std::set<int> meet; // the surfaces with no τ in some column, that turn out to need none
+    for (const auto &[surface, speed] : crossings) {
+        if (speed.grazing_near_miss)
+            continue;
+        root.surfaces.push_back(surface);
+        if (!speed.has_rhs_jump || !speed.grazing)
+            continue;
+        if (flows_meet_on(surface))
+            meet.insert(surface);
+        else
+            add_no_tau(speed);
+    }
     for (std::size_t k = 0; k < settled.changed_flips.size(); ++k) {
         HeldFlip fl = settled.changed_flips[k];
         const int surface = settled.changed_surface[k];
         if (fl.in_rhs) {
-            const bool jumps = is_jump(surface, fl.slot);
+            const bool jumps = meet.count(surface) == 0 && is_jump(surface, fl.slot);
             fl.moves = tau_of_root_flip(fl, surface, jumps);
             if (jumps) // a bend leaves the columns as they are (G5)
                 fl.tau = fl.moves;
