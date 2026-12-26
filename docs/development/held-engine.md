@@ -747,8 +747,8 @@ row, an event, another crossing or the run's end) are moved from the line to the
 power (`HeldRestartLimit::read_column`). A column in a frame needs no window and
 gets none. Where no window's two results agree, the run is refused by name, as on
 the surface; so is one where two powers of different exponents open at one
-crossing. At p of about 0.2 and less the columns are good to about 2e-6 of
-themselves, however tight `rtol` is. Where the state's own right-hand side is
+crossing. At p of about 0.2 and less the columns can stay 1e-6 to 2e-5 of
+themselves off, however tight `rtol` is. Where the state's own right-hand side is
 infinite at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
