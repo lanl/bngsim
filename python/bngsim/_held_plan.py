@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from . import _bngsim_core as _core
+from ._crossing_schedule import _STOP_BUDGET
 from ._exceptions import NotSupportedError, SensitivityRefusedForParametersError
 
 #: How many pieces of a slot's run the plan works out between two looks at the
@@ -38,7 +39,22 @@ def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
     return NotSupportedError(message, code=code, details=details or None)
 
 
-def _refuse_over_budget(ev, t_start: float, t_end: float) -> None:
+class Stops(NamedTuple):
+    """How many crossings of one switch a plan has, and what to ask for where there are more."""
+
+    most: int
+    shorter: str
+
+
+#: Of a run.
+OF_A_RUN = Stops(_STOP_BUDGET, "Run a shorter span")
+#: Of a march of steady_state(), which plans each one to twice ``max_time`` though it ends where
+#: the state comes to rest: this many take under a second. A march takes no crossing of a switch
+#: of the time that only an output reads (``HeldEngine._outputs_of_time``).
+OF_A_MARCH = Stops(100_000, "Give steady_state() a smaller max_time")
+
+
+def _refuse_over_budget(ev, t_start: float, t_end: float, stops: Stops) -> None:
     """Refuses a plan whose schedule ``ev`` on ``(t_start, t_end]`` has too many stops."""
     if not ev.over_budget:
         return
@@ -47,7 +63,7 @@ def _refuse_over_budget(ev, t_start: float, t_end: float) -> None:
         "held.not_supported",
         f"switches='held' would stop at about {ob.estimated_count} crossings of switch "
         f"{ob.switch_id} (in {ob.owner!r}) over ({t_start!r}, {t_end!r}], past the "
-        f"run's budget of stops. Run a shorter span, or leave switches out.",
+        f"run's budget of stops. {stops.shorter}, or leave switches out.",
         switch=ob.switch_id,
         owner=ob.owner,
     )
@@ -407,6 +423,8 @@ class Planner:
         self._line_times: np.ndarray | None = None
         #: The τ of a slot's crossing on the start itself.
         self.start_taus: dict[int, list[float]] = {}
+        #: The slots it takes no crossing of.
+        self.left_out = eng._outputs_of_time if eng._stops is OF_A_MARCH else frozenset()
 
     def plan(self):
         """The plan: a :class:`bngsim._bngsim_core.HeldPlan`."""
@@ -424,7 +442,7 @@ class Planner:
             return out
         ev = self._evaluate(self.t_start, self.t_end, focus.switch_ids if focus else None)
         self.check()
-        _refuse_over_budget(ev, self.t_start, self.t_end)
+        _refuse_over_budget(ev, self.t_start, self.t_end, eng._stops)
         out.stops = [float(t) for t in ev.pulses]
         if not turns:
             return out
@@ -448,6 +466,9 @@ class Planner:
     def _evaluate(self, t_from, t_to, switch_ids=None, *, columns=None, triggers=True):
         """The crossings on ``(t_from, t_to]``, with their derivatives in ``columns``, by default
         the run's."""
+        if self.left_out and switch_ids is None:
+            out = {self.eng.slots[k].switch for k in self.left_out}
+            switch_ids = frozenset(s.id for s in self.eng.held.table if s.id not in out)
         return self.eng.schedule.evaluate(
             self.eng.held._live,
             t_from,
@@ -458,6 +479,7 @@ class Planner:
             include_non_rhs=True,
             include_triggers=triggers and self.n_events > 0,
             include_touches=True,
+            stop_budget=self.eng._stops.most,
             switch_ids=switch_ids,
         )
 
@@ -474,7 +496,7 @@ class Planner:
             if not ev.over_budget:
                 return ev.crossings, far
             if far == last:
-                _refuse_over_budget(ev, t, far)
+                _refuse_over_budget(ev, t, far, self.eng._stops)
             span /= 2
 
     def _after_end(self, tracks: Sequence[int], *, lines: bool) -> dict[int, float]:
@@ -638,11 +660,12 @@ class Planner:
         whole = focus is None or focus.slots is None
         placed: list[int] = []
         for k in range(n) if whole else sorted(focus.slots):
-            if k in eng._tables.rooted_slots or k in eng._trigger_slots:
+            if k in eng._tables.rooted_slots or k in eng._trigger_slots or k in self.left_out:
                 # Rooted and dependent slots start at today's comparison at
                 # (t_start, y); C++ settle_roots classifies exact-surface starts
                 # by G9 / D13 / D16 before the first step. A trigger slot holds its
                 # comparison's side at the start, and its line sets it from there.
+                # Nothing reads one left out.
                 self.branches[k] = self.probe(t_start, k)
             else:
                 placed.append(k)
@@ -1346,7 +1369,7 @@ class Planner:
             )
             ev = self._evaluate(t_start, self.t_end, switches, columns=())
             self.check()
-            _refuse_over_budget(ev, t_start, self.t_end)
+            _refuse_over_budget(ev, t_start, self.t_end, eng._stops)
             for c in ev.crossings:
                 if c.where != "event trigger":
                     for k in eng._slots_of[c.switch_id]:

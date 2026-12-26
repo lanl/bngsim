@@ -94,6 +94,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_integrator.cpp",
     "src/held_integrator.hpp",
     "src/held_loop.hpp",
+    "src/held_march.cpp",
+    "src/held_march.hpp",
     "src/held_normal.cpp",
     "src/held_normal.hpp",
     "src/held_order.cpp",
@@ -105,6 +107,7 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_roots.cpp",
     "src/held_roots.hpp",
     "src/held_run.cpp",
+    "src/held_run_parts.hpp",
     "src/held_schedule.cpp",
     "src/held_schedule.hpp",
     "src/held_screen.cpp",
@@ -156,6 +159,7 @@ ONLY_CALL_IT: tuple[str, ...] = (
     "src/cvode_impl.hpp",
     "src/cvode_simulator.cpp",
     "src/model.cpp",
+    "python/bngsim/_diffrax_solver.py",
     "python/bngsim/_simulator.py",
 )
 

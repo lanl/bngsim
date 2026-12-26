@@ -60,7 +60,7 @@ from ._expr_tree import (
     parse,
     to_exprtk,
 )
-from ._held import _rebuild, _with_children
+from ._held import _rebuild, _with_children, table_breaks, table_piece
 from ._switch_table import _RATE_OF_PREFIX, ModelText
 
 #: A partial by a parameter: its text, or ``None`` where it is 0 or not known; and whether it is
@@ -608,10 +608,11 @@ def _kind_and_side(s) -> tuple[Any, Any]:
 
 
 def _knots(s, tables) -> list[float]:
+    """The knots a table breaks at."""
     if s.construct != "table":
         return []
     xs = s.node.xs if isinstance(s.node, TableFunction) else tables[s.node.name].xs
-    return [float(x) for x in xs]
+    return [float(xs[j]) for j in table_breaks(s.node, tables)]
 
 
 def _round_scale(s, residual: Node) -> str:
@@ -744,21 +745,8 @@ def _probe(s, residual: Node, held, names: _Names) -> Node:
         scale = residual.right if isinstance(residual, Arith) else _ONE
         return Arith("/", Func("round", (residual,)), scale)
     if c == "table":
-        return _piece_of_table(s, residual, names.tables)
+        return table_piece(s.node, residual, names.tables)
     return If(Compare(">", residual, _ZERO), _ONE, _ZERO)
-
-
-def _piece_of_table(s, residual: Node, tables) -> Node:
-    """Which piece of a table ``residual`` is on: how many of its knots it has passed."""
-    xs: list[Node]
-    if isinstance(s.node, TableFunction):
-        xs = [Num(t) if not t.startswith("-") else Neg(Num(t[1:])) for t in s.node.xs]
-    else:
-        xs = [_num(float(v)) for v in tables[s.node.name].xs]
-    count: Node = Compare(">", residual, xs[0])
-    for knot in xs[1:]:
-        count = Arith("+", count, Compare(">=", residual, knot))
-    return If(Compare("==", residual, residual), count, residual)
 
 
 def _roots(surfaces: list[_Surface], reads: _SlotReads) -> tuple:

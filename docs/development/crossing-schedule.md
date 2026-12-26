@@ -153,7 +153,8 @@ recursion on expression depth.
   on time or clocks are split (up to 16 branches) into guarded residuals, with
   guards split into parameter-only guards (`guard`) evaluated once per leg and
   time-dependent guards (`time_guard`) evaluated at each candidate crossing
-  time.
+  time. Every `if` on one condition is split together. A condition read as a
+  number, as in `(time()>2)*(time()<5) > 0`, is split as an `if` of 1 and 0.
 - **Step surfaces and periodic comparisons.** Handles affine `floor`/`ceil`/
   `trunc`/`frac`/`round`/`rint`/`roundn`/`mod`/`%`, piecewise-affine step
   arguments (`floor(abs(t - t0)/P)`), single-frequency sinusoids inside steps
@@ -161,8 +162,8 @@ recursion on expression depth.
   two-level periodic sawtooth remainders, libSBML `rem()` expansions, pure
   floor thresholds (`floor(u) == c` / `>= c`), and drifting floor comparisons
   (`a*t + b1*floor(alpha*t + beta) + b0 = 0`).
-- **Table functions.** Active breaking knots matching `table_function_breaks`
-  are solved through `index(t) = x_j` for time, function-indexed tables
+- **Table functions.** The knots a table breaks at, where it bends or steps
+  (`_switch_table.breaking_knots`), are solved through `index(t) = x_j` for time, function-indexed tables
   (#1657), and arbitrary-rate counter clocks.
 - **Contract D11 numerical bracketing.** When closed-form and periodic solvers
   do not match, `_try_numerical_bracket` rejects unbracketable singularities

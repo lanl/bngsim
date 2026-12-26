@@ -201,6 +201,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::finish() {
 // ─── Advancing ──────────────────────────────────────────────────────────────
 
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, double stop) {
+    if (single_steps_)
+        return step_toward(tout, std::min(tout, stop));
     return columns_ ? advance_with_columns(tout, stop) : step_toward(tout, stop);
 }
 
@@ -295,7 +297,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
 }
 
 // To min(tout, stop) in one call of CVODES, as today's engine integrates to an output; or
-// step by step while a rung of the columns' error floor lies before it.
+// step by step while a rung of the columns' error floor lies before it, or where the caller
+// is to have each step.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, double stop) {
     void *mem = solver_.mem;
     const double target = std::min(tout, stop);
@@ -307,7 +310,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, doubl
             break;
         if (columns_)
             columns_->skip_rungs_to(t_now_);
-        const bool one_step = ladder && columns_->rung_before(target);
+        const bool one_step = single_steps_ || (ladder && columns_->rung_before(target));
         const double t_before = t_now_;
         refuse_a_restart_too_far(mem, impl_.model, solver_.y, target, solver_.rtol, solver_.atol,
                                  solver_.atol_v);
@@ -324,6 +327,11 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, doubl
             fail(flag, target);
         t_now_ = static_cast<double>(t_ret);
         stepped_ = true;
+        if (single_steps_) {
+            if (flag != CV_TSTOP_RETURN && t_now_ < target)
+                return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
+            break;
+        }
         if (one_step && flag == CV_SUCCESS) {
             columns_->took_single_step(t_before, t_now_);
             if (t_now_ <= target)
@@ -414,6 +422,9 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
             set_stop(stop);
         } else if (step.end >= target || step.at_stop) {
             return row_at(target);
+        } else if (single_steps_) {
+            t_now_ = step.end;
+            return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
         }
     }
 }
@@ -486,7 +497,7 @@ CvodeSimulator::Impl::CvodesIntegrator::root_on(const Step &step) {
         screened = screen_->screen(from, to, step.root_tol, /*with_end=*/false);
     std::vector<RootHit> hits;
     if (step.at_root)
-        hits = screen_->cvodes_roots();
+        hits = screen_->cvodes_roots(step.end, x_internal_.data());
     if (screened.any() && (hits.empty() || screened.t < to - step.root_tol))
         return root_at(screened.t, std::move(screened.hits), step.root_tol, nullptr);
     if (!hits.empty()) {

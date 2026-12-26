@@ -42,6 +42,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     const double *sensitivities() override;
 
     AdvanceResult advance(double tout, double stop) override;
+    // From now on advance() returns after each step, and takes none past `tout`: for the march to
+    // a steady state (held_march.cpp), which asks after each whether the state is at rest. In a
+    // plain run alone.
+    void take_single_steps() { single_steps_ = true; }
     void restart(double t, const double *x, const double *s) override;
 
     // The band the warm path takes a row inside before its first step
@@ -156,6 +160,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // CVODES stopped at a root inside its last step, and has not been restarted.
     bool mid_step_ = false;
     std::optional<Root> pending_;
+    bool single_steps_ = false;
 };
 
 } // namespace bngsim

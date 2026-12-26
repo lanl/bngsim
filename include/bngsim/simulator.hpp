@@ -46,6 +46,14 @@ class CvodeSimulator {
     // steady-state stop and the JAX Jacobian.
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan);
 
+    // find_steady_state() on the held engine (issue #2058), of a held copy: the march to the steady
+    // state is a held run, and Newton's method is taken on the branches the state is on.
+    // `plan_from` gives the plan of a run from a state, on a clock that starts at 0, to a time.
+    using HeldPlanFrom =
+        std::function<std::shared_ptr<const HeldPlan>(const std::vector<double> &, double)>;
+    SteadyStateResult steady_state_held(const SteadyStateOptions &opts,
+                                        const HeldPlanFrom &plan_from);
+
     // Solver configuration
     void set_tolerances(double rtol, double atol);
     // Per-species absolute tolerances (issue #196). `atol` must hold exactly

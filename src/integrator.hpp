@@ -38,6 +38,7 @@ namespace bngsim {
 enum class AdvanceOutcome : std::uint8_t {
     Reached, // reached min(tout, stop) with no root
     Root,    // stopped at a located root at time() <= min(tout, stop)
+    Step,    // took one step short of there (an integrator set to take one at a time)
 };
 
 // One surface or event-trigger crossing reported by Integrator::advance().

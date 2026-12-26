@@ -36,6 +36,10 @@ class CvodeSimulator:
         """
         Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.
         """
+    def steady_state_held(self, opts: SteadyStateOptions, written: NetworkModel, plan_from: collections.abc.Callable) -> SteadyStateResultCore:
+        """
+        Find the steady state of a held copy on the held engine (releases GIL)
+        """
     def trajectory_clamp_kept(self) -> bytes:
         """
         What the non-finite retry put back on the trajectory the last run that returned left, one byte per species, for a run that continues it.

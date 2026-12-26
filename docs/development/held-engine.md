@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), slides and the guard against endless crossings (#2057), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), slides and the guard against endless crossings (#2057), the steady state (#2058), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
@@ -18,8 +18,9 @@ It takes plain ODE runs and forward-sensitivity columns (`sensitivity_params`,
 (#2052), counter-clock switches (#2054), state switches, unbracketable time
 switches (`root_on_t`, #2055), and SBML/Antimony events (#2056). A plain run
 follows a state that slides along a switch's surface, and a run whose crossings
-never end is refused by name (#2057). What the engine does not take yet is
-refused by name too, never run on today's engine in its place.
+never end is refused by name (#2057). `steady_state()` finds the state such a run
+comes to rest in, by integration and by Newton's method (#2058). What the engine
+does not take yet is refused by name too, never run on today's engine in its place.
 
 ```python
 from pathlib import Path
@@ -64,9 +65,13 @@ rounding. The row at t = 1.5 itself reports the side after the crossing.
 The held engine takes plain runs (both `codegen=False` and `codegen=True`) and
 forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`) of models
 with time switches, counter-clock switches, state switches, unbracketable
-`root_on_t` time switches (D11 (a)), and SBML/Antimony events (G7, #2056). A
-model with no switch at all runs on it as on today's engine, to the bit: the
-same rows, the same columns and the same solver counts.
+`root_on_t` time switches (D11 (a)), and SBML/Antimony events (G7, #2056). It
+takes `steady_state()` of these models too, by integration and by Newton's method,
+with `sensitivity_params` ([below](#the-steady-state-2058)); as on today's engine,
+a steady state of a model with events or with a rate that reads the time is
+refused. A model with no switch at all runs on it as on today's engine, to the bit:
+the same rows, the same columns and the same solver counts, and the same steady
+state.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
 why:
@@ -74,7 +79,7 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
-| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `steady_state=True`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
@@ -100,7 +105,8 @@ Two refusals are about where a run goes, and not about the model, so they are
 `SimulationError`s, each with a code of its own (#2057): `solver.slide_not_unique`,
 where a rate reads two slides' switches together, and `solver.chattering`, where
 one switch's crossings never end. "Slides" and "Crossings that never end" below
-say when. A run with columns that starts to slide is refused as
+say when. `solver.branches_not_settled` is a steady state that rests on a slide,
+which Newton's method cannot find (#2058). A run with columns that starts to slide is refused as
 `sens.refused_during_run` (contract D4), until the columns' rule is in (#2062).
 
 ## The plan
@@ -1035,6 +1041,66 @@ misread, before the run is refused. Nothing special is needed for it: each cross
 is classified afresh, on the flows at its own state, so a slide that was misread at
 one is entered at the next.
 
+## The steady state (#2058)
+
+`steady_state()` is the solver it is on today's engine (`src/steady_state.cpp`): the
+same march towards rest, the same ladder of Newton attempts, the same criteria and
+the same tests of what they find. On the held engine it asks another object two
+things, through the interfaces in `src/steady_march.hpp`: to take the next step of
+the march, and which branches the right-hand side is to be read on. A model with no
+switch, and no pulse on a clock, has neither, and is solved as today to the bit.
+
+**By integration.** The march is a held run with no rows and no columns
+(`HeldMarch`), taken through the same loop one step at a time. A crossing on the way
+to rest is a crossing, a state that slides along a surface is followed along it to
+its rest there, and what a run is refused for refuses the solve by the same name.
+Three things are particular to a march:
+
+- It ends where the state comes to rest, long before the time its plan goes to, which
+  is twice `max_time`. So its plan may hold no more than 100,000 crossings of one switch
+  (`_held_plan.OF_A_MARCH`), which are worked out in under a second: a tenth of what a
+  run's may. A switch on the time that only an output reads is not in it, since such an
+  output has no value at a steady state, and is `NaN` there.
+- A state is not at rest while a clock has yet to turn a switch. `A` is still where
+  it began, with no rate, until `if(clock > 7, 1, 0)` starts to make it. So a state
+  that meets the criterion on the branches the march is on is asked again on each set
+  of branches the plan has still to put it on, with the switches on the state left
+  on the side they have there. Beyond `kMostAhead` (1,000) different sets, the solve
+  comes back unconverged instead. A turn past the plan's end is not waited for.
+- The solver ends a march whose residual has not improved for a long time, or that it
+  has restarted several times. A clock's switch sets the rates anew, so both counts
+  start again at it, at the first 1,000 of them.
+
+**By Newton's method.** KINSOL solves on one set of branches, the one its start is
+on. Its root is a steady state only if the sign of each surface there gives the
+branch it was solved on (contract G12). Where one does not, it is solved again from
+the root, on the branches the signs give, until they agree or a set of branches comes
+round again (`ss_newton_from`). The second is the case of a slide, whose surface has
+the root of each side on the other side. The ladder then goes on to the march, as it
+does after any attempt that fails; and where the march comes to rest on the slide, the
+solve is refused with `solver.branches_not_settled`, naming the switch. A root on a
+surface to within the root finder's tolerance agrees with either side.
+
+**What it returns.** The outputs are read with every switch as its condition gives it
+at the rest, as a run's row reads them, and along a slide they are the blend the slide
+holds. An output that reads the time has no value at a steady state, and is NaN, as on
+today's engine. The derivatives (`sensitivity_params`) are those of the branches the
+state rests on. Where it rests on a surface, a parameter that moves it along the
+surface has that derivative too. One that takes it off the surface has a derivative
+only where both sides give the same, and is refused with
+`sens.refused_for_parameters` where they do not (contract G5, G9). On a slide, they
+are refused with `sens.refused_during_run` (D4).
+
+## A state at rest on a surface
+
+A state can come to rest on the surface of a switch with no slide: `if(r > 0, r, 0)`
+at `r = 0`, where both sides give the same rate. The last digits of the state then go
+from one side of the surface to the other for as long as the run lasts, and each time
+is no crossing. So a change of sign is not taken for one where the residual has been
+within `kHeldOnToRounding` of zero, a few roundings of the terms it is the difference
+of, over the whole step (`HeldStepScreen::stood_on`). This holds for plain runs as for
+a march.
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
@@ -1048,7 +1114,7 @@ and in one with sensitivity columns.
 | `columns()` | the number of forward-sensitivity columns, 0 in a plain run |
 | `time()`, `state()` | where the integrator stands: the last time `advance` reached or `restart` put it at, and the state there |
 | `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
-| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055) |
+| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055); an integrator told to take one step at a time, as a march to a steady state has it, returns after each (`AdvanceOutcome::Step`, #2058) |
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
@@ -1113,14 +1179,13 @@ copy does, since `start="initial"` resets the copy.
 
 The simulator's other calls are refused with `held.not_supported` for now:
 `auto_atol`, `run_batch`, `run_replicates`, `parameter_scan`, `bifurcate`,
-`compute_all_sensitivities`, `steady_state`, `steady_state_batch`,
-`steady_states`, `add_stop_condition`, `run_until`, `intervene`,
+`compute_all_sensitivities`, `steady_state_batch`, `steady_states`, `add_stop_condition`, `run_until`, `intervene`,
 `save_concentrations`, `restore_concentrations`, `snapshot`, `restore`,
 `get_state`, `set_state` and `set_time`.
 
 ## Numbers
 
-The held engine's six new constants live in `src/held_engine.hpp` and are
+The held engine's constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
 `kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), `kHeldRestBand` (4.0),
@@ -1180,7 +1245,9 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
 | `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
 | `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the default engine makes too |
-| `src/held_run.cpp` | sets CVODES up for a run and hands it to `held::run` |
+| `src/held_run_parts.hpp`, `held_run.cpp` | what `held::run` is given for a run, put together, and a run over it |
+| `src/steady_march.hpp` | what the steady-state solver in `src/steady_state.cpp` asks of the engine under it |
+| `src/held_march.hpp`, `held_march.cpp` | the held engine's answers: a run taken a step at a time, and the branches the solver's own evaluations are read on |
 | `src/cvode_impl.hpp` | what these files share with the default engine in `src/cvode_simulator.cpp` |
 
 No function of the held engine may be longer than 100 lines of code, not counting
@@ -1220,6 +1287,8 @@ tests under `ctest`.
 the time to closed forms (#2057).
 `python/tests/test_held_events_fire_once_a_crossing.py` holds the events to one fire a
 crossing, however slow it is and wherever a run is cut.
+`python/tests/test_held_steady_state.py` holds the steady states, and the refusals, to
+rests worked out by hand (#2058).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the

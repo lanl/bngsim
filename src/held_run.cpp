@@ -1,11 +1,7 @@
 // A run on the held engine, plain and with forward-sensitivity columns: sets CVODES up,
 // and hands the run to held::run (src/held_engine.cpp).
 
-#include "held_comparisons.hpp"
-#include "held_events.hpp"
-#include "held_host.hpp"
-#include "held_integrator.hpp"
-#include "held_slides.hpp"
+#include "held_run_parts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,61 +36,10 @@ static double last_instant_a_column_moves(const HeldPlan &plan) {
     return last;
 }
 
-// The parts of a held run above CVODES, the same in a plain run and in one with columns:
-// the branch slots, the compiled root functions, the events, the host and the integrator,
-// each given the others it reads. The root functions are CVODES' own until this ends.
-class CvodeSimulator::Impl::HeldRunParts {
-  public:
-    // `sens` is null in a plain run; `names` are its columns, for the refusals.
-    HeldRunParts(Impl &impl, const HeldSolver &solver, const HeldPlan &plan,
-                 const SolverOptions &opts, double t_start, const std::vector<double> &t_out,
-                 WallClockBudget &budget, HeldRows &rows, SensitivityState *sens = nullptr,
-                 std::vector<std::string> names = {});
-
-    void run(const std::vector<double> &t_out) { held::run(*integ_, *host_, plan_, t_out); }
-    CvodesIntegrator &integrator() { return *integ_; }
-    // Leaves the events' state for a run that goes on from `t`. False: there are no events.
-    bool publish_event_carry(double t) {
-        if (events_.has_value())
-            events_->publish_carry(t);
-        return events_.has_value();
-    }
-
-  private:
-    // Takes the root functions out of CVODES.
-    struct RootsInCvodes {
-        const HeldSolver &solver;
-        bool installed = false;
-        ~RootsInCvodes() {
-            solver.data.held_roots = nullptr;
-            solver.data.held_restart_limit = nullptr;
-            solver.data.held_slides = nullptr;
-            if (installed)
-                CVodeRootInit(solver.mem, 0, nullptr);
-        }
-    };
-    void put_roots_in_cvodes(bool columns);
-    void go_on_sliding(NetworkModel &model, double t_start);
-
-    const HeldSolver solver_;
-    const HeldPlan &plan_;
-    std::vector<double> branches_;
-    std::optional<HeldRootRuntime> roots_;
-    std::optional<HeldComparisons> comparisons_;
-    std::optional<HeldSlides> slides_; // a plain run's, where it has surfaces
-    std::optional<HeldEventRuntime> events_;
-    std::optional<HeldColumnsHost> columns_;
-    std::optional<HeldHost> host_;
-    std::optional<CvodesIntegrator> integ_;
-    RootsInCvodes in_cvodes_{solver_};
-};
-
-CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &solver,
-                                                 const HeldPlan &plan, const SolverOptions &opts,
-                                                 double t_start, const std::vector<double> &t_out,
-                                                 WallClockBudget &budget, HeldRows &rows,
-                                                 SensitivityState *sens,
-                                                 std::vector<std::string> names)
+CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
+    Impl &impl, const HeldSolver &solver, const HeldPlan &plan, const SolverOptions &opts,
+    double t_start, const std::vector<double> &t_out, WallClockBudget &budget, HeldRows &rows,
+    const NetworkModel::EventCarry *before, SensitivityState *sens, std::vector<std::string> names)
     : solver_(solver), plan_(plan), branches_(plan.branches) {
     HeldRootRuntime *roots = nullptr;
     if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
@@ -109,7 +54,8 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
     if (!plan.roots.empty() && sens == nullptr) {
         roots->slides = &slides_.emplace(impl.model, solver_, *roots, branches_);
         solver_.data.held_slides = roots->slides;
-        go_on_sliding(impl.model, t_start);
+        if (before != nullptr)
+            go_on_sliding(impl.model, t_start, *before);
     }
     HeldEventRuntime *events = nullptr;
     if (impl.model.n_events() > 0) {
@@ -139,11 +85,10 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(Impl &impl, const HeldSolver &s
 
 // Where the run goes on from one that slid along a surface, it does so too, until the start has
 // settled the switches.
-void CvodeSimulator::Impl::HeldRunParts::go_on_sliding(NetworkModel &model, double t_start) {
-    const NetworkModel::EventCarry *carry = model.event_carry_for(t_start, model.n_events());
+void CvodeSimulator::Impl::HeldRunParts::go_on_sliding(NetworkModel &model, double t_start,
+                                                       const NetworkModel::EventCarry &before) {
     std::vector<HeldFlip> as_written;
-    if (carry != nullptr &&
-        slides_->go_on(t_start, N_VGetArrayPointer(solver_.y), *carry, as_written))
+    if (slides_->go_on(t_start, N_VGetArrayPointer(solver_.y), before, as_written))
         set_held_branches(model, branches_, as_written);
 }
 
@@ -201,7 +146,8 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
         w.cvode_mem,         w.ctx,  w.y,    w.LS,       w.user_data,
         w.codegen_param_buf, w.rtol, w.atol, w.atol_vec, std::max(1, w.max_steps)};
     HeldPlainRows held_rows(*this, w, rows);
-    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, held_rows);
+    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, held_rows,
+                       model.event_carry_for(times.t_start, model.n_events()));
     parts.run(t_out);
 
     record_solver_stats(w.cvode_mem, w.LS, result);
@@ -592,8 +538,8 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
         cvode_mem,         ctx,      y,        LS_guard, user_data,
         codegen_param_buf, rtol_run, atol_run, atol_v,   std::max(1, max_steps_run)};
     HeldColumnRows rows(*this, solver, sens, result, outputs);
-    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, rows, &sens,
-                       std::move(columns));
+    HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, rows,
+                       /*before=*/nullptr, &sens, std::move(columns));
     require_the_plans_start(model, plan, sens, parts.integrator().sensitivities());
     parts.run(t_out);
     parts.integrator().finish();

@@ -76,7 +76,7 @@ no branch of the right-hand side.
 | `floor`, `ceil`, `trunc`, `round`, `rint`, `roundn`, `sgn`, `sign` | the call's value | the slot |
 | `frac(u)` | `trunc(u)` | `u - b` |
 | `a % m` | `trunc(a/m)`, the quotient ExprTk's `%` (C's `fmod`) leaves | `a - b*m` |
-| a table read | the number of knots at or below the index, the first only where the index is past it, 0 to n | the table's piece there |
+| a table read | how many of the knots the table breaks at (`_switch_table.breaking_knots`: where it bends, or steps) are at or below the index | the table's piece there, a line between two of those knots |
 
 `HeldModel.fill(t, y)` sets `b` from today's comparisons at a state, through
 probes read on a clone of the loaded model. With `b` so filled, the copy's

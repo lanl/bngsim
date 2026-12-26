@@ -582,7 +582,6 @@ def test_a_model_with_no_species_is_refused(tmp_path):
 @pytest.mark.parametrize(
     "call",
     [
-        lambda s: s.steady_state(),
         lambda s: s.run_batch([{"k1": 1.0}], t_span=(0, 1), n_points=2),
         lambda s: s.run_replicates(2, t_span=(0, 1), n_points=2),
         lambda s: s.parameter_scan("k1", [1.0, 2.0], t_span=(0, 1), n_points=2),
@@ -591,7 +590,6 @@ def test_a_model_with_no_species_is_refused(tmp_path):
         lambda s: s.run(t_span=(0, 1), n_points=2, steady_state=True),
     ],
     ids=[
-        "steady_state",
         "run_batch",
         "run_replicates",
         "parameter_scan",
@@ -1545,19 +1543,20 @@ def test_a_species_set_off_its_initial_value_has_no_column_when_the_value_moves_
     np.testing.assert_allclose(held.sensitivities, runs["live"].sensitivities, rtol=0, atol=0)
 
 
-def _yearly_window(deep: bool) -> str:
+def _yearly_window(deep: bool, op: str = "<") -> str:
     """Z is made at 1 while ``time() <= t_start() + duration()``, the end of a
     window SIR_v5 opens once a year, its start and its length each a
-    piecewise of the time: five pieces each (four-deep), or two each."""
+    piecewise of the time: five pieces each (four-deep), or two each. The start's
+    conditions are written with ``op``, the length's with ``<``."""
     if deep:
         dur = "if(time()<t1,D1,if(time()<t2,D2,if(time()<t3,D3,if(time()<t4,D4,D4))))"
         start = (
-            "if(time()<t1,t0+dt1,if(time()<t2,t1+dt2,if(time()<t3,t2+dt3,"
-            "if(time()<t4,t3+dt4,dt4))))"
+            f"if(time(){op}t1,t0+dt1,if(time(){op}t2,t1+dt2,if(time(){op}t3,t2+dt3,"
+            f"if(time(){op}t4,t3+dt4,dt4))))"
         )
     else:
         dur = "if(time()<t1,D1,D2)"
-        start = "if(time()<t1,t0+dt1,t1+dt2)"
+        start = f"if(time(){op}t1,t0+dt1,t1+dt2)"
     return f"""begin parameters
     1 t0 0
     2 t1 365
@@ -1587,15 +1586,19 @@ end reactions
 """
 
 
-def test_a_window_whose_bounds_split_past_the_cap_runs_via_time_root(tmp_path):
+@pytest.mark.parametrize("op", ["<", "<="])
+def test_a_window_whose_bounds_split_past_the_cap_runs_via_time_root(tmp_path, op):
     """SIR_v5's yearly window, its start and its length each four-deep
-    piecewise functions of the time. Its end's residual has 25 branch
-    combinations, past the schedule's cap of 16, so the schedule classifies it
-    as ``root_on_t`` (contract D11 (a)). With #2055 both plain and
-    forward-sensitivity runs route it to the rootfinder and match the closed
-    form (Z grows until 340.3, and again from 365; dZ/dD1 jumps from 0 to 1
-    at 340.3). With two-deep bounds every crossing is scheduled."""
-    deep = _load(tmp_path, _yearly_window(deep=True))
+    piecewise functions of the time. Where the two are on conditions of their
+    own (``<=`` and ``<``), its end's residual has 25 branch combinations, past
+    the schedule's cap of 16, so the schedule classifies it as ``root_on_t``
+    (contract D11 (a)). With #2055 both plain and forward-sensitivity runs route
+    it to the rootfinder and match the closed form (Z grows until 340.3, and
+    again from 365; dZ/dD1 jumps from 0 to 1 at 340.3). On the same conditions
+    they have the five combinations that can hold, and every crossing is
+    scheduled (#2058), as it is with two-deep bounds."""
+    deep = _load(tmp_path, _yearly_window(deep=True, op=op))
+    assert bool(_held(deep)._held.schedule.root_on_t) == (op == "<=")
     res_deep = _held(deep).run(t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12)
     t_deep = np.asarray(res_deep.time)
     exact_deep = np.minimum(t_deep, 340.3) + np.maximum(t_deep - 365.0, 0.0)
@@ -1610,7 +1613,7 @@ def test_a_window_whose_bounds_split_past_the_cap_runs_via_time_root(tmp_path):
         np.asarray(sens_deep.sensitivities)[:, 0, 0], exact_dz_dd1, rtol=0, atol=1e-7
     )
 
-    res = _held(_load(tmp_path, _yearly_window(deep=False), "two")).run(
+    res = _held(_load(tmp_path, _yearly_window(deep=False, op=op), "two")).run(
         t_span=(0.0, 500.0), n_points=11, rtol=1e-10, atol=1e-12
     )
     t = np.asarray(res.time)

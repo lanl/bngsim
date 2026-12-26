@@ -273,20 +273,11 @@ CASES = (
         ),
         atol_ratio=1.0,
         judge=Judge(),
-        known={
-            f"{row}|rtol={r},grid=u3,sens=none,engine=diffrax": Known(
-                1795,
-                AssertionError,
-                "run_diffrax places none of the smooth-pulse stops Simulator.run does",
-            )
-            for row in ("diffrax_gaussian", "diffrax_gaussian[s=0.5]")
-            for r in ("1e-06", "1e-08", "1e-10")
-        },
         note=(
             "#1795: 0 -> X at a Gaussian of the clock, area kx = 100, centred at 50. It has no "
             "switch (and declares none), but a step over it misses it whole, so it needs the "
-            "stops Simulator.run places (#1286). run_diffrax places none and returns X(100) = 0. "
-            "atol = rtol, as the issue ran it."
+            "stops Simulator.run places (#1286). run_diffrax placed none, and returned X(100) = "
+            "0, until #1795 was fixed. atol = rtol, as the issue ran it."
         ),
     ),
 )

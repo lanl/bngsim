@@ -124,6 +124,7 @@ def differentiable_solve(
     chunk_size: int = 0,
     n_workers: int = 0,
     flat: bool = False,
+    switches: str = "live",
 ):
     """JAX-traceable ODE solve via CVODE + CVODES forward sensitivities.
 
@@ -202,6 +203,10 @@ def differentiable_solve(
         ``False`` (default), differentiate over primary parameters only;
         derived parameters are propagated via the model's set_param
         chain so gradients reflect the chain rule. See ``params``.
+    switches : {"live", "held"}
+        The engine each solve runs on, as :class:`~bngsim.Simulator` takes it.
+        The held engine does not take ``chunk_size`` yet: the two together are
+        refused (:class:`~bngsim.NotSupportedError`).
 
     Returns
     -------
@@ -288,6 +293,15 @@ def differentiable_solve(
     _check_jax()
     import jax.numpy as jnp
 
+    if switches == "held" and int(chunk_size) > 0:
+        from bngsim._exceptions import NotSupportedError
+
+        raise NotSupportedError(
+            "switches='held' does not split the sensitivities into chunks yet. Leave "
+            "chunk_size out, or leave switches out.",
+            code="held.not_supported",
+        )
+
     # Decide which parameter names this call is differentiating over.
     # ``flat=True`` (legacy) treats every parameter as independent;
     # ``flat=False`` (default) takes only primary parameters and lets
@@ -329,6 +343,7 @@ def differentiable_solve(
         int(n_workers),
         diff_param_names,
         bool(flat),
+        switches,
     )
 
     # Each call's clone is reset to the initial conditions after θ is written,
@@ -423,7 +438,7 @@ def _run_primal(model, params_jnp, t_span, n_points, opts):
     n_points : int
         Number of output points.
     opts : tuple
-        ``(rtol, atol, max_steps, chunk_size, n_workers, diff_param_names, flat)``.
+        ``(rtol, atol, max_steps, chunk_size, n_workers, diff_param_names, flat, switches)``.
 
     Returns
     -------
@@ -460,7 +475,7 @@ def _run_primal(model, params_jnp, t_span, n_points, opts):
     # inside one step was stepped over and the primal came back as if it never
     # opened. Building the options here again is how the bridge fell behind.
     rtol, atol, max_steps = opts[:3]
-    result = Simulator(clone, method="ode").run(
+    result = Simulator(clone, method="ode", switches=opts[7]).run(
         t_span=t_span, n_points=n_points, rtol=rtol, atol=atol, max_steps=max_steps
     )
     return np.asarray(result.species, dtype=np.float64)
@@ -497,7 +512,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     n_points : int
         Number of output points.
     opts : tuple
-        ``(rtol, atol, max_steps, chunk_size, n_workers, diff_param_names, flat)``.
+        ``(rtol, atol, max_steps, chunk_size, n_workers, diff_param_names, flat, switches)``.
 
     Returns
     -------
@@ -526,7 +541,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
         _write_params(clone, diff_param_names, params_np, flat)
         clone.reset()
 
-        sim = Simulator(clone, method="ode")
+        sim = Simulator(clone, method="ode", switches=opts[7])
         sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
 
         # Compute actual n_workers if not specified
@@ -560,7 +575,9 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     _write_params(clone, diff_param_names, params_np, flat)
     clone.reset()
 
-    sim = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names))
+    sim = Simulator(
+        clone, method="ode", sensitivity_params=list(diff_param_names), switches=opts[7]
+    )
     sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
     result = sim.run(
         t_span=t_span,

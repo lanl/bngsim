@@ -4328,6 +4328,31 @@ PYBIND11_MODULE(_bngsim_core, m) {
             },
             py::arg("times"), py::arg("opts"), py::arg("plan"), py::arg("reschedule") = py::none(),
             "Run a held copy on the held engine by its plan (releases GIL)")
+        // Issue #2058: find_steady_state() on the held engine. `written` is the model the copy was
+        // made from, and `plan_from(state, t_end)` works out the plan of a run from a state.
+        .def(
+            "steady_state_held",
+            [](bngsim::CvodeSimulator &self, const bngsim::SteadyStateOptions &opts,
+               const bngsim::NetworkModel &written, const py::function &plan_from) {
+                bngsim::SteadyStateOptions held = opts;
+                held.written_model = &written;
+                const PyObject *cb_ptr = plan_from.ptr();
+                const auto plan = [cb_ptr](const std::vector<double> &state, double t_end) {
+                    py::gil_scoped_acquire acquire;
+                    const py::object ret = py::reinterpret_borrow<py::object>(
+                        const_cast<PyObject *>(cb_ptr))(state, t_end);
+                    return std::make_shared<const bngsim::HeldPlan>(
+                        ret.cast<const bngsim::HeldPlan &>());
+                };
+                bngsim::SteadyStateResult result;
+                {
+                    py::gil_scoped_release release;
+                    result = self.steady_state_held(held, plan);
+                }
+                return result;
+            },
+            py::arg("opts"), py::arg("written"), py::arg("plan_from"),
+            "Find the steady state of a held copy on the held engine (releases GIL)")
         .def("set_tolerances",
              py::overload_cast<double, double>(&bngsim::CvodeSimulator::set_tolerances),
              py::arg("rtol"), py::arg("atol"))

@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -52,6 +53,10 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // sides of a jumping surface is refused as come to rest, matching today's
 // kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
+
+// G9 (#2058): a state is on a surface to rounding where the surface's residual is within this
+// part of the terms it is the difference of. Which side it is on there says nothing.
+inline constexpr double kHeldOnToRounding = 16.0 * std::numeric_limits<double>::epsilon();
 
 // G8 (#2057): how far a step may leave a surface slid along, as a part of the tolerance on its
 // residual, before the state is put back on it.

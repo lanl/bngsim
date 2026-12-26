@@ -40,6 +40,16 @@ class Loop {
 
     void run();
 
+    // The same run one step at a time and with no rows, for an integrator that takes single steps:
+    // begin() once, and then step(), which goes to the integrator's next step or to the next place
+    // something changes, at most to `tout`, and applies what does. Whether it has reached `tout`,
+    // with all that changes there done.
+    void begin() { start(); }
+    bool step(double tout) { return go_on(tout); }
+    // How many instants of the plan the run has taken, and at how many places it met a crossing.
+    long instants() const { return instants_; }
+    long crossings() const { return crossings_; }
+
   private:
     friend class ColumnsBatch;
     friend class EventJump;
@@ -155,6 +165,8 @@ class Loop {
     std::set<int> placed_since;    // the events place_timers() has served since
     AsWritten as_written;
     CrossingGuard guard;
+    long instants_ = 0;
+    long crossings_ = 0;
     std::vector<double> f;
     std::vector<double> fs;
     std::vector<double> start_lim; // the flows at the start by their one-sided limit

@@ -313,7 +313,7 @@ that assigns it (`_structurally_unit_rate`, #733).
   stepped over).
 - Smooth-pulse stops: `gauss_time` and `gauss_clock` (right today),
   `coupling_gauss` (#2007: on #1776's residual the pulse is stepped over whole,
-  Y(30) = 0 for 3.93) and `diffrax_gaussian` (#1795, the JAX path).
+  Y(30) = 0 for 3.93) and `diffrax_gaussian` (#1795, the JAX path, fixed).
 - The steady-state path: `steady_counter_window` (#1794).
 
 AMICI puts most of these marks on bngsim's design: 235 of #1779's 278, 119 of
@@ -858,19 +858,23 @@ cannot follow a switch refuses it by name, and never steps over it.
   steady state only if every surface's sign there agrees with the branch it was
   solved on. Where one does not, it is solved again on the branches the signs
   give, and refused by name when they do not settle (D9).
-- **JAX** splits a run at its time switches today and refuses state switches and
-  events (`_diffrax_solver.py`). It owes the same stops as the ODE path, the
-  smooth-pulse stops included (#1795), and refuses state switches by name until
-  a later child gives it located crossings (D9).
+- **JAX** splits a run at the schedule's crossings and smooth pulses (#1795,
+  #2058), the stops the ODE path takes, and refuses state switches and events by
+  name (`_diffrax_solver.py`), until a later child gives it located crossings
+  (D9).
 
 **Today.** The compiled and interpreted paths differ only in the right-hand
 side. Both compare live, and the generated C matches ExprTk to the bit
 (`-ffp-contract=off`); the roots, stops, restart tests and probes use the ExprTk
-evaluator on both. `run_diffrax` splits the run at the same time stops, ending
-each piece a double before its switch, reads `if()` as `jnp.where`, and refuses
-events and state switches. `differentiable_solve` runs the CVODES path.
-`steady_state()` by integration roots the state switches and restarts unmoved,
-with no time stops; by Newton it compares live, with no roots.
+evaluator on both. `run_diffrax` splits the run at the crossing schedule's
+crossings and pulses and holds each branch over a piece, on either engine's
+setting (#2058); it refuses events and state switches, and reads an equality on
+the state, such as a guard against a zero, as it goes. `differentiable_solve`
+runs the CVODES path, on the engine its `switches` names. `steady_state()` on
+today's engine by integration roots the state switches and restarts unmoved,
+with no time stops; by Newton it compares live, with no roots. On the held engine
+it owes and gives all of the above ([the held engine's
+page](held-engine.md#the-steady-state-2058)).
 
 **Checked by.** The compiled code and the interpreter: `ode` leaves codegen to
 bngsim, which starts it at 256 species, so on the suite's models `ode`'s plain
@@ -900,22 +904,26 @@ draws found. The other 244 twins are of older cases that sweep no columns, whose
 `ode` points ran on the interpreter all along. #2071's 60 twins, of the band
 cases, pass on as many of its 480 runs as their interpreter points do, each of
 them. The JAX path:
-`diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
-(the time-window case's pulse, which it splits its run at, right today) and
+`diffrax_gaussian` (#1795, a smooth pulse with no switch, stepped over until
+#2058), `diffrax_window`
+(the time-window case's pulse, which it splits its run at) and
 `diffrax_state` (the step-state case's switch, which it refuses by name, a
 `UsageError` with the code `usage.method_unsupported`, as D9 owes). The
-steady-state solver: `steady_counter_window` (#1794: `steady_state()` steps over
+steady-state solver, all of whose cases the held engine passes (#2058):
+`steady_counter_window` (#1794: today's `steady_state()` steps over
 a window on a clock, A = 1.0 for 0.368, `converged=True`) and
 `steady_clock_window` (the same window on clocks at rates 2 and 0.5, which it
 gets right, by integration only: the rest depends on the path through the
 window, which a root on a fixed branch vector does not see);
-`steady_slow_threshold` (#1796: it stalls one ulp short of a slowly approached
+`steady_slow_threshold` (#1796: today's stalls one ulp short of a slowly approached
 threshold); `steady_switch` (a rest on the branch it starts on, and
-one past a crossing, by both methods: right); `steady_slide` (a slide's rest, by
-integration: the rest comes back right but with `converged=False`, #2058) and
+one past a crossing, by both methods: right on both engines); `steady_slide` (a
+slide's rest, by integration: today's comes back right but with
+`converged=False`) and
 `steady_slide_newton` (the same by Newton, whose branches do not settle there,
-so D9 owes a refusal by name: today it returns the rest with
-`converged=False`, #2058). `counter_onset_sbml` (#1807: the SBML loader's extra
+so D9 owes a refusal by name: today's returns the rest with
+`converged=False`, and the held engine refuses it as
+`solver.branches_not_settled`). `counter_onset_sbml` (#1807: the SBML loader's extra
 root breaks a clock pulse's onset column), `slide_species_sbml` (#2023), and
 `band_window_sbml` and `band_window_event` (D14: G3's pair of crossings in one
 step written as SBML, whose conditions today's screen does not read) for the
@@ -952,7 +960,7 @@ the narrower classes below (D12).
 | a column that is not finite, because a crossing sets a branch whose derivative in the parameter is infinite: `if(time() > c, k1·sqrt(p), 0)` at p = 0, whose column of p is infinite from c on | owed | a `SimulationError` with the code `solver.branch_not_finite`, naming the column, the switch and the species | G1 | none yet in the suite; the held engine's tests hold it (#2052). Today's engine fails with `solver.failed` |
 | a column whose crossing time's derivative evaluates to a value that is not finite, though the derivative exists: `t0 + d·x^hh` at x = 0, whose derivative in hh, `x^hh·ln(x)`, evaluates to NaN where the true one is 0 | permitted | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`) | G5 | none; one network in the local corpus (#2052). Today's engine returns the right 0 |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
-| a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError`; D9 names no code | G12 | `steady_slide_newton` (today the rest comes back with `converged=False`: #2058) |
+| a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError` with the code `solver.branches_not_settled` (#2058), naming the switches | G12 | `steady_slide_newton` (on today's engine the rest comes back with `converged=False`) |
 
 A refusal is never a way out of a point the engine owes. A plain run of a
 transversal crossing, the columns of a tie whose order does not matter, and a
@@ -1583,7 +1591,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `time_window` | pulse | G2, G5 | none |
 | `table_index_function` | pulse | G2 | #1657 (6) |
 | `periodic_window` | pulse | G2, G10 | #1805 (4) |
-| `diffrax_gaussian` | pulse | G2, G12 | #1795 (6) |
+| `diffrax_gaussian` | pulse | G2, G12 | none (#1795's 6 until it was fixed) |
 | `pulse_time` | pulse | G2, G4, G5 | #1995 (25) |
 | `pulse_clock` | pulse | G2, G4, G5 | #1996 (10), #1997 (40) |
 | `gauss_time` | pulse | G2, G6, G11 | #1799 (8) |

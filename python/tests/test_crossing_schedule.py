@@ -1675,12 +1675,13 @@ def test_tracked_corpus_oracle() -> None:
 # ─── A residual past the branch cap (SIR_v5's yearly window) ─────────────────
 
 
-def _yearly_window(deep: bool) -> str:
+def _yearly_window(deep: bool, op: str = "<") -> str:
     """Z is made while ``time() <= t_start() + duration()``, the end of a
     window SIR_v5 opens once a year, its start and its length each a
-    piecewise of the time: five pieces each (four-deep), or two each."""
+    piecewise of the time: five pieces each (four-deep), or two each. The
+    length turns where ``time() op t1`` does, and so on."""
     if deep:
-        dur = "if(time()<t1,D1,if(time()<t2,D2,if(time()<t3,D3,if(time()<t4,D4,D4))))"
+        dur = f"if(time(){op}t1,D1,if(time(){op}t2,D2,if(time(){op}t3,D3,if(time(){op}t4,D4,D4))))"
         start = (
             "if(time()<t1,t0+dt1,if(time()<t2,t1+dt2,if(time()<t3,t2+dt3,"
             "if(time()<t4,t3+dt4,dt4))))"
@@ -1719,28 +1720,78 @@ end reactions
 
 
 def test_a_residual_past_the_branch_cap_is_a_root_not_a_partial_schedule() -> None:
-    """Four-deep bounds split the window's residual into 25 branch
-    combinations, past the cap of 16. The residual was then solved unsplit, as
-    one smooth piece: the schedule gave the first time the window shuts,
-    t = 340.3, and none of the jumps where the year turns nor the later ends,
-    and called the switch placed, so the held engine held the window open. It
-    is now a root (``root_on_t``), which the held engine refuses by name.
-    Two-deep bounds (4 combinations) are split, and every crossing is placed:
-    the window shuts at 340.3, opens again where the year turns at 365 (its
-    end jumps to 703.6), and shuts at 703.6."""
-    deep = crossing_schedule(_load_net(_yearly_window(deep=True)))
+    """Four-deep bounds on conditions of their own split the window's residual into
+    25 branch combinations, past the cap of 16. The residual was once solved
+    unsplit, as one smooth piece: the schedule gave the first time the window
+    shuts, t = 340.3, and none of the jumps where the year turns nor the later
+    ends, and called the switch placed, so the held engine held the window open.
+    It is a root (``root_on_t``), which the held engine finds as it runs."""
+    deep = crossing_schedule(_load_net(_yearly_window(deep=True, op="<=")))
     (sw,) = [s for s in deep.switches if s.owner == "w"]
     assert sw.form == "root_on_t"
     assert "branch combinations" in sw.reason
     assert sw.switch_id in deep.root_on_t
 
-    model = _load_net(_yearly_window(deep=False))
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_bounds_on_the_same_conditions_split_together(deep) -> None:
+    """The window's start and its length turn at the same conditions, so four-deep
+    bounds have five combinations that can hold, not 25, and every crossing is placed.
+    The window shuts at 340.3, opens again where the year turns at 365 (its end jumps
+    to 703.6), shuts there, and so on, each year. It was refused by ``run_diffrax``,
+    and the held engine had to find these times as it ran."""
+    model = _load_net(_yearly_window(deep))
     sched = crossing_schedule(model)
     (sw,) = [s for s in sched.switches if s.owner == "w"]
     assert sw.form != "root_on_t"
-    ev = sched.evaluate(model, 0.0, 1000.0, include_non_rhs=True)
+    ev = sched.evaluate(model, 0.0, 1600.0, include_non_rhs=True)
     times = sorted(float(c.time) for c in ev.crossings if c.switch_id == sw.switch_id)
-    assert times == pytest.approx([340.3, 365.0, 703.6], rel=1e-12)
+    later = [730.0, 1072.6, 1096.0, 1438.5] if deep else []
+    assert times == pytest.approx([340.3, 365.0, 703.6, *later], rel=1e-12)
+
+
+_ON_NUMBERS = """\
+begin parameters
+    1 a 2.1
+    2 b 5.2
+end parameters
+begin functions
+    1 open() time()>a
+    2 w() if({cond},5,0.1)
+end functions
+begin species
+    1 X() 0
+end species
+begin reactions
+    1 0 1 w
+end reactions
+"""
+
+
+@pytest.mark.parametrize(
+    "cond, on_a, on_b",
+    [
+        ("(time()>a)*(time()<b)>0", 1, 1),
+        ("open()*(time()<b)>0", 1, 1),
+        ("(time()>a)+(time()>b)==1", 1, 1),
+        ("(time()<a)==0", 1, 0),
+        ("((time()>a)&&(time()<b))*2>1", 1, 1),
+        ("not(time()<a)>0.5", 1, 0),
+        ("max((time()>a),(time()>b))==1", 1, 0),
+        ("time()*(time()>a)>b", 0, 1),
+    ],
+)
+def test_a_condition_on_the_values_of_conditions_is_placed(cond, on_a, on_b) -> None:
+    """It turns where one of them does, and moves with that one's threshold. It had no
+    times of its own, so ``run_diffrax`` refused the model, and the held engine had to
+    find them as it ran."""
+    model = _load_net(_ON_NUMBERS.format(cond=cond))
+    sched = crossing_schedule(model)
+    assert not sched.root_on_t
+    outer = next(s.switch_id for s in sched.switches if s.owner == "w")
+    found = [c for c in sched.evaluate(model, 0.0, 8.0).crossings if c.switch_id == outer]
+    want = [(2.1, {"a": 1.0})] * on_a + [(5.2, {"b": 1.0})] * on_b
+    assert [(c.time, {k: v for k, v in c.total_derivs.items() if v}) for c in found] == want
 
 
 def test_each_place_a_residual_may_jump_is_listed_once() -> None:

@@ -60,7 +60,9 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void end_at(double t, const double *x);
     // Whether the stretch carried a switch surface further across, to the side the branch
     // held does not have.
-    bool went_further_across() const { return roots_.goes_on_across(g_start_, g_end_); }
+    bool went_further_across() {
+        return roots_.goes_on_across(g_start_, g_end_, [this](int j) { return stood_on(j); });
+    }
     // The end of the stretch screened becomes the start of the next. A trigger whose threshold the
     // state is off there is read off the state from then on.
     void move_on();
@@ -70,8 +72,9 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // CVODES' to report, unless `with_end`, or it was over well before `t_b`.
     Found screen(double t_a, double t_b, double root_tol, bool with_end);
 
-    // The roots CVODES stopped at, those that leave the branch held or fire an event.
-    std::vector<RootHit> cvodes_roots();
+    // The roots CVODES stopped at, those that leave the branch held or fire an event, on a step
+    // whose end is at `t_end`, with the state `x_end`.
+    std::vector<RootHit> cvodes_roots(double t_end, const double *x_end);
 
     // The time of CVODES' root at `t_root`, on the step screened from `t_from`: earlier
     // than that where a function that reads the time alone crosses there.
@@ -121,6 +124,13 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void screen_on_the_clock(int j, bool with_end);
     void near_miss(int j, double t_min, double g_min);
     void add(int j, double t, int direction, bool parked_exit = false);
+    // Whether the state has been on function `j`'s surface to rounding for the whole stretch, so
+    // that a change of its sign is no crossing: a state at rest there goes from the last double
+    // before the surface to the first past it and back for as long as the run lasts.
+    bool stood_on(int j);
+    // How far from zero function `j` is there at the most, at `t` on the last step (0: any
+    // distance tells).
+    double rounding_of(int j, double t);
     double width_of_root(int j) const;
     double bisect_sign(int j, double lo, double hi, double g_lo);
     double bisect_parked_exit(int j, double lo, double hi);

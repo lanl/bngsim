@@ -159,6 +159,9 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
                           const std::vector<double> &gx) override;
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override;
+    // Has a state at rest on a surface go on, on the branch it is on: a solve for a steady state
+    // looks for one (issue #2058).
+    void take_rest() { takes_rest_ = true; }
     bool same_surface(double t, const double *x, int r, int other, int &way) override;
     held::Slides *slides() override;
     [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override;
@@ -264,6 +267,7 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     // By surface: the state has been off it by more than its tolerance, so that one at
     // rest within it has arrived there (G9).
     std::vector<char> rest_arrived_;
+    bool takes_rest_ = false;
     // The last flips, for the refusals that name them; none before the first.
     std::vector<HeldFlip> flipped_;
     bool has_flipped_ = false;
