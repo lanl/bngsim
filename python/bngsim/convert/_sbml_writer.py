@@ -428,10 +428,16 @@ def _coerce_relational_operands(s: str) -> str:
     s = "".join(parts)
 
     def coerce(side: str) -> str:
-        body = side.strip()
-        if not (body.startswith("(") and _match_paren(body, 0) == len(body) - 1):
-            return side
-        inner = body[1:-1]
+        # The parser drops a unary plus and doubled brackets round the truth
+        # value too: `+(x>1)`, `((x>1))`.
+        inner = side.strip()
+        while True:
+            if inner.startswith("+"):
+                inner = inner[1:].lstrip()
+            elif inner.startswith("(") and _match_paren(inner, 0) == len(inner) - 1:
+                inner = inner[1:-1].strip()
+            else:
+                break
         if not _is_boolean_valued(inner):
             return side
         lead = side[: len(side) - len(side.lstrip())]
