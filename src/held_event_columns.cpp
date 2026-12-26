@@ -95,6 +95,7 @@ void ColumnsBatch::apply_with_events() {
     find_followers();
     differentiate_fires();
     read_flows_after_fires();
+    fix_the_time_of_empty_fires();
     check_order_here();
     check_order_nearby();
     check_fires_nearby();
@@ -268,6 +269,30 @@ void ColumnsBatch::read_flows_after_fires() {
         host.require_finite(at.t, x_after.data(), f_after.data(), nullptr);
     else if (!all_finite(f_after))
         std::fill(f_after.begin(), f_after.end(), 0.0);
+}
+
+// A state that comes to rest on an event's threshold crosses it by the solver's error alone, at a
+// time with no derivative: V decays to 0, and `at (V < 0): V = 0` guards it. Where no switch turns
+// there, and the events change the state and the column by no more than that error, the column is
+// the same whenever they fire, and whether they do. One that also counts, or gives a dose, is
+// refused: whether it fires is then in the result.
+void ColumnsBatch::fix_the_time_of_empty_fires() {
+    if (!slots_moved.empty())
+        return;
+    for (int j = 0; j < nc; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (std::all_of(event_tau.begin(), event_tau.end(),
+                        [&](const auto &of) { return std::isfinite(of.second[uj]); }))
+            continue;
+        const double *s = at.s.data() + uj * static_cast<std::size_t>(n);
+        if (!cols.is_the_same(j, at.x, x_after, s, EventJump(*this).at_a_fixed_time(j)))
+            continue;
+        for (auto &[ei, tau] : event_tau)
+            if (!std::isfinite(tau[uj]))
+                tau[uj] = 0.0;
+        if (!std::isfinite(first_tau[uj]))
+            first_tau[uj] = 0.0;
+    }
 }
 
 void ColumnsBatch::list_slots_moved() {

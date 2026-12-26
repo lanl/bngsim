@@ -143,7 +143,7 @@ void Loop::after_fire(double t, int fired, Changes &out) {
 
 void Loop::read_moved_switches(double t, int fired, Changes &out) {
     const HeldRescheduleResult rr =
-        host.reschedule(t, t_last, integ.state(), nullptr, {fired}, /*with_future=*/false, {});
+        host.reschedule(t, plan_end(t), integ.state(), nullptr, {fired}, /*with_future=*/false, {});
     if (nc > 0)
         for (const HeldFlip &fl : rr.immediate_flips)
             out.flips.add(fl, host.branch(fl.slot));
@@ -175,7 +175,7 @@ bool Loop::replan_after(double t, const std::vector<int> &moved_events, const do
         return false;
     }
     HeldRescheduleResult rr =
-        host.reschedule(t, t_last, integ.state(), s, moved_events, /*with_future=*/true,
+        host.reschedule(t, plan_end(t), integ.state(), s, moved_events, /*with_future=*/true,
                         {placed_since.begin(), placed_since.end()});
     placed_since.clear();
     may_place_timers = rr.may_place_timers;
@@ -199,7 +199,7 @@ bool Loop::place_timers(double t, const std::vector<int> &moved_events, StopSche
     std::sort(triggers.begin(), triggers.end());
     triggers.erase(std::unique(triggers.begin(), triggers.end()), triggers.end());
     std::vector<TimerStop> stops;
-    return host.timer_stops(t, t_last, integ.state(), triggers, stops) &&
+    return host.timer_stops(t, plan_end(t), integ.state(), triggers, stops) &&
            to.place_timers(t, moved_events, triggers, stops, plan);
 }
 

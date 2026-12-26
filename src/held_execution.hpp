@@ -27,6 +27,8 @@ struct Execution {
     bool awaits_jumps = false; // its values are read once the size jumps of the instant are done
     bool stood_down = false;   // another jump of the same compartment does its work
     bool is_cascade = false;   // an earlier fire of the instant armed it
+    // It, or the fire that armed it, turned true a hair past a strict threshold.
+    bool hair_past = false;
 };
 
 } // namespace bngsim::held

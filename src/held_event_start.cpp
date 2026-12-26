@@ -10,14 +10,19 @@
 
 namespace bngsim::held {
 
-void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossing) {
-    if (rates_at_crossing.size() == rate_at_crossing_.size())
-        rate_at_crossing_ = rates_at_crossing;
+void Triggers::carry_on(const std::vector<std::vector<double>> &rates_at_crossing,
+                        const std::vector<double> &state) {
+    if (rates_at_crossing.size() != rate_at_crossing_.size())
+        return;
+    rate_at_crossing_ = rates_at_crossing;
+    left_at_ = state;
 }
 
 std::vector<int> Triggers::start(double t0, const double *x,
                                  const NetworkModel::EventCarry *carry) {
     m_.at(t0, x);
+    if (carry != nullptr)
+        note_what_was_set(t0, x, carry->trigger);
     std::vector<char> now(holds_.size(), 0);
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
@@ -40,9 +45,29 @@ std::vector<int> Triggers::start(double t0, const double *x,
     return rising;
 }
 
+void Triggers::note_what_was_set(double t0, const double *x, const std::vector<char> &held) {
+    set_since_.assign(static_cast<std::size_t>(m_.ns), UNTOUCHED);
+    moved_since_.assign(set_since_.size(), 0.0);
+    if (left_at_.size() != set_since_.size())
+        return;
+    for (std::size_t sp = 0; sp < left_at_.size(); ++sp) {
+        if (x[sp] != left_at_[sp])
+            set_since_[sp] = SET;
+        moved_since_[sp] = std::fabs(x[sp] - left_at_[sp]);
+    }
+    m_.at(t0, left_at_.data());
+    for (int ei = 0; ei < m_.n_events; ++ei) {
+        const auto ui = static_cast<std::size_t>(ei);
+        off_before_[ui] = scheduled(ei) && m_.trigger(ei) != (held[ui] != 0);
+    }
+    m_.at(t0, x);
+}
+
 bool Triggers::read_at_leg_start(int ei, double t0, const double *x, bool held) {
     if (!scheduled(ei))
         return kept(ei, m_.trigger(ei), held);
+    if (reads_any(ei, set_since_))
+        return read_after_write(ei, t0, x, held, set_since_, moved_since_, /*itself=*/false);
     return turns_at_once(ei, t0) ? held : read_scheduled(ei, t0, x, held);
 }
 

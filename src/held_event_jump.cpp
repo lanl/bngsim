@@ -46,7 +46,7 @@ void EventJump::apply() {
             b_.no_tau.push_back(j);
         else if (std::all_of(taus.begin(), taus.end(),
                              [&](double tau) { return taus_agree(taus.front(), tau); }))
-            jump_together(j, taus.empty() ? 0.0 : taus.front());
+            write(j, jumped(j, taus.empty() ? 0.0 : taus.front()));
         else
             jump_apart(j);
     }
@@ -78,7 +78,7 @@ crossing::Fire EventJump::fire_in(int j, std::size_t fi) const {
     return one;
 }
 
-void EventJump::jump_together(int j, double tau) {
+std::vector<double> EventJump::jumped(int j, double tau) const {
     const double *s = b_.at.s.data() + static_cast<std::size_t>(j) * n_;
     crossing::Batch batch;
     batch.n = n_;
@@ -89,7 +89,7 @@ void EventJump::jump_together(int j, double tau) {
     batch.tau = {tau};
     for (std::size_t fi = 0; fi < b_.fires.size(); ++fi)
         batch.fires.push_back(fire_in(j, fi));
-    write(j, crossing::batch_jump(batch));
+    return crossing::batch_jump(batch);
 }
 
 void EventJump::jump_apart(int j) {

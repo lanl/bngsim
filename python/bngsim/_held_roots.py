@@ -50,6 +50,7 @@ from ._expr_tree import (
     Compare,
     Func,
     If,
+    Logic,
     Neg,
     Node,
     Num,
@@ -82,6 +83,9 @@ class RootTables:
     event_meta: tuple = ()
     #: By switch, the events whose triggers read it.
     switch_to_events: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    #: By switch, for the comparisons of a counter clock in triggers: whether the trigger holds at
+    #: the crossing itself, where the comparison turns it (``_Events._note_threshold``).
+    holds_at_crossing: Mapping[int, bool] = field(default_factory=dict)
     has_scheduled_events: bool = False
     any_event_moves_schedule: bool = False
     #: The same as ``root_partial`` for ``event_roots``.
@@ -140,6 +144,7 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         event_roots=tuple(events.roots),
         event_meta=tuple(events.meta),
         switch_to_events=events.of_switch,
+        holds_at_crossing=events.holds_at_crossing,
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
         event_root_partial=(_ByParameter(events.residuals, partials) if events.roots else None),
@@ -376,17 +381,18 @@ class _Names:
     def amount_in(self, i: int) -> Node | None:
         return self.amounts_in[i] if i < len(self.amounts_in) else None
 
-    def _body(self, name: str) -> Node | None:
+    def body(self, name: str) -> Node | None:
+        """The expression of a function or a derived parameter; ``None`` for another name."""
         return self.bodies.get(name) or self.derived.get(name)
 
     def rules_in(self, name: str) -> list[str]:
         """The functions and derived parameters the expression of ``name`` reads."""
-        body = self._body(name)
-        return [] if body is None else [n for n in _names_in(body) if self._body(n) is not None]
+        body = self.body(name)
+        return [] if body is None else [n for n in _names_in(body) if self.body(n) is not None]
 
     def _follow(self, name: str) -> set[str]:
         out = {name}
-        body = self._body(name)
+        body = self.body(name)
         if body is not None:
             for inner in _names_in(body):
                 out.update(self._followed(inner))
@@ -401,7 +407,7 @@ class _Names:
         return out
 
     def _reads_time_through(self, name: str) -> bool:
-        body = self._body(name)
+        body = self.body(name)
         return body is not None and self.reads_time(body)
 
     def reads_time(self, node: Node) -> bool:
@@ -990,6 +996,7 @@ class _Events:
         self.residuals: list[Node | None] = []
         self.meta: list[Any] = []
         self.of_switch: dict[int, tuple[int, ...]] = {}
+        self.holds_at_crossing: dict[int, bool] = {}
         self.any_scheduled = False
 
     def work_out(self, n_events: int) -> None:
@@ -1002,6 +1009,9 @@ class _Events:
             is_found = self._is_found(trigger, switches[ei])
             if is_found and trigger is not None:
                 self._add_root(ei, trigger, switches[ei])
+            for s in switches[ei]:
+                if s.reads == "clock" and trigger is not None:
+                    self._note_threshold(trigger, s)
             self.meta.append(self._moves(ei, switches[ei], is_found))
 
     def _switches_of(self, events) -> list[list[Any]]:
@@ -1021,6 +1031,39 @@ class _Events:
             if scheduled is not None and scheduled.form not in ("constant", "root_on_t"):
                 self.any_scheduled = True
         return out
+
+    def _note_threshold(self, trigger: Node, s) -> None:
+        """Notes in ``holds_at_crossing`` what ``trigger`` holds on the threshold of ``s``, a
+        switch of it. A ``>=`` holds there and a ``>`` does not, and each ``not`` over it turns
+        that about. Not known are one under anything but ``and``, ``or`` and ``not``, which the
+        trigger may turn with or against, and one that can jump over its threshold (``floor(T) >
+        2.5``, ``1/T > 0``)."""
+        if s.construct != "compare" or s.holds not in (">", ">=") or len(self.of_switch[s.id]) > 1:
+            return
+        holds, node = s.holds == ">=", trigger
+        for k in s.path:
+            if isinstance(node, Func) and node.name == "not":
+                holds = not holds
+            elif not (isinstance(node, Logic) and node.op in ("and", "or")):
+                return
+            node = node.children[k]
+        if self._cannot_jump(s.residual):
+            self.holds_at_crossing[s.id] = holds
+
+    def _cannot_jump(self, node: Node) -> bool:
+        """Whether ``node``, which reads clocks, adds and multiplies them and divides by constants
+        alone."""
+        names = self._names
+        if isinstance(node, (Sym, Call)) and not node.children:
+            body = names.body(node.name)
+            return node.name not in names.tables if body is None else self._cannot_jump(body)
+        if isinstance(node, Arith) and node.op == "/":
+            by = node.right
+            constant = names.followed(by) <= names.params - names.bodies.keys()
+            return constant and not names.reads_time(by) and self._cannot_jump(node.left)
+        if isinstance(node, Neg) or (isinstance(node, Arith) and node.op in ("+", "-", "*")):
+            return all(self._cannot_jump(kid) for kid in node.children)
+        return isinstance(node, (Num, Time))
 
     def _is_found(self, trigger: Node | None, switches) -> bool:
         """Whether the run finds the crossings of ``trigger``, for the schedule cannot place
@@ -1146,7 +1189,26 @@ class _Events:
         meta.moved_slots = [k for k in reads_any(moved, self._slots_of) if k not in self._rooted]
         meta.moved_triggers = reads_any(moved, self.of_switch)
         meta.clocks = sorted(frozenset().union(*(s.clocks for s in switches)))
+        holds = {self.holds_at_crossing.get(s.id) for s in switches if s.clocks}
+        meta.holds_on_threshold = holds.pop() if len(holds) == 1 else None
+        if meta.moves_schedule:
+            meta.gives_back = [
+                sp
+                for sp, text in self._names.source.events[ei].assignments
+                if self._gives_back(parse(text, symbols=self._names.symbols), sp)
+            ]
         return meta
+
+    def _gives_back(self, value: Node, sp: int) -> bool:
+        """Whether ``value``, assigned to species ``sp``, is what it holds, or can be: ``S``, or
+        ``if(X > 5, 0, S)``."""
+        if isinstance(value, If):
+            return self._gives_back(value.then, sp) or self._gives_back(value.otherwise, sp)
+        if sp not in self._names.observable_of:
+            return False
+        name, weight = self._names.observable_of[sp]
+        held: Node = Sym(name) if _is_num(weight, 1.0) else Arith("/", Sym(name), weight)
+        return to_exprtk(value) == to_exprtk(held)
 
 
 def _held_comparison(node: Compare, of: HeldEventRoot) -> HeldComparison:

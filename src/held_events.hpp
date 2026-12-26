@@ -42,6 +42,10 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     // The run has come to (t_now, x).
     void on_advance(double t_now, const double *x, bool at_output);
 
+    // Host::trigger_turns_on.
+    bool turns_on(int ei, double t, const double *x, double row) {
+        return run_.triggers.turns_on(ei, t, x, row);
+    }
     // Host::read_triggers, Host::triggers_held, Host::hold_triggers and Host::fire_events.
     std::vector<char> read_triggers(double t, const double *x) {
         return run_.triggers.read_those_of_the_state(t, x);

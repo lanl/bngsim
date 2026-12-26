@@ -102,6 +102,7 @@ class HeldDependent:
     def slot(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class HeldEventMeta:
+    holds_on_threshold: bool | None
     is_scheduled: bool
     moves_schedule: bool
     def __init__(self) -> None:
@@ -111,6 +112,12 @@ class HeldEventMeta:
         ...
     @clocks.setter
     def clocks(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def gives_back(self) -> list[int]:
+        ...
+    @gives_back.setter
+    def gives_back(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
     @property
     def moved_slots(self) -> list[int]:
@@ -168,6 +175,8 @@ class HeldEventRoot:
 class HeldEventStop:
     fires_after: bool
     moved_from_crossing: bool
+    on_timer: bool
+    past_timer: bool
     reads_state: bool
     stays: bool
     strict: bool
@@ -424,6 +433,12 @@ class HeldPlan:
         ...
     @stops.setter
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def t_end(self) -> float:
+        ...
+    @t_end.setter
+    def t_end(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def timers(self) -> list[HeldTimer]:

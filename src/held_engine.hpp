@@ -92,6 +92,12 @@ inline constexpr double kHeldOrderBand = 50.0;
 // past the 64 ulps of one instant, inside which what turns first is the plan's to tell.
 inline constexpr double kHeldTimerApart = 1e-12;
 
+// How far from a row, as a part of its time and of 1, a crossing of a counter clock is looked at to
+// see whether the clock's rounding alone has it there and not on the row (Host::trigger_turns_on,
+// which tells): past what the steps of a long run come to, 5e-11 for 1e5 of them
+// (Triggers::clock_reach).
+inline constexpr double kHeldTimerNearRow = 1e-9;
+
 // One stop of a trigger the run places itself (Host::timer_stops).
 struct TimerStop {
     double t = 0.0;
@@ -185,6 +191,12 @@ class ColumnsHost {
     // when event assignment Jacobians h_x are computed by finite differences
     // (kEventJumpRelTol in docs/development/tolerance-table.md).
     virtual double event_jump_rel_tol() const = 0;
+
+    // Whether the state `x` and its column `s` in `j` are, to within the solver's error, `x_after`
+    // and `s_after`.
+    virtual bool is_the_same(int j, const std::vector<double> &x,
+                             const std::vector<double> &x_after, const double *s,
+                             const std::vector<double> &s_after) const = 0;
 
     // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
     // held branches and writes the assigned species into `x_target` (leaving
@@ -384,6 +396,10 @@ class Host {
     // Tells the events that the run has come to (t, x): a trigger true at one time only falls once
     // it is past, and at an output row an event that sleeps may wake (GH #95).
     virtual void on_event_advance(double t, const double *x, bool at_output) = 0;
+
+    // Whether event `ei`'s trigger turns at the time `row`, to the rounding of the counter clocks
+    // it reads, which run on from (t, x) until then.
+    virtual bool trigger_turns_on(int ei, double t, const double *x, double row) = 0;
 
     // Whether each event's trigger holds at (t, x) on the branches set, for those that read the
     // state; false for the others.

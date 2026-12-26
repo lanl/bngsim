@@ -40,6 +40,8 @@ class EventJump {
 
     // Writes the columns after into the batch, and lists those with no derivative there.
     void apply();
+    // Column `j` after the events, were their time one that it does not move.
+    std::vector<double> at_a_fixed_time(int j) const { return jumped(j, 0.0); }
 
   private:
     // The members that share one τ in a column.
@@ -64,7 +66,8 @@ class EventJump {
 
     // The τ in column `j` of all that happens here.
     std::vector<double> taus_in(int j);
-    void jump_together(int j, double tau);
+    // Column `j` after all that happens here, at one τ.
+    std::vector<double> jumped(int j, double tau) const;
     void jump_apart(int j);
     std::vector<Group> groups_in(int j);
     // Jumps column `j` over `groups` in the order given; false where a flow between them is not

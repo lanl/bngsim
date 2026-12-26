@@ -16,7 +16,12 @@ namespace bngsim::held {
 void AsWritten::took(const HeldInstant *in) {
     if (in == nullptr)
         return;
-    flips_ = in->row_flips;
+    // A row can have two: Loop::take_timers_at_the_row.
+    if (t_ != in->t)
+        flips_.clear();
+    drop_slots(flips_, in->flips);
+    drop_slots(flips_, in->row_flips);
+    flips_.insert(flips_.end(), in->row_flips.begin(), in->row_flips.end());
     t_ = in->t;
     if (!in->flips.empty())
         flipped_at_ = in->t;

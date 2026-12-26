@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -55,6 +56,15 @@ class StopSchedule {
     // The next stop, with the clocks it may have to land.
     Stop next() const;
     void advance();
+    // The first stop after `t`, or null.
+    const Stop *after(double t) const {
+        const auto at = stops_.upper_bound(t);
+        return at == stops_.end() ? nullptr : &at->second;
+    }
+    // Has the run take at `to`, with what is there, those of the event stops of the instant `from`
+    // that `which` names, and with `switches` what the instant turns.
+    using Which = std::function<bool(const HeldEventStop &)>;
+    void move(double from, double to, const Which &which, bool switches);
 
     // The plan `rr` the events `fired` at `t_now` gave the rest of the run. It starts from the
     // clocks as the run integrated them, which can stand a rounding error to either side of a
