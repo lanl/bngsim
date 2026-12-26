@@ -907,6 +907,7 @@ set(BNGSIM_SOURCES
     src/held_replay.cpp
     src/held_roots.cpp
     src/held_run.cpp
+    src/held_march.cpp
     src/held_integrator.cpp
     src/held_columns.cpp
     src/held_screen.cpp

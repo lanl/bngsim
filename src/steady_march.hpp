@@ -9,13 +9,22 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <vector>
 
 namespace bngsim {
 
 struct SteadyStateOptions;
+
+// What ends a solve on the held engine: a refusal by name of a run it took (contract D6). Not a
+// std::exception, which the solver takes for an attempt that failed, and goes on from.
+struct RunRefused {
+    std::exception_ptr why;
+};
 
 class SteadyStepper {
   public:
@@ -46,11 +55,11 @@ class SteadyStepper {
     // The crossings restart_on_root() was called at, and whether it has stopped looking for more.
     virtual int roots() const = 0;
     virtual bool roots_dropped() const = 0;
+    // Whether a march that no longer settles is the integrator's failure, not the model's.
+    virtual bool stall_is_a_failure() const { return roots() > 0; }
 
-    // The switches a clock turns: how many have been taken, and whether one the right-hand side
-    // reads is still to come before the end, so that no state before it is at rest.
+    // How many times a clock has turned a switch.
     virtual long scheduled_taken() const { return 0; }
-    virtual bool scheduled_ahead() const { return false; }
 
     // Over the stepper's life, its restarts included.
     virtual long steps() const = 0;
@@ -72,12 +81,15 @@ class SteadyMarchEngine {
     class Standing {
       public:
         virtual ~Standing() = default;
+        virtual bool same_branches(const Standing &other) const = 0;
     };
 
     virtual ~SteadyMarchEngine() = default;
 
-    // One that marches from the state the model's species hold, for at most twice `opts.max_time`.
-    virtual std::unique_ptr<SteadyStepper> stepper(const SteadyStateOptions &opts) = 0;
+    // One that marches from the state the model's species hold, and slides from there on where the
+    // evaluations stand on a slide. Its marches are as long as the options say, which are to
+    // outlive it. `quiet`: the caller tries again where it fails.
+    virtual std::unique_ptr<SteadyStepper> stepper(const SteadyStateOptions &opts, bool quiet) = 0;
 
     // Changes each time the branches or the slide do, so that a reader's copy of the parameters is
     // taken again.
@@ -90,15 +102,22 @@ class SteadyMarchEngine {
     // Where the evaluations stand, to come back to.
     virtual std::shared_ptr<const Standing> standing() const = 0;
     virtual void stand(const std::shared_ptr<const Standing> &at) = 0;
-    // Stands on the branches a run from `y` starts on. Whether a clock turns a switch the
-    // right-hand side reads after that, before a march from `y` would end.
-    virtual bool stand_at_start(const double *y, const SteadyStateOptions &opts) = 0;
+    // Stands on the branches a run from `y` starts on, on no slide.
+    virtual void stand_at_start(const double *y, const SteadyStateOptions &opts, bool quiet) = 0;
     // Stands on the branches the signs of the surfaces give at `y`, and says whether they were
     // those the right-hand side was read on. A surface `y` is on, to within the root finder's
     // tolerance, agrees with either.
     virtual bool agree_at(const double *y) = 0;
-    // Sets every switch as its condition gives it at `y`, for the outputs there, until stand().
-    virtual void as_written(const double *y) = 0;
+    // Whether `holds` is true at `y` on each of the branches a clock has yet to put the run on,
+    // with the switches that read the state on the side their signs give at `y`. A state that is at
+    // rest only until the next of them is not at rest. Not asked of the branches it stands on.
+    virtual bool on_all_ahead(const double *y, const std::function<bool()> &holds) = 0;
+    // The `n` outputs `read` gives at `y`, with every switch as its condition gives it there, and
+    // along a slide the blend of them a run's row has. Null where `read` gives none.
+    virtual const double *outputs(const double *y, std::size_t n,
+                                  const std::function<const double *()> &read) = 0;
+    // Adds to `read_by`, by species, the species its rate reads through a switch's condition.
+    virtual void add_reads(std::vector<std::vector<int>> &read_by) const = 0;
 };
 
 } // namespace bngsim

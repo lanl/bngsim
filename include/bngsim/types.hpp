@@ -1321,6 +1321,7 @@ struct SensitivityOptions {
     std::vector<EventTimeSens> event_times;
 };
 
+class NetworkModel;
 class SteadyMarchEngine; // src/steady_march.hpp
 
 // --- Steady-state options -----------------------------------------------------
@@ -1527,6 +1528,10 @@ struct SteadyStateOptions {
     // #2058). CvodeSimulator::steady_state_held sets it for one solve; null
     // everywhere else, and the solve is then today's.
     SteadyMarchEngine *march_engine = nullptr;
+    // The model that held copy was made from, which says what the copy's
+    // switches were written over: its events, and what reads the time. Null
+    // where the model solved is the one that was given.
+    const NetworkModel *written_model = nullptr;
 };
 
 // --- Steady-state result ------------------------------------------------------

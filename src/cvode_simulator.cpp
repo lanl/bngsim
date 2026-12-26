@@ -17674,6 +17674,11 @@ static void held_require_supported(const NetworkModel &model, const SolverOption
         throw std::invalid_argument(std::string("run_held: the held engine does not take ") + what);
 }
 
+void CvodeSimulator::Impl::begin_solver_calls() {
+    g_rhs_ended_call = false;
+    g_pole_ended_call = false;
+}
+
 static double span_of(const TimeSpec &times) {
     return (times.sample_times.empty() ? times.t_end : times.sample_times.back()) - times.t_start;
 }
@@ -17700,8 +17705,7 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     validate_atol_tracking(opts.atol_track_decades, impl_->resolve_atol_vec(opts), ns,
                            "run_held()");
     require_steppable_ode_span(times);
-    g_rhs_ended_call = false;
-    g_pole_ended_call = false;
+    Impl::begin_solver_calls();
     const QuietSolverErrors quiet(opts.quiet_solver_errors);
 
     // A run far from t = 0 is integrated on its own clock where nothing in it

@@ -552,6 +552,9 @@ struct ResidualSubspace {
     // both empty with no mask.
     std::vector<int> inputs;      // ascending
     std::vector<int> held_inputs; // ascending, a subset of `inputs`
+    // Issue #2058: the ones that step holds because only a switch's condition
+    // reads them, on the held engine; ascending.
+    std::vector<int> switch_inputs;
     // `inputs` and `included` together, ascending: the species the Newton step
     // that asks the inputs is measured over (ss_inputs_within_tolerance).
     std::vector<int> inputs_and_kept;
@@ -648,9 +651,15 @@ static double compute_residual(SteadyStateRhs &rhs, const double *y, int ns,
 // `held_inputs` are the inputs that set does leave out (an empty row of the
 // pattern): the "scaled" criterion's Newton step holds each at its value,
 // so the step says nothing of where such an input takes the kept species.
-static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, ResidualSubspace sub) {
+//
+// On the held engine the pattern has no read made through a switch's condition,
+// which `engine` adds (issue #2058). A species gated by one is still held by
+// that step where its rate reads nothing else.
+static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, ResidualSubspace sub,
+                                              const SteadyMarchEngine *engine) {
     sub.inputs.clear();
     sub.held_inputs.clear();
+    sub.switch_inputs.clear();
     sub.inputs_and_kept.clear();
     if (!sub.masked)
         return sub;
@@ -670,6 +679,11 @@ static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, Residua
                 read_by[static_cast<size_t>(i)].push_back(j);
         }
     }
+    std::vector<char> reads_nothing(un);
+    for (size_t i = 0; i < un; ++i)
+        reads_nothing[i] = read_by[i].empty();
+    if (engine != nullptr)
+        engine->add_reads(read_by);
     // Back from the kept species along the reads, never through a $-fixed one.
     std::vector<char> reached(un, 0);
     std::vector<int> queue;
@@ -693,14 +707,57 @@ static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, Residua
         if (!reached[uj])
             continue;
         sub.inputs.push_back(j);
-        if (read_by[uj].empty())
+        if (reads_nothing[uj])
             sub.held_inputs.push_back(j);
+        else if (sp.col_ptrs[uj + 1] == sp.col_ptrs[uj])
+            sub.switch_inputs.push_back(j);
     }
     if (!sub.inputs.empty()) {
         std::set_union(sub.inputs.begin(), sub.inputs.end(), sub.included.begin(),
                        sub.included.end(), std::back_inserter(sub.inputs_and_kept));
     }
     return sub;
+}
+
+// ── The branches of a switched model (contract G12, issue #2058) ─────────────
+//
+// On the held engine the right-hand side is read on the branches the engine
+// stands on. These two do nothing where there is no engine.
+
+// Has the engine stand, when this ends, where it stood when it began.
+class SsStandsBack {
+  public:
+    explicit SsStandsBack(const SteadyStateRhs &rhs) : engine_(rhs.engine()) {
+        if (engine_ != nullptr)
+            at_ = engine_->standing();
+    }
+    ~SsStandsBack() { now(); }
+    SsStandsBack(const SsStandsBack &) = delete;
+    SsStandsBack &operator=(const SsStandsBack &) = delete;
+
+    void now() const {
+        if (at_ != nullptr)
+            engine_->stand(at_);
+    }
+    // Leaves the engine where it stands.
+    void stay() { at_ = nullptr; }
+    // To come back to where it stands now.
+    void here() {
+        if (engine_ != nullptr)
+            at_ = engine_->standing();
+    }
+
+  private:
+    SteadyMarchEngine *const engine_;
+    std::shared_ptr<const SteadyMarchEngine::Standing> at_;
+};
+
+// Whether y, at rest by `at_rest` on the branches the engine stands on, is so on
+// those a clock has yet to put the state on. A species at rest while a counter is
+// on its way to a threshold is at rest only until then.
+template <class AtRest>
+static bool ss_at_rest_ahead(const SteadyStateRhs &rhs, const double *y, const AtRest &at_rest) {
+    return rhs.engine() == nullptr || rhs.engine()->on_all_ahead(y, at_rest);
 }
 
 // Whether every rate of `set` at y is what rounding left of the terms it was
@@ -721,6 +778,23 @@ static bool ss_rates_are_zero(SteadyStateRhs &rhs, const double *y, int ns,
             return false;
     }
     return true;
+}
+
+// Whether the inputs the criterion's Newton step holds are at rest at y. One
+// whose rate reads nothing is at a rate of 0. One that only a switch reads
+// (issue #2058), as an accumulator that turns a rate on past an amount does, is
+// where its rate is under `tol`: it comes to 0 with what the accumulator is made
+// from, not at once.
+static bool ss_held_inputs_rest(SteadyStateRhs &rhs, const double *y, int ns,
+                                const ResidualSubspace &sub, double tol) {
+    if (!ss_rates_are_zero(rhs, y, ns, sub.held_inputs))
+        return false;
+    if (sub.switch_inputs.empty())
+        return true;
+    std::vector<double> f(static_cast<size_t>(ns), 0.0);
+    rhs.eval(0.0, y, f.data());
+    return std::all_of(sub.switch_inputs.begin(), sub.switch_inputs.end(),
+                       [&](int j) { return std::abs(f[static_cast<size_t>(j)]) < tol; });
 }
 
 // The kept residual, as compute_residual gives it, and through `over_set` the
@@ -826,7 +900,7 @@ static bool ss_inputs_within_tolerance(NetworkModel &model, SteadyStateRhs &rhs,
                                        const double *y) {
     if (sub.inputs.empty())
         return true;
-    if (!ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs))
+    if (!ss_held_inputs_rest(rhs, y, model.n_species(), sub, opts.tol))
         return false;
     const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
     if (std::isfinite(distance))
@@ -848,7 +922,7 @@ static bool ss_inputs_let_a_root(NetworkModel &model, SteadyStateRhs &rhs,
         return true;
     if (!opts.criterion_by_distance) {
         const int ns = model.n_species();
-        if (opts.criterion == "scaled" && !ss_rates_are_zero(rhs, y, ns, sub.held_inputs))
+        if (opts.criterion == "scaled" && !ss_held_inputs_rest(rhs, y, ns, sub, opts.tol))
             return false;
         double inputs_resid = 0.0;
         ss_residual_and(rhs, y, ns, sub, sub.inputs, &inputs_resid);
@@ -872,7 +946,7 @@ static bool ss_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
                                  const double *y, double tol) {
     if (opts.criterion != "scaled")
         return ss_inputs_let_a_root(model, rhs, opts, sub, y, tol);
-    return ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs);
+    return ss_held_inputs_rest(rhs, y, model.n_species(), sub, opts.tol);
 }
 
 // Whether the solve taken again (ss_stopped_beside_a_moving_input) may stop
@@ -887,6 +961,22 @@ static bool ss_waited_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs
         return true;
     const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
     return !std::isfinite(distance) || distance <= 1.0;
+}
+
+// Whether a march or a burst may stop at y: the criterion's own test, and the
+// masked inputs such a stop waits for at rest (issue #1526), on the branches a
+// clock has yet to put the state on too (issue #2058).
+static bool ss_lets_a_march_stop(NetworkModel &model, SteadyStateRhs &rhs,
+                                 const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                 const double *y, double residual) {
+    const auto at_rest = [&](double resid) {
+        return ss_accepts(model, rhs, opts, sub, y, resid) &&
+               ss_inputs_let_a_stop(model, rhs, opts, sub, y, opts.tol) &&
+               ss_waited_inputs_let_a_stop(model, rhs, opts, sub, y);
+    };
+    return at_rest(residual) && ss_at_rest_ahead(rhs, y, [&] {
+               return at_rest(compute_residual(rhs, y, model.n_species(), sub));
+           });
 }
 
 // Whether a solve under "scaled" that stopped by its criterion at y, a state
@@ -1913,10 +2003,14 @@ class SteadyStateMarcher {
     // never be recognized.
     static constexpr double STAGNATION_RTOL = 1e-3;
 
+    // How many of the switches a clock turns start that count again (issue
+    // #2058).
+    static constexpr int kScheduledResets = 1000;
+
     SteadyStateMarcher(NetworkModel &model, SteadyStateRhs &rhs, const SteadyStateOptions &opts,
                        const ResidualSubspace &sub)
         : model_(model), rhs_(rhs), opts_(opts), sub_(sub), ns_(model.n_species()),
-          stepper_(rhs.engine() != nullptr ? rhs.engine()->stepper(opts)
+          stepper_(rhs.engine() != nullptr ? rhs.engine()->stepper(opts, g_ss_quiet_attempt)
                                            : std::make_unique<LiveStepper>(model, rhs, opts)),
           y_(stepper_->state()) {}
 
@@ -1979,6 +2073,9 @@ class SteadyStateMarcher {
         long inputs_check_at = 1;
         // Whether the inputs were asked at the state the march stops at.
         bool inputs_asked = false;
+        // Issue #2058: the switches a clock had turned by the last step.
+        long scheduled = stepper_->scheduled_taken();
+        int scheduled_resets = 0;
         // Issue #2207: the state nearest a root the march came to, its start
         // included, for a march that runs away (ran_away_from). Kept by a
         // solve's march alone: a run that is taken on is asked where it goes.
@@ -2025,7 +2122,27 @@ class SteadyStateMarcher {
                     nearest.peak_after = std::max(nearest.peak_after, resid);
                 }
             }
-            bool reached = resid < tol && inputs_resid < tol;
+            // A switch a clock turned (issue #2058) sets the rates anew: the
+            // residual goes back over its least, and that is no stall. For
+            // the first kScheduledResets of them, so that a clock that goes on
+            // turning one does not keep the march from ending.
+            if (const long taken = stepper_->scheduled_taken(); taken != scheduled) {
+                scheduled = taken;
+                if (++scheduled_resets <= kScheduledResets) {
+                    best_resid = std::numeric_limits<double>::infinity();
+                    best_inputs_resid = std::numeric_limits<double>::infinity();
+                    stagnant = 0;
+                }
+            }
+            bool reached =
+                !by_distance_ && resid < tol && inputs_resid < tol &&
+                ss_at_rest_ahead(rhs_, y_data, [&] {
+                    double over_inputs = 0.0;
+                    return ss_residual_and(rhs_, y_data, ns_, sub_,
+                                           reads_inputs_resid_ ? sub_.inputs : std::vector<int>{},
+                                           &over_inputs) < tol &&
+                           over_inputs < tol;
+                });
             // Inputs over tol at a state the kept species pass may be at
             // rest all the same, which no step brings under tol
             // (ss_inputs_within_tolerance). Asked at the first such step and
@@ -2035,12 +2152,17 @@ class SteadyStateMarcher {
                            (++inputs_steps >= inputs_check_at || at_stop);
             if (inputs_asked) {
                 inputs_check_at = 2 * inputs_steps;
-                reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
+                reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data) &&
+                          ss_at_rest_ahead(rhs_, y_data, [&] {
+                              return compute_residual(rhs_, y_data, ns_, sub_) < tol &&
+                                     ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
+                          });
             }
             asked = false;
             if (by_distance_) {
-                reached = false;
-                if (++distance_steps_ >= distance_check_at_ || at_stop) {
+                // On a slide the test takes no factorization, and is asked at
+                // every step (issue #2058).
+                if (++distance_steps_ >= distance_check_at_ || at_stop || rhs_.sliding()) {
                     distance_check_at_ = 2 * distance_steps_;
                     reached = stops_at(y_data, resid);
                     asked = true;
@@ -2049,8 +2171,13 @@ class SteadyStateMarcher {
                 // moving at. With T' = 1 and X' = ks T - kd X, the first step
                 // passed (X' = 5e-10) and came back as the march's state from
                 // t = 50, where X is 96.
+                // Nor one a clock has yet to turn a switch at, or one on a
+                // slide (issue #2058).
                 if (resid < tol &&
-                    ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, opts_.tol)) {
+                    ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, opts_.tol) &&
+                    !rhs_.sliding() && ss_at_rest_ahead(rhs_, y_data, [&] {
+                        return compute_residual(rhs_, y_data, ns_, sub_) < tol;
+                    })) {
                     passed.assign(y_data, y_data + ns_);
                     passed_resid = resid;
                     passed_asked = asked;
@@ -2208,7 +2335,13 @@ class SteadyStateMarcher {
             // called stalled at the 2,005th came back unconverged, X 2e-9
             // (relative) from its steady state.
             if (waits_for_inputs_ && !inputs_asked && *residual_out < tol) {
-                converged = ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
+                const auto let_a_stop = [&] {
+                    return ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
+                };
+                converged =
+                    let_a_stop() && ss_at_rest_ahead(rhs_, y_data, [&] {
+                        return compute_residual(rhs_, y_data, ns_, sub_) < tol && let_a_stop();
+                    });
             }
             // Stopped at a state the residual test refuses, the march returns
             // the last state it passed, asked there, where it was not, whether
@@ -2241,12 +2374,16 @@ class SteadyStateMarcher {
             // does with no mask and nothing passed. With no inputs, as with no
             // mask, this is the rule above.
             if (by_distance_ && !converged && !passed.empty() && !(*residual_out < tol)) {
+                // Asked on the branches a run from it is on (issue #2058).
+                SsStandsBack where_it_ended(rhs_);
+                if (rhs_.engine() != nullptr)
+                    rhs_.engine()->stand_at_start(passed.data(), opts_, g_ss_quiet_attempt);
                 const bool taken = !passed_asked && stops_at(passed.data(), passed_resid);
                 // A failure of this march, as integrator_failed() reports one
                 // (a stall after root restarts is retried as a failure), or a
                 // state that is no number.
                 const bool ended_unusable = march_failed_ ||
-                                            (march_stalled_ && stepper_->roots() > 0) ||
+                                            (march_stalled_ && stepper_->stall_is_a_failure()) ||
                                             !std::isfinite(*residual_out) || !state_finite();
                 if (taken || ended_unusable || !ran_to.empty() ||
                     passed_inputs_rest(passed.data())) {
@@ -2257,6 +2394,7 @@ class SteadyStateMarcher {
                         departed_ = departure(passed.data(), ran_to.data());
                         ran_to.clear();
                     }
+                    where_it_ended.stay();
                     if (!stepper_->put_back()) {
                         integrator_failed_ = march_failed_ = true;
                     }
@@ -2323,9 +2461,10 @@ class SteadyStateMarcher {
     // what calls that Jacobian off for a difference quotient (GH #176, issue
     // #127). Restarted on the crossing, the same march no longer fails there;
     // it is captured after it, and without this it returned unconverged
-    // where the retry converges.
+    // where the retry converges. (Not on the held engine, whose Jacobian is
+    // that of the branch it is on: stall_is_a_failure.)
     bool integrator_failed() const {
-        return integrator_failed_ || (stalled_ && stepper_->roots() > 0);
+        return integrator_failed_ || (stalled_ && stepper_->stall_is_a_failure());
     }
 
     // The time this session's marches have reached.
@@ -2357,9 +2496,7 @@ class SteadyStateMarcher {
     // (accept_by_distance): the criterion's own test, and the masked inputs
     // such a stop waits for at rest (issue #1526).
     bool stops_at(const double *y, double resid) {
-        return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
-               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol) &&
-               ss_waited_inputs_let_a_stop(model_, rhs_, opts_, sub_, y);
+        return ss_lets_a_march_stop(model_, rhs_, opts_, sub_, y, resid);
     }
 
     // Whether the masked species the kept ones read (the inputs, issue #1526)
@@ -3396,17 +3533,48 @@ static SteadyStateResult solve_by_newton(NetworkModel &model, SteadyStateRhs &rh
 // The total integration work is therefore one march to the tightest rung, not a
 // restart per rung; only the stop criterion tightens.
 
+// The most sets of branches one attempt is solved on (ss_newton_from).
+static constexpr std::size_t kMostBranchesTried = 100;
+
 // Newton polish seeded from `seed`; returns the KINSOL result. The model's live
 // species are set to `seed` first (solve_by_integration / solve_by_newton read
 // the IC from there). KINSOL construction can throw (KINInit/KINCreate) — the
 // caller treats a throw as a failed, non-accepted attempt.
+//
+// On the held engine KINSOL solves on the branches the engine stands on, and its
+// root is one only where the sign of every switch's surface there gives the
+// branch it was solved on (contract G12, issue #2058). Where one does not, the
+// solve is made again from the root on the branches the signs give. A root whose
+// branches come round again, as on both sides of a surface the flow holds the
+// state on, is none. The engine is left standing on the branches of the root.
 static SteadyStateResult ss_newton_from(NetworkModel &model, SteadyStateRhs &rhs,
                                         const SteadyStateOptions &opts, const ResidualSubspace &sub,
                                         const std::vector<double> &seed,
                                         bool *linsolv_failed = nullptr, int max_iters = 200,
                                         bool fresh_jacobian = false) {
     model.set_state_from(seed.data());
-    return solve_by_newton(model, rhs, opts, sub, linsolv_failed, max_iters, fresh_jacobian);
+    SteadyStateResult r =
+        solve_by_newton(model, rhs, opts, sub, linsolv_failed, max_iters, fresh_jacobian);
+    SteadyMarchEngine *const engine = rhs.engine();
+    if (engine == nullptr)
+        return r;
+    std::vector<std::shared_ptr<const SteadyMarchEngine::Standing>> tried{engine->standing()};
+    while (r.converged && !engine->agree_at(r.concentrations.data())) {
+        tried.push_back(engine->standing());
+        const auto again = [&](const auto &at) { return at->same_branches(*tried.back()); };
+        if (tried.size() > kMostBranchesTried ||
+            std::any_of(tried.begin(), tried.end() - 1, again)) {
+            r.converged = false;
+            break;
+        }
+        model.set_state_from(r.concentrations.data());
+        SteadyStateResult next =
+            solve_by_newton(model, rhs, opts, sub, linsolv_failed, max_iters, fresh_jacobian);
+        next.n_steps += r.n_steps;
+        next.n_rhs_evals += r.n_rhs_evals;
+        r = std::move(next);
+    }
+    return r;
 }
 
 // ── Is a polished root one the dynamics can actually rest on? (issue #78) ────
@@ -3627,9 +3795,16 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
                ss_accepts(model, rhs, opts, sub, r.concentrations.data(), r.residual) &&
                ss_state_is_physical(r.concentrations, ss_negative_slack(opts));
     };
+    // And on the branches a clock has yet to put the state on (issue #2058).
     auto accept = [&](const SteadyStateResult &r) {
-        return root_of_the_kept(r) &&
-               ss_inputs_let_a_root(model, rhs, opts, sub, r.concentrations.data(), opts.tol);
+        const double *y = r.concentrations.data();
+        const auto inputs_let_it = [&] {
+            return ss_inputs_let_a_root(model, rhs, opts, sub, y, opts.tol);
+        };
+        return root_of_the_kept(r) && inputs_let_it() && ss_at_rest_ahead(rhs, y, [&] {
+                   return ss_accepts(model, rhs, opts, sub, y, compute_residual(rhs, y, ns, sub)) &&
+                          inputs_let_it();
+               });
     };
 
     // How many burst-seeded roots the stability certificate turned down, carried
@@ -3664,10 +3839,11 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
     // species are at rest only until it arrives (X = 0 with dM/dt = 1), and
     // integration would not return this state. `accept` turns the root down
     // then, and the ladder below integrates. `start_waits_for_inputs`: the
-    // start is a root of the kept equations, turned down for its inputs
-    // alone.
+    // start is a root of the kept equations, turned down for its inputs, or
+    // for a switch a clock has yet to turn, alone.
     bool start_waits_for_inputs = false;
-    if (ss_accepts(model, rhs, opts, sub, ic.data(), r0)) {
+    if (ss_accepts(model, rhs, opts, sub, ic.data(), r0) && !rhs.sliding()) {
+        SsStandsBack at_the_start(rhs);
         SteadyStateResult r;
         try {
             r = ss_newton_from(model, rhs, opts, sub, ic);
@@ -3679,6 +3855,7 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
             r.root_stability = root_stability_name(cert.verdict);
             r.eigenvalues = std::move(cert.eigenvalues);
             restore();
+            at_the_start.stay();
             return finish(std::move(r));
         }
         start_waits_for_inputs = root_of_the_kept(r);
@@ -3754,9 +3931,8 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
         SteadyStateResult burst = marcher.make_result(burst_converged, burst_residual);
         seed = burst.concentrations;
 
-        if (ss_accepts(model, rhs, opts, sub, burst.concentrations.data(), burst.residual) &&
-            ss_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data(), opts.tol) &&
-            ss_waited_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data())) {
+        if (ss_lets_a_march_stop(model, rhs, opts, sub, burst.concentrations.data(),
+                                 burst.residual)) {
             // Integration itself reached the parity tolerance — done. (Under
             // "scaled", a burst out of time may stop at a state that is; the
             // residual test leaves the burst's own verdict as it was.)
@@ -3777,8 +3953,10 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
         // Tier 2: Newton polish from the burst state. Accept only when a second
         // attempt lands on the same root (seed-stable); the first attempt just
         // seeds the comparison. A raw-IC Newton is never trusted alone — that is
-        // exactly the Bug 2 hazard.
-        if (newton_viable && newton_attempts < MAX_NEWTON_ATTEMPTS) {
+        // exactly the Bug 2 hazard. None from a state on a slide, which is at
+        // rest at no branch's root (issue #2058).
+        if (newton_viable && newton_attempts < MAX_NEWTON_ATTEMPTS && !rhs.sliding()) {
+            SsStandsBack where_the_burst_ended(rhs);
             ++newton_attempts;
             SteadyStateResult nr;
             bool linsolv_failed = false;
@@ -3817,6 +3995,7 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
                         nr.root_stability = root_stability_name(cert.verdict);
                         nr.eigenvalues = std::move(cert.eigenvalues);
                         restore();
+                        where_the_burst_ended.stay();
                         return finish(std::move(nr)); // seed-stable and dynamically stable
                     }
                 } else {
@@ -5061,7 +5240,9 @@ static double ss_newton_distance(NetworkModel &model, SteadyStateRhs &rhs,
     const std::vector<int> &idx = system.unknowns;
     const int n = static_cast<int>(idx.size());
     const double inf = std::numeric_limits<double>::infinity();
-    if (n > kNewtonDistanceMost)
+    // Nor is a step had on a slide (issue #2058): the flow along it has no
+    // branch's Jacobian.
+    if (n > kNewtonDistanceMost || rhs.sliding())
         return std::numeric_limits<double>::quiet_NaN();
     if (n == 0)
         return 0.0;
@@ -8053,6 +8234,7 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
         species[static_cast<int>(i)].concentration = y[i];
     }
     double moved = inf;
+    SsStandsBack stood(rhs);
     try {
         SteadyStateMarcher run(model, rhs, run_opts, sub);
         run.allow_error_test_failures(kHoldErrorTestFailures);
@@ -8073,8 +8255,10 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
         }
         if (!run.integrator_failed() && run.time() >= run_opts.max_time && run.state_finite()) {
             const std::vector<double> at = run.make_result(false, left).concentrations;
-            if (end)
+            if (end) {
                 *end = at;
+                stood.stay();
+            }
             // The largest move of a measured species from `y`, over its
             // tolerance there. A run from `held` with its species below zero
             // at zero (ss_continued_run) is read against `held`: how much
@@ -8190,6 +8374,34 @@ static double ss_continued_run(NetworkModel &model, SteadyStateRhs &rhs,
     return still;
 }
 
+// The observables and functions at the state returned, which the model holds. On
+// the held engine as a row of a run reads them (issue #2058): with each switch as
+// its condition gives it there, and along a slide the blend of its sides.
+static void ss_read_outputs(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResult &result) {
+    const double *y = result.concentrations.data();
+    const size_t n_obs = model.observables().size();
+    std::vector<double> values;
+    const auto read = [&]() -> const double * {
+        rhs.sync_params();
+        model.update_observables(y);
+        model.evaluate_functions(0.0);
+        values.clear();
+        for (const auto &o : model.observables()) {
+            values.push_back(o.total);
+        }
+        const std::vector<double> &functions = model.function_value_cache();
+        values.insert(values.end(), functions.begin(), functions.end());
+        return values.data();
+    };
+    const double *at = read();
+    if (rhs.engine() != nullptr)
+        at = rhs.engine()->outputs(y, values.size(), read);
+    const std::vector<double> all(at, at + values.size());
+    const auto functions = all.begin() + static_cast<std::ptrdiff_t>(n_obs);
+    result.observable_values.assign(all.begin(), functions);
+    result.function_values.assign(functions, all.end());
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -8216,9 +8428,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // A compartment size that jumps (issue #1054) keeps its species' amounts
     // through an event the loader adds, which is no event of the model's own,
     // so it is named for what it is.
+    const NetworkModel &written = opts.written_model != nullptr ? *opts.written_model : model;
     bool own_event = false;
     std::string jumps;
-    for (const auto &ev : model.events()) {
+    for (const auto &ev : written.events()) {
         if (ev.size_jump_compartment.empty()) {
             own_event = true;
         } else if (jumps.empty()) {
@@ -8237,7 +8450,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // time/60`, leaves f(y) = 0 one to solve: it is reported as NaN below,
     // having no steady value (issue #961). One that a rate reads, or that a
     // species or a compartment size is reported through, is refused.
-    if (model.n_events() > 0 || model.state_reads_clock()) {
+    if (written.n_events() > 0 || written.state_reads_clock()) {
         throw std::runtime_error(
             "Cannot find steady state: the model has an event, or the time reaches its state "
             "through a rate, a species an assignment rule reports or a compartment size, and "
@@ -8283,7 +8496,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // Which species the convergence test covers (issue #74). Validated up front
     // so a wrong-length mask is a clear error rather than a solve that quietly
     // tested the wrong species.
-    const ResidualSubspace sub = ss_with_masked_inputs(model, make_subspace(opts, ns));
+    ResidualSubspace covered = make_subspace(opts, ns);
 
     // The solvers read the state as concentrations: an SSA run's counts are
     // read at the size each compartment has now (issue #1754). From c = 3.9,
@@ -8319,7 +8532,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     }
     opts.criterion_by_distance =
         opts.criterion == "scaled" &&
-        static_cast<int>(ss_distance_system(model, sub).unknowns.size()) <= kNewtonDistanceMost;
+        static_cast<int>(ss_distance_system(model, covered).unknowns.size()) <= kNewtonDistanceMost;
     opts.criterion_start_size = 0.0;
     for (int i = 0; i < ns; ++i) {
         if (!model.species()[i].fixed)
@@ -8331,6 +8544,14 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // ended solves on (solve_by_newton).
     opts.start_state.assign(static_cast<size_t>(ns), 0.0);
     model.get_state_into(opts.start_state.data());
+
+    // Issue #2058: the branches a run from the start is on, which every
+    // evaluation before the first march is read on.
+    SteadyMarchEngine *const engine = opts.march_engine;
+    if (engine != nullptr)
+        engine->stand_at_start(opts.start_state.data(), opts, g_ss_quiet_attempt);
+    // (The step's unknowns, above, do not depend on the masked inputs.)
+    const ResidualSubspace sub = ss_with_masked_inputs(model, std::move(covered), engine);
 
     // Resolve the RHS backend once for the whole solve: the codegen artifact is
     // loaded (or JIT-compiled) a single time and shared by the march, the KINSOL
@@ -8348,6 +8569,8 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     auto solve = [&](const SteadyStateOptions &o) {
         integrator_failed = false;
         march_departed = 0.0;
+        if (engine != nullptr)
+            engine->stand_at_start(opts.start_state.data(), o, g_ss_quiet_attempt);
         if (method == "integration") {
             // Default: CVODE marched to the BNG2.pl parity criterion.
             return solve_by_integration(model, rhs, o, sub, &integrator_failed, &march_departed);
@@ -8476,9 +8699,22 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         // from the state the polish leaves, and gives the verdict. Above
         // kNewtonDistanceMost unknowns the polish is taken directly only
         // where the masked inputs are at rest (below).
-        if (std::isnan(result.newton_distance) || result.newton_distance <= kPolishFurthest) {
+        if (rhs.sliding()) {
+            // On a slide (issue #2058) there is no step to say how far its
+            // rest is, and no branch's root to polish onto it: taken on as far
+            // as a run goes, as a state no step is had at is below.
+            std::vector<double> end;
+            if (ran_from.empty() &&
+                std::isfinite(ss_continued_run_once(model, rhs, *effective, sub,
+                                                    result.concentrations, 1.0, &end)))
+                result.concentrations = std::move(end);
+        } else if (std::isnan(result.newton_distance) ||
+                   result.newton_distance <= kPolishFurthest) {
             std::vector<double> held(static_cast<size_t>(ns));
             model.get_state_into(held.data());
+            // The branches of the state returned, which a polish that is not
+            // kept may have left (issue #2058).
+            SsStandsBack where_it_rests(rhs);
             try {
                 // Accepted, as a burst-free solve is, by the parity test at
                 // whatever iterate KINSOL ends: taken past the residual, it
@@ -8543,12 +8779,21 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     result.n_steps += q.n_steps;
                     result.n_rhs_evals += q.n_rhs_evals;
                     result.newton_distance = after;
+                    where_it_rests.stay();
                 };
                 const auto step_at = [&](const SteadyStateResult &q) {
                     return effective->criterion_by_distance
                                ? ss_newton_distance(model, rhs, *effective, sub,
                                                     q.concentrations.data())
                                : std::numeric_limits<double>::quiet_NaN();
+                };
+                // Whether the masked inputs are at rest at the state the solve
+                // has, asked on that state's branches and not the polish's.
+                const auto inputs_let_the_state_be = [&] {
+                    const SsStandsBack after(rhs);
+                    where_it_rests.now();
+                    return ss_inputs_let_a_root(model, rhs, *effective, sub,
+                                                result.concentrations.data(), effective->tol);
                 };
                 const double before = result.newton_distance;
                 const double before_residual =
@@ -8607,8 +8852,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     }
                 } else if (p.converged && p.residual < before_residual &&
                            went(result.concentrations, p.concentrations) <= 1.0 &&
-                           ss_inputs_let_a_root(model, rhs, *effective, sub,
-                                                result.concentrations.data(), effective->tol)) {
+                           inputs_let_the_state_be()) {
                     adopt(p, step_at(p));
                 } else if (ran_from.empty()) {
                     // (Not from a state the march ran away from, issue #2207:
@@ -8642,9 +8886,11 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     // at rest came back unconverged at X = 2e-9, two steps
                     // from its start.
                     std::vector<double> end;
+                    where_it_rests.now();
                     const double moved = ss_continued_run_once(model, rhs, *effective, sub,
                                                                result.concentrations, 1.0, &end);
                     if (std::isfinite(moved) && static_cast<int>(end.size()) == ns) {
+                        where_it_rests.here();
                         result.concentrations = end;
                         result.newton_distance = std::numeric_limits<double>::quiet_NaN();
                         const double end_residual =
@@ -8694,6 +8940,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             // On the Jacobian the answer came from: a closed form that failed
             // the first solve is not marched on again.
             waiting.jacobian = effective->jacobian;
+            SsStandsBack where_the_first_rests(rhs);
             try {
                 SteadyStateResult again = find_steady_state(model, waiting);
                 const bool finite =
@@ -8709,6 +8956,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     result = std::move(again);
                     result.n_steps = steps;
                     result.n_rhs_evals = rhs_evals;
+                    where_the_first_rests.stay();
                     return result;
                 }
                 result.n_steps = steps;
@@ -8771,15 +9019,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             saved[static_cast<size_t>(i)] = species[i].concentration;
             species[i].concentration = result.concentrations[i];
         }
-        rhs.sync_params();
-        model.update_observables(result.concentrations.data());
-        model.evaluate_functions(0.0);
-        const auto &obs = model.observables();
-        result.observable_values.reserve(obs.size());
-        for (const auto &o : obs) {
-            result.observable_values.push_back(o.total);
-        }
-        result.function_values = model.function_value_cache();
+        ss_read_outputs(model, rhs, result);
         // The name lists were previously written only by
         // compute_ss_output_sensitivity, so a plain solve reported no observables
         // at all — which is also why the values above had nothing to be indexed
@@ -8904,14 +9144,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             for (int i = 0; i < ns; ++i) {
                 species[i].concentration = result.concentrations[i];
             }
-            rhs.sync_params();
-            model.update_observables(result.concentrations.data());
-            model.evaluate_functions(0.0);
-            result.observable_values.clear();
-            for (const auto &o : model.observables()) {
-                result.observable_values.push_back(o.total);
-            }
-            result.function_values = model.function_value_cache();
+            ss_read_outputs(model, rhs, result);
         }
         // GH #12 — project dY_ss/dp onto observables/functions for direct
         // d(output)/dp access (mirrors Result.output_sensitivities).
@@ -8945,7 +9178,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         const double nan = std::numeric_limits<double>::quiet_NaN();
         const std::size_t n_func = result.function_values.size();
         const std::size_t np = n_func == 0 ? 0 : result.function_sensitivity.size() / n_func;
-        for (const int f : model.functions_reading_clock()) {
+        for (const int f : written.functions_reading_clock()) {
             const auto fu = static_cast<std::size_t>(f);
             if (fu >= n_func) {
                 continue;

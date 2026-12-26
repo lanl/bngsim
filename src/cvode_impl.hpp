@@ -1799,6 +1799,12 @@ struct CvodeSimulator::Impl {
     class HeldColumnsHost;
     class HeldHost;
     class HeldRunParts;
+    class HeldMarch;
+    class HeldMarchEngine;
+    class HeldStepper;
+    // Drops what the last call left for SUNDIALS' error handlers and the callbacks: at the start of
+    // a run.
+    static void begin_solver_calls();
     HeldRootRuntime compile_held_roots(const HeldPlan &plan);
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan,
                     bool use_sparse);
