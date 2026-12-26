@@ -25,7 +25,8 @@ refused once it slides. Everything else is refused by name, each with a code of
 its own: a slide the run cannot follow (``held.slide``,
 ``solver.slide_not_unique``), crossings that never end (``solver.chattering``)
 and what the engine does not take yet (``held.not_supported``). The engine never
-steps over a switch and never hands a run to today's engine.
+steps over a switch and never hands a run to today's engine. A model with no species
+has nothing to integrate, so both engines read its rules at each row (:class:`RulesAlone`).
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -190,6 +191,15 @@ def _require_ode(method: str, jacobian: str) -> None:
         )
 
 
+def _require_no_steady_state(opts) -> None:
+    """Refuse ``run(steady_state=True)``."""
+    if opts.steady_state:
+        raise _refuse(
+            "held.not_supported",
+            "switches='held' does not take steady_state=True yet. Leave switches out.",
+        )
+
+
 class RulesAlone:
     """In place of a :class:`HeldEngine` for a model with no species. Nothing is
     integrated: each output row is the model's rules read at the row's time, so
@@ -208,6 +218,7 @@ class RulesAlone:
     sync_out = sync_in
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
+        _require_no_steady_state(opts)
         return sim.run(times, opts)
 
     def steady_state_core(self, sim, opts):
@@ -1027,11 +1038,7 @@ class HeldEngine:
         ``sim.run``. A sensitivity run names its parameter columns in
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
-        if opts.steady_state:
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not take steady_state=True yet. Leave switches out.",
-            )
+        _require_no_steady_state(opts)
         self._refresh_schedule()
         columns, ic = list(columns), list(ic)
         start = (

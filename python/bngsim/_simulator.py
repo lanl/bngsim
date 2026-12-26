@@ -14984,7 +14984,8 @@ class HeldSimulator(Simulator):
     each :meth:`run` carries what was set on ``model`` into the copy first,
     runs the copy's plan on the held engine's loop in place of today's, and
     leaves ``model`` where the run ended. What the engine does not take yet is
-    refused by name, never run on today's engine."""
+    refused by name, never run on today's engine. A model with no species has
+    nothing to hold, and is run as it is (:class:`bngsim._held_engine.RulesAlone`)."""
 
     _SWITCHES = "held"
     __slots__ = ("_held",)
@@ -14996,9 +14997,7 @@ class HeldSimulator(Simulator):
         # A model with no species has nothing to integrate, and so nothing to hold.
         rules_alone = model._core.n_species == 0
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
-        self._held = engine(
-            model, dispatch, jacobian=kwargs.get("jacobian", "auto")
-        )
+        self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         super().__init__(self._held.model, method, switches=switches, **kwargs)
 
     run = _held_engine.synced(Simulator.run)

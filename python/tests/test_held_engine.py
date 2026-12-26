@@ -593,6 +593,8 @@ def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
     with pytest.raises(NotSupportedError) as e:
         bngsim.Simulator(model, switches="held", **kwargs)
     assert e.value.code == "held.not_supported"
+    with pytest.raises(NotSupportedError, match="steady_state=True"):
+        _held(model).run(t_span=(0, 1), n_points=2, steady_state=True)
 
 
 @pytest.mark.parametrize(
