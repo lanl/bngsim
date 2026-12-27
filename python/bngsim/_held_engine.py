@@ -365,7 +365,8 @@ class HeldEngine:
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
         self._no_rows: list[np.ndarray] = []
-        self._leg_ends: list[_LegEnd] = []
+        #: By where each leg ended, the last to end last.
+        self._leg_ends: dict[tuple[float, bytes], _LegEnd] = {}
 
     def another(self) -> HeldEngine:
         """An engine of the same model with a held copy of its own, for another thread to
@@ -374,7 +375,7 @@ class HeldEngine:
         new = copy.copy(self)
         new.held = self.held.another()
         new.model = new.held.model
-        new._plans, new._rounding, new._no_rows, new._leg_ends = {}, {}, [], []
+        new._plans, new._rounding, new._no_rows, new._leg_ends = {}, {}, [], {}
         new._rows, new._stops = None, OF_A_RUN
         return new
 
@@ -383,7 +384,7 @@ class HeldEngine:
         carries it into the held copy. ``ends``: the legs' ends a run from where it stands may go
         on from (:meth:`leg_ends`)."""
         self.source = self.held.source = model
-        self._leg_ends = []
+        self._leg_ends = {}
         self.set_leg_ends(ends)
 
     def _index_slot_reads(self, core) -> None:
@@ -634,10 +635,12 @@ class HeldEngine:
         core = self.model._core
         t = float(core.current_time)
         read = np.asarray(core.get_state(), dtype=float)[self._left_reads]
-        others = [e for e in self._leg_ends if e.t != t or not np.array_equal(e.read, read)]
         sides = {k: float(core.get_param(self.slots[k].name)) for k in self._sides_left}
-        end = _LegEnd(t, read, sides, self._slot_param_values())
-        self._leg_ends = [*others[1 - _LEG_ENDS_KEPT :], end]
+        ends = self._leg_ends
+        ends.pop((t, read.tobytes()), None)
+        ends[t, read.tobytes()] = _LegEnd(t, read, sides, self._slot_param_values())
+        if len(ends) > _LEG_ENDS_KEPT:
+            del ends[next(iter(ends))]
 
     def outdated(self) -> bool:
         """Whether a table of the model given has been given new data since the held copy was made
@@ -647,7 +650,7 @@ class HeldEngine:
     def leg_ends(self) -> _LegEnds:
         """The legs' ends kept, for a snapshot, or a scan whose points all start where the model
         stood at the call: put back with :meth:`set_leg_ends`, however many legs ran since."""
-        return self._table_data, tuple(self._leg_ends)
+        return self._table_data, tuple(self._leg_ends.values())
 
     def set_leg_ends(self, ends: _LegEnds | None) -> None:
         """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``, from
@@ -655,7 +658,8 @@ class HeldEngine:
         in a table are of other slots, and none is kept."""
         if ends is not None:
             data, kept = ends
-            self._leg_ends = list(kept) if data == self._table_data else []
+            kept = kept if data == self._table_data else ()
+            self._leg_ends = {(e.t, e.read.tobytes()): e for e in kept}
 
     def _leg_end(
         self, t_start: float, y
@@ -665,7 +669,7 @@ class HeldEngine:
         of them that read no parameter set since either (``Planner._keeps_its_side``); and the
         species set since, as a dose given between two legs sets one. ``None`` where this run
         does not go on from one, its events not carried on from ``t_start`` (issue #2375)."""
-        ends = [e for e in self._leg_ends if e.t == t_start]
+        ends = [e for e in self._leg_ends.values() if e.t == t_start]
         if not ends:
             return None
         carry = self.model._core.event_carry()
