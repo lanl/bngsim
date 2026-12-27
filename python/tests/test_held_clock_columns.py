@@ -654,6 +654,42 @@ def test_a_clock_an_event_wrote_is_moved_onto_an_onset_after_it(write, moved, be
             assert last[names.index("X")] == pytest.approx(want, rel=500 * rtol), (rtol, n)
 
 
+# A pulse on a day counter that an event sets back below 0. It opens d days
+# before the counter is at 0 again.
+SET_BACK = """
+species X, day; X = 1; day = 100;
+d = {d}; D = 40; k0 = 0.01; k1 = 0.05; b = 1.2;
+s := piecewise((day + d)/D, (day > -d) && (day <= D - d), 0);
+k := k0 + k1*sin(s)^b*(1 - s);
+J0: -> day; 1
+J1: X -> 2 X; k*X
+E: at (time >= 50.25): day = -50.5;
+"""
+
+
+@pytest.mark.parametrize("d", [20, 17.3, 12.1])
+def test_a_clock_set_back_below_0_is_moved_onto_an_onset_and_not_read_as_0(d):
+    """An amount a rounding error below 0 is read as 0 where a rate has no value
+    at it. A counter that stands at -d is no such amount. Where it comes to the
+    onset a double short, the run moves it onto the onset, and does not read the
+    pulse with the counter at 0, well inside it. X is past the pulse at the end,
+    so it does not depend on d there."""
+    v, w = np.polynomial.legendre.leggauss(40)
+    v = (v + 1.0) / 2.0
+    # The pulse's integral over s in (0, 1), with s = v^5, which is smooth.
+    pulse = np.sum(w / 2.0 * np.sin(v**5) ** 1.2 * (1.0 - v**5) * 5.0 * v**4)
+    want = np.exp(0.01 * 180.0 + 0.05 * 40.0 * pulse)
+    model = SET_BACK.format(d=d)
+    for rtol in (1e-8, 3e-8, 1e-7, 1e-6):
+        for n in (351, 700, 701, 1401):
+            res = _sim(
+                bngsim.Model.from_antimony_string(model), sensitivity_params=["d"], jacobian="fd"
+            ).run(t_span=(0.0, 180.0), n_points=n, rtol=rtol, atol=rtol / 100)
+            i = list(res.species_names).index("X")
+            assert np.asarray(res.species)[-1, i] == pytest.approx(want, rel=500 * rtol), (rtol, n)
+            assert abs(np.asarray(res.sensitivities)[-1, i, 0]) < 1e-5 * want, (rtol, n)
+
+
 def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch):
     """With the plan's value of the counter at each instant 1e-6 of it past
     where the counter is (as though the run had drifted), no run moves the

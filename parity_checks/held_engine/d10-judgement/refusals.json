@@ -1,0 +1,117 @@
+{
+ "about": "634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities to four parameters, at rtol 1e-8 and atol 1e-10, with 101 output points, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The test models are small ones that came up in bngsim's own development, and are not in the repository. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. BIOMD0000000412 (to t = 10,000) and BIOMD0000000445 (to t = 10,000 with sensitivities) reached the limit of 8 s on the held engine alone. They are slow there, not refused.\n\nThe table lists every model that the default engine ran and the held engine did not. Whether the default engine was right was judged against runs of both engines at rtol 1e-10 and 1e-12, for sensitivities against finite differences of runs at 1e-11, and for the suite's points against the exact solution. The suite permits these 19 refusals, so it counts them as passes, and they are not among the failures counted above. A published model (BIOMD or MODEL) is refused here only where a rate law has no value, because it divides by zero or takes a power of a negative number. There the default engine's answer depends on which steps its solver happens to take. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not.\n\nWhere both engines ran, their answers were compared too: the plain runs at all four lengths, and the sensitivities at t = 10 and 100. Where they differed, the run was repeated at rtol 1e-10 and 1e-12, and sensitivities were checked against finite differences. The differences were no larger than each engine's own error, but for two published models, and there the held engine is right. In MODEL1508170000 a trigger `counter4 > 480` is read on the row t = 480: the held engine gives 0, and the default engine 12.667, one event early. In BIOMD0000000056 the sensitivity of TEM1GTP to `cell` near t = 84 is −0.3486 by finite differences and on the held engine, and −23.8 on the default engine.\n\nThe runs at the default tolerances under \"Repeated runs\", with parameters moved by up to 0.1%, were compared in the same way. The 64 that failed on either engine were repeated at other tolerances. They added BIOMD0000000659 to the table, and three models that the held engine refused for an amount a rounding error below 0, which is now fixed (the next section). MODEL1006230034 and MODEL1112050001 fail at some tolerances and with some values on either engine. Ten models ran on the held engine alone, at some or all of these values, among them MODEL1006230027, MODEL1912090001 and MODEL7908934508.",
+ "rows": [
+  {
+   "model": "BIOMD0000000659",
+   "run": "t = 100, at the default tolerances",
+   "code": "solver.failed",
+   "right": "no",
+   "why": "A rate takes the power 1.4 of a concentration that decays to 0. The solver's error makes the concentration slightly negative, where the power has no value. At the default tolerances the default engine then leaves 0, and returns pRaf_cyto = 0.037 with no error. The right value is 0. At 42 tolerances from 8e-5 to 1e-10 (atol = rtol/100), the default engine is right at 27, wrong with no error at 14, and fails at 1. The held engine is right at 28, fails at 14, and is never wrong. It fails inside a step of the solver, so the last fix in the next section, which is for the rates read at a switch or an event, does not change it."
+  },
+  {
+   "model": "BIOMD0000000858",
+   "run": "t = 10,000, with and without sensitivities",
+   "code": "solver.pole_crossed",
+   "right": "no",
+   "why": "The run steps across a pole of a rate law. At rtol 1e-8 and atol 1e-10 the default engine steps over it and returns −33.9 where 75.3 is right, with no error. The held engine does not always see the pole either: at the default tolerances both engines step over it, and return −0.29 (held) and −0.88 (default). From rtol 1e-9 both are right."
+  },
+  {
+   "model": "MODEL2003190004",
+   "run": "t = 10,000",
+   "code": "solver.pole_crossed",
+   "right": "by luck",
+   "why": "The same kind of pole. The default engine refuses this model too, at rtol 1e-10 and 1e-12."
+  },
+  {
+   "model": "MODEL2202230002 and m_4b9e624b (the same model)",
+   "run": "t = 1,000 and 10,000, with sensitivities",
+   "code": "solver.pole_crossed",
+   "right": "no",
+   "why": "The same kind of pole. Both engines go wrong at rtol 1e-8, and agree from rtol 1e-10."
+  },
+  {
+   "model": "MODEL1006230121",
+   "run": "t = 1,000",
+   "code": "solver.branch_not_finite",
+   "right": "by luck",
+   "why": "A rate holds x/abs(x), and x settles at 0, where that is 0/0. The contract's decision D8 asks for this refusal, by name. The default engine fails there too, at rtol 1e-6 and 1e-9."
+  },
+  {
+   "model": "iftruth_decay (test model)",
+   "run": "from t = 100",
+   "code": "run.failed",
+   "right": "yes",
+   "why": "The model uses an amount as a condition, `if(Aobs, 1, 0)`. The amount decays towards 0 and never reaches it, but it comes closer than the solver's error."
+  },
+  {
+   "model": "gm_game_of_life (test model)",
+   "run": "t = 10,000",
+   "code": "run.failed",
+   "right": "yes",
+   "why": "A count comes to rest exactly on the threshold 3.5, and the two sides of the `if` give different rates."
+  },
+  {
+   "model": "edg_dynamic_rate_zero_obs (test model)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "A rate is Pool/(Pool + 0.0), which is 0/0 at the threshold. D8 asks for this refusal."
+  },
+  {
+   "model": "m_sw_6e5bf297 (test model)",
+   "run": "sensitivity to hh",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "The switch time is t0 + d·x^hh at x = 0. The contract permits this refusal."
+  },
+  {
+   "model": "poly_08c04690 (test model)",
+   "run": "sensitivities",
+   "code": "solver.branch_not_finite",
+   "right": "yes",
+   "why": "A rate holds 1/n, and n starts at 0. D8 asks for this refusal."
+  },
+  {
+   "model": "parked_asymptote[dl=1e-12], rtol 1e-12 (suite, 3 points)",
+   "run": "with and without sensitivities",
+   "code": "run.failed",
+   "right": "yes",
+   "why": "The state settles 1e-12 from the threshold, inside its tolerance, and the engine says that it has come to rest on it."
+  },
+  {
+   "model": "state_event_tie[dtau=±1e-06], rtol 1e-8 (suite, 8 points)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "Two crossings closer together than the run can order them."
+  },
+  {
+   "model": "state_time_and[dthr=±1e-06], rtol 1e-8 (suite, 8 points)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "The same: which of the two conditions turns first is within the run's error."
+  }
+ ],
+ "left_out": [
+  "BIOMD0000000235",
+  "BIOMD0000000469",
+  "BIOMD0000000470",
+  "BIOMD0000000471",
+  "BIOMD0000000472",
+  "BIOMD0000000473",
+  "BIOMD0000000496",
+  "BIOMD0000000497",
+  "BIOMD0000000579",
+  "BIOMD0000000595",
+  "BIOMD0000000628",
+  "MODEL1009150002",
+  "MODEL1112100000",
+  "MODEL1504130000",
+  "MODEL1510060001",
+  "MODEL1601050000",
+  "MODEL1602080000",
+  "MODEL1603150001",
+  "MODEL1703150000"
+ ]
+}

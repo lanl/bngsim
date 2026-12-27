@@ -1,0 +1,55 @@
+{
+ "about": "Each ODE leg of the nightly parity run, on the held engine, against the committed baseline of the default engine ([run 52044746029](https://github.com/lanl/bngsim/actions/runs/52044746029), at c79800f4). The counts are cases that pass. GitHub shows that run as failed, because it compares the held engine with the default engine's results. It fails on the 7 convergence rows, and on cases that take more solver work: `expr_sens_unsupported`, and 19 cases in which one count of solver steps or evaluations is 1.26 to 1.6 times as high. No other case that passed now fails.",
+ "legs": [
+  {
+   "leg": "rr_ode",
+   "reference": "RoadRunner",
+   "default": "1,249 of 1,323",
+   "held": "1,249 of 1,323",
+   "notes": "Every case has the same outcome. The held engine takes 4% fewer steps in all."
+  },
+  {
+   "leg": "bng_ode",
+   "reference": "BioNetGen",
+   "default": "586 of 592",
+   "held": "586 of 592",
+   "notes": "The same 2 differ, and the same 4 cannot be compared."
+  },
+  {
+   "leg": "bng_ode_codegen",
+   "reference": "BioNetGen, with generated code",
+   "default": "586 of 592",
+   "held": "586 of 592",
+   "notes": "The same 2 differ, and the same 4 cannot be compared. The held engine takes 2% fewer steps in all."
+  },
+  {
+   "leg": "amici_sens",
+   "reference": "AMICI's sensitivities",
+   "default": "88 of 96",
+   "held": "88 of 96",
+   "notes": ""
+  },
+  {
+   "leg": "fd_sens",
+   "reference": "finite differences",
+   "default": "106 of 106",
+   "held": "106 of 106",
+   "notes": "One test model, `expr_sens_unsupported`, takes about 18 times the steps: the held engine restarts at a switch that only an output reads."
+  },
+  {
+   "leg": "sbml_semantic",
+   "reference": "the SBML test suite",
+   "default": "1,578 of 1,789",
+   "held": "1,578 of 1,789",
+   "notes": "Every case has the same outcome."
+  },
+  {
+   "leg": "discontinuity",
+   "reference": "exact solutions",
+   "default": "19,408 of 21,911",
+   "held": "21,888 of 21,911",
+   "notes": "One run a point. The 7 convergence rows above are the only ones that pass on the default engine alone. The section above has the 480-draw record."
+  }
+ ],
+ "steady": "`steady_state()` was called at its defaults on the 634 models of the next section, on both engines. 96 models converge on both, to the same state within 1e-6. On these a repeated call takes 1.5 times as long on the held engine in the median (0.5 ms against 0.3 ms), and more than twice as long on 23 of them. It takes the same number of steps, but it also looks inside each step for a switch that turns on and off again. 365 models are refused by both engines, because they have events or read the time, and 167 converge on neither. On three more neither engine converges, but the held engine raises an error where the default engine reports that it did not converge: BIOMD0000000336 and MODEL1006230121 (`solver.branch_not_finite`) and MODEL1006230090 (`solver.chattering`). `Dolan2015` ran out of time. BIOMD0000000696 converges on the default engine alone, and one test model on the held engine alone."
+}

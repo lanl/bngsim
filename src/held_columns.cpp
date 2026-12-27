@@ -397,7 +397,7 @@ void CvodeSimulator::Impl::HeldColumns::from_cvodes(std::vector<double> &out) {
 void CvodeSimulator::Impl::HeldColumns::f_at(double t, const double *x, std::vector<double> &f) {
     f.resize(static_cast<std::size_t>(n_));
     impl_.restore_nominal_params(sens_);
-    impl_.model.compute_derivs(t, x, f.data());
+    derivs_as_stepped(solver_.data, t, x, f.data());
 }
 
 namespace {
@@ -516,8 +516,8 @@ void CvodeSimulator::Impl::HeldColumns::reinit(double t) {
                                  std::to_string(t) + ": flag " + std::to_string(flag));
 }
 
-bool CvodeSimulator::Impl::HeldColumns::flows(double t, const double *x, double *f, const double *s,
-                                              double *fs) {
+bool CvodeSimulator::Impl::HeldColumns::flows(double t, const double *x, const double *f_read_at,
+                                              double *f, const double *s, double *fs) {
     const CvodeUserData &data = solver_.data;
     if (data.codegen_sens_fn == nullptr || data.codegen_param_values == nullptr)
         return false;
@@ -531,6 +531,7 @@ bool CvodeSimulator::Impl::HeldColumns::flows(double t, const double *x, double 
     CodegenSensUserDataForSO so_comoving = so_data;
     so_comoving.plist = cases.data();
     std::vector<double> xs(x, x + n_);
+    std::vector<double> x_of_f(f_read_at, f_read_at + n_);
     std::vector<double> tmp1(n, 0.0);
     std::vector<double> tmp2(n, 0.0);
     for (std::size_t c = 0; c < static_cast<std::size_t>(nc_); ++c) {
@@ -543,9 +544,15 @@ bool CvodeSimulator::Impl::HeldColumns::flows(double t, const double *x, double 
             cases[c] = entries[c].case_idx;
         }
         const auto fn = in_frame ? data.codegen_sens_comoving_fn : data.codegen_sens_fn;
-        if (fn(nc_, t, xs.data(), f, static_cast<int>(c), sc.data(), fs + c * n,
-               in_frame ? &so_comoving : &so_data, tmp1.data(), tmp2.data()) != 0)
-            std::fill(fs + c * n, fs + (c + 1) * n, std::numeric_limits<double>::quiet_NaN());
+        double *col = fs + c * n;
+        const auto read_at = [&](std::vector<double> &state) {
+            if (fn(nc_, t, state.data(), f, static_cast<int>(c), sc.data(), col,
+                   in_frame ? &so_comoving : &so_data, tmp1.data(), tmp2.data()) != 0)
+                std::fill(col, col + n, std::numeric_limits<double>::quiet_NaN());
+        };
+        read_at(xs);
+        if (f_read_at != x && !std::all_of(col, col + n, [](double v) { return std::isfinite(v); }))
+            read_at(x_of_f);
     }
     return true;
 }

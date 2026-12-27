@@ -83,8 +83,7 @@ bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes 
                                      [](const HeldFlip &fl) { return fl.in_rhs; });
     if (!out.rhs || stop.clocks == nullptr)
         return false;
-    integ.flows(in.t, x, f.data());
-    land_clocks(*stop.clocks, in.t, f);
+    read_landing_clocks(*stop.clocks, in.t, f);
     return true;
 }
 
@@ -112,21 +111,18 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
         integ.parameters_changed();
 }
 
-void Loop::land_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows) {
+void Loop::read_landing_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows) {
+    double *x = integ.state();
+    integ.flows_as_they_stand(t, x, flows.data());
     if (all_finite(flows))
         return;
-    double *x = integ.state();
-    bool moved = false;
     for (std::size_t k = 0; k < clocks.species.size(); ++k) {
         const auto i = static_cast<std::size_t>(clocks.species[k]);
         const double v = clocks.at(k, t);
-        if (x[i] == v || !std::isfinite(v) || !host.one_instant(x[i], v))
-            continue;
-        x[i] = v;
-        moved = true;
+        if (std::isfinite(v) && host.one_instant(x[i], v))
+            x[i] = v;
     }
-    if (moved)
-        integ.flows(t, x, flows.data());
+    integ.flows(t, x, flows.data());
 }
 
 void Loop::after_fire(double t, int fired, Changes &out) {

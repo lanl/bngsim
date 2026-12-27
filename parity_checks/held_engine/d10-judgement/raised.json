@@ -1,0 +1,54 @@
+[
+ {
+  "case": "[The run times of `many_switches`, 30 to 3,000 switches in one model](https://github.com/lanl/bngsim/issues/2059#issuecomment-7305582505)",
+  "now": "Measured on models of the same shape at rtol 1e-8. With a kept `Simulator`, the held engine takes 0.8 to 0.9 of the time at 30 and 300 switches that are crossed one at a time, and 0.15 to 0.9 where all are crossed at once. At 3,000 it takes 143 s against 98 s one at a time, and 1.1 s against 22 s at once. Building the `Simulator` takes longer: 0.08 s against 0.004 s at 30, 0.24 s against 0.11 s at 300, and 12.4 s against 10.7 s at 3,000. The suite builds one for each run, so in the records above these points take up to 10 times as long on the held engine."
+ },
+ {
+  "case": "[MODEL1708310001 gets no dose](https://github.com/lanl/bngsim/issues/2059#issuecomment-7658993214)",
+  "now": "Fixed. y(100) is 953.068 on both engines."
+ },
+ {
+  "case": "[Repeated runs are slower on models with many switches](https://github.com/lanl/bngsim/issues/2059#issuecomment-7664378964)",
+  "now": "Better, and measured again under \"Repeated runs\". Of the four ATG models, three take 1.2 to 2.5 times as long with new parameter values to t = 10, and the fourth 0.14 of the time. With sensitivities all four take 0.07 to 0.23 of the time. In runs to t = 100, two of them (`ATG_model_v14` and `ATG_model_v16`) take 4.7 times as long: 5.8 ms against 1.2 ms."
+ },
+ {
+  "case": "[A pinned parameter is lost between two runs](https://github.com/lanl/bngsim/issues/2059#issuecomment-7676251682)",
+  "now": "Fixed; #2329 is closed."
+ },
+ {
+  "case": "[Errors about twice as large on `transport_v3` and a narrow pulse](https://github.com/lanl/bngsim/issues/2059#issuecomment-7687618865)",
+  "now": "Not seen any more. On `transport_v3`, to t = 10, 100 and 1,000 at three tolerances, the held engine's largest error is 1.1 to 6.7 times the tolerance, and the default engine's 0.4 to 11 times. The suite's narrow pulses pass on every draw."
+ },
+ {
+  "case": "[A pulse whose start is picked by a switch on the time](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed in #2491. For the run to t = 10, the held engine refuses the pulse's length by name. The default engine fails."
+ },
+ {
+  "case": "[SIR_v4](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed in #2491."
+ },
+ {
+  "case": "[A square root that opens on a counter](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed. The two engines agree at rates 0.5 and 2, and refuse the same parameters at rate 1."
+ },
+ {
+  "case": "[A delayed event due on an output row](https://github.com/lanl/bngsim/issues/2059#issuecomment-7829658783)",
+  "now": "The default engine's error, as the comment says. The held engine's row holds the state after the event."
+ },
+ {
+  "case": "[`sqrt(X - th)` with sensitivities](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563)",
+  "now": "Fixed in #2491."
+ },
+ {
+  "case": "[Two crossings 2e-5 apart in the wrong order](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563)",
+  "now": "Left; see below."
+ },
+ {
+  "case": "[The sensitivity to a counter's starting value](https://github.com/lanl/bngsim/issues/2059#issuecomment-8028190383)",
+  "now": "Fixed in #2491: 2.4494894, where 2.4494897 is exact."
+ },
+ {
+  "case": "[BIOMD0000000696 is slower, and its steady state can fail to converge](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)",
+  "now": "Left; see below."
+ }
+]

@@ -10,15 +10,14 @@
 
 namespace bngsim {
 
-CvodeSimulator::Impl::HeldEventRuntime::HeldEventRuntime(Impl &impl, void *cvode_mem,
-                                                         SUNContext ctx, const HeldPlan &plan,
+CvodeSimulator::Impl::HeldEventRuntime::HeldEventRuntime(Impl &impl, const HeldSolver &solver,
+                                                         const HeldPlan &plan,
                                                          const SolverOptions &opts, double t_start,
-                                                         double t_end, double rtol, double atol,
-                                                         const std::vector<double> &atol_v,
-                                                         bool with_columns)
+                                                         double t_end, bool with_columns)
     : impl_(impl), t_start_(t_start),
-      run_(impl.model, held::SolverSteps{cvode_mem, ctx, &impl.closed_segments.steps}, plan,
-           opts.event_seed, t_start, t_end, held::Tolerances{rtol, atol, atol_v}, with_columns) {}
+      run_(solver.data, held::SolverSteps{solver.mem, solver.ctx, &impl.closed_segments.steps},
+           plan, opts.event_seed, t_start, t_end,
+           held::Tolerances{solver.rtol, solver.atol, solver.atol_v}, with_columns) {}
 
 void CvodeSimulator::Impl::HeldEventRuntime::attach_roots(HeldRootRuntime *roots) {
     run_.roots.runtime = roots;

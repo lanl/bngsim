@@ -164,7 +164,7 @@ void CvodeSimulator::Impl::HeldColumnsHost::eval_gdot_column_moves(int r, double
     std::vector<double> gx;
     double gt = 0.0;
     const auto gdot_at = [&](const std::vector<double> &at) {
-        impl_.model.compute_derivs(t, at.data(), f.data());
+        derivs_as_stepped(*solver_.data, t, at.data(), f.data());
         held_eval_root_grad(impl_.model, roots_, r, t, at.data(), sp, gx, gt);
         double gdot = gt;
         for (std::size_t k = 0; k < sp.size(); ++k)

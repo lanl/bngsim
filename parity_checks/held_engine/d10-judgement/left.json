@@ -1,0 +1,77 @@
+[
+ {
+  "what": "A threshold that passes 1e-11 from a resting state: wrong, with no error, at 701 of 1,120 settings, and refused at 253.",
+  "default": "wrong at 9, refused at 564",
+  "where": "[#1451](https://github.com/lanl/bngsim/issues/1451)"
+ },
+ {
+  "what": "A switch or an event whose own condition takes a power that is not a whole number, or the logarithm, of an amount that came out of the solver a rounding error below 0, such as `X - k*P^1.5 >= 1`. The condition has no value there, so the switch or event is passed over, with no error: 120 of 156 runs of three test models are wrong.",
+  "default": "wrong in 50 of the 156",
+  "where": "[#2060](https://github.com/lanl/bngsim/issues/2060)"
+ },
+ {
+  "what": "Two crossings less than about 2e-5 apart, at rtol 5e-7 or looser, can be taken in the wrong order. The sensitivities are then wrong, with no warning. A tighter tolerance gives the right order.",
+  "default": "repeats the run at a tighter tolerance",
+  "where": "[#2060](https://github.com/lanl/bngsim/issues/2060), and `held-engine.md`"
+ },
+ {
+  "what": "A signed flow written as two rates with a quotient, such as `A/B - 1`, in a model that settles exactly in balance: the sensitivity is refused.",
+  "default": "wrong, with no warning",
+  "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "A signed flow written as two rates with a square root, in a run that starts balanced: the sensitivity is wrong, with no warning.",
+  "default": "wrong too",
+  "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "A state that settles exactly on the threshold of a rate that is 0 on one side, such as `max(X - th, 0)`. The sensitivity to a parameter that moves one of the two but not the other has a different value upwards and downwards. The held engine returns a value between them, with no warning. It is near the one for the side on which the rate is switched on: in one small model the two are 0 and −2, and it returns −2.00 to −1.87, depending on the starting value and the tolerance.",
+  "default": "returns one of the two in most cases (0 in that model)",
+  "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "The steady state of 50 or more compartments, joined by such pairs of rates, that come to balance together: 2.4 s.",
+  "default": "0.03 s",
+  "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "A rate that opens as a power of 0.2 or less: the sensitivity to the threshold keeps an error of 1e-6 to 2e-5 of its value at any tolerance. At a power of 0.05 the run is refused.",
+  "default": "the run does not end, or is further off",
+  "where": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
+ },
+ {
+  "what": "Two rates that open at one crossing as different powers, such as `(X - Xth)^0.2` and `(X - Xth)^0.6`: refused with sensitivities.",
+  "default": "fails too",
+  "where": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
+ },
+ {
+  "what": "A model paced at two rates whose own formula for the phase leaves a moment with no piece: refused.",
+  "default": "refused more often",
+  "where": "[#2492](https://github.com/lanl/bngsim/pull/2492)"
+ },
+ {
+  "what": "`steady_state()` on BIOMD0000000696 reports that it did not converge, after 8.4 s. At its defaults, the state it returns is within 2.5e-10 of the default engine's.",
+  "default": "converges, in 0.4 s",
+  "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
+ },
+ {
+  "what": "BIOMD0000000696 takes 4.2 times as long in repeated runs to t = 10, and about 40 times as long in a run to t = 1e6: 12,427 steps and 0.40 s.",
+  "default": "2,326 steps and 0.009 s",
+  "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
+ },
+ {
+  "what": "BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 6.3 s and 6.1 s, over about 600,000 steps.",
+  "default": "3.3 s and 2.9 s, over about 370,000 steps",
+  "where": "this report"
+ },
+ {
+  "what": "BIOMD0000000385 with sensitivities: the first `Simulator` in each Python process takes 21 s to build, because the engine spends a budget of 20 s on exact derivatives and then falls back to difference quotients. A repeated run then takes 0.8 ms.",
+  "default": "5 s the first time, and 0.03 s once the model's code is compiled. A repeated run takes 174 ms",
+  "where": "this report"
+ },
+ {
+  "what": "BIOMD0000000858 at the default tolerances: the run steps over a pole of a rate law, and the answer is wrong with no error.",
+  "default": "wrong too",
+  "where": "this report"
+ }
+]

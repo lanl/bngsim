@@ -368,7 +368,7 @@ std::vector<double> HeldSlides::jump_across(double t, const double *x, const Sli
         bool rhs = false;
         held_update_dependents(model_, &roots_, full, t, x, rhs);
         std::vector<double> f(n_);
-        model_.compute_derivs(t, x, f.data());
+        derivs_as_stepped(solver_.data, t, x, f.data());
         return f;
     };
     std::vector<double> jump = flows_on(&Member::above);
@@ -479,7 +479,7 @@ int HeldSlides::read_flows(double t, N_Vector y, RhsBody body) {
 void HeldSlides::read_flows(double t, const double *x) {
     grow(f_, slides_.size() + 1);
     each_corner(t, x, [&](std::size_t c) {
-        model_.compute_derivs(t, x, N_VGetArrayPointer(f_[c]));
+        derivs_as_stepped(solver_.data, t, x, N_VGetArrayPointer(f_[c]));
         return 0;
     });
 }
@@ -658,9 +658,7 @@ void HeldSlides::refuse_a_joint_rate(double t, const double *x) {
     each_corner(
         t, x,
         [&](std::size_t c) {
-            if (model_.uses_rateof())
-                model_.refresh_rateof_derivs(t, x);
-            model_.compute_flux_split(t, x, nullptr, net[c].data(), gross[c].data());
+            flux_split_as_stepped(solver_.data, t, x, net[c].data(), gross[c].data());
             return 0;
         },
         /*joint=*/true);

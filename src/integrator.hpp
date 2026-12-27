@@ -107,6 +107,9 @@ class Integrator {
     // `fs` is the right-hand side of what a restart at (t, x) with `s` would
     // integrate: an integrator that carries a column in a frame of its own
     // there (CVODES' comoving frames) gives the frame's.
+    //
+    // Where it is not finite, an amount the integrator's error left a little below 0 is taken as
+    // 0, as its own steps take it: a power or a logarithm has no value below 0.
     virtual bool flows(double t, const double *x, double *f, const double *s, double *fs) = 0;
 
     // Which columns a restart at `t` carries in such a frame, one for each; empty where none
@@ -119,6 +122,9 @@ class Integrator {
 
     // The right-hand side alone.
     void flows(double t, const double *x, double *f) { flows(t, x, f, nullptr, nullptr); }
+
+    // The same with every amount as it stands, one the solver's error left below 0 too.
+    virtual void flows_as_they_stand(double t, const double *x, double *f) { flows(t, x, f); }
 
     // The right-hand side at (t, x) together with each species's reaction term
     // scale (sum of |term|) and term count, for G9's zero-to-within-rounding

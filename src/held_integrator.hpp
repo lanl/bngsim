@@ -56,6 +56,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     }
 
     bool flows(double t, const double *x, double *f, const double *s, double *fs) override;
+    void flows_as_they_stand(double t, const double *x, double *f) override;
     std::vector<char> columns_in_frames(double t) const override;
     void flows_with_scale(double t, const double *x, double *f, double *f_scale,
                           std::size_t *f_terms) override;

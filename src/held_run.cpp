@@ -59,8 +59,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
     }
     HeldEventRuntime *events = nullptr;
     if (impl.model.n_events() > 0) {
-        events = &events_.emplace(impl, solver.mem, solver.ctx, plan, opts, t_start, t_out.back(),
-                                  solver.rtol, solver.atol, solver.atol_v,
+        events = &events_.emplace(impl, solver, plan, opts, t_start, t_out.back(),
                                   /*with_columns=*/sens != nullptr);
         events->attach_roots(roots);
         if (sens != nullptr)
@@ -69,8 +68,8 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
     HeldColumnsHost *columns = nullptr;
     if (sens != nullptr)
         columns = &columns_.emplace(
-            impl, HeldColumnsHost::Tolerances{solver.rtol, solver.atol, solver.atol_v}, *sens, plan,
-            branches_, std::move(names), roots);
+            impl, HeldColumnsHost::Solver{solver.rtol, solver.atol, solver.atol_v, &solver.data},
+            *sens, plan, branches_, std::move(names), roots);
     host_.emplace(impl, solver, plan, budget, branches_, rows, roots, events, columns);
     host_->sync_root_cells(t_start, N_VGetArrayPointer(solver.y));
     std::unique_ptr<HeldColumns> cvodes_columns;

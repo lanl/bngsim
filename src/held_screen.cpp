@@ -459,7 +459,7 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     const auto n = static_cast<std::size_t>(n_);
     std::vector<double> f(n, 0.0);
-    impl_.model.compute_derivs(t_min, x, f.data());
+    derivs_as_stepped(solver_.data, t_min, x, f.data());
     crossing::Sum rate;
     rate.value = gt;
     rate.scale = std::fabs(gt);
@@ -492,7 +492,7 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
         std::vector<int> sp;
         for (std::size_t i = 0; i < n; ++i)
             xs[i] = x[i] + way * dt * f[i];
-        impl_.model.compute_derivs(t, xs.data(), fs.data());
+        derivs_as_stepped(solver_.data, t, xs.data(), fs.data());
         double sum = 0.0;
         held_eval_root_grad(impl_.model, &roots_, surface, t, xs.data(), sp, gxs, sum);
         for (std::size_t k = 0; k < sp.size(); ++k)

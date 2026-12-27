@@ -1,0 +1,42 @@
+[
+ {
+  "what": "A model that writes one condition in several functions got sensitivities up to 2.1% off, with only a line in the log (the epidemic model SIR_v4).",
+  "how": "known before the comparison",
+  "fixed": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
+ },
+ {
+  "what": "The sensitivity to a threshold where a rate opens as a power, such as `(X - Xth)^0.3`, was up to 26% off, or the run did not end.",
+  "how": "known before the comparison",
+  "fixed": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
+ },
+ {
+  "what": "A model with two beats that start at one moment was refused (MODEL1006230027, a heart paced at two rates).",
+  "how": "the RoadRunner leg",
+  "fixed": "[#2492](https://github.com/lanl/bngsim/pull/2492)"
+ },
+ {
+  "what": "A model with no species was refused.",
+  "how": "the SBML test suite, 122 cases",
+  "fixed": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "Six kinds of models were refused where the default engine is right, among them long runs of Lander2009, BIOMD0000000148 and MODEL1108260014.",
+  "how": "the corpus runs to t = 10,000",
+  "fixed": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "Wrong sensitivities, with no warning, where one signed flow is written as two one-way rates, such as `max(a - b, 0)` and `max(b - a, 0)`, and the model stands balanced.",
+  "how": "a check of the refused test models against their plain form",
+  "fixed": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "Wrong sensitivities, with no warning, where a ramp and a step have the same condition and the ramp is written first: 0 where 0.8 is right. [#2491](https://github.com/lanl/bngsim/pull/2491) had brought this in.",
+  "how": "the review of the fix above",
+  "fixed": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
+ },
+ {
+  "what": "A run stopped at a switch or an event where an amount came out of the solver a rounding error below 0, and a rate takes a power of it that is not a whole number, or its logarithm. MODEL9811206584 stopped as published, and MODEL0911120000 and BIOMD0000000480 when a fit moved their parameters by 0.1%.",
+  "how": "the repeated runs to t = 1,000 and 10,000",
+  "fixed": "the pull request that adds this report"
+ }
+]

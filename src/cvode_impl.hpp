@@ -1466,6 +1466,16 @@ std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_sta
 // Puts the model at (t, x): the species' concentrations, the observables, the functions, and the
 // rateOf buffer a trigger may read (GH #106).
 void sync_model(NetworkModel &model, double t, const double *x, int ns);
+// For the held engine, between two calls of CVODE: `f`, the right-hand side at (t, x), read
+// again where it is not finite as the callbacks read it there, with what the solver's error
+// left a little below 0 taken as 0. True where that made it finite; `f` is as it was
+// otherwise.
+bool reread_below_zero(CvodeUserData &data, double t, const double *x, double *f);
+// The right-hand side at (t, x), read so.
+void derivs_as_stepped(CvodeUserData &data, double t, const double *x, double *f);
+// The same with, in `f_scale`, the gross flux behind each: the terms' sum by size.
+void flux_split_as_stepped(CvodeUserData &data, double t, const double *x, double *f,
+                           double *f_scale);
 
 // ─── CvodeSimulator::Impl ───────────────────────────────────────────────────
 

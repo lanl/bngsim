@@ -43,11 +43,21 @@ const double *CvodeSimulator::Impl::CvodesIntegrator::sensitivities() {
     return stepped_ ? columns_->read(t_now_, state()) : columns_->data();
 }
 
-// The interpreted right-hand side, at the parameters the run has: CVODES' own callbacks
-// keep counts and retry a value that is not finite on a clamped state, and neither may
-// happen outside a step.
 bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, double *f,
                                                    const double *s, double *fs) {
+    flows_as_they_stand(t, x, f);
+    // On a slide every corner's flow is read so already (HeldSlides::read_flows).
+    const bool sliding = roots_ != nullptr && roots_->sliding();
+    const double *read_at = x;
+    if (!sliding && reread_below_zero(solver_.data, t, x, f))
+        read_at = solver_.data.rhs_nonneg_scratch.data();
+    return columns_ && s != nullptr && fs != nullptr && columns_->flows(t, x, read_at, f, s, fs);
+}
+
+// The interpreted right-hand side, at the parameters the run has: CVODES' own callbacks
+// keep counts, which must not move outside a step.
+void CvodeSimulator::Impl::CvodesIntegrator::flows_as_they_stand(double t, const double *x,
+                                                                 double *f) {
     check_budget();
     if (columns_)
         impl_.restore_nominal_params(columns_->sens());
@@ -55,7 +65,6 @@ bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, do
         roots_->slides->flows(t, x, f);
     else
         impl_.model.compute_derivs(t, x, f);
-    return columns_ && s != nullptr && fs != nullptr && columns_->flows(t, x, f, s, fs);
 }
 
 std::vector<char> CvodeSimulator::Impl::CvodesIntegrator::columns_in_frames(double t) const {
@@ -83,9 +92,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::flows_with_scale(double t, const do
 void CvodeSimulator::Impl::CvodesIntegrator::flows_with_scale_as_set(double t, const double *x,
                                                                      double *f, double *f_scale,
                                                                      std::size_t *f_terms) {
-    if (impl_.model.uses_rateof())
-        impl_.model.refresh_rateof_derivs(t, x);
-    impl_.model.compute_flux_split(t, x, nullptr, f, f_scale);
+    flux_split_as_stepped(solver_.data, t, x, f, f_scale);
     for (int i = 0; i < n_; ++i) {
         const double af = std::fabs(f[i]);
         if (f_scale[i] > af) {

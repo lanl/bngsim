@@ -96,6 +96,16 @@ revised for #2056), the last piece, as today's engine does; past the end no
 piece holds, and the value is NaN, as the loader's warning about a piecewise
 with no otherwise says.
 
+An amount that the solver's error left a little below 0 is not refused for this.
+A power that is not a whole number (`P^2.002`) or a logarithm has no value there,
+and CVODES' own callbacks then read the right-hand side with the amount taken as 0
+(#135, #1340, #1661). The engine reads it the same way wherever it asks for it
+between two calls of CVODES: to choose the side of a surface, to follow one, to order
+the events of an instant, and before a restart (`Integrator::flows`,
+`derivs_as_stepped`). As there, this holds however far below 0 the amount is, but where
+the rate is infinite and not NaN. A rate that is not finite at 0 either is still refused,
+and so is one with a pole below 0 (#2059).
+
 A sensitivity run is refused where today's engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as
 there, and the model given is asked, since the held copy reads the kink
@@ -560,7 +570,9 @@ contract's terms:
   finite, the loop moves each moving counter clock that stands within one
   instant of where the plan has it (`HeldPlan.clocks`, or those of the last
   replan: `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
-  flows again. If they are still not finite, the run is refused with
+  flows again. This first reading takes every amount as it stands, below 0 too: a
+  clock can count up to 0 (`Integrator::flows_as_they_stand`). If they are still not
+  finite, the run is refused with
   `solver.branch_not_finite`, as before. The integrated clock can stand a
   double short of a crossing, and the side inside a pulse that opens there as
   a power of the clock's distance past it, `((t − t*)/D)^0.2`, is NaN a double
@@ -1167,6 +1179,18 @@ however many the state stands on at once, they are not solved together. An event
 each switch as its condition gives it, so there it reads both of such a pair as on, or
 both as off. What it writes is right, and its derivative is taken on the side the run
 is on (`Host::hold_bends`) (#2059).
+
+Where the state settles exactly on the threshold of a rate that is 0 on one side, as in
+`max(X - th, 0)`, a column that moves X or `th` but not both has no single value: an
+increase changes the result and a decrease does not, or the other way round. The engine
+does not refuse such a column, and does not warn. It returns a value between the two,
+set by the moment at which the solver's error first takes X across, so that it changes
+with the starting values and the tolerance. It is near the one for the side on which the
+rate is switched on. With `X' = 2 - X` rising to `th = 2` and `Y' = max(X - th, 0) - Y/2`,
+dY/dth at t = 40 is 0 upwards and -2 downwards. From X(0) = 1 the engine returns -2.00 at
+rtol 1e-6 and -1.99 at 1e-12, and from X(0) = 0 between -2.00 and -1.87. The default engine
+returns 0. Where the threshold is written as the resting state (`X - a/b`), a column moves
+both together and has one value, and that is the one returned (#2059).
 
 ## The integrator interface
 

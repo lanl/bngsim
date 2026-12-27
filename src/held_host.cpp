@@ -131,8 +131,7 @@ void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double 
     if (takes_rest_)
         return;
     restore_nominal();
-    held_check_rest(model_, roots_, branches_, rest_arrived_, solver_.rtol, solver_.atol,
-                    solver_.atol_v, t, t_prev, t_end, x, from_root);
+    held_check_rest(solver_, roots_, branches_, rest_arrived_, t, t_prev, t_end, x, from_root);
 }
 
 bool CvodeSimulator::Impl::HeldHost::same_surface(double t, const double *x, int r, int other,

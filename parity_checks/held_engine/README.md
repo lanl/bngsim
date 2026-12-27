@@ -14,6 +14,11 @@ the same bit identity on a model per code path on every pull request.
 [`bit_identity.py`](#did-a-change-move-a-run) is for a change to the held engine
 itself: it says whether the change moved any held run, by a single bit.
 
+[`d10-judgement/REPORT.md`](d10-judgement/REPORT.md) is the verdict on the finished
+engine ([#2059](https://github.com/lanl/bngsim/issues/2059)): how it does against the
+default engine on each point the integrator contract asks about. See
+[below](#is-the-held-engine-good-enough).
+
 ## Running it
 
 ```bash
@@ -197,6 +202,31 @@ gave 16 more models whose columns differed from today's: a derived parameter
 whose expression switches on parameters alone (`T0 = if(p > 0, …)`,
 `max(kf*CR2tot, …)`, or BioNetGen's `if(1 > 0, …)` for a local function) was
 pinned to the value carried over it. Fixed in this pull request with tests; all 16 now give today's columns to the bit.
+
+## Is the held engine good enough?
+
+The integrator contract says what the held engine has to do before it can replace the
+default engine (its decision D10, "How phase 3 is judged against this record"). The
+report in [`d10-judgement/`](d10-judgement/REPORT.md) takes those items one by one. It
+is written by `d10_judgement.py` from the data files beside it, and
+`parity_checks/tests/test_held_d10_judgement.py` checks that the two agree.
+
+`points.jsonl` and `records.json` come from two records of the
+[discontinuity suite](../discontinuity/README.md), one per engine, on one machine and
+one set of draws. Each was made in two parts: the points in
+[`slow.keys`](d10-judgement/slow.keys) on the first 24 draws, and the others on all
+480. That took 75 to 110 minutes per engine on 12 workers. This is the first part for
+the held engine:
+
+```bash
+uv run --no-sync python parity_checks/discontinuity/discontinuity_draws.py record --set runs1915 --draws 0:24 --keys-from parity_checks/held_engine/d10-judgement/slow.keys --workers 12 --sim-option switches=held runs/held
+```
+
+The second part takes `--draws 0:480` and a file with the other keys. Without
+`--sim-option` the same commands record the default engine. The docstring of
+`d10_judgement.py` has the steps from the records to the report. `timing.jsonl` holds
+what the timing described in the report measured, and the other data files were written
+by hand from the checks that the report describes.
 
 ## Did a change move a run?
 

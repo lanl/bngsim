@@ -1,0 +1,209 @@
+{
+ "default": {
+  "label": "",
+  "set": {
+   "name": "runs1915",
+   "n": 480,
+   "digest": "6f86478f59a3cdc5"
+  },
+  "build": {
+   "bngsim": "0.21.0",
+   "package_digest": "6e9c8a7e53b9ea80",
+   "core": "_bngsim_core.cpython-313-darwin.so",
+   "core_sha256": "c178d83382734ca5",
+   "git_rev": "f5bbe6f576faacbbd6d8ef12371bd7eafd3f9823",
+   "git_dirty": true,
+   "id": "0a058b5643f51949"
+  },
+  "suite": "4fd287f5a6a90251",
+  "options": {
+   "sim": {},
+   "run": {}
+  },
+  "host": {
+   "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+   "machine": "arm64",
+   "python": "3.13.12",
+   "cpu": "Apple M4 Max"
+  }
+ },
+ "held": {
+  "label": "",
+  "set": {
+   "name": "runs1915",
+   "n": 480,
+   "digest": "6f86478f59a3cdc5"
+  },
+  "build": {
+   "bngsim": "0.21.0",
+   "package_digest": "714d77c8c089b92f",
+   "core": "_bngsim_core.cpython-313-darwin.so",
+   "core_sha256": "2932884ecba59977",
+   "git_rev": "c79800f4a858f39f3ae004ddccedf7e655f12119",
+   "git_dirty": true,
+   "id": "c9aa8ab5319760ef"
+  },
+  "suite": "4fd287f5a6a90251",
+  "options": {
+   "sim": {
+    "switches": "held"
+   },
+   "run": {}
+  },
+  "host": {
+   "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+   "machine": "arm64",
+   "python": "3.13.12",
+   "cpu": "Apple M4 Max"
+  }
+ },
+ "q": 0.01,
+ "points": 22738,
+ "converge": 1605,
+ "runs": 9884376,
+ "families": {
+  "bend": 2520,
+  "clock": 5266,
+  "coincident": 3546,
+  "event": 1955,
+  "parked": 1335,
+  "pulse": 1112,
+  "residual": 1260,
+  "sawtooth": 900,
+  "slide": 1792,
+  "step": 3052
+ },
+ "worse": [
+  "parked_asymptote|converge,grid=u4,sens=k+k2+k1",
+  "parked_event_onto[q=1.0]|converge,grid=aligned31,sens=none",
+  "parked_event_onto[q=1.0]|converge,grid=aligned31,sens=none,engine=ode-compiled",
+  "parked_event_onto[q=1.0]|converge,grid=offset31,sens=none",
+  "parked_event_onto[q=1.0]|converge,grid=offset31,sens=none,engine=ode-compiled",
+  "parked_event_onto[q=1.0]|converge,grid=u31,sens=none",
+  "parked_event_onto[q=1.0]|converge,grid=u31,sens=none,engine=ode-compiled"
+ ],
+ "new_types": {
+  "clock_step[a=1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c": [
+   "tol:dX()/dc",
+   "tol:dY()/dc"
+  ],
+  "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on": [
+   "tol:dX/don@x"
+  ],
+  "counter_onset_sbml|rtol=1e-08,grid=u11,sens=on": [
+   "DIFF/None",
+   "tol:dX/don@x"
+  ],
+  "parked_asymptote|converge,grid=u4,sens=k+k2+k1": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=aligned31,sens=none": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=aligned31,sens=none,engine=ode-compiled": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=offset31,sens=none": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=offset31,sens=none,engine=ode-compiled": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=u31,sens=none": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "parked_event_onto[q=1.0]|converge,grid=u31,sens=none,engine=ode-compiled": [
+   "DIFF/None",
+   "converge:DIFF"
+  ],
+  "state_time_sum[dthr=-1e-06]|rtol=1e-06,grid=aligned2,sens=thr+k+th": [
+   "DIFF/None",
+   "tol:dV()/dth@x"
+  ]
+ },
+ "pooled": {
+  "bend": {
+   "points": 2185,
+   "a": "200/1046520",
+   "b": "0/1046520",
+   "p": 1.2446030555722242e-60,
+   "changed": true
+  },
+  "clock": {
+   "points": 4205,
+   "a": "551/2017488",
+   "b": "0/2017488",
+   "p": 2.7133285516175154e-166,
+   "changed": true
+  },
+  "coincident": {
+   "points": 2879,
+   "a": "148/1381920",
+   "b": "0/1381920",
+   "p": 5.605193857299314e-45,
+   "changed": true
+  },
+  "event": {
+   "points": 1605,
+   "a": "187/770400",
+   "b": "0/770400",
+   "p": 1.0195788231247618e-56,
+   "changed": true
+  },
+  "parked": {
+   "points": 1048,
+   "a": "0/503040",
+   "b": "0/503040",
+   "p": 1.0,
+   "changed": false
+  },
+  "pulse": {
+   "points": 963,
+   "a": "56/462240",
+   "b": "0/462240",
+   "p": 2.7755575615628975e-17,
+   "changed": true
+  },
+  "residual": {
+   "points": 1235,
+   "a": "3/592800",
+   "b": "0/592800",
+   "p": 0.25000000000000006,
+   "changed": false
+  },
+  "sawtooth": {
+   "points": 845,
+   "a": "140/405600",
+   "b": "0/405600",
+   "p": 1.4349296274686257e-42,
+   "changed": true
+  },
+  "slide": {
+   "points": 1282,
+   "a": "247/614448",
+   "b": "0/614448",
+   "p": 8.843436600416661e-75,
+   "changed": true
+  },
+  "step": {
+   "points": 1892,
+   "a": "163/900864",
+   "b": "0/900864",
+   "p": 1.7105694144590204e-49,
+   "changed": true
+  },
+  "suite": {
+   "points": 18139,
+   "a": "1695/8695320",
+   "b": "0/8695320",
+   "p": 0.0,
+   "changed": true
+  }
+ }
+}

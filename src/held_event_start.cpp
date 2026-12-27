@@ -97,9 +97,8 @@ void Triggers::hold_those_on_a_threshold(double t0, const double *x) {
     double delta = 1e-6;
     // The state a time `step` on, along the flows.
     const auto state_at = [&](double step) {
-        std::vector<double> f(un, 0.0);
         m_.at(t0, x0.data());
-        m_.model.compute_derivs(t0 + step, x0.data(), f.data());
+        const std::vector<double> f = m_.flows(t0 + step, x0.data());
         std::vector<double> xs(x0);
         for (std::size_t j = 0; j < un; ++j)
             xs[j] += step * f[j];

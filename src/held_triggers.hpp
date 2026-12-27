@@ -21,10 +21,11 @@ namespace bngsim::held {
 
 // The model, as the events of a held run read it.
 struct EventModel {
-    explicit EventModel(NetworkModel &m)
-        : model(m), events(m.events()), eval(m.evaluator()), ns(m.n_species()),
-          n_events(m.n_events()) {}
+    explicit EventModel(CvodeUserData &d)
+        : data(d), model(*d.model), events(model.events()), eval(model.evaluator()),
+          ns(model.n_species()), n_events(model.n_events()) {}
 
+    CvodeUserData &data;
     NetworkModel &model;
     const std::vector<Event> &events;
     ExpressionEvaluator &eval;
@@ -54,7 +55,7 @@ struct EventModel {
     // The flows at (t, x). The model is no longer at (t, x) after it.
     std::vector<double> flows(double t, const double *x) {
         std::vector<double> f(static_cast<std::size_t>(ns), 0.0);
-        model.compute_derivs(t, x, f.data());
+        derivs_as_stepped(data, t, x, f.data());
         return f;
     }
 };
