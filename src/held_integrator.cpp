@@ -455,12 +455,9 @@ bool CvodeSimulator::Impl::CvodesIntegrator::stops_by(double to, double instant)
         return false;
     const double *x = state_on_step(t);
     std::copy(x, x + n_, state());
-    if (columns_) {
-        std::vector<double> s;
-        columns_->read_on_step(t, state(), s);
-        columns_->take(t, std::move(s));
-    }
     t_now_ = t;
+    if (columns_)
+        columns_->unread();
     return true;
 }
 

@@ -165,9 +165,7 @@ def test_a_run_ends_where_the_condition_starts_to_hold(model, kind, condition, a
 def test_a_time_asked_for_ends_the_run_there(model, kind, columns):
     """``t >= 2.3`` is met at 2.3 itself and ``t > 2.3`` at the next double."""
     for condition, at in (("t >= 2.3", 2.3), ("t > 2.3", next_after(2.3)), ("time > 0", 5e-324)):
-        assert _stop(_sim(model(kind), condition, columns=columns)).time[-1] == pytest.approx(
-            at, rel=1e-15, abs=1e-300
-        )
+        assert _stop(_sim(model(kind), condition, columns=columns)).time[-1] == at
 
 
 def test_the_last_row_reads_the_condition_as_met(model):
@@ -240,6 +238,19 @@ end""")
     end = 2 * math.pi
     stopped = _stop(_sim(m, "X > 1.9"), t_span=(0.0, end), n_points=2)
     assert stopped.time[-1] == pytest.approx(math.acos(-0.9), rel=1e-8)
+
+
+@pytest.mark.parametrize("columns", [(), ("k",)])
+def test_a_condition_that_holds_for_over_half_a_step_is_not_missed(columns):
+    """X grows at 1, in steps of 10, and is within 3 of a place that 25 runs move by 10 in all."""
+    m = _antimony("model m; X = 0; k = 1; J: -> X; k; end")
+    for at in np.linspace(80.0, 90.0, 25):
+        sim = _sim(
+            m.clone(), f"(X - {at!r})*(X - {at!r}) < 9".replace("np.float64", ""), columns=columns
+        )
+        stopped = _stop(sim, t_span=(0.0, 200.0), n_points=2, max_step=10.0)
+        assert stopped.time[-1] == pytest.approx(at - 3.0, rel=1e-9)
+        assert np.asarray(stopped.species)[-1, 0] == pytest.approx(at - 3.0, rel=1e-9)
 
 
 def test_a_condition_with_no_crossing_is_asked_at_the_rows_and_the_instants(model):
@@ -346,6 +357,16 @@ def test_a_lift_and_a_set_back_at_one_instant_are_one_batch(columns):
     assert np.asarray(stopped.species)[-1].tolist() == pytest.approx([5.0, 2.5])
 
 
+def test_a_delayed_event_and_a_timer_at_one_instant_are_one_batch():
+    """The timer's acts first, the delayed one after it, and then the condition is asked."""
+    late, dose = "at 1.5 after (time >= 1): X = 0;", "at (time >= 2.5): X = 5;"
+    result = _sim(_antimony(_constant(late + dose)), "X > 1").run(**SPAN, **TIGHT)
+    assert result.stop_condition is None and np.asarray(result.species)[-1, 0] == 0.0
+    late, dose = "at 1.5 after (time >= 1): X = 5;", "at (time >= 2.5): X = 0;"
+    stopped = _stop(_sim(_antimony(_constant(late + dose)), "X > 1"))
+    assert stopped.time[-1] == 2.5 and np.asarray(stopped.species)[-1, 0] == 5.0
+
+
 def test_an_event_and_its_strict_twin_are_two_instants():
     """``time > 2.5`` fires at the double after 2.5 (contract D17), so the state is asked first of
     what ``time >= 2.5`` leaves."""
@@ -440,6 +461,17 @@ def test_the_columns_of_the_last_row_are_those_at_its_time(model):
     t, s, _ = last("state", "Xobs < 0.3")  # past a switch on the state
     off = 4 * LN2
     np.testing.assert_allclose(s, [[0, -t * 0.3, 0, 0.3], [off, -off * 8, 0, 8]], atol=1e-6)
+
+
+@pytest.mark.parametrize("law, at_c", [("if(time()<=c,k1,0)", 2.0), ("if(time()<c,k1,0)", 0.0)])
+def test_the_last_row_reads_a_switch_as_a_row_at_its_time_does(tmp_path, law, at_c):
+    """A run with a row at 1.5 has the rate at 1.5 itself there, and so has one that ends there."""
+    path = tmp_path / "switch.net"
+    path.write_text(_net(law))
+    row = _sim(bngsim.Model.from_net(str(path))).run(t_span=(0.0, 6.0), n_points=5, **TIGHT)
+    stopped = _stop(_sim(bngsim.Model.from_net(str(path)), "t >= 1.5"))
+    assert row.time[1] == stopped.time[-1] == 1.5
+    assert np.asarray(row.expressions)[1, 0] == np.asarray(stopped.expressions)[-1, 0] == at_c
 
 
 #: Where to stop: before the switch, on it, and past it.
@@ -572,6 +604,15 @@ def test_a_run_that_starts_far_from_zero(model, t0):
         assert np.array_equal(stopped.time[:-1], t0 + np.arange(len(stopped.time) - 1))
 
 
+def test_a_stop_just_past_a_far_row_is_not_a_second_row_there():
+    """Y passes 3.00001 closer to the row at 3 than half of what the doubles are apart at 1e12."""
+    m = _antimony("model m; Y = 0; J: -> Y; 1; end")
+    stopped = _stop(_sim(m, "Y > 3.00001"), t_span=(1e12, 1e12 + 6.0))
+    gap = math.ulp(1e12)
+    assert (stopped.time - 1e12).tolist() == [0.0, 1.0, 2.0, 3.0, 3.0 + gap]
+    assert 3.00001 < np.asarray(stopped.species)[-1, 0] <= 3.0 + gap
+
+
 def test_a_model_with_no_species_is_asked_of_its_result():
     text = """model m
   k = 2; y := k*time;
@@ -668,14 +709,31 @@ def test_a_batch_ends_each_row_at_its_steady_state(tmp_path):
         assert np.array_equal(np.asarray(row.species), np.asarray(one.species))
 
 
-def test_the_steady_state_is_asked_before_the_conditions(tmp_path):
+@pytest.mark.parametrize("switches", ["live", "held"])
+def test_the_steady_state_is_asked_before_the_conditions(tmp_path, switches):
     """At a row where both hold, as on today's engine: the run ends at rest, and the condition is
     then found met in its result."""
     path = tmp_path / "rest.net"
     path.write_text(REST.format(law="s"))
-    for switches in ("live", "held"):
-        sim = _sim(
-            bngsim.Model.from_net(str(path)), "Xobs > 1.99999999 and time > 5", switches=switches
-        )
-        stopped = _stop(sim, t_span=(0.0, 100.0), n_points=101, steady_state=True)
-        assert stopped.stop_condition is not None
+    run = {"t_span": (0.0, 100.0), "n_points": 101, "steady_state": True}
+    at = _sim(bngsim.Model.from_net(str(path)), switches=switches).run(**run).time[-1]
+    condition = f"time > {at - 0.5} and Xobs > 0"
+    sim = _sim(bngsim.Model.from_net(str(path)), condition, switches=switches)
+    with pytest.raises(StopConditionMet) as met:
+        sim.run(**run)
+    result = met.value.result
+    assert result.time[-1] == at
+    assert result.stop_condition == condition
+    assert result.solver_stats["steady_state_reached"]
+
+
+@pytest.mark.parametrize("switches", ["live", "held"])
+def test_a_run_that_starts_at_rest_ends_at_its_second_row(tmp_path, switches):
+    """No row before the first has been compared with it."""
+    path = tmp_path / "rest.net"
+    path.write_text(REST.format(law="s"))
+    m = bngsim.Model.from_net(str(path))
+    m.set_concentration("X()", 2.0)
+    r = _sim(m, switches=switches).run(t_span=(0.0, 100.0), n_points=101, steady_state=True)
+    assert r.solver_stats["steady_state_reached"]
+    assert r.time.tolist() == [0.0, 1.0]

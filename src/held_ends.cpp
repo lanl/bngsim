@@ -55,7 +55,7 @@ bool CvodeSimulator::Impl::HeldEnds::between_rows(double t, const double *x) {
 bool CvodeSimulator::Impl::HeldEnds::may_hold(double t, const double *x) {
     return std::any_of(opts_.stop_roots.begin(), opts_.stop_roots.end(), [&](const StopRoot &root) {
         const double g = stop_root_value(root, t, x, model_, stack_);
-        return std::isnan(g) || (g == 0.0 ? root.at_zero : g) * root.holds > 0.0;
+        return (g == 0.0 ? root.at_zero : g) * root.holds > 0.0;
     });
 }
 
