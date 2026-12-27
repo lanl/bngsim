@@ -443,8 +443,8 @@ surface to within rounding stays with the branches set there, and in
 `if(v > 0, k*v, 0) - if(v < 0, -k*v, 0)` both are off at `v = 0`, so that a
 column that goes on moving on either side would stop.
 
-Which of two bends is crossed first changes no column, so a column that moves
-them apart is not refused (D15).
+Whether a bend or another switch is crossed first changes no column, so a column
+that moves the two apart is not refused (D15).
 
 A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
 or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
@@ -1375,7 +1375,8 @@ end of its step instead. The crossing owed is where the function first reached
 A root on t is not left to D14's looks either (#2057). Nothing bounds a step by how
 fast a condition on the time turns, so `sin(time()^2) > 0` can cross many times in
 one. Its function needs no state, so it is searched ahead of the run, as finely as
-it is seen to bend. Conceded is a pulse shorter than a 2,000th of the run, on a
+it is seen to bend. A trigger that reads a counter clock reads a species, so it is a
+state crossing (G3), and D14's looks are what it has. Conceded is a pulse shorter than a 2,000th of the run, on a
 function that gives no other sign of it.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to

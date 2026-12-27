@@ -35,6 +35,7 @@ and each slot's value is its probe read on the model as loaded. See
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import math
@@ -42,7 +43,7 @@ import re
 import struct
 import time
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -50,7 +51,13 @@ import numpy as np
 
 from . import _bngsim_core as _core
 from . import _held_replan, _held_timers
-from ._exceptions import BngsimError, NotSupportedError, SimulationError, SimulationTimeout
+from ._exceptions import (
+    BngsimError,
+    NotSupportedError,
+    SensitivityUnsupportedError,
+    SimulationError,
+    SimulationTimeout,
+)
 from ._held_plan import (
     OF_A_MARCH,
     OF_A_RUN,
@@ -61,6 +68,7 @@ from ._held_plan import (
     moving_clocks,
     state_at,
 )
+from ._record import model_info, tables_sha256
 
 if TYPE_CHECKING:
     from ._held_roots import RootTables
@@ -83,8 +91,9 @@ _HELD_WHERE = ("function", "parameter")
 #: over several protocols (each its own span or start) alternates between as
 #: many.
 _PLANS_KEPT = 8
-#: How many legs' ends the trigger slots' values are kept for (issue #2375).
-_LEG_ENDS_KEPT = 8
+#: How many legs' ends the trigger slots' values are kept for (issue #2375): as many as a model
+#: keeps its events' carried state for, which ``Simulator.set_time`` can go back to.
+_LEG_ENDS_KEPT = 64
 #: How far a counter clock may stand from where the schedule has it, as a part of its size: a
 #: rounding error a step, up to billions of steps.
 _CLOCK_REACHES = (1e-14, 1e-12, 1e-10, 1e-8, 1e-6)
@@ -175,6 +184,10 @@ class _LegEnd(NamedTuple):
     params: dict[int, tuple[float, ...]]
 
 
+#: The ends of the legs run, and the data of the tables that the slots they speak of are of.
+_LegEnds = tuple[str | None, tuple[_LegEnd, ...]]
+
+
 def _require_ode(method: str, jacobian: str) -> None:
     """Refuse a method or a Jacobian the held engine does not take."""
     if method != "ode":
@@ -215,7 +228,25 @@ class RulesAlone:
     def sync_in(self) -> None:
         """The model given is the one that runs, so there is nothing to carry."""
 
-    sync_out = sync_in
+    sync_out = leave_the_functions = sync_in
+
+    def another(self) -> RulesAlone:
+        """One for another thread to :meth:`bind`."""
+        return copy.copy(self)
+
+    def bind(self, model: Model, ends: Any = None) -> None:
+        """Run ``model`` from here on."""
+        self.source = self.model = model
+
+    def outdated(self) -> bool:
+        """No copy of the model's tables is kept."""
+        return False
+
+    def leg_ends(self) -> None:
+        """No switch has a side to keep."""
+
+    def set_leg_ends(self, ends: Any) -> None:
+        """And none to put back."""
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
         _require_no_steady_state(opts)
@@ -303,6 +334,11 @@ class HeldEngine:
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
         _carry(model, self.model)
+        # The held copy has the tables' data written into its laws, and no table: a result's
+        # record hashes the model given's.
+        self._table_data = model._tables_given
+        if (tables := tables_sha256(model)) is not None:
+            self.model._record_info = model_info(self.model)._replace(tables_sha256=tables)
         # The held copy and the model its probes read are copies of the model
         # given: its parameters in its order, the held copy's slots after them.
         src = model._core
@@ -329,7 +365,27 @@ class HeldEngine:
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
         self._no_rows: list[np.ndarray] = []
-        self._leg_ends: list[_LegEnd] = []
+        #: By where each leg ended, the last to end last.
+        self._leg_ends: dict[tuple[float, bytes], _LegEnd] = {}
+
+    def another(self) -> HeldEngine:
+        """An engine of the same model with a held copy of its own, for another thread to
+        :meth:`bind`. What was worked out from the model's texts, its switches, their tables and
+        the crossing schedule, reads no parameter value and is shared; what a run writes is not."""
+        new = copy.copy(self)
+        new.held = self.held.another()
+        new.model = new.held.model
+        new._plans, new._rounding, new._no_rows, new._leg_ends = {}, {}, [], {}
+        new._rows, new._stops = None, OF_A_RUN
+        return new
+
+    def bind(self, model: Model, ends: _LegEnds | None = None) -> None:
+        """Take ``model``, a clone of the model given, in its place: the next :meth:`sync_in`
+        carries it into the held copy. ``ends``: the legs' ends a run from where it stands may go
+        on from (:meth:`leg_ends`)."""
+        self.source = self.held.source = model
+        self._leg_ends = {}
+        self.set_leg_ends(ends)
 
     def _index_slot_reads(self, core) -> None:
         """What the slots' comparisons and the events' triggers read, for a plan that takes over
@@ -579,10 +635,31 @@ class HeldEngine:
         core = self.model._core
         t = float(core.current_time)
         read = np.asarray(core.get_state(), dtype=float)[self._left_reads]
-        others = [e for e in self._leg_ends if e.t != t or not np.array_equal(e.read, read)]
         sides = {k: float(core.get_param(self.slots[k].name)) for k in self._sides_left}
-        end = _LegEnd(t, read, sides, self._slot_param_values())
-        self._leg_ends = [*others[1 - _LEG_ENDS_KEPT :], end]
+        ends = self._leg_ends
+        ends.pop((t, read.tobytes()), None)
+        ends[t, read.tobytes()] = _LegEnd(t, read, sides, self._slot_param_values())
+        if len(ends) > _LEG_ENDS_KEPT:
+            del ends[next(iter(ends))]
+
+    def outdated(self) -> bool:
+        """Whether a table of the model given has been given new data since the held copy was made
+        with the old written into it."""
+        return self.source._tables_given != self._table_data
+
+    def leg_ends(self) -> _LegEnds:
+        """The legs' ends kept, for a snapshot, or a scan whose points all start where the model
+        stood at the call: put back with :meth:`set_leg_ends`, however many legs ran since."""
+        return self._table_data, tuple(self._leg_ends.values())
+
+    def set_leg_ends(self, ends: _LegEnds | None) -> None:
+        """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``, from
+        a snapshot of today's engine, keeps them as they are. Ends of a copy made with other data
+        in a table are of other slots, and none is kept."""
+        if ends is not None:
+            data, kept = ends
+            kept = kept if data == self._table_data else ()
+            self._leg_ends = {(e.t, e.read.tobytes()): e for e in kept}
 
     def _leg_end(
         self, t_start: float, y
@@ -592,7 +669,7 @@ class HeldEngine:
         of them that read no parameter set since either (``Planner._keeps_its_side``); and the
         species set since, as a dose given between two legs sets one. ``None`` where this run
         does not go on from one, its events not carried on from ``t_start`` (issue #2375)."""
-        ends = [e for e in self._leg_ends if e.t == t_start]
+        ends = [e for e in self._leg_ends.values() if e.t == t_start]
         if not ends:
             return None
         carry = self.model._core.event_carry()
@@ -1042,6 +1119,13 @@ class HeldEngine:
         self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
         self.source._event_seed_next = self.model._event_seed_next
 
+    def leave_the_functions(self) -> None:
+        """Leave each function of the model given, a rule's target among them, worth what it is
+        at the run's end, for a ``get_param`` of it. The run evaluated the held copy's."""
+        core = self.source._core
+        if core.n_functions:
+            core._eval_functions(core.current_time, core.get_state().tolist())
+
     # ── The run ───────────────────────────────────────────────────────────────
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
@@ -1050,8 +1134,16 @@ class HeldEngine:
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
         _require_no_steady_state(opts)
-        self._refresh_schedule()
         columns, ic = list(columns), list(ic)
+        if (columns or ic) and self.held.table.atan2_cut is not None:
+            raise SensitivityUnsupportedError(
+                f"Forward sensitivity is not supported for this model: its function "
+                f"{self.held.table.atan2_cut!r} calls atan2(y, x), which jumps by 2*pi where y "
+                "crosses 0 with x below 0, and bngsim cannot tell when the run crosses that jump. "
+                "Past it the columns would be wrong. Write the angle without atan2, or difference "
+                "plain runs."
+            )
+        self._refresh_schedule()
         start = (
             self._start_columns(columns, ic, bool(opts.carry_sensitivities))
             if columns or ic
@@ -1488,14 +1580,45 @@ def _carry(source: Model, held: Model) -> None:
     held._baseline_conc_set = _copied(source._baseline_conc_set)
 
 
-def solved(solve):
-    """``Simulator.steady_state`` on the held engine: the model given carried
-    into the held copy before it. A solve moves no model."""
+def up_to_date(sim: Any) -> HeldEngine | RulesAlone:
+    """The engine of *sim*, made again where :meth:`Model.add_table_function` has given one of the
+    model's tables new data: a Simulator made before the call reads it from then on."""
+    if sim._held.outdated():
+        sim._make_the_copy_again()
+    return sim._held
 
-    @functools.wraps(solve)
+
+@contextlib.contextmanager
+def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
+    """*sim* reading the held copy for as long as this holds, and the model given again after it,
+    raised or not. Between runs ``sim._model`` is the model given, so what sets, reads or saves
+    where the simulation stands acts on it, as on any Simulator. ``carry`` first carries the
+    model given into the copy; where *sim* is on the copy already, as within a run, nothing is
+    done."""
+    engine = sim._held
+    given = sim._model
+    if given is engine.model:
+        yield
+        return
+    if carry:
+        engine = up_to_date(sim)
+        engine.sync_in()
+    sim._model = engine.model
+    try:
+        yield
+    finally:
+        sim._model = given
+
+
+def of_the_copy(method: Any, *, carry: bool = True) -> Any:
+    """A method or a property of ``Simulator``, done on the held copy (:func:`on_the_copy`)."""
+    if isinstance(method, property):
+        return property(of_the_copy(method.fget, carry=carry), doc=method.__doc__)
+
+    @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
-        self._held.sync_in()
-        return solve(self, *args, **kwargs)
+        with on_the_copy(self, carry=carry):
+            return method(self, *args, **kwargs)
 
     return wrapper
 
@@ -1507,11 +1630,24 @@ def synced(run):
 
     @functools.wraps(run)
     def wrapper(self, *args, **kwargs):
-        engine = self._held
-        engine.sync_in()
-        try:
-            return run(self, *args, **kwargs)
-        finally:
-            engine.sync_out()
+        with on_the_copy(self):
+            try:
+                result = run(self, *args, **kwargs)
+            finally:
+                self._held.sync_out()
+            self._held.leave_the_functions()
+        return result
+
+    return wrapper
+
+
+def on_runners(call):
+    """A call of ``Simulator`` that runs rows on Simulators of their own threads
+    (``HeldSimulator._row_runner``)."""
+
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        up_to_date(self)
+        return call(self, *args, **kwargs)
 
     return wrapper

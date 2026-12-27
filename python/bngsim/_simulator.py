@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import FrameType
@@ -373,6 +373,7 @@ def _first_to_say(sim: Any, flag: str) -> bool:
     """Whether this is the first retry *sim* has met of the kind *flag* names,
     which it then marks said: each retry is recorded on its own result, and
     logged once per Simulator, so a batch whose every row retries says so once."""
+    sim = getattr(sim, "_runs_for", None) or sim  # a batch's own, of one thread
     with _RETRY_SAID_LOCK:
         first = not getattr(sim, flag)
         setattr(sim, flag, True)
@@ -1299,9 +1300,11 @@ class Simulator:
         rates) and on the state, and events, in plain runs and with
         forward-sensitivity columns, which jump at each instant by how its
         time moves with each parameter and with the state the run starts
-        from. :meth:`steady_state` runs on it too. A model or a call it does
-        not take yet (:meth:`run_batch`, among others) is refused by name, a
-        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
+        from. Every other call of the Simulator runs on it too, but a stop
+        condition (:meth:`add_stop_condition`) and ``steady_state=True`` in
+        :meth:`run`, :meth:`run_batch` and :meth:`parameter_scan`: those, and
+        a model it does not take yet, are refused by name, a
+        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
         :meth:`run`, and ``model`` is left where the run ended.
@@ -4741,6 +4744,7 @@ class Simulator:
                     sensitivity_params=list(self._sensitivity_params) or None,
                     sensitivity_ic=list(self._sensitivity_ic) or None,
                     sensitivity_method=self._sensitivity_method,
+                    switches=self._SWITCHES,
                 )
                 # Issue #2410: its rows are runs of this Simulator's call, and
                 # carry what this one said when it was built.
@@ -6873,9 +6877,11 @@ class Simulator:
                 raise type(e)(said, code=e.code, details=e.details, remedies=e.remedies) from e
             raise type(e)(said) from e
 
-    def _core_run(self, sim, times, opts):
+    def _core_run(self, sim, times, opts, columns=None):
         """One attempt of an ODE run on the core: ``sim.run``. The held engine
-        (issue #2052) runs its plan here instead (:class:`HeldSimulator`)."""
+        (issue #2052) runs its plan here instead (:class:`HeldSimulator`), for
+        which *columns* names the parameter columns where they are not this
+        Simulator's own."""
         return sim.run(times, opts)
 
     def _ode_attempts(self, times, opts, restore, sim=None, core=None):
@@ -8422,7 +8428,7 @@ class Simulator:
             "Model.save_concentrations() first, which makes it the state reset returns to.",
         )
 
-        if self._method == "ode":
+        if self._method == "ode" and self._SWITCHES == "live":
             # Every row runs on a clone, and a clone inherits these scans only
             # if the parent has already made them. Made here, once, before any
             # row is cloned (and before any worker thread exists), rather than
@@ -8489,6 +8495,8 @@ class Simulator:
                         # As the sequential path and a row raise them.
                         raise
                     except Exception as e:
+                        if str(e).startswith(f"Batch simulation {i} failed: "):
+                            raise  # a row that names itself, as on one thread
                         raise SimulationError(f"Batch simulation {i} failed: {e}") from e
         else:
             # Sequential execution
@@ -9401,7 +9409,7 @@ class Simulator:
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
         the event state a continuing run starts from (issue #693), the model's
         clock, and the species whose initial condition an assignment superseded
@@ -9430,15 +9438,17 @@ class Simulator:
             # conditions, which a set_state() that puts the state back reads
             # again from the values alone (issue #2120).
             core.ic_superseded_species,
+            # ...and the side the held engine's runs left their switches on.
+            self._slot_sides(),
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray],
+        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock, superseded = snapshot
+        seed, names, dirty, events, advanced, clock, superseded, sides = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
         core.ic_superseded_species = superseded
@@ -9449,6 +9459,17 @@ class Simulator:
         core.ic_state_dirty = dirty
         core.advanced_since_baseline = advanced
         core.set_event_carry_state(events)
+        self._set_slot_sides(sides)
+
+    def _slot_sides(self) -> Any:
+        """What a run that goes on from an earlier one needs beside the model's
+        own carry-over: ``None`` on today's engine, which reads each switch
+        again at its start. The held engine keeps the side each switch on a
+        counter clock was left on (:class:`HeldSimulator`)."""
+        return None
+
+    def _set_slot_sides(self, sides: Any) -> None:
+        """Put back what :meth:`_slot_sides` gave."""
 
     @_notices.collected
     def parameter_scan(
@@ -9770,6 +9791,7 @@ class Simulator:
             # from the model's clock then, at which an on_point hook's
             # set_concentration reads a rule-sized compartment (issue #1754).
             self._model._core.set_event_carry_state(invocation_sens[3])
+            self._set_slot_sides(invocation_sens[7])
             self._model._core.current_time = invocation_sens[5]
             if use_named:
                 # The carry above brings the invocation's storage flag; the
@@ -10089,12 +10111,68 @@ class Simulator:
         that is the row's own and not *atol_spec* (issue #1660). *asked_atol*
         is the ``atol=`` the batch was called with, for the row's record.
         """
-        from bngsim._bngsim_core import TimeSpec
-
         began = time.perf_counter()
         clone = (self._model if model is None else model).clone()
         clone.set_params(pset)
         clone.reset()
+        with self._row_runner(clone) as (runner, clone):
+            return runner._run_batch_row(
+                index,
+                clone,
+                began,
+                t_span,
+                n_points,
+                row_seed,
+                rtol,
+                atol_spec,
+                max_steps,
+                timeout_seconds,
+                steady_state,
+                steady_state_tol,
+                max_step,
+                atol_of,
+                asked_atol,
+            )
+
+    @contextlib.contextmanager
+    def _row_runner(
+        self, clone: Model, *, goes_on: bool = False
+    ) -> Iterator[tuple[Simulator, Model]]:
+        """What runs a batch's row, a sensitivity chunk or a batch's steady
+        state from *clone*, a clone of the model made for it: a Simulator, and
+        the model it runs. This one and *clone*, on today's engine, which each
+        thread shares. The held engine gives each thread a Simulator of its own
+        (:class:`HeldSimulator`). *goes_on*: from where the last run left the
+        model, as a chunk does, and not from its initial conditions."""
+        yield self, clone
+
+    def _row_sim(self, clone: Model) -> Any:
+        """The core engine of :meth:`_row_runner`'s model."""
+        from bngsim._bngsim_core import CvodeSimulator
+
+        return CvodeSimulator(clone._core)
+
+    def _run_batch_row(
+        self,
+        index: int,
+        clone: Model,
+        began: float,
+        t_span: tuple[float, float],
+        n_points: int,
+        row_seed: int,
+        rtol: float,
+        atol_spec: _ResolvedAtol,
+        max_steps: int,
+        timeout_seconds: float,
+        steady_state: bool,
+        steady_state_tol: float,
+        max_step: float | None,
+        atol_of: Callable[[int, Model], _ResolvedAtol] | None,
+        asked_atol: AtolLike | None,
+    ) -> Result:
+        """:meth:`_run_single_batch`'s row, once *clone* holds its values."""
+        from bngsim._bngsim_core import TimeSpec
+
         self._raise_if_row_is_attached_otherwise(index, clone)
         # Where the row starts, its initial conditions by construction, and
         # the parameters it starts with, for its record (issues #1701, #1703).
@@ -10114,12 +10192,9 @@ class Simulator:
         row_jacobian: str | None = None
         try:
             if self._method == "ode":
-                from bngsim._bngsim_core import (
-                    CvodeSimulator,
-                    SolverOptions,
-                )
+                from bngsim._bngsim_core import SolverOptions
 
-                sim: Any = CvodeSimulator(clone._core)
+                sim: Any = self._row_sim(clone)
                 opts = SolverOptions()
                 opts.rtol = rtol
                 # Issue #196 / #213 — the batch resolved this once; the clone
@@ -11110,18 +11185,30 @@ class Simulator:
         CVODES with the given sensitivity parameters, and returns
         a Result with partial sensitivity data.
         """
-        from bngsim._bngsim_core import (
-            CvodeSimulator,
-            SolverOptions,
-            TimeSpec,
-        )
+        with self._row_runner(self._model.clone(), goes_on=True) as (runner, clone):
+            return runner._run_chunk_on(
+                clone, sens_params, t_span, n_points, rtol, atol_spec, max_steps, sample
+            )
 
-        clone = self._model.clone()
+    def _run_chunk_on(
+        self,
+        clone: Model,
+        sens_params: list[str],
+        t_span: tuple[float, float],
+        n_points: int,
+        rtol: float,
+        atol_spec: _ResolvedAtol,
+        max_steps: int,
+        sample: tuple[list[float], int, int] | None,
+    ) -> Result:
+        """:meth:`_run_sensitivity_chunk` on *clone*."""
+        from bngsim._bngsim_core import SolverOptions, TimeSpec
+
         # Issue #1701: the chunk starts from the model's live state, as run()
         # does; the stitched Result is the first chunk's, record included.
         started_from, start_state = _start_record(clone._core)
 
-        sim = CvodeSimulator(clone._core)
+        sim = self._row_sim(clone)
 
         ts = TimeSpec()
         ts.t_start = t_span[0]
@@ -11164,7 +11251,7 @@ class Simulator:
         opts.set_sensitivity_method(self._sensitivity_method)
 
         try:
-            core_result = sim.run(ts, opts)
+            core_result = self._core_run(sim, ts, opts, sens_params)
         except _ONCE_PLAIN:
             # A refusal of the chunk's arguments, its span among them (issue
             # #1838), as run() passes it: wrapped below, it was a "Sensitivity
@@ -13354,6 +13441,10 @@ class Simulator:
             self._raise_if_a_conservation_law_is_not_conserved(
                 f"steady_state_batch() entry {i}", clone
             )
+            with self._row_runner(clone) as (runner, clone):
+                return _solve_entry(i, runner, clone)
+
+        def _solve_entry(i, runner, clone):
             opts = SteadyStateOptions()
             opts.tol = tol
             opts.criterion = criterion
@@ -13390,7 +13481,7 @@ class Simulator:
             if entry_mask is not None:
                 opts.steady_state_mask = entry_mask
             try:
-                core_result, retried, steps, rhs_evals = self._find_steady_state(
+                core_result, retried, steps, rhs_evals = runner._find_steady_state(
                     clone, opts, own, start, "steady_state_batch(atol=...)"
                 )
             except RuntimeError as e:
@@ -14390,6 +14481,11 @@ class Simulator:
         # from (issue #2351), so a step from the restored state draws again
         # what it drew.
         snap["event_seed_next"] = getattr(self._model, "_event_seed_next", None)
+        # ...and the side the held engine left its switches on. None from
+        # today's engine, whose snapshots either engine takes.
+        sides = self._slot_sides()
+        if sides is not None:
+            snap["slot_sides"] = sides
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
             "Snapshot captured at t=%.6g",
@@ -14450,6 +14546,7 @@ class Simulator:
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.
         self._model._core.set_event_carry_state(snapshot.get("events"))
+        self._set_slot_sides(snapshot.get("slot_sides"))
         if "event_seed_next" in snapshot:
             self._model._event_seed_next = snapshot["event_seed_next"]
         # ...and the model's clock, at which get_concentration reads a
@@ -14986,7 +15083,16 @@ class HeldSimulator(Simulator):
     nothing to hold, and is run as it is (:class:`bngsim._held_engine.RulesAlone`)."""
 
     _SWITCHES = "held"
-    __slots__ = ("_held",)
+    __slots__ = (
+        "_held",
+        # The Simulators this one's batches run their rows on, each with an
+        # engine of its own, while no thread has them (:meth:`_row_runner`).
+        "_idle",
+        # On one of those, the Simulator it runs rows for.
+        "_runs_for",
+        # What it was built with, to make the held copy again.
+        "_built_with",
+    )
 
     def __init__(self, model: Model, method: str = "ode", *, switches: str = "held", **kwargs):
         if not isinstance(model, Model):
@@ -14996,10 +15102,38 @@ class HeldSimulator(Simulator):
         rules_alone = model._core.n_species == 0
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
+        self._built_with = kwargs
         super().__init__(self._held.model, method, switches=switches, **kwargs)
+        # Between runs, the model given: what sets, reads or saves where the
+        # simulation stands acts on it, and each run carries it into the copy.
+        self._model = model
+        self._idle: list[HeldSimulator] = []
+        self._runs_for: HeldSimulator | None = None
+
+    def _make_the_copy_again(self) -> None:
+        """Make the held copy and its compiled code as for a new Simulator of the model as it is
+        now, whose tables have other data (:func:`bngsim._held_engine.up_to_date`). What was set
+        on this one, its tolerances and its snapshots among it, is kept."""
+        again = HeldSimulator(self._held.source, self._requested_method, **self._built_with)
+        self._held = again._held
+        for name in _MADE_FROM_THE_COPY:
+            setattr(self, name, getattr(again, name, None))
+        self._idle.clear()
 
     run = _held_engine.synced(Simulator.run)
-    steady_state = _held_engine.solved(Simulator.steady_state)
+    # A solve moves no model, so nothing is left on the model given after it.
+    steady_state = _held_engine.of_the_copy(Simulator.steady_state)
+
+    # The core engine is one of the held copy, which holds its compiled code.
+    _recreate_interactive_sim = _held_engine.of_the_copy(
+        Simulator._recreate_interactive_sim, carry=False
+    )
+
+    def _slot_sides(self) -> Any:
+        return self._held.leg_ends()
+
+    def _set_slot_sides(self, sides: Any) -> None:
+        self._held.set_leg_ends(sides)
 
     @property
     def model(self) -> Model:
@@ -15007,20 +15141,86 @@ class HeldSimulator(Simulator):
         into the held copy and leaves where it ended."""
         return self._held.source
 
-    def _core_run(self, sim, times, opts):
+    def _core_run(self, sim, times, opts, columns=None):
+        own = columns is None
         return self._held.run_core(
             sim,
             times,
             opts,
-            columns=list(self._sensitivity_params or ()),
-            ic=list(self._sensitivity_ic or ()),
+            columns=list((self._sensitivity_params if own else columns) or ()),
+            ic=list((self._sensitivity_ic if own else None) or ()),
         )
 
     def _core_steady_state(self, model: Model, opts: Any):
         return self._held.steady_state_core(self._sim, opts)
 
+    # ─── The rows of a batch ────────────────────────────────────────
+    #
+    # A row runs on a Simulator of its own thread's: this one's settings, on an
+    # engine whose held copy no other row uses meanwhile. Making one costs a
+    # few clones and no schedule, and each is used for row after row and kept
+    # for the next call, so there are never more than ran at one time.
+
+    @contextlib.contextmanager
+    def _row_runner(
+        self, clone: Model, *, goes_on: bool = False
+    ) -> Iterator[tuple[Simulator, Model]]:
+        runner = self._take_runner()
+        try:
+            engine = runner._held
+            engine.bind(clone, self._held.leg_ends() if goes_on else None)
+            engine.sync_in()
+            if runner._model is not engine.model:  # a model with no species is its own copy
+                runner._model = engine.model
+                runner._recreate_interactive_sim()
+            yield runner, engine.model
+        finally:
+            self._give_back(runner)
+
+    def _take_runner(self) -> HeldSimulator:
+        try:
+            runner = self._idle.pop()
+        except IndexError:
+            runner = None
+        if runner is None or not all(
+            getattr(runner, name) is getattr(self, name) for name in _ARTIFACT
+        ):  # none, or one whose held copy was cloned before the code was built again
+            runner = object.__new__(HeldSimulator)
+            runner._held = self._held.another()
+            runner._model = runner._held.model
+            runner._method = self._method
+            runner._recreate_interactive_sim()
+        for name in _RUNNER_TAKES:
+            setattr(runner, name, getattr(self, name, None))
+        runner._runs_for = self
+        return runner
+
+    def _give_back(self, runner: HeldSimulator) -> None:
+        for name in _RUNNER_LEARNS:
+            if getattr(self, name, None) is None:
+                setattr(self, name, getattr(runner, name))
+        runner._runs_for = None
+        self._idle.append(runner)
+
+    def _row_sim(self, clone: Model) -> Any:
+        # As a new Simulator starts, whatever rows this one ran before.
+        self._sim.forget_pivot_order()
+        return self._sim
+
+    def _row_reads_another_build(self, clone: Model):
+        if clone is self._held.model:
+            return super()._row_reads_another_build(clone)
+        with self._row_runner(clone) as (runner, copy_of_it):
+            return runner._row_reads_another_build(copy_of_it)
+
     def _refuses_by_name(self, e: RuntimeError) -> bool:
         return isinstance(e, BngsimError) and _held_engine.refuses_by_name(e)
+
+    # The loader bounds the step of a model with a periodic floor() schedule, so
+    # that today's engine does not step over one of its times. The held engine
+    # stops on each.
+    def _resolve_max_step(self, max_step: float | None) -> float | None:
+        return None if max_step is None else super()._resolve_max_step(max_step)
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
@@ -15054,9 +15254,9 @@ class HeldSimulator(Simulator):
     def _raise_if_param_on_a_kink(self, param_names, core=None, **kwargs: Any) -> None:
         # Asked of the model given: the held copy reads a kink of its laws
         # through a branch slot, which no parameter is on.
-        super()._raise_if_param_on_a_kink(
-            param_names, self._held.source._core if core is None else core, **kwargs
-        )
+        if core is None or core is self._held.model._core:
+            core = self._held.source._core
+        super()._raise_if_param_on_a_kink(param_names, core, **kwargs)
 
     def _apply_ic_param_sens_seed(
         self, opts, model: Model, param_names: Sequence[str] | None = None
@@ -15085,28 +15285,70 @@ def _not_on_the_held_engine(name: str):
     return refuse
 
 
+# A caller builds a Simulator, so an error about one says 'Simulator'.
+HeldSimulator.__name__ = "Simulator"
+HeldSimulator.add_stop_condition = _not_on_the_held_engine("add_stop_condition")  # type: ignore[method-assign]
+# What these report was read or made on the held copy: its compiled code, its Jacobian.
 for _name in (
-    "auto_atol",
-    "run_batch",
-    "run_replicates",
-    "parameter_scan",
-    "bifurcate",
-    "compute_all_sensitivities",
-    "steady_state_batch",
-    "steady_states",
-    "add_stop_condition",
-    "run_until",
-    "intervene",
-    "save_concentrations",
-    "restore_concentrations",
-    "snapshot",
-    "restore",
-    "get_state",
-    "set_state",
-    "set_time",
+    "jacobian_strategy",
+    "last_codegen_sec",
+    "last_libsbml_parse_sec",
+    "last_interpret_sec",
+    "last_jacobian_sec",
+    "codegen_cache_hit",
+    "has_analytic_sens_rhs",
+    "sens_rhs_decline_reason",
 ):
-    setattr(HeldSimulator, _name, _not_on_the_held_engine(_name))
+    setattr(HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name), carry=False))
+# What a batch or compute_all_sensitivities asks of the model before its rows run, as run() does.
+for _name in (
+    "_rebuild_codegen_if_reattached",
+    "_sync_codegen_with_the_conditions",
+    "_prepare_output_sens_codegen",
+    "_expression_sens_support",
+    "_sens_decline_of_artifact",
+    "_raise_if_event_sensitivities",
+):
+    setattr(HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name)))
+for _name in ("run_batch", "compute_all_sensitivities", "steady_state_batch"):
+    setattr(HeldSimulator, _name, _held_engine.on_runners(getattr(Simulator, _name)))
 del _name
+
+#: The code a Simulator's rows run on.
+_ARTIFACT = ("_codegen_so_path", "_codegen_c_source", "_codegen_attachment")
+#: What a row's run can work out that is as true of the next row's.
+_RUNNER_LEARNS = (
+    "_expr_sens_support_memo",
+    "_codegen_sens_rhs_available",
+    "_sens_decline_notices_memo",
+)
+#: What a Simulator holds that was made from its model's laws.
+_MADE_FROM_THE_COPY = (
+    "_sim",
+    "_codegen",
+    "_codegen_so_path",
+    "_ss_codegen_library",
+    "_codegen_c_source",
+    "_codegen_attachment",
+    "_codegen_for_sens",
+    "_codegen_watch_gate",
+    "_codegen_sens_failed_for",
+    "_codegen_sens_rhs_available",
+    "_sens_decline_notices_memo",
+    "_built_notices",
+    "_jax_jac_evaluator",
+    "_expr_sens_support_memo",
+    "_fallback_crossing_memo",
+    "_conditions_synced_for",
+    "_fallback_scan_cache",
+    "_branch_scan_cache",
+)
+#: What a row's Simulator takes from the one it runs for: all but what is its own.
+_RUNNER_TAKES = tuple(
+    name
+    for name in Simulator.__slots__
+    if name not in ("_model", "_sim", "__weakref__", "_snapshot_stack")
+)
 
 
 def _by_name(model: Any, names: Any, kind: str) -> Any:

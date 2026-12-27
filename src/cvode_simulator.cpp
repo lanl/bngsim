@@ -17573,6 +17573,15 @@ void CvodeSimulator::set_trajectory_clamp_kept(std::vector<char> kept) {
     impl_->trajectory_clamp_kept = std::move(kept);
 }
 
+void CvodeSimulator::forget_pivot_order() {
+#ifdef BNGSIM_HAS_KLU
+    if (impl_->warm && impl_->warm->valid && impl_->warm->use_sparse) {
+        const SUNLinearSolver solver = impl_->warm->LS;
+        static_cast<SUNLinearSolverContent_KLU>(solver->content)->first_factorize = 1;
+    }
+#endif
+}
+
 std::tuple<long, int, double> CvodeSimulator::last_run_roundoff_steps() const {
     return {impl_->last_run_roundoff_steps, impl_->last_run_roundoff_first_row,
             impl_->last_run_roundoff_spacing};

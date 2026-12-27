@@ -12,6 +12,10 @@ class CvodeSimulator:
         """
         Create an ODE (CVODE) simulator for the given model
         """
+    def forget_pivot_order(self) -> None:
+        """
+        The next run factorizes its Newton matrix from the beginning, as a new simulator's first run does.
+        """
     def last_run_roundoff_steps(self) -> tuple[int, int, float]:
         """
         The steps the last run() took where t + h == t, the first row it recorded after one (-1 for none), and the spacing of the doubles there.

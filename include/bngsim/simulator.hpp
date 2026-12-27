@@ -84,6 +84,13 @@ class CvodeSimulator {
     std::vector<char> trajectory_clamp_kept() const;
     void set_trajectory_clamp_kept(std::vector<char> kept);
 
+    // The next run factorizes its Newton matrix from the beginning, as a new
+    // simulator's first run does. Without it a run on the sparse solver starts
+    // from the pivot order the last one ended on, and differs from a new
+    // simulator's in its last digits: a batch row's then turned on the rows its
+    // worker ran before it (issue #2489).
+    void forget_pivot_order();
+
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

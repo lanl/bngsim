@@ -131,11 +131,6 @@ def test_a_time_window_inside_one_step_is_integrated(tmp_path, switches):
         )
 
     assert float(jax.jacfwd(lambda p: solve(p, 0))(p0)[-1, 0, 0]) == pytest.approx(40.0, rel=1e-6)
-    if switches == "held":  # which does not take a chunked sensitivity run yet
-        with pytest.raises(bngsim.NotSupportedError, match="chunk_size") as refused:
-            solve(p0, 2)
-        assert refused.value.code == "held.not_supported"
-        return
     assert float(jax.jacfwd(lambda p: solve(p, 2))(p0)[-1, 0, 0]) == pytest.approx(40.0, rel=1e-6)
 
 

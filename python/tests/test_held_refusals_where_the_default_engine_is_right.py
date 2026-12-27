@@ -5,6 +5,8 @@ Each case below came from a run of 634 real and test models on both engines:
 * two bends, such as ``max(A - 1, 0)`` and ``max(B - 1, 0)``, crossed together and moved apart by
   a parameter. A bend changes neither the flows nor another crossing, so their order does not
   matter;
+* a bend that the state crosses slowly, just before a switch in time that alone moves with the
+  parameter, as in BioModels' BIOMD0000000161 (#2489);
 * a state that settles on, or beside, the threshold of a bend written with ``if``, as in the
   published model Lander2009. Each side of the ``if`` gives the same rate there, so there is no
   jump. Long plain runs of that model were refused as well;
@@ -80,6 +82,36 @@ def test_two_jumps_crossed_together_in_an_undecided_order_are_still_refused(para
     )
     with pytest.raises(bngsim.SimulationError, match="cross together"):
         _column(text, param)
+
+
+# X comes down through 1 at speed 1e-6, and at time w a drain of 1/2 starts. {of_x} changes
+# over at 1.
+_SLOW_THEN_A_SWITCH = """
+species X, Y; X = 1 + {ahead}; Y = 0; k = 2; w = 0.05
+X -> ; 1e-6 + piecewise(1/2, time > w, 0)
+-> X; {of_x}
+-> Y; X
+"""
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8])
+@pytest.mark.parametrize("ahead", [0.0, 1e-9, 4e-8])
+@pytest.mark.parametrize("written", ["max(k*(1 - X), 0)", "piecewise(k*(1 - X), X < 1, 0)"])
+def test_a_bend_crossed_slowly_before_a_switch_in_time(written, ahead, rtol):
+    """The column in `w` is 0 up to `w`, so it does not move the bend. From there on it is
+    exp(-k*(t - w)) / 2 in X, and the integral of that in Y."""
+    text = _SLOW_THEN_A_SWITCH.format(ahead=ahead, of_x=written)
+    since = np.asarray(TIMES) - 0.05
+    x = np.where(since > 0, 0.5 * np.exp(-2 * since), 0.0)
+    y = np.where(since > 0, 0.25 * (1 - np.exp(-2 * since)), 0.0)
+    column = np.asarray(_run(text, "held", ["w"], rtol=rtol).sensitivities)[:, :, 0]
+    np.testing.assert_allclose(column, np.stack([x, y], axis=1), atol=20 * rtol)
+
+
+def test_a_jump_crossed_slowly_before_a_switch_in_time_is_still_refused():
+    text = _SLOW_THEN_A_SWITCH.format(ahead=1e-9, of_x="piecewise(0, X < 1, 1e-7)")
+    with pytest.raises(bngsim.SimulationError, match="cross together"):
+        _run(text, "held", ["w"], rtol=1e-6)
 
 
 # X settles on 1, where v is exactly 0 and P's rate, k*v on both sides, changes over.

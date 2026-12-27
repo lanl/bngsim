@@ -80,7 +80,7 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
-| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and stop conditions (`add_stop_condition`) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
@@ -109,8 +109,9 @@ and so is one with a pole below 0 (#2059).
 A sensitivity run is refused where today's engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as
 there, and the model given is asked, since the held copy reads the kink
-through a branch slot. Columns with no derivative at an instant are refused by
-the run, below.
+through a branch slot. So is every column of a rate that may cross the cut of
+`atan2`, a jump that no switch stands for (#2489). Columns with no derivative at an instant are
+refused by the run, below.
 
 Two refusals are about where a run goes, and not about the model, so they are
 `SimulationError`s, each with a code of its own (#2057): `solver.slide_not_unique`,
@@ -1003,6 +1004,10 @@ A pulse narrower than about two of the first cells can still be missed: one
 shorter than a 2,000th of the run, that stands on a function which gives no hint
 of it.
 
+A counter clock is a species, and its value at a time ahead is not known here. So a
+trigger that reads one, such as `sqrt(T) >= 3`, is a root on the state (#2489): it is
+looked for within each step, as the root of any state is (contract D14).
+
 ## Slides (#2057)
 
 Where the flows on the two sides of a switch's surface both point into it, the
@@ -1248,6 +1253,12 @@ run, raised or returned, the run's end is left on the model given the same way,
 so a second run continues the first as it does on today's engine, and a reset
 returns where today's would.
 
+The data of the model's tables is written into the laws of the held copy, which has no
+table of its own. So where `Model.add_table_function` has given a table new data since
+the held copy was made, the next call makes the copy and its code again
+(`_held_engine.up_to_date`), and a result's record hashes the tables of the model given
+(#2489).
+
 A held run's record names its engine (`record["run"]["switches"]`), so
 `Result.rerun()` and `Result.check()` make it again on the held engine.
 
@@ -1268,11 +1279,45 @@ the model given's value, is not written. The
 initial-value seeds are read on the model given once it stands where the held
 copy does, since `start="initial"` resets the copy.
 
-The simulator's other calls are refused with `held.not_supported` for now:
-`auto_atol`, `run_batch`, `run_replicates`, `parameter_scan`, `bifurcate`,
-`compute_all_sensitivities`, `steady_state_batch`, `steady_states`, `add_stop_condition`, `run_until`, `intervene`,
-`save_concentrations`, `restore_concentrations`, `snapshot`, `restore`,
-`get_state`, `set_state` and `set_time`.
+## The simulator's other calls (#2489)
+
+Between runs the Simulator reads and writes the model given, not the held copy.
+So `set_state`, `get_state`, `set_time`, `save_concentrations`,
+`restore_concentrations`, `snapshot`, `restore`, `intervene` and `auto_atol` are
+the calls of today's engine, unchanged, and so are the calls that make runs one
+after another: `run_until`, `parameter_scan` and `bifurcate`. Only while a run or
+a steady-state solve is made does the Simulator read the copy
+(`_held_engine.on_the_copy`): the model given is carried into the copy first, and
+the Simulator goes back to the model given afterwards, whether or not the run
+raised. A write on the copy between runs would be lost at the next carry, with no
+error.
+
+A run that goes on from another takes over the side the last one left each switch
+on a counter clock on (`_leg_ends`): the clock can stand a rounding short of a
+crossing that run has already taken. `snapshot` keeps those sides with the state,
+and a scan puts them back before each of its points, so a point that starts where
+an event has just fired does not fire it again. The engine keeps the sides of the
+last 64 runs, as many as the model keeps its events' carried state for, which
+`set_time` can go back to.
+
+The rows of `run_batch`, the chunks of `compute_all_sensitivities` and the entries
+of `steady_state_batch` (and so of `steady_states`) can run on several threads at
+once, and a held copy can be in one run at a time. So each thread takes a
+Simulator of its own (`HeldSimulator._row_runner`), with a held copy of its own
+(`HeldEngine.another`). What was read off the model's texts is shared: the switch
+table, the crossing schedule and the compiled code read no parameter value. Making
+one costs two clones of the model, not a schedule. A thread uses one for row after
+row, and they are kept after the call for the next call, so a fit that makes many
+small batches makes none after the first. A row does not turn on the rows its
+thread ran before it: each starts with the sparse solver's pivots chosen afresh
+(`CvodeSimulator.forget_pivot_order`), where a second `run()` of one Simulator, on
+either engine, goes on from the first's. So a row gives the numbers that the first
+`run()` of a Simulator of its own gives, but for the last digits where a clone
+rounds a concentration in a compartment once more, as a row on today's engine does.
+
+`run_replicates` is for the stochastic methods, and says so as on today's engine.
+`add_stop_condition` and `run(steady_state=True)` are refused with
+`held.not_supported` for now.
 
 ## Numbers
 

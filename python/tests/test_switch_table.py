@@ -2429,3 +2429,38 @@ def test_the_rate_check_keeps_a_bend_s_worst_crossing(tmp_path, monkeypatch):
         " function 'bend'",
         " function 'mx'",
     ]
+
+
+def test_a_deep_chain_of_derived_parameters_is_read_once_per_link(tmp_path, monkeypatch):
+    """Each derived parameter reads the one before it three times, so written
+    out the top one is ``3**levels`` copies of the ``min`` at the bottom, and
+    the table once took each of them on its own: a run of a corpus model
+    (``synthesis_v3.bngl``) on the held engine did not return. The work per
+    link is counted, and stopped past ten times what the chain needs."""
+    import bngsim
+    from bngsim import _switch_table as st
+
+    counts: list[int] = []
+    put_side = st._put_side
+
+    def counted(*args):
+        counts[-1] += 1
+        assert counts[-1] < 20_000, "each copy of a link is read on its own"
+        return put_side(*args)
+
+    monkeypatch.setattr(st, "_put_side", counted)
+    for levels in (6, 12):
+        chain = ["k 0.4", "h 0.6", "d0 min(k, h)"]
+        chain += [f"d{i + 1} d{i}*(1 + d{i})/(d{i} + 2)" for i in range(levels)]
+        lines = [f"{i} {text}" for i, text in enumerate(chain, 1)]
+        path = tmp_path / f"chain{levels}.net"
+        path.write_text(
+            "begin parameters\n" + "\n".join(lines) + "\nend parameters\n"
+            "begin species\n1 X() 0\n2 E() 1\nend species\n"
+            f"begin functions\n1 r() d{levels}\nend functions\n"
+            "begin reactions\n1 0 1 r\n2 1 0 k\nend reactions\n"
+        )
+        counts.append(0)
+        table = st.read_switches(st.ModelText.of(bngsim.Model.from_net(str(path))))
+        assert [s.kind for s in table] == ["bend"]
+    assert 0 < counts[1] < 5 * counts[0]

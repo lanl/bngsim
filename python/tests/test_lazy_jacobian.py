@@ -229,6 +229,27 @@ def test_clone_after_warm_carries_jacobian(monkeypatch):
     assert calls["n"] == 0
 
 
+def test_a_clone_compiles_the_terms_when_it_reads_them():
+    """A run on generated C reads none of them, and compiling them was most of a clone: 1.2 s each
+    on a held copy of BIOMD0000000628, for 26 MB of text."""
+    parent = _functional_model()
+    texts = parent._core._compiled_expressions
+    before = len(texts())
+    parent.prepare_analytical_jacobian()
+    n_terms = len(texts()) - before
+    assert n_terms > 0
+    state = [3.0, 1.0]
+    want = np.asarray(parent.jacobian(state))
+    clone = parent.clone()
+    twice = clone.clone()  # of one that has not read them
+    for copy in (clone, twice, clone.clone()):
+        cold = len(copy._core._compiled_expressions())
+        np.testing.assert_array_equal(np.asarray(copy.jacobian(state)), want)
+        assert len(copy._core._compiled_expressions()) == cold + n_terms
+        copy.jacobian(state)
+        assert len(copy._core._compiled_expressions()) == cold + n_terms
+
+
 def test_clone_of_cold_parent_derives_per_clone():
     """Documented cost: a clone of an UN-warmed parent inherits the unattempted
     sentinel and derives on its own first solve (hence warm-before-clone)."""

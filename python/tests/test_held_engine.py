@@ -610,20 +610,16 @@ def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
 @pytest.mark.parametrize(
     "call",
     [
-        lambda s: s.run_batch([{"k1": 1.0}], t_span=(0, 1), n_points=2),
-        lambda s: s.run_replicates(2, t_span=(0, 1), n_points=2),
-        lambda s: s.parameter_scan("k1", [1.0, 2.0], t_span=(0, 1), n_points=2),
-        lambda s: s.save_concentrations(),
-        lambda s: s.set_time(1.0),
+        lambda s: s.add_stop_condition("t > 1"),
         lambda s: s.run(t_span=(0, 1), n_points=2, steady_state=True),
+        lambda s: s.run_batch(params=[{"k1": 1.0}], t_span=(0, 1), steady_state=True),
+        lambda s: s.parameter_scan("k1", [1.0, 2.0], t_span=(0, 1), steady_state=True),
     ],
     ids=[
-        "run_batch",
-        "run_replicates",
-        "parameter_scan",
-        "save_concentrations",
-        "set_time",
+        "add_stop_condition",
         "run_to_steady_state",
+        "run_batch_to_steady_state",
+        "scan_to_steady_state",
     ],
 )
 def test_a_call_the_engine_does_not_take_is_refused(tmp_path, call):

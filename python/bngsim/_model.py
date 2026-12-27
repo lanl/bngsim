@@ -11,6 +11,7 @@ import logging
 import math
 import re
 import time
+import uuid
 import warnings
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -214,6 +215,7 @@ class Model:
         "_maybe_pinned",
         "_sbml_record",
         "_record_info",
+        "_tables_given",
     )
 
     def __init__(
@@ -283,6 +285,11 @@ class Model:
         # first run (bngsim._record.model_info) and shared by clones. None
         # until then.
         self._record_info: Any = None
+        # Another name each time add_table_function gives a table new data, and
+        # None before the first: a held Simulator writes the tables' data into its
+        # copy of the model, and makes it again where they have changed (#2489).
+        # A name, since a snapshot holds it and may be copied or pickled.
+        self._tables_given: str | None = None
         self._codegen_so_path: str = ""
         # GH #198: whether codegen should emit the expression output-sensitivity
         # evaluator. Set by the Simulator before codegen prep (only a sensitivity
@@ -1960,6 +1967,7 @@ class Model:
         m._edits = self._edits
         m._sbml_record = self._sbml_record  # read-only once the loader made it
         m._record_info = self._record_info  # of the model's structure, read-only
+        m._tables_given = self._tables_given
         m._net_path = self._net_path
         m._want_output_sens = self._want_output_sens
         m._codegen_so_path = self._codegen_so_path
@@ -4149,6 +4157,7 @@ class Model:
         # The breakpoints the run stops on are read from the tables' data
         # (issue #709), and new data under a table's name moves them.
         self._table_breaks = None
+        self._tables_given = uuid.uuid4().hex
         # Data the source does not hold (issue #1703): a Result.rerun() of a
         # run from now on refuses, and the record says why.
         if "add_table_function" not in self._edits:
