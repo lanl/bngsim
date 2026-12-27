@@ -39,8 +39,7 @@ class CvodeSimulator::Impl::HeldEnds final : public held::Ends {
     // Whether the state, and every column, stands still at the last row, at `t`, by today's
     // engine's test and tolerances (issue #1516).
     bool at_rest(double t);
-    // Whether one of the root functions is on the side its condition holds on, or has no value
-    // there.
+    // Whether one of the root functions is on the side its condition holds on.
     bool may_hold(double t, const double *x);
 
     const NetworkModel &model_;
