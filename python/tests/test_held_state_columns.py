@@ -1915,3 +1915,52 @@ def test_a_large_species_the_surface_does_not_read_does_not_hold_the_start_2407(
     x = np.asarray(res.species)[1:, 0]
     exact = -((x - 4.0) ** 0.75) / 0.7
     np.testing.assert_allclose(np.asarray(res.sensitivities)[1:, 0, 0], exact, rtol=1e-5)
+
+
+_ANGLE = """
+begin parameters
+ 1 k 0.5
+ 2 c 2
+ 3 kb 1
+end parameters
+begin functions
+ 1 f() kb*{law}
+end functions
+begin species
+ 1 A() 10
+ 2 Y() 0
+end species
+begin reactions
+ 1 1 0 k
+ 2 0 2 f
+end reactions
+begin groups
+ 1 Aobs 1
+end groups
+"""
+
+
+def _angle(tmp_path, law, params):
+    path = tmp_path / "angle.net"
+    path.write_text(_ANGLE.format(law=law))
+    return _sim(bngsim.Model.from_net(str(path)), sensitivity_params=params).run(
+        t_span=(0, 6), n_points=4, rtol=1e-9, atol=1e-11
+    )
+
+
+@pytest.mark.parametrize("law", ["atan2(c - Aobs, -1)", "atan2(sin(time()), cos(time()))"])
+def test_columns_past_the_cut_of_atan2_are_refused_2489(tmp_path, law):
+    """atan2 jumps by 2*pi where its first argument crosses 0 with its second below 0. No switch
+    stands for that jump, and dY/dc was 0 past it instead of 2*pi/(k*c)."""
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match=r"'f' calls atan2\(y, x\)"):
+        _angle(tmp_path, law, ["c"])
+    assert np.isfinite(np.asarray(_angle(tmp_path, law, None).species)).all()
+
+
+def test_columns_of_an_atan2_that_meets_no_cut_2489(tmp_path):
+    """With c > 0 below it, atan2(A, c) is atan(A/c), and dY/dc is the integral of
+    -A/(A^2 + c^2), which is (atan(A/c) - atan(10/c))/(k*c)."""
+    res = _angle(tmp_path, "atan2(Aobs, exp(log(c)))", ["c"])
+    a = 10 * np.exp(-0.5 * np.asarray(res.time))
+    exact = (np.arctan(a / 2) - np.arctan(5.0)) / (0.5 * 2)
+    np.testing.assert_allclose(np.asarray(res.sensitivities)[:, 1, 0], exact, atol=1e-7)

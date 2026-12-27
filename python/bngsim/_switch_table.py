@@ -459,12 +459,15 @@ class SwitchTable:
     """Every switch of a model, in the order its expressions were read (its
     functions, derived parameters, events and algebraic equations, each walked
     parents first, left to right); its clocks; its D8 marks; and any name an
-    expression reads that the model does not declare, read as state."""
+    expression reads that the model does not declare, read as state. And, in ``atan2_cut``, the
+    first function or derived parameter in the rates with an ``atan2`` that a run may take across
+    its cut, a jump that no switch stands for: a run's columns are wrong past it."""
 
     switches: tuple[Switch, ...]
     clocks: tuple[Clock, ...]
     marks: tuple[Mark, ...]
     unresolved: frozenset[str]
+    atan2_cut: str | None = None
 
     def __len__(self) -> int:
         return len(self.switches)
@@ -3267,7 +3270,19 @@ def _read_switches(text: ModelText) -> SwitchTable:
         clocks=tuple(model.clocks[i] for i in sorted(model.clocks)),
         marks=tuple(marks),
         unresolved=frozenset(model.unresolved),
+        atan2_cut=_atan2_cut(exprs, rhs, model),
     )
+
+
+def _atan2_cut(exprs, rhs: frozenset[str], model: _Model) -> str | None:
+    """:attr:`SwitchTable.atan2_cut`."""
+    for where, owner, tree in exprs:
+        if where != "algebraic" and not (where in ("function", "parameter") and owner in rhs):
+            continue
+        for n in _walk(tree):
+            if isinstance(n, Func) and n.name == "atan2" and _unwritten_steps(n, model, {}):
+                return owner
+    return None
 
 
 def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:

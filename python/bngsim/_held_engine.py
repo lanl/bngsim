@@ -51,7 +51,13 @@ import numpy as np
 
 from . import _bngsim_core as _core
 from . import _held_replan, _held_timers
-from ._exceptions import BngsimError, NotSupportedError, SimulationError, SimulationTimeout
+from ._exceptions import (
+    BngsimError,
+    NotSupportedError,
+    SensitivityUnsupportedError,
+    SimulationError,
+    SimulationTimeout,
+)
 from ._held_plan import (
     OF_A_MARCH,
     OF_A_RUN,
@@ -1124,8 +1130,16 @@ class HeldEngine:
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
         _require_no_steady_state(opts)
-        self._refresh_schedule()
         columns, ic = list(columns), list(ic)
+        if (columns or ic) and self.held.table.atan2_cut is not None:
+            raise SensitivityUnsupportedError(
+                f"Forward sensitivity is not supported for this model: its function "
+                f"{self.held.table.atan2_cut!r} calls atan2(y, x), which jumps by 2*pi where y "
+                "crosses 0 with x below 0, and bngsim cannot tell when the run crosses that jump. "
+                "Past it the columns would be wrong. Write the angle without atan2, or difference "
+                "plain runs."
+            )
+        self._refresh_schedule()
         start = (
             self._start_columns(columns, ic, bool(opts.carry_sensitivities))
             if columns or ic

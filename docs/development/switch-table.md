@@ -100,8 +100,9 @@ comparison or kink inside another switch's condition: `floor(X) > 2` is two.
 
 Not listed: the smooth pulses of #1286, which flip no branch, and `atan2`'s cut
 (a jump of 2π where its first argument crosses 0 with its second below 0), which
-is no comparison or kink of the text. A comparison or a kink that reads `atan2`
-is listed, and read as a jump: its residual jumps at the cut.
+is no comparison or kink of the text. The table names in `atan2_cut` a function of the
+rates that may cross it, and the held engine refuses that model's sensitivity runs (#2489). A
+comparison or a kink that reads `atan2` is listed, and read as a jump: its residual jumps at the cut.
 
 ## Jump or bend
 

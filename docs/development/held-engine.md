@@ -109,8 +109,9 @@ and so is one with a pole below 0 (#2059).
 A sensitivity run is refused where today's engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as
 there, and the model given is asked, since the held copy reads the kink
-through a branch slot. Columns with no derivative at an instant are refused by
-the run, below.
+through a branch slot. So is every column of a rate that may cross the cut of
+`atan2`, a jump that no switch stands for (#2489). Columns with no derivative at an instant are
+refused by the run, below.
 
 Two refusals are about where a run goes, and not about the model, so they are
 `SimulationError`s, each with a code of its own (#2057): `solver.slide_not_unique`,
