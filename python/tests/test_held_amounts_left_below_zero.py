@@ -45,6 +45,39 @@ _CROSSING = {
         "X = 0; X' = piecewise(1, X < t1, -1) - {rate}; Y' = X;",
         [0, 0.125, 0.5, 1, 1.5, 2.5],
     ),
+    "a slide that ends": (
+        "X = 0; X' = piecewise(1, X < t1, time - 2) - {rate}; Y' = X;",
+        [0, 0.125, 0.5, 1, 1.5, 8 / 3],
+    ),
+    "two slides at once": (
+        "X = 0; X' = piecewise(1, X < t1, -1) - {rate}; "
+        "W = 0; W' = piecewise(2, W < t1, -2) - {rate}; Y' = X + W;",
+        [0, 0.375, 1.25, 2.25, 3.25, 5.25],
+    ),
+    "an event that starts on its threshold": (
+        "X = 0; X' = 1 - {rate}; g = 1; at (X > 0), t0=false: g = 2; Y' = g;",
+        [0, 1, 2, 3, 4, 6],
+    ),
+}
+# What the held engine refuses with `P` at 0, so with it below 0 too, and the columns asked for.
+_REFUSED = {
+    "a near miss of a threshold": (
+        "X = 0; X' = 2*(1 - time) - {rate}; Y' = piecewise(2, X >= t1 + 1e-9, 1);",
+        ["t1"],
+        "sens.refused_for_parameters",
+    ),
+    "a start at rest on a threshold": (
+        "X = 1; a = 1; X' = a - 1 - {rate}; Y' = piecewise(2, X >= t1, 1);",
+        ["a"],
+        "sens.refused_for_parameters",
+    ),
+    "a rate that reads two slides": (
+        "X = 0; X' = piecewise(1, X < t1, -1) - {rate}; "
+        "W = 0; W' = piecewise(2, W < t1, -2) - {rate}; "
+        "Y' = piecewise(1, X < t1, 0)*piecewise(1, W < t1, 0) - {rate};",
+        None,
+        "solver.slide_not_unique",
+    ),
 }
 
 
@@ -95,6 +128,23 @@ def test_sensitivities_where_what_crosses_reads_the_amount_below_zero(crossing, 
     np.testing.assert_allclose(dk, 0.0, atol=1e-7)
 
 
+def test_sensitivities_where_a_rate_opens_as_a_power_beside_an_amount_below_zero():
+    """The columns are carried in a frame of their own there, which reads the rates too."""
+    pulse = "Y' = piecewise(((time - t1)/2)^0.2, time >= t1 && time < t1 + 2, 0) - {rate};"
+    result, y = _run(pulse, _LOG, 1e-9, "held", ["t1", "k"])
+    dt1, dk = np.asarray(result.sensitivities)[:, y, :].T
+    np.testing.assert_allclose(dt1, [0, 0, 0, -(0.25**0.2), -(0.5**0.2), 0], atol=1e-7)
+    np.testing.assert_allclose(dk, 0.0, atol=1e-7)
+
+
+@pytest.mark.parametrize("below", [0.0, 1e-9])
+@pytest.mark.parametrize("at, params, code", _REFUSED.values(), ids=list(_REFUSED))
+def test_what_is_refused_at_zero_is_refused_a_little_below_it(at, params, code, below):
+    with pytest.raises(bngsim.SimulationError) as refused:
+        _run(at, _LOG, below, "held", params)
+    assert refused.value.code == code
+
+
 @pytest.mark.parametrize("at", _AT.values(), ids=list(_AT))
 def test_sensitivities_with_an_amount_below_zero(at):
     result, y = _run(at, _LOG, 1e-9, "held", ["t1", "k"])
@@ -132,5 +182,8 @@ def test_sensitivities_where_the_solver_undershoots_zero(at):
 )
 @pytest.mark.parametrize("at", _AT.values(), ids=list(_AT))
 def test_a_rate_with_no_value_at_zero_or_at_a_pole_is_still_refused(at, rate, below):
-    with pytest.raises(bngsim.SimulationError):
+    with pytest.raises(bngsim.SimulationError) as refused:
         _run(at, rate, below, "held")
+    # A run with a switch reads the rates itself at the start, before CVODES does.
+    first = "solver.branch_not_finite" if "piecewise" in at else "solver.failed"
+    assert refused.value.code == first
