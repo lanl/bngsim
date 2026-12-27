@@ -182,7 +182,7 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         *_table(["family", "points", "default", "held"], rows),
         "",
         "Failures of the points that nearly always pass, pooled over each family (D10's fourth item). "
-        "These are the points that fail on at most 1% of the draws on both engines. A point that "
+        "These are the points that fail on at most 5% of the draws on both engines. A point that "
         "always fails on the default engine and rarely on the held one is not among them. It is in "
         "the next table.",
         "",
