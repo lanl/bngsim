@@ -373,6 +373,18 @@ class HeldEngine:
         self._slot_reads_time = frozenset(
             k for k in self._trigger_slots if _contains_time(switches[k].node)
         )
+        # The slots of the rates' switches on counter clocks, and not on time, with those clocks.
+        # Two of them can stand on one threshold throughout (``Planner._put_bends_together``).
+        on_clocks = {
+            k: frozenset(sw.clocks)
+            for k, sw in enumerate(switches)
+            if sw.reads == "clock"
+            and self._bends_rhs[k]
+            and k not in self._trigger_slots
+            and k not in self._tables.rooted_slots
+            and not _contains_time(sw.node)
+        }
+        self._on_clocks = on_clocks if len(on_clocks) > 1 else {}
         # Each event whose trigger reads a counter clock, in a flag of its own too, with its probe
         # and those clocks.
         self._clock_events = {

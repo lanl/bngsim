@@ -1160,7 +1160,9 @@ are on the side their conditions give (G9), or else the side they are written on
 that is one, or else above (`put_bends_together`). It is the same where the
 surface is written in two ways, as `k*(a - b)` and `k*(b - a)`
 (`put_bends_of_one_surface_together`), and in a march to a steady state
-(`stand_beside`). And as a bend changes no flow, it is grouped with no other surface:
+(`stand_beside`). A fixed species, which is planned as a clock that stands still, can
+stand on such a threshold for a whole run: there the plan puts the bends on one side
+(`Planner._put_bends_together`). And as a bend changes no flow, it is grouped with no other surface:
 however many the state stands on at once, they are not solved together. An event reads
 each switch as its condition gives it, so there it reads both of such a pair as on, or
 both as off. What it writes is right, and its derivative is taken on the side the run

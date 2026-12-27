@@ -185,3 +185,88 @@ def test_one_rate_alone_is_on_the_side_its_condition_gives():
     up, _ = _pair("if", "to", "X")
     got = _run(_DRAWN.format(start=2.0, up=up, down="0", more=""), ["to"])
     np.testing.assert_array_equal(_columns(got, "X"), 0.0)
+
+
+# P is moved by L, which stands on `b` for the whole run.
+_STILL = {
+    "fixed": "species $L, P; L = 2",
+    "constant": "species L, P; L = 2",
+    "rate 0": "species L, P; L = 2; z = 0; -> L; z",
+    "fixed at 0": "species $L, P; L = 0",
+}
+
+
+@pytest.mark.parametrize("name", _PAIRS)
+@pytest.mark.parametrize("still", _STILL)
+def test_a_species_that_stands_still_on_the_threshold(still, name):
+    up, down = _pair(name, "L", "b")
+    b = 0 if still == "fixed at 0" else 2
+    text = f"{_STILL[still]}; P = 0; b = {b}; k = 1.5\n-> P; {up}\nP -> ; {down}\n"
+    got = _run(text, ["b", "k"])
+    exact = np.stack([-1.5 * TIMES, 0 * TIMES], axis=1)
+    np.testing.assert_allclose(_columns(got, "P")[:, 0, :], exact, atol=1e-9)
+
+
+@pytest.mark.parametrize("name", _PAIRS)
+def test_an_event_puts_a_fixed_species_on_the_threshold(name):
+    up, down = _pair(name, "L", "b")
+    text = f"""
+species $L, P; L = 3; P = 0; b = 2; k = 1.5
+-> P; {up}
+P -> ; {down}
+at time >= 1: L = 2
+"""
+    got = _run(text, ["b"])
+    np.testing.assert_allclose(_columns(got, "P")[:, 0, 0], -1.5 * TIMES, atol=1e-8)
+
+
+def test_a_jump_of_a_fixed_species_keeps_its_value():
+    """The bend of `max(L - b, 0)` takes the side `L > b` is on, and N is not made."""
+    text = """
+species $L, P, N; L = 2; P = 0; N = 0; b = 2
+-> P; max(L - b, 0)
+-> N; piecewise(1, L > b, 0)
+"""
+    got = _run(text, ["b"])
+    n = got.species_names.index("N")
+    np.testing.assert_array_equal(np.asarray(got.species)[:, n], 0.0)
+    np.testing.assert_array_equal(_columns(got, "P")[:, 0, 0], 0.0)
+
+
+def test_two_thresholds_of_a_small_fixed_species_are_told_apart():
+    text = """
+species $L, P; L = 3e-20; P = 0; lo = 1e-20; hi = 5e-20
+-> P; max(L - lo, 0)
+-> P; max(hi - L, 0)
+"""
+    got = _run(text, ["lo", "hi"])
+    np.testing.assert_allclose(
+        _columns(got, "P")[:, 0, :], np.stack([-TIMES, TIMES], axis=1), atol=1e-9
+    )
+
+
+# Each condition with whether it holds at L = 2 and b = 2.
+_AT_THRESHOLD = {"L > b": False, "L < b": False, "L >= b": True, "L <= b": True}
+
+
+@pytest.mark.parametrize("pair", ["if", "if, on at the threshold"])
+@pytest.mark.parametrize("species", ["$L", "L"])
+def test_jumps_written_with_the_conditions_of_the_pair_keep_their_values(species, pair):
+    """The pair is put on one side of `L = b`. Each jump there is still as its condition gives it,
+    though the pair has the same condition, and is written first."""
+    up, down = _pair(pair, "L", "b")
+    names = [f"N{i}" for i in range(len(_AT_THRESHOLD))]
+    lines = [
+        f"species {species}, P, {', '.join(names)}; L = 2; P = 0; b = 2; k = 1.5",
+        *(f"{name} = 0" for name in names),
+        f"-> P; {up}",
+        f"P -> ; {down}",
+        *(f"-> {n}; piecewise(1, {c}, 2)" for n, c in zip(names, _AT_THRESHOLD, strict=True)),
+    ]
+    if species == "L":  # drawn to b, where it stands
+        lines.append("-> L; 3*(b - L)")
+    model = bngsim.Model.from_antimony_string("\n".join(lines))
+    got = bngsim.Simulator(model, method="ode", switches="held").run(sample_times=TIMES)
+    at_end = np.asarray(got.species)[-1, [got.species_names.index(n) for n in names]]
+    rates = [1.0 if holds else 2.0 for holds in _AT_THRESHOLD.values()]
+    np.testing.assert_allclose(at_end, 3 * np.array(rates), rtol=1e-9)
