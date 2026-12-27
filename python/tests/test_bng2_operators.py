@@ -251,6 +251,7 @@ KEPT_BRACKETS = [
     ("-1*(2^k)", "(-1)*(2^k)", -4, -16),  # -1*2^k
     ("(-2)^k", "(-2)^k", 4, 16),  # (-(2))^k
     ("+2^k", "+2^k", 4, 16),
+    ("2^(-k)", "2^(-k)", 0.25, 0.0625),  # 2^-k
 ]
 READ_AS_BNG2 = [(new, *at) for _, new, *at in LOST_BRACKETS + KEPT_BRACKETS] + [
     (old, *at) for old, _, *at in KEPT_BRACKETS
@@ -290,6 +291,7 @@ def test_a_signed_power_with_one_reading_has_bng2_values(tmp_path, text, at_2, a
         ("-2^3*!z", -8.0),
         # A subtraction, a number's own exponent, and a file's name.
         ("5-2^a", 1.0),
+        ("2^-a", 0.25),
         ("(a)-2^a", -2.0),
         ("a -2^a", -2.0),
         ("1e-2^a", 1e-4),
@@ -581,6 +583,32 @@ def test_a_lost_bracket_in_the_xml_is_refused(tmp_path, data, method, written, e
     ):
         session.initialize(seed=1)
     assert named in str(e.value)
+    model = bngsim.Model.from_net(data / "engine.net")
+    with pytest.raises(bngsim.BngsimError, match="BNG2.pl 2.9.5 or later") as e:
+        bngsim.Simulator(model, method=method, xml_path=path).run((0, 0.01), 2, seed=1)
+    assert named in str(e.value)
+
+
+@pytest.mark.parametrize("method", NETWORK_FREE)
+def test_a_signed_power_with_one_reading_runs_from_the_xml(tmp_path, data, method):
+    """At k = 2, where BNG2.pl gives these numbers."""
+    for text, value in (
+        ("9-(2^k)", 5),
+        ("9+(-(2^k))", 5),
+        ("9+((-2)^k)", 13),
+        ("9+(-2**k)", 13),
+        ("9+(-2^3)", 1),
+        ("9+(2^-k)", 9.25),
+        ("9+(k-2^k)", 7),
+    ):
+        path = _edited_xml(data, tmp_path, "0.5*(!(Free&gt;70))", f"0*Free+{text}")
+        named = '<Reference name="Free" type="Observable"/>'
+        xml = path.read_text()
+        assert named in xml
+        path.write_text(xml.replace(named, named + '\n<Reference name="k" type="Constant"/>'))
+        with getattr(bngsim, SESSIONS[method])(path) as session:
+            session.initialize(seed=1)
+            assert session.simulate(0, 1e-6, 2).expressions["off"][0] == value
 
 
 # BNG2.pl's 5*(-2)^k is 20 at k = 2, where the XML starts, and 80 at k = 4.
