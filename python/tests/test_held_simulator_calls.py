@@ -613,6 +613,7 @@ def _pivots_in_two_orders(tmp_path, n: int = 20) -> Path:
     return path
 
 
+@pytest.mark.skipif(not bngsim.HAS_KLU, reason="KLU not compiled")
 @workers
 def test_a_row_does_not_turn_on_the_rows_its_worker_ran_before(n, tmp_path):
     """The sparse solver went on from the pivots the last row ended with, so a row's last digits
@@ -625,8 +626,7 @@ def test_a_row_does_not_turn_on_the_rows_its_worker_ran_before(n, tmp_path):
         return _sim(bngsim.Model.from_net(str(path))).run_batch(params=rows, **kwargs, **span)
 
     alone = [batch([row])[0] for row in rows]
-    if alone[0].solver_stats["linear_solver"] != 1:
-        pytest.skip("this build has no sparse solver")
+    assert alone[0].solver_stats["linear_solver"] == 1  # the sparse one
     sim = _sim(bngsim.Model.from_net(str(path)))
     for order in ([0, 1, 2, 3, 4, 5], [5, 3, 1, 4, 2, 0]):
         runs = sim.run_batch(params=[rows[i] for i in order], num_processors=n, **span)
