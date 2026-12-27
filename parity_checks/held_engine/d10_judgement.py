@@ -54,6 +54,10 @@ _KINDS = {
     "same": "the same values again, to t = 10",
     "sens": "sensitivities, new values, to t = 10",
     "long": "new parameter values, to t = 100",
+    "new1000": "new parameter values, to t = 1,000",
+    "same1000": "the same values again, to t = 1,000",
+    "new10000": "new parameter values, to t = 10,000",
+    "same10000": "the same values again, to t = 10,000",
 }
 
 
@@ -209,6 +213,11 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
             ],
         ),
         "",
+        "In the `log_surface` points the rate is `if(X>0, log(X), 0)` and X reaches 0, where the rate "
+        "goes to minus infinity. The run is right to stop. The points ask for the held engine's own "
+        "error code, and it sometimes stops with a general `SimulationError` or a stalled solver "
+        "instead. The default engine fails them on every draw.",
+        "",
     ]
     return out
 
@@ -256,10 +265,14 @@ def _timing_section(timing: list[dict]) -> list[str]:
                 f"{sum(p[2] for p in pairs):,.0f}",
             ]
         )
-    slow = sorted(
-        ((t["new"][1] / t["new"][0], t) for t in timing if "new" in t),
-        key=lambda x: -x[0],
-    )[:10]
+
+    def slowest(kind: str) -> list[str]:
+        slow = [(t[kind][1] / t[kind][0], t["file"], *t[kind]) for t in timing if kind in t]
+        return _table(
+            ["model", "default ms", "held ms", "ratio"],
+            [[f, f"{a:,.2f}", f"{b:,.2f}", f"{r:.1f}"] for r, f, a, b in sorted(slow)[:-11:-1]],
+        )
+
     return [
         "## Repeated runs",
         "",
@@ -268,7 +281,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
         'that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and '
         "to two starting values where the model allows it. The models are those of BioModels, and of "
         "this repository's BioNetGen parity runs, that have a switch or an event. A run that failed "
-        "on either engine is not counted. `timing.jsonl` also has the time to build the `Simulator` "
+        "on either engine is not counted. The runs to t = 1,000 and 10,000 were repeated up to 12 "
+        "times, and were stopped after 15 or 20 s. `timing.jsonl` also has the time to build the `Simulator` "
         "(`build`), once the model's code is compiled.",
         "",
         *_table(
@@ -285,12 +299,16 @@ def _timing_section(timing: list[dict]) -> list[str]:
             rows,
         ),
         "",
-        "The models that slow down most, with new parameter values:",
+        "The models that slow down most, with new parameter values and to t = 10:",
         "",
-        *_table(
-            ["model", "default ms", "held ms", "ratio"],
-            [[t["file"], f"{t['new'][0]:.2f}", f"{t['new'][1]:.2f}", f"{r:.1f}"] for r, t in slow],
-        ),
+        *slowest("new"),
+        "",
+        "And to t = 10,000. The three slowest have tens of thousands of crossings. When a parameter "
+        "changes, the held engine lists them all again before the run, in Python, and it keeps the "
+        "list when nothing changes. Many of the others take about twice as long over the same number "
+        "of steps, because the engine looks inside each step for a switch that the solver passed over:",
+        "",
+        *slowest("new10000"),
         "",
     ]
 
@@ -299,8 +317,9 @@ def facts() -> dict:
     """What ``items.json`` quotes, counted from the data."""
     points, rec, timing = _lines("points.jsonl"), _json("records.json"), _lines("timing.jsonl")
     design, slow = _amici_design(), set((DATA / "slow.keys").read_text().splitlines())
-    new, same, long, build = (
-        [t[kind] for t in timing if kind in t] for kind in ("new", "same", "long", "build")
+    new, same, long, far, build = (
+        [t[kind] for t in timing if kind in t]
+        for kind in ("new", "same", "long", "new10000", "build")
     )
     return {
         "design": len(design),
@@ -323,6 +342,9 @@ def facts() -> dict:
         "timed_new": len(new),
         "slow_long": sum(held > 2 * default for default, held in long),
         "timed_long": len(long),
+        "slow_far": sum(held > 2 * default for default, held in far),
+        "timed_far": len(far),
+        "sum_far": sum(held for _, held in far) / sum(default for default, _ in far),
         "build_default": statistics.median(default for default, _ in build),
         "build_held": statistics.median(held for _, held in build),
     }
@@ -382,8 +404,12 @@ def render() -> str:
         "## What the comparison found, now fixed",
         "",
         "These were faults of the held engine alone. The records above are "
-        "of the engine with all of them fixed. The last two rows showed in no record, because "
-        "no point of the suite writes a model that way. They have tests of their own now.",
+        "of the engine with the first seven fixed. The sixth and the seventh showed in no record, "
+        "because no point of the suite writes a model that way. The eighth was found after the "
+        "records were made. Its fix acts only where a rate has no finite value because an amount is "
+        "below 0. The 62,611 held runs of `bit_identity.py` were made on the builds before and "
+        "after it, and every run that finished before gives the same numbers to the last bit. All "
+        "three have tests of their own now.",
         "",
         *_table(
             ["what", "what showed it", "fixed in"],
