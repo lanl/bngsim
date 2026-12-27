@@ -57,6 +57,7 @@ from ._exceptions import (
     SensitivityUnsupportedError,
     SimulationError,
     SimulationTimeout,
+    StopConditionMet,
 )
 from ._held_plan import (
     OF_A_MARCH,
@@ -1627,8 +1628,14 @@ def synced(run):
         with on_the_copy(self):
             try:
                 result = run(self, *args, **kwargs)
-            finally:
+            except StopConditionMet:
                 self._held.sync_out()
+                self._held.leave_the_functions()
+                raise
+            except BaseException:
+                self._held.sync_out()
+                raise
+            self._held.sync_out()
             self._held.leave_the_functions()
         return result
 

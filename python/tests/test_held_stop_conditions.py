@@ -501,6 +501,17 @@ def test_the_rows_of_a_batch_end_as_runs_do(model, kind, n_threads, columns):
     assert lengths[0] == 7 and min(lengths) < 4  # one never meets it, and some do
 
 
+def test_a_rule_is_worth_what_it_is_where_the_run_ended():
+    """``get_param`` of a rule's target, after a run a condition ended and after the whole one."""
+    sim = _sim(_antimony("model m; A' = -0.1*A; A = 100; p := 2*time; end"), "A < 50")
+    stopped = _stop(sim, t_span=(0.0, 100.0), n_points=101)
+    assert stopped.time[-1] == pytest.approx(10 * LN2)
+    assert sim.model.get_param("p") == 2 * stopped.time[-1]
+    sim.clear_stop_conditions()
+    sim.run_until(20.0)
+    assert sim.model.get_param("p") == 40.0
+
+
 def test_run_until_and_a_scan_end_at_the_condition(model):
     sim = _sim(model("time"), "Zobs >= 1.7")
     with pytest.raises(StopConditionMet) as met:
