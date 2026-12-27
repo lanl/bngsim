@@ -222,7 +222,7 @@ class RulesAlone:
     def sync_in(self) -> None:
         """The model given is the one that runs, so there is nothing to carry."""
 
-    sync_out = sync_in
+    sync_out = leave_the_functions = sync_in
 
     def another(self) -> RulesAlone:
         """One for another thread to :meth:`bind`."""
@@ -1109,6 +1109,13 @@ class HeldEngine:
         self.source._baseline_conc_set = _copied(self.model._baseline_conc_set)
         self.source._event_seed_next = self.model._event_seed_next
 
+    def leave_the_functions(self) -> None:
+        """Leave each function of the model given, a rule's target among them, worth what it is
+        at the run's end, for a ``get_param`` of it. The run evaluated the held copy's."""
+        core = self.source._core
+        if core.n_functions:
+            core._eval_functions(core.current_time, core.get_state().tolist())
+
     # ── The run ───────────────────────────────────────────────────────────────
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
@@ -1607,9 +1614,11 @@ def synced(run):
     def wrapper(self, *args, **kwargs):
         with on_the_copy(self):
             try:
-                return run(self, *args, **kwargs)
+                result = run(self, *args, **kwargs)
             finally:
                 self._held.sync_out()
+            self._held.leave_the_functions()
+        return result
 
     return wrapper
 

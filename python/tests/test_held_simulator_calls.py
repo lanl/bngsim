@@ -352,6 +352,24 @@ def test_a_run_that_fails_leaves_the_state_it_started_from(tmp_path):
     _close(r, exact("time", r.time, (3.0, 1.0), 1.0))
 
 
+def test_a_rules_target_is_worth_its_value_at_the_runs_end():
+    """``get_param`` of a quantity an assignment rule sets gave the value it had when the model was
+    loaded, after a run on the held engine, as the run evaluates the rules of its copy."""
+    model = bngsim.Model.from_antimony_string(
+        "model m\n species X; X = 1; d = 0.7;\n"
+        " V := 3*X; W := piecewise(5, time < 2, 7);\n J: X -> ; d*X;\nend"
+    )
+    sim = _sim(model)
+    assert (model.get_param("V"), model.get_param("W")) == (3.0, 5.0)
+    for t in (1.0, 2.0, 5.0):
+        last = sim.run_until(t, **TIGHT)
+        assert model.get_param("V") == 3.0 * model.get_concentration("X")
+        assert model.get_param("V") == pytest.approx(3.0 * math.exp(-0.7 * t), rel=1e-7)
+        assert model.get_param("W") == (5.0 if t < 2 else 7.0)
+        row = dict(zip(last.expression_names, last.expressions[-1], strict=True))
+        assert (row["V"], row["W"]) == (model.get_param("V"), model.get_param("W"))
+
+
 def test_the_model_is_the_one_given(tmp_path):
     model = _model("time", tmp_path)
     sim = _sim(model)
