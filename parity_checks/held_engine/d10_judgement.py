@@ -169,6 +169,7 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         "",
         f"- default engine: {_build(rec['default'])}",
         f"- held engine: {_build(rec['held'])}",
+        "- the changes between the two builds are to the held engine alone",
         f"- {rec['points']:,} points and {rec['runs']:,} runs on each engine, over the draw set "
         f"`{rec['held']['set']['name']}`: 480 draws a point, or 24 for the slow ones",
         f"- {rec['converge']:,} of these points are not runs of their own. They check that the error "

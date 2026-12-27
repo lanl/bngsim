@@ -224,8 +224,9 @@ uv run --no-sync python parity_checks/discontinuity/discontinuity_draws.py recor
 
 The second part takes `--draws 0:480` and a file with the other keys. Without
 `--sim-option` the same commands record the default engine. The docstring of
-`d10_judgement.py` has the steps from the records to the report. The other data files
-were written by hand from the checks that the report describes.
+`d10_judgement.py` has the steps from the records to the report. `timing.jsonl` holds
+what the timing described in the report measured, and the other data files were written
+by hand from the checks that the report describes.
 
 ## Did a change move a run?
 

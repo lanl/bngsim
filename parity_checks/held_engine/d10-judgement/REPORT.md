@@ -19,6 +19,7 @@ The items are those of the integrator contract's D10.
 
 - default engine: bngsim 0.21.0 at f5bbe6f576fa, on Apple M4 Max
 - held engine: bngsim 0.21.0 at c79800f4a858, on Apple M4 Max
+- the changes between the two builds are to the held engine alone
 - 22,738 points and 10,652,040 runs on each engine, over the draw set `runs1915`: 480 draws a point, or 24 for the slow ones
 - 1,605 of these points are not runs of their own. They check that the error falls with the tolerance over the runs of the others
 - not recorded: the 46 points of the JAX engine (`diffrax`) and the 2 of `many_switches_3000`, which take too long to run 480 times. The nightly run has them
