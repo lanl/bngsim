@@ -118,7 +118,7 @@ def cmd_points(args) -> int:
         "q": compare["q"],
         "points": len(a),
         "converge": sum("|converge," in key for key in a),
-        "runs": sum(p["n"] for p in a.values()),
+        "runs": sum(p["n"] for key, p in a.items() if "|converge," not in key),
         "families": dict(sorted(families.items())),
         "worse": sorted(r["key"] for r in compare["rate_changed"] if r["direction"] == "worse"),
         "new_types": {r["key"]: r["types"] for r in compare["new_types"]},
@@ -181,7 +181,10 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         "",
         *_table(["family", "points", "default", "held"], rows),
         "",
-        "Failures of the points that nearly always pass, pooled over each family (D10's fourth item):",
+        "Failures of the points that nearly always pass, pooled over each family (D10's fourth item). "
+        "These are the points that fail on at most 1% of the draws on both engines. A point that "
+        "always fails on the default engine and rarely on the held one is not among them. It is in "
+        "the next table.",
         "",
         *_table(
             ["family", "points", "default failed/runs", "held failed/runs"],
@@ -262,7 +265,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
         'up to 40 times, and the least time is taken. "New parameter values" moves every parameter '
         'that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and '
         "to two starting values where the model allows it. The models are those of BioModels, and of "
-        "this repository's BioNetGen parity runs, that have a switch or an event.",
+        "this repository's BioNetGen parity runs, that have a switch or an event. A run that failed "
+        "on either engine is not counted.",
         "",
         *_table(
             [

@@ -1,6 +1,13 @@
 {
- "about": "634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities, at rtol 1e-8, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The table lists every model that the default engine ran and the held engine did not. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not. A published model (BIOMD or MODEL) is refused here only where a rate law divides by zero, and there the default engine's answer depends on which steps its solver happens to take.",
+ "about": "634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities, at rtol 1e-8, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The table lists every model that the default engine ran and the held engine did not. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not. The runs at the default tolerances to t = 10 and 100, under \"Repeated runs\", were compared in the same way, and added BIOMD0000000659. A published model (BIOMD or MODEL) is refused here only where a rate law has no value, because it divides by zero or takes a power of a negative number. There the default engine's answer depends on which steps its solver happens to take.",
  "rows": [
+  {
+   "model": "BIOMD0000000659",
+   "run": "t = 100, at the default tolerances",
+   "code": "solver.failed",
+   "right": "by luck",
+   "why": "A rate takes the power 1.4 of a concentration that falls to 0, and the solver's error makes it slightly negative. At 42 tolerances from 8e-5 to 1e-10, the default engine is right at 27, silently wrong by 7% at 14, and fails at 1. The held engine is right at 28, fails at 14, and is never wrong."
+  },
   {
    "model": "BIOMD0000000858",
    "run": "t = 10,000, with and without sensitivities",

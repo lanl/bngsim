@@ -20,7 +20,7 @@ The items are those of the integrator contract's D10.
 - default engine: bngsim 0.21.0 at f5bbe6f576fa, on Apple M4 Max
 - held engine: bngsim 0.21.0 at c79800f4a858, on Apple M4 Max
 - the changes between the two builds are to the held engine alone
-- 22,738 points and 10,652,040 runs on each engine, over the draw set `runs1915`: 480 draws a point, or 24 for the slow ones
+- 22,738 points and 9,884,376 runs on each engine, over the draw set `runs1915`: 480 draws a point, or 24 for the slow ones
 - 1,605 of these points are not runs of their own. They check that the error falls with the tolerance over the runs of the others
 - not recorded: the 46 points of the JAX engine (`diffrax`) and the 2 of `many_switches_3000`, which take too long to run 480 times. The nightly run has them
 
@@ -40,7 +40,7 @@ The points that failed on at least one draw:
 | step | 3052 | 771 | 34 |
 | all | 22738 | 3299 | 47 |
 
-Failures of the points that nearly always pass, pooled over each family (D10's fourth item):
+Failures of the points that nearly always pass, pooled over each family (D10's fourth item). These are the points that fail on at most 1% of the draws on both engines. A point that always fails on the default engine and rarely on the held one is not among them. It is in the next table.
 
 | family | points | default failed/runs | held failed/runs |
 |---|---|---|---|
@@ -170,10 +170,11 @@ Each ODE leg of the nightly parity run, on the held engine, against the committe
 
 ## What the held engine refuses and the default engine runs
 
-634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities, at rtol 1e-8, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The table lists every model that the default engine ran and the held engine did not. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not. A published model (BIOMD or MODEL) is refused here only where a rate law divides by zero, and there the default engine's answer depends on which steps its solver happens to take.
+634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities, at rtol 1e-8, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The table lists every model that the default engine ran and the held engine did not. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not. The runs at the default tolerances to t = 10 and 100, under "Repeated runs", were compared in the same way, and added BIOMD0000000659. A published model (BIOMD or MODEL) is refused here only where a rate law has no value, because it divides by zero or takes a power of a negative number. There the default engine's answer depends on which steps its solver happens to take.
 
 | model | run | code | was the default engine right | why |
 |---|---|---|---|---|
+| BIOMD0000000659 | t = 100, at the default tolerances | `solver.failed` | by luck | A rate takes the power 1.4 of a concentration that falls to 0, and the solver's error makes it slightly negative. At 42 tolerances from 8e-5 to 1e-10, the default engine is right at 27, silently wrong by 7% at 14, and fails at 1. The held engine is right at 28, fails at 14, and is never wrong. |
 | BIOMD0000000858 | t = 10,000, with and without sensitivities | `solver.pole_crossed` | no | The run steps across a pole of a rate law. At rtol 1e-8 the default engine steps over it and returns −33.9 where 75.3 is right, with no error. At rtol 1e-10 and 1e-12 both engines run and agree. |
 | MODEL2003190004 | t = 10,000 | `solver.pole_crossed` | by luck | The same kind of pole. The default engine refuses this model too, at rtol 1e-10 and 1e-12. |
 | MODEL2202230002 and m_4b9e624b (the same model) | t = 1,000 and 10,000, with sensitivities | `solver.pole_crossed` | no | The same kind of pole. Both engines go wrong at rtol 1e-8, and agree from rtol 1e-10. |
@@ -239,7 +240,7 @@ What is known to be wrong, refused or slow on the held engine, besides the point
 
 ## Repeated runs
 
-The time of one run where a fit makes many, in milliseconds. One `Simulator` is kept and run up to 40 times, and the least time is taken. "New parameter values" moves every parameter that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and to two starting values where the model allows it. The models are those of BioModels, and of this repository's BioNetGen parity runs, that have a switch or an event.
+The time of one run where a fit makes many, in milliseconds. One `Simulator` is kept and run up to 40 times, and the least time is taken. "New parameter values" moves every parameter that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and to two starting values where the model allows it. The models are those of BioModels, and of this repository's BioNetGen parity runs, that have a switch or an event. A run that failed on either engine is not counted.
 
 | runs | models | median held/default | under half | over 1.1 | over 2 | default, all models | held, all models |
 |---|---|---|---|---|---|---|---|
