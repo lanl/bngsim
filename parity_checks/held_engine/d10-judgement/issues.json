@@ -2,7 +2,7 @@
  {
   "issue": 1779,
   "status": "fixed",
-  "evidence": "Its 273 points still in the suite pass on every draw, and all fail on the default engine. The 132 runs in the issue's own tables and comments, repeated with the numbers written into the model, are right as well."
+  "evidence": "Its {marked_1779} points in the suite pass on every draw, and all fail on the default engine. The 132 runs in the issue's own tables and comments, repeated with the numbers written into the model, are right as well."
  },
  {
   "issue": 1331,
@@ -12,7 +12,7 @@
  {
   "issue": 1451,
   "status": "still open",
-  "evidence": "The parked fixture and four of its five twins are right or refused at all 1,120 settings each. The fifth, `moving`, is silently wrong at 701 of 1,120 settings, where the default engine is wrong at 9. Its threshold passes 1e-11 from the state, far inside any tolerance, so no engine that reads the state from a solver can tell the two sides apart. The held engine's documentation says so."
+  "evidence": "The parked model of the issue and four of its five variants are right or refused at all 1,120 settings each. The fifth, `moving`, is wrong with no error at 701 of 1,120 settings, refused at 253 and right at 166. The default engine is wrong at 9, refuses 564 and is right at 547. The threshold of `moving` passes 1e-11 from the state, far inside any tolerance, so a run cannot tell the two sides apart. The default engine notices this and refuses, and the held engine mostly does not. The held engine's documentation says so."
  },
  {
   "issue": 1452,

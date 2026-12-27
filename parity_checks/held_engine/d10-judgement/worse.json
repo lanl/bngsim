@@ -1,0 +1,6 @@
+[
+ "A model whose threshold passes 1e-11 from a resting state: the held engine is wrong, with no error, at 701 of 1,120 settings. The default engine is wrong at 9 and refuses 564. This is the `moving` model of [#1451](https://github.com/lanl/bngsim/issues/1451), which was made as a test. No published model is known to do this.",
+ "BIOMD0000000696: `steady_state()` reports that it did not converge, where the default engine converges, and repeated runs take 4.2 times as long.",
+ "The {worse} convergence rows, and the {slow_new} models that slow down to more than twice the time.",
+ "The models that it refuses, listed below. For the published ones, the default engine's answer is wrong or right by luck. For five of the test models it is right."
+]

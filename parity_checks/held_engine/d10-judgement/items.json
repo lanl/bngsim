@@ -2,17 +2,17 @@
  {
   "item": "Every point that AMICI put on bngsim's design passes on every draw",
   "met": "yes",
-  "evidence": "{design} points, and {design_failed} of them fail on any draw."
+  "evidence": "{design} points, and {design_failed} of them fail on any draw. {design_slow} of them are slow ones, run on 24 draws, and {design_converge} are convergence rows."
  },
  {
   "item": "No point fails more often than on the default engine, unless D1 or D2 moves it",
-  "met": "yes, but for {worse} convergence rows",
-  "evidence": "{worse} points fail more often, all of them rows that check how the error falls with the tolerance. The runs that these rows compare all pass. The `parked_asymptote` row fails because one of its errors is unusually small (1.6 times the tolerance at rtol 1e-8, and 36 times at 1e-10, where 30 is allowed). The six `parked_event_onto` rows fail because the last error is just over what the row allows (117 times the tolerance at rtol 1e-12, where 114 is allowed)."
+  "met": "no, for {worse} convergence rows",
+  "evidence": "{worse} points fail more often, and neither D1 nor D2 moves them. All are rows that check how the error falls with the tolerance. The runs that these rows compare all pass. The `parked_asymptote` row fails because one of its errors is unusually small (1.6 times the tolerance at rtol 1e-8, and 36 times at 1e-10, where 30 is allowed). The six `parked_event_onto` rows fail because the last error is just over what the row allows (117 times the tolerance at rtol 1e-12, where 114 is allowed)."
  },
  {
   "item": "Every new type of failure is explained",
   "met": "yes",
-  "evidence": "{new_types} points have a type of failure that the default engine does not show there. {worse} are the convergence rows above. The others are `clock_step` at rtol 1e-12 ([#1985](https://github.com/lanl/bngsim/issues/1985)), two rows exactly on a crossing of `counter_onset_sbml` ([#1807](https://github.com/lanl/bngsim/issues/1807)), which fail far less often than before, and one row exactly on a crossing of `state_time_sum`, where D1 lets either side be right."
+  "evidence": "{new_types} points have a type of failure that the default engine does not show there. {worse} are the convergence rows above. The others are `clock_step` at rtol 1e-12 ([#1985](https://github.com/lanl/bngsim/issues/1985)), two rows exactly on a crossing of `counter_onset_sbml` ([#1807](https://github.com/lanl/bngsim/issues/1807)), which fail far less often than before, and one row of `state_time_sum` at rtol 1e-6, a millionth of a time unit before a state crossing. The held engine puts that crossing just before the row and returns a derivative of 0.875 where 0 is right. The default engine refuses it."
  },
  {
   "item": "Rare failures are no more frequent in any family",
@@ -32,6 +32,6 @@
  {
   "item": "Runs are no slower",
   "met": "yes for the corpus, no for some models",
-  "evidence": "A repeated run takes {median_new:.2f} of the default engine's time in the median, and all the models together {sum_new:.2f}. {slow_new} of {timed_new} models take more than twice as long with new parameter values. Most of those runs take under 3 ms. Of the published models, BIOMD0000000696 slows down the most: 4.2 times in repeated runs, and 12,427 steps against 2,244 in a run to t = 1e6. `coupling_window` with sensitivities, which #2036 timed at 12.5 to 17 ms on bngsim and 0.3 ms in AMICI, now takes 6.9 ms on the default engine and 4.6 ms on the held one, so AMICI is still about 15 times faster there."
+  "evidence": "A repeated run to t = 10 with new parameter values takes {median_new:.2f} of the default engine's time in the median. All the models together take {sum_new:.2f}, mostly because the default engine works out its stops again when a parameter changes: with the same values again they take {sum_same:.2f}. {slow_new} of {timed_new} models take more than twice as long, and {slow_long} of {timed_long} in runs to t = 100. Most of these runs take under 3 ms. Building a `Simulator` takes longer: {build_held:.1f} ms against {build_default:.1f} ms in the median, once the model's code is compiled. `coupling_window` with sensitivities, which #2036 timed at 12.5 to 17 ms on bngsim and 0.3 ms in AMICI, now takes 6.9 ms on the default engine and 4.6 ms on the held one, so AMICI is still about 15 times faster there."
  }
 ]

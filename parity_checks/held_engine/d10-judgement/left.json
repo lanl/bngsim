@@ -1,7 +1,7 @@
 [
  {
-  "what": "A threshold that passes 1e-11 from a resting state: silently wrong at 701 of 1,120 settings.",
-  "default": "wrong at 9",
+  "what": "A threshold that passes 1e-11 from a resting state: wrong, with no error, at 701 of 1,120 settings, and refused at 253.",
+  "default": "wrong at 9, refused at 564",
   "where": "[#1451](https://github.com/lanl/bngsim/issues/1451)"
  },
  {
@@ -20,8 +20,8 @@
   "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
  },
  {
-  "what": "A state that settles exactly on the threshold of a rate that is 0 on one side, such as `max(X - th, 0)`. The sensitivity to a parameter that moves one of the two but not the other has a different value upwards and downwards. The held engine returns a value between them, with no warning.",
-  "default": "returns one of the two in most cases",
+  "what": "A state that settles exactly on the threshold of a rate that is 0 on one side, such as `max(X - th, 0)`. The sensitivity to a parameter that moves one of the two but not the other has a different value upwards and downwards. The held engine returns a value between them, with no warning. It can be near either: in one small model the two are 0 and −2, and it returns −2.00 to −1.99.",
+  "default": "returns one of the two in most cases (0 in that model)",
   "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
  },
  {
@@ -30,14 +30,24 @@
   "where": "[#2497](https://github.com/lanl/bngsim/pull/2497)"
  },
  {
-  "what": "A rate that opens as a power of 0.2 or less: the sensitivity to the threshold keeps an error of 1e-6 to 2e-5 of its value at any tolerance.",
+  "what": "A rate that opens as a power of 0.2 or less: the sensitivity to the threshold keeps an error of 1e-6 to 2e-5 of its value at any tolerance. At a power of 0.05 the run is refused.",
   "default": "the run does not end, or is further off",
+  "where": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
+ },
+ {
+  "what": "Two rates that open at one crossing as different powers, such as `(X - Xth)^0.2` and `(X - Xth)^0.6`: refused with sensitivities.",
+  "default": "fails too",
   "where": "[#2491](https://github.com/lanl/bngsim/pull/2491)"
  },
  {
   "what": "A model paced at two rates whose own formula for the phase leaves a moment with no piece: refused.",
   "default": "refused more often",
   "where": "[#2492](https://github.com/lanl/bngsim/pull/2492)"
+ },
+ {
+  "what": "`steady_state()` on BIOMD0000000696 reports that it did not converge. At its defaults, the state it returns is within 2.5e-10 of the default engine's.",
+  "default": "converges",
+  "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
  },
  {
   "what": "BIOMD0000000696 takes 4.2 times as long in repeated runs. A run to t = 1e6 takes 12,427 steps, against 2,244.",
@@ -47,6 +57,16 @@
  {
   "what": "BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 6.3 s and 6.1 s, over about 600,000 steps.",
   "default": "3.3 s and 2.9 s, over about 370,000 steps",
+  "where": "this report"
+ },
+ {
+  "what": "BIOMD0000000385 with sensitivities: the first `Simulator` in each Python process takes 21 s to build, because the engine spends a budget of 20 s on exact derivatives and then falls back to difference quotients. A run then takes 2 ms.",
+  "default": "5 s the first time, and 0.03 s once the model's code is compiled. A run takes 460 ms",
+  "where": "this report"
+ },
+ {
+  "what": "BIOMD0000000858 at the default tolerances: the run steps over a pole of a rate law, and the answer is wrong with no error.",
+  "default": "wrong too",
   "where": "this report"
  }
 ]

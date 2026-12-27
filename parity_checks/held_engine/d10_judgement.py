@@ -15,11 +15,12 @@ committed under ``d10-judgement/``:
 * ``refusals.json``: each model that the default engine runs and the held engine
   refuses, with whether the default engine was right;
 * ``timing.jsonl``: a run of each switched corpus model on both engines, repeated
-  as a fit repeats it;
+  as a fit repeats it, and the time to build its ``Simulator``;
 * ``slow.keys``: the points that take either engine 50 ms or more, which were run on
   the first 24 draws alone;
 * ``issues.json``: the open bugs that #1781 expected the held engine to retire;
-* ``items.json``: the verdict on each of D10's items;
+* ``items.json``: the verdict on each of D10's items, and ``worse.json``: where the held
+  engine does worse than the default one;
 * ``found.json``, ``raised.json`` and ``left.json``: the faults of the held engine that
   the comparison found and that are fixed, the cases raised on #2059 before it, and
   what is known to be left.
@@ -169,7 +170,8 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         "",
         f"- default engine: {_build(rec['default'])}",
         f"- held engine: {_build(rec['held'])}",
-        "- the changes between the two builds are to the held engine alone",
+        "- the changes between the two builds are to the held engine alone. `records.json` marks both "
+        "builds as changed from their commit, because of one untracked link in the source folder",
         f"- {rec['points']:,} points and {rec['runs']:,} runs on each engine, over the draw set "
         f"`{rec['held']['set']['name']}`: 480 draws a point, or 24 for the slow ones",
         f"- {rec['converge']:,} of these points are not runs of their own. They check that the error "
@@ -266,7 +268,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
         'that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and '
         "to two starting values where the model allows it. The models are those of BioModels, and of "
         "this repository's BioNetGen parity runs, that have a switch or an event. A run that failed "
-        "on either engine is not counted.",
+        "on either engine is not counted. `timing.jsonl` also has the time to build the `Simulator` "
+        "(`build`), once the model's code is compiled.",
         "",
         *_table(
             [
@@ -295,11 +298,16 @@ def _timing_section(timing: list[dict]) -> list[str]:
 def facts() -> dict:
     """What ``items.json`` quotes, counted from the data."""
     points, rec, timing = _lines("points.jsonl"), _json("records.json"), _lines("timing.jsonl")
-    design = _amici_design()
-    new = [t["new"] for t in timing if "new" in t]
+    design, slow = _amici_design(), set((DATA / "slow.keys").read_text().splitlines())
+    new, same, long, build = (
+        [t[kind] for t in timing if kind in t] for kind in ("new", "same", "long", "build")
+    )
     return {
         "design": len(design),
         "design_failed": sum(p["held"]["failed"] > 0 for p in points if p["key"] in design),
+        "design_slow": len(design & slow),
+        "design_converge": sum("|converge," in key for key in design),
+        "marked_1779": sum(p.get("mark") == 1779 for p in points),
         "worse": len(rec["worse"]),
         "new_types": len(rec["new_types"]),
         **{
@@ -310,8 +318,13 @@ def facts() -> dict:
         },
         "median_new": statistics.median(held / default for default, held in new),
         "sum_new": sum(held for _, held in new) / sum(default for default, _ in new),
+        "sum_same": sum(held for _, held in same) / sum(default for default, _ in same),
         "slow_new": sum(held > 2 * default for default, held in new),
         "timed_new": len(new),
+        "slow_long": sum(held > 2 * default for default, held in long),
+        "timed_long": len(long),
+        "build_default": statistics.median(default for default, _ in build),
+        "build_held": statistics.median(held for _, held in build),
     }
 
 
@@ -332,6 +345,10 @@ def render() -> str:
             [[i["item"], *(i[k].format(**known) for k in ("met", "evidence"))] for i in items],
         ),
         "",
+        "Where the held engine does worse than the default engine:",
+        "",
+        *(f"- {line.format(**known)}" for line in _json("worse.json")),
+        "",
         *_points_section(points, rec),
         *_marks_section(points),
         "## The corpora",
@@ -345,6 +362,8 @@ def render() -> str:
                 for c in corpora["legs"]
             ],
         ),
+        "",
+        corpora["steady"],
         "",
         "## What the held engine refuses and the default engine runs",
         "",
@@ -378,7 +397,8 @@ def render() -> str:
         "## What is left",
         "",
         "What is known to be wrong, refused or slow on the held engine, besides the points and the "
-        "models listed above:",
+        "models listed above. A row that cites a pull request is described there, under "
+        '"Left alone". Such a row names no published model, because none is known to meet it.',
         "",
         *_table(
             ["on the held engine", "on the default engine", "recorded in"],
@@ -390,7 +410,7 @@ def render() -> str:
         "",
         *_table(
             ["issue", "on the held engine", "evidence"],
-            [[_issue(i["issue"]), i["status"], i["evidence"]] for i in issues],
+            [[_issue(i["issue"]), i["status"], i["evidence"].format(**known)] for i in issues],
         ),
         "",
     ]

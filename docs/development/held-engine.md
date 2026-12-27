@@ -1173,7 +1173,9 @@ Where the state settles exactly on the threshold of a rate that is 0 on one side
 increase changes the result and a decrease does not, or the other way round. The engine
 does not refuse such a column, and does not warn. It returns a value between the two,
 set by the moment at which the solver's error first takes X across, so that it changes
-with the tolerance. Where the threshold is written as the resting state (`X - a/b`), a
+with the tolerance. It can be close to either: with `X' = 2 - X` rising to `th = 2` and
+`Y' = max(X - th, 0) - Y/2`, dY/dth at t = 40 is 0 upwards and -2 downwards, the engine
+returns -2.00 at rtol 1e-6 and -1.99 at 1e-12, and the default engine returns 0. Where the threshold is written as the resting state (`X - a/b`), a
 column moves both together and has one value, and that is the one returned (#2059).
 
 ## The integrator interface
