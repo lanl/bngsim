@@ -180,7 +180,7 @@ def test_a_switch_written_with_the_operators_is_seen(tmp_path):
     [
         # Two readings of a part without the operators.
         ("-a^b ~= z", "'-a^b' has two readings: to BNG2.pl it is (-a)^b, and to BNGsim -(a^b)"),
-        # BNG2.pl writes no run of signs; an edited file can have one.
+        # BNG2.pl refuses a run of signs before a name; an edited file can have one.
         ("+-a^b + !a", "'+-a^b' has two readings: to BNG2.pl it is (+-a)^b, and to BNGsim -(a^b)"),
         ("!z + + -a^b", "to BNG2.pl it is (+ -a)^b, and to BNGsim -(a^b)"),
         ("!z*a^b^2", "'a^b^2' has two readings: to BNG2.pl it is (a^b)^2, and to BNGsim a^(b^2)"),
@@ -369,7 +369,7 @@ def test_a_comparison_in_a_parameter_follows_set_param(tmp_path, data, method):
 
 @pytest.mark.parametrize("method", NETWORK_FREE)
 def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
-    """Up to 2.9.5 BNG2.pl gives ``x && y`` the value of ``y``, 5 here, and bngsim
+    """BNG2.pl 2.9.5 gives ``x && y`` the value of ``y``, 5 here, and bngsim
     gives it 1. A run starts from BNG2.pl's number, and setting a parameter that
     ``p`` does not read keeps it, before and after ``initialize``. Setting ``c``
     does not change bngsim's value of ``p``, and RuleMonkey goes by that."""
