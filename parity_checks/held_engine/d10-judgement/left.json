@@ -55,7 +55,7 @@
   "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
  },
  {
-  "what": "BIOMD0000000696 takes 4.2 times as long in repeated runs. A run to t = 1e6 takes 12,427 steps and 0.40 s.",
+  "what": "BIOMD0000000696 takes 4.2 times as long in repeated runs to t = 10, and about 40 times as long in a run to t = 1e6: 12,427 steps and 0.40 s.",
   "default": "2,326 steps and 0.009 s",
   "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
  },
