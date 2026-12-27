@@ -1,0 +1,110 @@
+{
+ "about": "634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities, at rtol 1e-8, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The table lists every model that the default engine ran and the held engine did not. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. The other way round, the held engine ran 34 models with sensitivities to t = 10,000 that the default engine did not. A published model (BIOMD or MODEL) is refused here only where a rate law divides by zero, and there the default engine's answer depends on which steps its solver happens to take.",
+ "rows": [
+  {
+   "model": "BIOMD0000000858",
+   "run": "t = 10,000, with and without sensitivities",
+   "code": "solver.pole_crossed",
+   "right": "no",
+   "why": "The run steps across a pole of a rate law. At rtol 1e-8 the default engine steps over it and returns −33.9 where 75.3 is right, with no error. At rtol 1e-10 and 1e-12 both engines run and agree."
+  },
+  {
+   "model": "MODEL2003190004",
+   "run": "t = 10,000",
+   "code": "solver.pole_crossed",
+   "right": "by luck",
+   "why": "The same kind of pole. The default engine refuses this model too, at rtol 1e-10 and 1e-12."
+  },
+  {
+   "model": "MODEL2202230002 and m_4b9e624b (the same model)",
+   "run": "t = 1,000 and 10,000, with sensitivities",
+   "code": "solver.pole_crossed",
+   "right": "no",
+   "why": "The same kind of pole. Both engines go wrong at rtol 1e-8, and agree from rtol 1e-10."
+  },
+  {
+   "model": "MODEL1006230121",
+   "run": "t = 1,000",
+   "code": "solver.branch_not_finite",
+   "right": "by luck",
+   "why": "A rate holds x/abs(x), and x settles at 0, where that is 0/0. The contract's decision D8 asks for this refusal, by name. The default engine fails there too, at rtol 1e-6 and 1e-9."
+  },
+  {
+   "model": "iftruth_decay (test model)",
+   "run": "from t = 100",
+   "code": "run.failed",
+   "right": "yes",
+   "why": "The model uses an amount as a condition, `if(Aobs, 1, 0)`. The amount decays towards 0 and never reaches it, but it comes closer than the solver's error."
+  },
+  {
+   "model": "gm_game_of_life (test model)",
+   "run": "t = 10,000",
+   "code": "run.failed",
+   "right": "yes",
+   "why": "A count comes to rest exactly on the threshold 3.5, and the two sides of the `if` give different rates."
+  },
+  {
+   "model": "edg_dynamic_rate_zero_obs (test model)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "A rate is Pool/(Pool + 0.0), which is 0/0 at the threshold. D8 asks for this refusal."
+  },
+  {
+   "model": "m_sw_6e5bf297 (test model)",
+   "run": "sensitivity to hh",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "The switch time is t0 + d·x^hh at x = 0. The contract permits this refusal."
+  },
+  {
+   "model": "poly_08c04690 (test model)",
+   "run": "sensitivities",
+   "code": "solver.branch_not_finite",
+   "right": "yes",
+   "why": "A rate holds 1/n, and n starts at 0. D8 asks for this refusal."
+  },
+  {
+   "model": "parked_asymptote[dl=1e-12], rtol 1e-12 (suite, 3 points)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "The state settles 1e-12 from the threshold, inside its tolerance."
+  },
+  {
+   "model": "state_event_tie[dtau=±1e-06], rtol 1e-8 (suite, 8 points)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "Two crossings closer together than the run can order them."
+  },
+  {
+   "model": "state_time_and[dthr=±1e-06], rtol 1e-8 (suite, 8 points)",
+   "run": "sensitivities",
+   "code": "sens.refused_for_parameters",
+   "right": "yes",
+   "why": "The same: which of the two conditions turns first is within the run's error."
+  }
+ ],
+ "left_out": [
+  "BIOMD0000000235",
+  "BIOMD0000000469",
+  "BIOMD0000000470",
+  "BIOMD0000000471",
+  "BIOMD0000000472",
+  "BIOMD0000000473",
+  "BIOMD0000000496",
+  "BIOMD0000000497",
+  "BIOMD0000000579",
+  "BIOMD0000000595",
+  "BIOMD0000000628",
+  "MODEL1009150002",
+  "MODEL1112100000",
+  "MODEL1504130000",
+  "MODEL1510060001",
+  "MODEL1601050000",
+  "MODEL1602080000",
+  "MODEL1603150001",
+  "MODEL1703150000"
+ ]
+}

@@ -1,0 +1,54 @@
+{
+ "about": "Each ODE leg of the nightly parity run, on the held engine, against the committed baseline of the default engine ([run 52044746029](https://github.com/lanl/bngsim/actions/runs/52044746029), at c79800f4). The counts are cases that pass.",
+ "legs": [
+  {
+   "leg": "rr_ode",
+   "reference": "RoadRunner",
+   "default": "1,249 of 1,323",
+   "held": "1,249 of 1,323",
+   "notes": "Every case has the same outcome. The held engine takes 4% fewer steps in all."
+  },
+  {
+   "leg": "bng_ode",
+   "reference": "BioNetGen",
+   "default": "586 of 592",
+   "held": "586 of 592",
+   "notes": "The same 2 differ, and the same 4 cannot be compared."
+  },
+  {
+   "leg": "bng_ode_codegen",
+   "reference": "BioNetGen, with generated code",
+   "default": "586 of 592",
+   "held": "586 of 592",
+   "notes": "The same 2 differ, and the same 4 cannot be compared. The held engine takes 2% fewer steps in all."
+  },
+  {
+   "leg": "amici_sens",
+   "reference": "AMICI's sensitivities",
+   "default": "88 of 96",
+   "held": "88 of 96",
+   "notes": ""
+  },
+  {
+   "leg": "fd_sens",
+   "reference": "finite differences",
+   "default": "106 of 106",
+   "held": "106 of 106",
+   "notes": "One test model, `expr_sens_unsupported`, takes about 18 times the steps: the held engine restarts at a switch that only an output reads."
+  },
+  {
+   "leg": "sbml_semantic",
+   "reference": "the SBML test suite",
+   "default": "1,578 of 1,789",
+   "held": "1,578 of 1,789",
+   "notes": "Every case has the same outcome."
+  },
+  {
+   "leg": "discontinuity",
+   "reference": "exact solutions",
+   "default": "19,408 of 21,911",
+   "held": "21,888 of 21,911",
+   "notes": "One run a point. The 7 convergence rows above are the only ones that pass on the default engine alone. The section above has the 480-draw record."
+  }
+ ]
+}

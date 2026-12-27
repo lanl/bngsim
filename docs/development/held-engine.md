@@ -1168,6 +1168,14 @@ each switch as its condition gives it, so there it reads both of such a pair as 
 both as off. What it writes is right, and its derivative is taken on the side the run
 is on (`Host::hold_bends`) (#2059).
 
+Where the state settles exactly on the threshold of a rate that is 0 on one side, as in
+`max(X - th, 0)`, a column that moves X or `th` but not both has no single value: an
+increase changes the result and a decrease does not, or the other way round. The engine
+does not refuse such a column, and does not warn. It returns a value between the two,
+set by the moment at which the solver's error first takes X across, so that it changes
+with the tolerance. Where the threshold is written as the resting state (`X - a/b`), a
+column moves both together and has one value, and that is the one returned (#2059).
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)

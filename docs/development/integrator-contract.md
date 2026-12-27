@@ -1081,6 +1081,9 @@ by its solver option, and compare the two records. What counts as passing
 - runs are no slower, and sensitivity runs on switch models are compared with
   #2036's AMICI runs.
 
+The verdict (#2059) is in
+[`parity_checks/held_engine/d10-judgement/REPORT.md`](https://github.com/lanl/bngsim/blob/main/parity_checks/held_engine/d10-judgement/REPORT.md).
+
 The bar is main, not AMICI. Where AMICI does worse than bngsim, the new engine
 must not inherit its failures: on the bends, the residuals and the parked states
 AMICI's rare failures outnumber bngsim's, and it fails every slide, every tie a

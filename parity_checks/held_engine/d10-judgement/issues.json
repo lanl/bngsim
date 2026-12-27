@@ -1,0 +1,37 @@
+[
+ {
+  "issue": 1779,
+  "status": "fixed",
+  "evidence": "Its 273 points still in the suite pass on every draw, and all fail on the default engine. The 132 runs in the issue's own tables and comments, repeated with the numbers written into the model, are right as well."
+ },
+ {
+  "issue": 1331,
+  "status": "fixed, and closed before this",
+  "evidence": "Its slides pass on every draw."
+ },
+ {
+  "issue": 1451,
+  "status": "still open",
+  "evidence": "The parked fixture and four of its five twins are right or refused at all 1,120 settings each. The fifth, `moving`, is silently wrong at 701 of 1,120 settings, where the default engine is wrong at 9. Its threshold passes 1e-11 from the state, far inside any tolerance, so no engine that reads the state from a solver can tell the two sides apart. The held engine's documentation says so."
+ },
+ {
+  "issue": 1452,
+  "status": "does not apply, and closed before this",
+  "evidence": "It is about the default engine's test for a slide, which the held engine does not have."
+ },
+ {
+  "issue": 1634,
+  "status": "first part fixed, second part does not apply",
+  "evidence": "`coupled.net` is exact at every tolerance in 12 to 17 steps. The default engine takes 481,229 steps at rtol 1e-4 and times out from 1e-6. Its 128 points pass on every draw. The second part is about limits of the default engine's search for short windows."
+ },
+ {
+  "issue": 1727,
+  "status": "its cost is gone on the held engine; still open for the default engine",
+  "evidence": "A repeated run with 1,001 output rows at rtol 1e-9 and atol 1e-12, on the default engine, the held engine and libRoadRunner: BIOMD0000000385 takes 7.5, 0.38 and 3.8 ms, BIOMD0000000386 takes 2.9, 0.31 and 1.0 ms, and BIOMD0000000808 to time 10,000 takes 7.0, 3.9 and 3.3 ms. The checks at every output row that the issue describes do not exist in the held engine. Its second part, restarts at crossings, remains: BIOMD0000000808 takes 9,886 steps, against 10,464 on the default engine."
+ },
+ {
+  "issue": 1913,
+  "status": "fixed, but for the points listed above",
+  "evidence": "Its bugs are the suite's marked points. The table by issue says which still fail."
+ }
+]

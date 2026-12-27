@@ -1,0 +1,50 @@
+[
+ {
+  "case": "[MODEL1708310001 gets no dose](https://github.com/lanl/bngsim/issues/2059#issuecomment-7658993214)",
+  "now": "Fixed. y(100) is 953.068 on both engines."
+ },
+ {
+  "case": "[Repeated runs are slower on models with many switches](https://github.com/lanl/bngsim/issues/2059#issuecomment-7664378964)",
+  "now": "Better, and measured again under \"Repeated runs\". Of the four ATG models, three take 1.2 to 2.5 times as long with new parameter values to t = 10, and the fourth 0.14 of the time. With sensitivities all four take 0.07 to 0.23 of the time."
+ },
+ {
+  "case": "[A pinned parameter is lost between two runs](https://github.com/lanl/bngsim/issues/2059#issuecomment-7676251682)",
+  "now": "Fixed; #2329 is closed."
+ },
+ {
+  "case": "[Errors about twice as large on `transport_v3` and a narrow pulse](https://github.com/lanl/bngsim/issues/2059#issuecomment-7687618865)",
+  "now": "Not seen any more. On `transport_v3`, to t = 10, 100 and 1,000 at three tolerances, the held engine's largest error is 1.1 to 6.7 times the tolerance, and the default engine's 0.4 to 11 times. The suite's narrow pulses pass on every draw."
+ },
+ {
+  "case": "[A pulse whose start is picked by a switch on the time](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed in #2491. For the run to t = 10, the held engine refuses the pulse's length by name. The default engine fails."
+ },
+ {
+  "case": "[SIR_v4](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed in #2491."
+ },
+ {
+  "case": "[A square root that opens on a counter](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874)",
+  "now": "Fixed. The two engines agree at rates 0.5 and 2, and refuse the same parameters at rate 1."
+ },
+ {
+  "case": "[A delayed event due on an output row](https://github.com/lanl/bngsim/issues/2059#issuecomment-7829658783)",
+  "now": "The default engine's error, as the comment says. The held engine's row holds the state after the event."
+ },
+ {
+  "case": "[`sqrt(X - th)` with sensitivities](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563)",
+  "now": "Fixed in #2491."
+ },
+ {
+  "case": "[Two crossings 2e-5 apart in the wrong order](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563)",
+  "now": "Left; see below."
+ },
+ {
+  "case": "[The sensitivity to a counter's starting value](https://github.com/lanl/bngsim/issues/2059#issuecomment-8028190383)",
+  "now": "Fixed in #2491: 2.4494894, where 2.4494897 is exact."
+ },
+ {
+  "case": "[BIOMD0000000696 is slower](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)",
+  "now": "Left; see below."
+ }
+]
