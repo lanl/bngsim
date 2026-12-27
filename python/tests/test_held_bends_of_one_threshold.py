@@ -270,3 +270,20 @@ def test_jumps_written_with_the_conditions_of_the_pair_keep_their_values(species
     at_end = np.asarray(got.species)[-1, [got.species_names.index(n) for n in names]]
     rates = [1.0 if holds else 2.0 for holds in _AT_THRESHOLD.values()]
     np.testing.assert_allclose(at_end, 3 * np.array(rates), rtol=1e-9)
+
+
+@pytest.mark.parametrize("name", _PAIRS)
+def test_an_event_that_reads_both_rates_of_a_fixed_species(name):
+    """The event reads the pair through rules that no rate reads. X falls by d."""
+    up, down = _pair(name, "L", "b")
+    text = f"""
+species $L, X; L = 2; X = 1; b = 2; k = 1.5; d = 0.3
+up := {up}
+down := {down}
+X -> ; d*X
+at time > 1: X = X + up - down
+"""
+    got = _run(text, ["b"])
+    exact = np.where(TIMES > 1, -1.5 * np.exp(-0.3 * (TIMES - 1)), 0.0)
+    after = TIMES != 1  # the row at the event's own time is left out
+    np.testing.assert_allclose(_columns(got, "X")[after, 0, 0], exact[after], atol=1e-8)
