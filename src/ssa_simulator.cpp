@@ -837,26 +837,71 @@ static std::int64_t checked_step_cap(const char *where, std::optional<std::int64
     return *max_sim_steps;
 }
 
+// Issue #2352: a run's stop_if as the loops read it, the id of the expression
+// in the model's evaluator, or -1 where none is given. The text is compiled as
+// a function body of the model is (NetworkModel::compiled_expression: once a
+// text, the same id after), so it reads the observables, the parameters, the
+// functions and time() as one does. A text that is blank or does not compile
+// is refused, and so is one given with a stop (issue #2018), which is asked at
+// the grid's rows. So is any stop_if on a model with a concentration species in
+// a compartment whose size moves during the run (issue #1464): the condition
+// would read its stored count over the load-time size, not the value the
+// result reports, and the loader refuses every other such reader.
+static int checked_stop_if(NetworkModel &model, const char *where,
+                           const std::optional<std::string> &stop_if, const StopCheck *stop) {
+    if (!stop_if)
+        return -1;
+    if (stop_if->find_first_not_of(" \t\r\n") == std::string::npos)
+        throw std::invalid_argument(std::string(where) +
+                                    ": stop_if is empty. Leave it unset for a run with no "
+                                    "condition.");
+    if (stop != nullptr && *stop)
+        throw std::invalid_argument(std::string(where) +
+                                    ": stop_if cannot be given together with a stop "
+                                    "condition, which is asked at the grid's rows.");
+    for (const auto &sp : model.species())
+        if (sp.ssa_live_volume_idx0 >= 0 || sp.ssa_live_volume_param_idx0 >= 0)
+            throw std::invalid_argument(
+                std::string(where) + ": stop_if is not supported for a model whose species '" +
+                sp.name +
+                "' is reported in a compartment whose size moves during the run: "
+                "the condition would read its stored count, not the value the result reports.");
+    try {
+        return model.compiled_expression(*stop_if);
+    } catch (const std::exception &e) {
+        throw std::invalid_argument(std::string(where) + ": stop_if '" + *stop_if +
+                                    "' is not an expression of this model: " + e.what());
+    }
+}
+
+void SsaSimulator::check_stop_if(const std::string &stop_if) {
+    checked_stop_if(impl_->model, "SsaSimulator::check_stop_if", stop_if, nullptr);
+}
+
 Result SsaSimulator::run(const TimeSpec &times, uint64_t seed, double timeout_seconds,
-                         const StopCheck &stop, std::optional<std::int64_t> max_sim_steps) {
+                         const StopCheck &stop, std::optional<std::int64_t> max_sim_steps,
+                         const std::optional<std::string> &stop_if) {
     const std::int64_t step_cap = checked_step_cap("SsaSimulator::run", max_sim_steps, stop);
+    const int stop_if_expr = checked_stop_if(impl_->model, "SsaSimulator::run", stop_if, &stop);
     // poplevel = 0.0 means no scaling (exact SSA)
     return restoring_on_raise(impl_->model, [&] {
-        return run_internal(times, seed, 0.0, timeout_seconds, stop, step_cap);
+        return run_internal(times, seed, 0.0, timeout_seconds, stop, step_cap, stop_if_expr);
     });
 }
 
 Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
                              double timeout_seconds, const StopCheck &stop,
-                             std::optional<std::int64_t> max_sim_steps) {
+                             std::optional<std::int64_t> max_sim_steps,
+                             const std::optional<std::string> &stop_if) {
     if (!(poplevel > 1.0)) { // NaN too: it read as no scaling, exact SSA
         throw std::invalid_argument(
             "PSA poplevel (N_c) must be > 1. Got " + std::to_string(poplevel) +
             ". For exact stochastic simulation, use run() instead of run_psa().");
     }
     const std::int64_t step_cap = checked_step_cap("SsaSimulator::run_psa", max_sim_steps, stop);
+    const int stop_if_expr = checked_stop_if(impl_->model, "SsaSimulator::run_psa", stop_if, &stop);
     return restoring_on_raise(impl_->model, [&] {
-        return run_internal(times, seed, poplevel, timeout_seconds, stop, step_cap);
+        return run_internal(times, seed, poplevel, timeout_seconds, stop, step_cap, stop_if_expr);
     });
 }
 
@@ -882,7 +927,7 @@ Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplev
 
 Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, double poplevel,
                                   double timeout_seconds, const StopCheck &stop,
-                                  const std::int64_t step_cap) {
+                                  const std::int64_t step_cap, const int stop_if_expr) {
     // Issue #1504 — a last time of inf ran a birth-death model until the budget
     // and for ever without one, and a NaN came back as a row at t = nan.
     times_in.require_walkable("SsaSimulator::run");
@@ -2783,6 +2828,29 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     };
     ask_stop();
 
+    // Issue #2352: the run's stop_if, as run_network's --stop_cond. It is asked
+    // of the state as it stands at the loop's time: the species, then the
+    // observables and the functions read from them at that time, as a row
+    // reads them, then the condition. It holds where its value is not zero, a
+    // NaN included, as in run_network. Asking draws nothing and moves nothing a later draw reads,
+    // so with the same seed a run whose condition never holds is the run without one. It is asked
+    // here, once, before the first firing, and then by each loop where it asks the cap on the
+    // firings, once a firing is complete (the species moved, the propensities refreshed, the events
+    // the firing raised at its time run). Between two firings it is not asked, whatever an event, a
+    // rate rule or the clock does there, as in run_network. Where it holds before the first firing
+    // the run ends at its start, the first row its only one; where it holds after a firing, the run
+    // ends at that firing as it does at the cap's (end_at_cap, below).
+    bool stop_if_met = false;
+    auto stop_if_holds = [&](double t_now) BNGSIM_SSA_OUT_OF_LINE {
+        sync_state(t_now);
+        const double v = eval_ref.evaluate(stop_if_expr);
+        return v != 0.0; // a NaN holds, as in run_network
+    };
+    if (stop_if_expr >= 0 && !stop_met && stop_if_holds(times.t_start)) {
+        stop_if_met = true;
+        n_out = next_output;
+    }
+
     // Times at which a rate or a trigger may jump: those the caller resolved
     // (set_breakpoints, from the model's time conditions) and the knots of every
     // time-indexed table function, whose value or slope breaks there. Sorted and
@@ -3346,7 +3414,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             t = t_proposed;
             t_carry = carry_next;
             ++total_steps;
-            if (total_steps >= step_cap) { // issue #2352
+            if (stop_if_expr >= 0 && stop_if_holds(t)) // issue #2352
+                stop_if_met = true;
+            if (stop_if_met || total_steps >= step_cap) { // issue #2352
                 end_at_cap();
                 break;
             }
@@ -3761,7 +3831,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         constexpr long MAX_TINY_PANELS = 1000000;
         long tiny_panels = 0;
 
-        while (t < times.t_end && !stop_met) {
+        while (t < times.t_end && !stop_met && !stop_if_met) {
             if (budget.active() && ++steps_since_timeout_check >= TIMEOUT_CHECK_STRIDE) {
                 budget.check();
                 steps_since_timeout_check = 0;
@@ -4330,7 +4400,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             obs_current = false;
             // Issue #2352: the firing the cap ends the run at takes the full
             // refresh and the event drain below, whatever its panel.
+            // The firing a stop_if ends it at does too, once the condition has
+            // been asked where the run without one would have asked nothing.
             const bool capped = total_steps >= step_cap;
+            bool ending = capped;
             if (!capped && n_events == 0 && th_cut < 1.0 && fire_keeps_panel[selected]) {
                 // Nothing a dynamic propensity reads moved, and no trigger is
                 // watching: stay in this panel. The static propensities the
@@ -4344,11 +4417,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 } else {
                     refresh_after_firing(selected, false);
                 }
-                carry = true;
-                fresh = false;
-                th0 = th_cut;
-                synced = false;
-                continue;
+                if (stop_if_expr < 0 || !stop_if_holds(t)) {
+                    carry = true;
+                    fresh = false;
+                    th0 = th_cut;
+                    synced = false;
+                    continue;
+                }
+                stop_if_met = true;
+                ending = true;
             }
             refresh_after_firing(selected, true);
             // The full refresh updated them.
@@ -4359,7 +4436,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 for (int i = 0; i < m; ++i)
                     y[i] = conc[rate_rule_odes[i].target0];
             }
-            if (capped) {
+            if (stop_if_expr >= 0 && !stop_if_met && stop_if_holds(t)) {
+                stop_if_met = true;
+                ending = true;
+            }
+            if (ending) {
                 // The run ends at this firing (issue #2352): its row, at t
                 // with the state as it stands, no dense step and no partial
                 // integral (the integrals were banked up to the firing).
@@ -4656,7 +4737,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             //     Sweep all events; fire rising edges through process_firing_batch.
             if (n_events > 0 && sweep_after_firing(t, !std::isfinite(t_event)))
                 recompute_all_propensities();
-            if (total_steps >= step_cap) { // issue #2352
+            if (stop_if_expr >= 0 && stop_if_holds(t)) // issue #2352
+                stop_if_met = true;
+            if (stop_if_met || total_steps >= step_cap) { // issue #2352
                 end_at_cap();
                 break;
             }
@@ -4664,7 +4747,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
     // A stop ends the result at its row (issue #2018).
     // So does the cap on the firings, at the row of its last (issue #2352).
-    if ((stop_met || cap_row) && n_out < result.n_times())
+    // And a stop_if that held before the first firing, at the first row.
+    if ((stop_met || cap_row || stop_if_met) && n_out < result.n_times())
         result.truncate(n_out);
 
     // ─── Write final state back to model ─────────────────────────────────────
@@ -4681,7 +4765,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // and whose state the counts hold (issue #2352).
     if (stop_met)
         t = t_out[n_out - 1];
-    else if (!cap_met && t < times.t_end)
+    else if (!cap_met && !stop_if_met && t < times.t_end)
         t = times.t_end;
     // The time the last row reports, which the next run continues from: a
     // row's time on the run's clock is the time it reports less the origin,
@@ -4732,8 +4816,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     {
         auto &diag = result.ssa_diagnostics();
         diag.propensity_backend = prop_backend; // GH #190 — accurate backend reporting
-        if (cap_met)
-            diag.ended_by = "max_sim_steps"; // issue #2352
+        // Issue #2352. A firing that both reaches the cap and makes the
+        // condition hold is the condition's: it says more of the state.
+        if (stop_if_met)
+            diag.ended_by = "stop_if";
+        else if (cap_met)
+            diag.ended_by = "max_sim_steps";
         diag.n_negative_crossings = neg_cross_count;
         if (first_neg_species >= 0) {
             const auto &names = model.species_names();

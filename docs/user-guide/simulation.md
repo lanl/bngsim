@@ -367,3 +367,35 @@ share that time: the grid row before the firing and the row after it.
 neither reading. An event or a rate rule is not a firing. The cap is refused
 while a stop condition is registered, and `run_batch`, `run_replicates` and
 `parameter_scan` do not take it yet.
+
+### A condition a stochastic run ends at
+
+`run(stop_if="A_tot >= 100")` ends an SSA or PSA run where a condition holds,
+as BNG2.pl's `simulate({stop_if=>"A_tot >= 100"})` does (`run_network
+--stop_cond`). The condition is a BNGL expression, written as a function's
+body is, over the model's observables, parameters, functions and `time()`. It
+holds where its value is not zero.
+
+The condition is asked once before the first firing and then after each
+firing (in PSA, each scaled firing), once the events that firing triggers at
+its time have run. Where it holds, the run returns its result without raising
+and `Result.ended_by` reads `"stop_if"`. A condition that holds before the
+first firing ends the run at its start: the result is its first row. One that
+holds after a firing ends the run there: the rows at the grid's times before
+the firing are followed by one last row at the firing's time, and the model is
+left at that row's state and time. With the same seed, the rows before the end
+are those of the run without the condition.
+
+Between firings the condition is not asked. One that becomes true while
+nothing fires, because the clock passed a time or an event or a rate rule
+changed a value, ends the run at the next firing, and not at all if nothing
+fires again, as in `run_network`.
+
+`None`, the default, sets no condition. With `max_sim_steps` too, the run ends
+at whichever comes first. `stop_if` is refused while a stop condition is
+registered (`add_stop_condition`, which is asked at the rows of the grid and
+raises `StopConditionMet`), and on a model with a concentration species in a
+compartment whose size moves during the run, where the condition would read
+the species' stored count. `run_batch`, `run_replicates` and
+`parameter_scan` do not take it yet. `Result.rerun(stop_if=...)` reruns with
+another condition, and `stop_if=None` with none.

@@ -299,6 +299,23 @@ def _check_max_sim_steps(value: Any) -> int | None:
     return cap
 
 
+def _check_stop_if(value: Any) -> str | None:
+    """``run(stop_if=)`` as the engine takes it (issue #2352): ``None`` for no
+    condition, else the expression's text. Anything but ``None`` or a string
+    that says something is refused: BNG2.pl reads an empty ``stop_if``, 0 and
+    ``"0"`` as not given, which is the protocol replay's reading to make, not a
+    reading of a keyword whose ``None`` already says so."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise UsageError(
+            f"stop_if must be None or a BNGL expression as text, got {value!r}. None (the "
+            "default) sets no condition; the expression reads the model's observables, "
+            'parameters, functions and time(), as in stop_if="A_tot >= 100".'
+        )
+    return value.strip()
+
+
 # Issue #1700: each run call's signature without its catch-alls, filled at the
 # end of the module once the class exists. Declared here with its type: a
 # global inferred only below would defer mypy's check of every method reading
@@ -5189,6 +5206,7 @@ class Simulator:
         concentrations_set: dict[str, float] | None = None,
         record: str = "all",
         max_sim_steps: int | None = None,
+        stop_if: str | None = None,
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -5280,6 +5298,7 @@ class Simulator:
             record=record,
             switches=self._SWITCHES,
             max_sim_steps=max_sim_steps if ssa else None,
+            stop_if=stop_if if ssa else None,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -7020,6 +7039,7 @@ class Simulator:
         start: Literal["live", "initial"] | None = None,
         record: Literal["all", "species"] = "all",
         max_sim_steps: int | None = None,
+        stop_if: str | None = None,
         **_foreign: NoReturn,
     ) -> Result:
         """Run a simulation.
@@ -7273,6 +7293,41 @@ class Simulator:
             with a stop condition (:meth:`add_stop_condition`), which is
             asked at the grid's rows.
 
+        stop_if : str, optional
+            SSA and PSA only (issue #2352): a condition the run ends at,
+            under the name BNG2.pl's ``simulate`` gives it (``run_network
+            --stop_cond``). It is a BNGL expression, written as a function's
+            body is, over the model's observables, parameters, functions and
+            ``time()``: ``"A_tot >= 100"``, ``"time() > 5 && B_tot < k"``. It
+            holds where its value is not zero, a NaN included, as in
+            BNG2.pl.
+
+            The condition is asked once before the first firing and then
+            after each firing (in PSA, each scaled firing), once the events
+            the firing triggers at its time have run. Where it holds, the run
+            ends there and returns its result without raising:
+            :attr:`Result.ended_by` reads ``"stop_if"``, and the model is
+            left at that state and time. A condition that holds before the
+            first firing ends the run at its start, and the result is its
+            first row alone. One that holds after a firing ends the run at
+            that firing: the rows at the grid's times before it are followed
+            by one last row at the firing's time, holding the state after it.
+            Between firings it is not asked, so a condition that becomes true
+            while nothing fires (the clock passing a time, an event, a rate
+            rule) ends the run at the next firing, if there is one, as in
+            ``run_network``. With the same ``seed``, the rows before the end
+            are those of the run without the condition, and a run whose
+            condition never holds is that run.
+
+            ``None`` (default) sets no condition. Given together with
+            ``max_sim_steps``, the run ends at whichever comes first, and
+            a firing that meets both reads ``"stop_if"``. Refused together
+            with a stop condition (:meth:`add_stop_condition`), which is
+            asked at the grid's rows and raises ``StopConditionMet``, and on a
+            model with a concentration species in a compartment whose size
+            moves during the run, whose stored count the condition would read
+            (issue #1464).
+
         Returns
         -------
         Result
@@ -7401,6 +7456,46 @@ class Simulator:
                     "Call clear_stop_conditions() first, or leave max_sim_steps out.",
                     code="usage.conflicting_arguments",
                 )
+
+        # Issue #2352 — the condition an SSA or PSA run ends at, checked before
+        # anything changes: its text compiled in the model, as the run reads it.
+        stop_text = _check_stop_if(stop_if)
+        if stop_text is not None:
+            if self._method not in ("ssa", "psa"):
+                raise UsageError(
+                    "stop_if is only supported for method='ssa' and method='psa' "
+                    f"(got method='{self._method}'): it is asked after each reaction a "
+                    "stochastic run fires."
+                    + (
+                        " For an ODE run, add_stop_condition() ends the run where a "
+                        "condition holds."
+                        if self._method == "ode"
+                        else ""
+                    ),
+                    code="usage.method_unsupported",
+                    remedies=[use_method("ssa")],
+                )
+            if self._stop_conditions:
+                raise UsageError(
+                    "stop_if is refused while stop conditions are registered "
+                    "(add_stop_condition): a stop condition is asked at the rows of the "
+                    "grid and raises StopConditionMet, and stop_if is asked after each "
+                    "firing and returns the result. Call clear_stop_conditions() first, "
+                    "or leave stop_if out.",
+                    code="usage.conflicting_arguments",
+                )
+            try:
+                self._sim.check_stop_if(stop_text)
+            except ValueError as e:
+                why = str(e).split(": ", 1)[-1]
+                if why.startswith("stop_if is not supported"):
+                    raise UsageError(why, code="usage.method_unsupported") from None
+                raise UsageError(
+                    f"{why}. stop_if is a BNGL expression over the model's observables "
+                    f"({', '.join(self._model.observable_names[:6]) or 'none'}"
+                    f"{', ...' if len(self._model.observable_names) > 6 else ''}), its "
+                    "parameters, its functions and time()."
+                ) from None
 
         # Issue #1701 — where the run starts, checked before anything changes.
         # The reset itself waits for the solve, below.
@@ -7734,7 +7829,12 @@ class Simulator:
                 stops = self._ssa_stops(self._model, n_rows, lead, trail)
                 stops_given = bool(stops)
                 core_result = self._sim.run(
-                    times, used_seed, timeout_seconds, max_sim_steps=step_cap, **stops
+                    times,
+                    used_seed,
+                    timeout_seconds,
+                    max_sim_steps=step_cap,
+                    stop_if=stop_text,
+                    **stops,
                 )
             elif self._method == "psa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
@@ -7746,6 +7846,7 @@ class Simulator:
                     self._poplevel,
                     timeout_seconds,
                     max_sim_steps=step_cap,
+                    stop_if=stop_text,
                     **stops,
                 )
             elif self._method == "nfsim" or self._method == "rulemonkey":
@@ -7893,6 +7994,7 @@ class Simulator:
             concentrations_set=start_set,
             record=record,
             max_sim_steps=step_cap,
+            stop_if=stop_text,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather

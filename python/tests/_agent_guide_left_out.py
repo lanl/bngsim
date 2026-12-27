@@ -201,6 +201,7 @@ LEFT_OUT = (
     "Simulator.run(record)",
     "Simulator.run(steady_state)",
     "Simulator.run(steady_state_tol)",
+    "Simulator.run(stop_if)",
     "Simulator.run(timeout)",
     "Simulator.run_replicates(num_processors)",
     "Simulator.run_replicates(timeout)",

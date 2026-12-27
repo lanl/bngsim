@@ -122,8 +122,10 @@ struct SsaDiagnostics {
 
     // Issue #2352 — what ended the run before its last time: "max_sim_steps"
     // where the cap on its firings did (SsaSimulator::run's max_sim_steps), in
-    // which case the result's last row is at the last firing's time. Empty for
-    // a run that went to its end time, and on every other backend.
+    // which case the result's last row is at the last firing's time; "stop_if"
+    // where the run's stop_if held, after a firing (the last row at its time)
+    // or before the first (the first row the only one). Empty for a run that
+    // went to its end time, and on every other backend.
     std::string ended_by;
 
     // ─── GH #15 — PSA partial-scaling diagnostics ──────────────────────────────

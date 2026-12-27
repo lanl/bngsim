@@ -2068,7 +2068,7 @@ def _build_experiment(
     # undefined (its n_steps branch declares a second ``my $t_end``).
     stops_early = (
         _as_bool(args.get("steady_state", 0))
-        or bool(args.get("stop_if"))
+        or not _perl_false(args.get("stop_if"))
         or "max_sim_steps" in args
     )
     if nf:
@@ -2445,6 +2445,19 @@ def _num_or(v: Any, default: float | None) -> float | None:
         return float(v)
     out = _eval_arith(str(v))
     return out if out is not None else default
+
+
+def _perl_false(v: Any) -> bool:
+    """Whether a hash value is false in Perl, as ``if ($value)`` reads it:
+    undefined, the empty string, the number 0 or the string ``"0"``. Every
+    other string is true, ``"0.0"``, ``"00"`` and ``" "`` included."""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return v in ("", "0")
+    if isinstance(v, (bool, int, float)):
+        return v == 0
+    return False
 
 
 def _as_bool(v: Any) -> bool:

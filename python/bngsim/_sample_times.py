@@ -214,7 +214,9 @@ def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
     Nor is it there where a cap on an SSA or PSA run's firings ended the run
     (``run(max_sim_steps=)``, issue #2352): the result's last row is then the
     one at the last firing's time, and it stays, however many rows there
-    are."""
+    are. The same holds where the run's ``stop_if`` ended it at a firing; where
+    it held before the first firing, the result is the start's row alone, and
+    that row stays though the grid added it: it is where the run ended."""
     if not (lead or trail):
         return
     n = int(core.n_times)
@@ -222,7 +224,10 @@ def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
         getattr(core.ssa_diagnostics, "ended_by", "")
     )
     end = n - 1 if trail and n == n_grid and not stopped else n
-    core.keep_rows(min(lead, end), end)
+    first = min(lead, end)
+    if first == end and end > 0 and getattr(core.ssa_diagnostics, "ended_by", "") == "stop_if":
+        first = end - 1
+    core.keep_rows(first, end)
 
 
 def require_finite_time(name: str, t: float) -> float:

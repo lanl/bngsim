@@ -702,6 +702,19 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
         )
         for method in ("run_batch", "run_replicates", "parameter_scan", "bifurcate", "run_until")
     ]
+    # Issue #2352: stop_if is run()'s alone for now, likewise.
+    + [
+        ForeignName(
+            f"Simulator.{method}",
+            "stop_if",
+            "",
+            f'{method}() takes no stop_if yet: sim.run(..., stop_if="A_tot >= 100") ends '
+            "one SSA or PSA run at the firing after which the condition holds. "
+            "add_stop_condition() registers a condition asked at the rows a run records.",
+            "bngsim",
+        )
+        for method in ("run_batch", "run_replicates", "parameter_scan", "bifurcate", "run_until")
+    ]
     # ── Patterns: for the agent guide only ───────────────────────────────
     #
     # Habits whose error cannot name bngsim's call without slowing calls that

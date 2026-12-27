@@ -933,6 +933,13 @@ def _protocol_algorithm(exp, i: int) -> tuple[str, list[tuple[str, str]]]:
     for key in ("pla_config", "steady_state", "max_sim_steps"):
         if key in exp.extra:
             lost.append(f"{key}=>{exp.extra[key]}")
+    # Nor does one say stop_if, the condition such a run ends at, where BNG2.pl
+    # reads one (a value false in Perl is none).
+    from bngsim.convert._protocol import _perl_false
+
+    for key, value in exp.extra.items():
+        if str(key).lower() == "stop_if" and not _perl_false(value):
+            lost.append(f"{key}=>{value}")
     if lost:
         warnings.warn(
             f"SED-ML's algorithm for experiment {i} does not hold its "
