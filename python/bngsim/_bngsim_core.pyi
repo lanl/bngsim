@@ -1861,6 +1861,11 @@ class SolverOptions:
     def event_seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def has_stop_check(self) -> bool:
+        """
+        Whether the run asks a stop check (set_stop_check).
+        """
+    @property
     def max_step_size(self) -> float:
         ...
     @max_step_size.setter

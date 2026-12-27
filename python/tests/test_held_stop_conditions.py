@@ -172,7 +172,7 @@ def test_a_time_asked_for_ends_the_run_there(model, kind, columns):
 
 def test_the_last_row_reads_the_condition_as_met(model):
     """Whatever the rounding of its time, the state of the last row meets the condition."""
-    for threshold in np.linspace(0.31, 0.93, 40):
+    for threshold in np.linspace(0.31, 0.93, 40).tolist():
         for op, met in (("<", np.less), ("<=", np.less_equal)):
             stopped = _stop(_sim(model("state"), f"Xobs {op} {threshold!r}"))
             x = np.asarray(stopped.observables)[:, 0]
@@ -480,11 +480,12 @@ def test_the_columns_go_on_from_a_stop(model, kind):
 def test_the_rows_of_a_batch_end_as_runs_do(model, kind, n_threads, columns):
     z = "Z" if kind == "events" else "Zobs"
     condition = f"{z} >= 2.6"
-    params = {"k1": np.array([0.1, 1.0, 1.9, 2.0, 3.0])}
+    values = [0.1, 1.0, 1.9, 2.0, 3.0]
     sim = _sim(model(kind), condition, columns=columns)
+    params = [{"k1": k1} for k1 in values]
     rows = sim.run_batch(params=params, num_processors=n_threads, **SPAN, **TIGHT)
     lengths = []
-    for k1, row in zip(params["k1"], rows, strict=True):
+    for k1, row in zip(values, rows, strict=True):
         m = model(kind)
         m.set_param("k1", k1)
         one = _sim(m, condition, columns=columns)
@@ -630,14 +631,14 @@ end"""
 def test_a_batch_ends_each_row_at_its_steady_state(tmp_path):
     path = tmp_path / "rest.net"
     path.write_text(REST.format(law="if(Xobs<1,3,s)"))
-    params = {"k": np.array([0.5, 1.0, 2.0])}
+    params = [{"k": 0.5}, {"k": 1.0}, {"k": 2.0}]
     sim = _sim(bngsim.Model.from_net(str(path)))
     rows = sim.run_batch(
         params=params, t_span=(0.0, 100.0), n_points=101, steady_state=True, num_processors=2
     )
-    for k, row in zip(params["k"], rows, strict=True):
+    for given, row in zip(params, rows, strict=True):
         m = bngsim.Model.from_net(str(path))
-        m.set_param("k", k)
+        m.set_param("k", given["k"])
         one = _sim(m).run(t_span=(0.0, 100.0), n_points=101, steady_state=True)
         assert len(one.time) < 101
         assert np.array_equal(np.asarray(row.species), np.asarray(one.species))
