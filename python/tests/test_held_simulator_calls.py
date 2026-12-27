@@ -1,10 +1,10 @@
-"""The Simulator's other calls on the held engine (issue #2489): the calls that read or change the
-state, the scans, the batches, and the steady states of a batch.
+"""The Simulator's other calls on the held engine (issue #2489): the calls that read or change
+the state, the scans, the batches, and the steady states of a batch.
 
-``Simulator(model, switches="held")`` runs a copy of the model, so a call that wrote on the copy, or
-read it between runs, would give a wrong number and no error. Each call is checked here against a
-closed form, on a model with a switch on the time, one with a switch on the state, one with events
-and one whose event reads a counter clock, and against today's engine where there is no closed form.
+``Simulator(model, switches="held")`` runs a copy of the model, so a call that wrote on the copy,
+or read it between runs, would give a wrong number and no error. Each call is checked here against
+a closed form, on a model with a switch on the time, one with a switch on the state and one with
+events, and against today's engine where there is no closed form.
 """
 
 from __future__ import annotations
@@ -62,22 +62,12 @@ EVENTS = """model m
   at (X < thr): X = 2;
 end"""
 
-#: T counts the time, and is set back by the event that adds 10 to D.
-CLOCK = """model m
-  species T, D; T = 0; D = 0; r = 1; k = 0.1; due = 2;
-  J1: -> T; r;
-  J2: D -> ; k*D;
-  at (T >= due): D = D + 10;
-end"""
-
 
 def _model(kind: str, tmp_path: Path) -> bngsim.Model:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if kind == "events":
             return bngsim.Model.from_antimony_string(EVENTS)
-        if kind == "clock":
-            return bngsim.Model.from_antimony_string(CLOCK)
         path = tmp_path / f"{kind}.net"
         path.write_text(NETS[kind])
         return bngsim.Model.from_net(str(path))
@@ -253,40 +243,66 @@ def test_a_snapshot_keeps_the_execution_that_is_due(tmp_path):
         sim.restore(snap)
 
 
-def _clock_exact(t: float, due: float = 2.0) -> float:
-    return 10.0 * math.exp(-0.1 * (t - due)) if t >= due else 0.0
+# A clock beside a fast species: where a leg ends as T comes to its threshold, at t = 10, T stands
+# many roundings short of it, with the event taken. A run that goes on from there takes the event
+# again unless it is told where the last one left it.
+BESIDE = """model m
+  species U, V, G, D, T; U = 1; V = 0; G = 2; D = 3; T = 1; w = 20; k = 0.1; due = 11;
+  U' = w*V; V' = -w*U;
+  J1: -> T; 1;
+  J3: G -> ; 0.1*k*G;
+  J2: D -> ; k*D;
+  at (T >= due && G > 1): D = D + 10;
+end"""
 
 
-@pytest.mark.parametrize("n_since", [1, 12])
-def test_a_crossing_a_snapshot_stands_on_is_taken_once(n_since, tmp_path):
-    """The leg ends where the clock comes to the threshold, and has taken the event. However many
-    legs are run after the snapshot, a run from it does not take that crossing again."""
-    sim = _held("clock", tmp_path)
-    for t in np.linspace(0.1, 2.0, 20):
-        sim.run_until(float(t), n_points=2, **TIGHT)
-    assert sim.get_state()[1] == pytest.approx(10.0)
+def _at_the_crossing() -> bngsim.Simulator:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sim = _sim(bngsim.Model.from_antimony_string(BESIDE))
+    sim.run_until(10.0, n_points=2, **TIGHT)
+    assert sim.get_state()[3] == pytest.approx(3.0 * math.exp(-1.0) + 10.0)
+    return sim
+
+
+@pytest.mark.parametrize("n_since", [1, 12, 70])
+def test_a_crossing_a_snapshot_stands_on_is_taken_once(n_since):
+    """However many legs are run after the snapshot, a run from it does not take that crossing
+    again."""
+    sim = _at_the_crossing()
+    start = sim.get_state()[3]
     snap = sim.snapshot()
-    for t in np.linspace(2.0, 6.0, n_since + 1)[1:]:
+    for t in np.linspace(10.0, 11.0, n_since + 1)[1:]:
         sim.run_until(float(t), n_points=2, **TIGHT)
     for _ in range(2):
         sim.restore(snap)
-        sim.run_until(6.0, n_points=2, **TIGHT)
-        assert sim.get_state()[1] == pytest.approx(_clock_exact(6.0), rel=1e-7)
+        sim.run_until(11.0, n_points=2, **TIGHT)
+        assert sim.get_state()[3] == pytest.approx(start * math.exp(-0.1), rel=1e-7)
 
 
-def test_a_scan_from_a_crossing_takes_it_once_at_every_point(tmp_path):
-    """Twenty points, each from the end of a leg that has just taken the event, and the leg after
-    the scan goes on from there too."""
-    sim = _held("clock", tmp_path)
-    for t in np.linspace(0.1, 2.0, 20):
+def test_a_crossing_set_time_goes_back_to_is_taken_once():
+    """After more legs than eight."""
+    sim = _at_the_crossing()
+    there = sim.get_state()
+    for t in np.linspace(10.0, 11.0, 13)[1:]:
         sim.run_until(float(t), n_points=2, **TIGHT)
-    ks = np.linspace(0.05, 0.5, 20)
-    runs = sim.parameter_scan("k", list(ks), t_span=(2.0, 6.0), n_points=2, **TIGHT)
-    got = [np.asarray(r.species)[-1, 1] for r in runs]
-    np.testing.assert_allclose(got, 10.0 * np.exp(-4.0 * ks), rtol=1e-7)
-    assert sim.current_time == 2.0
-    sim.run_until(6.0, n_points=2, **TIGHT)
-    assert sim.get_state()[1] == pytest.approx(_clock_exact(6.0), rel=1e-7)
+    sim.set_state(there, time=10.0)
+    sim.run_until(11.0, n_points=2, **TIGHT)
+    assert sim.get_state()[3] == pytest.approx(there[3] * math.exp(-0.1), rel=1e-7)
+
+
+def test_a_scan_from_a_crossing_takes_it_once_at_every_point():
+    """Each point starts from the end of a leg that has just taken the event, and the leg after
+    the scan goes on from there too."""
+    sim = _at_the_crossing()
+    start = sim.get_state()[3]
+    ks = np.linspace(0.05, 0.5, 70)
+    runs = sim.parameter_scan("k", list(ks), t_span=(10.0, 11.0), n_points=2, **TIGHT)
+    got = [np.asarray(r.species)[-1, 3] for r in runs]
+    np.testing.assert_allclose(got, start * np.exp(-ks), rtol=1e-7)
+    assert sim.current_time == 10.0
+    sim.run_until(11.0, n_points=2, **TIGHT)
+    assert sim.get_state()[3] == pytest.approx(start * math.exp(-0.1), rel=1e-7)
 
 
 def test_the_tolerance_auto_gives_is_the_live_states(tmp_path):
@@ -545,7 +561,9 @@ def test_a_row_is_the_run_of_its_own_to_the_bit(kind, n, tmp_path):
 def test_a_batch_with_columns(kind, n, tmp_path):
     sim = _held(kind, tmp_path, columns=["c", "k1", "k2", "x0"])
     rows = _rows(kind)[:8]
-    for row, r in zip(rows, sim.run_batch(params=rows, num_processors=n, **SPAN, **TIGHT), strict=True):
+    for row, r in zip(
+        rows, sim.run_batch(params=rows, num_processors=n, **SPAN, **TIGHT), strict=True
+    ):
         t = np.asarray(r.time)
         p = {**P0, **row}
         off = p["c"] if kind == "time" else math.log(p["x0"] / 0.5) / p["k2"]
@@ -600,7 +618,9 @@ def test_a_batch_starts_its_rows_from_the_initial_conditions(n, tmp_path):
     for c, r in zip((2.0, 3.0), runs, strict=True):
         _close(r, exact("time", r.time, c=c))
     np.testing.assert_array_equal(sim.get_state(), [5.0, 5.0])
-    stacked = _held("time", tmp_path).run_batch(params=[{"c": 2.0}, {"c": 3.0}], squeeze=True, **SPAN)
+    stacked = _held("time", tmp_path).run_batch(
+        params=[{"c": 2.0}, {"c": 3.0}], squeeze=True, **SPAN
+    )
     assert np.asarray(stacked.species).shape == (2, 13, 2)
 
 
@@ -708,7 +728,13 @@ def _bistable(tmp_path: Path) -> bngsim.Model:
 @workers
 def test_each_entry_rests_where_its_own_start_and_values_lead(n, tmp_path, monkeypatch):
     sim = _sim(_bistable(tmp_path))
-    rows = [{"x0": 0.5}, {"x0": 5.0}, {"x0": 5.0, "high": 20.0}, {"low": 6.0}, {"x0": 5.0, "k2": 2.0}]
+    rows = [
+        {"x0": 0.5},
+        {"x0": 5.0},
+        {"x0": 5.0, "high": 20.0},
+        {"low": 6.0},
+        {"x0": 5.0, "k2": 2.0},
+    ]
     #                                                     low = 6 passes 3 and goes on to 8.
     rests = [1.0, 8.0, 20.0, 8.0, 4.0]
     with _engines_built(monkeypatch) as built:
@@ -734,7 +760,7 @@ def test_the_steady_states_of_a_model_with_a_switch(n, tmp_path):
 def test_the_steady_states_with_no_switch_are_todays(n, tmp_path):
     """The Gardner toggle: two states to rest at and the saddle between them."""
     text = """model t
-      species U, V; U = 1; V = 0; a = 156; b = 16; n = 2; m = 2;
+      species U, V; U = 1; V = 0; a = 10; b = 10; n = 2; m = 2;
       J1: -> U; a/(1+V^n); J2: U -> ; U; J3: -> V; b/(1+U^m); J4: V -> ; V;
     end"""
     found = {}
@@ -743,7 +769,7 @@ def test_the_steady_states_with_no_switch_are_todays(n, tmp_path):
             warnings.simplefilter("ignore")
             sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), switches=switches)
             found[switches] = np.asarray(sim.steady_states(n_starts=60, n_workers=n).states)
-    assert len(found["live"]) >= 2
+    assert len(found["live"]) == 3
     np.testing.assert_array_equal(found["live"], found["held"])
 
 
@@ -759,7 +785,9 @@ def test_a_model_with_no_species(n):
     span = {"t_span": (0.0, 2.0), "n_points": 5}
     one = np.array([0.0, 0.5, 1.0, 3.0, 4.0])
     for p, r in zip(
-        (1.0, 3.0), sim.run_batch(params=[{"p": 1.0}, {"p": 3.0}], num_processors=n, **span), strict=True
+        (1.0, 3.0),
+        sim.run_batch(params=[{"p": 1.0}, {"p": 3.0}], num_processors=n, **span),
+        strict=True,
     ):
         np.testing.assert_array_equal(r.expressions["q"], p * one)
     for p, r in zip((2.0, 5.0), sim.parameter_scan("p", [2.0, 5.0], **span), strict=True):
@@ -769,5 +797,3 @@ def test_a_model_with_no_species(n):
     sim.run_until(2.0, n_points=5)
     sim.restore(snap)
     np.testing.assert_array_equal(sim.run_until(2.0, n_points=5).expressions["q"], one)
-
-

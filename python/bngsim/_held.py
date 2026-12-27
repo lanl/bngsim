@@ -60,6 +60,7 @@ that may not be whole).
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -1136,6 +1137,14 @@ class HeldModel:
         self.in_rates: frozenset[int] = frozenset(in_rates)
         # By slot, the slot this copy's texts read for it (:func:`_same_condition`).
         self._read_slots: tuple[int, ...] = tuple(read_slots) or tuple(range(len(self.slots)))
+
+    def another(self) -> HeldModel:
+        """This held model with a copy, and a model its probes read, of its own; what is read off
+        the model's texts is shared."""
+        new = copy.copy(self)
+        new.model = self.model.clone()
+        new._live = self._live.clone()
+        return new
 
     # ── b ──
 

@@ -219,6 +219,14 @@ class RulesAlone:
 
     sync_out = sync_in
 
+    def another(self) -> RulesAlone:
+        """One for another thread to :meth:`bind`."""
+        return copy.copy(self)
+
+    def bind(self, model: Model, ends: Any = None) -> None:
+        """Run ``model`` from here on."""
+        self.source = self.model = model
+
     def leg_ends(self) -> None:
         """No switch has a side to keep."""
 
@@ -338,6 +346,24 @@ class HeldEngine:
         #: (:meth:`plan`).
         self._no_rows: list[np.ndarray] = []
         self._leg_ends: list[_LegEnd] = []
+
+    def another(self) -> HeldEngine:
+        """An engine of the same model with a held copy of its own, for another thread to
+        :meth:`bind`. What was worked out from the model's texts, its switches, their tables and
+        the crossing schedule, reads no parameter value and is shared; what a run writes is not."""
+        new = copy.copy(self)
+        new.held = self.held.another()
+        new.model = new.held.model
+        new._plans, new._rounding, new._no_rows, new._leg_ends = {}, {}, [], []
+        new._rows, new._stops = None, OF_A_RUN
+        return new
+
+    def bind(self, model: Model, ends: Sequence[_LegEnd] | None = None) -> None:
+        """Take ``model``, a clone of the model given, in its place: the next :meth:`sync_in`
+        carries it into the held copy. ``ends``: the legs' ends a run from where it stands may go
+        on from (:meth:`leg_ends`)."""
+        self.source = self.held.source = model
+        self._leg_ends = list(ends or ())
 
     def _index_slot_reads(self, core) -> None:
         """What the slots' comparisons and the events' triggers read, for a plan that takes over
@@ -1553,5 +1579,20 @@ def synced(run):
                 return run(self, *args, **kwargs)
             finally:
                 self._held.sync_out()
+
+    return wrapper
+
+
+def keeps_one_runner(call):
+    """A call of ``Simulator`` that runs rows on Simulators of their own threads
+    (``HeldSimulator._row_runner``), after which one of those is kept, for a fit that calls it
+    again and again, and the others are let go."""
+
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return call(self, *args, **kwargs)
+        finally:
+            del self._idle[1:]
 
     return wrapper

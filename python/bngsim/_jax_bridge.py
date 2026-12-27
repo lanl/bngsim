@@ -205,8 +205,6 @@ def differentiable_solve(
         chain so gradients reflect the chain rule. See ``params``.
     switches : {"live", "held"}
         The engine each solve runs on, as :class:`~bngsim.Simulator` takes it.
-        The held engine does not take ``chunk_size`` yet: the two together are
-        refused (:class:`~bngsim.NotSupportedError`).
 
     Returns
     -------
@@ -292,15 +290,6 @@ def differentiable_solve(
     """
     _check_jax()
     import jax.numpy as jnp
-
-    if switches == "held" and int(chunk_size) > 0:
-        from bngsim._exceptions import NotSupportedError
-
-        raise NotSupportedError(
-            "switches='held' does not split the sensitivities into chunks yet. Leave "
-            "chunk_size out, or leave switches out.",
-            code="held.not_supported",
-        )
 
     # Decide which parameter names this call is differentiating over.
     # ``flat=True`` (legacy) treats every parameter as independent;
