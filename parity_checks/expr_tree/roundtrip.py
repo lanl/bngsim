@@ -9,7 +9,10 @@ For each model file it checks two things.
    in the engine's form (function bodies, the #333 guard's evaluation texts,
    derived parameters, event triggers, assignments, delays and priorities), and
    for a ``.net`` also those the file writes, in its own form (function bodies
-   with their ``tfun(...)``, parameter expressions and reaction rates).
+   with their ``tfun(...)``, parameter expressions and reaction rates). One
+   with an operator the loader rewrites (``**``, ``!x``, ``~x``, ``~=``) is
+   checked as the loaded model holds it; as the file writes it, the tree must
+   refuse it rather than read it as something else.
 2. **Values.** The loaded model's functions are evaluated at sampled states.
    Then each function's value is pointed at its printed text
    (``NetworkModel.set_function_eval_expression``, ExprTk compiling it with the
@@ -114,6 +117,12 @@ def _strip_comment(line: str) -> str:
         elif c == "#":
             return line[:i].rstrip()
     return line
+
+
+def _has_bng2_operator(text: str) -> bool:
+    """Whether a .net's text has one of the operators BNG2.pl writes and ExprTk
+    does not have, which the loader rewrites (src/bng2_operators.hpp)."""
+    return re.search(r"\*\*|~|!(?!=)", re.sub(r"'[^']*'|\"[^\"]*\"", "", text)) is not None
 
 
 def _is_number(text: str) -> bool:
@@ -229,7 +238,17 @@ def _check_one(path: Path, seed: int) -> dict:
     symbols = _symbols(core) if core is not None else None
     if path.suffix == ".net":
         for where, text in _net_text_expressions(path):
-            round_trip(where, text, symbols)
+            if not _has_bng2_operator(text):
+                round_trip(where, text, symbols)
+                continue
+            counts["net, BNG2.pl operator"] = counts.get("net, BNG2.pl operator", 0) + 1
+            try:
+                printed = to_exprtk(parse(text, symbols=symbols))
+            except ExpressionSyntaxError:
+                continue
+            row["n_round_trip_failures"] = row.get("n_round_trip_failures", 0) + 1
+            if len(problems) < _KEEP:
+                problems.append({"where": where, "text": text[:400], "printed": printed[:400]})
     if core is None:
         row.update(counts=counts, problems=problems, refused=refused)
         return row
