@@ -313,6 +313,10 @@ def test_what_is_no_lost_bracket_is_read(tmp_path, text, value):
         "if(a>1,-2^a,3)",
         "a>-2^a",
         "a and -2^a",
+        # The exponent before it is over.
+        "2^a and -2^a",
+        "2^3 or -2^a",
+        "a^b2 xor + -2^a",
         "-2^3^a",
         "-2^1.5",
         "-2^a*!z",

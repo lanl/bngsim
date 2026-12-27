@@ -609,9 +609,10 @@ read correctly, rather than guess:
   otherwise group differently is refused. See
   [the operators](../reference/expressions.md#logical-operators).
 - **`-2^k`**, a negative number raised to a power with no brackets, is refused
-  unless the exponent is an odd whole number. BNG2.pl 2.9.3 writes it for
-  `(-2)^k`, and `run_network` reads it as `-(2^k)`. Write the file again with
-  BNG2.pl 2.9.5 or later, or put in the brackets you mean.
+  unless the exponent is an odd whole number or the number comes straight after
+  another `^`, as in `a^-2^k`. BNG2.pl 2.9.3 writes it for `(-2)^k`, and
+  `run_network` reads it as `-(2^k)`. Write the file again with BNG2.pl 2.9.5 or
+  later, or put in the brackets you mean.
 - **`MM` reactions** take two reactants, an enzyme and a substrate. More are
   refused. To model several enzymes on one substrate, write a functional rate
   law over the enzymes' total, such as `S -> P` at

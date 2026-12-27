@@ -142,6 +142,7 @@ std::string lone_negative_base(const std::string &s) {
             i = end;
             after_operand = true;
             minus = false;
+            exponent = false;
         } else if (is_name_start(c)) {
             const std::size_t begin = i;
             while (i < s.size() && is_word(s[i])) {
@@ -152,10 +153,12 @@ std::string lone_negative_base(const std::string &s) {
                 after_operand = after_operand && s.compare(begin, i - begin, word) != 0;
             }
             minus = false;
+            exponent = false;
         } else if (c == '\'' || c == '"') {
             i = std::min(closing_quote(s, i) + 1, s.size());
             after_operand = true;
             minus = false;
+            exponent = false;
         } else {
             const bool sign = (c == '-' || c == '+') && !after_operand;
             exponent = c == '^' || (sign && exponent);
