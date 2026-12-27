@@ -568,15 +568,43 @@ def test_a_simulator_the_engine_does_not_take_is_refused(tmp_path, kwargs):
     assert e.value.code == "held.not_supported"
 
 
-def test_a_model_with_no_species_is_refused(tmp_path):
-    """A model whose outputs are its rules alone is not run on the held
-    engine yet, and is refused by name before the run."""
-    model = bngsim.Model.from_antimony_string(
-        "model m\n p = 1; q := piecewise(2, time > 1, 1)*p\nend"
-    )
+RULES_ALONE = "model m\n p = 1; q := piecewise(2, time > 1, 1)*p*time\nend"
+
+
+def test_a_model_with_no_species_runs_as_on_todays_engine():
+    """Its outputs are its rules alone: each row is the rules read at the row's
+    time, so there is nothing to hold (issue #2059). By hand, q is t up to
+    t = 1 and 2t after it, and three times that at p = 3."""
+    model = bngsim.Model.from_antimony_string(RULES_ALONE)
+    assert model.n_species == 0
+    sim = _held(model)
+    first = sim.run(t_span=(0, 2), n_points=5)
+    np.testing.assert_array_equal(first.expressions["q"], [0.0, 0.5, 1.0, 3.0, 4.0])
+    model.set_param("p", 3.0)
+    second = sim.run(t_span=(2, 4), n_points=3)
+    np.testing.assert_array_equal(second.expressions["q"], [12.0, 18.0, 24.0])
+    today = bngsim.Simulator(bngsim.Model.from_antimony_string(RULES_ALONE))
+    assert _same(first.expressions[:], today.run(t_span=(0, 2), n_points=5).expressions[:])
+
+
+@pytest.mark.parametrize("switches", ["live", "held"])
+def test_a_column_of_a_rule_that_steps_is_refused_on_both_engines(switches):
+    """floor(time*p) steps at times that move with p. A model with no species has no
+    plan to refuse its column, so the held engine asks today's check."""
+    model = bngsim.Model.from_antimony_string("model m\n p = 1; q := floor(time*p)\nend")
+    sim = bngsim.Simulator(model, switches=switches, sensitivity_params=["p"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        sim.run(t_span=(0, 2), n_points=5)
+
+
+@pytest.mark.parametrize("kwargs", [{"method": "ssa"}, {"jacobian": "jax"}], ids=["ssa", "jax"])
+def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
+    model = bngsim.Model.from_antimony_string(RULES_ALONE)
     with pytest.raises(NotSupportedError) as e:
-        _held(model)
+        bngsim.Simulator(model, switches="held", **kwargs)
     assert e.value.code == "held.not_supported"
+    with pytest.raises(NotSupportedError, match="steady_state=True"):
+        _held(model).run(t_span=(0, 1), n_points=2, steady_state=True)
 
 
 @pytest.mark.parametrize(

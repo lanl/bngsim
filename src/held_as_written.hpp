@@ -69,6 +69,9 @@ class AsWritten {
     // condition gives the side before (`floor(15*X)` at X = 1 falling).
     bool set(double t, const double *x);
     void set_back();
+    // Tells the host the bends the state is on the surface of, with what the run holds in them
+    // (Host::hold_bends), after set() has returned `is_set`.
+    void hold_bends(bool is_set, double t, const double *x);
     // Puts in rooted_ each rooted slot whose condition at (t, x) gives another value.
     void rooted_at(double t, const double *x);
 

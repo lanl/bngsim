@@ -4,11 +4,13 @@
 #include "held_as_written.hpp"
 
 #include "held_settle.hpp"
+#include "held_surfaces.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace bngsim::held {
@@ -104,6 +106,38 @@ void AsWritten::set_back() {
     integ_.parameters_changed();
 }
 
+void AsWritten::hold_bends(bool is_set, double t, const double *x) {
+    std::vector<HeldFlip> bends;
+    if (is_set && integ_.columns() > 0) {
+        std::map<int, double> held;
+        for (const HeldFlip &fl : back_)
+            held.emplace(fl.slot, fl.value);
+        host_.eval_roots(t, x, u_);
+        for (int r = 0; r < host_.n_roots(); ++r) {
+            const HeldRoot &root = plan_.roots[static_cast<std::size_t>(r)];
+            double boundary = 0.0;
+            if (!on_exact_surface(root, u_[static_cast<std::size_t>(r)], boundary))
+                continue;
+            for (std::size_t j = 0; j < root.slots.size(); ++j) {
+                const HeldRootSlot &sl = root.slots[j];
+                const auto own = held.find(sl.slot);
+                if (sl.is_jump || own == held.end())
+                    continue;
+                double below = 0.0;
+                double on = 0.0;
+                double above = 0.0;
+                slot_values_at_boundary(sl, boundary,
+                                        host_.eval_roundn_scale(r, static_cast<int>(j), t, x),
+                                        below, on, above);
+                // Another is of a place an event has moved the state from.
+                if (same_value(own->second, below) || same_value(own->second, above))
+                    bends.push_back(HeldFlip{sl.slot, own->second, sl.in_rhs, {}, {}});
+            }
+        }
+    }
+    host_.hold_bends(std::move(bends));
+}
+
 void AsWritten::row(int i, double t) {
     const double *x = integ_.state();
     const bool is_set = set(t, x);
@@ -152,6 +186,7 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
                      double root_tol, bool on_crossing, const std::function<void(int)> &after_fire,
                      std::vector<int> &fired, std::vector<HeldEventFireInfo> *records) {
     bool is_set = set(t, integ_.state());
+    hold_bends(is_set, t, integ_.state());
     hold_between_turns(t);
     bool set_any = is_set;
     const std::function<void(int)> hook = [&](int ei) {
@@ -160,6 +195,7 @@ bool AsWritten::fire(double t, const std::vector<HeldEventStop> &stops,
         if (after_fire)
             after_fire(ei);
         is_set = set(t, integ_.state());
+        hold_bends(is_set, t, integ_.state());
         hold_between_turns(t);
         set_any = set_any || is_set;
     };
@@ -181,6 +217,7 @@ bool AsWritten::hold_as_past_the_start() {
 
 bool AsWritten::read_at_start(const std::function<bool()> &read) {
     const bool is_set = hold_as_past_the_start() && set(t0_, integ_.state());
+    hold_bends(is_set, t0_, integ_.state());
     const bool any = read();
     if (is_set)
         set_back();

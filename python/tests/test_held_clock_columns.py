@@ -1317,6 +1317,29 @@ def test_the_copies_of_one_condition_share_the_slot_the_laws_read(tmp_path):
     assert {s.name for s in held.slots if s.name in texts} == {s.name for s in held.slots[:n]}
 
 
+@pytest.mark.parametrize("ramp_first", [True, False])
+@pytest.mark.parametrize("laws", ["two", "one"])
+@pytest.mark.parametrize("on", ["time", "state"])
+def test_a_step_and_a_ramp_with_one_condition(on, laws, ramp_first):
+    """The step jumps where the ramp only bends. With the ramp written first, the step's law read
+    the ramp's slot, and its column missed the jump: 0 where 0.8 is right."""
+    # X is over 1 from t = 0.8, which moves by -1.6 with g.
+    at, param, start, moves = ("X", "g", 0.8, -1.6) if on == "state" else ("time", "ts", 1.0, 1.0)
+    ramp, step = f"piecewise(1.3*({at} - ts), {at} > ts, 0)", f"piecewise(0.8, {at} > ts, 0.3)"
+    laws_of = {"two": [f"-> P; {ramp}", f"-> Q; {step}"], "one": [f"-> Q; {ramp} + {step}"]}[laws]
+    if not ramp_first:
+        laws_of = laws_of[::-1] if laws == "two" else [f"-> Q; {step} + {ramp}"]
+    text = "species X, P, Q; X = 0.6; P = 0; Q = 0; g = 0.5; ts = 1; -> X; g\n"
+    model = bngsim.Model.from_antimony_string(text + "\n".join(laws_of))
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=[param])
+    res = sim.run(sample_times=[0.0, 1.5, 3.0], rtol=1e-9, atol=1e-11)
+    exact = -0.5 * moves
+    if laws == "one":
+        exact += 1.3 * (3**2 - start**2) / 2 if on == "state" else -1.3 * (3 - start)
+    got = np.asarray(res.sensitivities)[-1, res.species_names.index("Q"), 0]
+    assert got == pytest.approx(exact, rel=1e-7)
+
+
 def _picked_pulse(tmp_path, on2b, a=1.1) -> bngsim.Model:
     """X' = k0 + k1·s(1 - s)^(a - 1) for s = (t - on)/D, and again for a second
     window whose onset is ``on2`` before t = 5 and ``on2b`` after."""

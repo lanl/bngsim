@@ -46,7 +46,8 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     bool turns_on(int ei, double t, const double *x, double row) {
         return run_.triggers.turns_on(ei, t, x, row);
     }
-    // Host::read_triggers, Host::triggers_held, Host::hold_triggers and Host::fire_events.
+    // Host::read_triggers, Host::triggers_held, Host::hold_triggers, Host::hold_bends and
+    // Host::fire_events.
     std::vector<char> read_triggers(double t, const double *x) {
         return run_.triggers.read_those_of_the_state(t, x);
     }
@@ -56,6 +57,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void hold_triggers(std::vector<signed char> sides) {
         run_.triggers.keep_on_sides(std::move(sides));
     }
+    void hold_bends(std::vector<HeldFlip> bends) { run_.bends = std::move(bends); }
     bool fire_events(double t_now, double *x, const std::vector<HeldEventStop> &scheduled_stops,
                      const std::vector<RootHit> &root_hits, const std::vector<int> &seed_risers,
                      double root_tol, bool on_crossing,

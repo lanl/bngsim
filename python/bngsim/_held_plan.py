@@ -34,6 +34,11 @@ _CHECK_EVERY = 4096
 #: Two reads that differ say the schedule missed a crossing inside the piece.
 _READ_AT = (0.3819660112501051, 0.6180339887498949)
 
+#: How far beside its value a clock that stands still is moved, to find the switches that stand on
+#: a threshold of it: a few roundings of the value, and next to nothing where that is 0.
+_BESIDE = 2.0**-50
+_BESIDE_ZERO = 1e-290
+
 
 def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
     return NotSupportedError(message, code=code, details=details or None)
@@ -685,6 +690,40 @@ class Planner:
                 self._add_row_reads(k, values)
                 self._add_flips(k, values)
         self._add_start_reads(start_reads)
+        self._put_bends_together([k for k in placed if not self.slots[k].times], self.branches)
+
+    def _put_bends_together(self, uncrossed: Sequence[int], values) -> None:
+        """Puts the bends that stand on one threshold of a clock on one side of it, in ``values``.
+        ``uncrossed``: the slots placed that have no crossing.
+
+        The rates on both sides of a bend are the same on its threshold, and only their slopes
+        differ. A fixed species that starts on the threshold stays there. As written,
+        ``max(L - b, 0)`` and ``max(b - L, 0)`` are then both on, which is no side of ``L = b``,
+        and gives the columns the slope of both (#2059). The C++ core does the same for a
+        threshold of the state. A jump on the threshold keeps its value, and the bends take its
+        side."""
+        on_clocks, table = self.eng._on_clocks, self.eng.held.table
+        if not on_clocks:
+            return
+        moving = {i for i, _ in self.moving}
+        still = [k for k in uncrossed if k in on_clocks and moving.isdisjoint(on_clocks[k])]
+        if len(still) < 2:
+            return
+        live = self.eng.held._live
+        for i in sorted(frozenset().union(*(on_clocks[k] for k in still))):
+            sides = []
+            for way in (1.0, -1.0):
+                z = list(self.y)
+                z[i] = z[i] * (1.0 + way * _BESIDE) if z[i] else way * _BESIDE_ZERO
+                sides.append(live._evaluate_probes(self.t_start, z))
+            above, below = sides
+            on_it = [k for k in still if not _same(above[k], below[k])]
+            jumps = {k: table[self.eng.slots[k].switch].kind == "jump" for k in on_it}
+            first = next((k for k in on_it if jumps[k]), on_it[0] if on_it else None)
+            for k in on_it:
+                if not jumps[k]:
+                    side = above if _same(values[first], above[first]) else below
+                    values[k] = float(side[k])
 
     def _values(self, k: int, beyond: float | None) -> list[float]:
         """Slot ``k``'s value on each piece of its run: before its first crossing, and after
@@ -1415,6 +1454,7 @@ class Planner:
             at_start = self.probe(t_start, k)
             if not _same(at_start, out[k]):
                 row_reads[k] = at_start
+        self._put_bends_together([k for k in placed if k not in first], out)
         return out, row_reads
 
 

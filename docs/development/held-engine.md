@@ -71,7 +71,8 @@ with `sensitivity_params` ([below](#the-steady-state-2058)); as on today's engin
 a steady state of a model with events or with a rate that reads the time is
 refused. A model with no switch at all runs on it as on today's engine, to the bit:
 the same rows, the same columns and the same solver counts, and the same steady
-state.
+state. A model with no species runs as on today's engine too, whatever switches its rules
+hold: nothing is integrated, and each output row is the rules read at the row's time.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
 why:
@@ -79,7 +80,7 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
-| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a model with no species, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and the simulator's other calls (below) | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
@@ -724,9 +725,21 @@ instant, and the events there change neither the state nor the column by more
 than the solver's error (`kHeldRestBand · √N` of its tolerances, for N
 species), the column is the same whenever they fire, and whether or not they
 do: it is carried across with a crossing time that does not move
-(`ColumnsBatch::fix_the_time_of_empty_fires`). Where one of them gives a dose,
-resets a timer or counts, the result depends on whether the state crossed at
-all, and the column is refused.
+(`ColumnsBatch::fix_the_time_of_empty_fires`). The same is done where the
+events only set flags (`EventJump::sets_only_flags`). Such an event waits for
+one species to cross a level that does not move, and writes constants that
+another event takes back where the species crosses the same level the other
+way. No event reads them. A
+rate that reads one reads no other species and not the time: with the species at
+rest on the level, what the rate is there it is for the rest of the run. The
+rates of the state and of the column after the events have to be those before,
+but for what the solver's error in the two makes of them. A model with switches
+is not tried. In BIOMD0000000148 a flag
+set at `x1 > x1_bar` multiplies `(x1 - x1_bar)`, and x1 comes to rest at
+x1_bar. What the flag is then follows the plain run, whose value for it is up
+to the solver as well. Where an event gives a dose, resets a timer or counts,
+the result depends on when the state crossed, or on whether it did, and the
+column is refused.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
@@ -908,7 +921,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      flips (including second-order parked exits such as `parked_zero_window`
      and `mod_state` inner switches) in one batch with `τ = −(g_p + g_x·s⁻)/ġ⁻`.
      Continuous bends keep `s⁺ = s⁻`; grazing and cubic-touch jumps refuse only
-     moving columns (`sens.refused_for_parameters`); starts on a jumping
+     moving columns (`sens.refused_for_parameters`), unless the flows of the two
+     sides turn out to be the same there (`ColumnsBatch::flows_meet_on`, G5); starts on a jumping
      surface (G9/D13) refuse off-surface and kind-border columns.
    - **Coupled SCC ties & D15 near-ties**: two coupled surfaces in one SCC
      whose `τ` values differ in column `j` refuse column `j` (`at_a_tie`); a
@@ -1129,6 +1143,30 @@ is no crossing. So a change of sign is not taken for one where the residual has 
 within `kHeldOnToRounding` of zero, a few roundings of the terms it is the difference
 of, over the whole step (`HeldStepScreen::stood_on`). This holds for plain runs as for
 a march.
+
+Whether both sides give the same rate is read with the state moved onto the surface
+(`RestOnSurface::largest_jump`). It is moved until the residual stops shrinking: a
+gradient taken by differences leaves a thousandth of the way after one step, and there a
+large `v` still makes `v*(p - 1/2)` look like a jump. A state that settles beside the
+surface keeps the branch of its own side, and so do its columns (#2059).
+
+Where the state stands on the surface of a **bend**, a switch whose two sides give the
+same rate there, the side is of no matter to the flow, but the slopes differ, and the
+columns take theirs from the side it is given. As written, `if(a > b, a - b, 0)` and
+`if(a < b, b - a, 0)` are both off at `a = b`, and `max(a - b, 0)` and `max(b - a, 0)`
+are both on, though the state is never on such a pair of sides on either side of the
+surface. So all the bends of one surface are put on one side: that of its jumps, which
+are on the side their conditions give (G9), or else the side they are written on where
+that is one, or else above (`put_bends_together`). It is the same where the
+surface is written in two ways, as `k*(a - b)` and `k*(b - a)`
+(`put_bends_of_one_surface_together`), and in a march to a steady state
+(`stand_beside`). A fixed species, which is planned as a clock that stands still, can
+stand on such a threshold for a whole run: there the plan puts the bends on one side
+(`Planner._put_bends_together`). And as a bend changes no flow, it is grouped with no other surface:
+however many the state stands on at once, they are not solved together. An event reads
+each switch as its condition gives it, so there it reads both of such a pair as on, or
+both as off. What it writes is right, and its derivative is taken on the side the run
+is on (`Host::hold_bends`) (#2059).
 
 ## The integrator interface
 

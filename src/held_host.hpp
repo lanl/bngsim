@@ -216,6 +216,10 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         if (events_ != nullptr)
             events_->hold_triggers(std::move(sides));
     }
+    void hold_bends(std::vector<HeldFlip> bends) override {
+        if (events_ != nullptr)
+            events_->hold_bends(std::move(bends));
+    }
     bool event_moves_schedule(int ei) const override {
         return events_ != nullptr && events_->moves_schedule(ei);
     }
