@@ -1641,17 +1641,13 @@ def synced(run):
     return wrapper
 
 
-def keeps_one_runner(call):
+def on_runners(call):
     """A call of ``Simulator`` that runs rows on Simulators of their own threads
-    (``HeldSimulator._row_runner``), after which one of those is kept, for a fit that calls it
-    again and again, and the others are let go."""
+    (``HeldSimulator._row_runner``)."""
 
     @functools.wraps(call)
     def wrapper(self, *args, **kwargs):
         up_to_date(self)
-        try:
-            return call(self, *args, **kwargs)
-        finally:
-            del self._idle[1:]
+        return call(self, *args, **kwargs)
 
     return wrapper

@@ -8495,6 +8495,8 @@ class Simulator:
                         # As the sequential path and a row raise them.
                         raise
                     except Exception as e:
+                        if str(e).startswith(f"Batch simulation {i} failed: "):
+                            raise  # a row that names itself, as on one thread
                         raise SimulationError(f"Batch simulation {i} failed: {e}") from e
         else:
             # Sequential execution
@@ -15156,8 +15158,8 @@ class HeldSimulator(Simulator):
     #
     # A row runs on a Simulator of its own thread's: this one's settings, on an
     # engine whose held copy no other row uses meanwhile. Making one costs a
-    # few clones and no schedule, and each is used for row after row; one is
-    # kept for the next call.
+    # few clones and no schedule, and each is used for row after row and kept
+    # for the next call, so there are never more than ran at one time.
 
     @contextlib.contextmanager
     def _row_runner(
@@ -15201,6 +15203,8 @@ class HeldSimulator(Simulator):
         self._idle.append(runner)
 
     def _row_sim(self, clone: Model) -> Any:
+        # As a new Simulator starts, whatever rows this one ran before.
+        self._sim.forget_pivot_order()
         return self._sim
 
     def _row_reads_another_build(self, clone: Model):
@@ -15307,7 +15311,7 @@ for _name in (
 ):
     setattr(HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name)))
 for _name in ("run_batch", "compute_all_sensitivities", "steady_state_batch"):
-    setattr(HeldSimulator, _name, _held_engine.keeps_one_runner(getattr(Simulator, _name)))
+    setattr(HeldSimulator, _name, _held_engine.on_runners(getattr(Simulator, _name)))
 del _name
 
 #: The code a Simulator's rows run on.

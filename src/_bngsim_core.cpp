@@ -4687,8 +4687,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 const std::string s = kept;
                 self.set_trajectory_clamp_kept(std::vector<char>(s.begin(), s.end()));
             },
-            py::arg("kept"),
-            "Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.");
+            py::arg("kept"), "Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.")
+        .def("forget_pivot_order", &bngsim::CvodeSimulator::forget_pivot_order,
+             "The next run factorizes its Newton matrix from the beginning, as a new "
+             "simulator's first run does.");
 
     // ─── SsaSimulator ────────────────────────────────────────────────────────
     py::class_<bngsim::SsaSimulator>(m, "SsaSimulator")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import math
 import pickle
+import threading
 import warnings
 from pathlib import Path
 
@@ -591,6 +592,48 @@ def test_a_row_is_the_run_of_its_own_to_the_bit(kind, n, tmp_path):
         )
 
 
+def _pivots_in_two_orders(tmp_path, n: int = 20) -> Path:
+    """``n`` rings E -> P -> Q -> E of three species, Q turning into E at a rate of 1e14, so that
+    the sparse solver starts a run in one pivot order and ends it in another."""
+    pairs = []
+    for i in range(n):
+        e, p, q, q_next = 3 * i + 1, 3 * i + 2, 3 * i + 3, 3 * ((i + 1) % n) + 3
+        pairs += [f"{e} {e},{p} k", f"{e} 0 d", f"{p} 0 d", f"{p} {p},{q} e"]
+        pairs += [f"{p} {p},{q_next} e", f"{q} {e} M", f"0 {e} on"]
+    path = tmp_path / "rings.net"
+    path.write_text(
+        "begin parameters\n    1 c 1.5\n    2 k 10\n    3 d 0.5\n    4 e 0.1\n    5 M 1e14\n"
+        "end parameters\nbegin functions\n    1 on() if(time()<c,0,1)\nend functions\n"
+        "begin species\n"
+        + "".join(f"    {i + 1} S{i}() {1.0 if i % 3 == 0 else 0.0}\n" for i in range(3 * n))
+        + "end species\nbegin reactions\n"
+        + "".join(f"    {i + 1} {pair}\n" for i, pair in enumerate(pairs))
+        + "end reactions\n"
+    )
+    return path
+
+
+@workers
+def test_a_row_does_not_turn_on_the_rows_its_worker_ran_before(n, tmp_path):
+    """The sparse solver went on from the pivots the last row ended with, so a row's last digits
+    were those of the rows before it, which differ from call to call on several threads."""
+    path = _pivots_in_two_orders(tmp_path)
+    span = {"t_span": (0.0, 5.0), "n_points": 11, "atol": bngsim.ExactAtol(1e-9)}
+    rows = [{}, {"c": 1.0}, {"M": 1.0, "c": 2.0}, {"c": 1.0}, {}, {"c": 2.5}]
+
+    def batch(rows, **kwargs):
+        return _sim(bngsim.Model.from_net(str(path))).run_batch(params=rows, **kwargs, **span)
+
+    alone = [batch([row])[0] for row in rows]
+    if alone[0].solver_stats["linear_solver"] != 1:
+        pytest.skip("this build has no sparse solver")
+    sim = _sim(bngsim.Model.from_net(str(path)))
+    for order in ([0, 1, 2, 3, 4, 5], [5, 3, 1, 4, 2, 0]):
+        runs = sim.run_batch(params=[rows[i] for i in order], num_processors=n, **span)
+        for i, r in zip(order, runs, strict=True):
+            np.testing.assert_array_equal(np.asarray(r.species), np.asarray(alone[i].species))
+
+
 @workers
 def test_a_row_on_a_repeating_schedule_takes_the_runs_own_steps(n):
     """The SBML loader bounds the step of a model that reads a sawtooth of the time, so that
@@ -695,8 +738,9 @@ def test_a_row_that_fails_does_not_touch_the_rows_beside_it(n, tmp_path):
     path = tmp_path / "fails.net"
     path.write_text(_net("if(time()<c,k1,sqrt(k1)*0)"))
     sim = _sim(bngsim.Model.from_net(str(path)))
-    with pytest.raises(bngsim.SimulationError, match="1"):
+    with pytest.raises(bngsim.SimulationError) as e:
         sim.run_batch(params=[{"c": 2.0}, {"k1": -1.0}, {"c": 3.0}], num_processors=n, **SPAN)
+    assert str(e.value).count("Batch simulation 1 failed: ") == 1
     runs = sim.run_batch(params=[{"c": 2.0}, {"c": 3.0}], num_processors=n, **SPAN, **TIGHT)
     for c, r in zip((2.0, 3.0), runs, strict=True):
         _close(r, exact("time", r.time, c=c))
@@ -713,6 +757,35 @@ def test_small_batches_one_after_another(n, tmp_path, monkeypatch):
             (r,) = sim.run_batch(params=[{"c": 1.0 + i}], num_processors=n, **SPAN)
             _close(r, exact("time", r.time, k2=k2, c=1.0 + i), tol=1e-4 / 10**i)
     assert not built
+
+
+def test_the_workers_are_kept_from_call_to_call(tmp_path, monkeypatch):
+    """One was, and each call of several threads cloned the held copy again for the others: 4 s a
+    call on BIOMD0000000628, whose rows take 5 ms."""
+    sim = _held("time", tmp_path)
+    made: list[int] = []
+    another = _held_engine.HeldEngine.another
+
+    def counted(self):
+        made.append(1)
+        return another(self)
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "another", counted)
+    together = threading.Barrier(4, timeout=60)
+    row = type(sim)._run_batch_row
+
+    def all_at_once(self, *args, **kwargs):
+        together.wait()
+        return row(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(sim), "_run_batch_row", all_at_once)
+    for _ in range(3):
+        sim.run_batch(params=[{"c": 1.0 + i} for i in range(8)], num_processors=4, **SPAN)
+    assert len(made) == 4
+    # The sensitivities compile code of their own, for which the workers are made again, once.
+    for _ in range(3):
+        sim.compute_all_sensitivities(params=["c", "k1", "k2"], chunk_size=1, n_workers=3, **SPAN)
+    assert len(made) <= 7
 
 
 # ─── The sensitivities in chunks ──────────────────────────────────────────────

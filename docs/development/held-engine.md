@@ -1307,12 +1307,13 @@ Simulator of its own (`HeldSimulator._row_runner`), with a held copy of its own
 (`HeldEngine.another`). What was read off the model's texts is shared: the switch
 table, the crossing schedule and the compiled code read no parameter value. Making
 one costs two clones of the model, not a schedule. A thread uses one for row after
-row, and one is kept after the call for the next call, so a fit that makes many
-small batches makes none after the first. A row gives the numbers that a `run()`
-of its own gives, but for the last digits in two cases. A clone rounds a
-concentration in a compartment once more, as a row on today's engine does. And the
-sparse solver goes on from the pivots of the row before, as a second `run()` of one
-Simulator does on either engine.
+row, and they are kept after the call for the next call, so a fit that makes many
+small batches makes none after the first. A row does not turn on the rows its
+thread ran before it: each starts with the sparse solver's pivots chosen afresh
+(`CvodeSimulator.forget_pivot_order`), where a second `run()` of one Simulator, on
+either engine, goes on from the first's. So a row gives the numbers that the first
+`run()` of a Simulator of its own gives, but for the last digits where a clone
+rounds a concentration in a compartment once more, as a row on today's engine does.
 
 `run_replicates` is for the stochastic methods, and says so as on today's engine.
 `add_stop_condition` and `run(steady_state=True)` are refused with
