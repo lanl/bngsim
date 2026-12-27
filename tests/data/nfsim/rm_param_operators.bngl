@@ -2,8 +2,7 @@
 # the XML as they are, and ExprTk refuses or misreads: ** ! ~ and ~=.
 # RuleMonkey 3.14.3 kept the values they were loaded with when k was changed
 # and said nothing. At k = 3 BNG2.pl gives sq 9, nt 0, ne 5, n 1, chain 90 and
-# mr 0.12429472. Model.from_net refuses the .net BNG2.pl writes, for the same
-# operators, so there is none here.
+# mr 0.12429472.
 #
 # Written with BioNetGen 2.9.6.
 begin model
@@ -32,4 +31,5 @@ begin reaction rules
   R_birth: 0 -> A() chain
 end reaction rules
 end model
+generate_network({overwrite=>1})
 writeXML()

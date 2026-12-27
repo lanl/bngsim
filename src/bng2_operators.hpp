@@ -31,8 +31,10 @@ namespace bngsim::bng2 {
 class OperatorError : public std::runtime_error {
   public:
     enum class Kind {
-        // Not an expression in BNG2.pl's grammar, so it has no value to give.
-        kNotBng2,
+        // Not an expression in BNG2.pl's grammar, or one with a number such as
+        // `1D3`, which BNG2.pl takes and ExprTk does not. There is no reading of
+        // it to give.
+        kNotRead,
         // BNG2.pl and bngsim's engine group a part of it without one of the
         // four operators differently (`-a^b`, `a^b^c`, `a||b&&c`). The engine's
         // reading of that part is the one a text without the four operators
@@ -52,8 +54,9 @@ bool has_operator(const std::string &text);
 
 // How `!a` and `~a` are written. A model may have a symbol named `not`, and
 // `not(a)` then calls it. The .net's loader refuses that by name, as it does any
-// scalar called as a function. RuleMonkey reads it as the product `not*a`, so
-// what the network-free engines read has the other form, which no name changes.
+// scalar called as a function. RuleMonkey reads it in a function as the product
+// `not*a`, so what the network-free engines read has the other form, which no
+// name changes.
 // The .net has `not(a)`, because the switch analyses follow a comparison through
 // a `not` and refuse one compared with a number.
 enum class NotAs {
@@ -72,16 +75,17 @@ std::string respell(const std::string &text, NotAs not_as);
 // respelled wherever the engine that will load it reads an expression: a
 // function's <Expression>, an energy pattern's expression= and, with
 // `reads_parameters`, a parameter's expr= (RuleMonkey's set_param reads it;
-// NFsim drops it, and XmlParamTable respells the one it reads). The caller
+// NFsim drops it, and XmlParamTable respells the one it reads). RuleMonkey
+// respells a parameter's expr= itself, but reads the rest of it as ExprTk does,
+// `-a^b` as `-(a^b)`: what has two readings is refused only here. The caller
 // removes the copy. nullopt when there is nothing to rewrite, or no file to
 // read, which the engine reports.
 //
 // Throws std::runtime_error where the copy cannot be written, and OperatorError,
 // naming the function, energy pattern or parameter, where an expression has two
-// readings. A function or an energy pattern whose text is not in BNG2.pl's
-// grammar is copied as it is, for the engine to refuse. A parameter is refused
-// here: RuleMonkey says nothing of an expr= it cannot read, and leaves the
-// parameter at its old value.
+// readings. One that is not read (kNotRead) is copied as it is, for the engine
+// to refuse: a function or an energy pattern as it loads, and a parameter, which
+// starts at the number in value=, once a change reaches it.
 std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
                                                          bool reads_parameters);
 

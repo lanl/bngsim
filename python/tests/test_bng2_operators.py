@@ -188,7 +188,10 @@ def test_a_switch_written_with_the_operators_is_seen(tmp_path):
         # Not in BNG2.pl's grammar.
         ("~{1; 2}", "no place for the '{' at character 2"),
         ("a**", "the expression ends too soon"),
-        ("a**1D3", "no place for the 'D' at character 5"),
+        ("a**2x", "no place for the 'x' at character 5"),
+        # BNG2.pl takes this number, and Perl reads it as 1.
+        ("a**1D3", "the exponent of its number '1D3' is not marked by e or E"),
+        ("2.5g-1*!a", "the exponent of its number '2.5g-1' is not marked by e or E"),
         ("a !z", "no place for the '!' at character 3"),
         ("(a**b", "the expression ends too soon"),
     ],
@@ -329,7 +332,8 @@ def test_energy_patterns_and_table_wrappers(data, tmp_path, method, where):
 
 @pytest.mark.parametrize("method", NETWORK_FREE)
 def test_a_symbol_named_not_shadows_nothing(tmp_path, data, method):
-    """RuleMonkey reads ``not(k)`` as the product ``not*k`` in such a model."""
+    """In such a model RuleMonkey reads ``not(k)`` as the product ``not*k`` in a
+    function, and refuses it in a parameter."""
     text = (data / "engine.xml").read_text()
     for written, edited in (
         ('<Parameter id="phi"', '<Parameter id="not" type="Constant" value="5" expr="5"/>\n'),
@@ -418,8 +422,9 @@ def test_two_readings_in_the_xml_are_refused(tmp_path, data, method, written, ed
 
 @pytest.mark.parametrize("method", NETWORK_FREE)
 def test_a_parameter_with_two_readings_is_never_left_stale(tmp_path, data, method):
-    """NFsim's session reads ``expr=`` once a parameter is set. RuleMonkey says
-    nothing of one it cannot read, so there the XML is refused."""
+    """NFsim's session reads ``expr=`` once a parameter is set. RuleMonkey reads
+    the operators itself, and ``-k^2`` as ``-(k^2)``, where BNG2.pl's number is
+    that of ``(-k)^2``, so there the XML is refused."""
     text = (data / "engine.xml").read_text()
     written = 'expr="k**2"'
     assert written in text

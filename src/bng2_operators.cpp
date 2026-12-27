@@ -118,10 +118,34 @@ class Respeller {
                     shown_as_utf8(s_.substr(i_, n == 0 ? 1 : n)) + "' at character " +
                     std::to_string(i_ + 1);
         }
-        throw OperatorError(OperatorError::Kind::kNotBng2,
+        throw OperatorError(OperatorError::Kind::kNotRead,
                             "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
                                 std::string(first_operator(s_).first) +
                                 "', but is not an expression BNG2.pl reads: " + where);
+    }
+
+    // BNG2.pl takes D, F and G for the marker of a number's exponent too, and
+    // Perl then reads `1D3` as 1.
+    void refuse_exponent_marker(std::size_t begin) const {
+        std::size_t end = i_;
+        if (end == s_.size() || std::string_view("dDfFgG").find(s_[end]) == kNone) {
+            return;
+        }
+        ++end;
+        if (end < s_.size() && (s_[end] == '+' || s_[end] == '-')) {
+            ++end;
+        }
+        if (end == s_.size() || !is_digit(s_[end])) {
+            return;
+        }
+        while (end < s_.size() && is_word(s_[end])) {
+            ++end;
+        }
+        throw OperatorError(OperatorError::Kind::kNotRead,
+                            "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
+                                std::string(first_operator(s_).first) +
+                                "', and the exponent of its number '" +
+                                s_.substr(begin, end - begin) + "' is not marked by e or E");
     }
 
     [[noreturn]] void two_readings(const std::string &part, const std::string &bng2,
@@ -213,10 +237,10 @@ class Respeller {
         f.has_argument = true;
     }
 
-    // Digits with a point, and an exponent marked by e or E. BNG2.pl takes D, F
-    // and G for the marker too, and Perl then reads `1D3` as 1: it is refused
-    // with every number a letter runs into.
+    // Digits with a point, and an exponent marked by e or E. A number that a
+    // letter runs into is refused.
     void number() {
+        const std::size_t begin = i_;
         while (i_ < s_.size() && is_digit(s_[i_])) {
             ++i_;
         }
@@ -237,6 +261,8 @@ class Respeller {
                     ++i_;
                 }
             }
+        } else {
+            refuse_exponent_marker(begin);
         }
         if (i_ < s_.size() && (is_word(s_[i_]) || s_[i_] == '.')) {
             fail();
@@ -465,8 +491,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
     std::string out;
     std::size_t copied = 0;
     // Respells text[begin, end), the expression of `what`.
-    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what,
-                                bool engine_refuses) {
+    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what) {
         const auto written = xml::xml_unescape(text.substr(begin, end - begin));
         if (!written || !has_operator(*written)) {
             return;
@@ -475,8 +500,8 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         try {
             spelled = respell(*written, NotAs::kEqualsZero);
         } catch (const OperatorError &e) {
-            if (e.kind() == OperatorError::Kind::kNotBng2 && engine_refuses) {
-                return;
+            if (e.kind() == OperatorError::Kind::kNotRead) {
+                return; // the engine refuses it
             }
             throw OperatorError(e.kind(), what + ": " + e.what());
         }
@@ -519,7 +544,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             const std::size_t end = text.find('<', i);
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
-                respell_at(i, end, "function '" + function + "'", /*engine_refuses=*/true);
+                respell_at(i, end, "function '" + function + "'");
             }
             continue;
         }
@@ -541,10 +566,9 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         }
         for (const auto &a : attrs) {
             if (a.name == wanted && a.quote != 0) {
-                const bool pattern = named == "EnergyPattern";
                 respell_at(a.begin, a.end,
-                           (pattern ? "energy pattern '" : "parameter '") + id + "'",
-                           /*engine_refuses=*/pattern);
+                           (named == "EnergyPattern" ? "energy pattern '" : "parameter '") + id +
+                               "'");
             }
         }
     }
