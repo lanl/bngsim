@@ -229,11 +229,16 @@ class ColumnsHost {
     // Whether what an event writes can move the trigger of one.
     virtual bool events_move_triggers() = 0;
 
-    // Whether `event` waits for one species to cross a level that does not move, and writes nothing
-    // but flags of that: constants, which another event of its kind can take back, and which
-    // nothing reads but reactions whose rates read no other species and not the time. With that
-    // species on the level, such a rate is the same for the rest of the run.
-    virtual bool writes_only_flags_of_what_it_waits_for(int event) = 0;
+    // The flags of an event that writes nothing else (`species` is -1 for any other): it waits for
+    // `species` to cross a level that does not move, and each species it writes gets a constant,
+    // from events of that kind alone, the events `writers` lists for it. Nothing reads them but
+    // reactions whose rates read no species but that one and its flags, and not the time. With
+    // `species` on the level, such a rate is the same for the rest of the run.
+    struct Flags {
+        int species = -1;
+        std::vector<std::vector<int>> writers;
+    };
+    virtual const Flags &flags_of(int event) = 0;
 
     // Evaluates `event_idx`'s priority at `(t, x)` on the currently held
     // branches.

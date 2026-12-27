@@ -264,9 +264,10 @@ def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
         _settled(_FLAGS.format(rate=rate, also=also), "b", 1e-8)
 
 
-def test_a_flag_that_nothing_takes_back_is_still_refused():
+@pytest.mark.parametrize("back", ["", "at (X > 2*q): up = 1"], ids=["never", "elsewhere"])
+def test_a_flag_that_is_not_taken_back_where_it_is_set_is_still_refused(back):
     # Whether it is set at rest is up to the solver's error, and it stays so once X leaves rest.
-    text = _FLAGS.format(rate="k*up*(X - q)", also="").replace("at (X > q): up = 1", "")
+    text = _FLAGS.format(rate="k*up*(X - q)", also="").replace("at (X > q): up = 1", back)
     with pytest.raises(
         bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
     ):

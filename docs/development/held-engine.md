@@ -728,7 +728,8 @@ do: it is carried across with a crossing time that does not move
 (`ColumnsBatch::fix_the_time_of_empty_fires`). The same is done where the
 events only set flags (`EventJump::sets_only_flags`). Such an event waits for
 one species to cross a level that does not move, and writes constants that
-another event waiting for that species can take back. No event reads them. A
+another event takes back where the species crosses the same level the other
+way. No event reads them. A
 rate that reads one reads no other species and not the time: with the species at
 rest on the level, what the rate is there it is for the rest of the run. The
 rates of the state and of the column after the events have to be those before,

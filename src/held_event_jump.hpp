@@ -42,12 +42,16 @@ class EventJump {
     void apply();
     // Column `j` after the events, were their time one that it does not move.
     std::vector<double> at_a_fixed_time(int j) const { return jumped(j, 0.0); }
-    // Whether the events only set flags (ColumnsHost::writes_only_flags_of_what_it_waits_for), and
+    // Whether the events only set flags (ColumnsHost::flags_of), and
     // leave every rate of the state and of column `j` as it was, but for what the solver's error in
     // them makes: when they fire is then in neither.
     bool sets_only_flags(int j) const;
 
   private:
+    // Whether each of `flags` is one value on one side of the level that the state is on and
+    // another on the other, by all the events that write it. `beside` is the state moved by its
+    // error.
+    bool turn_back_here(const ColumnsHost::Flags &flags, const std::vector<double> &beside) const;
     // The members that share one τ in a column.
     struct Group {
         double tau = 0.0;

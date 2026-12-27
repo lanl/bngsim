@@ -77,14 +77,50 @@ void EventJump::apply() {
     }
 }
 
+bool EventJump::turn_back_here(const ColumnsHost::Flags &flags,
+                               const std::vector<double> &beside) const {
+    if (flags.species < 0)
+        return false;
+    const auto i = static_cast<std::size_t>(flags.species);
+    const double error = kErrorsApart * (beside[i] - b_.at.x[i]);
+    std::vector<char> above;
+    std::vector<char> below;
+    std::vector<double> x = b_.at.x;
+    x[i] = b_.at.x[i] + error;
+    b_.cols.eval_event_triggers(b_.at.t, x, above);
+    x[i] = b_.at.x[i] - error;
+    b_.cols.eval_event_triggers(b_.at.t, x, below);
+    return std::all_of(
+        flags.writers.begin(), flags.writers.end(), [&](const std::vector<int> &writers) {
+            const auto fires = [&](const std::vector<char> &side, const std::vector<char> &other) {
+                return std::count_if(writers.begin(), writers.end(), [&](int event) {
+                    const auto ei = static_cast<std::size_t>(event);
+                    return side[ei] != 0 && other[ei] == 0;
+                });
+            };
+            const auto up = fires(above, below);
+            const auto down = fires(below, above);
+            return up > 0 && down > 0 && static_cast<std::size_t>(up + down) == writers.size();
+        });
+}
+
 bool EventJump::sets_only_flags(int j) const {
     // One that moves a switch's time decides what comes later, and a switch may turn on what a
     // flag does.
     if (!b_.plan.branches.empty() || !b_.after.moved_events.empty())
         return false;
-    for (const int event : b_.events_fired())
-        if (!b_.cols.writes_only_flags_of_what_it_waits_for(event))
-            return false;
+    const std::size_t row = static_cast<std::size_t>(j) * n_;
+    std::vector<double> x = b_.at.x;
+    std::vector<double> s = b_.at.s;
+    b_.cols.move_by_error(j, x, s.data() + row);
+    const std::vector<int> fired = b_.events_fired();
+    const bool only_flags = std::all_of(fired.begin(), fired.end(), [&](int event) {
+        return turn_back_here(b_.cols.flags_of(event), x);
+    });
+    if (!only_flags) {
+        b_.set_slots({}, b_.x_after);
+        return false;
+    }
     const auto none = [](const std::vector<double> &v) { // NaN is one
         return std::all_of(v.begin(), v.end(), [](double d) { return d == 0.0; });
     };
@@ -94,7 +130,6 @@ bool EventJump::sets_only_flags(int j) const {
             return false;
         flags.insert(flags.end(), fire.rows.begin(), fire.rows.end());
     }
-    const std::size_t row = static_cast<std::size_t>(j) * n_;
     // How far the rates after the events are from those before, of the state and then the column.
     // Empty where they cannot be read.
     const auto apart_at = [&](const std::vector<double> &x, std::vector<double> s) {
@@ -116,10 +151,7 @@ bool EventJump::sets_only_flags(int j) const {
             apart.push_back({fs[i] - fs_past[i], std::fabs(fs[i]) + std::fabs(fs_past[i]), 2});
         return apart;
     };
-    std::vector<double> x = b_.at.x;
-    std::vector<double> s = b_.at.s;
-    const std::vector<crossing::Sum> here = apart_at(x, s);
-    b_.cols.move_by_error(j, x, s.data() + row);
+    const std::vector<crossing::Sum> here = apart_at(b_.at.x, b_.at.s);
     const std::vector<crossing::Sum> beside = apart_at(x, s);
     b_.set_slots({}, b_.x_after);
     if (here.empty() || beside.empty())
