@@ -797,3 +797,11 @@ def test_a_model_with_no_species(n):
     sim.run_until(2.0, n_points=5)
     sim.restore(snap)
     np.testing.assert_array_equal(sim.run_until(2.0, n_points=5).expressions["q"], one)
+
+
+def test_an_error_about_the_simulator_calls_it_what_the_caller_built():
+    sim = _sim(bngsim.Model.from_antimony_string("species A = 1; J: A -> ; k*A; k = 1"))
+    with pytest.raises(AttributeError, match="^'Simulator' object has no attribute 'simulate'"):
+        sim.simulate(0, 10)
+    with pytest.raises(AttributeError, match="^'Simulator' object has no attribute"):
+        sim.no_such_setting = 1

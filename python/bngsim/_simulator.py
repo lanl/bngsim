@@ -15086,6 +15086,8 @@ class HeldSimulator(Simulator):
         "_idle",
         # On one of those, the Simulator it runs rows for.
         "_runs_for",
+        # What it was built with, to make the held copy again.
+        "_built_with",
     )
 
     def __init__(self, model: Model, method: str = "ode", *, switches: str = "held", **kwargs):
@@ -15096,12 +15098,23 @@ class HeldSimulator(Simulator):
         rules_alone = model._core.n_species == 0
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
+        self._built_with = kwargs
         super().__init__(self._held.model, method, switches=switches, **kwargs)
         # Between runs, the model given: what sets, reads or saves where the
         # simulation stands acts on it, and each run carries it into the copy.
         self._model = model
         self._idle: list[HeldSimulator] = []
         self._runs_for: HeldSimulator | None = None
+
+    def _make_the_copy_again(self) -> None:
+        """Make the held copy and its compiled code as for a new Simulator of the model as it is
+        now, whose tables have other data (:func:`bngsim._held_engine.up_to_date`). What was set
+        on this one, its tolerances and its snapshots among it, is kept."""
+        again = HeldSimulator(self._held.source, self._requested_method, **self._built_with)
+        self._held = again._held
+        for name in _MADE_FROM_THE_COPY:
+            setattr(self, name, getattr(again, name, None))
+        self._idle.clear()
 
     run = _held_engine.synced(Simulator.run)
     # A solve moves no model, so nothing is left on the model given after it.
@@ -15260,6 +15273,8 @@ def _not_on_the_held_engine(name: str):
     return refuse
 
 
+# A caller builds a Simulator, so an error about one says 'Simulator'.
+HeldSimulator.__name__ = "Simulator"
 HeldSimulator.add_stop_condition = _not_on_the_held_engine("add_stop_condition")  # type: ignore[method-assign]
 # What these report was read or made on the held copy: its compiled code, its Jacobian.
 for _name in (
@@ -15294,6 +15309,27 @@ _RUNNER_LEARNS = (
     "_expr_sens_support_memo",
     "_codegen_sens_rhs_available",
     "_sens_decline_notices_memo",
+)
+#: What a Simulator holds that was made from its model's laws.
+_MADE_FROM_THE_COPY = (
+    "_sim",
+    "_codegen",
+    "_codegen_so_path",
+    "_ss_codegen_library",
+    "_codegen_c_source",
+    "_codegen_attachment",
+    "_codegen_for_sens",
+    "_codegen_watch_gate",
+    "_codegen_sens_failed_for",
+    "_codegen_sens_rhs_available",
+    "_sens_decline_notices_memo",
+    "_built_notices",
+    "_jax_jac_evaluator",
+    "_expr_sens_support_memo",
+    "_fallback_crossing_memo",
+    "_conditions_synced_for",
+    "_fallback_scan_cache",
+    "_branch_scan_cache",
 )
 #: What a row's Simulator takes from the one it runs for: all but what is its own.
 _RUNNER_TAKES = tuple(

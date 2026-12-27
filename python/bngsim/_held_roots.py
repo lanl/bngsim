@@ -1072,6 +1072,15 @@ class _Events:
             and any(self._is_state(name) for name in self._names.followed(trigger))
         )
 
+    def _reads_a_clock(self, trigger: Node) -> bool:
+        """Whether ``trigger`` reads a counter clock, which is a species: its value at a time is
+        the state's there."""
+        names = self._names
+        return any(
+            name in names.observables or name in names.species or name in names.tables
+            for name in names.followed(trigger)
+        )
+
     def _is_state(self, name: str) -> bool:
         """Whether ``name`` moves with the state: more than a counter clock does."""
         names = self._names
@@ -1096,7 +1105,7 @@ class _Events:
         residual = _event_residual(trigger)
         root = HeldEventRoot()
         root.event_idx = ei
-        root.reads_state = self._reads_state(trigger, switches)
+        root.reads_state = self._reads_state(trigger, switches) or self._reads_a_clock(trigger)
         root.is_equality = False
         root.has_residual = residual is not None
         root.has_steps = any(s.kind == "jump" and s.path for s in switches)

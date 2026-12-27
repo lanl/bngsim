@@ -62,6 +62,7 @@ from ._held_plan import (
     moving_clocks,
     state_at,
 )
+from ._record import model_info, tables_sha256
 
 if TYPE_CHECKING:
     from ._held_roots import RootTables
@@ -177,6 +178,10 @@ class _LegEnd(NamedTuple):
     params: dict[int, tuple[float, ...]]
 
 
+#: The ends of the legs run, and the data of the tables that the slots they speak of are of.
+_LegEnds = tuple[object | None, tuple[_LegEnd, ...]]
+
+
 def _require_ode(method: str, jacobian: str) -> None:
     """Refuse a method or a Jacobian the held engine does not take."""
     if method != "ode":
@@ -226,6 +231,10 @@ class RulesAlone:
     def bind(self, model: Model, ends: Any = None) -> None:
         """Run ``model`` from here on."""
         self.source = self.model = model
+
+    def outdated(self) -> bool:
+        """No copy of the model's tables is kept."""
+        return False
 
     def leg_ends(self) -> None:
         """No switch has a side to keep."""
@@ -319,6 +328,11 @@ class HeldEngine:
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
         self.model = held.model
         _carry(model, self.model)
+        # The held copy has the tables' data written into its laws, and no table: a result's
+        # record hashes the model given's.
+        self._table_data = model._tables_given
+        if (tables := tables_sha256(model)) is not None:
+            self.model._record_info = model_info(self.model)._replace(tables_sha256=tables)
         # The held copy and the model its probes read are copies of the model
         # given: its parameters in its order, the held copy's slots after them.
         src = model._core
@@ -358,12 +372,13 @@ class HeldEngine:
         new._rows, new._stops = None, OF_A_RUN
         return new
 
-    def bind(self, model: Model, ends: Sequence[_LegEnd] | None = None) -> None:
+    def bind(self, model: Model, ends: _LegEnds | None = None) -> None:
         """Take ``model``, a clone of the model given, in its place: the next :meth:`sync_in`
         carries it into the held copy. ``ends``: the legs' ends a run from where it stands may go
         on from (:meth:`leg_ends`)."""
         self.source = self.held.source = model
-        self._leg_ends = list(ends or ())
+        self._leg_ends = []
+        self.set_leg_ends(ends)
 
     def _index_slot_reads(self, core) -> None:
         """What the slots' comparisons and the events' triggers read, for a plan that takes over
@@ -618,16 +633,23 @@ class HeldEngine:
         end = _LegEnd(t, read, sides, self._slot_param_values())
         self._leg_ends = [*others[1 - _LEG_ENDS_KEPT :], end]
 
-    def leg_ends(self) -> tuple[_LegEnd, ...]:
+    def outdated(self) -> bool:
+        """Whether a table of the model given has been given new data since the held copy was made
+        with the old written into it."""
+        return self.source._tables_given is not self._table_data
+
+    def leg_ends(self) -> _LegEnds:
         """The legs' ends kept, for a snapshot, or a scan whose points all start where the model
         stood at the call: put back with :meth:`set_leg_ends`, however many legs ran since."""
-        return tuple(self._leg_ends)
+        return self._table_data, tuple(self._leg_ends)
 
-    def set_leg_ends(self, ends: Sequence[_LegEnd] | None) -> None:
+    def set_leg_ends(self, ends: _LegEnds | None) -> None:
         """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``, from
-        a snapshot of today's engine, keeps them as they are."""
+        a snapshot of today's engine, keeps them as they are. Ends of a copy made with other data
+        in a table are of other slots, and none is kept."""
         if ends is not None:
-            self._leg_ends = list(ends)
+            data, kept = ends
+            self._leg_ends = list(kept) if data is self._table_data else []
 
     def _leg_end(
         self, t_start: float, y
@@ -1533,6 +1555,14 @@ def _carry(source: Model, held: Model) -> None:
     held._baseline_conc_set = _copied(source._baseline_conc_set)
 
 
+def up_to_date(sim: Any) -> HeldEngine | RulesAlone:
+    """The engine of *sim*, made again where :meth:`Model.add_table_function` has given one of the
+    model's tables new data: a Simulator made before the call reads it from then on."""
+    if sim._held.outdated():
+        sim._make_the_copy_again()
+    return sim._held
+
+
 @contextlib.contextmanager
 def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
     """*sim* reading the held copy for as long as this holds, and the model given again after it,
@@ -1546,6 +1576,7 @@ def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
         yield
         return
     if carry:
+        engine = up_to_date(sim)
         engine.sync_in()
     sim._model = engine.model
     try:
@@ -1590,6 +1621,7 @@ def keeps_one_runner(call):
 
     @functools.wraps(call)
     def wrapper(self, *args, **kwargs):
+        up_to_date(self)
         try:
             return call(self, *args, **kwargs)
         finally:
