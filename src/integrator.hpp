@@ -20,6 +20,11 @@
 //   crossing::batch_jump (contract G5, G7). They are column-major: column j of
 //   the n-by-columns() block is [j*n, (j+1)*n), as the crossing record holds
 //   them.
+// * Stop conditions: an integrator may be given a watch, a test of (t, x) that
+//   it asks along each of its steps (contract G7 step 8, D18). Where the test
+//   first holds, advance() returns AdvanceOutcome::Stopped there. One that
+//   starts to hold at the row asked for, or at the next stop or root, is the
+//   loop's to ask, with all that happens there done.
 // * Roots: when the plan has rooted surfaces (state switches and D11 (a)
 //   root_on_t time switches), advance() returns AdvanceOutcome::Root at each
 //   located crossing (from CVODES's rootfinder or D14's step screen) with the
@@ -39,6 +44,7 @@ enum class AdvanceOutcome : std::uint8_t {
     Reached, // reached min(tout, stop) with no root
     Root,    // stopped at a located root at time() <= min(tout, stop)
     Step,    // took one step short of there (an integrator set to take one at a time)
+    Stopped, // a condition the integrator watches starts to hold at time(), short of there
 };
 
 // One surface or event-trigger crossing reported by Integrator::advance().

@@ -18,7 +18,8 @@
 //   before a row are applied before the row is recorded. It reads a switch
 //   that crosses there as its condition gives it at that instant, which can be
 //   the side before (HeldInstant::row_flips, D1 as revised for #2056).
-// * G7: the flips of one instant are one batch.
+// * G7: the flips of one instant are one batch. What may end the run (Ends) is
+//   asked once the batch is done, of the state it leaves (D18).
 // * G9, D13, D16: a state on its surface (at the start, at a located crossing,
 //   or parked when another switch flips) is classified by G9's rule using
 //   crossing::side_on_surface (with flow term scales for balanced one-species
@@ -57,31 +58,45 @@
 
 namespace bngsim::held {
 
-void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out) {
-    if (!t_out.empty())
-        Loop(integ, host, plan, t_out).run();
+RunEnd run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
+           Ends *ends) {
+    return t_out.empty() ? RunEnd{} : Loop(integ, host, plan, t_out, ends).run();
 }
 
-Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out)
+Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
+           Ends *ends)
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
       t_plan(std::max(t_last, plan.t_end)), t_span((t_last > t0) ? (t_last - t0) : 1.0),
       n(integ.size()), nc(integ.columns()), has_roots(host.n_roots() > 0),
-      has_events(host.n_events() > 0), sched(plan, t0), as_written(integ, host, plan, sched, t0),
-      guard(integ, host, plan, t_span), f(static_cast<std::size_t>(n)),
+      has_events(host.n_events() > 0), ends(ends), sched(plan, t0),
+      as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
+      f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
 
-void Loop::run() {
+RunEnd Loop::run() {
     start();
+    RunEnd at{0, t0};
     as_written.row(0, t0);
-    for (std::size_t i = 1; i < t_out.size(); ++i) {
+    bool done = ends != nullptr && ends->on_row(0, t0);
+    for (std::size_t i = 1; i < t_out.size() && !done; ++i) {
         host.tick();
         const double tout = t_out[i];
         if (has_roots || has_events)
             go_by_crossings(tout);
         else
             go_by_stops(tout);
-        as_written.row(static_cast<int>(i), tout);
+        at = RunEnd{static_cast<int>(i), ended_at.value_or(tout)};
+        as_written.row(at.row, at.t);
+        done = (ends != nullptr && ends->on_row(at.row, at.t)) || ended_at;
     }
+    return at;
+}
+
+bool Loop::ends_at(double t, double tout) {
+    if (ends == nullptr || !(t < tout) || !ends->between_rows(t, integ.state()))
+        return false;
+    ended_at = t;
+    return true;
 }
 
 void Loop::go_by_stops(double tout) {
@@ -89,31 +104,37 @@ void Loop::go_by_stops(double tout) {
         host.tick();
         const Stop s = sched.next();
         as_written.took(s.instant.get());
-        if (integ.too_close(s.t))
+        if (integ.too_close(s.t)) {
             host.in_band(integ.time(), s.t, integ.state());
-        else
-            integ.advance(s.t, s.t);
+        } else if (integ.advance(s.t, s.t).outcome == AdvanceOutcome::Stopped) {
+            ended_at = integ.time();
+            return;
+        }
         apply_at(s.t, &s, {}, 0.0);
+        if (ends_at(s.t, tout))
+            return;
     }
     if (tout == integ.time())
         return;
     if (integ.too_close(tout))
         host.in_band(integ.time(), tout, integ.state());
-    else
-        integ.advance(tout, sched.next_time());
+    else if (integ.advance(tout, sched.next_time()).outcome == AdvanceOutcome::Stopped)
+        ended_at = integ.time();
 }
 
 void Loop::go_by_crossings(double tout) {
     do {
         while (!go_on(tout)) {
         }
-    } while (take_timers_at_the_row(tout));
+    } while (!ended_at && take_timers_at_the_row(tout));
+    const double t = ended_at.value_or(tout);
     if (has_events)
-        host.on_event_advance(tout, integ.state(), /*at_output=*/true);
-    unless_closing_in(tout, [&] {
-        host.check_rest(tout, t_prev_row, t_last, integ.state(), /*from_root=*/false);
+        host.on_event_advance(t, integ.state(), /*at_output=*/true);
+    unless_closing_in(t, [&] {
+        host.check_rest(t, t_prev_row, ended_at.value_or(t_last), integ.state(),
+                        /*from_root=*/false);
     });
-    t_prev_row = tout;
+    t_prev_row = t;
 }
 
 bool Loop::go_on(double tout) {
@@ -134,6 +155,10 @@ bool Loop::go_on(double tout) {
         found = integ.advance(tout, next_stop);
         if (found.outcome == AdvanceOutcome::Step)
             return false;
+        if (found.outcome == AdvanceOutcome::Stopped) {
+            ended_at = integ.time();
+            return true;
+        }
         if (has_events)
             host.on_event_advance(integ.time(), integ.state(), /*at_output=*/false);
     }
@@ -145,7 +170,10 @@ bool Loop::go_on(double tout) {
         apply(t, found.hits, found.root_tol);
     else
         apply(t, {}, 0.0);
-    return t == tout && sched.next_time() > tout && next_event_time() > tout;
+    // Two at one time are one batch to a condition.
+    if (!(sched.next_time() > t && next_event_time() > t))
+        return false;
+    return t == tout || ends_at(t, tout);
 }
 
 bool Loop::take_timers_at_the_row(double tout) {

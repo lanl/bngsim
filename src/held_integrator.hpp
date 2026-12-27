@@ -10,6 +10,8 @@
 #include "integrator.hpp"
 
 #include <exception>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -28,6 +30,10 @@ namespace bngsim {
 // stepped one step at a time, and each step is screened (HeldStepScreen) before the run
 // moves past it. CVODES then stands ahead of the run, at t_internal_: a row before that is
 // read from the last step, and a root the run has not reached yet is kept (pending_).
+//
+// With a watch (issue #2489), CVODES is stepped one step at a time too, and the watch is
+// asked along each step before the next is taken. It takes the steps it takes with none, so
+// every row before a stop is the one the run without the watch has, to the bit.
 class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
   public:
     // `roots` and `columns` may be null.
@@ -47,6 +53,11 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // a steady state (held_march.cpp), which asks after each whether the state is at rest. In a
     // plain run alone.
     void take_single_steps() { single_steps_ = true; }
+    // From now on advance() returns Stopped at the first time `starts` holds, as it finds it on
+    // the solver's own steps: asked at the middle and at the end of each, and where it holds at
+    // one of them, narrowed down between there and the time before to two doubles side by side.
+    // Before the run begins, and not with single steps.
+    void watch(std::function<bool(double, const double *)> starts);
     void restart(double t, const double *x, const double *s) override;
 
     // The band the warm path takes a row inside before its first step
@@ -86,6 +97,11 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // seed, and every frame left.
     void finish();
 
+    // Whether every column stands still at time(), as today's engine asks it for its stop at a
+    // steady state (issue #1516): the norm of its rate, over the number of species, is under
+    // `tol`. One whose rate CVODES cannot read does not.
+    bool columns_at_rest(double tol);
+
   private:
     // A step CVODES took to `end`. With `at_root`, it stopped at a root of its own on the
     // way there, at `t_root`; with `at_stop`, at the stop, which `end` can be a few
@@ -117,12 +133,30 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     double columns_stop() const;
     void take_columns_stop(double at);
     AdvanceResult step_toward(double tout, double stop) {
-        return screen_ ? step_to_rooted(tout, stop) : step_to(tout, stop);
+        if (screen_)
+            return step_to_rooted(tout, stop);
+        return watch_ ? step_to_watched(tout, stop) : step_to(tout, stop);
     }
 
     // With no roots.
     AdvanceResult step_to(double tout, double stop);
     void refuse_an_output_outside_the_step(double t) const;
+    // The same with a watch: the steps step_to() has CVODES take, one at a time.
+    AdvanceResult step_to_watched(double tout, double stop);
+    void take_watched_step(double target, int &standing_still);
+
+    // With a watch. Whether it starts to hold after t_watched_ and by `to`, on CVODES' last
+    // step, and before the row and `instant`, where the loop asks: the run then stands there.
+    // It is asked up to `to` from here on.
+    bool stops_by(double to, double instant);
+    bool stops_by(double to) { return watch_ && stops_by(to, next_instant_); }
+    static AdvanceResult stopped() { return AdvanceResult{AdvanceOutcome::Stopped, {}, 0.0}; }
+    // The state at `t` on CVODES' last step, or at its end.
+    const double *state_on_step(double t);
+
+    // Counts a step that ended at `end`: too many in a row that do not move the time are
+    // refused.
+    void count_a_step(bool moved, double end, int &standing_still);
 
     // With roots.
     AdvanceResult step_to_rooted(double tout, double stop);
@@ -172,6 +206,17 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool mid_step_ = false;
     std::optional<Root> pending_;
     bool single_steps_ = false;
+
+    // The watch, how far the run has been asked, and the row and the next stop that advance()
+    // was given.
+    std::function<bool(double, const double *)> watch_;
+    double t_watched_;
+    double next_row_ = std::numeric_limits<double>::infinity();
+    double next_instant_ = std::numeric_limits<double>::infinity();
+    NVectorGuard watched_state_;
+    // Where CVODES would have returned last had step_to() called it (CV_ONE_STEP returns the end
+    // of a step it has not returned yet with no step taken).
+    double t_returned_;
 };
 
 } // namespace bngsim

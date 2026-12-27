@@ -1455,6 +1455,9 @@ std::string cvode_failure_message(double t, int flag, CvodeUserData &data,
 void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
                                           double out, double rtol, double atol,
                                           const std::vector<double> &atol_v);
+double stop_root_value(const StopRoot &root, double t, const double *x, const NetworkModel &model,
+                       std::vector<double> &stack);
+void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs);
 std::vector<std::pair<int, int>> build_assignment_rule_copyback(const NetworkModel &model);
 std::vector<ObsSensTerm> build_observable_sens_terms(const NetworkModel &model);
 std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_start,
@@ -1859,6 +1862,7 @@ struct CvodeSimulator::Impl {
     class CvodesIntegrator;
     class HeldEventRuntime;
     class HeldRows;
+    class HeldEnds;
     class HeldPlainRows;
     class HeldColumnRows;
     class HeldColumnsHost;
@@ -1883,7 +1887,7 @@ struct CvodeSimulator::Impl {
     void begin_held_columns_records(const double *y_start, int ns);
     void refuse_held_columns_ahead(SensitivityState &sens, const HeldPlan &plan, double t_start,
                                    double *y, CvodeUserData &user_data);
-    void leave_held_columns_at(const TimeSpec &times, const SolverOptions &opts,
+    void leave_held_columns_at(double final_t, const TimeSpec &times, const SolverOptions &opts,
                                const double *last_row, const CvodeUserData &user_data,
                                SensitivityState &sens, HeldRunParts &parts);
     // What every cold run clears of the records an earlier run kept, and the

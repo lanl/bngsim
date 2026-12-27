@@ -68,6 +68,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_comparisons.hpp",
     "src/held_crossing_sides.cpp",
     "src/held_crossing_sides.hpp",
+    "src/held_ends.cpp",
+    "src/held_ends.hpp",
     "src/held_engine.cpp",
     "src/held_engine.hpp",
     "src/held_event_columns.cpp",

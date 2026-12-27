@@ -4,6 +4,7 @@
 #pragma once
 
 #include "held_comparisons.hpp"
+#include "held_ends.hpp"
 #include "held_events.hpp"
 #include "held_host.hpp"
 #include "held_integrator.hpp"
@@ -27,7 +28,13 @@ class CvodeSimulator::Impl::HeldRunParts {
                  WallClockBudget &budget, HeldRows &rows, const NetworkModel::EventCarry *before,
                  SensitivityState *sens = nullptr, std::vector<std::string> names = {});
 
-    void run(const std::vector<double> &t_out) { held::run(*integ_, *host_, plan_, t_out); }
+    // Where the run ended: its last row, or where `ends` ended it before that.
+    held::RunEnd run(const std::vector<double> &t_out, HeldEnds &ends) {
+        if (!ends.any())
+            return held::run(*integ_, *host_, plan_, t_out);
+        ends.attach(*integ_);
+        return held::run(*integ_, *host_, plan_, t_out, &ends);
+    }
     CvodesIntegrator &integrator() { return *integ_; }
     double time() const { return integ_->time(); }
     HeldHost &host() { return *host_; }

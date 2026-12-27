@@ -490,8 +490,30 @@ class Host {
     virtual ColumnsHost &columns() = 0;
 };
 
+// What may end a run before its last row: a stop condition, or a steady state (contract G7 step 8,
+// D18). Between two of the places the loop asks, the integrator asks along its steps
+// (AdvanceOutcome::Stopped).
+class Ends {
+  public:
+    virtual ~Ends() = default;
+    // Whether the run ends on row `i`, just recorded at `t`.
+    virtual bool on_row(int i, double t) = 0;
+    // Whether it ends at `t`, short of the next row, where all that changes at `t` is done and has
+    // left the state `x`.
+    virtual bool between_rows(double t, const double *x) = 0;
+};
+
+// Where a run ended: its last row and the time of that row.
+struct RunEnd {
+    int row = 0;
+    double t = 0.0;
+};
+
 // Runs a held plan over the output times `t_out`, the first at the start,
-// from the integrator as it stands there.
-void run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out);
+// from the integrator as it stands there, or until one of `ends` (null: none)
+// ends it. Its last row is then where it ended, in place of the row it was on
+// its way to.
+RunEnd run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
+           Ends *ends = nullptr);
 
 } // namespace bngsim::held

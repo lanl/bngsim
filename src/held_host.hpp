@@ -68,6 +68,8 @@ class CvodeSimulator::Impl::HeldColumnRows final : public HeldRows {
   public:
     HeldColumnRows(Impl &impl, const HeldSolver &solver, SensitivityState &sens, Result &result,
                    OutputSensitivities &outputs);
+    // The observables at the last row.
+    const std::vector<double> &observables() const { return observables_; }
 
   private:
     void record(int i, double t, const double *s) override;

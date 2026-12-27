@@ -107,6 +107,14 @@ void CvodeSimulator::Impl::HeldRunParts::put_roots_in_cvodes() {
     roots_->sync_directions();
 }
 
+// Drops the rows of `result` past the one the run ended on. The time the run ended at.
+static double ended_at(const held::RunEnd &end, const TimeSpec &times,
+                       const std::vector<double> &t_out, Result &result) {
+    if (static_cast<std::size_t>(end.row) + 1 < t_out.size())
+        result.truncate(end.row + 1);
+    return end.t == t_out.back() ? times.t_end : end.t;
+}
+
 // A held run on the warm cache (issues #2052, #2055). Its steps are run_warm's,
 // shared with it (prepare_warm, begin_warm_run, WarmRows, watch_poles,
 // leave_warm_model_at), so a plan with no instants, no stops and no roots runs
@@ -144,11 +152,14 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
     HeldPlainRows held_rows(*this, w, rows);
     HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, held_rows,
                        model.event_carry_for(times.t_start, model.n_events()));
-    parts.run(t_out);
+    HeldEnds ends(*this, solver, opts, held_rows, rows.obs_buf);
+    const held::RunEnd end = parts.run(t_out, ends);
 
     record_solver_stats(w.cvode_mem, w.LS, result);
-    leave_warm_model_at(times.t_end, held_rows.last(), ns);
-    parts.publish_event_carry(times.t_end);
+    ends.report(result);
+    const double t_end = ended_at(end, times, t_out, result);
+    leave_warm_model_at(t_end, held_rows.last(), ns);
+    parts.publish_event_carry(t_end);
     w.valid = true;
     return result;
 }
@@ -431,11 +442,10 @@ void CvodeSimulator::Impl::refuse_held_columns_ahead(SensitivityState &sens, con
         comoving_refuse_counters_moved_at_start(sens, model.n_species(), t_start, y, user_data);
 }
 
-void CvodeSimulator::Impl::leave_held_columns_at(const TimeSpec &times, const SolverOptions &opts,
-                                                 const double *last_row,
+void CvodeSimulator::Impl::leave_held_columns_at(double final_t, const TimeSpec &times,
+                                                 const SolverOptions &opts, const double *last_row,
                                                  const CvodeUserData &user_data,
                                                  SensitivityState &sens, HeldRunParts &parts) {
-    const double final_t = times.t_end;
     const int ns = model.n_species();
     std::vector<double> y_final(last_row, last_row + ns);
     comoving_finish(sens, ns, final_t, y_final.data());
@@ -537,11 +547,14 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     HeldRunParts parts(*this, solver, plan, opts, times.t_start, t_out, budget, rows,
                        /*before=*/nullptr, &sens, std::move(columns));
     require_the_plans_start(model, plan, sens, parts.integrator().sensitivities());
-    parts.run(t_out);
+    HeldEnds ends(*this, solver, opts, rows, rows.observables());
+    const held::RunEnd end = parts.run(t_out, ends);
     parts.integrator().finish();
 
     record_solver_stats(cvode_mem, LS_guard, result);
-    leave_held_columns_at(times, opts, rows.last(), user_data, sens, parts);
+    ends.report(result);
+    leave_held_columns_at(ended_at(end, times, t_out, result), times, opts, rows.last(), user_data,
+                          sens, parts);
     return result;
 }
 

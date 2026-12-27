@@ -4709,8 +4709,8 @@ static int cvode_event_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, voi
 // it (NetworkModel::observable_total), a state entry as it stands, and the
 // time, on the run's clock: a far run, on a clock of its own, has no root
 // that reads the time (CvodeSimulator::run).
-static double stop_root_value(const StopRoot &root, double t, const double *x,
-                              const NetworkModel &model, std::vector<double> &stack) {
+double stop_root_value(const StopRoot &root, double t, const double *x, const NetworkModel &model,
+                       std::vector<double> &stack) {
     stack.clear();
     for (const StopRootOp &op : root.program) {
         switch (op.kind) {
@@ -4761,7 +4761,7 @@ static double stop_root_value(const StopRoot &root, double t, const double *x,
 // observables, or leave its stack other than one deep, before CVODE is given
 // it. Python compiles them (bngsim._stop_in_run), so a refusal here is a bug
 // there.
-static void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs) {
+void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs) {
     if (!opts.stop_roots.empty() && !opts.stop_check) {
         throw std::invalid_argument("SolverOptions: stop roots were given without a stop check, "
                                     "which decides at each of them");
@@ -17733,10 +17733,6 @@ static void held_require_supported(const NetworkModel &model, const SolverOption
     else if (!opts.sensitivity.state_switch_conditions.empty() ||
              !opts.sensitivity.held_equality_conditions.empty())
         what = "state-switch conditions";
-    else if (opts.stop_check || !opts.stop_roots.empty())
-        what = "a stop condition";
-    else if (opts.steady_state)
-        what = "a steady-state stop";
     else if (opts.jacobian == "jax")
         what = "the JAX Jacobian";
     else if (model.n_species() == 0)
@@ -17813,10 +17809,43 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
                 t += *o;
             return t;
         };
+        // A stop condition reads the time asked for, as in run(), on the run's clock moved back:
+        // here where it is looked for between the rows too, on the steps of the run's own clock,
+        // which are as fine as at 0.
+        SolverOptions moved = opts;
+        if (opts.stop_check) {
+            for (StopRoot &root : moved.stop_roots) {
+                std::vector<StopRootOp> program;
+                for (const StopRootOp &op : root.program) {
+                    program.push_back(op);
+                    if (op.kind != StopRootOp::Time)
+                        continue;
+                    for (auto o = origins.rbegin(); o != origins.rend(); ++o) {
+                        program.push_back(StopRootOp{StopRootOp::Const, 0, *o});
+                        program.push_back(StopRootOp{StopRootOp::Add, 0, 0.0});
+                    }
+                }
+                root.program = std::move(program);
+            }
+            // Between the rows it is asked past the last one alone, on the clock asked for: a time
+            // just past that row can round onto it (see run()).
+            moved.stop_check = [&opts, &back, &asked](int row, double t, const double *x, int n_x,
+                                                      const double *obs, int n_obs, bool between) {
+                const double on_the_clock = back(t);
+                if (between && row > 0 &&
+                    !(on_the_clock > asked[static_cast<std::size_t>(row - 1)]))
+                    return false;
+                return opts.stop_check(row, on_the_clock, x, n_x, obs, n_obs, between);
+            };
+        }
         try {
-            Result result = run_held(elapsed, opts, plan);
-            for (int i = 0; i < result.n_times(); ++i)
-                result.set_time(i, asked[static_cast<std::size_t>(i)]);
+            Result result = run_held(elapsed, moved, plan);
+            // The last row is where a stop condition ended the run, if one did between two rows.
+            for (int i = 0; i < result.n_times(); ++i) {
+                const auto k = static_cast<std::size_t>(i);
+                const double t = result.time()[k];
+                result.set_time(i, t == elapsed.sample_times[k] ? asked[k] : back(t));
+            }
             model.set_current_time(back(model.current_time()));
             return result;
         } catch (const SolverFailure &e) {

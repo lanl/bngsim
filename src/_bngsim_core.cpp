@@ -1110,11 +1110,11 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
     };
 }
 
-// Issue #2018: stop roots as Python hands them, one (program, side) per root:
-// the program a list of (kind, index, value) operations, and the side, +1 or
-// -1, a g of exactly 0 reads as (StopRoot::at_zero), or 0 for none
-// (bngsim._stop_in_run).
-using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, double>;
+// Issue #2018: stop roots as Python hands them, one (program, side, holds) per
+// root: the program a list of (kind, index, value) operations; the side, +1 or
+// -1, a g of exactly 0 reads as (StopRoot::at_zero), or 0 for none; and the sign
+// of g where the condition holds, +1 or -1 (bngsim._stop_in_run).
+using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, double, double>;
 
 // Issue #1339: a pole guard as Python hands it (bngsim._pole_guards.PoleGuard
 // .as_spec): its numerator's and denominator's programs, each a list of
@@ -1127,12 +1127,18 @@ using PoleGuardSpec =
 static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootSpec> &roots) {
     std::vector<bngsim::StopRoot> out;
     out.reserve(roots.size());
-    for (const auto &[program, side] : roots) {
+    for (const auto &[program, side, holds] : roots) {
         bngsim::StopRoot root;
         if (side != 0.0 && side != 1.0 && side != -1.0) {
             throw std::invalid_argument("set_stop_roots: a root's side is +1, -1 or 0, not " +
                                         std::to_string(side));
         }
+        if (holds != 1.0 && holds != -1.0) {
+            throw std::invalid_argument("set_stop_roots: a condition holds on the side +1 or -1 "
+                                        "of its root, not " +
+                                        std::to_string(holds));
+        }
+        root.holds = holds;
         // The least normal double: below any g that is not 0 but a denormal.
         root.at_zero = side * (std::numeric_limits<double>::min)(); // (): a Windows min macro
         root.program.reserve(program.size());
