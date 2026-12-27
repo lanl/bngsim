@@ -1300,9 +1300,11 @@ class Simulator:
         rates) and on the state, and events, in plain runs and with
         forward-sensitivity columns, which jump at each instant by how its
         time moves with each parameter and with the state the run starts
-        from. :meth:`steady_state` runs on it too. A model or a call it does
-        not take yet (:meth:`run_batch`, among others) is refused by name, a
-        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
+        from. Every other call of the Simulator runs on it too, but a stop
+        condition (:meth:`add_stop_condition`) and ``steady_state=True`` in
+        :meth:`run`, :meth:`run_batch` and :meth:`parameter_scan`: those, and
+        a model it does not take yet, are refused by name, a
+        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and never
         run on today's engine instead. The Simulator runs a held copy of
         ``model``: what is set on ``model`` is carried into the copy at each
         :meth:`run`, and ``model`` is left where the run ended.
@@ -15209,6 +15211,12 @@ class HeldSimulator(Simulator):
 
     def _refuses_by_name(self, e: RuntimeError) -> bool:
         return isinstance(e, BngsimError) and _held_engine.refuses_by_name(e)
+
+    # The loader bounds the step of a model with a periodic floor() schedule, so
+    # that today's engine does not step over one of its times. The held engine
+    # stops on each.
+    def _resolve_max_step(self, max_step: float | None) -> float | None:
+        return None if max_step is None else super()._resolve_max_step(max_step)
 
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.

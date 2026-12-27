@@ -557,6 +557,35 @@ def test_a_row_is_the_run_of_its_own_to_the_bit(kind, n, tmp_path):
 
 
 @workers
+def test_a_row_on_a_repeating_schedule_takes_the_runs_own_steps(n):
+    """The SBML loader bounds the step of a model that reads a sawtooth of the time, so that
+    today's engine steps over none of its edges. The held engine stops on each, and a run is given
+    no bound; the rows of a batch were, and took more steps than the run."""
+    model = bngsim.Model.from_antimony_string(
+        "model m\n species X; X = 1; k = 2; d = 0.7; P = 0.5;\n"
+        " phase := time/P - floor(time/P);\n J1: -> X; k*phase;\n J2: X -> ; d*X;\nend"
+    )
+    assert model._periodic_disc_max_step
+    run = _sim(model).run(**SPAN)
+    model.reset()
+    for row in _sim(model).run_batch(params=[{}, {}], num_processors=n, **SPAN):
+        np.testing.assert_array_equal(row.species, run.species)
+        assert row.solver_stats["n_steps"] == run.solver_stats["n_steps"]
+        assert row.record["run"]["max_step"] is None
+    model.reset()
+    (row,) = _sim(model).run_batch(params=[{}], max_step=0.01, **SPAN)
+    assert row.record["run"]["max_step"] == 0.01
+    # X' = 2*phase - 0.7*X, one period at a time.
+    d, x, want = 0.7, 1.0, [1.0]
+    for _ in range(12):  # phase rises from 0 to 1 at slope 2 over each half unit
+        a = 2 * 2.0 / d  # the particular solution a*s + b, s the time into the period
+        b = -a / d
+        x = a * 0.5 + b + (x - b) * math.exp(-d * 0.5)
+        want.append(x)
+    np.testing.assert_allclose(run.species[:, 0], want, rtol=1e-6)
+
+
+@workers
 @pytest.mark.parametrize("kind", ["time", "state"])
 def test_a_batch_with_columns(kind, n, tmp_path):
     sim = _held(kind, tmp_path, columns=["c", "k1", "k2", "x0"])

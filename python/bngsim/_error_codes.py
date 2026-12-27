@@ -281,7 +281,8 @@ _CODES = (
         "held.not_supported",
         "NotSupportedError",
         "``switches='held'`` was asked of a model, a call or an option the held engine "
-        "does not take yet: another method than ODE, a batch or a scan, among others.",
+        "does not take yet: another method than ODE, a stop condition or "
+        "``steady_state=True``, among others.",
         "Read the message, or leave ``switches`` out.",
     ),
     ErrorCode(
