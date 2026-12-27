@@ -205,8 +205,11 @@ class CvodeSimulator::Impl::HeldColumns {
     // right-hand side, called as CVODES calls it. Where the run has none, CVODES
     // differences the flow inside its own steps, and there is none to give: false. It is
     // as a restart at (t, x) would integrate them: a column that enters a frame there,
-    // V = S + c·f, by the comoving right-hand side. `f` is the flow there.
-    bool flows(double t, const double *x, double *f, const double *s, double *fs);
+    // V = S + c·f, by the comoving right-hand side. `f` is the flow there, read at the state
+    // `f_read_at`: `x`, or `x` with what the solver's error left below 0 taken as 0, where a
+    // column that is not finite at `x` is read too.
+    bool flows(double t, const double *x, const double *f_read_at, double *f, const double *s,
+               double *fs);
     std::vector<char> in_frames(double t) const;
 
     // The rungs of the error floor's ladder. Whether they are taken from `t` on:

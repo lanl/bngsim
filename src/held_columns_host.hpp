@@ -28,17 +28,20 @@ inline constexpr double kSameTurn = 1e-9;
 
 class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
   public:
-    struct Tolerances {
+    // What it reads of the solver. `data` is null on run()'s own loop, which asks for
+    // stepping_event_tau alone.
+    struct Solver {
         double rtol;
         double atol;
         const std::vector<double> &atol_v;
+        CvodeUserData *data = nullptr;
     };
     // `branches` are the values the slots hold. `names` are the columns, for the refusals.
     // `roots` may be null.
-    HeldColumnsHost(Impl &impl, const Tolerances &tolerances, SensitivityState &sens,
-                    const HeldPlan &plan, const std::vector<double> &branches,
-                    std::vector<std::string> names, HeldRootRuntime *roots)
-        : impl_(impl), solver_(tolerances), sens_(sens), plan_(plan), branches_(branches),
+    HeldColumnsHost(Impl &impl, const Solver &solver, SensitivityState &sens, const HeldPlan &plan,
+                    const std::vector<double> &branches, std::vector<std::string> names,
+                    HeldRootRuntime *roots)
+        : impl_(impl), solver_(solver), sens_(sens), plan_(plan), branches_(branches),
           names_(std::move(names)), roots_(roots), n_(impl.model.n_species()) {}
 
     const std::vector<std::string> &names() const { return names_; }
@@ -132,7 +135,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
                           double reach, const double *x) const;
 
     Impl &impl_;
-    const Tolerances solver_;
+    const Solver solver_;
     SensitivityState &sens_;
     const HeldPlan &plan_;
     const std::vector<double> &branches_;

@@ -1928,11 +1928,14 @@ static void mark_far_at_step_start(CvodeUserData *data, N_Vector y) {
 // marks (clamp_nonneg_into, which the steady-state run test shares, issue
 // #1357). Returns the (lazily sized) scratch. What a reading of it was is
 // read_values, from the same header.
+static inline double *clamp_state_nonneg(CvodeUserData *data, const double *y,
+                                         const char *spare = nullptr) {
+    clamp_nonneg_into(nonneg_clamp_mask(data), y, data->rhs_nonneg_scratch, spare);
+    return data->rhs_nonneg_scratch.data();
+}
 static inline double *clamp_state_nonneg(CvodeUserData *data, N_Vector y,
                                          const char *spare = nullptr) {
-    clamp_nonneg_into(nonneg_clamp_mask(data), N_VGetArrayPointer(y), data->rhs_nonneg_scratch,
-                      spare);
-    return data->rhs_nonneg_scratch.data();
+    return clamp_state_nonneg(data, N_VGetArrayPointer(y), spare);
 }
 
 // The retry's second reading (issue #1340; read_near_zero_into), for where the
@@ -1941,12 +1944,15 @@ static inline double *clamp_state_nonneg(CvodeUserData *data, N_Vector y,
 // species declared negative) that is below 0 by less than its atol (the run's
 // clamp_atol) read at 0 besides. Null where no slot is in that band, so a run
 // with none reads nothing more.
-static double *clamp_state_near_zero(CvodeUserData *data, N_Vector y, const char *spare) {
+static double *clamp_state_near_zero(CvodeUserData *data, const double *y, const char *spare) {
     clamp_state_nonneg(data, y, spare);
-    if (!read_near_zero_into(nonneg_clamp_mask(data), N_VGetArrayPointer(y), data->clamp_atol,
+    if (!read_near_zero_into(nonneg_clamp_mask(data), y, data->clamp_atol,
                              data->rhs_nonneg_scratch))
         return nullptr;
     return data->rhs_nonneg_scratch.data();
+}
+static double *clamp_state_near_zero(CvodeUserData *data, N_Vector y, const char *spare) {
+    return clamp_state_near_zero(data, N_VGetArrayPointer(y), spare);
 }
 
 // The retry's narrowed readings (issue #1661), taken before the ones above:
@@ -1966,16 +1972,20 @@ static double *clamp_state_near_zero(CvodeUserData *data, N_Vector y, const char
 // it read. False otherwise; the callback then reads as before, so the retry
 // still rescues every state it rescued.
 template <class ReadAt>
-static bool read_narrowed(CvodeUserData *data, N_Vector y, const char *spare, ReadAt &&read_at) {
+static bool read_narrowed(CvodeUserData *data, const double *y, const char *spare,
+                          ReadAt &&read_at) {
     if (data->clamp_rows_model != data->model) {
         data->clamp_rows =
             slots_read_by_row(data->model->jacobian_sparsity(), data->model->n_species());
         data->clamp_rows_model = data->model;
     }
-    return read_narrowed_into(nonneg_clamp_mask(data), data->clamp_rows, data->clamp_bad_rows,
-                              N_VGetArrayPointer(y), data->clamp_atol, data->rhs_nonneg_scratch,
-                              data->clamp_read_scratch, data->clamp_kept, spare,
-                              /*band_after_infinite=*/true, read_at);
+    return read_narrowed_into(nonneg_clamp_mask(data), data->clamp_rows, data->clamp_bad_rows, y,
+                              data->clamp_atol, data->rhs_nonneg_scratch, data->clamp_read_scratch,
+                              data->clamp_kept, spare, /*band_after_infinite=*/true, read_at);
+}
+template <class ReadAt>
+static bool read_narrowed(CvodeUserData *data, N_Vector y, const char *spare, ReadAt &&read_at) {
+    return read_narrowed(data, N_VGetArrayPointer(y), spare, std::forward<ReadAt>(read_at));
 }
 
 // The state the value RHS's last call at (t, y) read f at, where that was not y
@@ -3173,6 +3183,65 @@ static std::vector<Parameter> &sync_sens_params(CvodeUserData *data) {
     return params;
 }
 
+// The readings of the GH #135 retry of the interpreted right-hand side, for `f` holding it at
+// `y` with an entry that is not finite; `read_at` puts it at a state in `f`. True where one is
+// finite: it is in `f`, and the state it read in rhs_nonneg_scratch.
+template <class ReadAt>
+static bool read_f_on_clamped_states(CvodeUserData *data, const double *y, const double *f,
+                                     const char *spare, ReadAt &&read_at) {
+    if (read_narrowed(data, y, spare, read_at))
+        return true; // issue #1661
+    if (read_at(clamp_state_nonneg(data, y, spare)) == ClampReading::finite)
+        return true;
+    // Still non-finite: once more, with the slots the mask leaves alone that
+    // are below 0 by less than their atol read at 0 (issue #1340).
+    if (double *z = clamp_state_near_zero(data, y, spare))
+        read_at(z);
+    return !rhs_has_nonfinite(data, f);
+}
+
+// The same for the held engine, which reads the right-hand side between two calls of CVODE too
+// (issue #2059). There is no step to ask how far below 0 it started (spare_at_pole), so beside
+// an infinite entry no slot more than kClampNoiseAtols of its atol below 0 is read at 0.
+bool reread_below_zero(CvodeUserData &data, double t, const double *x, double *f) {
+    const auto n = static_cast<std::size_t>(data.model->n_species());
+    if (!rhs_has_nonfinite(&data, f))
+        return false;
+    const std::vector<double> as_it_stands(f, f + n);
+    std::vector<char> spare;
+    if (read_values(f, n) == ClampReading::infinite && data.clamp_atol.size() == n) {
+        spare.assign(n, 0);
+        for (std::size_t i = 0; i < n; ++i)
+            spare[i] = x[i] < -kClampNoiseAtols * data.clamp_atol[i] ? 1 : 0;
+    }
+    nonfinite_rows_of_f(f, n, data.clamp_bad_rows);
+    const auto read_at = [&](double *z) {
+        data.model->compute_derivs(t, z, f);
+        return read_values(f, n);
+    };
+    if (read_f_on_clamped_states(&data, x, f, spare.empty() ? nullptr : spare.data(), read_at))
+        return true;
+    std::copy(as_it_stands.begin(), as_it_stands.end(), f);
+    return false;
+}
+
+void derivs_as_stepped(CvodeUserData &data, double t, const double *x, double *f) {
+    data.model->compute_derivs(t, x, f);
+    reread_below_zero(data, t, x, f);
+}
+
+void flux_split_as_stepped(CvodeUserData &data, double t, const double *x, double *f,
+                           double *f_scale) {
+    const auto split_at = [&](const double *z) {
+        if (data.model->uses_rateof())
+            data.model->refresh_rateof_derivs(t, z);
+        data.model->compute_flux_split(t, z, nullptr, f, f_scale);
+    };
+    split_at(x);
+    if (reread_below_zero(data, t, x, f))
+        split_at(std::vector<double>(data.rhs_nonneg_scratch).data());
+}
+
 // The GH #135 retry of the interpreted right-hand side, for `ydot_ptr` holding f
 // at `y` with an entry that is not finite: f at the nonnegative-clamped state,
 // and where that is still not finite, with the slots the mask leaves alone that
@@ -3194,17 +3263,7 @@ static int retry_interpreted_rhs(CvodeUserData *data, sunrealtype t, N_Vector y,
         data, y, ydot_ptr, static_cast<std::size_t>(data->model->n_species()), read_at,
         [&](std::size_t i) { return std::isinf(ydot_ptr[i]); },
         [&](std::size_t i, const double *) { return ydot_ptr[i] < 0.0; });
-    if (read_narrowed(data, y, spare, read_at))
-        return 0; // issue #1661
-    data->model->compute_derivs(static_cast<double>(t), clamp_state_nonneg(data, y, spare),
-                                ydot_ptr);
-    // Still non-finite: once more, with the slots the mask leaves alone that
-    // are below 0 by less than their atol read at 0 (issue #1340).
-    if (rhs_has_nonfinite(data, ydot_ptr)) {
-        if (const double *z = clamp_state_near_zero(data, y, spare))
-            data->model->compute_derivs(static_cast<double>(t), z, ydot_ptr);
-    }
-    if (rhs_has_nonfinite(data, ydot_ptr)) {
+    if (!read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at)) {
         // Nothing left to clamp: keep the state as evidence in case the run
         // does not survive this (GH #336), then hand CVODE the recoverable
         // code it has always had.

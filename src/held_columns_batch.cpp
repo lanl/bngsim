@@ -472,9 +472,10 @@ void ColumnsBatch::read_flows_after() {
 
 void ColumnsBatch::land_flows_after() {
     f_after.assign(static_cast<std::size_t>(n), 0.0);
-    integ.flows(at.t, integ.state(), f_after.data());
     if (scheduled && stop->clocks != nullptr)
-        loop.land_clocks(*stop->clocks, at.t, f_after);
+        loop.read_landing_clocks(*stop->clocks, at.t, f_after);
+    else
+        integ.flows(at.t, integ.state(), f_after.data());
 }
 
 void ColumnsBatch::jump_over_flips() {

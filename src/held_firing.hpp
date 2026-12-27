@@ -27,13 +27,13 @@ namespace bngsim::held {
 
 // What the events of a held run keep from one instant to the next.
 struct EventRun {
-    EventRun(NetworkModel &m, const SolverSteps &steps, const HeldPlan &plan, std::uint64_t seed,
-             double t_start, double t_end, const Tolerances &tol, bool columns)
-        : model(m), solver(steps), tolerances(tol), triggers(model, plan, solver, t_start, columns),
-          roots(plan, model.n_events), sides(model),
-          unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
+    EventRun(CvodeUserData &data, const SolverSteps &steps, const HeldPlan &plan,
+             std::uint64_t seed, double t_start, double t_end, const Tolerances &tol, bool columns)
+        : model(data), solver(steps), tolerances(tol),
+          triggers(model, plan, solver, t_start, columns), roots(plan, model.n_events),
+          sides(model), unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
           repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
-          draw_binding(m, draws) {}
+          draw_binding(model.model, draws) {}
     EventRun(const EventRun &) = delete;
     EventRun &operator=(const EventRun &) = delete;
 

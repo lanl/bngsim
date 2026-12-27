@@ -4,6 +4,7 @@
 
 #include "held_comparisons.hpp"
 #include "held_crossing_sides.hpp"
+#include "held_screen.hpp"
 #include "held_slides.hpp"
 #include "held_surfaces.hpp"
 
@@ -599,12 +600,12 @@ namespace {
 // A state at rest on the surface of a switch, within the tolerances of the run (issue #1451).
 class RestOnSurface {
   public:
-    RestOnSurface(NetworkModel &model, const HeldRootRuntime *roots, std::vector<double> &branches,
-                  double rtol, double atol, const std::vector<double> &atol_v, double t,
-                  double t_prev, double t_end, const double *x)
-        : model_(model), roots_(roots), branches_(branches), rtol_(rtol), atol_(atol),
-          atol_v_(atol_v), t_(t), t_end_(t_end), horizon_(t_end - t_prev), x_(x),
-          n_(static_cast<std::size_t>(model.n_species())) {}
+    RestOnSurface(const HeldSolver &solver, const HeldRootRuntime *roots,
+                  std::vector<double> &branches, double t, double t_prev, double t_end,
+                  const double *x)
+        : data_(solver.data), model_(*solver.data.model), roots_(roots), branches_(branches),
+          rtol_(solver.rtol), atol_(solver.atol), atol_v_(solver.atol_v), t_(t), t_end_(t_end),
+          horizon_(t_end - t_prev), x_(x), n_(static_cast<std::size_t>(model_.n_species())) {}
 
     // Takes up the surface `r`. False where it is none a state can rest on, or its state has not
     // `arrived` there: come within the band of it after it was further off.
@@ -684,7 +685,7 @@ class RestOnSurface {
         if (roots_->sliding())
             roots_->slides->flows(t, x, f);
         else
-            model_.compute_derivs(t, x, f);
+            derivs_as_stepped(data_, t, x, f);
     }
 
     // The derivatives at `x` on the branches held, or with this surface's on the other side if
@@ -796,6 +797,7 @@ class RestOnSurface {
         return x;
     }
 
+    CvodeUserData &data_;
     NetworkModel &model_;
     const HeldRootRuntime *roots_;
     std::vector<double> &branches_;
@@ -821,16 +823,15 @@ class RestOnSurface {
 
 } // namespace
 
-void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
-                     std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
-                     double atol, const std::vector<double> &atol_v, double t, double t_prev,
-                     double t_end, const double *x, bool from_root) {
+void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
+                     std::vector<double> &branches, std::vector<char> &rest_arrived, double t,
+                     double t_prev, double t_end, const double *x, bool from_root) {
     if (roots == nullptr || roots->plan->roots.empty())
         return;
     const std::size_t nr = roots->plan->roots.size();
     if (rest_arrived.size() != nr)
         rest_arrived.assign(nr, 0);
-    RestOnSurface rest(model, roots, branches, rtol, atol, atol_v, t, t_prev, t_end, x);
+    RestOnSurface rest(solver, roots, branches, t, t_prev, t_end, x);
     for (std::size_t r = 0; r < nr; ++r)
         if (rest.take(r, rest_arrived[r], from_root) && !rest.a_flow_settles_it(from_root))
             rest.refuse_a_jump();

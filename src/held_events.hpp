@@ -20,9 +20,8 @@ namespace bngsim {
 // instant (held_firing.hpp).
 class CvodeSimulator::Impl::HeldEventRuntime {
   public:
-    HeldEventRuntime(Impl &impl, void *cvode_mem, SUNContext ctx, const HeldPlan &plan,
-                     const SolverOptions &opts, double t_start, double t_end, double rtol,
-                     double atol, const std::vector<double> &atol_v, bool with_columns);
+    HeldEventRuntime(Impl &impl, const HeldSolver &solver, const HeldPlan &plan,
+                     const SolverOptions &opts, double t_start, double t_end, bool with_columns);
 
     void attach_roots(HeldRootRuntime *roots);
     // The values the branch slots hold, which a run with columns records at each fire.

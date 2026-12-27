@@ -124,10 +124,10 @@ class Loop {
     // Puts each switch on a surface, at one of `hits` or parked there, on a side by G9.
     void settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
                 Changes &out);
-    // Where the flows `flows` at an instant `t` are not finite on the branches just set: moves each
-    // of `clocks` to where the plan has it (D7), where the run integrated it within one instant of
-    // there and not on it, and reads the flows again.
-    void land_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows);
+    // Reads the flows at an instant `t` into `flows`. Where they are not finite as they stand on
+    // the branches just set, it first moves each of `clocks` to where the plan has it (D7), where
+    // the run integrated it within one instant of there and not on it, and reads them again.
+    void read_landing_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows);
 
     // The end of a plan worked out again at `t`, for which there is no more to plan on the last
     // row.

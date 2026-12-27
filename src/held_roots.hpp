@@ -16,6 +16,7 @@
 namespace bngsim {
 
 class HeldComparisons;
+struct HeldSolver;
 namespace held {
 class CrossingSides;
 }
@@ -458,10 +459,9 @@ void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *r
 int held_branch_side(const HeldRoot &root, const std::vector<double> &branches);
 bool held_side_is_settled(int side, double speed_own, double speed_far, double speed_t, double band,
                           double horizon);
-void held_check_rest(NetworkModel &model, const HeldRootRuntime *roots,
-                     std::vector<double> &branches, std::vector<char> &rest_arrived, double rtol,
-                     double atol, const std::vector<double> &atol_v, double t, double t_prev,
-                     double t_end, const double *x, bool from_root);
+void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
+                     std::vector<double> &branches, std::vector<char> &rest_arrived, double t,
+                     double t_prev, double t_end, const double *x, bool from_root);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
 // "branch slot 1, branch slot 4": the switches a refusal names, which Python then names as written.
 std::string held_slots_text(const std::vector<int> &slots);
