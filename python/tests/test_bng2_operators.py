@@ -180,6 +180,9 @@ def test_a_switch_written_with_the_operators_is_seen(tmp_path):
     [
         # Two readings of a part without the operators.
         ("-a^b ~= z", "'-a^b' has two readings: to BNG2.pl it is (-a)^b, and to BNGsim -(a^b)"),
+        # BNG2.pl writes no run of signs; an edited file can have one.
+        ("+-a^b + !a", "'+-a^b' has two readings: to BNG2.pl it is (+-a)^b, and to BNGsim -(a^b)"),
+        ("!z + + -a^b", "to BNG2.pl it is (+ -a)^b, and to BNGsim -(a^b)"),
         ("!z*a^b^2", "'a^b^2' has two readings: to BNG2.pl it is (a^b)^2, and to BNGsim a^(b^2)"),
         ("!z||a&&z", "'!z||a&&...' has two readings: to BNG2.pl the '||' comes first"),
         # Not in BNG2.pl's grammar.
@@ -205,6 +208,8 @@ def test_what_has_no_one_reading_is_refused(tmp_path, text, said):
     ("text", "value"),
     [
         ("-a**b", -8.0),
+        ("+-a**b", -8.0),
+        ("+a^b*!z", 8.0),
         ("a**b^2", 64.0),
         ("(-a^b)~=z", None),
         ("-(a^b)~=z", 1.0),
@@ -360,6 +365,34 @@ def test_a_comparison_in_a_parameter_follows_set_param(tmp_path, data, method):
             session.set_param("k", k)
             session.initialize(seed=1)
             assert session.get_parameter("p") == p
+
+
+@pytest.mark.parametrize("method", NETWORK_FREE)
+def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
+    """Up to 2.9.5 BNG2.pl gives ``x && y`` the value of ``y``, 5 here, and bngsim
+    gives it 1. A run starts from BNG2.pl's number, and setting a parameter that
+    ``p`` does not read keeps it, before and after ``initialize``. Setting ``c``
+    does not change bngsim's value of ``p``, and RuleMonkey goes by that."""
+    text = (data / "engine.xml").read_text()
+    more = (
+        '<Parameter id="c" type="Constant" value="5" expr="5"/>\n'
+        '<Parameter id="p" type="ConstantExpression" value="5" expr="(k&gt;1)&amp;&amp;c"/>\n'
+        '<Parameter id="q" type="ConstantExpression" value="10" expr="2*p"/>'
+    )
+    first = '<Parameter id="_InitialConc1"'
+    (tmp_path / "m.xml").write_text(text.replace(first, f"{more}\n      {first}"))
+    shutil.copy(data / "ramp.tfun", tmp_path)
+    # `phi` is read by neither, `k` by `p` itself, and `c` by both through it.
+    after_c = {"nf": (1, 2), "rm": (5, 10)}[method]
+    for name, value, p, q in (("phi", 0.25, 5, 10), ("k", 0.5, 0, 0), ("c", 4.0, *after_c)):
+        for before in (True, False):
+            with getattr(bngsim, SESSIONS[method])(tmp_path / "m.xml") as session:
+                if before:
+                    session.set_param(name, value)
+                session.initialize(seed=1)
+                if not before:
+                    session.set_param(name, value)
+                assert (session.get_parameter("p"), session.get_parameter("q")) == (p, q)
 
 
 @pytest.mark.parametrize("method", NETWORK_FREE)

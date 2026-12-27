@@ -42,6 +42,7 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bngsim::paramxml {
@@ -124,6 +125,7 @@ struct XmlParam {
     std::string name;
     std::string expr;
     double xml_value = 0.0;
+    bool has_value = false; // whether the XML's value= is a number
 };
 
 class XmlParamTable {
@@ -170,13 +172,13 @@ class XmlParamTable {
                 // BNG2.pl writes `k>1` as `k&gt;1`.
                 p.expr = tfunpath::detail::xml_unescape(*e).value_or(*e);
             }
-            // With an `expr=`, `value=` only seeds the slot the expression is
-            // re-evaluated into. Without one it IS the value, and gets baked into
+            // With an `expr=`, `value=` is the value until an override reaches the
+            // expression. Without one it is always the value, and gets baked into
             // the override XML the engine reads, so an unreadable one used to
             // become a 0.0 the file never said (issue #580): refuse it instead.
             auto v = extract_xml_attr(trimmed, "value");
-            const bool have_value = v && parse_xml_number(*v, p.xml_value);
-            if (!have_value && p.expr.empty()) {
+            p.has_value = v && parse_xml_number(*v, p.xml_value);
+            if (!p.has_value && p.expr.empty()) {
                 throw std::runtime_error(
                     "XmlParamTable: parameter '" + p.name + "' has no expr= and " +
                     (v ? "its value= ('" + *v + "') is not a number" : "no value=") +
@@ -241,14 +243,44 @@ inline std::set<std::string> xml_parameter_names(const std::string &xml_path) {
     return names;
 }
 
-// Re-evaluate every parameter through ExprTk with `overrides` applied.
+// Whether `expr` has a name that `is_named` takes.
+template <typename IsNamed> bool reads_a_name(const std::string &expr, const IsNamed &is_named) {
+    const auto word = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_';
+    };
+    for (std::size_t i = 0; i < expr.size();) {
+        if (!word(expr[i])) {
+            ++i;
+            continue;
+        }
+        const std::size_t begin = i;
+        while (i < expr.size() && word(expr[i])) {
+            ++i;
+        }
+        // A word that starts with a digit is a number, or part of one: `1e5`.
+        if ((expr[begin] < '0' || expr[begin] > '9') && is_named(expr.substr(begin, i - begin))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The value of every parameter in the table with `overrides` applied, by name.
 //
-// Returns name→value for every parameter in the table (overrides included).
+// A parameter is re-evaluated through ExprTk where its expression reads an
+// overridden one, itself or through others. Any other keeps the XML's `value=`,
+// which is what the engine runs on with no override. Its expression need not
+// give that number back: BNG2.pl counts a zero written `0.0` as true, and up to
+// 2.9.5 makes `x && y` the value of `y`, so re-evaluating it would move a
+// parameter that reads nothing the caller set. (RuleMonkey has a rule of its
+// own: `value=` stays while the expression's value does.)
+//
 // Evaluation walks the table in declaration order — BNG2.pl emits parameters
 // such that every reference is to a previously-declared name, so a single
 // pass produces a fixed point.
 //
-// Throws std::runtime_error if any parameter expression fails to compile or
+// Throws std::runtime_error if an expression to re-evaluate fails to compile or
 // evaluate; that is intentionally loud because silently leaving downstream
 // parameters at stale values is exactly the bug this closes.
 inline std::unordered_map<std::string, double>
@@ -275,11 +307,17 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
     }
 
     std::vector<int> compiled(table.params.size(), -1);
+    std::unordered_set<std::string> moved; // the parameters no longer at value=
     for (size_t i = 0; i < table.params.size(); ++i) {
         const auto &p = table.params[i];
-        if (p.expr.empty()) {
+        const auto has_moved = [&](const std::string &name) {
+            return overrides.count(name) != 0 || moved.count(name) != 0;
+        };
+        if (p.expr.empty() || overrides.count(p.name) != 0 ||
+            (p.has_value && !reads_a_name(p.expr, has_moved))) {
             continue;
         }
+        moved.insert(p.name);
         try {
             compiled[i] = evaluator.compile(bng2::respell(p.expr, bng2::NotAs::kEqualsZero));
         } catch (const std::exception &e) {

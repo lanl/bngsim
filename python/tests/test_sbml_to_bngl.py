@@ -318,6 +318,35 @@ def test_normalize_bngl_expr():
     assert out.startswith("if(time()>0, ") and "*x^2, 0)" in out
 
 
+def test_not_is_written_as_a_comparison_with_zero():
+    """BNG2.pl has no ``not(x)``. Its own ``!(x)`` goes into the .net as it is, and
+    ``run_network`` refuses it there."""
+    assert _normalize_bngl_expr("2*not(z)^b") == "2*((z)==0)^b"
+    assert _normalize_bngl_expr("not (not(a>b))") == "((((a>b)==0))==0)"
+    assert _normalize_bngl_expr("not(a and log(b))") == "((a && ln(b))==0)"
+    assert _normalize_bngl_expr("knot(a)*not_b") == "knot(a)*not_b"
+
+
+@pytest.mark.skipif(_BNG2 is None or not _HAS_PERL, reason="BNG2.pl / perl not available")
+def test_bng2_reads_a_written_not(tmp_path):
+    """A .net's ``!`` and ``~`` are loaded as ``not(x)``; BNG2.pl builds the same
+    network from the .bngl written of it."""
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n  1 k 0.5\n  2 z 0\n  3 p 3*(!z)\nend parameters\n"
+        "begin functions\n  1 f() (p*(!(T>5)))+((~z)**2)\nend functions\n"
+        "begin species\n  1 A() 4\n  2 B() 0\nend species\n"
+        "begin reactions\n  1 1 2 f\n  2 2 1 k\nend reactions\n"
+        "begin groups\n  1 T 1\nend groups\n"
+    )
+    src = bngsim.Model.from_net(net)
+    text = write_bngl(src, model_name="m")
+    assert "not(" not in text
+    delta, n_species = roundtrip_rhs_delta(src, text, stem="m", bng2=_BNG2)
+    assert n_species == src.n_species
+    assert delta <= 1e-9
+
+
 def test_bng_stat_factor_accounts_for_preserved_reactants():
     """BNG's symmetry divisor is ∏ⱼ pⱼ!·(mⱼ−pⱼ)!, not ∏mⱼ!: identical reactants
     the reaction preserves vs consumes are distinguishable. Cross-checked against

@@ -372,9 +372,8 @@ class Respeller {
             return;
         }
         const std::size_t begin = operands.front().first;
-        const bool minus = s_[begin] == '-';
         if (chain.starred) {
-            if (minus || s_[begin] == '+') {
+            if (s_[begin] == '-' || s_[begin] == '+') {
                 opens_[begin] += '(';
                 closes_[operands.front().second] += ')';
             }
@@ -384,6 +383,12 @@ class Respeller {
             }
             return;
         }
+        // The base's minus, which a `+` may stand before: `+-a`.
+        std::size_t sign = begin;
+        while (s_[sign] == '+' || is_space(s_[sign])) {
+            ++sign;
+        }
+        const bool minus = s_[sign] == '-';
         if (powers == 1 && !minus) {
             return;
         }
@@ -400,7 +405,7 @@ class Respeller {
         for (std::size_t k = powers; k-- > 1;) {
             engine = "(" + text(k) + "^" + engine + ")";
         }
-        engine = (minus ? base.substr(1) : base) + "^" + engine;
+        engine = (minus ? base.substr(sign + 1 - begin) : base) + "^" + engine;
         if (minus) {
             engine = "-(" + engine + ")";
         }

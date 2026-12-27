@@ -278,9 +278,23 @@ uses `!` or `~`, is refused by name. Rename the symbol.
 Watch for a zero that is not written `0`, such as `0.0`, `0e0` or `-0`. BNG2.pl,
 a Perl program, counts it as true, so it computes `!x` as 0 for a parameter
 written `x 0.0`, and that number is the `value=` in the XML. BNGsim computes 1.
-The same goes for `x && y`, `x || y` and `if(x, a, b)`. A network-free run starts
-from the XML's `value=`, so it has BNG2.pl's number until a `set_param`
-recomputes the parameters. Write the zero as `0`.
+The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`.
+
+BNG2.pl 2.9.5 and earlier also give `x && y` the value of `y`, not 1, when `x`
+is true. In 2.9.6, as in BNGsim, it is 1.
+
+A network-free run starts from the XML's `value=`, so a parameter written either
+way has BNG2.pl's number there. What a `set_param` then does to it depends on the
+session:
+
+- `NfsimSession` keeps the number until you set a parameter that the expression
+  reads, directly or through others. Then it has BNGsim's.
+- `RuleMonkeySession` keeps the number for as long as BNGsim's value of the
+  expression stays the same. With `c 5`, BNG2.pl 2.9.5 writes 5 for
+  `(a>1) && c`. BNGsim's value is 1 whatever `c` is, so setting `c` to 4 leaves
+  the parameter at 5.
+
+To avoid both, write `if(a>1, c, 0)`, which every version reads the same way.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML

@@ -98,6 +98,10 @@ def _sanitize(name: str, used: set[str], *, fallback: str) -> str:
     return out
 
 
+# The engine's logical not, which is also what a .net's `!x` and `~x` are loaded as.
+_NOT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])not\s*\(")
+
+
 def _normalize_bngl_expr(expr: str) -> str:
     """ExprTk function body → BNGL-parseable infix (pure string transforms).
 
@@ -111,6 +115,9 @@ def _normalize_bngl_expr(expr: str) -> str:
     whether left bare *or* declared as a parameter; the engine takes both forms.
     Each is folded to its numeric literal, bare or called (issue #1741: the
     call's ``()`` was left behind the number, and ``_e`` was not folded).
+    BNG has no ``not(x)`` and reads the name as a parameter's. It becomes
+    ``((x)==0)``, not BNG's own ``!(x)``, which BNG copies into the ``.net`` and
+    its ``run_network`` then refuses.
     ``if(…)``, ``time()``, ``^`` and ``log10`` are
     accepted verbatim. Word-boundary anchored so ``ligand``/``factor``/``nand`` are
     untouched.
@@ -119,6 +126,7 @@ def _normalize_bngl_expr(expr: str) -> str:
     expr = _E_TOKEN.sub(repr(math.e), expr)
     out = re.sub(r"(?<![A-Za-z0-9_])and(?![A-Za-z0-9_])", "&&", expr)
     out = re.sub(r"(?<![A-Za-z0-9_])or(?![A-Za-z0-9_])", "||", out)
+    out = _rewrite_unary_call(out, _NOT_TOKEN, lambda a: f"(({a})==0)")
     out = _rewrite_unary_call(out, _LOG2_TOKEN, lambda a: f"(ln({a}) / ln(2))")
     out = _rewrite_unary_call(out, _LOG1P_TOKEN, lambda a: f"ln(1 + ({a}))")
     out = re.sub(r"(?<![A-Za-z0-9_])log10\s*\(", "__LOG10__(", out)
