@@ -1,0 +1,35 @@
+# Derived parameters written with the operators BNG2.pl accepts, copies into
+# the XML as they are, and ExprTk refuses or misreads: ** ! ~ and ~=.
+# RuleMonkey 3.14.3 kept the values they were loaded with when k was changed
+# and said nothing. At k = 3 BNG2.pl gives sq 9, nt 0, ne 5, n 1, chain 90 and
+# mr 0.12429472. Model.from_net refuses the .net BNG2.pl writes, for the same
+# operators, so there is none here.
+#
+# Written with BioNetGen 2.9.6.
+begin model
+begin parameters
+  k     1
+  sq    k**2
+  nt    3*(!(k > 1))
+  ne    if(k ~= 1, 5, 7)
+  n     ~(k == 1)
+  chain 10*sq
+  mr    mratio(2.5, 0.3, 20*k)
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 5*k**2
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  R_birth: 0 -> A() chain
+end reaction rules
+end model
+writeXML()

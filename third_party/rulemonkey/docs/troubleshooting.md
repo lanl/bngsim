@@ -152,6 +152,34 @@ resolve.  Most common causes:
   `min` / `max`, `pow`, …) are provided by ExprTk; user-defined global
   functions need a matching `<Function>` block in the XML.
 
+### `… reads time(), but RuleMonkey fixes this value when it loads the model, as if time() were 0`
+
+A value that RuleMonkey works out once, when it loads the model, calls
+`time()`. Such values are a parameter's `value` or `expr`, a seed species'
+amount, an energy pattern's energy, and the rate constants of an
+elementary, Michaelis-Menten or Arrhenius rate law:
+
+```
+parameter 'k' (1e-4*time()) reads time(), but RuleMonkey fixes this value when it loads the model, as if time() were 0: to make a rate change with time, write it as a function, such as f() = k*(1+time())
+XML: rule 'RR1' (R1): rate constant (1e-4*(1+time())) reads time(), but RuleMonkey fixes this value when it loads the model, …
+```
+
+RM has no clock when it loads the model, so it used to read `time()` as 0
+there and keep that number for the whole run, without a word: a parameter
+`1e-4*time()` was 0, so its rule never fired (issue #204). BNG2.pl refuses
+`time()` in a parameter and written into a rate law, so the XML was most
+likely written or edited by something else. To make a rate change with time, write it as a
+function and use the function as the rate law, as BNG2.pl requires:
+
+```
+begin functions
+  f() = k*(1+time())
+end functions
+begin reaction rules
+  R1: A(b) + B(a) -> A(b!1).B(a!1) f()
+end reaction rules
+```
+
 ### `XML: rule '…': <StateChange site="…"> names no component of the rule's reactant patterns`
 
 An operation in a rule's `<ListOfOperations>` names an id that no pattern
@@ -192,6 +220,26 @@ Two forms do come from BNG2.pl 2.9.5, and their messages say so:
   on such XML too. List the component on the reactant as well:
   `A%1(x,y) + B(a) -> A%1(x,y!1).B(a!1)`.
 
+### `XML: …: molecule '…' is of type '…', which the model does not declare`
+
+A molecule of a seed species or of a pattern (of an observable, a rule's
+reactant, product or constraint pattern, or an energy pattern) is of a
+molecule type that the XML's `<ListOfMoleculeTypes>` does not declare:
+
+```
+XML: species 'S1' (A(b)): molecule 'S1_M1' is of type 'Zed', which the model does not declare
+XML: observable 'O1' (AB): molecule 'O1_P1_M1' is of type 'Zed', which the model does not declare
+```
+
+BNG2.pl refuses a model that uses a molecule type it does not declare, and
+where a model has no `molecule types` block, BNG2.pl declares every type it
+uses, so the XML it writes always declares every type. The message names
+the species, observable, rule or energy pattern, and the molecule's id, so
+you can find it in the XML. It comes from XML written or edited by
+something other than BNG2; regenerate the XML with `writeXML()`. For a seed
+species, RM used to load such a model and then crash when the run started
+(issue #205).
+
 ### `XML: …: <Bond id="…" site2="…"> names no component of its pattern` (or `of its species`, or `bonds a component to itself`)
 
 A `<Bond>` of a pattern (of an observable, a rule's reactant, product or
@@ -231,6 +279,40 @@ exits on this XML too. To run the model here, give the molecule one
 component per bond, `A(b1,b2)` or `A(b,b)`, so that each bond has its own
 site.
 
+### `XML: species '…': molecule '…' has a component '…', which molecule type '…' does not declare` (or `gives component '…' the state '…'`)
+
+A molecule of a seed species names a component that its molecule type does
+not declare, names a component more times than the type declares it, or
+gives a component a state that the type does not declare for it:
+
+```
+XML: species 'S2' (A(b!1,s~0).B(a!1)): molecule 'S2_M1' has a component 'q', which molecule type 'A' does not declare
+XML: species 'S2' (A(b!1,s~0).B(a!1)): molecule 'S2_M2' has 2 components named 'a', but molecule type 'B' declares 1
+XML: species 'S2' (A(b!1,s~0).B(a!1)): molecule 'S2_M1' gives component 's' the state '9', but molecule type 'A' declares only s~0~1
+XML: species 'S2' (A(b!1,s~0).B(a!1)): molecule 'S2_M2' gives component 'a' the state '1', but molecule type 'B' declares no states for it
+```
+
+BNG2.pl writes no such species, so the XML was written or edited by
+something else; regenerate it with `writeXML()`, or correct the species in
+the XML against the `<MoleculeType>` the message names. RM used to load
+such a model without a word and make the molecule with that component in
+its first declared state, so the run started from initial conditions other
+than the ones the XML gives (issue #209).
+
+### `XML: observable '…': unknown quantity relation '…'`
+
+A pattern of a Species observable carries a `relation` other than the five
+BNG2.pl writes to XML: `==` (BNGL's `=` or `==`), `<`, `<=`, `>` and `>=`.
+
+```
+XML: observable 'O3' (eq0): unknown quantity relation '!='
+```
+
+BNG2.pl writes no other relation (its BNGL parser rejects `R()!=1`), so the
+XML was written or edited by something else; regenerate it with
+`writeXML()`. RM used to load such a pattern and count no species on it
+(issue #218).
+
 ### `rule '…': makes a bond on A(b), which is bound already, at t=…`
 
 The same limit, met during a run. A rule's reactant does not write the
@@ -257,6 +339,19 @@ the ExprTk evaluator.  Common causes:
 - A genuine syntax error in the BNGL expression.
 
 The ExprTk parser message after the `—` pinpoints the offending token.
+
+### "… is not part of a BNGL expression" or "… is more than one statement to ExprTk"
+
+The expression uses something from ExprTk's own language that BNGL does not
+have, such as an assignment (`k := 5`), a `;`, a `var` declaration or two
+expressions with no operator between them.  BNG2.pl refuses nearly all of
+these, so they usually come from hand-edited XML.
+
+The exception is `~`.  BNG2.pl accepts `~(x)` as logical NOT and writes it
+into the XML as it stands, but in a function its own simulators and NFsim
+refuse the model, and so does RuleMonkey.  Write `if(x, 0, 1)` there.  In a
+derived parameter `~(x)` works (see `model_semantics.md` § "Parameter
+overrides").
 
 ### Differs from NFsim by a small but reproducible amount
 
@@ -345,7 +440,7 @@ engine-side rule.
 
 ### `set_param` had no effect on my run
 
-Three things to verify:
+Four things to verify:
 
 1. **Did you call it before `run()` / `initialize()`?**  Mutators
    throw if a session is active — call `destroy_session()` first.
@@ -360,6 +455,11 @@ Three things to verify:
    dose scan looped over `set_param` ran the same dose at every point
    with no error.  Fixed in 3.7.0 (issue #23): the cascade now follows
    the `expr=` derivations.  Upgrade rather than working around it.
+
+4. **Is a parameter in between written with `**`, `!`, `~` or `~=`?**  Up
+   to 3.14.3 such a parameter kept its loaded value, with no error.  The
+   cascade now reads those operators as BNG2 does, and refuses an override
+   that reaches an expression it cannot evaluate.
 
 `set_param` cascades through derived parameter expressions, iterated to
 fixed point (see `model_semantics.md` § "Parameter overrides"), so
@@ -408,6 +508,26 @@ between save and load (e.g. resuming a checkpoint with new
 V1 state files do not embed a schema fingerprint, so loading them
 risked the silent-corruption mode above.  3.1.1 refuses V1 files
 explicitly.  Re-save with the current build to get a V2 file.
+
+### `State file '…': the file ends before …` (or `… is N, outside [lo, hi]`, `… whose bond partner is …`, …)
+
+RuleMonkey checks the whole state file before it takes any of it.  A
+file that ends early, holds text where a number belongs, or describes a
+pool that cannot exist is refused with the file's path and the first
+thing wrong.  "Cannot exist" means, for example, an id outside its
+table, a bond only one side records, a component claimed by two
+molecules, or a complex whose molecules its bonds do not connect.  The
+run does not start, and the simulator holds no session until the next
+`initialize` or a load that succeeds.  Before issue #224 such a file
+could fail with a bare `vector` error, crash, or hang.
+
+Fix: the file was cut short (a full disk, an interrupted copy) or
+edited by hand.  Load an earlier checkpoint, or re-save from the run
+that wrote it.  A file written by `save_state` loads with the XML it
+was saved from, whatever the host's locale.  It does not move between
+C++ standard libraries: libc++ (macOS) and libstdc++ (Linux) write the
+random-number generator's state differently, and the other one refuses
+it.
 
 ## Output
 

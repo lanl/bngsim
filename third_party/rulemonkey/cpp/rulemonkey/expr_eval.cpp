@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace rulemonkey::expr {
 
@@ -482,6 +484,213 @@ std::string rename_call_args(const std::string& expr,
     i = close + 1;
   }
   return out;
+}
+
+namespace {
+
+// Reads a text by the grammar of BNG2's expressions and writes it back with
+// the operators respelled (see respell_bng2_operators).  Everything else,
+// white space included, is copied.
+class Bng2Respeller {
+public:
+  explicit Bng2Respeller(std::string text) : s_(std::move(text)) {}
+
+  // Throws std::runtime_error where the text leaves the grammar.
+  std::string run() {
+    std::string out = sequence();
+    if (i_ != s_.size())
+      fail();
+    return out;
+  }
+
+  // Whether anything had to be respelled.
+  bool respelled() const { return respelled_; }
+  // Whether what run() threw on is a number such as `1D3`.
+  bool stopped_at_number() const { return stopped_at_number_; }
+
+private:
+  [[noreturn]] void fail() const {
+    if (i_ >= s_.size())
+      throw std::runtime_error("the expression ends too soon");
+    throw std::runtime_error("unexpected '" + s_.substr(i_, 1) + "' at character " +
+                             std::to_string(i_ + 1));
+  }
+
+  std::string spaces() {
+    size_t const start = i_;
+    while (i_ < s_.size() && is_space(s_[i_]))
+      ++i_;
+    return s_.substr(start, i_ - start);
+  }
+
+  // The binary operator at the cursor, or "" when none is there.  BNG2 writes
+  // `&&` and `||` into XML as `and` and `or`.
+  std::string binary_operator() const {
+    for (std::string_view const op :
+         {"**", "~=", "!=", "==", ">=", "<=", "&&", "||", "^", "*", "/", "+", "-", "<", ">"})
+      if (s_.compare(i_, op.size(), op) == 0)
+        return std::string(op);
+    for (std::string_view const word : {"and", "or"})
+      if (skip_name(s_, i_) - i_ == word.size() && s_.compare(i_, word.size(), word) == 0)
+        return std::string(word);
+    return "";
+  }
+
+  // Operands and the operators between them, up to the end of the text or to
+  // a `)` or `,` of the caller's.
+  std::string sequence() {
+    std::string out;
+    for (;;) {
+      out += spaces();
+      out += power_chain();
+      out += spaces();
+      std::string const op = binary_operator();
+      if (op.empty())
+        return out;
+      i_ += op.size();
+      out += op == "~=" ? "!=" : op;
+      respelled_ = respelled_ || op == "~=";
+    }
+  }
+
+  // An operand and the powers it is raised to.
+  std::string power_chain() {
+    bool const signed_base = s_[i_] == '-' || s_[i_] == '+';
+    // Only `**` and a negative number as the base mark a chain as BNG2's.
+    bool bng2_chain = s_[i_] == '-' && i_ + 1 < s_.size() && starts_number(s_, i_ + 1);
+    std::vector<std::string> operands{operand()};
+    for (;;) {
+      size_t const end = i_;
+      spaces();
+      std::string const op = binary_operator();
+      if (op != "^" && op != "**") {
+        i_ = end;
+        break;
+      }
+      i_ += op.size();
+      spaces();
+      bng2_chain = bng2_chain || op == "**";
+      operands.push_back(operand());
+    }
+    std::string out = operands.front();
+    if (operands.size() == 1)
+      return out;
+    respelled_ = respelled_ || bng2_chain;
+    if (bng2_chain && signed_base)
+      out = "(" + out + ")";
+    for (size_t k = 1; k < operands.size(); ++k) {
+      if (bng2_chain && k > 1) {
+        out.insert(0, 1, '(');
+        out += ')';
+      }
+      out += '^';
+      out += operands[k];
+    }
+    return out;
+  }
+
+  // A number, a name, a call or an expression in parentheses, with any unary
+  // operator before it.
+  std::string operand() {
+    char const c = s_[i_]; // '\0' at the end of the text
+    if (c == '-' || c == '+') {
+      ++i_;
+      std::string const gap = spaces();
+      return c + gap + operand();
+    }
+    if (c == '!' || c == '~') {
+      ++i_;
+      spaces();
+      respelled_ = true;
+      // `if` tests for exactly 0, as BNG2's `!` does.
+      return "if(" + operand() + ",0,1)";
+    }
+    size_t const start = i_;
+    if (starts_number(s_, i_)) {
+      i_ = skip_number(s_, i_);
+      refuse_exponent_marker(start);
+      return s_.substr(start, i_ - start);
+    }
+    if (is_name_start(c)) {
+      i_ = skip_name(s_, i_);
+      size_t const open = open_paren_at(s_, i_);
+      if (open == std::string::npos)
+        return s_.substr(start, i_ - start);
+      i_ = open;
+      std::string const callee = s_.substr(start, open - start);
+      return callee + in_parentheses(/*is_call=*/true);
+    }
+    if (c == '(')
+      return in_parentheses(/*is_call=*/false);
+    fail();
+  }
+
+  // BNG2 takes D, F and G for the exponent marker too, and ExprTk does not.
+  void refuse_exponent_marker(size_t start) {
+    if (i_ >= s_.size() || std::string_view("dDfFgG").find(s_[i_]) == std::string_view::npos)
+      return;
+    size_t const digits = i_ + 1 < s_.size() && (s_[i_ + 1] == '+' || s_[i_ + 1] == '-') ? 2 : 1;
+    if (i_ + digits >= s_.size() || !is_digit(s_[i_ + digits]))
+      return;
+    stopped_at_number_ = true;
+    throw std::runtime_error("the exponent of the number '" +
+                             s_.substr(start, skip_name(s_, i_ + digits) - start) +
+                             "' is not marked by e or E");
+  }
+
+  // `(` to the `)` that closes it: one sequence, or a call's, any number.
+  std::string in_parentheses(bool is_call) {
+    ++i_;
+    std::string out = "(";
+    size_t const start = i_;
+    std::string const gap = spaces();
+    if (is_call && s_[i_] == ')') {
+      ++i_;
+      return out + gap + ")";
+    }
+    i_ = start;
+    for (;;) {
+      out += sequence();
+      char const end = s_[i_];
+      if (end != ')' && (end != ',' || !is_call))
+        fail();
+      ++i_;
+      out += end;
+      if (end == ')')
+        return out;
+    }
+  }
+
+  std::string s_;
+  size_t i_ = 0;
+  bool respelled_ = false;
+  bool stopped_at_number_ = false;
+};
+
+// Whether `expr` holds an operator ExprTk has no reading of, or a wrong one.
+bool has_bng2_operator(const std::string& expr) {
+  for (size_t i = 0; i < expr.size(); ++i) {
+    char const next = i + 1 < expr.size() ? expr[i + 1] : '\0';
+    if (expr[i] == '~' || (expr[i] == '!' && next != '=') || (expr[i] == '*' && next == '*'))
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+std::string respell_bng2_operators(const std::string& expr) {
+  Bng2Respeller respeller(expr);
+  try {
+    std::string const out = respeller.run();
+    return respeller.respelled() ? out : expr;
+  } catch (const std::runtime_error&) {
+    // Not BNG2's grammar.  With nothing of BNG2's in it to misread, the text
+    // is ExprTk's to take or refuse, as a hand-written `2k` or `a%b` is.
+    if (respeller.stopped_at_number() || has_bng2_operator(expr))
+      throw;
+    return expr;
+  }
 }
 
 } // namespace rulemonkey::expr

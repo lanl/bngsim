@@ -1,0 +1,94 @@
+# Shapes RuleMonkey 3.14.3 ran otherwise than BNG2.pl's network, with no error,
+# and RuleMonkey 3.15.0 runs as it does. Each has molecule types of its own. At
+# t = 10, network / 3.14.3 (mean of 400 seeds):
+#
+#   Afree    333.3 / 501.4   two different patterns of one type bind on one site
+#   NoR     2595.0 /   0     a Species observable whose relation 0 satisfies
+#   AnyR     100   /   0     a relation on a Molecules observable: BNG2 ignores it
+#   ZfromR     5.2 /   0     a rate that reads NoR
+#   D11      200   /   0     a rule makes a molecule with a component repeated
+#   Pchoice   50   /   0     unchanged reactant bonded past a choice of sites
+#   Edot     158.4 /   0     a dot pattern, changed four bonds away
+#   Pdot      22.8 /   0     a rate that reads Edot
+#   H1       317.1 /   1     a local rate beside one 1e17 times larger
+#   Xleft    111.6 /  65.0   a deleted molecule's slot refilled in the same event
+#   Wmade    129.5 / 196.7   the rule that shares X with it
+#
+# Written with BioNetGen 2.9.6.
+begin model
+begin parameters
+  k     1e-4
+  kp    0.02
+  kd    0.05
+  kf    0.1
+  kr    0.2
+  kbig  1e16
+  ks    0.1
+  kdie  0.01
+  kmake 0.05
+end parameters
+begin molecule types
+  A(a,b~P~U)
+  L(r)
+  R(l)
+  Z()
+  D(x~0~1,x~0~1)
+  Ec(b)
+  Fc(a,c,c)
+  Gc(b,s~0~1)
+  Pc()
+  E(d,s~0~1)
+  S(a,c)
+  T(c,c2)
+  U(c,b)
+  Pe()
+  H(s~u~p,t~0~1)
+  X()
+  Y(s~0~1)
+  W()
+end molecule types
+begin seed species
+  A(a,b~P)                                                 1000
+  L(r!1).R(l!1)                                            100
+  L(r)                                                     100
+  Ec(b!1).Fc(a!1,c!2,c!3).Gc(b!2,s~0).Gc(b!3,s~1)          100
+  E(d!1,s~1).S(a!1,c!2).T(c!2,c2!3).U(c!3,b!4).E(d!4,s~1)  500
+  H(s~p,t~0)                                               1
+  H(s~u,t~0)                                               500
+  X()                                                      500
+  $Y(s~0)                                                  10
+end seed species
+begin observables
+  Molecules Afree   A(a)
+  Species   NoR     R()<1
+  Molecules AnyR    {MatchOnce}R()<1
+  Molecules ZfromR  Z()
+  Molecules D11     D(x~1,x~1)
+  Molecules Pchoice Pc()
+  Species   Edot    E(s~1).E(s~0)
+  Molecules Pdot    Pe()
+  Molecules Hp      H(s~p)
+  Molecules H1      H(t~1)
+  Molecules Xleft   X()
+  Molecules Wmade   W()
+end observables
+begin functions
+  fz()  = kp*NoR/100
+  fe()  = kp*Edot
+  fh(x) = kbig*Hp(x) + ks
+end functions
+begin reaction rules
+  R_same:   A(a,b~P) + A(a) -> A(a!1,b~P).A(a!1)  k
+  R_unbind: L(r!1).R(l!1) -> L(r) + R(l)  kd
+  R_zero:   0 -> Z()  fz()
+  R_repeat: 0 -> D(x~1,x~1)  10
+  R_choice: Ec(b!1).Fc(a!1,c!2).Gc(b!2,s~1) -> Ec(b!1).Fc(a!1,c!2).Gc(b!2,s~1) + Pc()  kd
+  R_flip:   U(b!1).E(d!1,s~1) <-> U(b!1).E(d!1,s~0)  kf, kr
+  R_dot:    0 -> Pe()  fe()
+  R_local:  %x::H(t~0) -> H(t~1)  fh(x)
+  R_die:    X() + Y(s~0) -> Y(s~1)  kdie DeleteMolecules
+  R_make:   X() -> W()  kmake
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

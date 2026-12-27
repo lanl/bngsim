@@ -1,5 +1,5 @@
-# Rules beside those of rm_dot_context_reactant.bngl that method="rm" runs as
-# BNG2.pl's network does (bngsim issue #2290).
+# Rules beside those of rm_dot_context_reactant.bngl that method="rm" ran as
+# BNG2.pl's network does when it was refused those.
 #
 # Bonded and One: X0 substrates and E0 catalyst complexes F.G.F.G at k per
 # substrate and complex, 2426.1 substrates left at t = 2000. Changed and Uni

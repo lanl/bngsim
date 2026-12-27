@@ -1,7 +1,7 @@
 # Three reactants, one of them a pattern in pieces (bngsim issue #2290).
-# RuleMonkey 3.14.1 refuses such a rule when it reads the XML, whether the rule
-# changes the pattern (R_three_changed) or not (R_three), so bngsim's own check
-# stops at two reactants. No network is needed: the test reads the refusal.
+# RuleMonkey refuses such a rule when it reads the XML, whether the rule changes
+# the pattern (R_three_changed) or not (R_three). No network is needed: the test
+# reads the refusal.
 begin model
 begin parameters
   k3  1e-9

@@ -372,8 +372,8 @@ std::vector<UnsupportedFeature> scan_unsupported(const XmlNode& model_node);
 //
 // Throws std::runtime_error if `ev.compile()` rejects `s` (genuine
 // syntax error / unknown identifier).  load_model refuses a parameter
-// value that does; the set_param cascade, which reads `expr`, wraps the
-// call in try/catch.
+// value that does, and the set_param cascade an override that reaches one
+// (Impl::cascade_overrides).
 int compile_cached(const std::string& s, bngsim::ExprTkEvaluator& ev,
                    std::unordered_map<std::string, int>& id_cache) {
   auto it = id_cache.find(s);
@@ -389,6 +389,37 @@ double resolve_cached(const std::string& s, bngsim::ExprTkEvaluator& ev,
   if (s.empty())
     return 0.0;
   return ev.evaluate(compile_cached(s, ev, id_cache));
+}
+
+// Whether `value`, a value the loader resolves, reads the clock (issue #204).
+// The loader resolves a parameter's value, a seed amount, an energy pattern's
+// energy and an Ele, MM or Arrhenius rate constant once, in an evaluator with
+// no clock, where time() reads 0; the set_param cascade resolves them, and a
+// parameter's `expr`, the same way.  So a value that read time() ran as its
+// value at t = 0 for the whole run, without a word.  BNG2.pl refuses time()
+// in a parameter and written into a rate law: a rate that changes with time
+// is a function, which BNG2 writes as a Function rate law and the run
+// evaluates on the clock.  The loader refuses such a value with
+// clock_read_error.
+//
+// The load evaluator does not register `t`, so a bare `t` is the clock only
+// in a rate law, never here.  A bare `time` is ExprTk's zero-argument
+// built-in unless a parameter takes the name (expr::reads_clock).
+bool reads_load_clock(const std::string& value, const Model& model) {
+  bool const bare_time_is_clock = model.parameters.count("time") == 0;
+  return expr::reads_clock(value, /*bare_t_is_clock=*/false, bare_time_is_clock);
+}
+
+// The refusal of `value`, which the XML gives `subject`, for reading the
+// clock (reads_load_clock).
+std::runtime_error clock_read_error(const std::string& subject, const std::string& value) {
+  std::string msg = subject;
+  msg += " (";
+  msg += value;
+  msg += ") reads time(), but RuleMonkey fixes this value when it loads the model, as if time() "
+         "were 0: to make a rate change with time, write it as a function, such as "
+         "f() = k*(1+time())";
+  return std::runtime_error(msg);
 }
 
 // Whether a parameter resolution pass left a value where it was.  NaN never
@@ -469,6 +500,74 @@ std::string xml_owner(const char* kind, const std::string& id, const std::string
     out += ')';
   }
   return out;
+}
+
+// Refuse a molecule of a seed species that names a component its type does
+// not declare, or gives a component a state the type does not declare for it
+// (issue #209).  Seeding used to drop either without a word, so the molecule
+// was made in the component's first state, not in the one the XML gives.  A
+// name the molecule repeats more often than its type declares it is refused
+// too: the N-th `b` of the species is the N-th `b` of the type
+// (seed_component_mapping), so an extra one has no component to be.  BNG2
+// writes no such species.  `owner` names the species for the message, and
+// `mol_xml_id` the molecule.
+void check_seed_components(const MoleculeType& mtype, const SpeciesInitMol& sim,
+                           const std::string& owner, const std::string& mol_xml_id) {
+  auto const cmap = seed_component_mapping(sim, mtype);
+  for (size_t i = 0; i < sim.comp_states.size(); ++i) {
+    const auto& [cname, cstate] = sim.comp_states[i];
+    std::string why;
+    if (cmap[i] < 0) {
+      int const declared = declared_components(mtype, cname);
+      if (declared == 0) {
+        why = "has a component '";
+        why += cname;
+        why += "', which molecule type '";
+        why += mtype.name;
+        why += "' does not declare";
+      } else {
+        int written = 0;
+        for (const auto& cs : sim.comp_states)
+          if (cs.first == cname)
+            ++written;
+        why = "has ";
+        why += std::to_string(written);
+        why += " components named '";
+        why += cname;
+        why += "', but molecule type '";
+        why += mtype.name;
+        why += "' declares ";
+        why += std::to_string(declared);
+      }
+    } else if (!cstate.empty() && mtype.state_index(cmap[i], cstate) < 0) {
+      const auto& allowed = mtype.components[cmap[i]].allowed_states;
+      why = "gives component '";
+      why += cname;
+      why += "' the state '";
+      why += cstate;
+      why += "', but molecule type '";
+      why += mtype.name;
+      if (allowed.empty()) {
+        why += "' declares no states for it";
+      } else {
+        why += "' declares only ";
+        why += cname;
+        for (const auto& s : allowed) {
+          why += '~';
+          why += s;
+        }
+      }
+    }
+    if (why.empty())
+      continue;
+    std::string msg = "XML: ";
+    msg += owner;
+    msg += ": molecule '";
+    msg += mol_xml_id;
+    msg += "' ";
+    msg += why;
+    throw std::runtime_error(msg);
+  }
 }
 
 // The two ends of a <Bond> of a pattern or species, each as (molecule,
@@ -572,7 +671,8 @@ Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
       pm.type_name = need_attr(mn, "name");
       pm.type_index = model.mol_type_index(pm.type_name);
       if (pm.type_index < 0)
-        throw std::runtime_error("Unknown molecule type '" + pm.type_name + "'");
+        throw std::runtime_error("XML: " + owner + ": molecule '" + pm.xml_id + "' is of type '" +
+                                 pm.type_name + "', which the model does not declare");
 
       auto& mtype = model.molecule_types[pm.type_index];
       auto* comp_list = find_child(mn, "ListOfComponents");
@@ -1826,6 +1926,9 @@ try_expand_arrhenius(Rule& base, const XmlNode& rl_node, const EnergyFunction& e
       if (rcn.name != "RateConstant")
         continue;
       auto val = need_attr(rcn, "value");
+      if (reads_load_clock(val, model))
+        throw clock_read_error("XML: " + xml_owner("rule", base.id, base.name) + ": rate constant",
+                               val);
       double const resolved = resolve_cached(val, ev, ev_ids);
       if (idx == 0) {
         phi = resolved;
@@ -2400,6 +2503,28 @@ void unify_equivalent_state_lists(MoleculeType& mt) {
   }
 }
 
+// Compile every pattern the engine matches (compile_components): the
+// reactant patterns, the include / exclude lists and the observables.  Run
+// last, on the finished model, and here rather than on first use because
+// replicates on several threads read one Model.  Product patterns are not
+// matched, and energy patterns have a matcher of their own.
+void compile_patterns(Model& model) {
+  auto compile = [&](Pattern& pat) {
+    for (auto& pm : pat.molecules)
+      if (pm.type_index >= 0)
+        compile_components(model.molecule_types[pm.type_index], pm);
+  };
+  for (auto& rule : model.rules) {
+    compile(rule.reactant_pattern);
+    for (auto& constraint : rule.constraints)
+      for (auto& pat : constraint.patterns)
+        compile(pat);
+  }
+  for (auto& obs : model.observables)
+    for (auto& pat : obs.patterns)
+      compile(pat);
+}
+
 // Main model loading function
 Model load_model(const std::string& xml_path,
                  std::vector<UnsupportedFeature>* unsupported_out = nullptr) {
@@ -2478,6 +2603,13 @@ Model load_model(const std::string& xml_path,
     std::unordered_map<std::string, std::vector<const std::string*>> reads;
     for (const auto& name : model.parameter_names_ordered) {
       const auto& val_str = model.parameter_value_attrs.at(name);
+      // A value or expr that reads time() is refused (issue #204): neither
+      // load nor the set_param cascade has a clock to give it.
+      if (reads_load_clock(val_str, model))
+        throw clock_read_error("parameter '" + name + "'", val_str);
+      if (auto const eit = model.parameter_expr_attrs.find(name);
+          eit != model.parameter_expr_attrs.end() && reads_load_clock(eit->second, model))
+        throw clock_read_error("parameter '" + name + "' expr", eit->second);
       if (model.parameters.count(val_str) == 0) {
         if (auto const literal = nonfinite_literal(val_str)) {
           literal_of.emplace(name, literal);
@@ -2603,6 +2735,9 @@ Model load_model(const std::string& xml_path,
       if (conc_str.empty())
         conc_str = opt_attr(spn, "count");
       si.concentration_expr = conc_str;
+      if (reads_load_clock(conc_str, model))
+        throw clock_read_error("XML: " + xml_owner("species", si.id, si.name) + ": amount",
+                               conc_str);
       si.concentration = resolve_cached(conc_str, load_eval, load_eval_ids);
 
       // Map XML IDs to (mol_idx, comp_idx) within this species
@@ -2618,6 +2753,13 @@ Model load_model(const std::string& xml_path,
           sim.type_index = model.mol_type_index(sim.type_name);
 
           auto mol_xml_id = need_attr(mn, "id");
+          // A type the model does not declare would leave type_index at -1,
+          // which seeding reads as an index (issue #205).  BNG2 never writes
+          // such a species: it refuses one at parse.
+          if (sim.type_index < 0)
+            throw std::runtime_error("XML: " + xml_owner("species", si.id, si.name) +
+                                     ": molecule '" + mol_xml_id + "' is of type '" +
+                                     sim.type_name + "', which the model does not declare");
           int const mol_idx = static_cast<int>(si.molecules.size());
           id_map[mol_xml_id] = {mol_idx, -1};
 
@@ -2637,6 +2779,8 @@ Model load_model(const std::string& xml_path,
               sim.comp_states.emplace_back(cname, cstate);
             }
           }
+          check_seed_components(model.molecule_types[sim.type_index], sim,
+                                xml_owner("species", si.id, si.name), mol_xml_id);
           si.molecules.push_back(std::move(sim));
         }
       }
@@ -2696,10 +2840,11 @@ Model load_model(const std::string& xml_path,
           const auto& mtype = model.molecule_types[mt_idx];
           // The states a copy holds, mapped as seeding maps them
           // (seed_component_mapping).  A stated component the seed gives no
-          // state, or one the type does not declare, is seeded in its first
-          // state, as AgentPool::add_molecule leaves it (BNG2.pl writes no
-          // such seed), so that is the state the clamp holds it in.  Only a
-          // component with no states is left at -1.
+          // state is seeded in its first state, as AgentPool::add_molecule
+          // leaves it (BNG2.pl writes no such seed), so that is the state
+          // the clamp holds it in.  Only a component with no states is left
+          // at -1.  A state the type does not declare was refused above
+          // (check_seed_components, issue #209).
           int const n_comps = static_cast<int>(mtype.components.size());
           fs.required_comp_state.assign(n_comps, -1);
           for (int ci = 0; ci < n_comps; ++ci)
@@ -2775,13 +2920,30 @@ Model load_model(const std::string& xml_path,
           std::unordered_map<std::string, std::pair<int, int>> id_flat;
           auto pat = parse_pattern(pn, model, id_flat, owner);
 
-          // Species observable quantifier
+          // Species observable quantifier.  BNG2 writes one on a
+          // Molecules pattern too, but its Observable::match never reads
+          // it there: `Molecules M {MatchOnce}R()<2` counts every species
+          // with an R.  Dropped, so the engine, which counts a {MatchOnce}
+          // pattern per complex as it does a Species one, cannot apply it
+          // (issue #218).
           auto rel = opt_attr(pn, "relation");
           auto qty = opt_attr(pn, "quantity");
-          if (!rel.empty())
-            pat.relation = rel;
-          if (!qty.empty())
-            pat.quantity = std::stoi(qty);
+          if (obs.type == "Species") {
+            // The five relations BNG2 writes to XML (BNGL's `=` comes as
+            // `==`).  Any other would count nothing at all, so it is refused.
+            if (!rel.empty() && rel != "==" && rel != "<" && rel != "<=" && rel != ">" &&
+                rel != ">=") {
+              std::string msg = "XML: " + owner;
+              msg += ": unknown quantity relation '";
+              msg += rel;
+              msg += '\'';
+              throw std::runtime_error(msg);
+            }
+            if (!rel.empty())
+              pat.relation = rel;
+            if (!qty.empty())
+              pat.quantity = std::stoi(qty);
+          }
 
           // `{MatchOnce}` (issue #165).
           pat.match_once = xml_flag_set(opt_attr(pn, "matchOnce"));
@@ -2967,6 +3129,10 @@ Model load_model(const std::string& xml_path,
         continue;
       auto ep_id = opt_attr(epn, "id");
       auto ep_expr = opt_attr(epn, "expression");
+      if (reads_load_clock(ep_expr, model))
+        throw clock_read_error(
+            "XML: " + xml_owner("energy pattern", ep_id, opt_attr(epn, "pattern")) + ": energy",
+            ep_expr);
       double const energy = resolve_cached(ep_expr, load_eval, load_eval_ids);
       // The graph lives under a <Pattern> child (BNG 2.9.3 and 2.9.5) or, in
       // older emit conventions, directly as <ListOfMolecules>/<ListOfBonds>.
@@ -3274,7 +3440,7 @@ Model load_model(const std::string& xml_path,
               if (added.count(at->first) == 0)
                 throw bad_op(opn, attr("site1", s1), product_end_problem(at->first, at->second));
               op.product_mol_a = at->first;
-              // Convert pattern comp index → type comp index
+              // The type component the <Add> made it (issue #223)
               op.product_comp_a =
                   rule.product_pattern.molecules[at->first].components[at->second].comp_type_index;
             }
@@ -3342,6 +3508,15 @@ Model load_model(const std::string& xml_path,
             op.add_product_mol_idx = pit->second.first;
             auto& prod_mol = rule.product_pattern.molecules[pit->second.first];
             op.add_spec.type_index = prod_mol.type_index;
+            const auto& mtype = model.molecule_types[prod_mol.type_index];
+            // The molecule is made, not matched, so each component the
+            // product lists is one component of it: the k-th of a name is
+            // the type's k-th of that name, as a seed species' are
+            // (seed_component_mapping).  parse_pattern resolved each to the
+            // first of its name, which put every state and bond on that one
+            // (issue #223).  The AddBonds after this <Add> in the rule's
+            // operations read the index set here.
+            std::vector<char> taken(mtype.components.size(), 0);
             for (auto& pc : prod_mol.components) {
               // A component its type does not declare would leave an
               // AddBond to it at type component -1.
@@ -3350,6 +3525,27 @@ Model load_model(const std::string& xml_path,
                              "makes " + prod_mol.type_name + " with a component " +
                                  prod_mol.type_name + "(" + pc.name +
                                  ") its type does not declare");
+              std::string const& cname = mtype.components[pc.comp_type_index].name;
+              int ci = 0;
+              while (ci < static_cast<int>(mtype.components.size()) &&
+                     (taken[ci] != 0 || mtype.components[ci].name != cname))
+                ++ci;
+              if (ci == static_cast<int>(mtype.components.size())) {
+                int listed = 0;
+                for (const auto& other : prod_mol.components)
+                  if (other.comp_type_index >= 0 &&
+                      mtype.components[other.comp_type_index].name == cname)
+                    ++listed;
+                throw bad_op(opn, attr("id", add_id),
+                             "makes " + prod_mol.type_name + " with " + std::to_string(listed) +
+                                 " components " + prod_mol.type_name + "(" + cname +
+                                 "), and its type declares " +
+                                 std::to_string(declared_components(mtype, cname)));
+              }
+              taken[ci] = 1;
+              // Its state index stands: components of one name share one
+              // list of states (unify_equivalent_state_lists).
+              pc.comp_type_index = ci;
               // BNG2 refuses to make a molecule in a wildcard or undeclared
               // state ("May not use wildcard for component state in species").
               if (!pc.required_state.empty() && pc.required_state_index < 0)
@@ -3358,7 +3554,7 @@ Model load_model(const std::string& xml_path,
                                  pc.name + ") in the state \"" + pc.required_state +
                                  "\", which its type does not declare");
               if (!pc.required_state.empty() && pc.required_state_index >= 0)
-                op.add_spec.comp_states.emplace_back(pc.comp_type_index, pc.required_state_index);
+                op.add_spec.comp_states.emplace_back(ci, pc.required_state_index);
             }
             rule.operations.push_back(std::move(op));
 
@@ -3516,6 +3712,8 @@ Model load_model(const std::string& xml_path,
               if (rcn.name != "RateConstant")
                 continue;
               auto val = need_attr(rcn, "value");
+              if (reads_load_clock(val, model))
+                throw clock_read_error("XML: " + rule_owner + ": rate constant", val);
               rule.rate_law.rate_expr = val;
               rule.rate_law.rate_value = resolve_cached(val, load_eval, load_eval_ids);
               break;
@@ -3683,6 +3881,8 @@ Model load_model(const std::string& xml_path,
               if (rcn.name != "RateConstant")
                 continue;
               auto val = need_attr(rcn, "value");
+              if (reads_load_clock(val, model))
+                throw clock_read_error("XML: " + rule_owner + ": rate constant", val);
               if (idx == 0) {
                 rule.rate_law.mm_kcat_expr = val;
                 rule.rate_law.mm_kcat = resolve_cached(val, load_eval, load_eval_ids);
@@ -3762,7 +3962,19 @@ Model load_model(const std::string& xml_path,
               running += nc;
             }
 
-            if (mol_a >= 0 && mol_b >= 0) {
+            // The bond must join the two reactant patterns.  The same-site
+            // propensity takes off Σ count_a·count_b, the pairs in which one
+            // molecule would be both reactants (issue #215).  That is right
+            // only when both counts are per molecule.  A bond made inside one
+            // pattern, with a same-type pure-context reactant on the other
+            // side, counts that reactant per complex, and the subtraction
+            // then gives a negative or dead rule.  Such rules take the
+            // a·b·sf path, which pays null events for those pairs instead.
+            int const second_start = rule.reactant_pattern_starts.size() > 1
+                                         ? rule.reactant_pattern_starts[1]
+                                         : static_cast<int>(rule.reactant_pattern.molecules.size());
+            bool const joins_patterns = (mol_a < second_start) != (mol_b < second_start);
+            if (mol_a >= 0 && mol_b >= 0 && joins_patterns) {
               auto& ma = rule.reactant_pattern.molecules[mol_a];
               auto& mb = rule.reactant_pattern.molecules[mol_b];
               if (ma.type_name == mb.type_name && local_a >= 0 && local_b >= 0) {
@@ -3782,8 +3994,9 @@ Model load_model(const std::string& xml_path,
       //   - Unimolecular: propensity = a_total * rate * sf
       //     (sf corrects for pattern automorphisms like swapping identical
       //     molecules in M(a!1).M(a!1), where a_total=2 per dimer)
-      //   - Bimolecular: sf not applied (same_components formula and
-      //     embedding_correction already handle the combinatorics)
+      //   - Bimolecular: propensity = a_total * b_total * rate * sf, less
+      //     the pairs in which one molecule would be both reactants for a
+      //     same_components rule (issue #215)
       //   - MM(kcat,Km): sf scales the count of the reactant the rule
       //     transforms, *inside* the law rather than on the finished
       //     propensity, since the law is not linear in it (issue #37)
@@ -4555,6 +4768,7 @@ Model load_model(const std::string& xml_path,
     }
   }
 
+  compile_patterns(model);
   return model;
 }
 
@@ -5037,8 +5251,11 @@ struct RuleMonkeySimulator::Impl {
   // reassigned after build_param_evaluator() runs — sync_parameters
   // mutates values in place for exactly this reason.  `param_eval_ids_`
   // memoizes compiled-expression ids keyed by the raw expression string.
+  // `param_expr_ids_` does the same for the `<Parameter expr=>` texts, which
+  // are compiled as respelled (resolve_param_expr).
   bngsim::ExprTkEvaluator param_eval_;
   std::unordered_map<std::string, int> param_eval_ids_;
+  std::unordered_map<std::string, int> param_expr_ids_;
 
   // Bind every model parameter into `param_eval_` by address.  Idempotent:
   // re-initialize replaces `model`, so the evaluator is rebuilt from
@@ -5046,15 +5263,41 @@ struct RuleMonkeySimulator::Impl {
   void build_param_evaluator() {
     param_eval_ = bngsim::ExprTkEvaluator{};
     param_eval_ids_.clear();
+    param_expr_ids_.clear();
     for (auto& name : model.parameter_names_ordered)
       param_eval_.define_variable(name, &model.parameters[name]);
+  }
+
+  // The value of a `<Parameter expr=>` text at the current parameters.  BNG2
+  // writes its own operators there (`k**2`, `~(k==1)`), which ExprTk refuses
+  // or misreads, so the text is compiled with them respelled.  Throws where
+  // it does not compile or has no value.
+  double resolve_param_expr(const std::string& text) {
+    auto it = param_expr_ids_.find(text);
+    if (it == param_expr_ids_.end()) {
+      int const id =
+          compile_cached(expr::respell_bng2_operators(text), param_eval_, param_eval_ids_);
+      it = param_expr_ids_.emplace(text, id).first;
+    }
+    return param_eval_.evaluate(it->second);
+  }
+
+  // Whether `text` reads a parameter that the overrides have moved off its
+  // loaded value.
+  bool reads_moved_parameter(const std::string& text) const {
+    auto const names = expr::collect_variables(text);
+    return std::any_of(names.begin(), names.end(), [this](const std::string& name) {
+      auto const it = model.parameters.find(name);
+      return it != model.parameters.end() &&
+             !same_parameter_value(it->second, base_parameters.at(name));
+    });
   }
 
   // Symbolic-cascade baseline: what each parameter's `<Parameter expr=>`
   // resolves to with NO overrides in force, computed against the loaded
   // `value` numbers.  Memoized on first use — it depends only on the
-  // parsed model.  A parameter whose expr fails to compile gets no entry
-  // and is skipped by the cascade below.
+  // parsed model.  A parameter whose expr does not compile, or has no value
+  // at the loaded parameters, gets no entry (see cascade_overrides).
   //
   // This is the gate that lets sync_parameters re-derive from `expr`
   // without perturbing anything an override does not actually touch: a
@@ -5074,9 +5317,11 @@ struct RuleMonkeySimulator::Impl {
     symbolic_base_ready_ = true;
     for (const auto& [name, expr] : model.parameter_expr_attrs) {
       try {
-        symbolic_base_[name] = resolve_cached(expr, param_eval_, param_eval_ids_);
-      } catch (...) { // NOLINT(bugprone-empty-catch)
-        // Unparseable expr — leave the parameter on its `value` source.
+        symbolic_base_[name] = resolve_param_expr(expr);
+      } catch (const std::exception&) { // NOLINT(bugprone-empty-catch)
+        // No baseline.  The loaded `value` stands until an override moves
+        // something the expr reads, and the cascade tries the expr again
+        // then and refuses the override if it still has no value.
       }
     }
   }
@@ -5101,41 +5346,56 @@ struct RuleMonkeySimulator::Impl {
       if (bit != base_parameters.end())
         val = bit->second;
     }
-    // Snapshot the expr-resolved baseline while the map still holds base
-    // values (see build_symbolic_baseline).  Only needed once there is
-    // something to cascade.
-    if (!param_overrides.empty())
+    if (!param_overrides.empty()) {
+      // Snapshot the expr-resolved baseline while the map still holds base
+      // values (see build_symbolic_baseline).
       build_symbolic_baseline();
-
-    for (auto& [name, val] : param_overrides) {
-      auto it = model.parameters.find(name);
-      if (it != model.parameters.end())
-        it->second = val;
+      for (auto& [name, val] : param_overrides) {
+        auto it = model.parameters.find(name);
+        if (it != model.parameters.end())
+          it->second = val;
+      }
+      cascade_overrides();
     }
 
-    // Re-cascade in declaration order: a parameter not directly
-    // overridden re-resolves its parsed expression against the
-    // current (overridden) map.  Overridden parameters keep their
-    // override regardless of expression.
-    //
-    // Two sources are in play per parameter.  `<Parameter expr=>` is the
-    // symbolic derivation and is the only one that can propagate an
-    // override; `<Parameter value=>` is BNG2's already-collapsed number,
-    // which re-resolves to itself and therefore cannot.  Prefer `expr`,
-    // but only where it moves the parameter off its symbolic baseline —
-    // i.e. where the override genuinely reaches it.  Everything else
-    // keeps the loaded `value` byte for byte, so a model simulated with
-    // an override on parameter X is numerically identical to the
-    // un-overridden model everywhere X does not reach (issue #23).
-    //
-    // Iterate to fixed point so a chain `C = 2*B; B = 2*A; A = ...`
-    // declared in NON-dependency order still settles after a
-    // set_param("A", x), as load_model's dependency-ordered resolution
-    // does at parse time.  BNG2 emits parameters in dependency order so a
-    // single pass settles in practice, but hand-crafted XML or a
-    // future emitter shouldn't silently produce a stale derived
-    // value.  Cap at param_count + 4 to bound the work and bail on
-    // dependency cycles (which can't resolve regardless).
+    // Throws, leaving the parameters as resolved; set_param and the scan
+    // chain then restore the overrides and sync again.
+    refuse_nan_parameters(model, param_overrides);
+    sync_initial_amounts();
+  }
+
+  // Re-cascade in declaration order: a parameter not directly
+  // overridden re-resolves its parsed expression against the
+  // current (overridden) map.  Overridden parameters keep their
+  // override regardless of expression.
+  //
+  // Two sources are in play per parameter.  `<Parameter expr=>` is the
+  // symbolic derivation and is the only one that can propagate an
+  // override; `<Parameter value=>` is BNG2's already-collapsed number,
+  // which re-resolves to itself and therefore cannot.  Prefer `expr`,
+  // but only where it moves the parameter off its symbolic baseline —
+  // i.e. where the override genuinely reaches it.  Everything else
+  // keeps the loaded `value` byte for byte, so a model simulated with
+  // an override on parameter X is numerically identical to the
+  // un-overridden model everywhere X does not reach (issue #23).
+  //
+  // Throws where an override reaches a parameter whose expression has no
+  // value: it does not compile, or a function it calls refuses its
+  // arguments (mratio).  Such a parameter used to keep the value it was
+  // loaded with, without a word.
+  //
+  // Iterate to fixed point so a chain `C = 2*B; B = 2*A; A = ...`
+  // declared in NON-dependency order still settles after a
+  // set_param("A", x), as load_model's dependency-ordered resolution
+  // does at parse time.  BNG2 emits parameters in dependency order so a
+  // single pass settles in practice, but hand-crafted XML or a
+  // future emitter shouldn't silently produce a stale derived
+  // value.  Cap at param_count + 4 to bound the work and bail on
+  // dependency cycles (which can't resolve regardless).
+  void cascade_overrides() {
+    // Why each parameter that has no value has none, as of its last pass: a
+    // pass can meet a parameter before those it reads have settled.
+    std::unordered_map<std::string, std::string> failures;
     const int max_passes = static_cast<int>(model.parameter_names_ordered.size()) + 4;
     bool hit_cap = false;
     for (int pass = 0; pass < max_passes; ++pass) {
@@ -5145,26 +5405,28 @@ struct RuleMonkeySimulator::Impl {
           continue;
         try {
           double resolved = 0.0;
-          auto sit = symbolic_base_.find(name);
-          if (sit != symbolic_base_.end()) {
-            const double from_expr =
-                resolve_cached(model.parameter_expr_attrs.at(name), param_eval_, param_eval_ids_);
+          auto const eit = model.parameter_expr_attrs.find(name);
+          auto const sit = symbolic_base_.find(name);
+          bool const has_baseline = sit != symbolic_base_.end();
+          if (has_baseline ||
+              (eit != model.parameter_expr_attrs.end() && reads_moved_parameter(eit->second))) {
+            const double from_expr = resolve_param_expr(eit->second);
             // Unmoved from baseline => no override reaches this
             // parameter => keep the loaded `value`, not the expr
             // re-rounding of it.
-            resolved = (from_expr == sit->second) ? base_parameters.at(name) : from_expr;
+            resolved =
+                has_baseline && from_expr == sit->second ? base_parameters.at(name) : from_expr;
           } else {
-            auto eit = model.parameter_value_attrs.find(name);
-            if (eit == model.parameter_value_attrs.end())
-              continue;
-            resolved = resolve_cached(eit->second, param_eval_, param_eval_ids_);
+            resolved =
+                resolve_cached(model.parameter_value_attrs.at(name), param_eval_, param_eval_ids_);
           }
+          failures.erase(name);
           if (!same_parameter_value(resolved, model.parameters[name])) {
             model.parameters[name] = resolved;
             changed = true;
           }
-        } catch (...) { // NOLINT(bugprone-empty-catch)
-          // resolution failure leaves the prior value in place
+        } catch (const std::exception& e) {
+          failures[name] = e.what();
         }
       }
       if (!changed) {
@@ -5181,11 +5443,33 @@ struct RuleMonkeySimulator::Impl {
                    "Stale parameter values may be used.\n",
                    max_passes, model.parameter_names_ordered.size());
     }
+    refuse_unresolved_parameter(failures);
+  }
 
-    // Throws, leaving the parameters as resolved; set_param and the scan
-    // chain then restore the overrides and sync again.
-    refuse_nan_parameters(model, param_overrides);
-    sync_initial_amounts();
+  // Refuse the overrides if one of them reaches a parameter in `failures`,
+  // naming the first in declaration order.  One that reads nothing that has
+  // moved keeps its loaded value, which is right: BNG2's `value="Inf"`,
+  // which ExprTk does not read, is one.
+  void
+  refuse_unresolved_parameter(const std::unordered_map<std::string, std::string>& failures) const {
+    for (const auto& name : model.parameter_names_ordered) {
+      auto const fit = failures.find(name);
+      if (fit == failures.end())
+        continue;
+      auto const eit = model.parameter_expr_attrs.find(name);
+      const std::string& source = eit != model.parameter_expr_attrs.end()
+                                      ? eit->second
+                                      : model.parameter_value_attrs.at(name);
+      if (!reads_moved_parameter(source))
+        continue;
+      std::string msg = "parameter '";
+      msg += name;
+      msg += "' (";
+      msg += source;
+      msg += ") depends on an overridden parameter and cannot be evaluated: ";
+      msg += fit->second;
+      throw std::runtime_error(msg);
+    }
   }
 
   // Re-resolve every seed-species amount against the current parameter

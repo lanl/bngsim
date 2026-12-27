@@ -77,8 +77,9 @@ SEED = 1
 # loads them: compartment_transport_bound (species transport) stops, and of the
 # fourteen fixtures added with those refusals, five run and nine are refused.
 # 168 of 229 with the ten fixtures a second review of those refusals added:
-# three run, and seven are refused.
-FIXTURES_THAT_RUN = 168
+# three run, and seven are refused. 172 of 233 with the fixture for a bond moved
+# to a rule's first reactant and the three added with RuleMonkey 3.15.0, which run.
+FIXTURES_THAT_RUN = 172
 
 
 def _observables(result) -> np.ndarray:

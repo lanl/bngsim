@@ -6,10 +6,10 @@
 // Carries the gate constants, sampling cadences, profile-struct
 // definitions, and end-of-run reporting bodies that the engine uses
 // to instrument hot paths during optimization sprints.  Profile-struct
-// instances live as per-Engine members on `Engine::Impl` / `AgentPool`
-// in engine.cpp; nothing in this header has process-wide mutable
-// state.  None of it is part of the runtime contract or the public
-// API — pure dev-time scaffolding.
+// instances live as per-Engine members on `Engine::Impl` in engine.cpp
+// and `AgentPool` in agent_pool.hpp; nothing in this header has
+// process-wide mutable state.  None of it is part of the runtime
+// contract or the public API — pure dev-time scaffolding.
 //
 // In default builds the master macro `RM_DEV_PROFILES` is undefined,
 // every gate is `false`, and every `if constexpr (k*Profile)` block in
@@ -34,8 +34,8 @@
 //      engine.cpp (the report function below traverses by name, not by
 //      order, but the convention keeps grep useful).
 //   3. Add a `MyPhaseProfile my_profile_;` member to the owning class
-//      in engine.cpp (Engine::Impl or AgentPool — pick by call-site
-//      ownership; per-Engine, never global).
+//      (Engine::Impl in engine.cpp or AgentPool in agent_pool.hpp —
+//      pick by call-site ownership; per-Engine, never global).
 //   4. Wrap increments in `if constexpr (kMyPhaseProfile) { ... }` at
 //      every call site.  For chrono, gate on the sample counter:
 //        if constexpr (kMyPhaseProfile) {
@@ -150,15 +150,25 @@ inline constexpr bool kFenwickInvariant = false;
 // A/B signal under this configuration.
 inline constexpr bool kFastMatchInvariant = false;
 
+// count_embeddings_single on compiled components vs the string-matching
+// count_embeddings_single_reference: same count, same assignments in the same
+// order (issue #130).  Also aborts on a pattern the loader left uncompiled
+// that it could have compiled.
+inline constexpr bool kSingleMatchInvariant = false;
+
 // Cycle-bond-counter product-molecularity short-circuit vs BFS.
 inline constexpr bool kProductMolInvariant = false;
 
 // FastMatchSlot select_reactants fast path vs generic select_multi_mol_unimolecular.
 inline constexpr bool kFastSelectInvariant = false;
 
-// Species-observable incremental tracker vs full-walk reference.
-// Feature flag itself is `kSpeciesIncrObs` in engine.cpp.
+// Every tracked observable vs a full-walk reference, at each sample.  On
+// wherever the recount audit (kRecountAudit, below) is.
+#ifdef RULEMONKEY_RECOUNT_AUDIT
+inline constexpr bool kSpeciesIncrObsInvariant = true;
+#else
 inline constexpr bool kSpeciesIncrObsInvariant = false;
+#endif
 
 // 2-mol-1-bond-fc obs-tracking specialization vs generic.  Feature flag
 // itself is `kObsFastMatch` in engine.cpp.
@@ -235,6 +245,25 @@ inline constexpr bool kPoolIndexSelfCheck = false;
 inline constexpr bool kDeletedRowSelfCheck = true;
 #else
 inline constexpr bool kDeletedRowSelfCheck = false;
+#endif
+
+// Recount audit (issue #129).  A rule's per-molecule rows, their totals, the
+// samplers and tallies over them and its propensity are all kept by change:
+// incremental_update refreshes the rows it decides an event could have
+// moved.  A row it should have refreshed and did not leaves a slightly wrong
+// propensity and no crash.  With this on, Engine::Impl::audit_rule_state
+// works all of it out again from the pool and std::abort()s on the first
+// value that differs, naming it.  audit_observable_state does the same for
+// the tracked observables (issue #172).  Both run at the end of a run_ssa
+// call (see docs/internals.md for the exceptions) and, with
+// RM_RECOUNT_AUDIT_EVERY=N in the environment, after every Nth event too.
+// One audit is O((rules + observables) x molecules).  Build-type driven like
+// the gates above: RULEMONKEY_RECOUNT_AUDIT is set by CMakeLists.txt for Debug
+// and ASan and left unset for Release.
+#ifdef RULEMONKEY_RECOUNT_AUDIT
+inline constexpr bool kRecountAudit = true;
+#else
+inline constexpr bool kRecountAudit = false;
 #endif
 
 // ===========================================================================
@@ -428,10 +457,8 @@ struct IncrUpdateProfile {
   uint64_t mols_for_local_sum = 0;
   uint64_t rule_local_rate_cache_clears = 0;
   uint64_t per_mid_entries = 0;
-  uint64_t cache_uncacheable = 0;
-  uint64_t cache_hits_epoch = 0;
-  uint64_t cache_hits_mask = 0;
-  uint64_t cache_misses = 0;
+  uint64_t unindexed_entries = 0; // of a rule not in the site index
+  uint64_t cache_misses = 0;      // rows refreshed
   uint64_t count_a_multi_calls = 0;
   uint64_t count_a_single_calls = 0;
   uint64_t count_b_multi_calls = 0;
@@ -452,7 +479,6 @@ struct IncrUpdateProfile {
   uint64_t rule_loop_ns = 0;
   // Inner chrono (×K×M at report).
   uint64_t per_mid_sampled = 0;
-  uint64_t cache_hit_ns = 0;
   uint64_t subtract_ns = 0;
   uint64_t count_a_ns = 0;
   uint64_t count_b_ns = 0;
@@ -717,7 +743,6 @@ inline void report_incr_update(const IncrUpdateProfile& p, double timing_update)
   double const expand_est = outer_sec(p.expand_ns);
   double const dispatch_est = outer_sec(p.dispatch_ns);
   double const rule_loop_est = outer_sec(p.rule_loop_ns);
-  double const cache_hit_est = inner_sec(p.cache_hit_ns);
   double const subtract_est = inner_sec(p.subtract_ns);
   double const count_a_est = inner_sec(p.count_a_ns);
   double const count_b_est = inner_sec(p.count_b_ns);
@@ -743,15 +768,14 @@ inline void report_incr_update(const IncrUpdateProfile& p, double timing_update)
                "propensity recompute)\n",
                expand_est, 100.0 * expand_est / denom, dispatch_est, 100.0 * dispatch_est / denom,
                rule_loop_est, 100.0 * rule_loop_est / denom);
-  double const inner_sum = cache_hit_est + subtract_est + count_a_est + count_b_est + shared_est +
-                           local_rate_est + add_est + fenwick_est + store_est;
+  double const inner_sum = subtract_est + count_a_est + count_b_est + shared_est + local_rate_est +
+                           add_est + fenwick_est + store_est;
   std::fprintf(stderr,
                "  inner (est of full rule_loop via ×K×M; sum=%.3fs): "
-               "cache_hit=%.3fs (%.1f%%)  subtract=%.3fs (%.1f%%)  "
+               "subtract=%.3fs (%.1f%%)  "
                "count_a=%.3fs (%.1f%%)  count_b=%.3fs (%.1f%%)\n",
-               inner_sum, cache_hit_est, 100.0 * cache_hit_est / denom, subtract_est,
-               100.0 * subtract_est / denom, count_a_est, 100.0 * count_a_est / denom, count_b_est,
-               100.0 * count_b_est / denom);
+               inner_sum, subtract_est, 100.0 * subtract_est / denom, count_a_est,
+               100.0 * count_a_est / denom, count_b_est, 100.0 * count_b_est / denom);
   std::fprintf(stderr,
                "                 shared=%.3fs (%.1f%%)  "
                "local_rate=%.3fs (%.1f%%)  add=%.3fs (%.1f%%)  "
@@ -769,15 +793,10 @@ inline void report_incr_update(const IncrUpdateProfile& p, double timing_update)
                static_cast<unsigned long long>(p.have_local_calls),
                static_cast<unsigned long long>(p.mols_for_local_sum),
                static_cast<unsigned long long>(p.rule_local_rate_cache_clears));
-  std::fprintf(stderr,
-               "  per_mid: entries=%llu  cache_hits_epoch=%llu  "
-               "cache_hits_mask=%llu  cache_misses=%llu  "
-               "cache_uncacheable=%llu\n",
+  std::fprintf(stderr, "  per_mid: entries=%llu  cache_misses=%llu  unindexed=%llu\n",
                static_cast<unsigned long long>(p.per_mid_entries),
-               static_cast<unsigned long long>(p.cache_hits_epoch),
-               static_cast<unsigned long long>(p.cache_hits_mask),
                static_cast<unsigned long long>(p.cache_misses),
-               static_cast<unsigned long long>(p.cache_uncacheable));
+               static_cast<unsigned long long>(p.unindexed_entries));
   std::fprintf(stderr,
                "  recompute_calls: count_a_multi=%llu  count_a_single=%llu"
                "  count_b_multi=%llu  count_b_single=%llu  "

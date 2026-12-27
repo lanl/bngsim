@@ -7,6 +7,522 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.0] — 2026-12-26
+
+### Added
+
+- **`agent_pool_test` checks the molecule pool against a brute-force model
+  (issue #127).** `AgentPool`, which holds the molecules, bonds and complex
+  membership of a run, could be tested only through whole simulations. It
+  moves, unchanged, from `engine.cpp` to the internal header
+  `cpp/rulemonkey/agent_pool.hpp`. The test makes 20,000 random edits to a
+  pool and after each one checks its complexes, cycle counts, type lists,
+  change lists and a save/load round trip against a fresh walk of the bond
+  graph. It is the gate for #132, which rewrites how complexes merge and
+  split. No change in what RuleMonkey computes.
+
+- **Debug and ASan builds check every rule's stored counts against a fresh
+  recount (issue #129).** The event loop updates only the counts it decides
+  an event could have changed, so a missed update shows up as a slightly
+  wrong propensity and no crash. These builds now work out every rule's
+  counts, totals and propensity again from the molecules at the end of each
+  run, and stop with the rule, the molecule and both values if any differ.
+  `RM_RECOUNT_AUDIT_EVERY=N` in the environment does it after every Nth
+  event too. `harness/refactor_equivalence.py --mode audit` runs it over all
+  five model suites. Release builds do not contain it.
+
+- **Those audits now cover the observables too (issue #172).** Debug and
+  ASan builds check every observable count kept between events against a
+  fresh one wherever they check the rules, and every tracked observable
+  against a full count at each sample.
+
+### Changed
+
+- **Rules whose reactants are molecules joined by bonds look only where
+  the event matters to them too (issue #135).** Such a rule was recounted
+  at every molecule near every event. It is now recounted only where the
+  event changed a component it names, or where the bonds lead from such a
+  change to the molecule it is counted at. `machine`, `fceri_ji`,
+  `ensemble` and `tcr` take 35 to 45% less time, `lat` and `egfr_net` 15 to
+  20%. NFsim's v21 model scaled to 400 codons, with a rule per codon, is 43
+  times faster. Small models change by a few percent at most. Rules with a
+  local rate, three or more reactants, or reactant molecules not joined by
+  bonds are visited as before. Output is byte-identical.
+
+- **After an event, observables look only at the molecules it changed for
+  them (issue #172).** Every observable used to be recounted at every
+  molecule near the event. Where each of an observable's patterns is a
+  single molecule, an index from each component to the observables that
+  read it now gives the counts to refresh. On `tcr` the time spent on
+  observables falls by a factor of 5 and the run takes 16% less time. Most
+  other models gain a few percent or nothing. Observables with a
+  multi-molecule pattern are recounted as before. Output is byte-identical.
+
+- **After an event, rules look only at the molecules it changed for them
+  (issue #134).** Every rule over a touched molecule type used to visit
+  every molecule near the event, mostly to find its count still valid. For
+  rules whose reactants are single molecules, an index from each component
+  to the rules that read it now gives the rows to refresh directly. `tcr`
+  goes from 130 (rule, molecule) visits per event to 64 and takes 26% less
+  time, `ensemble` 25%, `machine` 23% and `e9` 10%. Models with few rules
+  are unchanged. Rules with a multi-molecule reactant or a local rate are
+  visited as before. The two counts a rule keeps for each molecule take 8
+  bytes instead of 12, since the flag that marked them valid is gone.
+  Output is byte-identical.
+
+- **Matching a pattern against one molecule is faster (issue #130).** The
+  matcher compared component names as strings and allocated several
+  buffers on every call, and it runs several times per event. Which
+  components of a molecule a pattern component can go to depends only on
+  the molecule type, so that is now worked out once, at load, and a match
+  tests the bits of a 64-bit mask. All 17 models of
+  `harness/perf_baseline.py` take less time per event: 60% less on `AN`,
+  46% on `fceri_ji`, 29% on `e1`, 16% on `machine`, and 4% on `tlbr`,
+  which spends its time breaking bonds. Molecule types and patterns of
+  more than 64 components keep the old matcher. Output is byte-identical.
+
+- **The recount of one molecule's row in a rule's tables is now one
+  function (issue #128).** It was written inline in the event loop's
+  `incremental_update`. It is now `refresh_mol_row`, which brings a stored
+  row and its totals up to date, and `compute_mol_row`, which works out what
+  the row should be and changes no stored count. The recount audit (#129)
+  and the site index (#134, #135) need to call them. No change in what
+  RuleMonkey computes.
+
+- **The error for a pattern molecule of an undeclared type now says where
+  it is.** The loader refused such a pattern with only `Unknown molecule
+  type 'Zed'`, so a model with many rules and observables had to be searched
+  by hand. The message now names the observable, rule or energy pattern and
+  the molecule, as the seed-species message added for issue #205 does:
+  `XML: observable 'O1' (AB): molecule 'O1_P1_M1' is of type 'Zed', which
+  the model does not declare`. `docs/troubleshooting.md` has a new entry for
+  both messages.
+
+### Fixed
+
+- **A standalone build refuses ExprTk's own statements instead of running
+  them.** ExprTk, which evaluates rate laws, functions and parameters, has a
+  language of its own that BNGL does not share. A function written `k := 5`
+  set the model's parameter `k` to 5 at every evaluation, `k += 1` made its
+  own rate climb without end, and `1 if(k > 0, 2, 3)` read the `if()` alone.
+  Assignments, `;`, `~` blocks, `[*]` switches, `var`, `null`, the statement
+  form of `if`, shifts, `$f00()` functions and two expressions with no
+  operator between them now stop the load, or `evaluate_expression`, with an
+  error that names the form. BNG2.pl refuses all of these but one: it accepts
+  `~(x)`, logical NOT, and writes it into the XML. In a function RuleMonkey
+  read it as `x`, so `if(~(k==1),2,3)` gave 2 at k = 1 where the answer is 3.
+  It is now refused there, as BNG2's own simulators and NFsim refuse it. In a
+  derived parameter it is read as logical NOT (next entry). The fix comes with
+  the vendored BNGsim expression layer, which moves from lanl/bngsim
+  `3ba0551` to `006ce23` (lanl/bngsim#2449); ExprTk itself does not change.
+  BNGsim already refused these forms under `method="rm"`. No model in the
+  repository uses any of them, and every model gives byte-identical output.
+
+- **`set_param` now reaches a derived parameter written with `**`, `!`, `~`
+  or `~=`.** BNG2.pl accepts those operators and writes them unchanged into
+  the XML, and RuleMonkey's evaluator refuses or misreads them. The failure
+  was dropped, so the parameter kept the value it was loaded with, and so did
+  every rate and seed amount that depends on it, with no error or warning.
+  With `sq = k**2` and `chain = 10*sq`, `set_param("k", 3)` left `chain` at
+  10 for BNG2's 90. The same went for `set_params`, `parameter_scan` and
+  `bifurcate`. The operators are now read with BNG2's meaning and precedence,
+  and 3,200 comparisons on random expressions agree with BNG2.pl 2.9.6. A
+  negative number raised to a power in XML from BNG2 2.9.3, which writes
+  `(-2)^k` as `-2^k`, was read as `-(2^k)` after an override and is now right
+  too.
+
+- **An override that reaches a parameter RuleMonkey cannot evaluate is now
+  refused.** This is what is left once those operators are read: an
+  expression that does not compile, a number written `1D3`, or an `mratio`
+  call at arguments it cannot work out. These also kept the loaded value
+  without a word. The error names the parameter and its expression, and the
+  overrides stay as they were. A model that is never overridden loads and
+  runs as before.
+
+- **A local-rate rule no longer stalls once a much faster molecule has fired
+  (issue #226).** RuleMonkey keeps such a rule's propensity as a running sum
+  with one term per molecule. A term some 1e16 times larger than the others
+  rounded them away, and when it left the sum stayed at 0 or at a rounding
+  leftover, so the rule never fired again or fired at a wrong rate, with no
+  warning. On the issue's model A1 stayed at 1 for an expected 64.2. The sum
+  is now added up afresh whenever rounding could have moved it by more than
+  1e-10 of itself. The same goes for the second reactant's sum in a
+  `f(x)*g(y)` rate law and for rules priced per complex, which were wrong
+  too. Every model of the test suites with such a rule gives byte-identical
+  output.
+
+- **A run of 1e-15 time units or less no longer reads the seed state at every
+  sample (issue #225).** A sample is taken once the clock is within a
+  tolerance of it, and the tolerance was never less than 1e-15, so in a run
+  that short every sample was taken before the first event. It is now 1e-12
+  of the call's span at any scale. Longer runs are unchanged from a span of
+  1e-3 up; between 1e-15 and 1e-3 the tolerance shrinks from 1e-15 to 1e-12
+  of the span.
+
+- **A rule's sampler no longer loses a molecule when it grows in an event
+  that also deletes one (issue #244).** A rule over more than 300 molecules
+  draws them with a tree of counts. When an event both deleted a molecule and
+  added one past the end of the tree, the rebuilt tree could hold one count
+  too few, and the next molecule in the deleted one's slot was never drawn.
+  The rule's total rate was right throughout. Rules of three or more
+  reactants had the same fault.
+
+- **A session that goes on after a molecule-limit stop no longer uses rule
+  counts from before the stop (issue #243).** The run stopped before the
+  event that passed the limit had been counted in the rules, so the next
+  `step_to` or `simulate` went on at the old rates, with no warning. With a
+  limit every event breaks, `X() -> Z() + Z()` left 5.8 of 200 X at t = 1
+  for 73.6. The rules are now brought up to date before the stop. Runs that
+  end at the limit, or never reach it, are unchanged. The recount audit
+  (#129) now covers limit-stopped calls too.
+
+- **A rule whose context reactant is bonded through a molecule with a choice
+  of sites no longer misses its match (issue #236).**
+  `A(b!1).B(a!1,c!2).C(b!2,s~1)` matches an A-B complex whose B holds a
+  C(s~0) on its first `c` and a C(s~1) on its second. When the rule changes
+  nothing in that pattern, RuleMonkey tried only the first `c`, counted no
+  match, and the rule never fired, with no warning. Whether it fired
+  depended on the order the sites were filled: on the issue's model it made
+  0 P for BNG2's 200, and 200 with the two C written the other way round.
+  Such patterns are now searched over every site, in rules with one, two or
+  three or more reactants. Observables, and reactants the rule changes, were
+  right already. New `bng_oracle` model `context_site_choice` scores eleven
+  channels against BNG2. Only rules with such a pattern draw differently;
+  every other model's output is byte-identical.
+
+- **An observable whose pattern joins molecules by `.` no longer keeps an old
+  count (issue #237).** `E(s~1).E(s~0)` means an E(s~1) and an E(s~0)
+  anywhere in one complex. After an event, RuleMonkey recounted observables
+  only within a fixed number of bonds of it, so an E(s~0) that bound, left,
+  changed state or was deleted further away left the count unchanged for the
+  rest of the run, with no warning. On the issue's model the count read 0 for
+  BNG2's 21.6. Global and local rates that read such an observable used the
+  old count too. Such an observable is now recounted over whole complexes:
+  after any event that can change it where a rate reads it, and once per
+  sample otherwise. All others are updated as before. New `bng_oracle` model
+  `observable_dot_joined` scores fifteen observables against BNG2, and
+  `observable_dot_test` checks each kept count against a full recount.
+
+- **`rm_driver` and `rm_scan` refuse a numeric argument with trailing text
+  instead of truncating it (issue #220).** Both read numbers with
+  `std::stoi` / `std::stod` / `std::stoull`, which take the longest numeric
+  prefix and drop the rest, and exited 0. `--reps 1e3` ran one replicate and
+  `--sd-out` wrote a standard deviation of 0 for a stochastic model (1000
+  replicates of the issue's birth-death model give SD 10.2); `n_steps 4x`
+  ran 4 steps; `rm_scan --n-points 3x --n-steps 1e2` ran 3 points of 1 step;
+  a seed of `1.5` was 1, and `rm_scan --seed -1` wrapped to
+  18446744073709551615. Every numeric argument of both drivers must now be
+  the whole number. An integer argument takes plain digits or a whole number
+  in decimal notation, checked on the digits rather than a rounded double, so
+  `--reps 1e3` is 1000 and `1.0000000000000001` is refused. A real argument
+  must be a finite decimal number. Trailing text, a fraction for an integer,
+  a negative seed, hexadecimal, `inf`, `nan`, surrounding whitespace and
+  values out of range stop the run with a message naming the argument and
+  the value: `rm_driver: n_steps requires an integer, got '4x' (trailing
+  text 'x')`. `rm_scan --reset-conc` takes only 0 or 1, as its usage says;
+  any other integer used to count as 1. Spaces around an `rm_scan --values`
+  entry are still allowed (`--values "1e-3, 2e-3"`), and `rm_driver ... -1`
+  is refused as a negative seed rather than an unknown flag. New test
+  `cli_strict_numeric_args` runs both drivers on 43 bad command lines and 9
+  pairs of good ones; on `main`, 31 of the bad ones run with exit 0 and 2 of
+  the good spellings (`--reps 2e1`, `n_steps 1e1`) print a different table
+  from the plain-integer one.
+
+- **A Species observable whose quantity relation a count of zero satisfies
+  counts the complexes it does not match (issue #218).** BNG2 applies the
+  relation of `Species NoR R()<1` (or `R()<=1`, `R()<2`, `R()==0`,
+  `R()>=0`) to every species, so a species with no R counts. RuleMonkey
+  counted only complexes the pattern matched, with no warning: on 100 L and
+  100 R binding, `NoR R()<1` read 0 for BNG2's 100 at t = 0, and
+  `AtMost1R R()<=1` 100 for 200; on the issue's static pool `R()<2` read
+  50 for 55. A rate law reading such an observable ran slow, or never
+  fired. The sample-time walk, the incremental tracker and a local function
+  read through a complex tag now apply the relation to a count of zero, and
+  the first two add the complexes they never visit (those with no molecule
+  of the pattern's type) from the pool's complex count; the tracker's value
+  at session build, which sets the first propensities, includes them too. A
+  local function read through a molecule tag counts 0 at a molecule of
+  another type, as BNG2 does. A relation other than the five BNG2 writes to
+  XML is refused at load rather than counting nothing;
+  `docs/troubleshooting.md` has an entry for the message. Models without such observables run
+  byte-identical. New test `species_zero_count_test` and BNG2-oracle models
+  `species_zero_count` and `species_zero_bind`; all fail on `main`.
+
+- **A Molecules observable ignores a quantity relation, as BNG2 does (issue
+  #218).** BNG2 writes the relation of `Molecules M {MatchOnce}R()<2` into
+  the XML but its Observable::match never reads it on a Molecules pattern,
+  so M counts every species with an R. RuleMonkey applied it to a
+  `{MatchOnce}` Molecules pattern, which it counts per complex as it does a
+  Species one: on the issue's static pool M read 50 for BNG2's 60. The
+  loader now drops the relation on a Molecules observable. No XML in the
+  test corpora had one before this change. Pinned by `MoR` in
+  `species_zero_count_test` and the `species_zero_count` oracle model.
+
+- **A rule whose context reactant is joined by `.` fires, at BNG2's rate
+  (issue #216).** A reactant pattern the rule does not transform, whose
+  molecules its own bonds do not all join, means those molecules anywhere in
+  one complex: `E(s~1).E(s~0) + S(x~p) -> E(s~1).E(s~0) + S(x~u)`. RuleMonkey
+  counted it one reaction per matching complex, as BNG2 does, but drew it by
+  walking the pattern's bonds out of the seed molecule, which never reaches a
+  molecule no bond leads to. Every draw was a null event and the rule never
+  fired: S(x~p) stayed at 500 for BNG2's 370.4 at t = 10, with 154 null events
+  and no firing in a run. The same held with the context in the second
+  reactant slot, for `E(s~1).E()`, and for a pattern mixing bonded and
+  unbonded molecules (`A(b!1).B(a!1).C()`). A unimolecular rule placed the
+  `.`-joined molecules only after committing to one bond, so
+  `A(b!1).B(a!1).B(x~p) -> A(b!1).B(a!1).B(x~p) + P()` on an A bonded to a
+  B(x~u) and a B(x~p) dead-ended on half its draws (88.7 P for BNG2's 120 at
+  t = 20). Both samplers now draw such a pattern over its complete embeddings
+  at the seed, which place the `.`-joined molecules anywhere in the complex;
+  where every embedding fires the same reaction they stop at the first. The
+  count had gaps of its own, hidden while the draw failed. It read zero when
+  the other reactant held a bond (`E(s~1).E(s~0) + T(y!1).U(y!1)`), checking
+  that bond against a slot it had not placed. It followed the first of two
+  symmetric sites and missed a match through the second:
+  `A(b!1).B(a!1,c!2).C(b!2,s~1).D()` on a B(c,c) whose first c holds a C(s~0)
+  never fired. It went stale when a state flipped more bonds from the seed
+  than the deepest rule pattern reaches, when the flipped molecule's type
+  seeds no rule, and in the second slot whenever a bond changed, because only
+  the first slot's patterns asked for whole-complex recounts: 55 for BNG2's 78
+  on E-scaffold-scaffold-E whose Es flip, 0 for 76 where the flipping molecule
+  is no rule's seed type, and a complex that lost its E(s~0) kept drawing null
+  events. Such a slot is now counted by the walk the draw uses. A bond change
+  in the complex of any pattern its own bonds leave in pieces, in either slot,
+  recounts the whole complex, and so does a state change on a component a
+  piece the seed's bonds do not reach tests the state of. An event recorded
+  the components it wrote in 64 bits and dropped a write past the 64th, so a
+  flip there asked for no recount; such a write now marks the molecule changed
+  whole. The same staleness hit such a pattern with a reaction center:
+  `K(Y~U).K(Y~U) -> K(Y~U).K(Y~P)` with `K(Y~P) -> K(Y~U)`, on 40 K-X-X-K,
+  held 20.7 K(Y~P) at t = 20 for BNG2's 26.7, and is now right too. Under
+  `-no-bscb`, with both reactants in one complex, the draw takes an embedding
+  of the `.`-joined slot at its seed that avoids the other reactant, where a
+  random pick rejected on overlap fired the pair at half its rate on a trimer
+  holding one of each; a pair whose only such embedding is seeded at another
+  molecule of the complex is still a null event. A rule with no pattern its
+  own bonds leave in pieces runs as before, draw for draw. The bng_oracle
+  model `context_dot_joined` now scores twenty-one channels against BNG2's
+  network and new model `context_dot_joined_b` three in the second slot;
+  `dot_context_test` requires that both make no null event, and checks the
+  `-no-bscb` pair against its closed form. All fail on `main`.
+
+- **Local rates are right after `add_molecules`, `add_species`,
+  `remove_species` and `set_species_count` (issues #238, #239).** These
+  calls change the molecules of a paused session and then have to bring
+  every rule's rates up to date. For a rule with a local-function rate they
+  could leave old rates in place, with no warning, in three ways. `rm_driver`
+  does not make these calls and was not affected.
+  - A molecule added in the slot of a deleted one was priced from the deleted
+    molecule's observable counts. With 500 `A(s~0)` added to a model that
+    deletes `A` and flips it at `k1*Aloc(x)`, `A(s~1)` 0.05 later was 26.7
+    for 46.0.
+  - `add_molecules` skipped a rule whose local rate also reads a global
+    observable. With `V` raised from 0 to 400, a rule at `kf*Vol*Uphos(x)`
+    never fired, for 220.3 of 400.
+  - Such a rule also kept its old rates when the next event brought the
+    observable back to its value before the call. After one `V` was added
+    with `add_species` and then deleted, every `U` went on to flip with no
+    `V` in the system; after `remove_species` took the only `V` and a rule
+    made another, the rest never flipped.
+
+  If the added molecules make the local rate of a rule that reads a global
+  observable negative or not finite, `add_molecules` now throws, as
+  `add_species` already did, instead of the next event.
+
+- **Rules no longer count a deleted molecule whose slot went to a molecule
+  of another type in the same event (issue #241).** The event's update chose
+  which rules to visit by the type of the molecule now in each slot, so the
+  rules over the deleted type kept counting it, and fired too often on the
+  molecules that were left. Three things lead there. A rule deletes a
+  molecule and the Fixed-species clamp then adds one: with `$Y(s~0)` held at
+  10, `X() + Y(s~0) -> Y(s~1)` with `DeleteMolecules` beside `X() -> Z()`,
+  from 200 X, made 99.5 Z for the closed form's 66.7. The clamp deletes
+  copies of one held species and adds copies of another, as after
+  `remove_species` and `add_species` calls on the two: 48.0 for 39.6 in
+  `slot_reuse_test`. Or a rule's XML lists its `Delete` before its `Add`,
+  which BNG2 never writes. New `slot_reuse_test` checks all three against
+  closed forms, and all three fail on `main`.
+
+- **A binding rule between two reactant patterns of one molecule type, on
+  one site name, runs at the rate BNG2 gives it (issue #215).** RuleMonkey
+  priced such a rule from per-molecule classes of binding sites (matching
+  reactant 1 only, reactant 2 only, or both) and counted the pairs of
+  "both" sites once, as for the symmetric `A(a) + A(a)`, whatever the
+  rule's symmetry factor. Where BNG2 writes 1, either molecule of such a
+  pair can be reactant 1, which is two reactions, so these rules ran at up
+  to half rate: `A(a,b~P) + A(a)` on 1000 `A(b~P)` gave Afree(1) = 498 for
+  BNG2's 333.3, and 600 for 553 on 500 `b~P` plus 500 `b~U`. The same for
+  isomorphic patterns that the product tells apart (`A(a,b~P) + A(a,b~P)
+  -> A(a!1,b~U).A(a!1,b~P)`), two-molecule patterns, two bonds,
+  `exclude_reactants` and a global-function rate law. The classes also
+  disagreed with the matches the sampler draws from. Two matches per
+  binding site (`A(a,b~P) + A(a)` on `A(a,b~P,b~P)`, where either b can
+  turn U) ran at a quarter of the rate, 501 for 200. Isomorphic patterns
+  written in two molecule orders (`A(a,c!1).B(x!1,y~P) +
+  B(x!1,y~P).A(a,c!1)`, factor 0.5) ran at twice it, 335 for 500, and so
+  did a bond made inside one reactant pattern (`A(a,b~P).A(a,b~P) + C()`,
+  factor 0.5), 80 for 221. A molecule whose repeated binding site matches
+  each pattern on a different site (`R(r~X,r~Y) + R(r~X,r~Y)` binding
+  `r~X` to `r~Y`) was paired with itself, N/(N-1) fast. A symmetric rule
+  with two matches per binding site (`A(a,b~P) + A(a,b~P) ->
+  A(a!1,b~U).A(a!1,b~U)` on `A(a,b~P,b~P)`) ran at a quarter of its rate,
+  499 for 200. The
+  propensity is now the pairs the sampler draws, every ordered pair of
+  matches seeded on two different molecules (`a*b - sum count_a*count_b`),
+  times the symmetry factor. A symmetric rule whose molecules have one
+  match per binding site, as `A(a) + A(a)`, is unchanged, to the bit. A
+  rule whose bond is made inside one reactant pattern now takes the general
+  bimolecular path, which pays null events for same-complex pairs: where
+  its other reactant is pure context of the same type, that reactant is
+  counted per complex, not per molecule, and taking off self-pairs would
+  mix the two. `V(a).V(a) + V(b~P)` on two linked V pairs read 3.71 bound
+  at t = 1 for 2.53. New `bng_oracle` model `same_site_binding` (BNG2's
+  ODE; 24 cases, nine of them controls) and ten new arms of
+  `homodimer_rate_test` against the chemical master equation or a closed
+  form; both fail on `main`.
+
+- **A rule that makes a molecule whose type declares a component more than
+  once gives each such component the state and bond the product lists for it
+  (issue #223).** The loader resolved every product component to the first
+  type component of its name, and an `<Add>` made its molecule from that, so
+  every state and every bond to the new molecule went to the first of the
+  repeated components and the others kept their default state and stayed free.
+  `0 -> A(x~1,x~1)` at rate 10 made `A(x~0,x~1)`: `Molecules A(x~1,x~1)` read
+  0 at t = 1 where BNG2 reads 20. `B(a) -> B(a!1).C(y~1!1,y~0)` made
+  `B(a!1).C(y~0,y~0!1)`, where BNG2 makes `B(a!1).C(y~0,y~1!1)`, and
+  `include_products` and `exclude_products` judged that wrong molecule. A
+  product bonding both sites of `P(x,x)` put both bonds on the first and ended
+  the run with an error about a component with two bonds, and one bonding the
+  two sites of a new `E(x,x)` to each other bonded the first `x` to itself,
+  which `--species` listed as `E(x,x)`. The k-th component of a name the
+  product lists is now the type's k-th of that name, as in a seed species, and
+  a product that lists a component more times than its type declares it is
+  refused at load; BNG2 writes no such product. Matching, and operations on
+  molecules a rule matches, were not affected. `add_repeated_components_test`
+  checks every complex of a run against BNG2's network on twelve such rules;
+  on main it ends with the two-bond error.
+
+- **The feature_coverage CI gate fails when `rm_driver` crashes (issue
+  #221).** The runner dropped an RM rep that died on a signal, exited
+  nonzero or timed out, and scored the model on the reps left; a model with
+  none left was `ERROR`, counted as "other", and neither the exit status nor
+  the CI step looked at that. A driver that segfaulted on every seed of a
+  model gave `TOTAL: 0 PASS / 0 FAIL / 1 other`, exit 0; one that segfaulted
+  on the odd seeds gave PASS from the 5 even ones. Any failed rep now fails
+  its model, with the seed, the signal or exit status and the tail of stderr
+  in the console and the report. A model the run could not test (no XML,
+  `NO_REF`) makes it exit 1 too; a missing `rm_driver`, a model name not
+  in the suite (it was dropped without a word), an empty tier or `--reps`
+  below 1 exits 2. The CI step had piped the runner into `tee` under a
+  shell without `pipefail`, so it never saw the exit status; it now fails
+  on it as well as on the FAIL count. `benchmark_full.py` (and
+  `basicmodels.py` through it) and `benchmark_validate.py` had filed a
+  crashed rep as a TIMEOUT and exited 0; a crash is now a FAIL and those
+  runs exit 1 on any FAIL. Both exit 2 before they start on `--reps` below
+  1 or a model name not in `sim_params.tsv` (both had filed them as a
+  TIMEOUT and a SKIP, exit 0), and `benchmark_full.py` also on a
+  missing `rm_driver` or a run that selects no model; `basicmodels.py
+  --batch` runs the ids in its range that the corpus has. All three
+  runners, and `tests/bng_oracle/check.py`, scored only what a run printed:
+  the rows it had, matched to the reference's by time (by position in
+  `check.py`), the columns whose names matched the reference's, and values
+  that compare against a threshold. A driver that printed the header alone
+  passed; one asked for `t_end` 0 passed all 90 feature_coverage models;
+  rows 0.001 off the time grid at double the values passed feature_coverage
+  and `benchmark_validate.py`; output with every observable renamed passed
+  feature_coverage at tz 0 (unless the model declares an invariant) and was
+  a SKIP in `benchmark_full.py`; a NaN passed `benchmark_validate.py`,
+  `check.py` and `refactor_equivalence.py --mode stat`. A rep that exits 0
+  with anything but the `n_steps + 1` rows at `i * t_end / n_steps` (to
+  1e-12 of `max(1, t_end)`; `check.py`: that many rows, the last at
+  `t_end`), with a row short of a value, or with a value that is not
+  finite, is now a failed rep; output with no column for an observable of
+  the reference fails its model; and a value that is not finite in either
+  driver's output fails the model in `refactor_equivalence.py --mode stat`.
+  Stderr that is not UTF-8 is decoded with replacement; it used to make a
+  rep fail with no reason given, or end a `benchmark_validate.py` run with
+  `UnicodeDecodeError`. `tests/harness/test_rep_failures.py` (ctest
+  `rep_failures_test`) runs each harness with stand-in drivers that die on
+  a signal, exit 1 or 134, hang, print no rows or a cut-short trajectory,
+  or replay a reference with its observables renamed, its rows off the time
+  grid, a NaN, a short row or a word in it.
+
+- **A corrupt or truncated state file is refused at load with the file and
+  the fault named (issue #224).** `load_state` read the pool with unchecked
+  `>>` and used every count and id as an index. On the issue's model, four
+  loads of a file cut after its third line gave a bare `ERROR: vector` once
+  and hung until killed three times; a molecule naming component 5 of an
+  empty component table crashed with a segfault. The
+  loader now reads the whole file into a scratch pool first. Every token must
+  be a number of the right kind, and every count, id, state, bond partner and
+  complex member must lie in range. The pool it describes must be
+  consistent: bonds mutual and within one complex, each component on one
+  molecule, complexes connected, free lists matching. A file that fails any
+  of this is not loaded, and the run stops with, e.g.,
+  `State file 'run.st': the file ends before the component-owner count`;
+  as before, the simulator then holds no session until the next
+  `initialize` or a load that succeeds. A random-number generator state
+  that draws only zeros (all its words zero), which would hang the run, is
+  refused too. The file is now written and read in the classic locale, so
+  a host's global C++ locale with digit grouping no longer writes a
+  fingerprint like `5.a8e...`, and in binary mode, so Windows writes LF line
+  ends like other platforms (CRLF files still load) and a Ctrl-Z byte no
+  longer ends the file there.
+  `docs/troubleshooting.md` has a new entry. New test
+  `state_file_validation_test` saves a run, checks that it reloads and
+  continues exactly as the run that saved it, then refuses the file cut at
+  every line end and every seventh byte, and 60 corrupted variants, loads a
+  CRLF copy, and round-trips a file under a grouping, decimal-comma global
+  locale. On
+  `main` the first cut file is refused without the file's name, and a later
+  one ends the test with `ERROR: vector` or hangs it until its 300 s
+  timeout.
+
+- **A seed species with a component or a state its molecule type does not
+  declare is refused at load (issue #209).** Seeding dropped a component it
+  could not find on the molecule type, and a state the component does not
+  declare, without a word. The molecule was then made with that component in
+  its first declared state, so a seed `A(s~9)` for a type that declares
+  `s~0~1` started as `A(s~0)`. BNG2.pl writes no such species, so only
+  hand-edited XML reaches this; the check refuses none of the 306 XML files
+  in the repository. The loader now refuses it as malformed XML, with a message naming
+  the species, the molecule and the component or state: `XML: species 'S2'
+  (A(b!1,s~0).B(a!1)): molecule 'S2_M1' gives component 's' the state '9',
+  but molecule type 'A' declares only s~0~1`. A molecule that names a
+  component more times than its type declares it is refused the same way.
+  New test `undeclared_seed_component_test` edits a seed component of a
+  model BNG2 wrote; it fails on `main`.
+
+- **A seed species with a molecule of a type the model does not declare is
+  refused at load (issue #205).** The loader kept the failed type lookup, -1,
+  and the run then read molecule type -1 when it made the seed species: a
+  segmentation fault, `std::bad_alloc` or `vector` error that varied from
+  seed to seed (a heap-buffer-overflow under ASan). A program that embeds
+  RuleMonkey crashed in its own process. BNG2.pl refuses such a species, so
+  only hand-edited XML reaches this. The loader now refuses it as malformed
+  XML, as it already refused an undeclared type in a pattern, with a message
+  naming the species, the molecule and the type: `XML: species 'S1' (A(b)):
+  molecule 'S1_M1' is of type 'Zed', which the model does not declare`. New
+  test `undeclared_molecule_type_test` renames a seed molecule of a model
+  BNG2 wrote; it fails on `main`.
+
+- **A value fixed at load that reads `time()` is refused (issue #204).**
+  RuleMonkey works out a parameter's value, a seed amount, an energy
+  pattern's energy, and an elementary, Michaelis-Menten or Arrhenius rate
+  constant once, when it loads the model, with no clock, so `time()` read 0
+  there and the run kept that number without a word. A parameter
+  `k = 1e-4*time()` loaded as 0, so its rule never fired, and a rate
+  constant `1e-4*(1+time())` stayed at 1e-4 for the whole run. The
+  `set_param` path read a parameter's `expr` the same way. BNG2.pl refuses
+  `time()` in a parameter and written into a rate law, so only hand-edited
+  XML reaches this. The loader now refuses such a value, naming the
+  parameter, species, energy pattern or rule, and says to write a rate that
+  changes with time as a function, which the run evaluates on its clock:
+  `parameter 'k' (1e-4*time()) reads time(), but RuleMonkey fixes this
+  value when it loads the model, as if time() were 0: …`. New test
+  `load_time_clock_test` edits one value at a time in models BNG2 wrote; it
+  fails on `main`.
+
 ## [3.14.3] — 2026-12-18
 
 ### Changed
@@ -4590,7 +5106,8 @@ The legacy implementation, RuleMonkey 2.0.25, was introduced in:
 > RG. *RuleMonkey: software for stochastic simulation of rule-based
 > models.* BMC Bioinformatics 11:404 (2010). PMID: 20673321.
 
-[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.14.3...HEAD
+[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.15.0...HEAD
+[3.15.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.15.0
 [3.14.3]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.3
 [3.14.2]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.2
 [3.14.1]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.1

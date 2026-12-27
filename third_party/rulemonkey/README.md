@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="docs/rulemonkey-macaque-logo/rulemonkey-readme-card.svg" alt="RuleMonkey" width="65%">
+  <img src="docs/rulemonkey-howler-logo/rulemonkey-readme-card.svg" alt="RuleMonkey — A network-free simulator for rule-based models" width="100%">
 </p>
 
 # RuleMonkey
@@ -107,6 +107,13 @@ build/release/rm_scan <model.xml> --param <name> \
 Output is tab-separated `.scan` on stdout (one row per swept value).
 See [`docs/scan_format.md`](docs/scan_format.md) for the format and the
 BNG-semantics mapping.
+
+Both CLIs read each numeric argument in full. An integer argument (`n_steps`,
+the seed, `--reps`, `--n-points`, ...) takes plain digits or a whole number in
+decimal notation, so `--reps 1e3` is 1000 replicates. A value with trailing
+text (`4x`), a fraction where an integer is needed, a negative seed, `inf`,
+`nan` or a value out of range stops the run with an error that names the
+argument (issue #220).
 
 RuleMonkey applies BNGL's `+` as BioNetGen's network does: a bimolecular
 rule takes its reactants from different complexes, and molecules written
