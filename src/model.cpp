@@ -420,30 +420,16 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
         }
     }
 
-    // Re-compile functional analytical-Jacobian derivative expressions (GH #76)
-    // into the cloned evaluator. The structure (species index, affected CSC
-    // entries, coefficients, populated flag) is instance-independent and copied
-    // verbatim; only the ExprTk ids are local to each evaluator. Same
-    // preprocessed-string contract as functions/events above.
+    // The functional analytical Jacobian (GH #76). Its structure (species index,
+    // affected CSC entries, coefficients, populated flag) is instance-independent
+    // and copied verbatim; only the ExprTk ids are local to each evaluator, and
+    // the clone compiles the terms' texts when it first reads them.
     // A held copy has none: its terms were found from the texts it replaces,
     // and are found again from its own (issue #2051).
-    if (held == nullptr)
+    if (held == nullptr) {
         copy.impl_->functional_jac = impl_->functional_jac;
-    for (auto &st : copy.impl_->functional_jac.species_terms) {
-        if (st.deriv_eval_id >= 0) {
-            const auto &cached = impl_->evaluator->preprocessed_expr(st.deriv_eval_id);
-            st.deriv_eval_id = copy.impl_->evaluator->compile_preprocessed(cached);
-        }
-    }
-    // Per-observable terms (GH #76 task 2): same recompile contract for the
-    // ∂func/∂obs_k ids; the columns/reactants/coeffs are instance-independent.
-    for (auto &ot : copy.impl_->functional_jac.observable_terms) {
-        for (auto &id : ot.dfunc_dobs_eval_ids) {
-            if (id >= 0) {
-                const auto &cached = impl_->evaluator->preprocessed_expr(id);
-                id = copy.impl_->evaluator->compile_preprocessed(cached);
-            }
-        }
+        copy.impl_->functional_jac_texts = impl_->functional_jac_texts;
+        copy.impl_->functional_jac_compiled = impl_->functional_jac_texts == nullptr;
     }
     // The last attach's verdict (issue #534) is plain data: the clone reports
     // the same decline its parent does, as Model.clone() carries the status.
@@ -3779,7 +3765,17 @@ double NetworkModel::estimated_lu_fill() const {
 const AnalyticalJacobianData &NetworkModel::analytical_jacobian() const {
     return impl_->shared->analytical_jac;
 }
+void NetworkModel::Impl::compile_functional_jac() {
+    if (functional_jac_compiled)
+        return;
+    size_t next = 0;
+    each_functional_jac_id(
+        [&](int &id) { id = evaluator->compile_preprocessed((*functional_jac_texts)[next++]); });
+    functional_jac_compiled = true;
+}
+
 const FunctionalJacobianData &NetworkModel::functional_jacobian() const {
+    impl_->compile_functional_jac();
     return impl_->functional_jac;
 }
 
@@ -4332,6 +4328,11 @@ bool NetworkModel::set_functional_jacobian(const std::vector<FunctionalJacobianI
 
     fjac.populated = true;
     impl_->functional_jac = std::move(fjac);
+    impl_->functional_jac_compiled = true;
+    auto texts = std::make_shared<std::vector<std::string>>();
+    impl_->each_functional_jac_id(
+        [&](int &id) { texts->push_back(impl_->evaluator->preprocessed_expr(id)); });
+    impl_->functional_jac_texts = std::move(texts);
 
     // Debug escape hatch: trust the assembled analytical Jacobian and skip the
     // FD self-check entirely. Used to isolate a self-check FALSE-fail (a correct
@@ -4726,6 +4727,7 @@ bool NetworkModel::set_functional_jacobian(const std::vector<FunctionalJacobianI
                 std::fprintf(stderr, "[jac] analytical Jacobian failed FD self-check; "
                                      "falling back to finite differences\n");
             impl_->functional_jac = FunctionalJacobianData{}; // populated=false
+            impl_->functional_jac_texts.reset();
             return false;
         }
     }
@@ -4804,6 +4806,7 @@ void NetworkModel::fill_dense_analytical_jacobian(double t, const double *conc, 
 
     // Functional rate-law contributions (symbolic derivatives, GH #76).
     if (impl_->functional_jac.populated) {
+        impl_->compile_functional_jac();
         update_observables(conc);
         set_current_time(t);
         auto &eval = *impl_->evaluator;
@@ -4946,6 +4949,7 @@ void NetworkModel::fill_sparse_analytical_jacobian(double t, const double *conc,
 
     // Functional rate-law contributions (symbolic derivatives, GH #76).
     if (impl_->functional_jac.populated) {
+        impl_->compile_functional_jac();
         update_observables(conc);
         set_current_time(t);
         auto &eval = *impl_->evaluator;

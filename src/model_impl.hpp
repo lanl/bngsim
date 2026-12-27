@@ -603,12 +603,26 @@ struct NetworkModel::Impl {
 
     // Functional analytical Jacobian (GH #76). Per-instance because its
     // ExprTk derivative-expression ids are local to `evaluator`. Populated
-    // after build() by set_functional_jacobian() (Python-driven). clone()
-    // re-compiles each derivative expression into the cloned evaluator via the
-    // preprocessed-string cache (same contract as functions/events) — see
-    // model.cpp clone(). Empty (populated=false) ⇒ the model uses the FD
-    // Jacobian for its Functional reactions, exactly as pre-#76.
+    // after build() by set_functional_jacobian() (Python-driven). Empty
+    // (populated=false) ⇒ the model uses the FD Jacobian for its Functional
+    // reactions, exactly as pre-#76.
     FunctionalJacobianData functional_jac;
+
+    // The texts its terms compiled, the species terms' in their order and then
+    // the observable terms', shared by every clone. A clone compiles them when
+    // its Jacobian is first filled here (issue #2489): a run on generated C
+    // fills it there and reads none of them, and on a published model they were
+    // 26 MB of text and 1.2 s of every clone (BIOMD0000000628).
+    std::shared_ptr<const std::vector<std::string>> functional_jac_texts;
+    bool functional_jac_compiled = true;
+    void compile_functional_jac();
+    template <class Each> void each_functional_jac_id(Each &&each) {
+        for (auto &term : functional_jac.species_terms)
+            each(term.deriv_eval_id);
+        for (auto &term : functional_jac.observable_terms)
+            for (int &id : term.dfunc_dobs_eval_ids)
+                each(id);
+    }
 
     // Why the last set_functional_jacobian call declined (issue #534): the
     // kind of refusal and, for the self-check's verdicts, the probe, the entry

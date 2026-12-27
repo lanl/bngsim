@@ -723,7 +723,7 @@ struct AnalyticalJacobianData {
 // Symbolically-derived ∂(rate_r)/∂x_j for Functional rate laws. The derivative
 // expressions are produced by the Python sympy core (bngsim._jacobian),
 // compiled into THIS model instance's ExprTk evaluator (so the ids are
-// instance-local — clone() recompiles them), and evaluated in the CVODE
+// instance-local — a clone compiles them when it first reads them), and evaluated in the CVODE
 // Jacobian callback after update_observables()/evaluate_functions() have synced
 // observables/functions to the callback's state.
 //
