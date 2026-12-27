@@ -119,6 +119,7 @@ def test_where_what_crosses_reads_the_amount_below_zero(at, exact, rate, below):
         ("a bend", [0, 0, 0, -0.5, -1, -2]),
         ("an event", [0, 0, -1, -1, -1, -1]),
         ("coming to rest", [0, 0, 0, 0.5, 1, 2]),
+        ("an event that starts on its threshold", [0, 0, 0, 0, 0, 0]),
     ],
 )
 def test_sensitivities_where_what_crosses_reads_the_amount_below_zero(crossing, dt1):
@@ -126,6 +127,13 @@ def test_sensitivities_where_what_crosses_reads_the_amount_below_zero(crossing, 
     got_dt1, dk = np.asarray(result.sensitivities)[:, y, :].T
     np.testing.assert_allclose(got_dt1, dt1, atol=1e-7)
     np.testing.assert_allclose(dk, 0.0, atol=1e-7)
+
+
+def test_a_column_that_does_not_move_a_start_at_rest_is_given():
+    """The one that does is refused there (_REFUSED)."""
+    result, y = _run(_REFUSED["a start at rest on a threshold"][0], _LOG, 1e-9, "held", ["k"])
+    np.testing.assert_allclose(np.asarray(result.species)[:, y], 2 * np.array(TIMES), atol=1e-7)
+    np.testing.assert_allclose(np.asarray(result.sensitivities)[:, y, 0], 0.0, atol=1e-7)
 
 
 def test_sensitivities_where_a_rate_opens_as_a_power_beside_an_amount_below_zero():
