@@ -1192,3 +1192,23 @@ def test_every_expression_of_every_model_here_reads_back_to_the_same_values(mode
     assert not row["value_differences"], row["value_differences"]
     assert row["n_swapped"] == row["n_functions"]
     assert row["n_values"] == 2 * row["n_points"] * row["n_functions"]
+
+
+def test_a_net_text_the_loader_rewrites_is_a_problem_if_the_tree_reads_it(monkeypatch):
+    # BNG2.pl's **, !, ~ and ~= reach the tree only once the loader has rewritten
+    # them. The tree refuses every one the file writes, and a tree that read them
+    # would be reported.
+    import bngsim._expr_tree as tree
+
+    path = REPO / "tests" / "data" / "bng2_operators" / "engine.net"
+    row = _roundtrip_module().check_one(path, seed=0)
+    assert row["counts"]["net, BNG2.pl operator"] == 6
+    assert not row["problems"]
+
+    real = tree.parse
+    monkeypatch.setattr(
+        tree, "parse", lambda text, symbols=None: real(text.replace("**", "*"), symbols=symbols)
+    )
+    row = _roundtrip_module().check_one(path, seed=0)
+    assert len(row["problems"]) == 5  # all but the one with only a `!`
+    assert all("**" in p["text"] for p in row["problems"])

@@ -181,6 +181,17 @@ CHAINS = {
         lambda p: int(int(p["w"] < 1 and p["v"] < 1) == 0),
         lambda p: int(p["w"] < 1 and p["v"] < 1 and 1 == 0),
     ),
+    # a unary plus, which libsbml drops, and doubled brackets
+    "z_plus": (
+        "((+(y!=a))<x)",
+        lambda p: int(int(p["y"] != p["a"]) < p["x"]),
+        lambda p: int(p["y"] != p["a"] and p["a"] < p["x"]),
+    ),
+    "z_plus_right": (
+        "(k==(+((x<y))))",
+        lambda p: int(p["k"] == int(p["x"] < p["y"])),
+        lambda p: int(p["k"] == p["x"] and p["x"] < p["y"]),
+    ),
     # libsbml always kept these: a relational right operand, arithmetic. Their
     # value was right; the first compared a truth value.
     "z_right": ("0<(x<1)", lambda p: int(int(p["x"] < 1) > 0), None),

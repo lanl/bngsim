@@ -878,6 +878,7 @@ set(BNGSIM_SOURCES
     src/model_dual.cpp
     src/model_builder.cpp
     src/net_file_loader.cpp
+    src/bng2_operators.cpp
     src/table_function.cpp
     src/cvode_simulator.cpp
     src/held_engine.cpp

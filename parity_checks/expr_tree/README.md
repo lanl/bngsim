@@ -16,7 +16,9 @@ For each model, [`roundtrip.py`](roundtrip.py):
    loaded model's (function bodies, the `#333` guard's evaluation texts, derived
    parameters, event triggers and assignments), and for a `.net` also the
    file's own (function bodies with their `tfun(...)`, parameter expressions,
-   reaction rates).
+   reaction rates). A `.net` expression with an operator the loader rewrites
+   (`**`, `!x`, `~x`, `~=`) is checked in the loaded model's form, and the tree
+   must refuse it as the file writes it.
 2. **Values.** Evaluates the model's functions at sampled states (the initial
    state and six draws around it, with exact zeros, at four times). Then it
    points each function's value at one print and then the other, with

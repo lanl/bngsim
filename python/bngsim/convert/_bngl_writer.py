@@ -43,17 +43,19 @@ from __future__ import annotations
 import math
 import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from bngsim._exceptions import ConversionError, ConversionWarning
 from bngsim.convert import _frozen
 from bngsim.convert._net_writer import (
+    _bracket_for_bng2,
     _expand_functional_reactions,
     _flux_expandable,
     _rate_token,
     _rateof_refs,
+    _symbols,
 )
 from bngsim.convert._sbml_writer import (
     _E_TOKEN,
@@ -98,7 +100,11 @@ def _sanitize(name: str, used: set[str], *, fallback: str) -> str:
     return out
 
 
-def _normalize_bngl_expr(expr: str) -> str:
+# The engine's logical not, which is also what a .net's `!x` and `~x` are loaded as.
+_NOT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])not\s*\(")
+
+
+def _normalize_bngl_expr(expr: str, symbols: Container[str] = frozenset()) -> str:
     """ExprTk function body → BNGL-parseable infix (pure string transforms).
 
     BNG's function parser is ExprTk-like but stricter on a few spellings the engine
@@ -111,6 +117,10 @@ def _normalize_bngl_expr(expr: str) -> str:
     whether left bare *or* declared as a parameter; the engine takes both forms.
     Each is folded to its numeric literal, bare or called (issue #1741: the
     call's ``()`` was left behind the number, and ``_e`` was not folded).
+    BNG has no ``not(x)`` and reads the name as a parameter's. It becomes
+    ``((x)==0)``, not BNG's own ``!(x)``, which BNG copies into the ``.net`` and
+    its ``run_network`` then refuses. Where BNG groups otherwise than the engine, as
+    ``-x^2``, ``x^y^z`` and ``a||b&&c``, brackets go in.
     ``if(…)``, ``time()``, ``^`` and ``log10`` are
     accepted verbatim. Word-boundary anchored so ``ligand``/``factor``/``nand`` are
     untouched.
@@ -119,12 +129,13 @@ def _normalize_bngl_expr(expr: str) -> str:
     expr = _E_TOKEN.sub(repr(math.e), expr)
     out = re.sub(r"(?<![A-Za-z0-9_])and(?![A-Za-z0-9_])", "&&", expr)
     out = re.sub(r"(?<![A-Za-z0-9_])or(?![A-Za-z0-9_])", "||", out)
+    out = _rewrite_unary_call(out, _NOT_TOKEN, lambda a: f"(({a})==0)")
     out = _rewrite_unary_call(out, _LOG2_TOKEN, lambda a: f"(ln({a}) / ln(2))")
     out = _rewrite_unary_call(out, _LOG1P_TOKEN, lambda a: f"ln(1 + ({a}))")
     out = re.sub(r"(?<![A-Za-z0-9_])log10\s*\(", "__LOG10__(", out)
     out = _LOG_TOKEN.sub("ln(", out)
     out = out.replace("__LOG10__(", "log10(")
-    return out
+    return _bracket_for_bng2(out, symbols)
 
 
 # The molecule-name prefix of a species an assignment rule sets (issue #1400):
@@ -754,6 +765,7 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     # block. ``codegen_data`` lists parameters in dependency order, so anything
     # an expression refers to is already declared above it.
     derived = _derived_parameters(data)
+    symbols = _symbols(data)
     lines.append("begin parameters")
     k = 0
     for p in params:
@@ -761,7 +773,9 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
             continue
         k += 1
         if p["name"] in derived:
-            lines.append(f"    {k} {p['name']} {_normalize_bngl_expr(derived[p['name']])}")
+            lines.append(
+                f"    {k} {p['name']} {_normalize_bngl_expr(derived[p['name']], symbols)}"
+            )
         else:
             lines.append(f"    {k} {p['name']} {_fmt(p['value'])}")
     lines.append("end parameters")
@@ -813,7 +827,7 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
         for oname, oexpr in obs_as_funcs:
             lines.append(f"    {oname}() = {oexpr}")
         for f in functions:
-            lines.append(f"    {f['name']}() = {_normalize_bngl_expr(f['expression'])}")
+            lines.append(f"    {f['name']}() = {_normalize_bngl_expr(f['expression'], symbols)}")
         for hname, hexpr in flux_helpers:
             lines.append(f"    {hname}() = {hexpr}")
         for wname, wexpr in wrappers:

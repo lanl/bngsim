@@ -23,11 +23,12 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from bngsim._exceptions import ConversionError, ConversionWarning
+from bngsim._expr_tree import ExpressionSyntaxError, parse
 from bngsim.convert import _frozen
 from bngsim.convert._sbml_writer import _LOG_TOKEN
 from bngsim.convert._undefined import inline_undefined
@@ -379,7 +380,97 @@ def _expressions_written(data: dict[str, Any]) -> list[tuple[str, str]]:
     ] + [(f"function {f['name']}()", f["expression"]) for f in data["functions"]]
 
 
-def _written(expr: str) -> str:
+#: One token of an expression for :func:`_bracket_for_bng2`: also a quoted file
+#: name, and a name with a point in it.
+_GROUPED_TOKEN = re.compile(r"'[^']*'|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_.]*|" + _EXPR_TOKEN.pattern)
+_OPENING = frozenset("([{")
+_CLOSING = frozenset(")]}")
+_OPERATOR_WORDS = frozenset({"and", "or", "not", "xor", "nand", "nor", "xnor"})
+#: What ends the right-hand side of an ``||``.
+_ENDS_AN_OR = _CLOSING | {"", "||", "or", "|", "xor", "nor", "xnor", "?", ":", ",", ";"}
+
+
+def _bracket_for_bng2(expr: str, symbols: Container[str]) -> str:
+    """*expr* with brackets where BNG2.pl groups an expression otherwise than the
+    engine: ``-(2^k)`` for ``-2^k``, which is ``(-2)^k`` to BNG2.pl; ``a^(b^c)``
+    for ``a^b^c``, which is ``(a^b)^c``; and ``a||(b&&c)`` for ``a||b&&c``, which
+    is ``(a||b)&&c``. ``Model.from_net`` refuses the bare ``-2^k``: BNG2.pl 2.9.3
+    writes ``(-2)^k`` so.
+
+    The brackets change nothing for the engine. Where its reading of the two texts
+    (:func:`bngsim._expr_tree.parse`, with the model's *symbols*) is not one tree,
+    *expr* is returned as it is."""
+    tokens = _GROUPED_TOKEN.findall(expr)
+    at = [i for i, token in enumerate(tokens) if not token.isspace()]
+
+    def text(k: int) -> str:
+        return tokens[at[k]] if 0 <= k < len(at) else ""
+
+    def past_brackets(k: int) -> int:
+        depth = 0
+        while k < len(at):
+            depth += (text(k) in _OPENING) - (text(k) in _CLOSING)
+            k += 1
+            if depth == 0:
+                break
+        return k
+
+    def past_operand(k: int) -> int:
+        while text(k) in ("+", "-"):
+            k += 1
+        word = text(k)
+        if not _is_word(word):
+            return past_brackets(k) if word in _OPENING else k
+        # A number or a model's symbol before a bracket is multiplied by it.
+        called = text(k + 1) == "(" and not word[0].isdigit() and word not in symbols
+        return past_brackets(k + 1) if called else k + 1
+
+    before = [""] * len(tokens)
+    after = [""] * len(tokens)
+
+    def bracket(first: int, end: int) -> None:
+        before[at[first]] += "("
+        after[at[end - 1]] += ")"
+
+    signs = False  # whether a run of signs that ends here has a minus or is an exponent's
+    for k in range(len(at)):
+        token, left = text(k), text(k - 1)
+        if token in ("||", "or"):
+            end, both = k + 1, False
+            while text(end) not in _ENDS_AN_OR:
+                both |= text(end) in ("&&", "and")
+                end = past_brackets(end) if text(end) in _OPENING else end + 1
+            if both:
+                bracket(k + 1, end)
+        operand = left in _CLOSING or (_is_word(left) and left not in _OPERATOR_WORDS)
+        sign = token in ("+", "-") and not operand
+        signs = sign and (signs or token == "-" or left == "^")
+        # A run of signs is bracketed after its last one.
+        if text(k + 1) in ("+", "-") or not (token == "^" or signs):
+            continue
+        end = past_operand(k + 1)
+        if text(end) != "^":
+            continue
+        while text(end) == "^":
+            end = past_operand(end + 1)
+        bracket(k + 1, end)
+    if not any(before):
+        return expr
+    out = "".join(b + t + a for b, t, a in zip(before, tokens, after, strict=True))
+    try:
+        same = parse(expr, symbols=symbols) == parse(out, symbols=symbols)
+    except ExpressionSyntaxError:
+        return expr
+    return out if same else expr
+
+
+def _symbols(data: dict[str, Any]) -> frozenset[str]:
+    """The names an expression of the model can read as a number."""
+    kinds = ("parameters", "species", "observables", "functions")
+    return frozenset(entry["name"] for kind in kinds for entry in data[kind])
+
+
+def _written(expr: str, symbols: Container[str]) -> str:
     """*expr* as the .net writes it: one token, or, where it cannot be, as it is.
     capability_report names the second as lossy, so strict has refused it.
 
@@ -389,8 +480,9 @@ def _written(expr: str) -> str:
     bit; its ``ln`` is bngsim's own adapter, which also reports a logarithm of a
     value that is not positive, where ExprTk's ``log`` says nothing.
     ``_LOG_TOKEN`` is the cBNGL and SBML writers' own: not ``log10`` or ``log2``,
-    which run_network has, nor a name that holds ``log``."""
-    return _LOG_TOKEN.sub("ln(", _one_token(expr)[0])
+    which run_network has, nor a name that holds ``log``. What BNG2.pl would
+    group otherwise has its brackets (see :func:`_bracket_for_bng2`)."""
+    return _LOG_TOKEN.sub("ln(", _bracket_for_bng2(_one_token(expr)[0], symbols))
 
 
 # ─── Rate-token construction ──────────────────────────────────────────────
@@ -781,6 +873,7 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
 
     species_names = [s["name"] for s in species]
     func_names = {f["name"] for f in functions}
+    symbols = _symbols(data)
     init_state = list(model.get_state())
 
     lines: list[str] = []
@@ -851,7 +944,7 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
         i += 1
         expression = p.get("expression")
         if not p.get("is_const", True) and expression:
-            lines.append(f"    {i} {p['name']} {_written(expression)}")
+            lines.append(f"    {i} {p['name']} {_written(expression, symbols)}")
         else:
             lines.append(f"    {i} {p['name']} {_fmt(p['value'])}")
     lines.append("end parameters")
@@ -922,7 +1015,7 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
             model_name=str(name),
         )
         for k, (fname, fexpr) in enumerate(ordered, 1):
-            lines.append(f"    {k} {fname}() {_written(fexpr)}")
+            lines.append(f"    {k} {fname}() {_written(fexpr, symbols)}")
         lines.append("end functions")
         lines.append("")
 

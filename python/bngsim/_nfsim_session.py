@@ -296,7 +296,9 @@ class NfsimSession:
         ------
         ParameterError
             If the parameter name is not recognized or if expression
-            propagation fails for some dependent parameter. Or, after
+            propagation fails for some dependent parameter, which leaves the
+            parameters as they were (before :meth:`initialize`, that call
+            raises it as a ``SimulationError``). Or, after
             :meth:`initialize`, if NFsim refuses the new value at a rate law
             it makes negative (issue #2236); the session then refuses to
             advance until :meth:`initialize`, and the override stays set. Or
@@ -338,7 +340,9 @@ class NfsimSession:
         Uses the same ExprTk evaluator that powers ``set_param``
         propagation, so expressions can reference any BNG parameter,
         BNG built-in (``_pi``, ``_NA``, ...), or BNG-style construct
-        (``if(cond, then, else)``, ``&&``, ``||``, ``mratio``).
+        (``if(cond, then, else)``, ``&&``, ``||``, ``mratio``). BNG2.pl's
+        ``**``, ``!``, ``~`` and ``~=`` have its meaning, so ``-x**2`` is
+        ``(-x)**2``.
 
         Parameters
         ----------

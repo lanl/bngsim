@@ -243,6 +243,77 @@ Forward sensitivity is refused for a model with a symbol named `and`, `or`,
 symbol: the sensitivity code reads those words as operators. Plain runs are not
 affected. Rename the symbol to compute sensitivities.
 
+### `**`, `!`, `~` and `~=`
+
+BNG2.pl also takes these four, and writes them into the `.net` and the XML as
+they are. BNGsim reads them there with BNG2.pl's meaning:
+
+| BNG2.pl | Read as | Meaning |
+|---|---|---|
+| `a**b` | `a^b` | power |
+| `!a`, `~a` | `not(a)` | 1 if `a` is 0, else 0 |
+| `a~=b` | `a!=b` | not equal |
+
+They are rewritten as the file is loaded, so `parse_net_file` and anything
+BNGsim writes show the second column. BNG2.pl's own `run_network` refuses all
+four, so a model that uses one has no ODE or SSA run there to compare with.
+
+BNG2.pl groups some expressions differently from BNGsim:
+
+- **A sign, `!` or `~` binds more tightly than a power.** `-a**b` is `(-a)**b`,
+  and `!a**b` is `(!a)**b`.
+- **Powers group from the left.** `a**b**c` is `(a**b)**c`.
+- **`&&` and `||` are on one level.** `a || b && c` is `(a || b) && c`.
+
+BNG2.pl 2.9.5 and later write the brackets, so this matters only for a file from
+an older version, such as 2.9.3, or one edited by hand. `**` gets BNG2.pl's
+grouping. `-a^b`, `a^b^c` and `a || b && c` keep BNGsim's grouping, which is
+`-(a^b)`, `a^(b^c)` and `a || (b && c)`, in an expression with none of the four
+operators. In an expression with one of the four, they are refused with an error
+that shows both readings. Write the brackets you mean.
+
+BNG2.pl 2.9.3 writes `(-2)^k`, a negative number raised to a power, as `-2^k`,
+which BNGsim and `run_network` read as `-(2^k)`. BNGsim refuses such a power in a
+`.net` or an XML, and names the parameter or function that has it. Write the file
+again with BNG2.pl 2.9.5 or later. If something else wrote the file, put in the
+brackets you mean: `write_net` in an earlier BNGsim wrote `-(2^k)` as `-2^k`. An odd
+whole number as the exponent is fine, since `(-2)^3` and `-(2^3)` are the same
+number, and so is `-2**k`, which only BNG2.pl writes and is always `(-2)^k`. So is
+a negative number straight after a `^`: BNG2.pl always writes brackets there, so
+`a^-2^k` is a chain like `a^b^c` and is read as `a^(-(2^k))`.
+
+A parameter in an XML starts at BNG2.pl's own number, so there the refusal waits
+until you change something the parameter reads. `NfsimSession.set_param` then refuses
+the change. `RuleMonkeySession.set_param` takes it, and reads `-2^k` as BNG2.pl does.
+
+A `.net` model that has a parameter, function or observable named `not`, and
+uses `!` or `~`, is refused by name. Rename the symbol.
+
+Watch for a zero that is not written `0`, such as `0.0`, `0e0` or `-0`. BNG2.pl,
+a Perl program, counts it as true, so it computes `!x` as 0 for a parameter
+written `x 0.0`, and that number is the `value=` in the XML. BNGsim computes 1.
+The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`.
+
+BNG2.pl 2.9.5 also gives `x && y` the value of `y`, not 1, when `x` is true. In
+2.9.3 and 2.9.6, as in BNGsim, it is 1.
+
+A network-free run starts from the XML's `value=`, so a parameter written either
+way has BNG2.pl's number there. What a `set_param` then does to it depends on the
+session:
+
+- `NfsimSession` keeps the number until you set a parameter that the expression
+  reads, directly or through others. Then it has BNGsim's.
+- `RuleMonkeySession` keeps the number for as long as BNGsim's value of the
+  expression stays the same. With `c 5`, BNG2.pl 2.9.5 writes 5 for
+  `(a>1) && c`. BNGsim's value is 1 whatever `c` is, so setting `c` to 4 leaves
+  the parameter at 5.
+
+To avoid both, write `if(a>1, c, 0)`, which every version reads the same way.
+
+This applies to a `.net` file, a BNG XML file, and the BNG expression you give
+`NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML
+formulas refuse all four: write `^`, `not(x)` and `!=`.
+
 ## Case Sensitivity
 
 BNGsim treats all identifiers as **case-sensitive**. Parameters `k3` and `K3`

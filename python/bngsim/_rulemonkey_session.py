@@ -796,7 +796,8 @@ class RuleMonkeySession:
         settled against the current pool, exactly as a rate law would see
         them between events. *overrides* supplies extra ``name → value``
         bindings layered on top for a single evaluation; an override name
-        shadows a model symbol on a clash.
+        shadows a model symbol on a clash. BNG2.pl's ``**``, ``!``, ``~`` and
+        ``~=`` have its meaning, so ``-x**2`` is ``(-x)**2``.
 
         Note
         ----

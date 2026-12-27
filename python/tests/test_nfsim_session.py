@@ -289,6 +289,30 @@ class TestXmlParamTableValue:
             with pytest.raises(bngsim.SimulationError, match=re.escape(said)):
                 nf.initialize(seed=1)
 
+    def test_an_override_reaches_its_readers_at_full_precision(
+        self, nfsim_param_prop_xml, tmp_path
+    ):
+        """``value=`` has eight digits. What reads an override is worked out from the
+        expressions of its other inputs, not from those: ``third`` at 0.33333333
+        would make ``small`` 6.66e-6."""
+        xml = self._xml(
+            nfsim_param_prop_xml,
+            tmp_path,
+            self._KOFF
+            + '\n<Parameter id="third" type="Constant" value="0.33333333" expr="1/3"/>'
+            + '\n<Parameter id="scale" type="Constant" value="1" expr="1"/>'
+            + '\n<Parameter id="small" type="ConstantExpression" value="3.3333333e-06"'
+            + ' expr="(third-0.33333)*scale"/>',
+        )
+        for before in (True, False):
+            with bngsim.NfsimSession(str(xml)) as nf:
+                if before:
+                    nf.set_param("scale", 2.0)
+                nf.initialize(seed=1)
+                if not before:
+                    nf.set_param("scale", 2.0)
+                assert nf.get_parameter("small") == pytest.approx((1 / 3 - 0.33333) * 2, rel=1e-12)
+
     def test_overflowing_value_reads_as_inf(self, nfsim_param_prop_xml, tmp_path):
         xml = self._xml(
             nfsim_param_prop_xml, tmp_path, '<Parameter id="koff" type="Constant" value="1e400"/>'

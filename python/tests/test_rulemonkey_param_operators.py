@@ -16,6 +16,7 @@ The values at k = 3 are the ones BNG2.pl 2.9.6 writes for the fixture with
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from pathlib import Path
 
@@ -23,7 +24,9 @@ import bngsim
 import pytest
 from bngsim import ParameterError, SimulationError
 
-XML = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim" / "rm_param_operators.xml"
+DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
+XML = DATA / "rm_param_operators.xml"
+NET = DATA / "rm_param_operators.net"
 
 # parameter -> its value at k = 1, as loaded, and at k = 3
 VALUES = {
@@ -34,30 +37,6 @@ VALUES = {
     "chain": (10, 90),
     "mr": (0.13232664, 0.12429472),
 }
-# The fixture's network, with the operators Model.from_net takes. BNG2.pl writes
-# the model's own there, and Model.from_net refuses them.
-NET = """begin parameters
-    1 k              1  # Constant
-    2 sq             k^2  # ConstantExpression
-    3 nt             3*not(k>1)  # ConstantExpression
-    4 ne             if((k!=1),5,7)  # ConstantExpression
-    5 n              not(k==1)  # ConstantExpression
-    6 chain          10*sq  # ConstantExpression
-    7 mr             mratio(2.5,0.3,(20*k))  # ConstantExpression
-    8 _InitialConc1  5*(k^2)  # ConstantExpression
-end parameters
-begin species
-    1 A() 10
-    2 B() _InitialConc1
-end species
-begin reactions
-    1 0 1 chain #R_birth
-end reactions
-begin groups
-    1 Atot                 1
-    2 Btot                 2
-end groups
-"""
 SEEDS = range(1, 21)
 
 
@@ -113,34 +92,38 @@ def test_a_session_runs_at_the_changed_rate_and_seed_amount():
     _check_counts([float(o["Atot"][-1]) for o in ends], [float(o["Btot"][-1]) for o in ends])
 
 
-def test_a_run_uses_the_models_changed_parameter(tmp_path):
+def test_a_run_uses_the_models_changed_parameter():
     """``Simulator.run`` hands RuleMonkey the model's own value of each parameter
     that has moved, the derived ones with it, so this path never had the
-    fault. The XML keeps BNG2.pl's operators."""
-    path = tmp_path / "exprtk.net"
-    path.write_text(NET)
-    model = bngsim.Model.from_net(str(path))
+    fault. The network and the XML are the two files BNG2.pl writes."""
+    model = bngsim.Model.from_net(str(NET))
+    for name, (loaded, _) in VALUES.items():
+        assert model.get_param(name) == pytest.approx(loaded, rel=1e-7, abs=1e-12), name
     sim = bngsim.Simulator(model, method="rm", xml_path=str(XML))
     model.set_param("k", 3)
     model.reset()
+    for name, (_, moved) in VALUES.items():
+        assert model.get_param(name) == pytest.approx(moved, rel=1e-7, abs=1e-12), name
     ends = [sim.run(t_span=(0, 1), n_points=2, seed=seed).observables for seed in SEEDS]
     _check_counts([float(o["Atot"][-1]) for o in ends], [float(o["Btot"][-1]) for o in ends])
 
 
 @pytest.mark.parametrize("live", [False, True], ids=["before-initialize", "live"])
-def test_a_change_that_reaches_a_parameter_with_no_value_is_refused(tmp_path, live):
-    """ExprTk does not read the number 1D3. RuleMonkey 3.14.3 took the change
-    and left sq at 1. The refusal names the parameter, and leaves the
-    parameters, and a live session, as they were."""
-    text = XML.read_text()
-    assert text.count('expr="k**2"') == 1
+@pytest.mark.parametrize("text", ["1D3*k", "1D3*(k**2)"])
+def test_a_change_that_reaches_a_parameter_with_no_value_is_refused(tmp_path, live, text):
+    """ExprTk does not read the number 1D3, and BNG2.pl does, as 1, so it writes
+    either text into the XML. The parameter starts at BNG2.pl's number.
+    RuleMonkey 3.14.3 took the change and left sq at 1. The refusal names the
+    parameter, and leaves the parameters, and a live session, as they were."""
+    xml = XML.read_text()
+    assert xml.count('expr="k**2"') == 1
     path = tmp_path / "no_value.xml"
-    path.write_text(text.replace('expr="k**2"', 'expr="1D3*k"'))
+    path.write_text(xml.replace('expr="k**2"', f'expr="{text}"'))
     with bngsim.RuleMonkeySession(str(path)) as session:
         if live:
             session.initialize(seed=1)
-        refused = r"parameter 'sq' \(1D3\*k\) depends on an overridden parameter and cannot be"
-        with pytest.raises(ParameterError, match=refused):
+        refused = f"parameter 'sq' ({text}) depends on an overridden parameter and cannot be"
+        with pytest.raises(ParameterError, match=re.escape(refused)):
             session.set_param("k", 3)
         _check_values(session, 1)
         assert session.initialized is live
@@ -150,9 +133,10 @@ def test_a_run_is_refused_where_a_change_reaches_a_parameter_with_no_value(tmp_p
     """The run is refused by name where the XML has such a parameter and the
     network does not, so that the model holds no value of it to hand over. The
     simulator runs again once the change is taken back."""
-    line = "    3 nt             3*not(k>1)  # ConstantExpression\n"
-    assert line in NET
-    (tmp_path / "m.net").write_text(NET.replace(line, ""))
+    line = "    3 nt             3*(!(k>1))  # ConstantExpression\n"
+    net = NET.read_text()
+    assert line in net
+    (tmp_path / "m.net").write_text(net.replace(line, ""))
     text = XML.read_text()
     assert text.count('expr="3*(!(k&gt;1))"') == 1
     (tmp_path / "m.xml").write_text(text.replace('expr="3*(!(k&gt;1))"', 'expr="1D3*k"'))

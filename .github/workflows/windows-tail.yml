@@ -92,8 +92,9 @@ on:
       - "python/bngsim/_version.py"
       - "python/bngsim/_net_reader.py"
       # The C++ half of the .net reader, which the models this leg builds from
-      # .net files go through.
+      # .net files go through, and the operators it respells in them.
       - "src/net_file_loader.cpp"
+      - "src/bng2_operators.cpp"
       # Model.load()'s suffix dispatch and the antimony import guard live here.
       # Without these two triggers the dispatch tests would run only when the
       # test file itself changed — i.e. never when the code they guard breaks.

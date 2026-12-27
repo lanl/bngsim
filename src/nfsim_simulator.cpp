@@ -1024,6 +1024,15 @@ struct NfsimSimulator::Impl {
             xml_to_load = tfun_guard->path();
         }
 
+        // BNG2.pl's `**`, `!`, `~` and `~=`, which ExprTk does not have, in the
+        // functions and the energy patterns.
+        std::optional<TempXmlGuard> operators_guard;
+        if (auto respelled = bngsim::bng2::write_respelled_xml(xml_to_load.string(),
+                                                               /*reads_parameters=*/false)) {
+            operators_guard.emplace(*respelled);
+            xml_to_load = operators_guard->path();
+        }
+
         // Pass through the same-complex-binding-block flag (NFsim ``-bscb``).
         // When ``false``, NFsim still auto-enables complex tracking if the
         // model declares any Species-typed observable.
@@ -1277,12 +1286,26 @@ NfsimSimulator::~NfsimSimulator() = default;
 // ─── Configuration ───────────────────────────────────────────────────────────
 
 void NfsimSimulator::set_param(const std::string &name, double value) {
-    impl_->param_overrides[name] = value;
+    auto &overrides = impl_->param_overrides;
+    const auto set = overrides.find(name);
+    const auto before = set == overrides.end() ? std::nullopt : std::optional<double>(set->second);
+    overrides[name] = value;
     // When a session is already active, push the override (and propagated
     // dependents) into the live NFsim System immediately. Without this the
     // post-init write was silently dropped — see issue #20.
     if (impl_->session_system) {
-        const auto resolved = impl_->resolved_overrides();
+        std::optional<std::unordered_map<std::string, double>> resolved;
+        try {
+            resolved = impl_->resolved_overrides();
+        } catch (...) {
+            // The system still has the values from before, so the override goes.
+            if (before) {
+                overrides[name] = *before;
+            } else {
+                overrides.erase(name);
+            }
+            throw;
+        }
         StreamSuppressor suppress;
         nfsim_session_change(
             &impl_->session_stopped_at, "set_param()", impl_->session_logical_time, suppress,
@@ -1348,7 +1371,8 @@ NfsimSimulator::evaluate_expression(const std::string &expr,
     }
     int id;
     try {
-        id = evaluator.compile(expr);
+        id = evaluator.compile(
+            bng2::respell(expr, bng2::NotAs::kEqualsZero, bng2::NegativeBase::kTyped));
     } catch (const std::exception &e) {
         throw std::runtime_error("NfsimSimulator::evaluate_expression: failed to compile '" + expr +
                                  "': " + e.what());

@@ -19,6 +19,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace bngsim::tfunpath {
@@ -49,6 +50,53 @@ inline std::string xml_escape(const std::string &s) {
         default:
             out += c;
         }
+    }
+    return out;
+}
+
+// The text that `text`, an attribute's value or character data as the XML holds
+// it, stands for. nullopt where it holds a `&` that starts neither one of XML's
+// five entities nor a reference to an ASCII character by number.
+inline std::optional<std::string> xml_unescape(const std::string &text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '&') {
+            out += text[i];
+            continue;
+        }
+        const std::size_t end = text.find(';', i);
+        if (end == std::string::npos) {
+            return std::nullopt;
+        }
+        const std::string name = text.substr(i + 1, end - i - 1);
+        if (name == "lt") {
+            out += '<';
+        } else if (name == "gt") {
+            out += '>';
+        } else if (name == "amp") {
+            out += '&';
+        } else if (name == "quot") {
+            out += '"';
+        } else if (name == "apos") {
+            out += '\'';
+        } else if (name.size() > 1 && name[0] == '#') {
+            const bool hex = name[1] == 'x';
+            const std::string digits = name.substr(hex ? 2 : 1);
+            if (digits.empty() || digits.size() > 7 ||
+                digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") !=
+                    std::string::npos) {
+                return std::nullopt;
+            }
+            const unsigned long code = std::stoul(digits, nullptr, hex ? 16 : 10);
+            if (code == 0 || code > 127) {
+                return std::nullopt;
+            }
+            out += static_cast<char>(code);
+        } else {
+            return std::nullopt;
+        }
+        i = end;
     }
     return out;
 }
@@ -174,8 +222,12 @@ inline std::vector<Attribute> read_attributes(const std::string &text, std::size
 // the XML holds it (its entities still encoded), so TinyXML decodes the pair
 // to the path the user meant. A path with a root (`/data/t.dat`, and on Windows
 // `C:t.dat` too) is left as written.
+//
+// `then_dir`, when given, is where a file that `base_dir` does not hold is taken
+// from if it is there: RuleMonkey looks in two directories.
 inline std::optional<std::filesystem::path>
-write_tfun_absolute_xml(const std::string &src_xml_path, const std::filesystem::path &base_dir) {
+write_tfun_absolute_xml(const std::string &src_xml_path, const std::filesystem::path &base_dir,
+                        const std::filesystem::path &then_dir = {}) {
     namespace fs = std::filesystem;
     namespace sd = bngsim::seedround::detail;
     try {
@@ -186,6 +238,15 @@ write_tfun_absolute_xml(const std::string &src_xml_path, const std::filesystem::
         const std::string text((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
         const std::string prefix = detail::xml_escape((fs::absolute(base_dir) / "").string());
+        // The directory to write before a `file=` that reads `written`.
+        const auto prefix_for = [&](const std::string &written) {
+            const auto name = then_dir.empty() ? std::nullopt : detail::xml_unescape(written);
+            const fs::path then = fs::absolute(then_dir.empty() ? base_dir : then_dir);
+            std::error_code ec;
+            const bool elsewhere = name && !fs::exists(base_dir / *name, ec) &&
+                                   fs::exists((then / *name).lexically_normal(), ec);
+            return elsewhere ? detail::xml_escape((then.lexically_normal() / "").string()) : prefix;
+        };
         std::string out;
         out.reserve(text.size() + 256);
         std::size_t copied = 0;
@@ -235,9 +296,9 @@ write_tfun_absolute_xml(const std::string &src_xml_path, const std::filesystem::
                     }
                     out.append(text, copied, a.begin - copied);
                     if (a.quote) {
-                        out += prefix + written;
+                        out += prefix_for(written) + written;
                     } else {
-                        out += '"' + prefix + written + '"';
+                        out += '"' + prefix_for(written) + written + '"';
                     }
                     copied = a.end;
                     changed = true;

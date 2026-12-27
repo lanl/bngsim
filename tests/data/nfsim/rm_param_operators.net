@@ -1,0 +1,22 @@
+# Created by BioNetGen 2.9.6
+begin parameters
+    1 k              1  # Constant
+    2 sq             k**2  # ConstantExpression
+    3 nt             3*(!(k>1))  # ConstantExpression
+    4 ne             if((k~=1),5,7)  # ConstantExpression
+    5 n              ~(k==1)  # ConstantExpression
+    6 chain          10*sq  # ConstantExpression
+    7 mr             mratio(2.5,0.3,(20*k))  # ConstantExpression
+    8 _InitialConc1  5*(k**2)  # ConstantExpression
+end parameters
+begin species
+    1 A() 10
+    2 B() _InitialConc1
+end species
+begin reactions
+    1 0 1 chain #R_birth
+end reactions
+begin groups
+    1 Atot                 1
+    2 Btot                 2
+end groups
