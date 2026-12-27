@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from bngsim._bngsim_core import NetworkModel
+    from bngsim._held_engine import HeldEngine
     from bngsim.convert import ProtocolSpec
 
 logger = logging.getLogger("bngsim")
@@ -216,6 +217,7 @@ class Model:
         "_sbml_record",
         "_record_info",
         "_tables_given",
+        "_held_kept",
     )
 
     def __init__(
@@ -290,6 +292,9 @@ class Model:
         # copy of the model, and makes it again where they have changed (#2489).
         # A name, since a snapshot holds it and may be copied or pickled.
         self._tables_given: str | None = None
+        # What Simulator(switches="held") made of the model, its held copy with its
+        # compiled code among it: a Simulator of a clone starts from it (#2489).
+        self._held_kept: HeldEngine | None = None
         self._codegen_so_path: str = ""
         # GH #198: whether codegen should emit the expression output-sensitivity
         # evaluator. Set by the Simulator before codegen prep (only a sensitivity
@@ -1968,6 +1973,7 @@ class Model:
         m._sbml_record = self._sbml_record  # read-only once the loader made it
         m._record_info = self._record_info  # of the model's structure, read-only
         m._tables_given = self._tables_given
+        m._held_kept = self._held_kept  # never run, and read-only
         m._net_path = self._net_path
         m._want_output_sens = self._want_output_sens
         m._codegen_so_path = self._codegen_so_path

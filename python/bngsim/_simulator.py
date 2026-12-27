@@ -15105,10 +15105,11 @@ class HeldSimulator(Simulator):
         _, dispatch = normalize_method(method)
         # A model with no species has nothing to integrate, and so nothing to hold.
         rules_alone = model._core.n_species == 0
-        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
+        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine.of
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         self._built_with = kwargs
         super().__init__(self._held.model, method, switches=switches, **kwargs)
+        self._held.keep()
         # Between runs, the model given: what sets, reads or saves where the
         # simulation stands acts on it, and each run carries it into the copy.
         self._model = model

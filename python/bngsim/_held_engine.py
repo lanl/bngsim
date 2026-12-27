@@ -130,6 +130,15 @@ _CARRIED_SHARED = (
     "_sbml_record",
     "_ssa_issues",
 )
+#: What a Simulator makes of the held copy when it is built, and a clone of the copy has too.
+_MADE_ONCE = (
+    "_jac_attempted",
+    "_pole_guards_set",
+    "_codegen_so_path",
+    "_codegen_c_source",
+    "_codegen_attachment",
+    "_codegen_for_sens",
+)
 
 
 class _Rows:
@@ -220,7 +229,7 @@ class RulesAlone:
     def sync_in(self) -> None:
         """The model given is the one that runs, so there is nothing to carry."""
 
-    sync_out = leave_the_functions = sync_in
+    sync_out = leave_the_functions = keep = sync_in
 
     def another(self) -> RulesAlone:
         """One for another thread to :meth:`bind`."""
@@ -358,6 +367,36 @@ class HeldEngine:
         self._no_rows: list[np.ndarray] = []
         #: By where each leg ended, the last to end last.
         self._leg_ends: dict[tuple[float, bytes], _LegEnd] = {}
+
+    @classmethod
+    def of(cls, model: Model, method: str, *, jacobian: str = "auto") -> HeldEngine:
+        """The engine of a new Simulator of ``model``: from the one kept on the model, which its
+        clones have too (:meth:`keep`), or else made here."""
+        kept = model._held_kept
+        if kept is None or kept._table_data != model._tables_given:
+            return cls(model, method, jacobian=jacobian)
+        _require_ode(method, jacobian)
+        new = kept.another()
+        new.bind(model)
+        _carry(model, new.model)
+        # Which derived parameters a set_param has pinned decides whether the kept code will do.
+        new.sync_in()
+        return new
+
+    def keep(self) -> None:
+        """Keep an engine as this one is now, with the Jacobian and the compiled code that its
+        Simulator has put on the held copy, for the Simulators to come of the model given and of
+        its clones (:meth:`of`). No run uses the one kept, which holds no model given."""
+        kept = self.source._held_kept
+        if (
+            kept is not None
+            and kept._table_data == self._table_data
+            and all(getattr(kept.model, n) == getattr(self.model, n) for n in _MADE_ONCE)
+        ):
+            return
+        kept = self.another()
+        kept.source = kept.held.source = None  # type: ignore[assignment]
+        self.source._held_kept = kept
 
     def another(self) -> HeldEngine:
         """An engine of the same model with a held copy of its own, for another thread to
