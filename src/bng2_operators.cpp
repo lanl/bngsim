@@ -107,7 +107,8 @@ bool is_odd_exponent(const std::string &s, std::size_t i) {
     while (i < s.size() && is_digit(s[i])) {
         ++i;
     }
-    if (i == begin || (s[i - 1] - '0') % 2 == 0) {
+    // Past 15 digits a double may be even where the text is odd.
+    if (i == begin || i - begin > 15 || (s[i - 1] - '0') % 2 == 0) {
         return false;
     }
     const std::size_t next = past_spaces(i);
@@ -163,8 +164,8 @@ std::string lone_negative_base(const std::string &s) {
 
 // What to do about a file's `-2^k`, after a message that shows both readings.
 constexpr const char *kLostBrackets =
-    "BNG2.pl 2.9.3 leaves these brackets out. Write the file again with BNG2.pl 2.9.5 or "
-    "later, or put the brackets back";
+    "BNG2.pl 2.9.3 leaves the brackets of the first out: write its file again with BNG2.pl "
+    "2.9.5 or later. In any other file, put in the brackets that are meant";
 
 // Reads a text in BNG2.pl's grammar and notes the changes that spell it for the
 // engine. The brackets and calls being read are on a stack of its own, so no

@@ -269,7 +269,7 @@ def test_a_negative_base_that_lost_its_brackets_is_refused(tmp_path, text):
     ):
         with pytest.raises(bngsim.ModelError) as e:
             bngsim.Model.from_net(_net(tmp_path, **kwargs))
-        advice = ("BNG2.pl 2.9.5 or later", "brackets back")
+        advice = ("BNG2.pl 2.9.5 or later", "brackets that are meant")
         for said in (named, f"'{text}'", "two readings", *advice):
             assert said in str(e.value)
 
@@ -289,7 +289,7 @@ def test_a_signed_power_with_one_reading_has_bng2_values(tmp_path, text, at_2, a
         ("-2^3", -8.0),
         ("-2 ^ -1 + a", 1.5),
         ("-2^3*!z", -8.0),
-        # A subtraction, a number's own exponent, and a file's name.
+        # A subtraction, and a number's own exponent.
         ("5-2^a", 1.0),
         ("2^-a", 0.25),
         ("(a)-2^a", -2.0),
@@ -304,7 +304,17 @@ def test_what_is_no_lost_bracket_is_read(tmp_path, text, value):
 
 @pytest.mark.parametrize(
     "text",
-    ["- 2 ^ a", "2^-3^a", "if(a>1,-2^a,3)", "a>-2^a", "a and -2^a", "-2^3^a", "-2^1.5", "-2^a*!z"],
+    [
+        "- 2 ^ a",
+        "2^-3^a",
+        "if(a>1,-2^a,3)",
+        "a>-2^a",
+        "a and -2^a",
+        "-2^3^a",
+        "-2^1.5",
+        "-2^a*!z",
+        "-2^9999999999999999",
+    ],
 )
 def test_a_lost_bracket_is_found_anywhere_in_a_text(tmp_path, text):
     with pytest.raises(bngsim.ModelError, match="parameter 'p': .*BNG2.pl 2.9.5 or later"):
@@ -344,6 +354,52 @@ def test_the_writers_bracket_what_bng2_groups_otherwise(tmp_path):
     for name, (text, bracketed) in texts.items():
         np.testing.assert_array_equal(runs[0].expressions[name], runs[1].expressions[name])
         assert _normalize_bngl_expr(text) == bracketed
+
+
+def test_a_power_in_a_file_name_is_no_expression(tmp_path):
+    (tmp_path / "a-2^2.tfun").write_text("# T f\n0 5\n9 5\n")
+    net = _net(tmp_path, "", "  1 f() tfun('a-2^2.tfun',T)-2^a")
+    result = bngsim.Simulator(bngsim.Model.from_net(net)).run(t_span=(0, 1), n_points=2)
+    assert result.expressions["f"][0] == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        # What binds more loosely than an `or` ends it.
+        ("k>1 or b>1 and c>1 ? 5 : 7", "k>1||(b>1&&c>1)?5:7"),
+        ("c>1 ? b>1 or k>1 and c>1 : 7", "c>1?b>1||(k>1&&c>1):7"),
+        ("[k>1 or b>1 and c>1] * 2", "[k>1||(b>1&&c>1)]*2"),
+        ("k>1 | c>1 || b>1 && c>1 | c>3", "k>1|c>1||(b>1&&c>1)|c>3"),
+        # The other two brackets.
+        ("k^2^[3]", "k^(2^[3])"),
+        ("-{k}^[2]", "-({k}^[2])"),
+        # A product with no sign for it: `c` is a parameter.
+        ("k^2(b)^2", "k^2(b)^2"),
+        ("k^b^c(k)", "k^(b^c)(k)"),
+        ("-k(b)^2", "-k(b)^2"),
+        ("k^c(b^2^c)", "k^c(b^(2^c))"),
+        # A run of signs.
+        ("k--2^b", "k--(2^b)"),
+        ("k*-+c^b", "k*-+(c^b)"),
+        ("k+-+c", "k+-+c"),
+    ],
+)
+def test_the_writers_brackets_never_change_the_engines_value(tmp_path, text, written):
+    """The writers bracketed `b>1 and c>1 ? 5 : 7` in the first, which gave 1 for 5."""
+    builder = bngsim.ModelBuilder()
+    for name, value in (("k", 2.0), ("b", 3.0), ("c", 0.5)):
+        builder.add_parameter(name, value)
+    builder.add_species("S", 1.0)
+    builder.add_function("f", text)
+    model = builder.build()
+    (tmp_path / "w.net").write_text(write_net(model))
+    assert bngsim.parse_net_file(tmp_path / "w.net")["functions"][0][1] == written
+    values = [
+        bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=2).expressions["f"][0]
+        for m in (model, bngsim.Model.from_net(tmp_path / "w.net"))
+    ]
+    assert values[0] == values[1]
 
 
 def test_a_network_with_a_symbol_named_not_is_refused_by_name(tmp_path):

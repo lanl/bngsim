@@ -1286,8 +1286,10 @@ NfsimSimulator::~NfsimSimulator() = default;
 // ─── Configuration ───────────────────────────────────────────────────────────
 
 void NfsimSimulator::set_param(const std::string &name, double value) {
-    auto before = impl_->param_overrides;
-    impl_->param_overrides[name] = value;
+    auto &overrides = impl_->param_overrides;
+    const auto set = overrides.find(name);
+    const auto before = set == overrides.end() ? std::nullopt : std::optional<double>(set->second);
+    overrides[name] = value;
     // When a session is already active, push the override (and propagated
     // dependents) into the live NFsim System immediately. Without this the
     // post-init write was silently dropped — see issue #20.
@@ -1297,7 +1299,11 @@ void NfsimSimulator::set_param(const std::string &name, double value) {
             resolved = impl_->resolved_overrides();
         } catch (...) {
             // The system still has the values from before, so the override goes.
-            impl_->param_overrides = std::move(before);
+            if (before) {
+                overrides[name] = *before;
+            } else {
+                overrides.erase(name);
+            }
             throw;
         }
         StreamSuppressor suppress;

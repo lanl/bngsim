@@ -275,9 +275,10 @@ that shows both readings. Write the brackets you mean.
 BNG2.pl 2.9.3 writes `(-2)^k`, a negative number raised to a power, as `-2^k`,
 which BNGsim and `run_network` read as `-(2^k)`. BNGsim refuses such a power in a
 `.net` or an XML, and names the parameter or function that has it. Write the file
-again with BNG2.pl 2.9.5 or later, or put the brackets back. An odd whole number as
-the exponent is fine, since `(-2)^3` and `-(2^3)` are the same number, and so is
-`-2**k`, which only BNG2.pl writes and is always `(-2)^k`.
+again with BNG2.pl 2.9.5 or later. If something else wrote the file, put in the
+brackets you mean: `write_net` in an earlier BNGsim wrote `-(2^k)` as `-2^k`. An odd
+whole number as the exponent is fine, since `(-2)^3` and `-(2^3)` are the same
+number, and so is `-2**k`, which only BNG2.pl writes and is always `(-2)^k`.
 
 A parameter in an XML starts at BNG2.pl's own number, so there the refusal waits
 until you change something the parameter reads. `NfsimSession.set_param` then refuses
