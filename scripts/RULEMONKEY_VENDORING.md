@@ -13,9 +13,9 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `v3.14.3`, and commit
-  `95d81cef54803fb735ada41f619e1d689d3291e5`: the RuleMonkey 3.14.3 release
-  tag, vendored with `--ref v3.14.3`. Its ExprTk sync pin, bngsim `3ba0551`,
+  branch `main`, resolved source ref `v3.15.0`, and commit
+  `22b2618d1f86f96bdc45d98ac68c9c3332dc128f`: the RuleMonkey 3.15.0 release
+  tag, vendored with `--ref v3.15.0`. Its ExprTk sync pin, bngsim `006ce23`,
   already matched this tree, because RuleMonkey re-synced its copy before
   cutting the release (below).
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
@@ -47,6 +47,9 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   the release: GH #2356 and GH #2364 each moved `expression.cpp`, and
   richardposner/RuleMonkey#200 and richardposner/RuleMonkey#201 re-synced the
   copy to `9c7c0d0` and then `3ba0551`, so the `v3.14.3` tag itself matched.
+  3.14.3 → 3.15.0 did, before the release: GH #2449 moved `expression.cpp`,
+  and richardposner/RuleMonkey#254 re-synced the copy to `006ce23`, so the
+  `v3.15.0` tag itself matched.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.
@@ -178,19 +181,12 @@ Editable-build reminder:
   packaged `RuleMonkeySession` flow.
 
 Refusals that wait on an upstream fix. bngsim refuses, by name, rules the
-vendored RuleMonkey runs wrong, in `python/bngsim/_network_free_checks.py`. Each
-has a test that fails once RuleMonkey runs the rule right, which is when to drop
-the refusal:
-
-- A rule of two reactants, one of them a pattern the rule does not change whose
-  molecules no bond of the pattern joins (`F().G()`): 3.14.1 through 3.14.3
-  never fire it (GH #2290). `refuse_rulemonkey_unbonded_context`;
-  `test_what_the_refusal_keeps_out` in
-  `test_rulemonkey_unbonded_context_reactant.py` fails as soon as one of the
-  fixture's seven rules fires. Drop the refusal only when all seven pools match
-  the network (the test's failure names the pools that moved); until then,
-  narrow the check to the shapes still unfired. Then move the fixture's pools
-  into the test of what runs.
+vendored RuleMonkey runs wrong, in `python/bngsim/_network_free_checks.py`. Give
+each one a test that fails once RuleMonkey runs the rule right, which is when to
+drop the refusal, and list it here. None waits now: the one for `F().G()` (a
+rule of two reactants, one of them a pattern the rule does not change whose
+molecules no bond of the pattern joins, GH #2290) went with 3.15.0, which runs
+all seven rules of `rm_dot_context_reactant.bngl` as the network does.
 
 ## Duplication Guardrails
 

@@ -173,4 +173,30 @@ std::string rename_call_args(const std::string& expr,
                              const std::function<bool(const std::string&)>& renames_args,
                              const std::unordered_map<std::string, std::string>& rename);
 
+// A parameter's `<Parameter expr=>`, as BNG2.pl writes it, respelled for the
+// evaluator.  BNG2 copies its own operators into that text, and ExprTk
+// refuses some of them and misreads others:
+//
+//   - `a**b`, a power, becomes `a^b`;
+//   - `a~=b`, not equal, becomes `a!=b`;
+//   - `!a` and `~a`, 1 where a is 0 and 0 elsewhere, become `if(a,0,1)`;
+//   - `-2^k`, which BNG2 2.9.3 writes for (-2)^k and ExprTk reads as -(2^k),
+//     becomes `(-2)^k`.
+//
+// They bind as in BNG2 (Perl2/Expression.pm): a unary operator more tightly
+// than a power, so `!a**2` is (!a)**2, and a chain of `**` from the left.
+// BNG2 writes the parentheses that say so, and this puts them in where a
+// hand-written text leaves them out.
+//
+// A text with none of these comes back as it is, character for character.
+// `-a^2` and `a^b^c` are among those: BNG2 never writes either without
+// parentheses, so they are hand-written, and stay as ExprTk reads them.
+//
+// Throws std::runtime_error, saying what stands where, for a text that holds
+// one of these operators and is not a BNG2 expression otherwise, so that no
+// operator is left for ExprTk to misread, and for a number such as `1D3`:
+// BNG2 takes D, F and G for exponents, and ExprTk reads 1*D3 where the model
+// has a parameter D3.
+std::string respell_bng2_operators(const std::string& expr);
+
 } // namespace rulemonkey::expr

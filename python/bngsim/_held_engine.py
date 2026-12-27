@@ -25,7 +25,8 @@ refused once it slides. Everything else is refused by name, each with a code of
 its own: a slide the run cannot follow (``held.slide``,
 ``solver.slide_not_unique``), crossings that never end (``solver.chattering``)
 and what the engine does not take yet (``held.not_supported``). The engine never
-steps over a switch and never hands a run to today's engine.
+steps over a switch and never hands a run to today's engine. A model with no species
+has nothing to integrate, so both engines read its rules at each row (:class:`RulesAlone`).
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
 and each slot's value is its probe read on the model as loaded. See
@@ -174,6 +175,58 @@ class _LegEnd(NamedTuple):
     params: dict[int, tuple[float, ...]]
 
 
+def _require_ode(method: str, jacobian: str) -> None:
+    """Refuse a method or a Jacobian the held engine does not take."""
+    if method != "ode":
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' runs the ODE engine only, and this Simulator's method is "
+            f"{method!r}. Leave switches out, or pass method='ode'.",
+            method=method,
+        )
+    if jacobian == "jax":
+        raise _refuse(
+            "held.not_supported",
+            "switches='held' does not take jacobian='jax'. Pass another jacobian.",
+        )
+
+
+def _require_no_steady_state(opts) -> None:
+    """Refuse ``run(steady_state=True)``."""
+    if opts.steady_state:
+        raise _refuse(
+            "held.not_supported",
+            "switches='held' does not take steady_state=True yet. Leave switches out.",
+        )
+
+
+class RulesAlone:
+    """In place of a :class:`HeldEngine` for a model with no species. Nothing is
+    integrated: each output row is the model's rules read at the row's time, so
+    there is no branch to hold and no crossing to stop at. The model runs as it
+    is given, and gives today's result to the bit."""
+
+    slots: tuple = ()
+
+    def __init__(self, model: Model, method: str, *, jacobian: str = "auto") -> None:
+        _require_ode(method, jacobian)
+        self.source = self.model = model
+
+    def sync_in(self) -> None:
+        """The model given is the one that runs, so there is nothing to carry."""
+
+    sync_out = sync_in
+
+    def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
+        _require_no_steady_state(opts)
+        return sim.run(times, opts)
+
+    def steady_state_core(self, sim, opts):
+        from bngsim._bngsim_core import find_steady_state
+
+        return find_steady_state(self.model._core, opts)  # refused: it has no state
+
+
 class HeldEngine:
     """The held copy of a model, its crossing schedule, and the plans of its
     runs. Raises :class:`NotSupportedError` for a model the engine does not
@@ -188,25 +241,8 @@ class HeldEngine:
     ) -> None:
         from ._held import HeldCopyError, held_model
 
-        if method != "ode":
-            raise _refuse(
-                "held.not_supported",
-                f"switches='held' runs the ODE engine only, and this Simulator's method is "
-                f"{method!r}. Leave switches out, or pass method='ode'.",
-                method=method,
-            )
-        if jacobian == "jax":
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not take jacobian='jax'. Pass another jacobian.",
-            )
+        _require_ode(method, jacobian)
         core = model._core
-        if core.n_species == 0:
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not run a model with no species yet: this model's "
-                "outputs are its rules alone. Leave switches out.",
-            )
         with warnings.catch_warnings():
             # The table's own notes (an unread name, say) are today's engine's
             # to give, and the run gives them.
@@ -337,6 +373,17 @@ class HeldEngine:
         self._slot_reads_time = frozenset(
             k for k in self._trigger_slots if _contains_time(switches[k].node)
         )
+        # The slots of the switches on counter clocks, and not on time, with those clocks.
+        # Two of them can stand on one threshold throughout (``Planner._put_bends_together``).
+        on_clocks = {
+            k: frozenset(sw.clocks)
+            for k, sw in enumerate(switches)
+            if sw.reads == "clock"
+            and k not in self._trigger_slots
+            and k not in self._tables.rooted_slots
+            and not _contains_time(sw.node)
+        }
+        self._on_clocks = on_clocks if len(on_clocks) > 1 else {}
         # Each event whose trigger reads a counter clock, in a flag of its own too, with its probe
         # and those clocks.
         self._clock_events = {
@@ -1002,11 +1049,7 @@ class HeldEngine:
         ``sim.run``. A sensitivity run names its parameter columns in
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
-        if opts.steady_state:
-            raise _refuse(
-                "held.not_supported",
-                "switches='held' does not take steady_state=True yet. Leave switches out.",
-            )
+        _require_no_steady_state(opts)
         self._refresh_schedule()
         columns, ic = list(columns), list(ic)
         start = (

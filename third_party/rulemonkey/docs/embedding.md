@@ -150,7 +150,9 @@ first. The getters work at any time.
   toward zero when the molecules are made, as in NFsim.
 - **`set_molecule_limit(limit)`** stops a run once an event takes the molecule
   count above the limit. That event is kept, the run holds its state for the
-  remaining samples, and a session's clock stays at that event.
+  remaining samples, and a session's clock stays at that event. The session
+  can go on: the next `step_to` or `simulate` continues from there, and stops
+  again after each event that leaves the count above the limit.
 
 ```cpp
 for (double dose : {1.0, 7.0, 68.0}) {
@@ -310,6 +312,11 @@ refuse most of these inputs, and hang or quietly fire nothing on the rest:
   `distrib_*` random draw or a syntax error in a `<Parameter value=>`, or a
   dependency cycle among the values. The constructor refuses one, naming
   the parameter, its value and the reason.
+- **An override that reaches a derived parameter with no value**: its
+  `<Parameter expr=>` does not compile, or calls a function that refuses its
+  arguments. `set_param`, `set_params`, `parameter_scan` and `bifurcate`
+  refuse the override, naming the parameter, its expression and the reason,
+  and leave the overrides as they were.
 - **A seed amount that is no molecule count**: NaN, negative, or more than
   2,147,483,647 copies. Each run checks its seed amounts before it starts, so
   an override that makes one negative is refused by the next run. A `Fixed`

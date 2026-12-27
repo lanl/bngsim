@@ -998,10 +998,14 @@ def _same_condition(switches: Sequence[Switch]) -> dict[int, int]:
 
     Every copy keeps its own slot, which the run sets at the same crossings.
     A switch the rates read and one that only outputs read are kept apart,
-    since a run restarts at the crossings of the first alone."""
+    since a run restarts at the crossings of the first alone. So are a jump and
+    a bend: on its threshold a jump keeps the value its condition gives, and a
+    bend can be put on the other side."""
     first: dict[tuple, int] = {}
     return {
-        s.id: first.setdefault((s.where, s.in_rhs, s.construct, s.part, to_exprtk(s.node)), s.id)
+        s.id: first.setdefault(
+            (s.where, s.in_rhs, s.kind, s.construct, s.part, to_exprtk(s.node)), s.id
+        )
         for s in switches
     }
 

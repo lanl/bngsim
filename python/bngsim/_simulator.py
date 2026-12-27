@@ -1823,7 +1823,6 @@ class Simulator:
                 int_argument,
                 refuse_context_tags,
                 refuse_rulemonkey_compartments,
-                refuse_rulemonkey_unbonded_context,
                 rulemonkey_clock,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
@@ -1836,7 +1835,6 @@ class Simulator:
 
             refuse_rulemonkey_compartments(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
-            refuse_rulemonkey_unbonded_context(xml_path)
             # Elapsed time, which keeps event times small at a large t_start. A
             # model that reads the clock reads model time (issue #1022): through
             # time(), from a copy of its XML whose clock is time() + __bngsim_t0,
@@ -14984,7 +14982,8 @@ class HeldSimulator(Simulator):
     each :meth:`run` carries what was set on ``model`` into the copy first,
     runs the copy's plan on the held engine's loop in place of today's, and
     leaves ``model`` where the run ended. What the engine does not take yet is
-    refused by name, never run on today's engine."""
+    refused by name, never run on today's engine. A model with no species has
+    nothing to hold, and is run as it is (:class:`bngsim._held_engine.RulesAlone`)."""
 
     _SWITCHES = "held"
     __slots__ = ("_held",)
@@ -14993,9 +14992,10 @@ class HeldSimulator(Simulator):
         if not isinstance(model, Model):
             _require_model(model)
         _, dispatch = normalize_method(method)
-        self._held = _held_engine.HeldEngine(
-            model, dispatch, jacobian=kwargs.get("jacobian", "auto")
-        )
+        # A model with no species has nothing to integrate, and so nothing to hold.
+        rules_alone = model._core.n_species == 0
+        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
+        self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         super().__init__(self._held.model, method, switches=switches, **kwargs)
 
     run = _held_engine.synced(Simulator.run)
@@ -15025,6 +15025,9 @@ class HeldSimulator(Simulator):
     # The plan places the stops: today's engine's stops and roots for its
     # switches are not the held engine's.
     def _apply_crossing_stops(self, opts, t_start, t_end, model=None, sensitivities=None):
+        if isinstance(self._held, _held_engine.RulesAlone):
+            # No plan refuses a column here, so today's check of the rules' steps does.
+            return super()._apply_crossing_stops(opts, t_start, t_end, model, sensitivities)
         return ()
 
     def _apply_state_switch_roots(self, opts, model, covered=None) -> None:

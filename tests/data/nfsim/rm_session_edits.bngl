@@ -1,0 +1,52 @@
+# Pools for a RuleMonkeySession to edit, each one of its own and empty until
+# the test sets NU, NA or NX. Every molecule acts by itself, so the counts have
+# closed forms and no network is needed.
+#
+#   U  flips at a local rate that also reads a global count, V
+#   A  is deleted fast, and flips at a local rate
+#   X  splits in two, so every event passes a molecule limit
+#
+# RuleMonkey 3.14.3 went on at old rates after add_molecules (U and A) and
+# after a molecule-limit stop (X). Written with BioNetGen 2.9.6.
+begin model
+begin parameters
+  NU    0
+  NA    0
+  NX    0
+  kf    0.001
+  kdel  5
+  k1    1
+  kx    1
+end parameters
+begin molecule types
+  V()
+  U(m~0~1,p~0~1)
+  A(s~0~1)
+  X()
+  Z()
+end molecule types
+begin seed species
+  U(m~0,p~1)  NU
+  A(s~0)      NA
+  X()         NX
+end seed species
+begin observables
+  Molecules Vol   V()
+  Molecules Uphos U(p~1)
+  Molecules U1    U(m~1)
+  Molecules Aloc  A()
+  Molecules A1    A(s~1)
+  Molecules Xleft X()
+end observables
+begin functions
+  fu(x) = kf*Vol*Uphos(x)
+  fa(x) = k1*Aloc(x)
+end functions
+begin reaction rules
+  R_flip:   %x:U(m~0) -> %x:U(m~1)  fu(x)
+  R_local:  %x:A(s~0) -> %x:A(s~1)  fa(x)
+  R_delete: A() -> 0                kdel DeleteMolecules
+  R_split:  X() -> Z() + Z()        kx
+end reaction rules
+end model
+writeXML()

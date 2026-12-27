@@ -15,6 +15,7 @@
 #include "crossing_record.hpp"
 #include "integrator.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -53,6 +54,13 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // sides of a jumping surface is refused as come to rest, matching today's
 // kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
+
+// From 1 to 2, and another for each species `i`: moved by a step times this, no two of them move
+// alike.
+inline double part_of_its_own(std::size_t i) {
+    const double turns = static_cast<double>(i + 1) * 0.6180339887498949; // the golden ratio's
+    return 1.0 + (turns - std::floor(turns));
+}
 
 // G9 (#2058): a state is on a surface to rounding where the surface's residual is within this
 // part of the terms it is the difference of. Which side it is on there says nothing.
@@ -203,6 +211,10 @@ class ColumnsHost {
                              const std::vector<double> &x_after, const double *s,
                              const std::vector<double> &s_after) const = 0;
 
+    // Moves the state `x` and its column `s` in `j` by the solver's error in them, each species by
+    // a part of its own.
+    virtual void move_by_error(int j, std::vector<double> &x, double *s) const = 0;
+
     // Evaluates `event_idx`'s assignments at `(t, x_read)` on the currently
     // held branches and writes the assigned species into `x_target` (leaving
     // unassigned species untouched).
@@ -216,6 +228,17 @@ class ColumnsHost {
 
     // Whether what an event writes can move the trigger of one.
     virtual bool events_move_triggers() = 0;
+
+    // The flags of an event that writes nothing else (`species` is -1 for any other): it waits for
+    // `species` to cross a level that does not move, and each species it writes gets a constant,
+    // from events of that kind alone, the events `writers` lists for it. Nothing reads them but
+    // reactions whose rates read no species but that one and its flags, and not the time. With
+    // `species` on the level, such a rate is the same for the rest of the run.
+    struct Flags {
+        int species = -1;
+        std::vector<std::vector<int>> writers;
+    };
+    virtual const Flags &flags_of(int event) = 0;
 
     // Evaluates `event_idx`'s priority at `(t, x)` on the currently held
     // branches.
@@ -416,6 +439,10 @@ class Host {
     // Per event, the side fire_events is not to read its trigger as leaving (1: true, 0: false; -1:
     // it reads what it reads), or empty for none.
     virtual void hold_triggers(std::vector<signed char> sides) = 0;
+
+    // The slots of bends whose surface the state is on, where fire_events reads them as written and
+    // the run holds another value: the one the derivative of what an event assigns is taken on.
+    virtual void hold_bends(std::vector<HeldFlip>) {}
 
     // G7 step 3: fires the event batch at `t` (from scheduled event stops,
     // located event-root hits, explicit seed risers, function flips from step 2,

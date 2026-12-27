@@ -258,9 +258,10 @@ The runtime severity model is two-level:
     evaluated (`checked_rate` in `cpp/rulemonkey/engine.cpp`), so a local
     function is refused at the molecule where it goes negative. A local
     rate's propensity is a running sum of those checked per-molecule
-    terms; where every term is 0 the sum can round a little below zero
-    (-1e-19 to -1e-15 on `AN`, `ANx` and `isingspin_localfcn`), and that
-    is read as 0. A model that sets off the refusal is mis-authored for
+    terms. It is added up afresh whenever rounding could have moved it by
+    more than 1e-10 of itself (issue #226), so one that rounds below zero
+    where every term is 0 (-1e-19 to -1e-15 on `AN`, `ANx` and
+    `isingspin_localfcn`) reads 0. A model that sets off the refusal is mis-authored for
     SSA: a single reaction whose rate flips sign with state is really two
     reactions (one for each direction), each guarded by
     `if(expr > 0, expr, 0)` (or the symmetric form for the other
@@ -542,6 +543,43 @@ The runtime severity model is two-level:
   Consequence worth stating plainly: a derived parameter *is*
   overridable even though BNG2 emitted its `value` as a literal. That
   was not true before 3.7.0 — see the issue #23 entry in the changelog.
+
+- **The cascade reads `expr` as BNG2 writes it.** BNG2.pl accepts
+  operators that ExprTk, which evaluates RuleMonkey's expressions, refuses
+  or misreads, and copies them into `expr`. The cascade respells them
+  first, with BNG2's meaning and binding:
+
+  | In `expr` | Meaning | Read as |
+  |---|---|---|
+  | `a**b` | power | `a^b` |
+  | `a~=b` | not equal | `a!=b` |
+  | `!a`, `~a` | 1 where `a` is 0, and 0 elsewhere | `if(a,0,1)` |
+  | `-2^k` | how BNG2 2.9.3 writes `(-2)^k` | `(-2)^k` |
+
+  As in BNG2, `!a**2` is `(!a)**2`, `-a**2` is `(-a)**2`, and
+  `a**b**c` is `(a**b)**c`. BNG2 writes those parentheses itself.
+
+- **An override that reaches a parameter with no value is refused.** If an
+  override changes a parameter that `expr` reads, and `expr` cannot be
+  evaluated, the call throws and leaves the overrides as they were. The
+  message names the parameter, its expression and the reason:
+
+  ```
+  parameter 'kt' (k*foo) depends on an overridden parameter and cannot be evaluated: …
+  ```
+
+  That covers a text ExprTk does not compile, a number with an exponent
+  marker other than `e` or `E` (BNG2 takes `1D3`), and an `mratio` call at
+  arguments it cannot work out. It holds for `set_param`, `set_params`,
+  `parameter_scan` and `bifurcate`. A model with such a parameter still
+  loads, on its `value`, and takes overrides that do not reach it. To move
+  what the parameter depends on, override the parameter as well, first or in
+  the same `set_params` call. Before, it kept its loaded value without a
+  word.
+- **Only `expr` is respelled.** In a function, an energy pattern or a
+  `value` attribute, `**`, `!`, `~` and `~=` are refused with an error.
+  BNG2.pl's own ODE solver and NFsim refuse them in a function too. Write
+  `^`, `if(x,0,1)` and `!=` there.
 
 - **A `value` that cannot be resolved is refused at load**: an undefined
   symbol, a `distrib_*` random draw or a syntax error (`parameter 'kt'

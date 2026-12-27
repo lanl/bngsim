@@ -1,0 +1,69 @@
+# Created by BioNetGen 2.9.6
+begin parameters
+    1 k                1e-4  # Constant
+    2 kp               0.02  # Constant
+    3 kd               0.05  # Constant
+    4 kf               0.1  # Constant
+    5 kr               0.2  # Constant
+    6 kbig             1e16  # Constant
+    7 ks               0.1  # Constant
+    8 kdie             0.01  # Constant
+    9 kmake            0.05  # Constant
+   10 _rateLaw1        10  # Constant
+   11 _R_local_local1  (kbig*1)+ks  # ConstantExpression
+   12 _R_local_local2  (kbig*0)+ks  # ConstantExpression
+end parameters
+begin functions
+    1 fz() (kp*NoR)/100
+    2 fe() kp*Edot
+end functions
+begin species
+    1 A(a,b~P) 1000
+    2 L(r!1).R(l!1) 100
+    3 L(r) 100
+    4 Ec(b!1).Fc(a!1,c!2,c!3).Gc(b!2,s~0).Gc(b!3,s~1) 100
+    5 E(d!1,s~1).E(d!2,s~1).S(a!1,c!3).T(c!3,c2!4).U(b!2,c!4) 500
+    6 H(s~p,t~0) 1
+    7 H(s~u,t~0) 500
+    8 X() 500
+    9 $Y(s~0) 10
+   10 A(a!1,b~P).A(a!1,b~P) 0
+   11 R(l) 0
+   12 Z() 0
+   13 D(x~1,x~1) 0
+   14 Pc() 0
+   15 E(d!1,s~0).E(d!2,s~1).S(a!2,c!3).T(c!3,c2!4).U(b!1,c!4) 0
+   16 Pe() 0
+   17 H(s~p,t~1) 0
+   18 H(s~u,t~1) 0
+   19 Y(s~1) 0
+   20 W() 0
+end species
+begin reactions
+    1 1,1 10 k #R_same
+    2 2 3,11 kd #R_unbind
+    3 0 12 fz #R_zero
+    4 0 13 _rateLaw1 #R_repeat
+    5 4 4,14 kd #R_choice
+    6 5 15 kf #R_flip
+    7 0 16 fe #R_dot
+    8 6 17 _R_local_local1 #R_local
+    9 7 18 _R_local_local2 #R_local
+   10 8,9 19 kdie #R_die
+   11 8 20 kmake #R_make
+   12 15 5 kr #_reverse_R_flip
+end reactions
+begin groups
+    1 Afree                1
+    2 NoR                  1,3,4,5,6,7,8,9,10,12,13,14,15,16,17,18,19,20
+    3 AnyR                 2,11
+    4 ZfromR               12
+    5 D11                  2*13
+    6 Pchoice              14
+    7 Edot                 15
+    8 Pdot                 16
+    9 Hp                   6,17
+   10 H1                   17,18
+   11 Xleft                8
+   12 Wmade                20
+end groups

@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -73,6 +74,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     double event_jump_rel_tol() const override { return kEventJumpRelTol; }
     bool is_the_same(int j, const std::vector<double> &x, const std::vector<double> &x_after,
                      const double *s, const std::vector<double> &s_after) const override;
+    void move_by_error(int j, std::vector<double> &x, double *s) const override;
     void build_event_fire_jacobian(double t, const held::HeldEventFireInfo &info,
                                    const std::vector<char> &assigned_before,
                                    const std::vector<char> &species_moves, bool any_tau_moves,
@@ -82,6 +84,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     void eval_event_triggers(double t, const std::vector<double> &x,
                              std::vector<char> &truths) override;
     bool events_move_triggers() override;
+    const Flags &flags_of(int event) override;
     double eval_event_priority(double t, const std::vector<double> &x, int event_idx) override;
 
   private:
@@ -137,6 +140,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     HeldRootRuntime *roots_;
     int n_;
     std::optional<bool> events_move_triggers_; // once asked
+    std::map<int, Flags> flags_;               // of the events asked of
+    Flags find_flags(int event) const;
 };
 
 } // namespace bngsim

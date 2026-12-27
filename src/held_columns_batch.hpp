@@ -58,6 +58,17 @@ class ColumnsBatch {
     void list_flips();
     std::vector<double> tau_of_root_flip(const HeldFlip &fl, int surface, bool is_jump);
     bool is_jump(int surface, int slot) const;
+    // Whether the flows are the same on both sides of `surface` where the state is next to it, so
+    // that the switches on it bend there though the plan lists a jump. Where the state has come to
+    // rest on it, the columns' rates have to be the same as well.
+    bool flows_meet_on(int surface);
+    // Whether the columns' rates at `x` are the same with a surface's slots `below` it, `above` it
+    // and as they are, `now`. A state that settles on the surface stays with the last, and where
+    // `if(v > 0, v, 0) - if(v < 0, -v, 0)` is 0 on it, both off, its columns would stop there.
+    bool columns_meet(const std::vector<double> &x, const std::vector<HeldFlip> &below,
+                      const std::vector<HeldFlip> &above, const std::vector<HeldFlip> &now);
+    // Lists the columns `speed` has no τ for.
+    void add_no_tau(const RootTauInfo &speed);
     bool follows_another(int surface) const;
 
     // Whether the order of two crossings matters (D12, D15): of those at this instant, and of

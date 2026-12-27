@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <limits>
@@ -85,7 +86,10 @@ struct PatternComponent {
   // MoleculeType::pattern_component_index; -1 if the type has no such
   // component.  The rule and observable matcher reads this, not `name`
   // (pattern_component_fits); the eBNGL expansion's analysis and the exact
-  // Arrhenius path key sites by `name`.
+  // Arrhenius path key sites by `name`.  That is the first component of the
+  // name, except on a product molecule an <Add> makes, where it is the one
+  // the Add makes: the k-th of a name the product lists is the type's k-th
+  // of that name (issue #223).
   int comp_type_index = -1;
   std::string required_state;    // "" = don't care
   int required_state_index = -1; // resolved index, -1 = don't care
@@ -105,12 +109,58 @@ inline bool pattern_component_fits(const MoleculeType& mt, const PatternComponen
   return ci == t || mt.components[ci].name == mt.components[t].name;
 }
 
+// What count_embeddings_single tests for one pattern component, worked out
+// once at load (issue #130).  Bit ci of `type_comps` is set where
+// pattern_component_fits accepts the type's component ci; the other two are
+// the component's own `required_state_index` and `bond_constraint`, kept
+// beside it so that a match reads one small array.
+struct CompiledComponent {
+  std::uint64_t type_comps = 0;
+  int required_state_index = -1;
+  BondConstraint bond_constraint = BondConstraint::Wildcard;
+};
+
+// The most components a pattern molecule, and its type, may have to be
+// compiled: one bit each in CompiledComponent::type_comps.
+inline constexpr int kMaxCompiledComponents = 64;
+
 struct PatternMolecule {
   std::string type_name;
   int type_index = -1; // index into Model::molecule_types
   std::vector<PatternComponent> components;
   std::string xml_id; // for Map/Operation resolution
+
+  // `components` as count_embeddings_single reads them, one entry each, in
+  // the same order.  Filled by compile_components when load_model finishes a
+  // pattern the engine matches, and never during a run.  Empty in any other
+  // pattern (a species parse_species_pattern built, a product pattern) and
+  // where the molecule or its type has more than kMaxCompiledComponents: the
+  // matcher then works from `components`.  An edit to `components` must be
+  // followed by another compile_components.
+  std::vector<CompiledComponent> compiled;
 };
+
+inline bool can_compile_components(const MoleculeType& mt, const PatternMolecule& pm) {
+  return static_cast<int>(mt.components.size()) <= kMaxCompiledComponents &&
+         static_cast<int>(pm.components.size()) <= kMaxCompiledComponents;
+}
+
+// Fill `pm.compiled` from `pm.components`; `mt` is the molecule's type.
+inline void compile_components(const MoleculeType& mt, PatternMolecule& pm) {
+  pm.compiled.clear();
+  if (!can_compile_components(mt, pm))
+    return;
+  pm.compiled.reserve(pm.components.size());
+  for (const auto& pc : pm.components) {
+    CompiledComponent cc;
+    for (int ci = 0; ci < static_cast<int>(mt.components.size()); ++ci)
+      if (pattern_component_fits(mt, pc, ci))
+        cc.type_comps |= std::uint64_t{1} << ci;
+    cc.required_state_index = pc.required_state_index;
+    cc.bond_constraint = pc.bond_constraint;
+    pm.compiled.push_back(cc);
+  }
+}
 
 // Bond pair within a pattern: two flat component indices connected by a bond.
 // Flat index = sum of components in earlier PatternMolecules + local comp idx.

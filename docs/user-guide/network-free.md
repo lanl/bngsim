@@ -107,7 +107,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
-| A rule of two reactants, one of them unmodified with its molecules joined only by a dot (`F().G()`) | runs | refused (below) |
+| A rule of three or more reactants, one of them a pattern whose molecules are joined only by a dot (`F().G()`) | runs | refused when the XML is read (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
 | A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
@@ -188,10 +188,14 @@ number when the run reaches it: `sqrt(k)` at k < 0 from the start, or
 `k*(Obs - setpoint)` once `Obs` falls below the setpoint. The run raises
 `bngsim.SimulationError`, naming the rule, its rate function, the value and the
 time. A session that a refusal stops partway is no longer initialized: call
-`initialize()` to run again. NFsim refuses these rate laws too, but it checks a
-function like the second one as it sets up the run, and can refuse it there
-while the rate is still positive. (`method="ssa"` on the generated network runs
-a negative rate in reverse, with an `ssa.reverse_fire` notice.)
+`initialize()` to run again. The same goes for a session edit (`add_molecules`,
+`add_species`, `remove_species`, `set_species_count`) that makes a rate negative
+or not finite. An edit refused for its arguments, such as an unknown molecule
+type, changes nothing, and the session goes on. NFsim refuses these rate laws
+too, but it checks a function like the second one as it sets up the run, and can
+refuse it there while the rate is still positive. (`method="ssa"` on the
+generated network runs a negative rate in reverse, with an `ssa.reverse_fire`
+notice.)
 
 RuleMonkey also refuses a parameter that evaluates to NaN, such as `sqrt(k)` at
 k < 0. A run hands RuleMonkey every parameter you have changed as one change,
@@ -201,6 +205,11 @@ b = 2, with `d = sqrt(b - a)`, the point a = 5, b = 10 runs, though a = 5 alone
 would make d NaN. In a `RuleMonkeySession`, set such parameters together with
 `set_params`: one `set_param` at a time is checked after each call, and can be
 refused on the way.
+
+A changed parameter also reaches the parameters derived from it that use the
+BNGL operators `**`, `!`, `~` and `~=`, which RuleMonkey reads as BNG2.pl does.
+A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
+`1D3*k` (write `1e3*k`), is refused, naming that parameter, and nothing is set.
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state
@@ -356,6 +365,11 @@ RuleMonkey reads the clock as `time()`, a bare `time`, or `t` (or `t()`). A bare
 instead. BNG2.pl accepts an observable named `time`, so `k*time` then reads its
 count, while `time()` is still the clock. BNGsim reads a model the same way when
 it decides whether the model reads the clock.
+
+Only a function follows the clock. RuleMonkey works out a parameter, a seed
+amount, an energy and a rate constant once, when it reads the XML, so it refuses
+one that reads `time()`. BNG2.pl refuses `time()` in a parameter or a rate law
+too, so only hand-edited XML has one. Write the rate as a function instead.
 
 **NFsim** refuses a function that reads `time()`. It runs a table function
 indexed by time on the time elapsed since `t_start`, as BNG2.pl's `simulate_nf`
@@ -516,20 +530,13 @@ runs it right). bngsim refuses each of these on NFsim. Give the molecule one
 component for each bond (`A(b1,b2)` or `A(b,b)`), or write the component a rule
 binds free on its reactant (`A(b)`) to bind only a free one.
 
-**An unchanged reactant joined only by a dot.** In `F().G()` the dot says the
-two molecules are in one complex and names no bond between them. BioNetGen's
-network and `nf` run `A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex
-that holds the pattern. RuleMonkey never fires it, with no error (3.14.1
-through 3.14.3): 4000 of 4000 substrates were left at t = 2000 where the network leaves
-2426. `rm`
-refuses a rule of two reactants where one is a pattern the rule does not modify
-and no bond of the pattern joins its molecules; `F(d!+).G()` and two bonded
-pairs with a dot between them are such patterns too. Run the model on `nf`. A
-bond written between the molecules (`F(d!1).G(d!1)`) runs on `rm`, and is the
-same rule only where that bond is the one way the two are joined. `rm` runs a
-dot pattern that a two-reactant rule modifies or deletes whole, and one that is
-a rule's only reactant. With three or more reactants RuleMonkey itself refuses
-a pattern in pieces, modified or not.
+**A reactant joined only by a dot.** In `F().G()` the dot says the two
+molecules are in one complex and names no bond between them. Both engines run
+`A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex that holds the
+pattern, as BioNetGen's network does. (Before RuleMonkey 3.15.0 `rm` never fired
+such a rule, and bngsim refused it.) With three or more reactants RuleMonkey
+refuses a pattern in pieces, whether the rule modifies it or not; run such a
+model on `nf`.
 
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,
