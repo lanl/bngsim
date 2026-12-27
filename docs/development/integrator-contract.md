@@ -443,8 +443,8 @@ surface to within rounding stays with the branches set there, and in
 `if(v > 0, k*v, 0) - if(v < 0, -k*v, 0)` both are off at `v = 0`, so that a
 column that goes on moving on either side would stop.
 
-Which of two bends is crossed first changes no column, so a column that moves
-them apart is not refused (D15).
+Whether a bend or another switch is crossed first changes no column, so a column
+that moves the two apart is not refused (D15).
 
 A condition that is flat once it has turned (`floor(X) >= 3`, `max(X, 3) <= 3`),
 or that jumps over its threshold (`piecewise(X, Y > 1, 0) >= 2`), has a `τ` like
