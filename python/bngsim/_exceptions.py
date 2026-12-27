@@ -410,7 +410,8 @@ class SensitivityUnsupportedError(BngsimError, ValueError):
     - a **rate law** codegen could not differentiate to closed form — a
       non-smooth ``min``/``max``/``abs``/``floor``, ``rateOf()`` inside a rate
       law, or an unparseable expression (GH #214). bngsim refuses rather than
-      fall back to finite differences.
+      fall back to finite differences. An ``atan2`` whose jump a run may cross
+      is one too, on either engine (issue #2489).
 
     The solver's refusals partway through a run are its subclass
     :class:`SensitivityRefusedDuringRunError`, which is a
