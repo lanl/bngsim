@@ -102,8 +102,9 @@ and CVODES' own callbacks then read the right-hand side with the amount taken as
 (#135, #1340, #1661). The engine reads it the same way wherever it asks for it
 between two calls of CVODES: to choose the side of a surface, to follow one, to order
 the events of an instant, and before a restart (`Integrator::flows`,
-`derivs_as_stepped`). A rate that is not finite at 0 either is still refused, and so
-is one with a pole below 0 (#2059).
+`derivs_as_stepped`). As there, this holds however far below 0 the amount is, but where
+the rate is infinite and not NaN. A rate that is not finite at 0 either is still refused,
+and so is one with a pole below 0 (#2059).
 
 A sensitivity run is refused where today's engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as

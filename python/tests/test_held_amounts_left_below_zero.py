@@ -71,6 +71,7 @@ _REFUSED = {
         ["a"],
         "sens.refused_for_parameters",
     ),
+    "a slide, with columns": (_CROSSING["a slide"][0], ["t1"], "sens.refused_during_run"),
     "a rate that reads two slides": (
         "X = 0; X' = piecewise(1, X < t1, -1) - {rate}; "
         "W = 0; W' = piecewise(2, W < t1, -2) - {rate}; "
