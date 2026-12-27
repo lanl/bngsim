@@ -185,7 +185,7 @@ class _LegEnd(NamedTuple):
 
 
 #: The ends of the legs run, and the data of the tables that the slots they speak of are of.
-_LegEnds = tuple[object | None, tuple[_LegEnd, ...]]
+_LegEnds = tuple[str | None, tuple[_LegEnd, ...]]
 
 
 def _require_ode(method: str, jacobian: str) -> None:
@@ -642,7 +642,7 @@ class HeldEngine:
     def outdated(self) -> bool:
         """Whether a table of the model given has been given new data since the held copy was made
         with the old written into it."""
-        return self.source._tables_given is not self._table_data
+        return self.source._tables_given != self._table_data
 
     def leg_ends(self) -> _LegEnds:
         """The legs' ends kept, for a snapshot, or a scan whose points all start where the model
@@ -655,7 +655,7 @@ class HeldEngine:
         in a table are of other slots, and none is kept."""
         if ends is not None:
             data, kept = ends
-            self._leg_ends = list(kept) if data is self._table_data else []
+            self._leg_ends = list(kept) if data == self._table_data else []
 
     def _leg_end(
         self, t_start: float, y

@@ -11,6 +11,7 @@ import logging
 import math
 import re
 import time
+import uuid
 import warnings
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -284,10 +285,11 @@ class Model:
         # first run (bngsim._record.model_info) and shared by clones. None
         # until then.
         self._record_info: Any = None
-        # Another object each time add_table_function gives a table new data, and
+        # Another name each time add_table_function gives a table new data, and
         # None before the first: a held Simulator writes the tables' data into its
         # copy of the model, and makes it again where they have changed (#2489).
-        self._tables_given: object | None = None
+        # A name, since a snapshot holds it and may be copied or pickled.
+        self._tables_given: str | None = None
         self._codegen_so_path: str = ""
         # GH #198: whether codegen should emit the expression output-sensitivity
         # evaluator. Set by the Simulator before codegen prep (only a sensitivity
@@ -4155,7 +4157,7 @@ class Model:
         # The breakpoints the run stops on are read from the tables' data
         # (issue #709), and new data under a table's name moves them.
         self._table_breaks = None
-        self._tables_given = object()
+        self._tables_given = uuid.uuid4().hex
         # Data the source does not hold (issue #1703): a Result.rerun() of a
         # run from now on refuses, and the record says why.
         if "add_table_function" not in self._edits:

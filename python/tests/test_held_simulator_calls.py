@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import pickle
 import warnings
 from pathlib import Path
 
@@ -256,10 +257,13 @@ BESIDE = """model m
 end"""
 
 
-def _at_the_crossing() -> bngsim.Simulator:
+def _at_the_crossing(table: bool = False) -> bngsim.Simulator:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        sim = _sim(bngsim.Model.from_antimony_string(BESIDE))
+        model = bngsim.Model.from_antimony_string(BESIDE)
+        if table:
+            model.add_table_function("read_by_nothing", times=[0.0, 1.0], values=[0.0, 1.0])
+        sim = _sim(model)
     sim.run_until(10.0, n_points=2, **TIGHT)
     assert sim.get_state()[3] == pytest.approx(3.0 * math.exp(-1.0) + 10.0)
     return sim
@@ -278,6 +282,19 @@ def test_a_crossing_a_snapshot_stands_on_is_taken_once(n_since):
         sim.restore(snap)
         sim.run_until(11.0, n_points=2, **TIGHT)
         assert sim.get_state()[3] == pytest.approx(start * math.exp(-0.1), rel=1e-7)
+
+
+@pytest.mark.parametrize("kept", ["stack", "pickle"])
+def test_a_copy_of_a_snapshot_stands_on_the_crossing_too(kept):
+    """``restore()`` takes the Simulator's own copy of the last snapshot, here of a model that was
+    given a table's data."""
+    sim = _at_the_crossing(table=True)
+    start = sim.get_state()[3]
+    snap = pickle.loads(pickle.dumps(sim.snapshot()))
+    sim.run_until(10.5, n_points=2, **TIGHT)
+    sim.restore(snap if kept == "pickle" else None)
+    sim.run_until(11.0, n_points=2, **TIGHT)
+    assert sim.get_state()[3] == pytest.approx(start * math.exp(-0.1), rel=1e-7)
 
 
 def test_a_crossing_set_time_goes_back_to_is_taken_once():
