@@ -117,11 +117,14 @@ bool is_odd_exponent(const std::string &s, std::size_t i) {
 }
 
 // The number of a `-2^k` in `s`, a text with none of the four operators, whose
-// value depends on where the brackets go; "" if it has none. It reads no
-// grammar: the engine takes more than BNG2.pl's.
+// value depends on where the brackets go; "" if it has none. One straight after
+// a `^`, as in `a^-2^k`, has lost none: every BNG2.pl writes `(a^-2)^k` or
+// `a^(-2^k)`, so that is a chain like `a^b^c`, which has the engine's grouping.
+// It reads no grammar: the engine takes more than BNG2.pl's.
 std::string lone_negative_base(const std::string &s) {
     bool after_operand = false; // a `-` there is a subtraction
     bool minus = false;         // whether one signs the operand that comes next
+    bool exponent = false;      // whether that operand follows a `^`
     for (std::size_t i = 0; i < s.size();) {
         const char c = s[i];
         if (is_space(c)) {
@@ -132,7 +135,8 @@ std::string lone_negative_base(const std::string &s) {
             while (next < s.size() && is_space(s[next])) {
                 ++next;
             }
-            if (minus && next < s.size() && s[next] == '^' && !is_odd_exponent(s, next + 1)) {
+            if (minus && !exponent && next < s.size() && s[next] == '^' &&
+                !is_odd_exponent(s, next + 1)) {
                 return s.substr(i, end - i);
             }
             i = end;
@@ -154,6 +158,7 @@ std::string lone_negative_base(const std::string &s) {
             minus = false;
         } else {
             const bool sign = (c == '-' || c == '+') && !after_operand;
+            exponent = c == '^' || (sign && exponent);
             minus = sign && (minus || c == '-');
             after_operand = c == ')' || c == ']' || c == '}';
             ++i;

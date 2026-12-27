@@ -295,6 +295,9 @@ def test_a_signed_power_with_one_reading_has_bng2_values(tmp_path, text, at_2, a
         ("(a)-2^a", -2.0),
         ("a -2^a", -2.0),
         ("1e-2^a", 1e-4),
+        # A chain, as `a^b^c` is: BNG2.pl writes `(2^-3)^a` or `2^(-3^a)`.
+        ("2^-3^a", 2**-9),
+        ("a^+- 1^a", 0.5),
     ],
 )
 def test_what_is_no_lost_bracket_is_read(tmp_path, text, value):
@@ -306,7 +309,7 @@ def test_what_is_no_lost_bracket_is_read(tmp_path, text, value):
     "text",
     [
         "- 2 ^ a",
-        "2^-3^a",
+        "2^(-3^a)",
         "if(a>1,-2^a,3)",
         "a>-2^a",
         "a and -2^a",
