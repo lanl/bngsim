@@ -253,7 +253,10 @@ Parameters and counts:
   initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides
 - **`get_molecule_count(mol_type)`** — Count all live molecules of a type
-- **`add_molecules(mol_type, count)`** — Add default unbound molecules
+- **`add_molecules(mol_type, count)`** — Add default unbound molecules. This
+  and the other edits (`add_species`, `remove_species`, `set_species_count`)
+  raise a `SimulationError` if a rate becomes negative or not finite, and the
+  session then has to be initialized again
 - **`get_observable_names()`** — Return observable names from the XML
 - **`get_observable_values()`** — Return current observable values
 

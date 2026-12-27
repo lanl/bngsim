@@ -132,6 +132,13 @@ _RULEMONKEY_PARAMETER_ERROR = re.compile(
 )
 
 
+#: The start of the message the core raises for a rate law with no usable value
+#: at the counts it is given, which names the rule first (refuse_rate and
+#: set_rule_propensity in third_party/rulemonkey/cpp/rulemonkey/engine.cpp).
+#: None of its refusals of an edit's arguments starts so.
+_RULEMONKEY_RATE_REFUSAL = "rule '"
+
+
 def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
     """``core_cls(xml_path)``, with RuleMonkey's refusal of a model it cannot
     run, such as a ``MatchOnce`` reactant a complex may hold twice, a
@@ -639,11 +646,9 @@ class RuleMonkeySession:
         try:
             self._core.add_molecules(mol_type, count)
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey add_molecules failed: {e}") from e
+            raise self._edit_failed("add_molecules", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment). A refusal of the count or the type changes
-        # nothing. One of a rate the added molecules make negative or not finite
-        # leaves them in the pool, and the next event is refused for it too.
+        # (see _place_segment and _edit_failed).
         self._start_unset = False
         if mol_type in self._fixed_types:
             self._hold_fixed_species()
@@ -716,9 +721,9 @@ class RuleMonkeySession:
         try:
             self._core.add_species(pattern, count)
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey add_species failed: {e}") from e
+            raise self._edit_failed("add_species", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment).
+        # (see _place_segment and _edit_failed).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -748,9 +753,9 @@ class RuleMonkeySession:
         try:
             self._core.remove_species(pattern, count)
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey remove_species failed: {e}") from e
+            raise self._edit_failed("remove_species", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment).
+        # (see _place_segment and _edit_failed).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -776,9 +781,9 @@ class RuleMonkeySession:
         try:
             self._core.set_species_count(pattern, count)
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey set_species_count failed: {e}") from e
+            raise self._edit_failed("set_species_count", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment).
+        # (see _place_segment and _edit_failed).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -1126,6 +1131,19 @@ class RuleMonkeySession:
             f"RuleMonkey {what} failed: {e}. The session is no longer initialized: "
             "call initialize() to start it again."
         )
+
+    def _edit_failed(self, what: str, e: RuntimeError) -> SimulationError:
+        """The error for an edit of the molecules that the core raised in. One it
+        refuses for its arguments (an unknown type, too few copies) changes
+        nothing, and the session goes on. One it refuses for a rate the edited
+        counts make negative or not finite is refused after the molecules have
+        moved, with some of the rates still the old ones, and the core keeps its
+        session: a caller who mended the parameter and called again would add the
+        molecules twice. So the session ends there, as it does where an advance
+        meets such a rate (:meth:`_advance_failed`)."""
+        if str(e).startswith(_RULEMONKEY_RATE_REFUSAL):
+            self._core.destroy_session()
+        return self._advance_failed(what, e)
 
     def _seed_afresh(self) -> None:
         """Release the seed amounts a change on the live session pinned (see

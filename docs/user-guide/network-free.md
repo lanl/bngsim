@@ -188,10 +188,14 @@ number when the run reaches it: `sqrt(k)` at k < 0 from the start, or
 `k*(Obs - setpoint)` once `Obs` falls below the setpoint. The run raises
 `bngsim.SimulationError`, naming the rule, its rate function, the value and the
 time. A session that a refusal stops partway is no longer initialized: call
-`initialize()` to run again. NFsim refuses these rate laws too, but it checks a
-function like the second one as it sets up the run, and can refuse it there
-while the rate is still positive. (`method="ssa"` on the generated network runs
-a negative rate in reverse, with an `ssa.reverse_fire` notice.)
+`initialize()` to run again. The same goes for a session edit (`add_molecules`,
+`add_species`, `remove_species`, `set_species_count`) that makes a rate negative
+or not finite. An edit refused for its arguments, such as an unknown molecule
+type, changes nothing, and the session goes on. NFsim refuses these rate laws
+too, but it checks a function like the second one as it sets up the run, and can
+refuse it there while the rate is still positive. (`method="ssa"` on the
+generated network runs a negative rate in reverse, with an `ssa.reverse_fire`
+notice.)
 
 RuleMonkey also refuses a parameter that evaluates to NaN, such as `sqrt(k)` at
 k < 0. A run hands RuleMonkey every parameter you have changed as one change,

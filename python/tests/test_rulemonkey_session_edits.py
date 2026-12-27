@@ -69,20 +69,63 @@ def test_a_local_rate_follows_a_global_count_an_edit_moves(edit):
 
 
 @pytest.mark.parametrize("edit", ADD_V)
-def test_an_edit_that_makes_a_local_rate_negative_is_refused(edit):
+def test_an_edit_that_makes_a_local_rate_negative_is_refused_and_ends_the_session(edit):
     """At kf = -1 a V makes U's rate negative. RuleMonkey 3.14.3 took an
     ``add_molecules`` that did this and refused the next event. The refusal now
-    comes from the call, as ``add_species``'s did, and a caller who goes on
-    meets it again."""
-    refused = "a rate must be a finite, non-negative number"
+    comes from the call, as ``add_species``'s did, but only once the V are in
+    the pool. A session that went on would hold 800 V after the parameter is
+    mended and the call made again, with no error, so it ends at the refusal."""
     with bngsim.RuleMonkeySession(str(XML)) as session:
         session.set_params({"NU": 10, "NX": 100, "kf": -1})
         session.initialize(seed=1)
-        with pytest.raises(bngsim.SimulationError, match=refused):
+        with pytest.raises(
+            bngsim.SimulationError, match="a rate must be a finite, non-negative number"
+        ) as refused:
             ADD_V[edit](session)
-        with pytest.raises(bngsim.SimulationError, match=refused):
-            session.step_to(1.0)
+        assert f"RuleMonkey {edit} failed: rule 'RR" in str(refused.value)
+        assert "call initialize() to start it again" in str(refused.value)
         assert not session.initialized
+        with pytest.raises(bngsim.SimulationError, match="not initialized"):
+            ADD_V[edit](session)
+        session.set_param("kf", 0.001)
+        session.initialize(seed=1)
+        ADD_V[edit](session)
+        assert _count(session, "Vol") == 400
+
+
+def test_a_removal_that_makes_a_rate_negative_ends_the_session():
+    """B decays at ``kb*(A - thr)`` with thr = 50, so with 10 A left the rate is
+    negative."""
+    xml = XML.with_name("rate_goes_negative.xml")
+    with bngsim.RuleMonkeySession(str(xml)) as session:
+        session.initialize(seed=1)
+        with pytest.raises(
+            bngsim.SimulationError, match="a rate must be a finite, non-negative number"
+        ):
+            session.set_species_count("A()", 10)
+        assert not session.initialized
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        lambda s: s.add_molecules("Nope", 1),
+        lambda s: s.add_species("Nope()", 1),
+        lambda s: s.remove_species("V()", 1),
+    ],
+    ids=["unknown-type", "unknown-species", "too-few-copies"],
+)
+def test_an_edit_refused_for_its_arguments_keeps_the_session(refused):
+    with bngsim.RuleMonkeySession(str(XML)) as session:
+        session.set_param("NX", 100)
+        session.initialize(seed=1)
+        session.step_to(0.5)
+        before = session.get_observable_values()
+        with pytest.raises(bngsim.SimulationError, match="failed: "):
+            refused(session)
+        assert session.get_observable_values() == before
+        session.step_to(1.0)
+        assert session.current_time == 1.0
 
 
 def test_an_added_molecule_in_a_deleted_ones_place_has_its_own_local_rate():
