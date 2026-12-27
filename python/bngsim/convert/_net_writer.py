@@ -432,7 +432,7 @@ def _bracket_for_bng2(expr: str, symbols: Container[str]) -> str:
         before[at[first]] += "("
         after[at[end - 1]] += ")"
 
-    negates = False  # whether a run of signs that ends here has a minus
+    signs = False  # whether a run of signs that ends here has a minus or is an exponent's
     for k in range(len(at)):
         token, left = text(k), text(k - 1)
         if token in ("||", "or"):
@@ -444,9 +444,9 @@ def _bracket_for_bng2(expr: str, symbols: Container[str]) -> str:
                 bracket(k + 1, end)
         operand = left in _CLOSING or (_is_word(left) and left not in _OPERATOR_WORDS)
         sign = token in ("+", "-") and not operand
-        negates = sign and (negates or token == "-")
+        signs = sign and (signs or token == "-" or left == "^")
         # A run of signs is bracketed after its last one.
-        if text(k + 1) in ("+", "-") or not (token == "^" or negates):
+        if text(k + 1) in ("+", "-") or not (token == "^" or signs):
             continue
         end = past_operand(k + 1)
         if text(end) != "^":

@@ -382,6 +382,8 @@ def test_a_power_in_a_file_name_is_no_expression(tmp_path):
         # A run of signs.
         ("k--2^b", "k--(2^b)"),
         ("k*-+c^b", "k*-+(c^b)"),
+        ("k^+b^c", "k^+(b^c)"),
+        ("k^-+b^c", "k^-+(b^c)"),
         ("k+-+c", "k+-+c"),
     ],
 )
