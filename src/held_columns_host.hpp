@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -83,6 +84,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     void eval_event_triggers(double t, const std::vector<double> &x,
                              std::vector<char> &truths) override;
     bool events_move_triggers() override;
+    bool writes_only_flags_of_what_it_waits_for(int event) override;
     double eval_event_priority(double t, const std::vector<double> &x, int event_idx) override;
 
   private:
@@ -138,6 +140,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     HeldRootRuntime *roots_;
     int n_;
     std::optional<bool> events_move_triggers_; // once asked
+    std::map<int, bool> writes_only_flags_;    // the events asked of
+    bool find_writes_only_flags(int event) const;
 };
 
 } // namespace bngsim

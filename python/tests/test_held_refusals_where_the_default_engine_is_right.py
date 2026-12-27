@@ -240,6 +240,9 @@ def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
         (_RAMP, ", N = 9\nat (time > 60 + N): Z = Z + 5"),
         ("k*up*piecewise(1, time > 50, 0)", ""),
         ("k*up*Y\nspecies Y; Y = 0; at (time > 50): Y = 5", ""),
+        ("k*up*(1 + tanh(time - 90))", ""),
+        ("k*up*(1 + tanh(Y - 90))\nspecies Y; Y = 0; -> Y; 1", ""),
+        (_RAMP, "\nat (time > 50): Z = Z + 5*up"),
     ],
     ids=[
         "the flag multiplies a rate that is not 0",
@@ -249,6 +252,9 @@ def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
         "the time of a dose reads the flag",
         "what the flag multiplies is switched on later",
         "what the flag multiplies is 0 at first",
+        "a smooth start at a later time",
+        "a smooth start where another species gets to",
+        "a dose reads the flag",
     ],
 )
 def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
@@ -256,3 +262,12 @@ def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
         bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
     ):
         _settled(_FLAGS.format(rate=rate, also=also), "b", 1e-8)
+
+
+def test_a_flag_that_nothing_takes_back_is_still_refused():
+    # Whether it is set at rest is up to the solver's error, and it stays so once X leaves rest.
+    text = _FLAGS.format(rate="k*up*(X - q)", also="").replace("at (X > q): up = 1", "")
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
+    ):
+        _settled(text + "at (time > 50): X = 5\n", "b", 1e-8)

@@ -726,12 +726,14 @@ than the solver's error (`kHeldRestBand · √N` of its tolerances, for N
 species), the column is the same whenever they fire, and whether or not they
 do: it is carried across with a crossing time that does not move
 (`ColumnsBatch::fix_the_time_of_empty_fires`). The same is done where the
-events only set flags: species set to constants that no trigger or switch's
-time reads. The rates of the state and of the column after them have to be
-those before, but for what the solver's error in the two makes of them, both
-here and at a later time with every species their triggers do not read moved: a
-flag may also multiply something that is 0 only until later. A model with
-switches is not tried (`EventJump::sets_only_flags`). In BIOMD0000000148 a flag
+events only set flags (`EventJump::sets_only_flags`). Such an event waits for
+one species to cross a level that does not move, and writes constants that
+another event waiting for that species can take back. No event reads them. A
+rate that reads one reads no other species and not the time: with the species at
+rest on the level, what the rate is there it is for the rest of the run. The
+rates of the state and of the column after the events have to be those before,
+but for what the solver's error in the two makes of them. A model with switches
+is not tried. In BIOMD0000000148 a flag
 set at `x1 > x1_bar` multiplies `(x1 - x1_bar)`, and x1 comes to rest at
 x1_bar. What the flag is then follows the plain run, whose value for it is up
 to the solver as well. Where an event gives a dose, resets a timer or counts,

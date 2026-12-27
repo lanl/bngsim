@@ -445,6 +445,14 @@ class NetworkModel {
     // caller must assume every species.
     bool reaction_rate_species_support(int rxn_idx0, std::vector<int> &out) const;
 
+    // The species the rate of reaction `rxn_idx0` reads in an ODE run, sorted,
+    // into `species`, and whether it reads the time, into `time`: as
+    // reaction_rate_species_support() and reaction_rate_reads_time(), but for
+    // what only a propensity reads, and a reactant that a rate law with no
+    // species factor (SBML's) takes from without reading it. False when it
+    // cannot be decided.
+    bool ode_rate_support(int rxn_idx0, std::vector<int> &species, bool &time) const;
+
     // Does a rate parameter of reaction `rxn_idx0` take its value from a model
     // function, directly or through a derived parameter (issue #719)? Such a
     // rate moves with whatever the function reads, time included, whatever the

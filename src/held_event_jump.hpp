@@ -42,10 +42,9 @@ class EventJump {
     void apply();
     // Column `j` after the events, were their time one that it does not move.
     std::vector<double> at_a_fixed_time(int j) const { return jumped(j, 0.0); }
-    // Whether the events only set species to constants, none of which a trigger or a switch's time
-    // reads, and leave every rate of the state and of
-    // column `j` as it was, but for what the solver's error in them makes: when they fire is then
-    // in neither.
+    // Whether the events only set flags (ColumnsHost::writes_only_flags_of_what_it_waits_for), and
+    // leave every rate of the state and of column `j` as it was, but for what the solver's error in
+    // them makes: when they fire is then in neither.
     bool sets_only_flags(int j) const;
 
   private:

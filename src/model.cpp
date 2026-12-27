@@ -3165,6 +3165,25 @@ bool NetworkModel::reaction_rate_species_support(int rxn_idx0, std::vector<int> 
     return !deps.unknown;
 }
 
+bool NetworkModel::ode_rate_support(int rxn_idx0, std::vector<int> &species, bool &time) const {
+    species.clear();
+    time = false;
+    if (rxn_idx0 < 0 || rxn_idx0 >= static_cast<int>(impl_->shared->reactions.size()))
+        return false;
+    const Reaction &rxn = impl_->shared->reactions[rxn_idx0];
+    std::vector<int> params{rxn.rate_param_idx0};
+    for (const int pi : rxn.rate_law_param_indices)
+        params.push_back(pi - 1);
+    RateDeps deps = rate_dependencies_(std::move(params), {});
+    if (rxn.apply_species_factor)
+        for (const int ri : rxn.reactant_indices)
+            if (ri > 0)
+                deps.species.insert(ri - 1);
+    species.assign(deps.species.begin(), deps.species.end());
+    time = deps.time;
+    return !deps.unknown;
+}
+
 bool NetworkModel::reaction_rate_reads_functions(int rxn_idx0) const {
     const auto &reactions = impl_->shared->reactions;
     if (rxn_idx0 < 0 || rxn_idx0 >= static_cast<int>(reactions.size()))

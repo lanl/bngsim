@@ -78,11 +78,13 @@ void EventJump::apply() {
 }
 
 bool EventJump::sets_only_flags(int j) const {
-    // One that moves a trigger or a switch's time decides what comes later, and a switch may turn
-    // on what a flag does.
-    if (!b_.plan.branches.empty() || !b_.after.moved_events.empty() ||
-        b_.cols.events_move_triggers())
+    // One that moves a switch's time decides what comes later, and a switch may turn on what a
+    // flag does.
+    if (!b_.plan.branches.empty() || !b_.after.moved_events.empty())
         return false;
+    for (const int event : b_.events_fired())
+        if (!b_.cols.writes_only_flags_of_what_it_waits_for(event))
+            return false;
     const auto none = [](const std::vector<double> &v) { // NaN is one
         return std::all_of(v.begin(), v.end(), [](double d) { return d == 0.0; });
     };
@@ -95,7 +97,8 @@ bool EventJump::sets_only_flags(int j) const {
     const std::size_t row = static_cast<std::size_t>(j) * n_;
     // How far the rates after the events are from those before, of the state and then the column.
     // Empty where they cannot be read.
-    const auto apart_at = [&](double t, const std::vector<double> &x, std::vector<double> s) {
+    const auto apart_at = [&](const std::vector<double> &x, std::vector<double> s) {
+        const double t = b_.at.t;
         std::vector<crossing::Sum> apart;
         std::vector<double> f(n_);
         std::vector<double> fs(s.size());
@@ -113,49 +116,20 @@ bool EventJump::sets_only_flags(int j) const {
             apart.push_back({fs[i] - fs_past[i], std::fabs(fs[i]) + std::fabs(fs_past[i]), 2});
         return apart;
     };
-    const auto same_at = [&](double t, std::vector<double> x) {
-        std::vector<double> s = b_.at.s;
-        const std::vector<crossing::Sum> here = apart_at(t, x, s);
-        b_.cols.move_by_error(j, x, s.data() + row);
-        const std::vector<crossing::Sum> beside = apart_at(t, x, s);
-        if (here.empty() || beside.empty())
-            return false;
-        for (std::size_t i = 0; i < here.size(); ++i) // NaN is not
-            if (!(std::fabs(here[i].value) <=
-                  crossing::rounding_bound(here[i]) +
-                      kErrorsApart * std::fabs(beside[i].value - here[i].value)))
-                return false;
-        return true;
-    };
-    // They may be the same here only because something else a flag multiplies is 0 until later. On
-    // the threshold itself they are the same at another time, and wherever the species its trigger
-    // does not read are.
-    const std::vector<double> &stands = b_.at.x;
-    double largest = 0.0;
-    for (const double v : stands)
-        largest = std::max(largest, std::fabs(v));
-    std::vector<double> elsewhere = stands;
-    for (std::size_t i = 0; i < n_; ++i)
-        elsewhere[i] += part_of_its_own(i) * (stands[i] != 0.0 ? 0.25 * stands[i]
-                                              : largest > 0.0  ? largest
-                                                               : 1.0);
-    for (const std::size_t i : flags)
-        elsewhere[i] = stands[i];
-    for (const int event : b_.events_fired()) {
-        const auto &roots = b_.plan.event_roots;
-        const auto root = std::find_if(roots.begin(), roots.end(), [&](const HeldEventRoot &r) {
-            return r.event_idx == event;
-        });
-        if (root == roots.end() || !root->has_residual || !root->grad_complete)
-            return false;
-        for (const HeldPartial &reads : root->gx)
-            elsewhere[static_cast<std::size_t>(reads.species)] =
-                stands[static_cast<std::size_t>(reads.species)];
-    }
-    const double later = b_.at.t + 0.37 * std::max(b_.at.t_span, 1.0);
-    const bool same = same_at(b_.at.t, stands) && same_at(later, elsewhere);
+    std::vector<double> x = b_.at.x;
+    std::vector<double> s = b_.at.s;
+    const std::vector<crossing::Sum> here = apart_at(x, s);
+    b_.cols.move_by_error(j, x, s.data() + row);
+    const std::vector<crossing::Sum> beside = apart_at(x, s);
     b_.set_slots({}, b_.x_after);
-    return same;
+    if (here.empty() || beside.empty())
+        return false;
+    for (std::size_t i = 0; i < here.size(); ++i) // NaN is not
+        if (!(std::fabs(here[i].value) <=
+              crossing::rounding_bound(here[i]) +
+                  kErrorsApart * std::fabs(beside[i].value - here[i].value)))
+            return false;
+    return true;
 }
 
 std::vector<double> EventJump::taus_in(int j) {

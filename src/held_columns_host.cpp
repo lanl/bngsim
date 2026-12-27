@@ -917,6 +917,68 @@ bool CvodeSimulator::Impl::HeldColumnsHost::events_move_triggers() {
     return *events_move_triggers_;
 }
 
+bool CvodeSimulator::Impl::HeldColumnsHost::writes_only_flags_of_what_it_waits_for(int event) {
+    const auto asked = writes_only_flags_.find(event);
+    if (asked != writes_only_flags_.end())
+        return asked->second;
+    return writes_only_flags_[event] = find_writes_only_flags(event);
+}
+
+bool CvodeSimulator::Impl::HeldColumnsHost::find_writes_only_flags(int event) const {
+    const NetworkModel &model = impl_.model;
+    const auto &events = model.events();
+    const auto read_by = [&](int expr) {
+        std::vector<int> species;
+        if (expr >= 0)
+            model.expression_support(expr, &species, nullptr);
+        return species;
+    };
+    // The species event `ei` waits for to cross a level, -1 where it waits for anything else.
+    const auto waits_for = [&](std::size_t ei) {
+        const std::vector<int> reads = read_by(events[ei].trigger_expr_idx);
+        const bool one = reads.size() == 1 && !model.event_trigger_reads_time(static_cast<int>(ei));
+        return one ? reads.front() : -1;
+    };
+    const int level_of = waits_for(static_cast<std::size_t>(event));
+    if (level_of < 0)
+        return false;
+    // How many times the events that wait for the same species, and no other event, write each.
+    std::vector<int> writers(static_cast<std::size_t>(n_), 0);
+    for (std::size_t ei = 0; ei < events.size(); ++ei) {
+        const bool of_its_kind = waits_for(ei) == level_of;
+        for (const auto &[species, value] : events[ei].assignments) {
+            int &count = writers[static_cast<std::size_t>(species)];
+            count = of_its_kind && count >= 0 ? count + 1 : -1;
+        }
+    }
+    const auto is_flag = [&](int i) { return writers[static_cast<std::size_t>(i)] > 1; };
+    const auto reads_a_flag = [&](int expr) {
+        const std::vector<int> reads = read_by(expr);
+        return std::any_of(reads.begin(), reads.end(), is_flag);
+    };
+    for (const auto &[species, value] : events[static_cast<std::size_t>(event)].assignments)
+        if (!is_flag(species))
+            return false;
+    for (const Event &ev : events) {
+        if (reads_a_flag(ev.trigger_expr_idx) || reads_a_flag(ev.delay_expr_idx) ||
+            reads_a_flag(ev.priority_expr_idx) ||
+            std::any_of(ev.assignments.begin(), ev.assignments.end(),
+                        [&](const auto &writes) { return reads_a_flag(writes.second); }))
+            return false;
+    }
+    for (int r = 0; r < model.n_reactions(); ++r) {
+        std::vector<int> reads;
+        bool time = false;
+        if (!model.ode_rate_support(r, reads, time))
+            return false;
+        if (std::any_of(reads.begin(), reads.end(), is_flag) &&
+            (time || !std::all_of(reads.begin(), reads.end(),
+                                  [&](int i) { return i == level_of || is_flag(i); })))
+            return false;
+    }
+    return true;
+}
+
 double CvodeSimulator::Impl::HeldColumnsHost::eval_event_priority(double t,
                                                                   const std::vector<double> &x,
                                                                   int event_idx) {
