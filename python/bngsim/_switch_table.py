@@ -1858,9 +1858,9 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
         # The node's value is the same from either side on the surface, so
         # a quantity that holds it is not 0 there where it is not with one
         # side put in.
-        v, sides = deferred
-        for side in sides:
-            put = _put_side(q, v, side, model)
+        v, sides, memos = deferred
+        for side, memo in zip(sides, memos, strict=True):
+            put = _put_side(q, v, side, model, memo)
             if (
                 put is not None
                 and v not in model.poly_support(put)
@@ -1986,11 +1986,14 @@ def _put_factor(
     return out
 
 
-def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
+def _put_side(q: _Poly, v: tuple, side: dict, model: _Model, memo: dict) -> _Poly | None:
     """``q`` with the factor ``v``, a switched node's value as itself, put
     back as the node on one side (``side``, a mapping for :meth:`_Model.poly`):
     in a power of a sum, and in a subtree kept whole, read again with that
-    side in. ``None`` where a power of the result is no polynomial."""
+    side in (``memo`` holds those, by factor: under a chain of derived
+    parameters each of which reads the one before three times, a factor is
+    met 3^depth times). ``None`` where a power of the result is no
+    polynomial."""
     out: _Poly = {}
     for m, c in q.items():
         term: _Poly = {(): c}
@@ -2000,11 +2003,15 @@ def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
                 base = side[next(iter(side))]
             elif v not in model.support(f):
                 base = {((f, 1.0),): 1.0}
-            elif f[0] == "p":
-                put = _put_side(_base(f), v, side, model)
-                base = None if put is None else _poly_scale(put, float(f[2]))
-            else:  # a subtree kept whole: what else holds v
-                base = model.poly(model.atom_info(f)[0], side)
+            elif f in memo:
+                base = memo[f]
+            else:
+                if f[0] == "p":
+                    put = _put_side(_base(f), v, side, model, memo)
+                    base = None if put is None else _poly_scale(put, float(f[2]))
+                else:  # a subtree kept whole: what else holds v
+                    base = model.poly(model.atom_info(f)[0], side)
+                memo[f] = base
             power = None if base is None else _power(base, e, model.constant)
             product = None if power is None else _poly_mul(term, power)
             if product is None:
@@ -2243,9 +2250,10 @@ class _Model:
         self._continuous: dict[tuple, bool] = {}
         self.finite_memo: dict[tuple, bool] = {}
         # While :func:`_continuous_on` reads a switched node's value as a
-        # factor of its own: that factor, and the node's value on either
-        # side as a mapping for :meth:`poly`.
-        self.deferred: tuple[tuple, list[dict]] | None = None
+        # factor of its own: that factor, the node's value on either side as
+        # a mapping for :meth:`poly`, and what :func:`_put_side` keeps of
+        # each side.
+        self.deferred: tuple[tuple, list[dict], list[dict]] | None = None
         self.value_memo: dict[tuple, float | None] = {}
         self.components_memo: dict[int, tuple[_Poly, list[_Component]]] = {}
         self.solved_memo: dict[tuple, tuple[_Poly, tuple | None]] = {}
@@ -3563,7 +3571,7 @@ def _nonzero_with_value(tree: Node, s: _Site, comps, model: _Model) -> bool:
     twins = _twins(_switched_node(s), tree, model)
     as_v = dict.fromkeys(twins, v)
     side_maps = [dict.fromkeys(twins, model.poly(side)) for side in values]
-    model.deferred = (v, side_maps)
+    model.deferred = (v, side_maps, [{} for _ in side_maps])
     try:
         wv = model.poly(tree, as_v)
         if not any(v in model.support(f) for m in wv for f, _ in m):
@@ -4300,7 +4308,7 @@ def _continuous_on(tree, owner, s, plain, comps, model: _Model, reached) -> bool
     twins = _twins(_switched_node(s), tree, model)
     as_v = dict.fromkeys(twins, v)
     side_maps = [dict.fromkeys(twins, q) for q in sides]
-    model.deferred = (v, side_maps)
+    model.deferred = (v, side_maps, [{} for _ in side_maps])
     try:
         r = model.poly(tree, as_v)
         part = {m: c for m, c in r.items() if any(v in model.support(f) for f, _ in m)}
