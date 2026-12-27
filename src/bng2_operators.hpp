@@ -39,7 +39,8 @@ class OperatorError : public std::runtime_error {
         // four operators differently (`-a^b`, `a^b^c`, `a||b&&c`). The engine's
         // reading of that part is the one a text without the four operators
         // gets, so neither reading can be taken here without a wrong value for
-        // someone.
+        // someone. Or a negative number raised to a power with no brackets,
+        // with or without one of the four (see NegativeBase).
         kTwoReadings,
     };
     OperatorError(Kind kind, const std::string &what) : std::runtime_error(what), kind_(kind) {}
@@ -64,22 +65,37 @@ enum class NotAs {
     kEqualsZero, // (a==0)
 };
 
+// What becomes of a negative number raised to a power with no brackets, `-2^k`.
+// To BNG2.pl it is `(-2)^k`, and to the engine and to run_network `-(2^k)`.
+// BNG2.pl 2.9.3 writes `(-2)^k` so, in the .net and in the XML; 2.9.5 and later
+// write the brackets, as every version does for `-(2^k)` and `(-a)^k`. An odd
+// whole number as the exponent gives both the same value, and is let through.
+enum class NegativeBase {
+    kRefuse, // a file's text, which may have lost its brackets
+    kTyped,  // text a caller typed: as `-a^b` is
+    kBng2,   // `(-2)^k`. In a text with none of the four it is left as it is, for
+             // RuleMonkey, which reads a parameter's expr= so
+};
+
 // `text` with the four operators as the engine writes them, and brackets where
 // BNG2.pl groups a power otherwise than the engine: `a**b` is `a^b`, `-a**b` is
 // `(-a)^b`, `a**b**c` is `(a^b)^c`, and `a~=b` is `a!=b`. Everything else is
 // copied, white space included, and a text with none of the operators is
 // returned as it is. Throws OperatorError.
-std::string respell(const std::string &text, NotAs not_as);
+std::string respell(const std::string &text, NotAs not_as,
+                    NegativeBase negative_base = NegativeBase::kRefuse);
 
 // Write a temp copy of the BNG XML `src_xml_path` with the four operators
 // respelled wherever the engine that will load it reads an expression: a
 // function's <Expression>, an energy pattern's expression= and, with
 // `reads_parameters`, a parameter's expr= (RuleMonkey's set_param reads it;
 // NFsim drops it, and XmlParamTable respells the one it reads). RuleMonkey
-// respells a parameter's expr= itself, but reads the rest of it as ExprTk does,
-// `-a^b` as `-(a^b)`: what has two readings is refused only here. The caller
-// removes the copy. nullopt when there is nothing to rewrite, or no file to
-// read, which the engine reports.
+// respells a parameter's expr= itself and reads `-2^k` there as BNG2.pl does, but
+// `-a^b` and `a^b^c` as ExprTk does, so those are refused here beside one of the
+// four. In a function or an energy pattern both engines read `-2^k` as `-(2^k)`,
+// so there it is refused with or without one. The caller removes the copy.
+// nullopt when there is nothing to rewrite, or no file to read, which the engine
+// reports.
 //
 // Throws std::runtime_error where the copy cannot be written, and OperatorError,
 // naming the function, energy pattern or parameter, where an expression has two

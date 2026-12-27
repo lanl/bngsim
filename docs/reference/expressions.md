@@ -272,11 +272,16 @@ grouping. `-a^b`, `a^b^c` and `a || b && c` keep BNGsim's grouping, which is
 operators. In an expression with one of the four, they are refused with an error
 that shows both readings. Write the brackets you mean.
 
-BNG2.pl 2.9.3 writes `(-2)^k`, a negative number raised to a power, as `-2^k`.
-The XML's `value=` is the number for `(-2)^k`. BNGsim reads the text as
-`-(2^k)`, as `run_network` does, and so does `NfsimSession.set_param` when it
-recomputes the parameter. `RuleMonkeySession.set_param` reads it as BNG2.pl
-does. With a file from 2.9.3, put the brackets back.
+BNG2.pl 2.9.3 writes `(-2)^k`, a negative number raised to a power, as `-2^k`,
+which BNGsim and `run_network` read as `-(2^k)`. BNGsim refuses such a power in a
+`.net` or an XML, and names the parameter or function that has it. Write the file
+again with BNG2.pl 2.9.5 or later, or put the brackets back. An odd whole number as
+the exponent is fine, since `(-2)^3` and `-(2^3)` are the same number, and so is
+`-2**k`, which only BNG2.pl writes and is always `(-2)^k`.
+
+A parameter in an XML starts at BNG2.pl's own number, so there the refusal waits
+until you change something the parameter reads. `NfsimSession.set_param` then refuses
+the change. `RuleMonkeySession.set_param` takes it, and reads `-2^k` as BNG2.pl does.
 
 A `.net` model that has a parameter, function or observable named `not`, and
 uses `!` or `~`, is refused by name. Rename the symbol.

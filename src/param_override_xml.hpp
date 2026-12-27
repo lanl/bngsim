@@ -291,7 +291,9 @@ inline bool same_to_eight_digits(double v, double value) {
 //
 // Throws std::runtime_error if any parameter expression fails to compile or
 // evaluate; that is intentionally loud because silently leaving downstream
-// parameters at stale values is exactly the bug this closes.
+// parameters at stale values is exactly the bug this closes. One that
+// bng2::respell refuses, such as `-2^k`, throws only once it reads an overridden
+// parameter.
 inline std::unordered_map<std::string, double>
 evaluate_param_table_with_overrides(const XmlParamTable &table,
                                     const std::unordered_map<std::string, double> &overrides) {
@@ -315,7 +317,12 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
         }
     }
 
+    const auto not_compiled = [](const XmlParam &p, const std::string &why) {
+        return std::runtime_error("XmlParamTable: failed to compile expression for parameter '" +
+                                  p.name + "' (expr='" + p.expr + "'): " + why);
+    };
     std::vector<int> compiled(table.params.size(), -1);
+    std::vector<std::string> unread(table.params.size()); // why bngsim gives it no reading
     for (size_t i = 0; i < table.params.size(); ++i) {
         const auto &p = table.params[i];
         if (p.expr.empty()) {
@@ -323,9 +330,10 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
         }
         try {
             compiled[i] = evaluator.compile(bng2::respell(p.expr, bng2::NotAs::kEqualsZero));
+        } catch (const bng2::OperatorError &e) {
+            unread[i] = e.what();
         } catch (const std::exception &e) {
-            throw std::runtime_error("XmlParamTable: failed to compile expression for parameter '" +
-                                     p.name + "' (expr='" + p.expr + "'): " + e.what());
+            throw not_compiled(p, e.what());
         }
     }
 
@@ -338,6 +346,11 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
         auto it = overrides.find(p.name);
         if (it != overrides.end()) {
             slots[i] = it->second;
+        } else if (!unread[i].empty()) {
+            // Its `value=` holds until something it reads is overridden.
+            if (!p.has_value || reads_a_name(p.expr, is_reached)) {
+                throw not_compiled(p, unread[i]);
+            }
         } else if (compiled[i] >= 0) {
             const double v = evaluator.evaluate(compiled[i]);
             if (reads_a_name(p.expr, is_reached)) {

@@ -124,14 +124,14 @@ def test_and_and_or_are_written_with_the_same_meaning(tmp_path):
 
 
 def test_precedence_is_kept_where_and_and_or_meet(tmp_path):
-    """`a or b and c` is `a or (b and c)` in ExprTk, and `a||b&&c` is the same
-    in both readers: true here, where the left-to-right reading is false."""
+    """`a or b and c` is `a or (b and c)` in ExprTk: true here, where BNG2.pl's
+    left-to-right reading of `a||b&&c` is false. So the brackets are written."""
     text = _SPACED_NET.replace(
         "if(Aobs < 1 or Bobs > 8, 1, 0)", "if(Aobs > 1 or Bobs > 8 and Bobs > 9, 1, 0)"
     )
     model = _load(tmp_path, text)
     net = write_net(model)
-    assert "if(Aobs>1||Bobs>8&&Bobs>9,1,0)" in net
+    assert "if(Aobs>1||(Bobs>8&&Bobs>9),1,0)" in net
     again = _load(tmp_path, net, "again.net")
     times = np.linspace(0, 5, 21)
     np.testing.assert_allclose(_trajectory(again, times), _trajectory(model, times), rtol=1e-9)

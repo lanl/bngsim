@@ -379,6 +379,74 @@ def _expressions_written(data: dict[str, Any]) -> list[tuple[str, str]]:
     ] + [(f"function {f['name']}()", f["expression"]) for f in data["functions"]]
 
 
+#: One token of an expression for :func:`_bracket_for_bng2`: also a quoted file
+#: name, and a name with a point in it.
+_GROUPED_TOKEN = re.compile(r"'[^']*'|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_.]*|" + _EXPR_TOKEN.pattern)
+#: A minus sign subtracts where it follows one of these brackets, or a word that
+#: is not one of the operators.
+_CLOSING = frozenset(")]}")
+_OPERATOR_WORDS = frozenset({"and", "or", "not", "xor", "nand", "nor", "xnor"})
+
+
+def _bracket_for_bng2(expr: str) -> str:
+    """*expr* with brackets where BNG2.pl groups an expression otherwise than the
+    engine: ``-(2^k)`` for ``-2^k``, which is ``(-2)^k`` to BNG2.pl; ``a^(b^c)``
+    for ``a^b^c``, which is ``(a^b)^c``; and ``a||(b&&c)`` for ``a||b&&c``, which
+    is ``(a||b)&&c``. The engine reads the two forms of each alike.
+    ``Model.from_net`` refuses the bare ``-2^k``: BNG2.pl 2.9.3 writes
+    ``(-2)^k`` so."""
+    tokens = _GROUPED_TOKEN.findall(expr)
+    at = [i for i, token in enumerate(tokens) if not token.isspace()]
+
+    def text(k: int) -> str:
+        return tokens[at[k]] if 0 <= k < len(at) else ""
+
+    def past_brackets(k: int) -> int:
+        depth = 0
+        while k < len(at):
+            depth += {"(": 1, ")": -1}.get(text(k), 0)
+            k += 1
+            if depth == 0:
+                break
+        return k
+
+    def past_operand(k: int) -> int:
+        while text(k) in ("+", "-"):
+            k += 1
+        if _is_word(text(k)):
+            k += 1
+        return past_brackets(k) if text(k) == "(" else k
+
+    before = [""] * len(tokens)
+    after = [""] * len(tokens)
+
+    def bracket(first: int, end: int) -> None:
+        before[at[first]] += "("
+        after[at[end - 1]] += ")"
+
+    for k in range(len(at)):
+        token, left = text(k), text(k - 1)
+        if token in ("||", "or"):
+            end, both = k + 1, False
+            while text(end) not in ("", ")", ",", "||", "or"):
+                both |= text(end) in ("&&", "and")
+                end = past_brackets(end) if text(end) == "(" else end + 1
+            if both:
+                bracket(k + 1, end)
+            continue
+        subtracts = left in _CLOSING or (_is_word(left) and left not in _OPERATOR_WORDS)
+        # After a power's own minus sign, the sign puts the brackets.
+        if not (token == "^" and text(k + 1) != "-") and (token != "-" or subtracts):
+            continue
+        end = past_operand(k + 1)
+        if text(end) != "^":
+            continue
+        while text(end) == "^":
+            end = past_operand(end + 1)
+        bracket(k + 1, end)
+    return "".join(b + t + a for b, t, a in zip(before, tokens, after, strict=True))
+
+
 def _written(expr: str) -> str:
     """*expr* as the .net writes it: one token, or, where it cannot be, as it is.
     capability_report names the second as lossy, so strict has refused it.
@@ -389,8 +457,9 @@ def _written(expr: str) -> str:
     bit; its ``ln`` is bngsim's own adapter, which also reports a logarithm of a
     value that is not positive, where ExprTk's ``log`` says nothing.
     ``_LOG_TOKEN`` is the cBNGL and SBML writers' own: not ``log10`` or ``log2``,
-    which run_network has, nor a name that holds ``log``."""
-    return _LOG_TOKEN.sub("ln(", _one_token(expr)[0])
+    which run_network has, nor a name that holds ``log``. What BNG2.pl would
+    group otherwise has its brackets (see :func:`_bracket_for_bng2`)."""
+    return _LOG_TOKEN.sub("ln(", _bracket_for_bng2(_one_token(expr)[0]))
 
 
 # ─── Rate-token construction ──────────────────────────────────────────────

@@ -1,4 +1,5 @@
-"""BNG2.pl's operators ``**``, ``!``, ``~`` and ``~=`` have BNG2.pl's values on every path.
+"""BNG2.pl's operators ``**``, ``!``, ``~`` and ``~=`` have BNG2.pl's values on every path,
+and a negative number raised to a power never has another.
 
 BNG2.pl copies them into the .net and the XML as they are, and its grammar is
 not the engine's: a sign or a ``!`` binds more tightly than a power, powers group
@@ -20,7 +21,8 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim.convert import net_to_sbml
+from bngsim.convert import net_to_sbml, write_net
+from bngsim.convert._bngl_writer import _normalize_bngl_expr
 
 NF = pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
 RM = pytest.mark.skipif(not bngsim.HAS_RULEMONKEY, reason="RuleMonkey not compiled in")
@@ -191,6 +193,7 @@ def test_a_switch_written_with_the_operators_is_seen(tmp_path):
         ("a**2x", "no place for the 'x' at character 5"),
         # BNG2.pl takes this number, and Perl reads it as 1.
         ("a**1D3", "the exponent of its number '1D3' is not marked by e or E"),
+        ("a**1D3x", "no place for the 'D' at character 5"),
         ("2.5g-1*!a", "the exponent of its number '2.5g-1' is not marked by e or E"),
         ("a !z", "no place for the '!' at character 3"),
         ("(a**b", "the expression ends too soon"),
@@ -225,6 +228,120 @@ def test_brackets_and_powers_with_one_reading_are_read(tmp_path, text, value):
             bngsim.Model.from_net(_net(tmp_path, f"  p {text}"))
     else:
         assert bngsim.Model.from_net(_net(tmp_path, f"  p {text}")).get_param("p") == value
+
+
+# A negative number raised to a power: what BNG2.pl 2.9.3 writes for the BNGL in the
+# comment, what 2.9.5 and 2.9.6 write, and the value all three compute at k = 2 and
+# at k = 4.
+LOST_BRACKETS = [
+    ("-2^k", "(-2)^k", 4, 16),  # -2^k and (-2)^k
+    ("5*(-2^k)", "5*((-2)^k)", 20, 80),  # 5*(-2)^k
+    ("5-(-2^k)", "5-((-2)^k)", 1, -11),  # 5-(-2)^k
+    ("(-2^k)^k", "((-2)^k)^k", 16, 65536),  # -2^k^k
+    ("-2.5e0^k", "(-2.5e0)^k", 6.25, 39.0625),  # (-2.5e0)^k
+    ("abs((-2^k))", "abs(((-2)^k))", 4, 16),  # abs((-2)^k)
+    ("-2^2", "(-2)^2", 4, 4),  # -2^2
+]
+# The same for what 2.9.3 writes with one reading.
+KEPT_BRACKETS = [
+    ("-(2^k)", "-(2^k)", -4, -16),
+    ("-2**k", "(-2)**k", 4, 16),  # (-2)**k
+    ("(-b)^k", "(-b)^k", 9, 81),  # -b^k and (-b)^k, at b = 3
+    ("5-(2^k)", "5-(2^k)", 1, -11),  # 5-2^k
+    ("-1*(2^k)", "(-1)*(2^k)", -4, -16),  # -1*2^k
+    ("(-2)^k", "(-2)^k", 4, 16),  # (-(2))^k
+    ("+2^k", "+2^k", 4, 16),
+]
+READ_AS_BNG2 = [(new, *at) for _, new, *at in LOST_BRACKETS + KEPT_BRACKETS] + [
+    (old, *at) for old, _, *at in KEPT_BRACKETS
+]
+
+
+@pytest.mark.parametrize("text", [old for old, *_ in LOST_BRACKETS])
+def test_a_negative_base_that_lost_its_brackets_is_refused(tmp_path, text):
+    """``-2^k`` is ``-(2^k)`` to bngsim and to run_network, and BNG2.pl 2.9.3
+    writes it for ``(-2)^k``. Model.from_net gave -4 for BNG2.pl's 4."""
+    for named, kwargs in (
+        ("parameter 'p'", {"parameters": f"  k 2\n  p {text}"}),
+        ("function 'f'", {"parameters": "  k 2", "functions": f"  1 f() {text}"}),
+        ("species 'A()'", {"parameters": "  k 2", "seed": text}),
+    ):
+        with pytest.raises(bngsim.ModelError) as e:
+            bngsim.Model.from_net(_net(tmp_path, **kwargs))
+        advice = ("BNG2.pl 2.9.5 or later", "brackets back")
+        for said in (named, f"'{text}'", "two readings", *advice):
+            assert said in str(e.value)
+
+
+@pytest.mark.parametrize(("text", "at_2", "at_4"), READ_AS_BNG2)
+def test_a_signed_power_with_one_reading_has_bng2_values(tmp_path, text, at_2, at_4):
+    model = bngsim.Model.from_net(_net(tmp_path, f"  k 2\n  p {text}"))
+    assert model.get_param("p") == at_2
+    model.set_param("k", 4)
+    assert model.get_param("p") == at_4
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        # An odd whole number as the exponent: both readings are one number.
+        ("-2^3", -8.0),
+        ("-2 ^ -1 + a", 1.5),
+        ("-2^3*!z", -8.0),
+        # A subtraction, a number's own exponent, and a file's name.
+        ("5-2^a", 1.0),
+        ("(a)-2^a", -2.0),
+        ("a -2^a", -2.0),
+        ("1e-2^a", 1e-4),
+    ],
+)
+def test_what_is_no_lost_bracket_is_read(tmp_path, text, value):
+    model = bngsim.Model.from_net(_net(tmp_path, f"  p {text}"))
+    assert model.get_param("p") == pytest.approx(value, rel=1e-15)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["- 2 ^ a", "2^-3^a", "if(a>1,-2^a,3)", "a>-2^a", "a and -2^a", "-2^3^a", "-2^1.5", "-2^a*!z"],
+)
+def test_a_lost_bracket_is_found_anywhere_in_a_text(tmp_path, text):
+    with pytest.raises(bngsim.ModelError, match="parameter 'p': .*BNG2.pl 2.9.5 or later"):
+        bngsim.Model.from_net(_net(tmp_path, f"  p {text}"))
+
+
+def test_the_writers_bracket_what_bng2_groups_otherwise(tmp_path):
+    """``-2^k`` is ``-(2^k)`` to the engine and ``(-2)^k`` to BNG2.pl, ``S^k^3`` is
+    ``S^(k^3)`` and ``(S^k)^3``, and ``a||b&&c`` is ``a||(b&&c)`` and
+    ``(a||b)&&c``. Model.from_net would refuse the first in the file."""
+    texts = {
+        "f1": ("-2^k", "-(2^k)"),
+        "f2": ("3-2^k", "3-2^k"),
+        "f3": ("exp(-1^2*S)", "exp(-(1^2)*S)"),
+        "f4": ("-S^k^3", "-(S^(k^3))"),
+        "f5": ("k^-3^k", "k^-(3^k)"),
+        "f6": ("-exp(-S^2)^2", "-(exp(-(S^2))^2)"),
+        "f7": ("(-2)^k", "(-2)^k"),
+        "f8": ("k*-(S+1)^2", "k*-((S+1)^2)"),
+        "f9": ("S^k^-1^k", "S^(k^-(1^k))"),
+        "f10": ("S>1||k>5&&S>5", "S>1||(k>5&&S>5)"),
+        "f11": ("(S>1||k>5)&&S>5||k>1", "(S>1||k>5)&&S>5||k>1"),
+    }
+    builder = bngsim.ModelBuilder()
+    builder.add_parameter("k", 2.0)
+    builder.add_species("S", 2.0)
+    for name, (text, _) in texts.items():
+        builder.add_function(name, text)
+    model = builder.build()
+    (tmp_path / "w.net").write_text(write_net(model))
+    written = bngsim.parse_net_file(tmp_path / "w.net")["functions"]
+    assert {f[0]: f[1] for f in written} == {n: t for n, (_, t) in texts.items()}
+    runs = [
+        bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=2)
+        for m in (model, bngsim.Model.from_net(tmp_path / "w.net"))
+    ]
+    for name, (text, bracketed) in texts.items():
+        np.testing.assert_array_equal(runs[0].expressions[name], runs[1].expressions[name])
+        assert _normalize_bngl_expr(text) == bracketed
 
 
 def test_a_network_with_a_symbol_named_not_is_refused_by_name(tmp_path):
@@ -436,6 +553,73 @@ def test_a_parameter_with_two_readings_is_never_left_stale(tmp_path, data, metho
     ):
         session.set_param("k", 3.0)
         session.initialize(seed=1)
+
+
+def _edited_xml(data, tmp_path, written, edited):
+    text = (data / "engine.xml").read_text()
+    assert written in text
+    (tmp_path / "m.xml").write_text(text.replace(written, edited))
+    shutil.copy(data / "ramp.tfun", tmp_path)
+    return tmp_path / "m.xml"
+
+
+@pytest.mark.parametrize("method", NETWORK_FREE)
+@pytest.mark.parametrize(
+    ("written", "edited", "named"),
+    [
+        ("0.5*(!(Free&gt;70))", "0.5*(-2^k)", "function 'off'"),
+        ("0.5*(!(Free&gt;70))", "(-2^k)*(!(Free&gt;70))", "function 'off'"),
+        ('expression="((-k)**2)/4"', 'expression="-2^k"', "energy pattern 'EP1'"),
+    ],
+)
+def test_a_lost_bracket_in_the_xml_is_refused(tmp_path, data, method, written, edited, named):
+    """Both engines read it as ``-(2^k)``, and ran with no message."""
+    path = _edited_xml(data, tmp_path, written, edited)
+    with (
+        pytest.raises(bngsim.BngsimError, match="BNG2.pl 2.9.5 or later") as e,
+        getattr(bngsim, SESSIONS[method])(path) as session,
+    ):
+        session.initialize(seed=1)
+    assert named in str(e.value)
+
+
+# BNG2.pl's 5*(-2)^k is 20 at k = 2, where the XML starts, and 80 at k = 4.
+LOST_IN_A_PARAMETER = pytest.mark.parametrize("text", ["5*(-2^k)", "(5*(-2^k))*(k~=1)"])
+
+
+@NF
+@LOST_IN_A_PARAMETER
+def test_nfsim_refuses_a_change_that_reaches_a_lost_bracket(tmp_path, data, text):
+    """It gave -80, with no message. A live session is left as it was, and a
+    parameter the expression does not read can be set."""
+    path = _edited_xml(data, tmp_path, 'value="100" expr="10**k"', f'value="20" expr="{text}"')
+    refused = r"parameter '_InitialConc1'.*BNG2.pl 2.9.5 or later"
+    with bngsim.NfsimSession(path) as session:
+        session.initialize(seed=1)
+        with pytest.raises(bngsim.ParameterError, match=refused):
+            session.set_param("k", 4.0)
+        session.set_param("phi", 0.25)
+        names = ("_InitialConc1", "k", "phi")
+        assert [session.get_parameter(n) for n in names] == [20, 2, 0.25]
+        assert session.evaluate("_InitialConc1 - 2^2") == 16
+        assert session.simulate(0, 0.01, 2).observables["Atot"][0] == 20
+    with bngsim.NfsimSession(path) as session:
+        session.set_param("k", 4.0)
+        with pytest.raises(bngsim.SimulationError, match=refused):
+            session.initialize(seed=1)
+
+
+@RM
+@LOST_IN_A_PARAMETER
+@pytest.mark.parametrize("live", [False, True], ids=["before-initialize", "live"])
+def test_rulemonkey_reads_a_lost_bracket_in_a_parameter(tmp_path, data, text, live):
+    path = _edited_xml(data, tmp_path, 'value="100" expr="10**k"', f'value="20" expr="{text}"')
+    with bngsim.RuleMonkeySession(path) as session:
+        if live:
+            session.initialize(seed=1)
+        assert session.get_parameter("_InitialConc1") == 20
+        session.set_param("k", 4.0)
+        assert session.get_parameter("_InitialConc1") == 80
 
 
 @RM

@@ -608,6 +608,10 @@ read correctly, rather than guess:
   precedence. An expression with one of them that BNG2.pl and BNGsim would
   otherwise group differently is refused. See
   [the operators](../reference/expressions.md#logical-operators).
+- **`-2^k`**, a negative number raised to a power with no brackets, is refused
+  unless the exponent is an odd whole number. BNG2.pl 2.9.3 writes it for
+  `(-2)^k`, and `run_network` reads it as `-(2^k)`. Write the file again with
+  BNG2.pl 2.9.5 or later, or put the brackets back.
 - **`MM` reactions** take two reactants, an enzyme and a substrate. More are
   refused. To model several enzymes on one substrate, write a functional rate
   law over the enzymes' total, such as `S -> P` at

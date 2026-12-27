@@ -209,7 +209,8 @@ refused on the way.
 A changed parameter also reaches the parameters derived from it that use the
 BNGL operators `**`, `!`, `~` and `~=`, which RuleMonkey reads as BNG2.pl does.
 A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
-`1D3*k` (write `1e3*k`), is refused, naming that parameter, and nothing is set.
+`1D3*k`, is refused, naming that parameter, and nothing is set. Write `1e3*k`, or
+`1*k` to keep BNG2.pl's number: BNG2.pl reads `1D3` as 1.
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state

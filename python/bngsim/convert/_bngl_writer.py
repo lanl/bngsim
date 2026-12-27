@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 from bngsim._exceptions import ConversionError, ConversionWarning
 from bngsim.convert import _frozen
 from bngsim.convert._net_writer import (
+    _bracket_for_bng2,
     _expand_functional_reactions,
     _flux_expandable,
     _rate_token,
@@ -117,7 +118,8 @@ def _normalize_bngl_expr(expr: str) -> str:
     call's ``()`` was left behind the number, and ``_e`` was not folded).
     BNG has no ``not(x)`` and reads the name as a parameter's. It becomes
     ``((x)==0)``, not BNG's own ``!(x)``, which BNG copies into the ``.net`` and
-    its ``run_network`` then refuses.
+    its ``run_network`` then refuses. Where BNG groups otherwise than the engine, as
+    ``-x^2``, ``x^y^z`` and ``a||b&&c``, brackets go in.
     ``if(…)``, ``time()``, ``^`` and ``log10`` are
     accepted verbatim. Word-boundary anchored so ``ligand``/``factor``/``nand`` are
     untouched.
@@ -132,7 +134,7 @@ def _normalize_bngl_expr(expr: str) -> str:
     out = re.sub(r"(?<![A-Za-z0-9_])log10\s*\(", "__LOG10__(", out)
     out = _LOG_TOKEN.sub("ln(", out)
     out = out.replace("__LOG10__(", "log10(")
-    return out
+    return _bracket_for_bng2(out)
 
 
 # The molecule-name prefix of a species an assignment rule sets (issue #1400):

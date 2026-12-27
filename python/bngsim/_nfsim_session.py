@@ -296,7 +296,9 @@ class NfsimSession:
         ------
         ParameterError
             If the parameter name is not recognized or if expression
-            propagation fails for some dependent parameter. Or, after
+            propagation fails for some dependent parameter, which leaves the
+            parameters as they were (before :meth:`initialize`, that call
+            raises it as a ``SimulationError``). Or, after
             :meth:`initialize`, if NFsim refuses the new value at a rate law
             it makes negative (issue #2236); the session then refuses to
             advance until :meth:`initialize`, and the override stays set. Or

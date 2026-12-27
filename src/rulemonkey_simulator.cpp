@@ -473,7 +473,8 @@ void RuleMonkeySimulator::save_species(const std::string &path) const {
 double
 RuleMonkeySimulator::evaluate_expression(const std::string &expr,
                                          const std::unordered_map<std::string, double> &extra) {
-    return impl_->sim->evaluate_expression(bng2::respell(expr, bng2::NotAs::kEqualsZero), extra);
+    return impl_->sim->evaluate_expression(
+        bng2::respell(expr, bng2::NotAs::kEqualsZero, bng2::NegativeBase::kTyped), extra);
 }
 
 std::vector<std::string> RuleMonkeySimulator::get_observable_names() const {

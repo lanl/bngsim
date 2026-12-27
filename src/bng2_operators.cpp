@@ -7,6 +7,7 @@
 #include "seed_count_rounding.hpp" // detail::make_temp_xml_path
 #include "tfun_paths.hpp"          // detail: tags, attributes and entities
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <string_view>
@@ -58,13 +59,121 @@ std::pair<std::string_view, std::size_t> first_operator(const std::string &s) {
     return {"", kNone};
 }
 
+// Past the number at `i`: digits with a point, and an exponent marked by e or E.
+std::size_t past_number(const std::string &s, std::size_t i) {
+    while (i < s.size() && is_digit(s[i])) {
+        ++i;
+    }
+    if (i < s.size() && s[i] == '.') {
+        ++i;
+        while (i < s.size() && is_digit(s[i])) {
+            ++i;
+        }
+    }
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        std::size_t j = i + 1;
+        if (j < s.size() && (s[j] == '+' || s[j] == '-')) {
+            ++j;
+        }
+        if (j < s.size() && is_digit(s[j])) {
+            i = j;
+            while (i < s.size() && is_digit(s[i])) {
+                ++i;
+            }
+        }
+    }
+    return i;
+}
+
+bool starts_number(const std::string &s, std::size_t i) {
+    return i < s.size() &&
+           (is_digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && is_digit(s[i + 1])));
+}
+
+// Whether the exponent at `i` is an odd whole number and nothing more, which
+// makes `(-2)^3` and `-(2^3)` the same number.
+bool is_odd_exponent(const std::string &s, std::size_t i) {
+    const auto past_spaces = [&s](std::size_t j) {
+        while (j < s.size() && is_space(s[j])) {
+            ++j;
+        }
+        return j;
+    };
+    i = past_spaces(i);
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) {
+        i = past_spaces(i + 1);
+    }
+    const std::size_t begin = i;
+    while (i < s.size() && is_digit(s[i])) {
+        ++i;
+    }
+    if (i == begin || (s[i - 1] - '0') % 2 == 0) {
+        return false;
+    }
+    const std::size_t next = past_spaces(i);
+    return next == s.size() || !(is_word(s[next]) || s[next] == '.' || s[next] == '^' ||
+                                 s[next] == '(' || s.compare(next, 2, "**") == 0);
+}
+
+// The number of a `-2^k` in `s`, a text with none of the four operators, whose
+// value depends on where the brackets go; "" if it has none. It reads no
+// grammar: the engine takes more than BNG2.pl's.
+std::string lone_negative_base(const std::string &s) {
+    bool after_operand = false; // a `-` there is a subtraction
+    bool minus = false;         // whether one signs the operand that comes next
+    for (std::size_t i = 0; i < s.size();) {
+        const char c = s[i];
+        if (is_space(c)) {
+            ++i;
+        } else if (starts_number(s, i)) {
+            const std::size_t end = past_number(s, i);
+            std::size_t next = end;
+            while (next < s.size() && is_space(s[next])) {
+                ++next;
+            }
+            if (minus && next < s.size() && s[next] == '^' && !is_odd_exponent(s, next + 1)) {
+                return s.substr(i, end - i);
+            }
+            i = end;
+            after_operand = true;
+            minus = false;
+        } else if (is_name_start(c)) {
+            const std::size_t begin = i;
+            while (i < s.size() && is_word(s[i])) {
+                ++i;
+            }
+            after_operand = true;
+            for (const std::string_view word : {"and", "or", "not", "xor", "nand", "nor", "xnor"}) {
+                after_operand = after_operand && s.compare(begin, i - begin, word) != 0;
+            }
+            minus = false;
+        } else if (c == '\'' || c == '"') {
+            i = std::min(closing_quote(s, i) + 1, s.size());
+            after_operand = true;
+            minus = false;
+        } else {
+            const bool sign = (c == '-' || c == '+') && !after_operand;
+            minus = sign && (minus || c == '-');
+            after_operand = c == ')' || c == ']' || c == '}';
+            ++i;
+        }
+    }
+    return "";
+}
+
+// What to do about a file's `-2^k`, after a message that shows both readings.
+constexpr const char *kLostBrackets =
+    "BNG2.pl 2.9.3 leaves these brackets out. Write the file again with BNG2.pl 2.9.5 or "
+    "later, or put the brackets back";
+
 // Reads a text in BNG2.pl's grammar and notes the changes that spell it for the
 // engine. The brackets and calls being read are on a stack of its own, so no
 // text runs the thread's out.
 class Respeller {
   public:
-    Respeller(const std::string &text, NotAs not_as)
-        : s_(text), not_as_(not_as), opens_(text.size() + 1), closes_(text.size() + 1) {}
+    Respeller(const std::string &text, NotAs not_as, NegativeBase negative_base)
+        : s_(text), not_as_(not_as), negative_base_(negative_base), opens_(text.size() + 1),
+          closes_(text.size() + 1) {}
 
     std::string run() {
         frames_.emplace_back(/*call=*/false);
@@ -138,8 +247,11 @@ class Respeller {
         if (end == s_.size() || !is_digit(s_[end])) {
             return;
         }
-        while (end < s_.size() && is_word(s_[end])) {
+        while (end < s_.size() && is_digit(s_[end])) {
             ++end;
+        }
+        if (end < s_.size() && is_word(s_[end])) {
+            return; // not a number to BNG2.pl either
         }
         throw OperatorError(OperatorError::Kind::kNotRead,
                             "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
@@ -149,13 +261,13 @@ class Respeller {
     }
 
     [[noreturn]] void two_readings(const std::string &part, const std::string &bng2,
-                                   const std::string &engine) const {
+                                   const std::string &engine, bool lost = false) const {
         throw OperatorError(OperatorError::Kind::kTwoReadings,
                             "'" + shown_as_utf8(s_) + "' uses BNG2.pl's operator '" +
                                 std::string(first_operator(s_).first) + "', and its '" +
                                 shown_as_utf8(part) + "' has two readings: to BNG2.pl " + bng2 +
-                                ", and to BNGsim " + engine +
-                                ". Write the brackets it is meant to have");
+                                ", and to BNGsim " + engine + ". " +
+                                (lost ? kLostBrackets : "Write the brackets it is meant to have"));
     }
 
     std::size_t past_spaces(std::size_t i) const {
@@ -241,27 +353,8 @@ class Respeller {
     // letter runs into is refused.
     void number() {
         const std::size_t begin = i_;
-        while (i_ < s_.size() && is_digit(s_[i_])) {
-            ++i_;
-        }
-        if (i_ < s_.size() && s_[i_] == '.') {
-            ++i_;
-            while (i_ < s_.size() && is_digit(s_[i_])) {
-                ++i_;
-            }
-        }
-        if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
-            std::size_t j = i_ + 1;
-            if (j < s_.size() && (s_[j] == '+' || s_[j] == '-')) {
-                ++j;
-            }
-            if (j < s_.size() && is_digit(s_[j])) {
-                i_ = j;
-                while (i_ < s_.size() && is_digit(s_[i_])) {
-                    ++i_;
-                }
-            }
-        } else {
+        i_ = past_number(s_, i_);
+        if (s_.find_first_of("eE", begin) >= i_) {
             refuse_exponent_marker(begin);
         }
         if (i_ < s_.size() && (is_word(s_[i_]) || s_[i_] == '.')) {
@@ -399,14 +492,7 @@ class Respeller {
         }
         const std::size_t begin = operands.front().first;
         if (chain.starred) {
-            if (s_[begin] == '-' || s_[begin] == '+') {
-                opens_[begin] += '(';
-                closes_[operands.front().second] += ')';
-            }
-            for (std::size_t k = 1; k < powers; ++k) {
-                opens_[begin] += '(';
-                closes_[operands[k].second] += ')';
-            }
+            group_from_the_left(chain, /*sign=*/s_[begin] == '-' || s_[begin] == '+');
             return;
         }
         // The base's minus, which a `+` may stand before: `+-a`.
@@ -415,7 +501,12 @@ class Respeller {
             ++sign;
         }
         const bool minus = s_[sign] == '-';
-        if (powers == 1 && !minus) {
+        if (powers == 1 && (!minus || is_odd_exponent(s_, operands[1].first))) {
+            return;
+        }
+        const bool negative_number = minus && starts_number(s_, past_spaces(sign + 1));
+        if (negative_number && negative_base_ == NegativeBase::kBng2) {
+            group_from_the_left(chain, /*sign=*/true);
             return;
         }
         // '(-a)^b' and '-(a^b)'; '(a^b)^c' and 'a^(b^c)'.
@@ -435,7 +526,18 @@ class Respeller {
         if (minus) {
             engine = "-(" + engine + ")";
         }
-        two_readings(s_.substr(begin, operands.back().second - begin), "it is " + bng2, engine);
+        two_readings(s_.substr(begin, operands.back().second - begin), "it is " + bng2, engine,
+                     /*lost=*/negative_number && negative_base_ == NegativeBase::kRefuse);
+    }
+
+    // The brackets of BNG2.pl's grouping; `sign` says that the base has one.
+    void group_from_the_left(const Chain &chain, bool sign) {
+        const auto &operands = chain.operands;
+        const std::size_t begin = operands.front().first;
+        for (std::size_t k = sign ? 0 : 1; k + 1 < operands.size(); ++k) {
+            opens_[begin] += '(';
+            closes_[operands[k].second] += ')';
+        }
     }
 
     std::string spelled() const {
@@ -461,6 +563,7 @@ class Respeller {
 
     const std::string &s_;
     const NotAs not_as_;
+    const NegativeBase negative_base_;
     std::size_t i_ = 0;
     std::vector<Frame> frames_;
     // What to write before the character at each index: what closes there comes
@@ -474,8 +577,19 @@ class Respeller {
 
 bool has_operator(const std::string &text) { return first_operator(text).second != kNone; }
 
-std::string respell(const std::string &text, NotAs not_as) {
-    return has_operator(text) ? Respeller(text, not_as).run() : text;
+std::string respell(const std::string &text, NotAs not_as, NegativeBase negative_base) {
+    if (has_operator(text)) {
+        return Respeller(text, not_as, negative_base).run();
+    }
+    const std::string number =
+        negative_base == NegativeBase::kRefuse ? lone_negative_base(text) : "";
+    if (!number.empty()) {
+        throw OperatorError(OperatorError::Kind::kTwoReadings,
+                            "'" + shown_as_utf8(text) + "' has two readings: to BNG2.pl its '-" +
+                                number + "^...' is (-" + number + ")^..., and to BNGsim -(" +
+                                number + "^...). " + kLostBrackets);
+    }
+    return text;
 }
 
 std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
@@ -491,19 +605,23 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
     std::string out;
     std::size_t copied = 0;
     // Respells text[begin, end), the expression of `what`.
-    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what) {
+    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what,
+                                NegativeBase negative_base) {
         const auto written = xml::xml_unescape(text.substr(begin, end - begin));
-        if (!written || !has_operator(*written)) {
+        if (!written) {
             return;
         }
         std::string spelled;
         try {
-            spelled = respell(*written, NotAs::kEqualsZero);
+            spelled = respell(*written, NotAs::kEqualsZero, negative_base);
         } catch (const OperatorError &e) {
             if (e.kind() == OperatorError::Kind::kNotRead) {
                 return; // the engine refuses it
             }
             throw OperatorError(e.kind(), what + ": " + e.what());
+        }
+        if (spelled == *written) {
+            return;
         }
         out.append(text, copied, begin - copied);
         out += xml::xml_escape(spelled);
@@ -544,7 +662,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             const std::size_t end = text.find('<', i);
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
-                respell_at(i, end, "function '" + function + "'");
+                respell_at(i, end, "function '" + function + "'", NegativeBase::kRefuse);
             }
             continue;
         }
@@ -566,9 +684,10 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         }
         for (const auto &a : attrs) {
             if (a.name == wanted && a.quote != 0) {
+                const bool pattern = named == "EnergyPattern";
                 respell_at(a.begin, a.end,
-                           (named == "EnergyPattern" ? "energy pattern '" : "parameter '") + id +
-                               "'");
+                           (pattern ? "energy pattern '" : "parameter '") + id + "'",
+                           pattern ? NegativeBase::kRefuse : NegativeBase::kBng2);
             }
         }
     }

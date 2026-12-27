@@ -1286,12 +1286,20 @@ NfsimSimulator::~NfsimSimulator() = default;
 // ─── Configuration ───────────────────────────────────────────────────────────
 
 void NfsimSimulator::set_param(const std::string &name, double value) {
+    auto before = impl_->param_overrides;
     impl_->param_overrides[name] = value;
     // When a session is already active, push the override (and propagated
     // dependents) into the live NFsim System immediately. Without this the
     // post-init write was silently dropped — see issue #20.
     if (impl_->session_system) {
-        const auto resolved = impl_->resolved_overrides();
+        std::optional<std::unordered_map<std::string, double>> resolved;
+        try {
+            resolved = impl_->resolved_overrides();
+        } catch (...) {
+            // The system still has the values from before, so the override goes.
+            impl_->param_overrides = std::move(before);
+            throw;
+        }
         StreamSuppressor suppress;
         nfsim_session_change(
             &impl_->session_stopped_at, "set_param()", impl_->session_logical_time, suppress,
@@ -1357,7 +1365,8 @@ NfsimSimulator::evaluate_expression(const std::string &expr,
     }
     int id;
     try {
-        id = evaluator.compile(bng2::respell(expr, bng2::NotAs::kEqualsZero));
+        id = evaluator.compile(
+            bng2::respell(expr, bng2::NotAs::kEqualsZero, bng2::NegativeBase::kTyped));
     } catch (const std::exception &e) {
         throw std::runtime_error("NfsimSimulator::evaluate_expression: failed to compile '" + expr +
                                  "': " + e.what());
