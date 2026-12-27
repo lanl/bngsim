@@ -78,12 +78,14 @@ void EventJump::apply() {
 }
 
 bool EventJump::sets_only_flags(int j) const {
+    // One that moves a trigger or a switch's time decides what comes later, and a switch may turn
+    // on what a flag does.
+    if (!b_.plan.branches.empty() || !b_.after.moved_events.empty() ||
+        b_.cols.events_move_triggers())
+        return false;
     const auto none = [](const std::vector<double> &v) { // NaN is one
         return std::all_of(v.begin(), v.end(), [](double d) { return d == 0.0; });
     };
-    // One that moves a trigger or a switch's time decides what comes later.
-    if (!b_.after.moved_events.empty() || b_.cols.events_move_triggers())
-        return false;
     std::vector<std::size_t> flags;
     for (const crossing::Fire &fire : b_.fires) {
         if (!none(fire.h_x) || !none(fire.h_p) || !none(fire.h_t))
@@ -93,38 +95,67 @@ bool EventJump::sets_only_flags(int j) const {
     const std::size_t row = static_cast<std::size_t>(j) * n_;
     // How far the rates after the events are from those before, of the state and then the column.
     // Empty where they cannot be read.
-    const auto apart_at = [&](const std::vector<double> &x, std::vector<double> s) {
+    const auto apart_at = [&](double t, const std::vector<double> &x, std::vector<double> s) {
         std::vector<crossing::Sum> apart;
         std::vector<double> f(n_);
         std::vector<double> fs(s.size());
         std::vector<double> f_past(n_);
         std::vector<double> fs_past(s.size());
-        if (!b_.integ.flows(b_.at.t, x.data(), f.data(), s.data(), fs.data()))
+        if (!b_.integ.flows(t, x.data(), f.data(), s.data(), fs.data()))
             return apart;
-        const Replay past = fire_again(b_.host, b_.at.t, b_.records, all_of(b_.records), x, x);
+        const Replay past = fire_again(b_.host, t, b_.records, all_of(b_.records), x, x);
         for (const std::size_t i : flags)
             f[i] = fs[row + i] = s[row + i] = 0.0;
-        b_.integ.flows(b_.at.t, past.x.data(), f_past.data(), s.data(), fs_past.data());
+        b_.integ.flows(t, past.x.data(), f_past.data(), s.data(), fs_past.data());
         for (std::size_t i = 0; i < n_; ++i)
             apart.push_back({f[i] - f_past[i], std::fabs(f[i]) + std::fabs(f_past[i]), 2});
         for (std::size_t i = row; i < row + n_; ++i)
             apart.push_back({fs[i] - fs_past[i], std::fabs(fs[i]) + std::fabs(fs_past[i]), 2});
         return apart;
     };
-    std::vector<double> x = b_.at.x;
-    std::vector<double> s = b_.at.s;
-    const std::vector<crossing::Sum> here = apart_at(x, s);
-    b_.cols.move_by_error(j, x, s.data() + row);
-    const std::vector<crossing::Sum> beside = apart_at(x, s);
-    b_.set_slots({}, b_.x_after);
-    if (here.empty() || beside.empty())
-        return false;
-    for (std::size_t i = 0; i < here.size(); ++i) // NaN is not
-        if (!(std::fabs(here[i].value) <=
-              crossing::rounding_bound(here[i]) +
-                  kErrorsApart * std::fabs(beside[i].value - here[i].value)))
+    const auto same_at = [&](double t, std::vector<double> x) {
+        std::vector<double> s = b_.at.s;
+        const std::vector<crossing::Sum> here = apart_at(t, x, s);
+        b_.cols.move_by_error(j, x, s.data() + row);
+        const std::vector<crossing::Sum> beside = apart_at(t, x, s);
+        if (here.empty() || beside.empty())
             return false;
-    return true;
+        for (std::size_t i = 0; i < here.size(); ++i) // NaN is not
+            if (!(std::fabs(here[i].value) <=
+                  crossing::rounding_bound(here[i]) +
+                      kErrorsApart * std::fabs(beside[i].value - here[i].value)))
+                return false;
+        return true;
+    };
+    // They may be the same here only because something else a flag multiplies is 0 until later. On
+    // the threshold itself they are the same at another time, and wherever the species its trigger
+    // does not read are.
+    const std::vector<double> &stands = b_.at.x;
+    double largest = 0.0;
+    for (const double v : stands)
+        largest = std::max(largest, std::fabs(v));
+    std::vector<double> elsewhere = stands;
+    for (std::size_t i = 0; i < n_; ++i)
+        elsewhere[i] += part_of_its_own(i) * (stands[i] != 0.0 ? 0.25 * stands[i]
+                                              : largest > 0.0  ? largest
+                                                               : 1.0);
+    for (const std::size_t i : flags)
+        elsewhere[i] = stands[i];
+    for (const int event : b_.events_fired()) {
+        const auto &roots = b_.plan.event_roots;
+        const auto root = std::find_if(roots.begin(), roots.end(), [&](const HeldEventRoot &r) {
+            return r.event_idx == event;
+        });
+        if (root == roots.end() || !root->has_residual || !root->grad_complete)
+            return false;
+        for (const HeldPartial &reads : root->gx)
+            elsewhere[static_cast<std::size_t>(reads.species)] =
+                stands[static_cast<std::size_t>(reads.species)];
+    }
+    const double later = b_.at.t + 0.37 * std::max(b_.at.t_span, 1.0);
+    const bool same = same_at(b_.at.t, stands) && same_at(later, elsewhere);
+    b_.set_slots({}, b_.x_after);
+    return same;
 }
 
 std::vector<double> EventJump::taus_in(int j) {

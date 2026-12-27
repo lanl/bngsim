@@ -15,6 +15,7 @@
 #include "crossing_record.hpp"
 #include "integrator.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -53,6 +54,13 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // sides of a jumping surface is refused as come to rest, matching today's
 // kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
+
+// From 1 to 2, and another for each species `i`: moved by a step times this, no two of them move
+// alike.
+inline double part_of_its_own(std::size_t i) {
+    const double turns = static_cast<double>(i + 1) * 0.6180339887498949; // the golden ratio's
+    return 1.0 + (turns - std::floor(turns));
+}
 
 // G9 (#2058): a state is on a surface to rounding where the surface's residual is within this
 // part of the terms it is the difference of. Which side it is on there says nothing.

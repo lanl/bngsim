@@ -238,6 +238,8 @@ def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
         (_RAMP, ", Z = X + 5"),
         (_RAMP, "\nat (up < 0.5): Z = Z + 5"),
         (_RAMP, ", N = 9\nat (time > 60 + N): Z = Z + 5"),
+        ("k*up*piecewise(1, time > 50, 0)", ""),
+        ("k*up*Y\nspecies Y; Y = 0; at (time > 50): Y = 5", ""),
     ],
     ids=[
         "the flag multiplies a rate that is not 0",
@@ -245,6 +247,8 @@ def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
         "a dose",
         "a trigger reads the flag",
         "the time of a dose reads the flag",
+        "what the flag multiplies is switched on later",
+        "what the flag multiplies is 0 at first",
     ],
 )
 def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):

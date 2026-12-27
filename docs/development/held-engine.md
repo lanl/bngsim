@@ -725,15 +725,18 @@ instant, and the events there change neither the state nor the column by more
 than the solver's error (`kHeldRestBand · √N` of its tolerances, for N
 species), the column is the same whenever they fire, and whether or not they
 do: it is carried across with a crossing time that does not move
-(`ColumnsBatch::fix_the_time_of_empty_fires`). The same is done where the events
-only set species to constants, no trigger or switch's time reads one, and the
-rates of the state and of the column after them are those before, but for what
-the solver's error in the two makes of them (`EventJump::sets_only_flags`). In
-BIOMD0000000148 a flag set at `x1 > x1_bar` multiplies `(x1 - x1_bar)`, and x1
-comes to rest at x1_bar. What the flag is then follows the plain run, whose
-value for it is up to the solver as well. Where an event gives a dose, resets a
-timer or counts, the result depends on when the state crossed, or on whether it
-did, and the column is refused.
+(`ColumnsBatch::fix_the_time_of_empty_fires`). The same is done where the
+events only set flags: species set to constants that no trigger or switch's
+time reads. The rates of the state and of the column after them have to be
+those before, but for what the solver's error in the two makes of them, both
+here and at a later time with every species their triggers do not read moved: a
+flag may also multiply something that is 0 only until later. A model with
+switches is not tried (`EventJump::sets_only_flags`). In BIOMD0000000148 a flag
+set at `x1 > x1_bar` multiplies `(x1 - x1_bar)`, and x1 comes to rest at
+x1_bar. What the flag is then follows the plain run, whose value for it is up
+to the solver as well. Where an event gives a dose, resets a timer or counts,
+the result depends on when the state crossed, or on whether it did, and the
+column is refused.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on

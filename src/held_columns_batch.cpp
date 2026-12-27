@@ -293,7 +293,7 @@ bool ColumnsBatch::flows_meet_on(int surface) {
         largest = std::max(largest, std::fabs(v));
     for (std::size_t i = 0; i < un; ++i) {
         const int size = contains(sp, static_cast<int>(i)) ? -21 : -11;
-        const double part = std::ldexp(1.0 + static_cast<double>(i % 7) / 7.0, size);
+        const double part = std::ldexp(part_of_its_own(i), size);
         elsewhere[i] += part * (stands[i] != 0.0 ? stands[i] : largest > 0.0 ? largest : 1.0);
     }
     if (!meet_by(elsewhere))

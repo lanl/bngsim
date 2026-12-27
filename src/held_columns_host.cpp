@@ -362,7 +362,7 @@ void CvodeSimulator::Impl::HeldColumnsHost::move_by_error(int j, std::vector<dou
     const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
     for (std::size_t i = 0; i < x.size(); ++i) {
         const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
-        const double part = band * (1.0 + static_cast<double>(i % 7) / 7.0);
+        const double part = band * held::part_of_its_own(i);
         x[i] += part * (solver_.rtol * std::fabs(x[i]) + atol);
         s[i] += part * (solver_.rtol * std::fabs(s[i]) + atol_s[i]);
     }
