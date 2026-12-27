@@ -35,6 +35,7 @@ and each slot's value is its probe read on the model as loaded. See
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import math
@@ -42,7 +43,7 @@ import re
 import struct
 import time
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -83,8 +84,9 @@ _HELD_WHERE = ("function", "parameter")
 #: over several protocols (each its own span or start) alternates between as
 #: many.
 _PLANS_KEPT = 8
-#: How many legs' ends the trigger slots' values are kept for (issue #2375).
-_LEG_ENDS_KEPT = 8
+#: How many legs' ends the trigger slots' values are kept for (issue #2375): as many as a model
+#: keeps its events' carried state for, which ``Simulator.set_time`` can go back to.
+_LEG_ENDS_KEPT = 64
 #: How far a counter clock may stand from where the schedule has it, as a part of its size: a
 #: rounding error a step, up to billions of steps.
 _CLOCK_REACHES = (1e-14, 1e-12, 1e-10, 1e-8, 1e-6)
@@ -216,6 +218,12 @@ class RulesAlone:
         """The model given is the one that runs, so there is nothing to carry."""
 
     sync_out = sync_in
+
+    def leg_ends(self) -> None:
+        """No switch has a side to keep."""
+
+    def set_leg_ends(self, ends: Any) -> None:
+        """And none to put back."""
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
         _require_no_steady_state(opts)
@@ -583,6 +591,17 @@ class HeldEngine:
         sides = {k: float(core.get_param(self.slots[k].name)) for k in self._sides_left}
         end = _LegEnd(t, read, sides, self._slot_param_values())
         self._leg_ends = [*others[1 - _LEG_ENDS_KEPT :], end]
+
+    def leg_ends(self) -> tuple[_LegEnd, ...]:
+        """The legs' ends kept, for a snapshot, or a scan whose points all start where the model
+        stood at the call: put back with :meth:`set_leg_ends`, however many legs ran since."""
+        return tuple(self._leg_ends)
+
+    def set_leg_ends(self, ends: Sequence[_LegEnd] | None) -> None:
+        """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``, from
+        a snapshot of today's engine, keeps them as they are."""
+        if ends is not None:
+            self._leg_ends = list(ends)
 
     def _leg_end(
         self, t_start: float, y
@@ -1488,14 +1507,36 @@ def _carry(source: Model, held: Model) -> None:
     held._baseline_conc_set = _copied(source._baseline_conc_set)
 
 
-def solved(solve):
-    """``Simulator.steady_state`` on the held engine: the model given carried
-    into the held copy before it. A solve moves no model."""
+@contextlib.contextmanager
+def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
+    """*sim* reading the held copy for as long as this holds, and the model given again after it,
+    raised or not. Between runs ``sim._model`` is the model given, so what sets, reads or saves
+    where the simulation stands acts on it, as on any Simulator. ``carry`` first carries the
+    model given into the copy; where *sim* is on the copy already, as within a run, nothing is
+    done."""
+    engine = sim._held
+    given = sim._model
+    if given is engine.model:
+        yield
+        return
+    if carry:
+        engine.sync_in()
+    sim._model = engine.model
+    try:
+        yield
+    finally:
+        sim._model = given
 
-    @functools.wraps(solve)
+
+def of_the_copy(method: Any, *, carry: bool = True) -> Any:
+    """A method or a property of ``Simulator``, done on the held copy (:func:`on_the_copy`)."""
+    if isinstance(method, property):
+        return property(of_the_copy(method.fget, carry=carry), doc=method.__doc__)
+
+    @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
-        self._held.sync_in()
-        return solve(self, *args, **kwargs)
+        with on_the_copy(self, carry=carry):
+            return method(self, *args, **kwargs)
 
     return wrapper
 
@@ -1507,11 +1548,10 @@ def synced(run):
 
     @functools.wraps(run)
     def wrapper(self, *args, **kwargs):
-        engine = self._held
-        engine.sync_in()
-        try:
-            return run(self, *args, **kwargs)
-        finally:
-            engine.sync_out()
+        with on_the_copy(self):
+            try:
+                return run(self, *args, **kwargs)
+            finally:
+                self._held.sync_out()
 
     return wrapper

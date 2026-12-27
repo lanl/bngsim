@@ -9401,7 +9401,7 @@ class Simulator:
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
         the event state a continuing run starts from (issue #693), the model's
         clock, and the species whose initial condition an assignment superseded
@@ -9430,15 +9430,17 @@ class Simulator:
             # conditions, which a set_state() that puts the state back reads
             # again from the values alone (issue #2120).
             core.ic_superseded_species,
+            # ...and the side the held engine's runs left their switches on.
+            self._slot_sides(),
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray],
+        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock, superseded = snapshot
+        seed, names, dirty, events, advanced, clock, superseded, sides = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
         core.ic_superseded_species = superseded
@@ -9449,6 +9451,17 @@ class Simulator:
         core.ic_state_dirty = dirty
         core.advanced_since_baseline = advanced
         core.set_event_carry_state(events)
+        self._set_slot_sides(sides)
+
+    def _slot_sides(self) -> Any:
+        """What a run that goes on from an earlier one needs beside the model's
+        own carry-over: ``None`` on today's engine, which reads each switch
+        again at its start. The held engine keeps the side each switch on a
+        counter clock was left on (:class:`HeldSimulator`)."""
+        return None
+
+    def _set_slot_sides(self, sides: Any) -> None:
+        """Put back what :meth:`_slot_sides` gave."""
 
     @_notices.collected
     def parameter_scan(
@@ -9770,6 +9783,7 @@ class Simulator:
             # from the model's clock then, at which an on_point hook's
             # set_concentration reads a rule-sized compartment (issue #1754).
             self._model._core.set_event_carry_state(invocation_sens[3])
+            self._set_slot_sides(invocation_sens[7])
             self._model._core.current_time = invocation_sens[5]
             if use_named:
                 # The carry above brings the invocation's storage flag; the
@@ -14390,6 +14404,11 @@ class Simulator:
         # from (issue #2351), so a step from the restored state draws again
         # what it drew.
         snap["event_seed_next"] = getattr(self._model, "_event_seed_next", None)
+        # ...and the side the held engine left its switches on. None from
+        # today's engine, whose snapshots either engine takes.
+        sides = self._slot_sides()
+        if sides is not None:
+            snap["slot_sides"] = sides
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
             "Snapshot captured at t=%.6g",
@@ -14450,6 +14469,7 @@ class Simulator:
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.
         self._model._core.set_event_carry_state(snapshot.get("events"))
+        self._set_slot_sides(snapshot.get("slot_sides"))
         if "event_seed_next" in snapshot:
             self._model._event_seed_next = snapshot["event_seed_next"]
         # ...and the model's clock, at which get_concentration reads a
@@ -14997,9 +15017,23 @@ class HeldSimulator(Simulator):
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         super().__init__(self._held.model, method, switches=switches, **kwargs)
+        # Between runs, the model given: what sets, reads or saves where the
+        # simulation stands acts on it, and each run carries it into the copy.
+        self._model = model
 
     run = _held_engine.synced(Simulator.run)
-    steady_state = _held_engine.solved(Simulator.steady_state)
+    # A solve moves no model, so nothing is left on the model given after it.
+    steady_state = _held_engine.of_the_copy(Simulator.steady_state)
+
+    # The core engine is one of the held copy, which holds its compiled code.
+    _recreate_interactive_sim = _held_engine.of_the_copy(
+        Simulator._recreate_interactive_sim, carry=False
+    )
+    def _slot_sides(self) -> Any:
+        return self._held.leg_ends()
+
+    def _set_slot_sides(self, sides: Any) -> None:
+        self._held.set_leg_ends(sides)
 
     @property
     def model(self) -> Model:
@@ -15086,26 +15120,27 @@ def _not_on_the_held_engine(name: str):
 
 
 for _name in (
-    "auto_atol",
     "run_batch",
-    "run_replicates",
-    "parameter_scan",
-    "bifurcate",
     "compute_all_sensitivities",
     "steady_state_batch",
     "steady_states",
     "add_stop_condition",
-    "run_until",
-    "intervene",
-    "save_concentrations",
-    "restore_concentrations",
-    "snapshot",
-    "restore",
-    "get_state",
-    "set_state",
-    "set_time",
 ):
     setattr(HeldSimulator, _name, _not_on_the_held_engine(_name))
+# What these report was read or made on the held copy: its compiled code, its Jacobian.
+for _name in (
+    "jacobian_strategy",
+    "last_codegen_sec",
+    "last_libsbml_parse_sec",
+    "last_interpret_sec",
+    "last_jacobian_sec",
+    "codegen_cache_hit",
+    "has_analytic_sens_rhs",
+    "sens_rhs_decline_reason",
+):
+    setattr(
+        HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name), carry=False)
+    )
 del _name
 
 
