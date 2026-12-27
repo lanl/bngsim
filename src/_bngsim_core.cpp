@@ -1558,17 +1558,22 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Issue #2018: fn(row, t, state, observables, at_root) -> bool, asked at each row "
             "the run records, and at each stop root, with copies of the state entries and "
             "observables at the columns named. True ends the run on that row. None clears it.")
+        .def_property_readonly(
+            "has_stop_check",
+            [](const bngsim::SolverOptions &self) { return static_cast<bool>(self.stop_check); },
+            "Whether the run asks a stop check (set_stop_check).")
         .def(
             "set_stop_roots",
             [](bngsim::SolverOptions &self, const std::vector<StopRootSpec> &roots) {
                 self.stop_roots = stop_roots_from(roots);
             },
             py::arg("roots"),
-            "Issue #2018: the stop conditions' root functions, each (program, side): the "
+            "Issue #2018: the stop conditions' root functions, each (program, side, holds): the "
             "program a list of (kind, index, value) operations on a stack "
-            "(bngsim._stop_in_run), and the side (+1, -1 or 0) a value of exactly 0 reads as. "
-            "CVODE finds where each changes sign, and the stop check decides there. Needs a "
-            "stop check.")
+            "(bngsim._stop_in_run), the side (+1, -1 or 0) a value of exactly 0 reads as, and "
+            "the sign (+1 or -1) of a value the condition holds at. CVODE finds where each "
+            "changes sign, and the held loop asks along its steps where one has that sign; the "
+            "stop check decides there. Needs a stop check.")
         .def(
             "set_crossing_stops",
             [](bngsim::SolverOptions &self,

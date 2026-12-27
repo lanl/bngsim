@@ -280,9 +280,9 @@ _CODES = (
     ErrorCode(
         "held.not_supported",
         "NotSupportedError",
-        "``switches='held'`` was asked of a model, a call or an option the held engine "
-        "does not take yet: another method than ODE, a stop condition or "
-        "``steady_state=True``, among others.",
+        "``switches='held'`` was asked of a model or an option the held engine does not "
+        "take: another method than ODE, ``jacobian='jax'``, or a switch in an algebraic "
+        "equation, among others.",
         "Read the message, or leave ``switches`` out.",
     ),
     ErrorCode(

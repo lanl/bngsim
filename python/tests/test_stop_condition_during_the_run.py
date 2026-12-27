@@ -1084,8 +1084,17 @@ def test_a_stop_root_s_side_is_one_of_three(side):
     from bngsim._bngsim_core import SolverOptions
 
     with pytest.raises(ValueError, match="side is"):
-        SolverOptions().set_stop_roots([([(0, 0, 1.0)], side)])
-    SolverOptions().set_stop_roots([([(0, 0, 1.0)], s) for s in (1.0, -1.0, 0.0)])
+        SolverOptions().set_stop_roots([([(0, 0, 1.0)], side, 1.0)])
+    SolverOptions().set_stop_roots([([(0, 0, 1.0)], s, 1.0) for s in (1.0, -1.0, 0.0)])
+
+
+@pytest.mark.parametrize("holds", [0.0, 2.0, float("nan")])
+def test_a_stop_condition_holds_on_one_side_of_its_root(holds):
+    """The sign of a root function the condition holds at is +1 or -1 (issue #2489)."""
+    from bngsim._bngsim_core import SolverOptions
+
+    with pytest.raises(ValueError, match="holds on the side"):
+        SolverOptions().set_stop_roots([([(0, 0, 1.0)], 1.0, holds)])
 
 
 @pytest.mark.parametrize("side", [0.0, -1.0, 1.0])
@@ -1112,7 +1121,7 @@ def test_a_root_on_an_output_the_check_declines_lets_the_run_go_on(nets, monkeyp
 
     opts = SolverOptions()
     opts.set_stop_check(check, [0], [])
-    opts.set_stop_roots([([(_SPECIES, 0, 0.0), (_CONST, 0, 5.0), (_SUB, 0, 0.0)], side)])
+    opts.set_stop_roots([([(_SPECIES, 0, 0.0), (_CONST, 0, 5.0), (_SUB, 0, 0.0)], side, 1.0)])
     times = TimeSpec()
     times.t_start, times.t_end, times.n_points = 0.0, 10.0, 21
     model = bngsim.Model.from_net(nets["linear"])

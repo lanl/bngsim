@@ -204,15 +204,6 @@ def _require_ode(method: str, jacobian: str) -> None:
         )
 
 
-def _require_no_steady_state(opts) -> None:
-    """Refuse ``run(steady_state=True)``."""
-    if opts.steady_state:
-        raise _refuse(
-            "held.not_supported",
-            "switches='held' does not take steady_state=True yet. Leave switches out.",
-        )
-
-
 class RulesAlone:
     """In place of a :class:`HeldEngine` for a model with no species. Nothing is
     integrated: each output row is the model's rules read at the row's time, so
@@ -249,7 +240,6 @@ class RulesAlone:
         """And none to put back."""
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
-        _require_no_steady_state(opts)
         return sim.run(times, opts)
 
     def steady_state_core(self, sim, opts):
@@ -1133,7 +1123,10 @@ class HeldEngine:
         ``sim.run``. A sensitivity run names its parameter columns in
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
-        _require_no_steady_state(opts)
+        if self.source._core.state_reads_clock:
+            # No row of such a run shows a rest, as in CvodeSimulator::run. The held copy reads
+            # the clock through its slots, and does not say so.
+            opts.steady_state = False
         columns, ic = list(columns), list(ic)
         if (columns or ic) and self.held.table.atan2_cut is not None:
             raise SensitivityUnsupportedError(
@@ -1162,8 +1155,9 @@ class HeldEngine:
 
         state = self.model._core.get_state()
         # The plan, and a replan in the run, work out what a row on a crossing
-        # reads only at the run's rows.
-        self._rows = _Rows(times)
+        # reads only at the run's rows. Its last row is wherever a stop
+        # condition ends it, so with one that is every crossing.
+        self._rows = None if opts.has_stop_check else _Rows(times)
         try:
             plan = self.plan(
                 float(times.t_start),

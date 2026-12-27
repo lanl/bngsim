@@ -80,7 +80,7 @@ why:
 | code | what | where it will be taken |
 |---|---|---|
 | `held.slide` | a slide that a plain run cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of `if(X < 1, 0, 1) + Y > 1.5` does | |
-| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, more crossings in the run than the schedule's budget of stops, `run(steady_state=True)`, and stop conditions (`add_stop_condition`) | |
+| `held.not_supported` | the rest: a method other than `ode`, `jacobian="jax"`, a switch in an algebraic equation or one that reads a delayed value, and more crossings in the run than the schedule's budget of stops | |
 
 A right-hand side that is not finite on the branches the run starts on, or on
 the branches just set at a crossing the run goes on from, is refused with
@@ -1210,7 +1210,7 @@ and in one with sensitivity columns.
 | `columns()` | the number of forward-sensitivity columns, 0 in a plain run |
 | `time()`, `state()` | where the integrator stands: the last time `advance` reached or `restart` put it at, and the state there |
 | `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
-| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055); an integrator told to take one step at a time, as a march to a steady state has it, returns after each (`AdvanceOutcome::Step`, #2058) |
+| `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055); an integrator told to take one step at a time, as a march to a steady state has it, returns after each (`AdvanceOutcome::Step`, #2058). One told what may end the run (`watch`) returns where that starts to hold (`AdvanceOutcome::Stopped`, #2489) |
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
@@ -1316,8 +1316,42 @@ either engine, goes on from the first's. So a row gives the numbers that the fir
 rounds a concentration in a compartment once more, as a row on today's engine does.
 
 `run_replicates` is for the stochastic methods, and says so as on today's engine.
-`add_stop_condition` and `run(steady_state=True)` are refused with
-`held.not_supported` for now.
+
+## Where a run ends early (#2489)
+
+A stop condition, and `run(steady_state=True)`, can end a run before its last row.
+The loop asks `held::Ends` (`src/held_engine.hpp`) at each row, once the row is
+recorded, and at each instant between two rows, once everything there is applied.
+`HeldEnds` (`src/held_ends.cpp`) answers it.
+
+- **A stop condition** (contract D18) is asked at both. One that is a comparison
+  or a number is also looked for along the solver's steps: `CvodesIntegrator`
+  asks it at the middle and the end of each step (`stops_by`), and where it holds
+  at one of them, halves the time between that and the last place it did not hold
+  until no double is left. A place within the root finder's tolerance of the
+  instant ahead is left to that instant. `advance` then returns
+  `AdvanceOutcome::Stopped` where the condition first holds, and the loop records
+  the run's last row there. A condition of any other form, two comparisons joined
+  by `and` for one, has no such place to find and is asked at the rows and the
+  instants alone.
+- **The steady state** is asked at each row after the first, by the test and the
+  tolerances of today's engine: the size of the right-hand side, and with columns
+  the size of each column's rate too (#1516). A model that a clock or an event can
+  still move is never asked, as on today's engine. The held copy reads a clock
+  through its slots and does not say so, so `HeldEngine.run_core` asks the model
+  given.
+
+Asking changes no step. A run with no condition to look for goes from row to row
+in one call of CVODES (`CV_NORMAL`). With one it takes the steps one at a time
+(`step_to_watched`), given the same targets, which are then the same steps to the
+bit. The rows before the stop are the rows of the same run without the condition.
+
+What a row on a crossing reads is worked out by the plan for the run's rows alone
+(`HeldEngine._rows`). A run with a stop condition can have its last row at any
+crossing, so there the plan works it out for each.
+
+A condition that reads a species whose column is set after the run, and a
+callable, are asked of the finished result, on both engines.
 
 ## Numbers
 
@@ -1374,6 +1408,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_comparisons.hpp`, `held_comparisons.cpp` | the comparisons of the events' triggers, and a trigger with some of them given |
 | `src/held_slid_triggers.hpp`, `held_slid_triggers.cpp` | the events' triggers while a run slides, and just after |
 | `src/held_crossing_sides.hpp`, `held_crossing_sides.cpp` | the events' triggers at an ordinary crossing, until the state is off their threshold |
+| `src/held_ends.hpp`, `held_ends.cpp` | the stop conditions and the steady state that end a run before its last row |
 | `src/held_guard.hpp`, `held_guard.cpp` | the refusal of a run whose crossings never end |
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
