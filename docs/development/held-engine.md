@@ -1150,6 +1150,19 @@ gradient taken by differences leaves a thousandth of the way after one step, and
 large `v` still makes `v*(p - 1/2)` look like a jump. A state that settles beside the
 surface keeps the branch of its own side, and so do its columns (#2059).
 
+Where the state stands on the surface of a **bend**, a switch whose two sides give the
+same rate there, the side is of no matter to the flow, but the slopes differ, and the
+columns take theirs from the side it is given. As written, `if(a > b, a - b, 0)` and
+`if(a < b, b - a, 0)` are both off at `a = b`, and `max(a - b, 0)` and `max(b - a, 0)`
+are both on, though the state is never on such a pair of sides on either side of the
+surface. So all the bends of one surface are put on one side: that of its jumps, which
+are on the side their conditions give (G9), or else the side they are written on where
+that is one, or else above (`put_bends_together`). It is the same where the
+surface is written in two ways, as `k*(a - b)` and `k*(b - a)`
+(`put_bends_of_one_surface_together`), and in a march to a steady state
+(`stand_beside`). And as a bend changes no flow, it is grouped with no other surface:
+however many the state stands on at once, they are not solved together (#2059).
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)

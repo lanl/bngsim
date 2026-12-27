@@ -1,0 +1,4 @@
+- **The held engine (`Simulator(model, switches="held")`) gives the right sensitivities where a model stands balanced between two one-way rates (issue #2059).**
+  - BNGL models often write one signed flow as two rates, such as `max(a - b, 0)` one way and `max(b - a, 0)` the other, or the same with `if`. Where a run started at `a = b`, was put there by an event, or settled there, the held engine read both rates as on, or both as off. The sensitivities were then wrong with no warning: 1.25 where 1.02 is right, in a small example. The two rates now count as the one flow they are.
+  - A run with many such pairs balanced at once, such as a row of nine compartments filled alike, is no longer refused with "too many coupled state switches".
+  - The default engine is not affected. It is right for the pair written with `max`. For the pair written with `if(a > b, ...)` and `if(a < b, ...)` it still returns a sensitivity of 0 in such a run.

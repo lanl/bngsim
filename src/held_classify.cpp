@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -116,6 +117,28 @@ bool differ(const Flow &a, const Flow &b) {
     return false;
 }
 
+// Which way the residual of `b` goes where that of `a` rises, 1 or -1, for two surfaces through the
+// state that lie along each other there: 0 where they do not. Both read the same species.
+int way_along(const SettledSurface &a, const SettledSurface &b) {
+    const std::size_t n = a.gx.size();
+    const auto part = [n](const SettledSurface &s, std::size_t i) {
+        return i < n ? s.gx[i] : s.gt;
+    };
+    std::size_t most = 0;
+    for (std::size_t i = 1; i < n; ++i)
+        if (std::fabs(a.gx[i]) > std::fabs(a.gx[most]))
+            most = i;
+    const double ratio = b.gx[most] / a.gx[most];
+    if (!std::isfinite(ratio) || ratio == 0.0)
+        return 0;
+    for (std::size_t i = 0; i <= n; ++i) {
+        const double along = ratio * part(a, i);
+        if (!(std::fabs(part(b, i) - along) <= 1e-12 * (std::fabs(along) + std::fabs(part(b, i)))))
+            return 0;
+    }
+    return ratio > 0.0 ? 1 : -1;
+}
+
 bool intersects(const std::unordered_set<int> &u, const std::unordered_set<int> &v) {
     const bool u_is_larger = u.size() > v.size();
     const std::unordered_set<int> &small = u_is_larger ? v : u;
@@ -186,6 +209,8 @@ class Classifier {
 
     SettledBranches classify() {
         remember_slots();
+        for (const std::size_t k : put_bends_of_one_surface_together())
+            stand_on(k, at_[k].written_side);
         leave_slides();
         for (const Group &group : groups_in_order()) {
             if (group.size() == 1)
@@ -217,6 +242,25 @@ class Classifier {
         double value(int side, std::size_t slot) const {
             return side < 0 ? below[slot] : (side > 0 ? above[slot] : on[slot]);
         }
+
+        // The side whose values the slots that `are_those` picks hold on the surface: 0 where they
+        // are not those of one side.
+        template <class Pick> int side_of_those(Pick are_those) const {
+            bool as_below = true;
+            bool as_above = true;
+            for (std::size_t j = 0; j < on.size(); ++j) {
+                if (!are_those(root->slots[j]))
+                    continue;
+                as_below = as_below && on[j] == below[j];
+                as_above = as_above && on[j] == above[j];
+            }
+            return as_above ? +1 : (as_below ? -1 : 0);
+        }
+
+        void find_written_side() {
+            written_side = side_of_those([](const HeldRootSlot &) { return true; });
+            two_sided = written_side != 0;
+        }
     };
 
     // Whether a choice of sides for a group agrees with the flow it gives.
@@ -241,14 +285,59 @@ class Classifier {
             slot_values_at_boundary(s.root->slots[j], task.boundary, scale, s.below[j], s.on[j],
                                     s.above[j]);
         }
-        const bool as_below = s.on == s.below;
-        const bool as_above = s.on == s.above;
-        s.two_sided = as_below || as_above;
-        s.written_side = as_above ? +1 : (as_below ? -1 : 0);
+        put_bends_together(s);
+        s.find_written_side();
         out.surface = task.surface;
         out.exact_on = task.exact_on;
         out.from_hit = task.from_hit;
         host_.eval_root_grad(task.surface, t_, x_, out.sp, out.gx, out.gt);
+    }
+
+    // The rates on both sides of a bend meet on its surface, and only their slopes tell the sides
+    // apart. So a bend has no value of its own there, whatever its condition gives: it takes the
+    // side that the jumps of the surface are on, and all its bends take one. As written, `if(a > b,
+    // a - b, 0)` and `if(a < b, b - a, 0)` are both off at a = b, and `max(a - b, 0)` and
+    // `max(b - a, 0)` both on, a place the state can not be, whose slopes give wrong columns
+    // (#2059).
+    static void put_bends_together(Surface &s) {
+        const int bends = s.side_of_those([](const HeldRootSlot &sl) { return !sl.is_jump; });
+        int side = bends != 0 ? bends : 1;
+        if (s.root->has_jump) {
+            const int jumps = s.side_of_those([](const HeldRootSlot &sl) { return sl.is_jump; });
+            side = jumps != 0 ? jumps : side;
+        }
+        for (std::size_t j = 0; j < s.on.size(); ++j)
+            if (!s.root->slots[j].is_jump)
+                s.on[j] = side < 0 ? s.below[j] : s.above[j];
+    }
+
+    // The same for bends whose surface is written in more than one way, as `max(k*(a - b), 0)` and
+    // `max(k*(b - a), 0)`: each surface with no jump takes the side of the first that lies along
+    // it, one with a jump before one with none. Returns those put on another side.
+    Group put_bends_of_one_surface_together() {
+        std::map<std::vector<int>, Group> by_species;
+        for (const bool jumps : {true, false})
+            for (std::size_t k = 0; k < at_.size(); ++k)
+                if (at_[k].two_sided && at_[k].root->has_jump == jumps && !out_[k].sp.empty())
+                    by_species[out_[k].sp].push_back(k);
+        Group moved;
+        for (const auto &[species, group] : by_species) {
+            for (std::size_t p = 1; p < group.size(); ++p) {
+                Surface &s = at_[group[p]];
+                if (s.root->has_jump)
+                    continue;
+                int way = 0;
+                std::size_t first = 0;
+                while (first < p && (way = way_along(out_[group[first]], out_[group[p]])) == 0)
+                    ++first;
+                if (way == 0 || s.written_side == way * at_[group[first]].written_side)
+                    continue;
+                s.written_side = -s.written_side;
+                s.on = s.written_side < 0 ? s.below : s.above;
+                moved.push_back(group[p]);
+            }
+        }
+        return moved;
     }
 
     // Every slide is found again, or not, on the flows as they are now. The state leaves one that
@@ -273,7 +362,9 @@ class Classifier {
     // The surfaces in groups to classify one after another. One whose residual reads a species
     // that another's branch drives comes after it, so a one-way cascade (`parked_zero_window`,
     // where `q - A` feeds `B`'s rate law and `B = 0` feeds only `Y`) is classified step by step;
-    // surfaces that drive each other (`joint_pair`, `joint_corner`) are one group (D16).
+    // surfaces that drive each other (`joint_pair`, `joint_corner`) are one group (D16). A bend
+    // drives none: the rates are the same on both its sides, however many bends the state stands
+    // on, as in a row of compartments that are filled alike.
     std::vector<Group> groups_in_order() const {
         const std::size_t m = at_.size();
         std::vector<Group> dep_on(m);
@@ -284,7 +375,8 @@ class Classifier {
             for (std::size_t a = 0; a < m; ++a) {
                 reads[a].insert(out_[a].sp.begin(), out_[a].sp.end());
                 for (const HeldRootSlot &sl : at_[a].root->slots)
-                    drives[a].insert(sl.affects.begin(), sl.affects.end());
+                    if (sl.is_jump)
+                        drives[a].insert(sl.affects.begin(), sl.affects.end());
             }
             for (std::size_t a = 0; a < m; ++a)
                 for (std::size_t b = 0; b < m; ++b)

@@ -616,19 +616,30 @@ double CvodeSimulator::Impl::HeldMarchEngine::surface(int r, const double *y,
 }
 
 void CvodeSimulator::Impl::HeldMarchEngine::stand_beside(int r, const double *y, bool above) {
-    const HeldRoot &root = on_->plan().roots[static_cast<std::size_t>(r)];
     held::Host &host = on_->host();
-    double boundary = 0.0;
-    held::nearest_surface(root, surface(r, y, nullptr), boundary);
     std::vector<HeldFlip> flips;
-    for (std::size_t j = 0; j < root.slots.size(); ++j) {
-        const HeldRootSlot &sl = root.slots[j];
-        double low = 0.0;
-        double on = 0.0;
-        double high = 0.0;
-        held::slot_values_at_boundary(
-            sl, boundary, host.eval_roundn_scale(r, static_cast<int>(j), 0.0, y), low, on, high);
-        flips.push_back(HeldFlip{sl.slot, above ? high : low, sl.in_rhs, {}, {}});
+    const auto stand = [&](int surface_at, bool on_top) {
+        const HeldRoot &root = on_->plan().roots[static_cast<std::size_t>(surface_at)];
+        double boundary = 0.0;
+        held::nearest_surface(root, surface(surface_at, y, nullptr), boundary);
+        for (std::size_t j = 0; j < root.slots.size(); ++j) {
+            const HeldRootSlot &sl = root.slots[j];
+            double low = 0.0;
+            double on = 0.0;
+            double high = 0.0;
+            held::slot_values_at_boundary(
+                sl, boundary, host.eval_roundn_scale(surface_at, static_cast<int>(j), 0.0, y), low,
+                on, high);
+            flips.push_back(HeldFlip{sl.slot, on_top ? high : low, sl.in_rhs, {}, {}});
+        }
+    };
+    stand(r, above);
+    // A surface can be written in more than one way, as those of `max(k*(a - b), 0)` and
+    // `max(k*(b - a), 0)` are: the state is beside each of them (#2059).
+    for (int other = 0; other < host.n_roots(); ++other) {
+        int way = 0;
+        if (other != r && host.same_surface(0.0, y, r, other, way))
+            stand(other, above == (way > 0));
     }
     host.row_branches(flips);
     bool rhs = false;

@@ -117,7 +117,8 @@ def test_a_state_that_settles_on_the_threshold_of_a_bend(written, start, param, 
 def test_a_column_the_branches_at_the_threshold_would_stop_is_still_refused(written, start):
     """Where a net rate is split in two and the state settles exactly where both parts are off,
     P's column in `s` would stop there, though it goes on at k*dv/ds. The default engine returns
-    0.39 for 4.01 with no warning."""
+    0.39 for 4.01 with no warning. The held engine has the column where it can tell beforehand that
+    the two parts meet (`test_held_bends_of_one_threshold.py`), which it can not for a quotient."""
     forward, back = _OFF_AT_0[written]
     text = _SETTLES.format(start=start, forward=forward, back=back)
     with pytest.raises(bngsim.SimulationError):
