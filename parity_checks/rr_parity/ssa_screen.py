@@ -126,7 +126,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # so `from _core import ...` resolves
 sys.path.insert(0, str(HERE))  # so `import _rr_common` resolves
 import _rr_common as rc  # noqa: E402
-from _core import versions  # noqa: E402
+from _core import differ, oracles, versions  # noqa: E402
 from _rr_common import EFFORT_LEVELS, effort_allows  # noqa: E402
 
 BNGSIM_DIR = HERE.parents[1]  # bngsim/
@@ -345,6 +345,7 @@ DEFAULT_SEED_BASE = 2000
 # sqrt(DEFAULT_N / 30): mean 5.0 -> 9.13 and self 4.0 -> 7.30 at N=100. If you
 # change DEFAULT_N, rescale these by sqrt(new_N / 30) (GH #190).
 DEFAULT_MEAN_Z_TOL = 9.13
+Z_TOL_CALIBRATION_N = 30  # the ensemble size the z tolerances were calibrated at
 # Low-count z-gate floor (GH #107.3): a (t, species) cell is z-tested only
 # if at least one engine's mean exceeds this many molecules (amount =
 # concentration x compartment volume). At a handful of molecules the
@@ -459,6 +460,18 @@ def _compare(
     two-sided floor (``max(bn_count, rr_count) <= floor``) never masks a
     one-sided divergence -- if one engine holds a real population the cell is
     still tested.
+
+    A cell with a replicate that is not finite (a species under an assignment
+    rule whose denominator reaches 0) is decided from the replicates, since its
+    mean is not finite and no z comes of it. The share of replicates that are
+    NaN, ``+inf`` and ``-inf`` is compared between the engines as two
+    proportions (``differ.nonfinite_share_z``) against ``mean_z_tol`` with its
+    ``sqrt(n / 30)`` scaling taken out, before the low-count skip, and a
+    failure carries ``"nonfinite": True`` and both engines' counts. Where the
+    shares agree, the cell is z-tested on the means and variances of its finite
+    replicates, each over their number, against ``mean_z_tol`` scaled down to
+    the smaller number of them; a side with fewer than 30, the size the
+    tolerance was calibrated at, leaves nothing more to test. ``n_nonfinite_cells`` counts such cells.
     """
     if not np.allclose(bn_times, rr_times, rtol=0, atol=1e-9):
         return {"status": "error", "error": "time grid mismatch"}
@@ -481,10 +494,55 @@ def _compare(
     max_z = 0.0
     n_compared = 0
     n_skipped_lowcount = 0
+    n_nonfinite_cells = 0
+    # mean_z_tol is scaled by sqrt(n / 30) (see DEFAULT_MEAN_Z_TOL). The z of
+    # two shares grows by sqrt(n) too, so the shares are held to the unscaled
+    # tolerance, or a fixed gap of over half the replicates would pass at any n.
+    share_tol = min(mean_z_tol, mean_z_tol * float(np.sqrt(Z_TOL_CALIBRATION_N / max(n, 1))))
+    all_finite = bool(np.isfinite(bn_arr).all() and np.isfinite(rr_arr).all())
     for ti in range(1, n_time):
         for k, sp in enumerate(common):
             bn_col = bn_arr[:, ti, bn_idx[k]]
             rr_col = rr_arr[:, ti, rr_idx[k]]
+            n_bn = n_rr = n
+            z_tol = mean_z_tol
+            if not all_finite:
+                bn_ok, rr_ok = np.isfinite(bn_col), np.isfinite(rr_col)
+                if not (bn_ok.all() and rr_ok.all()):
+                    n_nonfinite_cells += 1
+                    counts = [
+                        oracles.NonfiniteCounts(
+                            len(c), np.isnan(c).sum(), np.isposinf(c).sum(), np.isneginf(c).sum()
+                        )
+                        for c in (bn_col, rr_col)
+                    ]
+                    share_z = float(differ.nonfinite_share_z(*counts))
+                    if share_z > share_tol:
+                        n_compared += 1
+                        max_z = max(max_z, share_z)
+                        failures.append(
+                            {
+                                "t": float(bn_times[ti]),
+                                "species": sp,
+                                "mean_z": share_z,
+                                "nonfinite": True,
+                                "bn_nonfinite": [int(x) for x in counts[0][1:]],
+                                "rr_nonfinite": [int(x) for x in counts[1][1:]],
+                            }
+                        )
+                        continue
+                    bn_col, rr_col = bn_col[bn_ok], rr_col[rr_ok]
+                    n_bn, n_rr = len(bn_col), len(rr_col)
+                    max_z = max(max_z, share_z)
+                    if min(n_bn, n_rr) < Z_TOL_CALIBRATION_N:
+                        # the shares agree, and a side has fewer finite
+                        # replicates than the tolerance was calibrated at: the
+                        # z of a few draws has fat tails, and this gate fails
+                        # on one cell
+                        n_compared += 1
+                        continue
+                    # the tolerance of an ensemble of the finite replicates
+                    z_tol = mean_z_tol * float(np.sqrt(min(n_bn, n_rr) / n))
             bn_mu, rr_mu = float(bn_col.mean()), float(rr_col.mean())
             vol = float(vols.get(sp, 1.0))
             bn_cnt, rr_cnt = abs(bn_mu) * vol, abs(rr_mu) * vol
@@ -492,12 +550,12 @@ def _compare(
                 n_skipped_lowcount += 1
                 continue
             bn_var, rr_var = float(bn_col.var(ddof=1)), float(rr_col.var(ddof=1))
-            se = float(np.sqrt(max(bn_var / n + rr_var / n, 1e-18)))
+            se = float(np.sqrt(max(bn_var / n_bn + rr_var / n_rr, 1e-18)))
             z = 0.0 if se <= 1e-9 and bn_mu == rr_mu else abs(bn_mu - rr_mu) / max(se, 1e-9)
             n_compared += 1
             if z > max_z:
                 max_z = z
-            if z > mean_z_tol:
+            if z > z_tol:
                 failures.append(
                     {
                         "t": float(bn_times[ti]),
@@ -515,6 +573,7 @@ def _compare(
         "n_species_compared": len(common),
         "n_compared": n_compared,
         "n_skipped_lowcount": n_skipped_lowcount,
+        "n_nonfinite_cells": n_nonfinite_cells,
         "min_mean_count": float(min_mean_count),
         "max_mean_z": float(max_z),
         "n_z_failures": len(failures),

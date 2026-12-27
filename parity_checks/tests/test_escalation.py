@@ -199,10 +199,32 @@ def test_a_stochastic_comment_names_the_points_that_disagree_on_a_non_finite_mea
     bn[1][:, 4, 2] = np.nan
     status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
     assert status == "pass" and value == pytest.approx(0.99)
-    assert "1 point(s) disagree on a non-finite mean" in comment
+    assert "1 point(s) disagree on how many replicates are not finite" in comment
     bn[1][:, 5, 2] = np.nan
     status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
     assert status == "diff" and value == pytest.approx(0.98)
-    assert "2 point(s) disagree on a non-finite mean" in comment
+    assert "2 point(s) disagree on how many replicates are not finite" in comment
     status, _, comment, _, _ = bsr._compare_stoch(leg, leg)
-    assert status == "pass" and "non-finite" not in comment
+    assert status == "pass" and "not finite" not in comment
+
+
+def test_a_stochastic_job_is_judged_by_its_replicates_where_some_are_not_finite():
+    """Issue #2314: one of 20 replicates NaN in bngsim at 2 of 100 points, none
+    in the reference, and the finite replicates agree. By the means the two
+    points fail and 0.98 is a DIFF; by the replicates the shares (1 of 20
+    against none, z = 1.01) agree and the row passes."""
+    t = np.arange(10, dtype=float)
+    names = [f"Obs{i}" for i in range(10)]
+    ones = np.ones((20, 10, 10))
+    bn, leg = (t, ones.copy(), names), (t, ones.copy(), names)
+    bn[1][0, 4, 2] = np.nan
+    bn[1][0, 5, 2] = np.nan
+    status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
+    assert status == "pass" and value == 1.0 and "not finite" not in comment
+    # 15 of 20 against none: z = 0.75 / sqrt(0.375 * 0.625 * 0.1) = 4.90, a DIFF
+    # that the finite replicates' means, all 1, do not show.
+    bn[1][:15, 4, 2] = np.nan
+    bn[1][:15, 5, 2] = np.nan
+    status, value, comment, _, _ = bsr._compare_stoch(bn, leg)
+    assert status == "diff" and value == pytest.approx(0.98)
+    assert "2 point(s) disagree on how many replicates are not finite" in comment
