@@ -188,8 +188,7 @@ Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is
     if (at_.records != nullptr) {
         one.x_at_trigger.assign(x_, x_ + m_.ns);
         one.read_after = last_record();
-        if (run_.branches != nullptr)
-            one.b_at_trigger = *run_.branches;
+        one.b_at_trigger = branches_to_differentiate();
     }
     if (ev.use_values_from_trigger_time)
         for (const auto &assigned : ev.assignments)
@@ -442,8 +441,7 @@ void Firing::execute(const Execution &one) {
     std::vector<double> b_before;
     if (at_.records != nullptr) {
         x_before.assign(x_, x_ + m_.ns);
-        if (run_.branches != nullptr)
-            b_before = *run_.branches;
+        b_before = branches_to_differentiate();
     }
     note_writes(one, values);
     write_values(m_, ei, values, t_, x_, at_.on_after_fire);
@@ -481,6 +479,20 @@ void Firing::note_writes(const Execution &one, const std::vector<double> &values
                             ? Triggers::GIVEN_BACK
                             : Triggers::SET;
     }
+}
+
+// The values the slots hold, for the record of a fire: those of a bend the state is on the surface
+// of are the run's own. As written, `max(a - b, 0)` and `max(b - a, 0)` are both on at a = b, and
+// `if(a > b, a - b, 0)` and `if(a < b, b - a, 0)` both off, which tells what an event reads there
+// but not how it moves (#2059).
+std::vector<double> Firing::branches_to_differentiate() const {
+    if (run_.branches == nullptr)
+        return {};
+    std::vector<double> held = *run_.branches;
+    for (const HeldFlip &fl : run_.bends)
+        if (fl.slot >= 0 && static_cast<std::size_t>(fl.slot) < held.size())
+            held[static_cast<std::size_t>(fl.slot)] = fl.value;
+    return held;
 }
 
 // Records the fire of `one`, before which the state was `x` and the slots held `branches`.

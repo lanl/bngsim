@@ -440,6 +440,10 @@ class Host {
     // it reads what it reads), or empty for none.
     virtual void hold_triggers(std::vector<signed char> sides) = 0;
 
+    // The slots of bends whose surface the state is on, where fire_events reads them as written and
+    // the run holds another value: the one the derivative of what an event assigns is taken on.
+    virtual void hold_bends(std::vector<HeldFlip>) {}
+
     // G7 step 3: fires the event batch at `t` (from scheduled event stops,
     // located event-root hits, explicit seed risers, function flips from step 2,
     // or due delayed executions), honoring priority, seeded RNG tie-breaking,

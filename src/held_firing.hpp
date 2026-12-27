@@ -51,6 +51,7 @@ struct EventRun {
     RepeatGuard repeats;
     // The values the branch slots hold, for the record of each fire; null in a plain run.
     const std::vector<double> *branches = nullptr;
+    std::vector<HeldFlip> bends; // Host::hold_bends
     const bool with_columns;
     // A draw in an event assignment takes its number from `draws`, as on run()'s loop (issue
     // #2351), for as long as this lives: the whole of a held run, plain or with columns. Declared
@@ -107,6 +108,7 @@ class Firing {
     std::vector<double> values_of(const Execution &one);
     void execute(const Execution &one);
     void note_writes(const Execution &one, const std::vector<double> &values);
+    std::vector<double> branches_to_differentiate() const;
     void record(const Execution &one, const std::vector<double> &values, std::vector<double> x,
                 std::vector<double> branches);
 

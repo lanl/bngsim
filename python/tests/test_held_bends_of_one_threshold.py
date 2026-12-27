@@ -74,6 +74,36 @@ def test_a_state_drawn_to_a_level(name, start):
     np.testing.assert_allclose(_columns(got, "X", "P"), np.stack([by_to, by_k], axis=2), atol=1e-7)
 
 
+# An event reads the net flow, which is 0 at the level, through rules. That is what it writes, and
+# the derivative is that of the plain flow.
+_READ_BY_AN_EVENT = """
+species X, N; X = 2; N = 7; to = 2; k = 1.5
+up := {up}
+down := {down}
+-> X; up
+X -> ; down
+{event}: N = up - down
+"""
+
+
+@pytest.mark.parametrize(
+    "event, read_at",
+    [
+        ("at (time > 1)", 1.0),
+        ("at (time >= 0), t0=false", 0.0),
+    ],
+)
+@pytest.mark.parametrize("name", _PAIRS)
+def test_an_event_that_reads_both_rates(name, event, read_at):
+    up, down = _pair(name, "to", "X")
+    got = _run(_READ_BY_AN_EVENT.format(up=up, down=down, event=event), ["to", "k"])
+    at = got.species_names.index("N")
+    assert np.asarray(got.species)[-1, at] == 0.0
+    np.testing.assert_allclose(
+        _columns(got, "N")[-1, 0], [1.5 * np.exp(-1.5 * read_at), 0.0], atol=1e-6
+    )
+
+
 @pytest.mark.parametrize("name", _PAIRS)
 def test_a_state_put_on_the_level_by_an_event(name):
     up, down = _pair(name, "to", "X")
