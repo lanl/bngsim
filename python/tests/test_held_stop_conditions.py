@@ -219,6 +219,19 @@ def test_asking_changes_no_step_of_a_long_stretch(model, span, columns):
         assert asked.solver_stats["n_steps"] == plain.solver_stats["n_steps"]
 
 
+@pytest.mark.parametrize("columns", [(), ("k",)])
+@pytest.mark.parametrize("trigger", ["time > 5", "time >= 5"])
+def test_a_condition_never_met_moves_no_row_that_an_event_falls_on(trigger, columns):
+    """The event of ``time > 5`` fires one double past the row at 5, and CVODES gives that row the
+    state at the event. BIOMD0000000001 and nine more of the BioModels files."""
+    text = f"model m; X = 1; k = 0.3; J: X -> ; k*X; at ({trigger}): X = X + 1; end"
+    span = {"t_span": (0.0, 10.0), "n_points": 11}
+    plain = _sim(_antimony(text), columns=columns).run(**span)
+    asked = _sim(_antimony(text), "X > 100", columns=columns).run(**span)
+    for block in ("species", "sensitivities"):
+        assert np.array_equal(np.asarray(getattr(asked, block)), np.asarray(getattr(plain, block)))
+
+
 def test_a_condition_is_looked_for_within_a_step():
     """Rows at the ends alone: X = 1 - cos(t) rises over 1.9 at 2.69, and is back at 0 at 2 pi."""
     m = _antimony("""model m

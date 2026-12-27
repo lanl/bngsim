@@ -531,7 +531,9 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_watched(double tou
     t_returned_ = climbing || t_internal_ - target <= roundoff ? t_internal_ : target;
     if (columns_ && target < t_internal_)
         refuse_an_output_outside_the_step(target);
-    return row_at(target);
+    // CVODES takes a time this close before the stop it stands on for the stop, and gives the
+    // state there.
+    return row_at(target, t_internal_ == stop && stop - target <= roundoff ? stop : target);
 }
 
 // ─── With roots ─────────────────────────────────────────────────────────────
@@ -754,10 +756,14 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::stand_on(Root root) {
 
 // The run stands at `target`, at the end of CVODES' last step or before it.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::row_at(double target) {
+    return row_at(target, target);
+}
+
+AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::row_at(double target, double read_at) {
     if (stops_by(target))
         return stopped();
-    if (!(target < t_internal_) ||
-        CVodeGetDky(solver_.mem, static_cast<sunrealtype>(target), 0, solver_.y) != CV_SUCCESS)
+    if (!(read_at < t_internal_) ||
+        CVodeGetDky(solver_.mem, static_cast<sunrealtype>(read_at), 0, solver_.y) != CV_SUCCESS)
         std::copy(x_internal_.begin(), x_internal_.end(), state());
     t_now_ = target;
     if (columns_)

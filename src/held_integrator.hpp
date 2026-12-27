@@ -169,6 +169,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     AdvanceResult deliver(Root root, double target);
     AdvanceResult stand_on(Root root);
     AdvanceResult row_at(double target);
+    // The same with the state at `read_at`, where a time within rounding of `target` stands for it.
+    AdvanceResult row_at(double target, double read_at);
     void go_on_from_the_end_of_the_step();
 
     void set_stop(double stop);
