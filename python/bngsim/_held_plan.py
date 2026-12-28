@@ -471,8 +471,9 @@ class Planner:
     def _evaluate(self, t_from, t_to, switch_ids=None, *, columns=None, triggers=True):
         """The crossings on ``(t_from, t_to]``, with their derivatives in ``columns``, by default
         the run's."""
-        if self.left_out and switch_ids is None:
-            out = {self.eng.slots[k].switch for k in self.left_out}
+        copies = self.eng.held.copies
+        if switch_ids is None and (self.left_out or copies):
+            out = copies.keys() | {self.eng.slots[k].switch for k in self.left_out}
             switch_ids = frozenset(s.id for s in self.eng.held.table if s.id not in out)
         return self.eng.schedule.evaluate(
             self.eng.held._live,

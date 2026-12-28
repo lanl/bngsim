@@ -72,6 +72,7 @@ import pytest
 from bngsim import _bngsim_core as _core
 from bngsim import _held_engine
 from bngsim._held import held_model
+from bngsim._held_plan import Planner
 
 # The suite imports test modules by path (--import-mode=importlib), so their
 # directory is not on sys.path for the sibling modules this one reuses.
@@ -1402,14 +1403,106 @@ def test_functions_that_repeat_one_selection_give_their_columns(tmp_path, caplog
     np.testing.assert_allclose(np.asarray(res.sensitivities)[-1, 0], exact, rtol=1e-7)
 
 
-def test_the_copies_of_one_condition_share_the_slot_the_laws_read(tmp_path):
-    """Every copy keeps a slot, which the run sets, and the held texts read the
-    first one's for them all."""
+def test_the_copies_of_one_condition_have_one_slot(tmp_path):
+    """The first copy's, which the laws read for them all."""
     held = held_model(_yearly(tmp_path))
     n = _YEARS - 1
-    assert len(held.slots) == _PICKS * n
+    assert len(held.slots) == n
+    assert len(held.copies) == (_PICKS - 1) * n
     texts = " ".join(held.model._core.function_expressions)
-    assert {s.name for s in held.slots if s.name in texts} == {s.name for s in held.slots[:n]}
+    assert all(s.name in texts for s in held.slots)
+
+
+#: ``S' = 1`` is a counter clock, and ``S' = k*(6 - S)`` a state, which is s at -log(1 - s/6)/k.
+_COUNTED = {"time": "S' = 1", "state": "S' = 0.4*(6 - S)"}
+
+
+def _counted_at(on: str, value: float) -> float:
+    return value if on == "time" else -math.log(1.0 - value / 6.0) / 0.4
+
+
+@pytest.mark.parametrize("on", ["time", "state"])
+def test_a_condition_inside_another_law_turns_with_its_copy(on):
+    """``g`` holds ``floor(S)`` as ``f`` writes it, inside a ``floor`` that no other law has. The
+    copy has no slot of its own, so what turns ``f``'s has to turn ``g``'s outer one."""
+    model = bngsim.Model.from_antimony_string(
+        f"S = 0; P = 0; Q = 0; {_COUNTED[on]};\n"
+        "f := floor(S); g := floor(floor(S)/2);\n"
+        "P' = f; Q' = g;"
+    )
+    end = _counted_at(on, 5.5)
+    sim = bngsim.Simulator(model, switches="held")
+    assert len(sim._held.slots) == 2
+    res = sim.run(sample_times=[0.0, end], rtol=1e-10, atol=1e-12)
+    got = dict(zip(res.species_names, np.asarray(res.species)[-1], strict=True))
+    turns = [_counted_at(on, float(k)) for k in range(6)] + [end]
+    spans = np.diff(turns)
+    assert got["P"] == pytest.approx(sum(k * w for k, w in enumerate(spans)), rel=1e-7)
+    assert got["Q"] == pytest.approx(sum((k // 2) * w for k, w in enumerate(spans)), rel=1e-7)
+
+
+@pytest.mark.parametrize("on", ["time()", "t"])
+@pytest.mark.parametrize("inner", ["if({on}>=1.5,1,0)", "h()"])
+def test_a_floor_of_a_copied_condition_turns_with_it(tmp_path, inner, on):
+    """``g`` takes the ``floor`` of an ``if`` on the condition ``f`` has. The ``floor`` crosses
+    nothing itself: it steps where the ``if`` in it does, which is the copy with no slot."""
+    path = tmp_path / "steps.net"
+    path.write_text(
+        "begin parameters\n  1 k 1.0\nend parameters\nbegin functions\n"
+        f"  1 f() if({on}>=1.5,2,5)\n  2 h() if({on}>=1.5,1,0)\n"
+        f"  3 g() 1+floor(2.5*{inner.format(on=on)})\n"
+        "end functions\nbegin species\n  1 T() 0\n  2 P() 0\n  3 Q() 0\nend species\n"
+        "begin reactions\n  1 0 1 k\n  2 0 2 f\n  3 0 3 g\nend reactions\n"
+        "begin groups\n  1 t 1\nend groups\n"
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), switches="held")
+    assert len(sim._held.held.copies) == 1
+    res = sim.run(sample_times=[0.0, 4.0], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(res.species)[-1], [4.0, 1.5 * 5 + 2.5 * 2, 1.5 * 1 + 2.5 * 3], rtol=1e-9
+    )
+
+
+def test_the_arm_of_a_copied_condition_is_read_on_its_surface_past_it():
+    """Each law has its own arm under the one condition. ``g``'s has no value past the surface,
+    where the run's last step before the crossing reads it: it is read on the surface there, as
+    it is where ``g`` alone has the condition."""
+    model = bngsim.Model.from_antimony_string(
+        "S = 0; P = 0; Q = 0; S' = 0.5 + S/8;\n"
+        "f := piecewise(1, S < 1, 0); g := piecewise(1 + sqrt(1 - S), S < 1, 0);\n"
+        "P' = f; Q' = g*(0.5 + S/8);"
+    )
+    sim = bngsim.Simulator(model, switches="held")
+    assert len(sim._held.slots) == 1
+    res = sim.run(sample_times=[0.0, 3.0], rtol=1e-10, atol=1e-12)
+    got = dict(zip(res.species_names, np.asarray(res.species)[-1], strict=True))
+    assert got["P"] == pytest.approx(8 * math.log(1.25), rel=1e-7)
+    assert got["Q"] == pytest.approx(1.0 + 2.0 / 3.0, rel=1e-6)
+
+
+def test_a_plan_works_a_copied_condition_out_once(monkeypatch):
+    """Eight laws read ``floor(time)`` and ``floor(floor(time)/24)``. BIOMD0000000412 has 54
+    that do so, and a run to t = 10,000 worked out over a million crossings, 11 times as slow
+    as the default engine."""
+    laws = "".join(
+        f"P{i} = 0; P{i}' = {i} + floor(time) - 24*floor(floor(time)/24);" for i in range(8)
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(laws), switches="held")
+    counts = []
+    evaluate = Planner._evaluate
+
+    def counted(self, *args, **kwargs):
+        ev = evaluate(self, *args, **kwargs)
+        counts.append(len(ev.crossings))
+        return ev
+
+    monkeypatch.setattr(Planner, "_evaluate", counted)
+    res = sim.run(sample_times=[0.0, 48.5], rtol=1e-9, atol=1e-11)
+    assert max(counts) == 48 + 2
+    phases = 2 * sum(range(24)) + 0.0
+    exact = [i * 48.5 + phases for i in range(8)]
+    got = dict(zip(res.species_names, np.asarray(res.species)[-1], strict=True))
+    np.testing.assert_allclose([got[f"P{i}"] for i in range(8)], exact, rtol=1e-8)
 
 
 @pytest.mark.parametrize("ramp_first", [True, False])

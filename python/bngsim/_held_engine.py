@@ -297,7 +297,7 @@ class HeldEngine:
         self._n_events = int(core.n_events)
         self._event_ids: list[str] | None = None
         self.slots = held.slots
-        self._slots_of = _slots_crossed(table, held.slots, core)
+        self._slots_of = _slots_crossed(table, held.slots, core, held.copies)
         #: The slots of comparisons of a counter clock in a trigger (:class:`Lines`).
         self._trigger_slots = frozenset(
             k for k, s in enumerate(held.slots) if table[s.switch].where == "event trigger"
@@ -1406,7 +1406,7 @@ def refuses_by_name(e: BngsimError) -> bool:
 _WORK_OUT = HeldEngine._work_out
 
 
-def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
+def _slots_crossed(table, slots, core, copies) -> dict[int, tuple[int, ...]]:
     """By switch, the slots its crossings can change: its own, each slot
     whose switch's expression holds it, and each slot whose switch's
     expression reads the function or derived parameter that holds it, those
@@ -1415,7 +1415,8 @@ def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
     with ``g() = if(time() > c, 1, 0)``), holds its value until a switch
     inside it crosses, where nothing of its own crosses: the schedule places
     no crossing of its own for it. ``core`` is the model the table was read
-    off."""
+    off. ``copies``: by switch that is another's condition written again, that
+    other one, which has the crossings of both here."""
     from ._expr_tree import Call, Sym
     from ._held_roots import walk_once
     from ._switch_table import ModelText, _Model
@@ -1451,7 +1452,9 @@ def _slots_crossed(table, slots, core) -> dict[int, tuple[int, ...]]:
                 )
                 or s.owner in read
             ):
-                out.setdefault(s.id, []).append(k)
+                on = out.setdefault(copies.get(s.id, s.id), [])
+                if k not in on:
+                    on.append(k)
     return {sid: tuple(ks) for sid, ks in out.items()}
 
 
