@@ -183,8 +183,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     void count_a_crossing(const RootHit &hit, double t);
     struct Crossings;
     bool came_back(Crossings &c, const RootHit &hit, double t, double gap);
-    // How many times one root may be crossed in a stretch of `length` from t_internal_, by the time
-    // between its last crossings.
+    // How many times one root may be crossed in a stretch of `length` from t_internal_: by the
+    // shorter of the two times between its last crossings, and by more than that, in proportion,
+    // once it has not been crossed for longer than the longer of them.
     double crossings_in(double length) const;
     void forget_the_step();
     // Whether one root has been crossed too often on the last step for the run to go on with no

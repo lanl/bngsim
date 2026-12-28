@@ -142,20 +142,26 @@ def test_pin_kHeldNoRestart(tmp_path, eps):
         assert part <= 1e-5
 
 
-@pytest.mark.parametrize("back", [1.0, 0.6], ids=["zero at the end", "zero in the middle"])
+@pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
 def test_what_a_crossing_changes_is_read_over_the_rest_of_the_step(tmp_path, back):
-    """X = t, and P takes s = (X - 0.2)·(back - X) where s > 0. At X = 0.2 the two branches meet,
-    and they meet again at the end of the run, or half way there."""
+    """X = t to within 1e-9, and P takes (X - 0.2)·(back - X) from X = 0.2 on. The step that
+    crosses 0.2 ends at 0.25, where Q starts. What the crossing changes is 0 at 0.2 itself, and
+    again at the end of that step or half way to it."""
     model = _net(
         tmp_path,
-        parameters=[f"b {back!r}", "k 1"],
-        functions=["one() 1", "s() (Xo-0.2)*(b-Xo)", "p() if(s()>0,k*s(),0)"],
-        species=["X() 0", "P() 0"],
-        reactions=["0 1 one", "0 2 p"],
-        groups=["Xo 1", "Po 2"],
+        parameters=[f"b {back!r}", "e 1e-9"],
+        functions=[
+            "one() 1-e*Xo",
+            "p() if(Xo>0.2,(Xo-0.2)*(b-Xo),0)",
+            "q() if(time()>0.25,1,0)",
+        ],
+        species=["X() 0", "P() 0", "Q() 0"],
+        reactions=["0 1 one", "0 2 p", "0 3 q"],
+        groups=["Xo 1"],
     )
-    got = _run(model, 1.0)
-    assert _final(got, "P") == pytest.approx((back - 0.2) ** 3 / 6, rel=1e-7)
+    got = _run(model, 0.3)
+    want = (back - 0.2) * 0.1**2 / 2 - 0.1**3 / 3
+    assert _final(got, "P") == pytest.approx(want, abs=1e-8)
 
 
 # ── A switch that only the outputs read ─────────────────────────────────────
@@ -212,55 +218,74 @@ def test_every_row_is_on_its_branch_where_the_steps_are_long(tmp_path, size, ben
     np.testing.assert_array_equal(side[sure], np.where(np.sin(c) > 0, 1, -1)[sure])
 
 
-def test_the_time_to_the_first_crossing_says_how_often_to_look():
-    """C = 1 + 2·t, and an event's comparison with it turns before the switch's. After the one
-    crossing there was so far the step went from t = 10 to the end at 104, with 15 points 6 apart
-    over windows of sin(C) > 0.855 that are 3 wide."""
-    w, phase = 0.17165006924879936, 4.4892958886242855
-    got = _run(
-        _antimony(
-            f"""
-  species C = 1, P = 0, N = 0;  C' = 2;  N' = 0;
-  P' = 1e-16*piecewise(1, sin({w}*C + {phase}) > 0.855, -1);
-  sg := piecewise(1, sin({w}*C + {phase}) > 0.855, -1);
-  E1: at (cos({w}*C) > 0.855): N = N + 1;"""
-        ),
-        104.3,
-        4001,
-        rtol=1.3e-9,
-        atol=1.3e-11,
+def _wrong_rows(tmp_path, condition, value, t_end, rtol) -> int:
+    """The rows on the wrong side of `condition` > 0, a function of C, where C = 1 + t to within
+    1e-7 of itself. (With a constant rate the crossings would be on the plan.)"""
+    model = _net(
+        tmp_path,
+        parameters=["e 1e-7"],
+        functions=["dc() 1-e*Co", f"sg() if({condition}>0,1,-1)"],
+        species=["C() 1"],
+        reactions=["0 1 dc"],
+        groups=["Co 1"],
     )
-    s = np.sin(w * (1 + 2 * np.asarray(got.time)) + phase) - 0.855
-    sure = np.abs(s) > 1e-6
+    got = _run(model, t_end, 20001, rtol=rtol, atol=rtol / 100)
+    s = value(np.asarray(got.observables["Co"]))
+    sure = np.abs(s) > 1e-3
     side = np.asarray(got.expressions["sg"])
-    np.testing.assert_array_equal(side[sure], np.where(s > 0, 1, -1)[sure])
-    assert _final(got, "N") == 5
+    return int((side[sure] != np.where(s > 0, 1, -1)[sure]).sum())
+
+
+def test_the_time_to_the_first_crossing_says_how_often_to_look(tmp_path):
+    """With nothing to go by until the second crossing, 18 rows were wrong."""
+    assert not _wrong_rows(
+        tmp_path, "(sin(2*Co)-0.9)", lambda c: np.sin(2 * c) - 0.9, 1000.0, rtol=1e-4
+    )
+
+
+@pytest.mark.parametrize("threshold", [0.8, 0.9, 0.95])
+def test_a_short_window_is_not_forgotten_over_the_long_wait_for_the_next(tmp_path, threshold):
+    """sin(2·C) stays above 0.95 for 0.3 and below it for 2.8. By the time since the last crossing
+    alone, 38, 263 and 331 rows were wrong."""
+    assert not _wrong_rows(
+        tmp_path,
+        f"(sin(2*Co)-{threshold!r})",
+        lambda c: np.sin(2 * c) - threshold,
+        2000.0,
+        rtol=1e-8,
+    )
 
 
 def test_pin_kHeldCrossingsPassed(tmp_path):
-    """Pins ``kHeldCrossingsPassed`` (= 5 in src/held_engine.hpp): C is a straight line, and with
-    no restart after some number of crossings on one step the steps would go on growing tenfold,
-    until each has more crossings than the screen has points."""
-    model = _net(
+    """Pins ``kHeldCrossingsPassed`` (= 5 in src/held_engine.hpp): with no restart after some
+    number of crossings on one step the steps would go on growing tenfold, until each has more
+    crossings than the screen has points."""
+    assert not _wrong_rows(tmp_path, "sin(2*Co)", lambda c: np.sin(2 * c), 20000.0, rtol=1e-8)
+
+
+def test_pin_kHeldMostScreenPoints(tmp_path):
+    """Pins ``kHeldMostScreenPoints`` (= 1000 in src/held_engine.hpp)."""
+    assert not _wrong_rows(tmp_path, "sin(2*Co)", lambda c: np.sin(2 * c), 2000.0, rtol=1e-4)
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("a, w, phase, threshold", [(0.6, 5.2, 1, 0.7), (1.0, 7.0, 1, 0.9)])
+def test_pin_kHeldPointsPerCrossing(tmp_path, a, w, phase, threshold, rtol):
+    """Pins ``kHeldPointsPerCrossing`` (= 8 in src/held_engine.hpp): the sum of two sines, whose
+    windows are of many widths."""
+    assert not _wrong_rows(
         tmp_path,
-        parameters=["a 2"],
-        functions=["one() a", "sg() if(sin(Co)>0,1,-1)"],
-        species=["C() 1"],
-        reactions=["0 1 one"],
-        groups=["Co 1"],
+        f"(sin(2*Co)+{a!r}*sin({w!r}*Co+{phase})-{threshold!r})",
+        lambda c: np.sin(2 * c) + a * np.sin(w * c + phase) - threshold,
+        1000.0,
+        rtol=rtol,
     )
-    got = _run(model, 20000.0, 20001)
-    s = np.sin(1 + 2 * np.asarray(got.time))
-    sure = np.abs(s) > 1e-2
-    side = np.asarray(got.expressions["sg"])
-    np.testing.assert_array_equal(side[sure], np.where(s > 0, 1, -1)[sure])
 
 
 @pytest.mark.parametrize("rtol", [1e-3, 1e-4, 1e-6])
 @pytest.mark.parametrize("w", [10.0, 100.0])
-def test_pin_kHeldPointsPerCrossing(tmp_path, rtol, w):
-    """Pins ``kHeldPointsPerCrossing`` (= 3 in src/held_engine.hpp): C grows as exp(t), so that
-    the crossings of sin(w·C) = 0 come ever closer together, and closer over one step than they
+def test_crossings_that_come_ever_closer_together_are_all_found(tmp_path, rtol, w):
+    """C grows as exp(t), so that the crossings of sin(w·C) = 0 are closer over one step than they
     were before it."""
     model = _net(
         tmp_path,
@@ -271,8 +296,7 @@ def test_pin_kHeldPointsPerCrossing(tmp_path, rtol, w):
         groups=["Co 1"],
     )
     got = _run(model, 4.0, 40001, rtol=rtol, atol=1e-12)
-    c = np.asarray(got.observables["Co"])
-    s = np.sin(w * c)
+    s = np.sin(w * np.asarray(got.observables["Co"]))
     sure = np.abs(s) > 1e-6
     side = np.asarray(got.expressions["sg"])
     np.testing.assert_array_equal(side[sure], np.where(s > 0, 1, -1)[sure])

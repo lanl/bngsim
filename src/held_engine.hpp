@@ -57,7 +57,7 @@ inline constexpr double kHeldNoRestart = 0.01;
 // D14: a root crossed again and again is read more often than at kHeldScreenPoints points on a step
 // that is long beside the time between its crossings: at kHeldPointsPerCrossing for each one to be
 // expected, and at kHeldMostScreenPoints at the most.
-inline constexpr int kHeldPointsPerCrossing = 3;
+inline constexpr int kHeldPointsPerCrossing = 8;
 inline constexpr int kHeldMostScreenPoints = 1000;
 
 // G3, D14: a root crossed more often than this on one step restarts the run at the next crossing,

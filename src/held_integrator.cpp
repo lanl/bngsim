@@ -263,9 +263,13 @@ bool CvodeSimulator::Impl::CvodesIntegrator::came_back(Crossings &c, const RootH
 // that time again.
 double CvodeSimulator::Impl::CvodesIntegrator::crossings_in(double length) const {
     double most = 0.0;
-    for (const Crossings &c : crossings_)
-        most =
-            std::max(most, length / std::max(std::min(c.gap, c.gap_before), t_internal_ - c.last));
+    for (const Crossings &c : crossings_) {
+        const double shorter = std::min(c.gap, c.gap_before);
+        const double longer = std::max(c.gap, c.gap_before);
+        const double usual = std::isfinite(longer) ? longer : shorter;
+        const double quiet = std::max(1.0, (t_internal_ - c.last) / usual);
+        most = std::max(most, length / (shorter * quiet));
+    }
     return most;
 }
 
