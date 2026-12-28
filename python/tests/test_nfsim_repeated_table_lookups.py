@@ -24,6 +24,7 @@ test_rulemonkey_table_expression.py.
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import bngsim
@@ -212,7 +213,10 @@ def test_the_scans_name_the_function_and_the_parameter():
     [
         ("if((A_n&gt;500),__TFUN_VAL__,0.0)", ["f"]),
         ("2*(__TFUN_VAL__+0.0)", ["f"]),
-        ("max(__TFUN__VAL__,(0.0-15))", ["f"]),
+        ("max(__TFUN_VAL__,(0.0-15))", ["f"]),
+        # BioNetGen 2.9.3's spelling, written where the table stands: the 0.0 is the model's.
+        ("max((__TFUN__VAL__-3),0.0)", []),
+        ("__TFUN__VAL__+0.0", []),
         # 0 is written as given, and is not a call.
         ("2*(__TFUN_VAL__+0)", []),
         # Other numbers that hold the digits.
@@ -263,17 +267,152 @@ def test_a_seed_amount_written_as_a_table_is_named_as_one(tmp_path):
     path = tmp_path / "m.xml"
     path.write_text(AS_RATE.read_text().replace('id="_rateLaw1"', 'id="_InitialConc1"'))
     assert table_rate_parameters(path) == ["_InitialConc1"]
-    with pytest.raises(
-        ModelError, match=r"rule's\s+rate or a seed species' amount.*'_InitialConc1'"
-    ):
+    with pytest.raises(ModelError, match=r"'_InitialConc1'.*would\s+start at 0.*give it a number"):
         refuse_lost_tables(path, "nfsim")
 
 
-def test_a_file_that_cannot_be_parsed_is_not_refused(tmp_path):
-    path = tmp_path / "m.xml"
-    path.write_text("<sbml><model>")
-    refuse_lost_tables(path, "nfsim")
-    refuse_lost_tables(path, "rulemonkey")
+def _unparseable(tmp_path, source, name="r&d.xml", *edits):
+    """*source* as BNG2.pl writes it for a model file named ``r&d.bngl``: the
+    name goes into the XML as it is, which NFsim's reader takes."""
+    text = source.read_text()
+    assert text.count('<model id="') == 1
+    head, _, rest = text.partition('<model id="')
+    text = head + '<model id="r&d' + rest[rest.index('"') :]
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    path = tmp_path / name
+    path.write_text(text)
+    with pytest.raises(ET.ParseError):
+        ET.parse(path)
+    return path
+
+
+def test_a_file_python_cannot_parse_is_read_from_its_text(tmp_path):
+    """NFsim ran this file's two-call function at 20 for 110."""
+    path = _unparseable(tmp_path, TWO.with_suffix(".xml"))
+    assert repeated_table_lookups(path) == []
+    with pytest.raises(ModelError, match=r"more than one tfun\(\) call: 'f' \(2 calls\)"):
+        refuse_lost_tables(path, "nfsim")
+    refuse_lost_tables(path, "rulemonkey")  # which refuses two calls itself
+
+
+def test_the_other_shapes_are_read_from_an_unparseable_file_too(tmp_path):
+    for backend in ("nfsim", "rulemonkey"):
+        with pytest.raises(ModelError, match=r"0\.0 beside\s+the table: 'f'"):
+            refuse_lost_tables(_unparseable(tmp_path, IF_BRANCHES), backend)
+        with pytest.raises(ModelError, match="'_rateLaw1'"):
+            refuse_lost_tables(_unparseable(tmp_path, AS_RATE), backend)
+
+
+def test_an_unparseable_file_whose_tables_are_whole_is_not_refused(tmp_path):
+    """One table to a function, and a comment holding a two-call function."""
+    split = DATA / "tfun_split_calls.xml"
+    refuse_lost_tables(_unparseable(tmp_path, split), "nfsim")
+    refuse_lost_tables(_unparseable(tmp_path, split), "rulemonkey")
+    commented = (
+        "<ListOfFunctions>",
+        '<ListOfFunctions><!-- <Function id="old" type="TFUN"><Expression>'
+        "__TFUN_VAL__+__TFUN_VAL__</Expression></Function> -->",
+    )
+    refuse_lost_tables(_unparseable(tmp_path, split, "c.xml", commented), "nfsim")
+
+
+def test_a_loosely_written_function_is_still_read(tmp_path):
+    """Unquoted and single-quoted attributes on the element with two calls."""
+    source = TWO.with_suffix(".xml")
+    for edit in (('type="TFUN"', "type=TFUN"), ('type="TFUN"', "type = 'TFUN'")):
+        path = _unparseable(tmp_path, source, "q.xml", edit)
+        with pytest.raises(ModelError, match=r"'f' \(2 calls\)"):
+            refuse_lost_tables(path, "nfsim")
+    lower = _unparseable(tmp_path, IF_BRANCHES, "l.xml", ('type="TFUN"', "type=tfun"))
+    refuse_lost_tables(lower, "nfsim")
+    with pytest.raises(ModelError, match="0\\.0 beside"):
+        refuse_lost_tables(lower, "rulemonkey")
+
+
+def test_a_placeholder_spelled_with_a_character_reference_is_read(tmp_path):
+    """Both engines' readers decode one: NFsim ran this at 20 for 110."""
+    for reference in ("&#95;", "&#x5F;"):
+        spelled = f"{reference}_TFUN_VAL__"
+        edit = (WRITTEN, f"<Expression> 2*({spelled}+{spelled}) </Expression>")
+        path = _edited(tmp_path, edit)
+        assert b"__TFUN" not in path.read_bytes()
+        with pytest.raises(ModelError, match=r"'f' \(2 calls\)"):
+            refuse_lost_tables(path, "nfsim")
+        with pytest.raises(ModelError, match=r"'f' \(2 calls\)"):
+            refuse_lost_tables(_unparseable(tmp_path, path, "r.xml"), "nfsim")
+
+
+def test_a_loose_read_ends_a_tag_where_the_engine_does(tmp_path):
+    """A ``>`` in a quoted value does not end the tag, and an empty
+    ``<Function/>`` does not take the next function's body."""
+    source = TWO.with_suffix(".xml")
+    quoted = ('type="TFUN"', 'note="a>b" type="TFUN"')
+    empty = ('<Function id="f"', '<Function id="g"/> <Function id="f"')
+    for edit in (quoted, empty):
+        with pytest.raises(ModelError, match=r"'f' \(2 calls\)"):
+            refuse_lost_tables(_unparseable(tmp_path, source, "t.xml", edit), "nfsim")
+    rate = ('expr="2*__TFUN_VAL__"', 'expr="if(3>2,2*__TFUN_VAL__,1)"')
+    with pytest.raises(ModelError, match="'_rateLaw1'"):
+        refuse_lost_tables(_unparseable(tmp_path, AS_RATE, "p.xml", rate), "nfsim")
+
+
+def test_a_loose_read_takes_each_function_by_itself(tmp_path):
+    """A whole function ahead of the faulty one, and the other way round."""
+    source = TWO.with_suffix(".xml")
+    whole = (
+        '<Function id="w" type="TFUN" method="linear">'
+        "<Expression>__TFUN_VAL__</Expression></Function>"
+    )
+    before = ('<Function id="f"', whole + ' <Function id="f"')
+    with pytest.raises(ModelError, match=r": 'f' \(2 calls\)\."):
+        refuse_lost_tables(_unparseable(tmp_path, source, "b.xml", before), "nfsim")
+    # A table function with no expression, or no body, takes none of the next one's.
+    for bare in ('<Function id="g" type="TFUN"></Function>', '<Function id="g" type="TFUN"/>'):
+        ahead = ('<Function id="f"', bare + ' <Function id="f"')
+        with pytest.raises(ModelError, match=r": 'f' \(2 calls\)\."):
+            refuse_lost_tables(_unparseable(tmp_path, source, "g.xml", ahead), "nfsim")
+    after = ("</ListOfFunctions>", whole + "</ListOfFunctions>")
+    with pytest.raises(ModelError, match=r": 'f' \(2 calls\)\."):
+        refuse_lost_tables(_unparseable(tmp_path, source, "a.xml", after), "nfsim")
+
+
+def test_a_file_with_no_table_is_not_read_as_xml(tmp_path, monkeypatch):
+    """No placeholder in its bytes: left to the engine, and never parsed."""
+    from bngsim import _network_free_checks as checks
+
+    def parsed(*_args, **_kwargs):
+        raise AssertionError("parsed a file that holds no table")
+
+    monkeypatch.setattr(checks.ET, "parse", parsed)
+    monkeypatch.setattr(checks, "_read_loosely", parsed)
+    refuse_lost_tables(DATA / "simple_system.xml", "nfsim")
+    refuse_lost_tables(DATA / "simple_system.xml", "rulemonkey")
+    refuse_lost_tables(tmp_path / "absent.xml", "nfsim")
+    with pytest.raises(AssertionError):
+        refuse_lost_tables(TWO.with_suffix(".xml"), "nfsim")
+
+
+@needs_nfsim
+def test_a_session_refuses_the_unparseable_file(tmp_path):
+    with pytest.raises(ModelError, match=r"more than one tfun\(\) call"):
+        bngsim.NfsimSession(str(_unparseable(tmp_path, TWO.with_suffix(".xml"))))
+
+
+@needs_nfsim
+def test_a_session_runs_an_unparseable_file_whose_tables_are_whole(tmp_path):
+    path = _unparseable(tmp_path, DATA / "tfun_split_calls.xml")
+    network, nfsim = _b_at_100(path, DATA / "tfun_split_calls.net")
+    assert nfsim == pytest.approx(network, rel=0.05)
+
+
+def test_the_nfsim_message_says_what_its_remedy_needs_there():
+    with pytest.raises(ModelError, match=r"fc\(\) = A_n"):
+        refuse_lost_tables(IF_BRANCHES, "nfsim")
+    with pytest.raises(ModelError) as raised:
+        refuse_lost_tables(IF_BRANCHES, "rulemonkey")
+    assert "fc()" not in str(raised.value)
 
 
 def test_an_expression_under_another_name_is_not_the_expression(tmp_path):
@@ -292,7 +431,7 @@ def test_a_parameter_with_no_placeholder_is_not_reported(tmp_path):
 
 
 _BESIDE = r"holds a 0\.0 beside\s+the table: 'f'.*write 0 for a 0\.0"
-_RATE = r"tfun\(\) outside a function.*'_rateLaw1'.*in a function"
+_RATE = r"tfun\(\) outside a function.*'_rateLaw1'.*give the rule f\(\)"
 
 
 @needs_nfsim

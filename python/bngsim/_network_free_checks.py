@@ -117,6 +117,8 @@ date, so the counts come out wrong with no error.
 from __future__ import annotations
 
 import decimal
+import html
+import io
 import numbers
 import operator
 import re
@@ -1476,7 +1478,10 @@ def _tables_beside_zero_point_zero(root: ET.Element | None, backend: str) -> lis
     return [
         func.get("id", "?")
         for func, text in _table_functions(root, backend)
-        if _lookups(text) and _ZERO_POINT_ZERO.search(text)
+        # The spelling BNG2.pl has written since 2.9.5, with the tfun() syntax
+        # and its 0.0 stand-in. 2.9.3's __TFUN__VAL__ is written where the
+        # table stands, so a 0.0 beside one is the model's.
+        if _TFUN_PLACEHOLDERS[0].search(text) and _ZERO_POINT_ZERO.search(text)
     ]
 
 
@@ -1496,7 +1501,9 @@ def tables_beside_zero_point_zero(xml_path: str | Path, backend: str = "nfsim") 
     ``0.0`` beside one is reported all the same: a ``tfun()`` in the same
     function is lost as above, and BNG2.pl writes the element as the older
     syntax's, so ``if(c, TFUN(x, "a.tfun"), tfun(b))`` and
-    ``if(c, TFUN(x, "a.tfun"), 0.0)`` are one text.
+    ``if(c, TFUN(x, "a.tfun"), 0.0)`` are one text. BioNetGen 2.9.3, which had
+    no ``tfun()`` and no stand-in, wrote the placeholder ``__TFUN__VAL__``; a
+    ``0.0`` beside that spelling is the model's and is not reported.
     """
     return _tables_beside_zero_point_zero(_parse(xml_path), backend)
 
@@ -1531,6 +1538,44 @@ _ONE_TABLE_EACH = (
 )
 
 
+_LOOSE_COMMENT = re.compile(r"<!--.*?-->", re.S)
+# A tag's attributes: a > inside a quoted value does not end the tag.
+_LOOSE_ATTRIBUTES = r"""((?:[^>"']|"[^"]*"|'[^']*')*)>"""
+_LOOSE_FUNCTION = re.compile(r"<Function\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_EXPRESSION = re.compile(r"<Expression\b[^>]*>(.*?)</Expression\s*>", re.S)
+_LOOSE_PARAMETER = re.compile(r"<Parameter\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+
+
+def _loose_attributes(text: str) -> dict[str, str]:
+    return {
+        name: html.unescape(double or single or bare.rstrip("/"))
+        for name, double, single, bare in _LOOSE_ATTRIBUTE.findall(text)
+    }
+
+
+def _read_loosely(raw: bytes) -> ET.Element:
+    """The functions and parameters of a file Python's parser refuses, read
+    from its text. NFsim's TinyXML takes files that are not well-formed (an
+    ``&`` in the model's name, which BNG2.pl writes as it is; an unquoted
+    attribute), so the engine may run what Python cannot read."""
+    text = _LOOSE_COMMENT.sub("", raw.decode("utf-8", "replace"))
+    root = ET.Element("sbml")
+    for opened in _LOOSE_FUNCTION.finditer(text):
+        attributes = opened.group(1)
+        function = ET.SubElement(root, "Function", _loose_attributes(attributes))
+        if attributes.rstrip().endswith("/"):  # <Function id="g"/>: no body
+            continue
+        end = text.find("</Function", opened.end())
+        body = text[opened.end() : end if end >= 0 else len(text)]
+        expression = _LOOSE_EXPRESSION.search(body)
+        if expression is not None:
+            ET.SubElement(function, "Expression").text = html.unescape(expression.group(1))
+    for attributes in _LOOSE_PARAMETER.findall(text):
+        ET.SubElement(root, "Parameter", _loose_attributes(attributes))
+    return root
+
+
 def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
     """Raise :class:`ModelError` if *xml_path* holds a table function BNG2.pl
     wrote with a table missing or misplaced, which *backend* (``"nfsim"`` or
@@ -1538,12 +1583,29 @@ def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
 
     :func:`repeated_table_lookups` on NFsim alone, since RuleMonkey refuses
     those itself; :func:`tables_beside_zero_point_zero` and
-    :func:`table_rate_parameters` on both. The file is read once.
+    :func:`table_rate_parameters` on both.
+
+    Each fault shows a placeholder, so a file whose bytes hold none is not
+    parsed: most models have no table, and the parse is a tenth of what NFsim
+    takes to build a large one. A file that holds one and that Python cannot
+    parse is read from its text (:func:`_read_loosely`), since the engine's
+    own reader may take it: BNG2.pl writes the model's file name into the XML
+    unescaped, and NFsim read ``r&d.xml`` and ran the two-call function on
+    one table.
     """
-    root = _parse(xml_path)
-    if root is None:
+    try:
+        raw = Path(xml_path).read_bytes()
+    except OSError:
+        return
+    # A character reference may spell the placeholder (&#95;_TFUN_VAL__), and
+    # both parsers decode one. BNG2.pl writes none.
+    if b"__TFUN" not in raw and b"&#" not in raw:
         return
     label = _BACKENDS["nfsim"][0] if backend == "nfsim" else _TAG_ENGINES["rulemonkey"][0]
+    try:
+        root = ET.parse(io.BytesIO(raw)).getroot()
+    except ET.ParseError:
+        root = _read_loosely(raw)
     repeated = _repeated_table_lookups(root) if backend == "nfsim" else []
     if repeated:
         raise ModelError(
@@ -1565,16 +1627,25 @@ def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
             "if(c,__TFUN_VAL__,0.0)), or a 0.0 of the model's that has traded places "
             f"with the table. {_ONE_TABLE_EACH}, and write 0 for a 0.0 of the model's "
             "own; BNG2.pl writes 0 as given."
+            + (
+                " On NFsim a function that calls another cannot also read an "
+                "observable, so put an observable such a function reads in a function "
+                "too (fc() = A_n; f() = if(fc()>500, fa(), fb()))."
+                if backend == "nfsim"
+                else ""
+            )
         )
     outside = _table_parameters(root)
     if outside:
         raise ModelError(
-            f"{label} cannot run a model with a tfun() outside a function, as a rule's "
-            "rate or a seed species' amount: BNG2.pl wrote it as a parameter of value 0 ("
+            f"{label} cannot run a model with a tfun() outside a function: BNG2.pl "
+            "wrote it as a parameter with no table ("
             + ", ".join(f"'{name}'" for name in outside)
-            + ") and no table, so the rule would never fire, or the species start at 0, "
-            "with no error. Put the expression in a function, f() = 2*tfun(...), and "
-            "give the rule f() as its rate."
+            + "), and the engine would read the parameter's number, with no error: a "
+            "rule whose rate it is would never fire, and a species whose amount it is "
+            "would start at 0. For a rate, put the expression in a function, "
+            "f() = 2*tfun(...), and give the rule f(). A seed species' amount cannot "
+            "read a table on a network-free run: give it a number."
         )
 
 

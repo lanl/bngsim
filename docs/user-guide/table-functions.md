@@ -138,10 +138,13 @@ text. Two more shapes lose a table and are refused on both engines:
   parameter of value 0, and the rule would never fire. Put the expression in a
   function.
 
-One loss cannot be seen in the XML: a `tfun()` in the `parameters` block is
-written as a plain `0.0`, so a network-free run given that XML reads the
-parameter as 0. `Model.from_bngl` refuses such a model; declare the table in
-the `functions` block.
+Some losses cannot be seen in the XML, where BNG2.pl writes a plain `0.0` and
+nothing else, so a network-free run given that XML reads 0 with no error:
+
+- A `tfun()` in the `parameters` block. `Model.from_bngl` refuses such a
+  model; declare the table in the `functions` block.
+- A bare `tfun()` as a seed species' amount (`A() tfun(...)`) or as a
+  compartment's size. Give these numbers.
 
 On NFsim a function that calls another cannot also read an observable, so
 `f() = if(A_n>500, fa(), fb())` needs the condition in a function too:

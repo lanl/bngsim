@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _BESIDE = r"holds a 0\.0 beside\s+the table: 'f'.*write 0 for a 0\.0"
-_RATE = r"tfun\(\) outside a function.*'_rateLaw1'.*in a function"
+_RATE = r"tfun\(\) outside a function.*'_rateLaw1'.*give the rule f\(\)"
 
 
 @pytest.mark.parametrize(
