@@ -63,6 +63,8 @@ CPP_RELS = tuple(
         "held_columns_host.hpp",
         "held_host.hpp",
         "held_roots.cpp",
+        "held_ends.hpp",
+        "held_ends.cpp",
         "held_run_parts.hpp",
         "held_run.cpp",
         "held_march.hpp",
