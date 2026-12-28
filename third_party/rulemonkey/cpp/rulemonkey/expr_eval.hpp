@@ -199,4 +199,12 @@ std::string rename_call_args(const std::string& expr,
 // has a parameter D3.
 std::string respell_bng2_operators(const std::string& expr);
 
+// A function's or an energy pattern's text, with the last of those respelled
+// and nothing else: `-2^k` becomes `(-2)^k` (issue #261).  The other operators
+// stay for ExprTk to refuse, as BNG2's own simulators refuse them in a
+// function.  A text that raises no negative number to a power comes back as it
+// is.  Throws as respell_bng2_operators does, for a number such as `1D3` in a
+// text that does.
+std::string respell_negative_bases(const std::string& expr);
+
 } // namespace rulemonkey::expr

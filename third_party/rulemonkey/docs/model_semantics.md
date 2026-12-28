@@ -388,7 +388,12 @@ The runtime severity model is two-level:
 - **`TFUN`** — table-function rate laws backed by external `.tfun`
   files. RM searches both the XML directory and one level up to handle
   both author-side and harness-side layouts. Counter sources may be
-  `time`, a parameter, an observable, or another function.
+  `time`, a parameter, an observable, or another function. A function has
+  room for one `tfun()` call: BNG2 writes only the first one's table into
+  the XML (2.9.6 and 2.9.7), and two calls of the same table look the same
+  there as two tables, so RM refuses the model (issue #263). Give each
+  `tfun()` a function of its own and combine those:
+  `g() = tfun(…)`, `h() = tfun(…)`, `f() = g() + h()`.
 - **`TotalRate`** — a rate-law *modifier* rather than a type: it says the
   rate law gives the whole propensity rather than a rate per set of
   reactants, so RM does not multiply by the reactant match counts. That is
@@ -576,10 +581,46 @@ The runtime severity model is two-level:
   what the parameter depends on, override the parameter as well, first or in
   the same `set_params` call. Before, it kept its loaded value without a
   word.
-- **Only `expr` is respelled.** In a function, an energy pattern or a
-  `value` attribute, `**`, `!`, `~` and `~=` are refused with an error.
-  BNG2.pl's own ODE solver and NFsim refuse them in a function too. Write
-  `^`, `if(x,0,1)` and `!=` there.
+
+- **So is one that reaches a parameter whose `expr` did not give its
+  `value`** (issue #258). BNG2.pl and ExprTk can read one text differently.
+  In BNG2 2.9.6 a zero written `0.0` counts as true, so with `x 0.0` and
+  `c 5` it writes `value="5" expr="if(x,c,7)"`, and ExprTk's value of the
+  text is 7. In 2.9.5 and earlier `x && y` is the value of `y`, and in 2.9.6
+  and ExprTk it is 1. RuleMonkey cannot tell what an override of `c` makes of
+  such a parameter, so it refuses one:
+
+  ```
+  parameter 'p' (if(x,c,7)) depends on an overridden parameter and cannot be worked out: at the loaded parameters its expression gives 7 in RuleMonkey, and the XML has value="5" (override it as well to say what it is)
+  ```
+
+  Before, `p` stayed at 5. Writing the zero as `0`, or the second case as
+  `if(a>1,c,0)`, avoids the refusal. Two comparisons decide:
+
+  - Worked out as BNG2 does it, from the full values of the parameters it
+    reads, the expression has to give the eight digits of `value`.
+  - Worked out from the loaded, rounded values, which is what the cascade
+    has, it has to give `value` to 1 part in 10,000. A condition such as
+    `third*3 == 1` is true of 1/3 and false of the 0.33333333 in the XML.
+
+  In 39,580 parameters from 1,589 models the first comparison is never off by
+  more than the rounding of the eighth digit, and the second by at most 2
+  parts in 100,000. Both are made at the loaded values, so a difference that
+  happens not to show there is not found: `if(x && z, c, 7)` with `x 0.0` and
+  `z 0` is 7 for both, and after `set_param("z", 1)` it is `c` for BNG2 2.9.6
+  and 7 here.
+- **The operators are respelled in `expr` only.** In a function, an energy
+  pattern or a `value` attribute, `**`, `!`, `~` and `~=` are refused with
+  an error. BNG2.pl's own ODE solver and NFsim refuse them in a function
+  too. Write `^`, `if(x,0,1)` and `!=` there.
+- **`-2^k` is `(-2)^k` in a function and an energy pattern too** (issue
+  #261). BNG2 2.9.3 leaves out those brackets everywhere, and writes a
+  negated power as `-(2^k)`, so the text has one meaning. Up to 3.15.0
+  RuleMonkey read it as `-(2^k)`, and `10+(-2)^k` in a function was 6 at
+  `k` = 2, for 14. BNG2 2.9.3's own ODE solver and SSA read the same text
+  from the `.net` file and still give the 6: compare with 2.9.5 or later,
+  which keep the brackets. A `value` that holds an expression, which BNG2
+  does not write, is read as ExprTk reads it, `-2^k` as `-(2^k)`.
 
 - **A `value` that cannot be resolved is refused at load**: an undefined
   symbol, a `distrib_*` random draw or a syntax error (`parameter 'kt'
@@ -635,7 +676,9 @@ The runtime severity model is two-level:
   components that share a name hold the seed's states in any order, so
   `C(s~1,s~0)` counts toward `$C(s~0,s~1)` (issue #191).
 - `add_molecules(type_name, count)` for live perturbation between
-  segments of a stateful session.
+  segments of a stateful session. If the change makes a rate negative, NaN
+  or infinite, the call throws and the session ends, as for the
+  pattern-keyed calls that change the pool (issue #256).
 
 ### Functional surface
 
@@ -870,9 +913,9 @@ What the load decided can change only through a species the run adds, so
 `add_species`, `set_species_count` and `load_state` refuse one whose bonds
 would let a complex hold two placements of a MatchOnce reactant RM ran. They
 count every kind of bond the session can already make: the model's own,
-and every kind a species added before, or the loaded state, brought in. A
-refused `add_species` or `set_species_count` changes nothing; a refused
-`load_state` leaves no session, as any `load_state` that fails does.
+and every kind a species added before, or the loaded state, brought in. An
+`add_species` or `set_species_count` refused for its bonds changes nothing; a
+refused `load_state` leaves no session, as any `load_state` that fails does.
 
 `--ignore-unsupported` runs a model refused at load anyway, counting each
 placement, which is the rate BNG2 gives without `{MatchOnce}` for every

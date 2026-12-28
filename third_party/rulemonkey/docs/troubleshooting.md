@@ -353,6 +353,17 @@ refuse the model, and so does RuleMonkey.  Write `if(x, 0, 1)` there.  In a
 derived parameter `~(x)` works (see `model_semantics.md` § "Parameter
 overrides").
 
+### "… has 2 tfun() calls in one expression"
+
+BNG2.pl accepts a function such as `f() = tfun('a.tfun', A) + tfun('b.tfun', B)`
+and its own simulators run it, but it writes only the first table into the
+XML.  Give each `tfun()` a function of its own, `g() = tfun('a.tfun', A)` and
+`h() = tfun('b.tfun', B)`, and write `f() = g() + h()`.
+
+RuleMonkey 3.15.0 and earlier ran such a function as the first table's value
+alone, without the rest of the expression and without an error (issue #263).
+NFsim puts the first table's value in place of both.
+
 ### Differs from NFsim by a small but reproducible amount
 
 RuleMonkey applies **strict BNGL semantics**: the `+` holds on both sides
@@ -405,7 +416,10 @@ refuses the run when it does:
 
 The refusal comes when the negative branch is reached, which may be at
 `t=0` or partway through the trajectory.  `run_network`'s ODE stops on a
-negative function rate too (exit 1).
+negative function rate too (exit 1).  In a paused session it also comes from
+`add_molecules`, `add_species`, `remove_species` or `set_species_count`, if
+the change makes the rate negative.  That ends the session, as a refusal in
+the middle of a run does.
 
 This shows up when a continuous-ODE rate term has been folded into a
 single BNGL rule.  For example:
@@ -440,7 +454,7 @@ engine-side rule.
 
 ### `set_param` had no effect on my run
 
-Four things to verify:
+Five things to verify:
 
 1. **Did you call it before `run()` / `initialize()`?**  Mutators
    throw if a session is active — call `destroy_session()` first.
@@ -461,11 +475,37 @@ Four things to verify:
    cascade now reads those operators as BNG2 does, and refuses an override
    that reaches an expression it cannot evaluate.
 
+5. **Does BNG2.pl read a parameter in between differently?**  Up to 3.15.0
+   a parameter such as `if(x,c,7)` with `x 0.0`, which BNG2 2.9.6 counts as
+   true and RuleMonkey as false, kept its loaded value when `c` was
+   overridden, with no error (issue #258).  The override is now refused;
+   see the next entry.
+
 `set_param` cascades through derived parameter expressions, iterated to
 fixed point (see `model_semantics.md` § "Parameter overrides"), so
 `set_param("A_base", x)` propagates to `A_tot = A_base * A_factor`
 automatically — and on through any `<Species concentration="A_tot">` to
 the seeded population.
+
+### `set_param` says a parameter "cannot be worked out"
+
+```
+parameter 'p' (if(x,c,7)) depends on an overridden parameter and cannot be worked out: at the loaded parameters its expression gives 7 in RuleMonkey, and the XML has value="5" (override it as well to say what it is)
+```
+
+The XML gives `p` a number that its own expression does not, so RuleMonkey
+cannot tell what `p` becomes.  The usual causes:
+
+- A zero written `0.0` used as a condition.  Write it `0`.
+- `x && y` used as a number, in XML from BNG2 2.9.5 or earlier.  Write
+  `if(x,y,0)` if you mean the value of `y`, or regenerate with 2.9.6.
+- An `==` between computed values, such as `third*3 == 1`.  Compare against
+  a range instead.
+- A `value=` edited by hand, with the `value=` of what derives from it left
+  as it was.  Regenerate the XML, or load the original and use `set_param`.
+
+Or pass the value you want for it in the same call:
+`set_params({{"c", 4}, {"p", 4}})`.
 
 ### My seed-species count won't change
 

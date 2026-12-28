@@ -13,11 +13,10 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `v3.15.0`, and commit
-  `22b2618d1f86f96bdc45d98ac68c9c3332dc128f`: the RuleMonkey 3.15.0 release
-  tag, vendored with `--ref v3.15.0`. Its ExprTk sync pin, bngsim `006ce23`,
-  already matched this tree, because RuleMonkey re-synced its copy before
-  cutting the release (below).
+  branch `main`, resolved source ref `v3.15.1`, and commit
+  `50e7bd9e5a1feb6a87d3ab550a42b8dcf155977f`: the RuleMonkey 3.15.1 release
+  tag, vendored with `--ref v3.15.1`. Its ExprTk sync pin, bngsim `006ce23`, is
+  the one 3.15.0 had, and still matched this tree.
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
   guard compares RuleMonkey's standalone `third_party/bngsim_expr` copy against
   this tree's `expression.cpp` and friends, and it fails closed. So when
@@ -49,7 +48,7 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   copy to `9c7c0d0` and then `3ba0551`, so the `v3.14.3` tag itself matched.
   3.14.3 → 3.15.0 did, before the release: GH #2449 moved `expression.cpp`,
   and richardposner/RuleMonkey#254 re-synced the copy to `006ce23`, so the
-  `v3.15.0` tag itself matched.
+  `v3.15.0` tag itself matched. 3.15.0 → 3.15.1 needed no such step.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.

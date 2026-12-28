@@ -253,6 +253,9 @@ sim.destroy_session();
       A species whose bonds would let one complex hold two placements of
       the reaction center of a MatchOnce reactant RuleMonkey runs is refused, as is a checkpoint
       holding such bonds ([MatchOnce](model_semantics.md#matchonce)).
+    - A change that makes a rate negative, NaN or infinite throws and ends the
+      session ([Refused inputs](#refused-inputs)). To make two changes of which one alone
+      gives such a rate, make the other first.
 - **Species.**
     - `enumerate_species()` lists every live species with its count, by canonical
       BNGL string.
@@ -317,6 +320,14 @@ refuse most of these inputs, and hang or quietly fire nothing on the rest:
   arguments. `set_param`, `set_params`, `parameter_scan` and `bifurcate`
   refuse the override, naming the parameter, its expression and the reason,
   and leave the overrides as they were.
+- **An override that reaches a derived parameter whose expression did not
+  give its own value at load** (issue #258): with every parameter as loaded,
+  its `<Parameter expr=>` gives RuleMonkey one number and its
+  `<Parameter value=>` is another, beyond the rounding of `value`. The same
+  four calls refuse the override and leave the overrides as they were. The
+  message gives both numbers. Set the parameter in the same `set_params`
+  call to say what it should be. A model that is never overridden, or
+  overridden elsewhere, runs on `value` as before.
 - **A seed amount that is no molecule count**: NaN, negative, or more than
   2,147,483,647 copies. Each run checks its seed amounts before it starts, so
   an override that makes one negative is refused by the next run. A `Fixed`
@@ -332,7 +343,12 @@ refuse most of these inputs, and hang or quietly fire nothing on the rest:
 
 A refusal stops the run, and no partial result is returned. A session that a
 refusal stops is ended, since the event it interrupted is half applied:
-`has_session()` then reads false, and `initialize()` starts a new one. In
+`has_session()` then reads false, and `initialize()` starts a new one. A rate
+refused in `add_molecules`, `add_species`, `remove_species` or
+`set_species_count` ends the session too: the molecules have changed by then,
+and not every rate has followed. One of these calls refused for its arguments,
+such as an unknown type or too few copies to remove, changes nothing, and the
+session goes on. In
 `run_ensemble()` a replicate's refusal is rethrown like any other replicate
 error. `rm_driver` exits 1.
 

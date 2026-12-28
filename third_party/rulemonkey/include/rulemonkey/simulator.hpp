@@ -209,6 +209,13 @@ public:
 
   // Adds `count` default, unbound molecules of the named imported
   // `MoleculeType` to the active session.
+  //
+  // A rate that the added molecules make negative, NaN or infinite throws
+  // std::runtime_error and ends the session, as in step_to(): the molecules
+  // are in, and not every rule's rate allows for them (issue #256).  To make
+  // two changes of which one alone gives such a rate, make the other first.
+  // add_species, remove_species and set_species_count do the same.  A call
+  // refused for its arguments changes nothing, and the session goes on.
   void add_molecules(const std::string& molecule_type_name, int count);
 
   // Enumerates the live species in the active session: every complex in
@@ -271,7 +278,8 @@ public:
   //
   // All four throw std::runtime_error if no session is active.  They
   // are paused-session calls — none advances logical time or touches
-  // the SSA event loop.
+  // the SSA event loop.  The three that change the pool end the session if
+  // a rate is refused after the change, as add_molecules does.
 
   // Returns the number of live complexes that are the species denoted
   // by `pattern`.
@@ -419,6 +427,13 @@ public:
   // `value` is NaN, or if the override makes a parameter evaluate to NaN
   // (issues #146, #147); the overrides are then left as they were.  A seed
   // amount the override makes negative is refused by the next run.
+  //
+  // Throws too, and leaves the overrides as they were, if the override
+  // reaches a derived parameter it cannot work out: one whose `expr=` has no
+  // value, or did not give the parameter's own `value=` at load (issue #258).
+  // BNG2.pl then reads the text differently, or the rounding of `value=`
+  // changes what the text gives.  The message names the parameter.  Override
+  // it as well, first or in the same `set_params`, to say what it is.
   void set_param(const std::string& name, double value);
 
   // Sets several parameter overrides as one change (issue #159).  Each name
