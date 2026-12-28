@@ -61,15 +61,26 @@ DELAYED = EVENTS.replace("thr = 0.5;", "thr = 0.5; lag = 0.4;").replace(
     "at (X < thr)", "at lag after (X < thr)"
 )
 
-KINDS = ["net", "events", "delayed"]
+# No switch, event or table.
+PLAIN = NET.replace("if(time()<c,k1,0)", "k1*exp(-c*time())").replace("if(Xobs>0.5,kd,k2)", "kd")
+
+KINDS = ["net", "plain", "events", "delayed"]
 kinds = pytest.mark.parametrize("kind", KINDS)
 
 
 def _model(kind: str, tmp_path: Path) -> bngsim.Model:
-    if kind != "net":
+    if kind in ("events", "delayed"):
         return bngsim.Model.from_antimony_string(EVENTS if kind == "events" else DELAYED)
     path = tmp_path / "m.net"
-    path.write_text(NET)
+    path.write_text(NET if kind == "net" else PLAIN)
+    return bngsim.Model.from_net(str(path))
+
+
+def _with_a_table(tmp_path: Path) -> bngsim.Model:
+    """Z' is the table, 1 throughout."""
+    (tmp_path / "f.tfun").write_text("# time f\n0 1\n6 1\n")
+    path = tmp_path / "t.net"
+    path.write_text(NET.replace("if(time()<c,k1,0)", "tfun('f.tfun', time)"))
     return bngsim.Model.from_net(str(path))
 
 
@@ -82,6 +93,8 @@ def _sim(model, columns=(), **kwargs) -> bngsim.Simulator:
 
 
 def _same(a, b) -> None:
+    records = [{**x.record, "run": {**x.record["run"], "wall_time_s": 0}} for x in (a, b)]
+    assert records[0] == records[1]
     np.testing.assert_array_equal(np.asarray(a.time), np.asarray(b.time))
     np.testing.assert_array_equal(np.asarray(a.species), np.asarray(b.species))
     np.testing.assert_array_equal(np.asarray(a.observables), np.asarray(b.observables))
@@ -140,6 +153,30 @@ def test_the_code_of_a_run_with_columns_is_kept_for_the_next(tmp_path, made):
     assert made == []
 
 
+def test_a_pinned_clones_code_is_built_once(tmp_path, made):
+    """The code of the sensitivities holds a derived parameter's chain rule, or does not where it
+    is pinned."""
+    model = _model("net", tmp_path)
+    _sim(model)
+    clone = model.clone()
+    clone.set_param("kd", 1.1)
+    made.clear()
+    _sim(clone, ["k2"]).run(**SPAN)
+    assert made.count("prepare_model_codegen_artifact") == 1
+
+
+@pytest.mark.parametrize("codegen", [None, False])
+def test_new_data_in_a_table_is_written_in_once(codegen, tmp_path, made):
+    first = _with_a_table(tmp_path)
+    _sim(first, codegen=codegen)
+    clone = first.clone()
+    clone.add_table_function("f", times=[0.0, 6.0], values=[3.0, 3.0])
+    made.clear()
+    _sim(clone, codegen=codegen)
+    _sim(clone.clone(), codegen=codegen)
+    assert made.count("held_model") == 1
+
+
 # ─── A clone runs as itself ───────────────────────────────────────────────────
 
 
@@ -161,6 +198,11 @@ def _pinned_and_freed(model) -> None:
     model.set_param("kd", 0.6)  # what its expression gives, so it follows it again
 
 
+def _pinned_at_its_own_value(model) -> None:
+    model.set_param("kd", 1.1)
+    model.set_param("k2", 0.55)
+
+
 def _state(model) -> None:
     model.set_state([3.0, 0.5])
 
@@ -176,7 +218,16 @@ def _part_way(model) -> None:
     _sim(model, columns).run(t_span=(0.0, 1.7), n_points=4)
 
 
-SET = [_as_it_is, _values, _pinned, _pinned_and_freed, _state, _saved, _part_way]
+SET = [
+    _as_it_is,
+    _values,
+    _pinned,
+    _pinned_and_freed,
+    _pinned_at_its_own_value,
+    _state,
+    _saved,
+    _part_way,
+]
 settings = pytest.mark.parametrize("change", SET, ids=lambda f: f.__name__.strip("_"))
 
 
@@ -231,6 +282,16 @@ def test_the_columns_of_a_pinned_clone(tmp_path):
     np.testing.assert_allclose(np.asarray(r.sensitivities)[:, 0, 0], dx, atol=1e-6)
 
 
+@kinds
+def test_a_clones_switches_are_asked_about_on_a_copy_of_its_own(kind, tmp_path):
+    """The run is on the one copy, and its switches are asked about on another. A model with none
+    has no use for the second, and each copy takes as long to make as a clone does."""
+    first = _model(kind, tmp_path)
+    _sim(first)
+    held = _sim(first.clone())._held.held
+    assert (held._live is held.model._core) == (kind == "plain")
+
+
 def test_neither_model_moves_the_other(tmp_path):
     first = _model("events", tmp_path)
     sim = _sim(first)
@@ -245,11 +306,8 @@ def test_neither_model_moves_the_other(tmp_path):
 
 
 def test_a_clone_with_other_data_in_a_table_reads_it(tmp_path):
-    """Z' is the table, and the held copy has its data written into its laws."""
-    (tmp_path / "f.tfun").write_text("# time f\n0 1\n6 1\n")
-    path = tmp_path / "t.net"
-    path.write_text(NET.replace("if(time()<c,k1,0)", "tfun('f.tfun', time)"))
-    first = bngsim.Model.from_net(str(path))
+    """The held copy has the table's data written into its laws."""
+    first = _with_a_table(tmp_path)
     _sim(first).run(**SPAN)
     first.reset()
     clone = first.clone()
@@ -314,6 +372,16 @@ def test_clones_on_threads_of_their_own(tmp_path):
     for a, b in zip(got, want, strict=True):
         assert a is not None
         _same(a, b)
+
+
+@kinds
+def test_no_simulator_runs_on_what_is_kept(kind, tmp_path):
+    """A Simulator can be running on one thread while another is made of a clone."""
+    first = _model(kind, tmp_path)
+    sims = [_sim(first), _sim(first), _sim(first.clone())]
+    cores = [c for s in sims for c in (s._held.model._core, s._held.held._live)]
+    kept = first._held_kept
+    assert not any(c is k for c in cores for k in (kept.model._core, kept.held._live))
 
 
 def test_what_is_kept_holds_no_model_given(tmp_path):

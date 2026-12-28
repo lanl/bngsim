@@ -1317,6 +1317,16 @@ rounds a concentration in a compartment once more, as a row on today's engine do
 
 `run_replicates` is for the stochastic methods, and says so as on today's engine.
 
+A fit clones one prepared model for every simulation, and makes a Simulator of each
+clone. So a new Simulator leaves an engine of its own kind on the model given
+(`Model._held_kept`, `HeldEngine.keep`): the held copy as made, with its Jacobian and
+its compiled code, and all that was read off the model's texts. `Model.clone` hands it
+on, and the next Simulator of either model takes a copy of it (`HeldEngine.of`), at the
+cost of two clones, or of one for a model with no switch, event or table. No run uses
+the one kept. It is not used for a model whose tables were given new data since, which
+the held copy has written into its laws, and it is replaced when a later Simulator has
+made something it lacks, such as the code of the sensitivities.
+
 ## Where a run ends early (#2489)
 
 A stop condition, and `run(steady_state=True)`, can end a run before its last row.

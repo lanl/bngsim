@@ -378,7 +378,6 @@ class HeldEngine:
         _require_ode(method, jacobian)
         new = kept.another()
         new.bind(model)
-        _carry(model, new.model)
         # Which derived parameters a set_param has pinned decides whether the kept code will do.
         new.sync_in()
         return new

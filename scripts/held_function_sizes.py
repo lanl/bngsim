@@ -162,6 +162,7 @@ ONLY_CALL_IT: tuple[str, ...] = (
     "src/cvode_simulator.cpp",
     "src/model.cpp",
     "python/bngsim/_diffrax_solver.py",
+    "python/bngsim/_model.py",
     "python/bngsim/_simulator.py",
 )
 
