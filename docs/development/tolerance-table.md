@@ -152,7 +152,8 @@ follow from it. All six have their values now, each with its derivation and its
 test, under "The new engine's constants" below: `kTermEps`;
 `kHeldChatterCrossings` and `kHeldChatterSpan`; `kHeldRootTolUlps`;
 `kHeldScreenPoints`, `kHeldPointsPerCrossing`, `kHeldMostScreenPoints` and
-`kHeldScreenGolden`; `kHeldOrderBand`; and `kHeldRestBand`. The last column here is what today's engine has in their place.
+`kHeldScreenGolden`; `kHeldOrderBand`; and `kHeldRestBand`. The last column here is
+what today's engine has in their place.
 
 It also leaves this table's tests one question: where the columns after a
 crossing at the edge of a slide have a value, which the run may refuse until

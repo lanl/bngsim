@@ -117,6 +117,22 @@ def test_a_crossing_gone_over_stays_small_as_the_steps_grow(tmp_path, rtol, atol
     assert np.max(off / (rtol * exact + atol)) <= 0.01
 
 
+def test_a_crossing_gone_over_counts_for_all_that_comes_after_it(tmp_path):
+    """P takes G while X > 0.37. G is 1e-25 at the crossing, too little to restart for, and 60 at
+    the end of the run: what P has then came after the crossing."""
+    model = _net(
+        tmp_path,
+        parameters=["one 1", "e 1e-3", "th 0.37", "g 8"],
+        functions=["dx() one-e*Xo", "dg() g*Go", "p() if(Xo>th,Go,0)"],
+        species=["X() 0", "G() 1e-26", "P() 0"],
+        reactions=["0 1 dx", "0 2 dg", "0 3 p"],
+        groups=["Xo 1", "Go 2"],
+    )
+    got = _run(model, 8.0, atol=1e-12)
+    exact = 1e-26 * math.exp(64) / 8
+    assert _final(got, "P") == pytest.approx(exact, rel=1e-4)
+
+
 def test_a_sensitivity_run_restarts_at_every_crossing(tmp_path):
     """Its columns take their own jump at each. dP/de = P/e, and dP/da is what the end of the run
     adds, as P depends on C alone."""

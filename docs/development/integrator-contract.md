@@ -1674,8 +1674,9 @@ The run restarts all the same:
   Where only the outputs read a switch, nothing else would keep the steps from
   growing past any number of crossings.
 
-A switch that only the outputs read now leaves the run as it is, to the bit: the
-species come out the same as with a threshold that is never reached (G1).
+A switch that only the outputs read now leaves the run as it is (G1): the species come
+out the same to the bit as with a threshold that is never reached, unless one step has
+more than 5 of its crossings.
 
 `test_held_crossings_without_a_restart.py` holds (a). Its jumps, from 1e-15 to 1e-3
 of a flow, are each compared with the exact answer.

@@ -938,10 +938,9 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    after and compares. The run goes on where the difference over the length of the
    step is within `kHeldNoRestart` (1e-7) of every species' tolerance. The bar is that
    low because CVODES keeps the bend in its history, and enlarges it where its steps
-   grow in the few steps after. It restarts
-   anyway where an event fired, where there is a scheduled stop, a slide or a
-   one-sided limit, in a run with columns, and where one root was crossed more than
-   `kHeldCrossingsPassed` (5) times on the last step.
+   grow in the few steps after. It restarts anyway where an event fired, where there
+   is a scheduled stop, a slide or a one-sided limit, in a run with columns, and where
+   one root was crossed more than `kHeldCrossingsPassed` (5) times on the last step.
    CVODES, which stopped at such a root, cannot go on from it where another function
    is zero beside it, so it is taken to the end of its step first, with the functions
    given to it as they are there (`pass_the_root`).
