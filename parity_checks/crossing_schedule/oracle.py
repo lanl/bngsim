@@ -97,7 +97,14 @@ def _quiet_fd2():
 
 def _check_emitters(model, sched) -> list[str]:
     """Verify every tree in ``sched.all_trees()`` prints through ``to_c``,
-    ``to_engine``, and compiles in ExprTk."""
+    ``to_engine``, and compiles in ExprTk.
+
+    A clock's rate may call a table function, as in ``0 -> B f()`` where ``f``
+    reads a table at a count no reaction changes. ``to_c`` has C for a table
+    only where its caller supplies it, and nothing supplies it to a schedule:
+    a clock's rate is evaluated in ExprTk alone, and a switch on such a clock
+    is left to a root. So the table is given a stand-in there, the rest of the
+    rate is still checked, and a table in any other tree is an error."""
     from bngsim._expr_c import to_c
     from bngsim._expr_engine import to_engine
     from bngsim._expr_tree import to_exprtk
@@ -122,11 +129,12 @@ def _check_emitters(model, sched) -> list[str]:
             return False
 
     names = _Names()
+    clock_refs = refs | {f"tfun_{t['name']}": "table" for t in data["table_functions"]}
 
     errors: list[str] = []
     for label, tree in sched.all_trees():
         try:
-            to_c(tree, refs)
+            to_c(tree, clock_refs if label.startswith("clock[") else refs)
         except Exception as e:  # noqa: BLE001
             errors.append(f"to_c({label}): {e} [{to_exprtk(tree)}]")
         try:

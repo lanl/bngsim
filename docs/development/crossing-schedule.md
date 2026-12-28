@@ -135,7 +135,11 @@ A `CrossingSchedule` holds five model-level products built once per model:
    `CrossingSchedule` is a `bngsim._expr_tree.Node` that prints through both
    `bngsim._expr_c.to_c` (for compiled C backends) and
    `bngsim._expr_engine.to_engine` / `bngsim._expr_tree.to_exprtk` (for C++
-   ExprTk).
+   ExprTk). The exception is a table function that feeds a clock, as in
+   `0 -> B f()` with `f` a table read at a count no reaction changes. The
+   clock's rate then calls the table, for which the schedule supplies no C. The
+   rate is evaluated in ExprTk only, and a switch on that clock is left to a
+   root (`root_on_t`).
 
 ## Solvers and expression algebra
 

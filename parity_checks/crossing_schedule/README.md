@@ -22,7 +22,10 @@ checks five properties:
 2. **Both emitters.** Every tree in `schedule.all_trees()` must print cleanly
    through `bngsim._expr_c.to_c` (compiled C path) and compile/evaluate through
    `bngsim._expr_engine.to_engine` and `bngsim._expr_tree.to_exprtk` in C++
-   ExprTk (interpreted path).
+   ExprTk (interpreted path). A table function that feeds a clock is given a
+   stand-in in the C check of that clock's rate: the schedule evaluates the
+   rate in ExprTk only and leaves a switch on the clock to a root. A table in
+   any other tree is an error.
 3. **Stop times against today's code.** Compares the schedule's evaluated
    crossing and smooth-pulse times against today's `crossings_with_periodic`,
    `table_function_stops`, and `smooth_pulse_stops`, counting exact IEEE-754

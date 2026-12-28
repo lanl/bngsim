@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -19,7 +20,7 @@ from bngsim._crossing_schedule import (
 )
 from bngsim._expr_c import to_c
 from bngsim._expr_engine import to_engine
-from bngsim._expr_tree import to_exprtk
+from bngsim._expr_tree import parse, to_exprtk
 from bngsim._switch_table import Event, ModelText, Reaction, TableSpec
 
 
@@ -1670,6 +1671,73 @@ def test_tracked_corpus_oracle() -> None:
         assert not row["emitter_errors"], f"{row['name']}: {row['emitter_errors']}"
         assert not row["times"]["missing"], f"{row['name']}: missing {row['times']['missing']}"
         assert not row["sens"]["mismatches"], f"{row['name']}: sens {row['sens']['mismatches']}"
+
+
+# ─── A clock that a table function feeds ─────────────────────────────────────
+
+# The table is read at A_n, which no reaction changes, so B grows by 5 per unit
+# of time: a clock whose rate is a table's value.
+_CLOCK_FED_BY_A_TABLE = """\
+begin parameters
+    1 thr 7
+end parameters
+begin functions
+    1 feed() tfun([0,200],[2,8],A_n)
+    2 late() if(B_n>thr,10,0)
+end functions
+begin species
+    1 A() 100
+    2 B() 0
+    3 C() 0
+end species
+begin reactions
+    1 0 2 feed
+    2 0 3 late
+end reactions
+begin groups
+    1 A_n 1
+    2 B_n 2
+end groups
+"""
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+def test_a_switch_on_a_clock_a_table_feeds_is_a_root_and_lands(codegen) -> None:
+    """A table has no closed form to solve, so the switch is left to a root, and the
+    run lands on it: B passes 7 at t = 1.4, and C makes 10 per unit of time after."""
+    model = _load_net(_CLOCK_FED_BY_A_TABLE)
+    late = [s for s in crossing_schedule(model).switches if s.owner == "late"]
+    assert [s.form for s in late] == ["root_on_t"]
+
+    run = bngsim.Simulator(model, method="ode", codegen=codegen).run(
+        t_span=(0, 5), n_points=6, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(run.species[-1], [100.0, 25.0, 36.0], rtol=1e-8)
+
+
+def test_the_oracle_allows_a_table_in_a_clocks_rate_and_nowhere_else() -> None:
+    """A clock's rate is never printed as C, so the oracle takes a table there. The
+    same tree under any other label is reported, and so is anything else in a clock's
+    rate that has no C, beside a table or alone."""
+    oracle_dir = str(Path(__file__).resolve().parents[2] / "parity_checks" / "crossing_schedule")
+    if oracle_dir not in sys.path:
+        sys.path.insert(0, oracle_dir)
+    import oracle  # noqa: PLC0415
+
+    model = _load_net(_CLOCK_FED_BY_A_TABLE)
+    rate = dict(crossing_schedule(model).all_trees())["clock[1].rate"]
+    assert to_exprtk(rate) == "tfun_feed()"
+    assert oracle._check_emitters(model, crossing_schedule(model)) == []
+
+    def errors(label, tree):
+        schedule = SimpleNamespace(all_trees=lambda: [(label, tree)])
+        return [e for e in oracle._check_emitters(model, schedule) if e.startswith("to_c(")]
+
+    (moved,) = errors("switch[0].time", rate)
+    assert moved.startswith("to_c(switch[0].time): no C for 'tfun_feed'")
+    for text in ("2*nowhere", "tfun_feed()*nowhere", "tfun_nowhere()"):
+        (other,) = errors("clock[1].rate", parse(text))
+        assert "nowhere'" in other.partition(" [")[0], other
 
 
 # ─── A residual past the branch cap (SIR_v5's yearly window) ─────────────────
