@@ -398,8 +398,8 @@ class RuleMonkeySession:
             NaN, or if the values together make a parameter evaluate to NaN or
             reach one RuleMonkey cannot evaluate, or cannot work out (see
             :meth:`set_param`). A parameter set in the same call is what it is
-            set to, and is not refused. None is set, and a live session is left
-            as it was.
+            set to, and is not refused, though one worked out from it can be.
+            None is set, and a live session is left as it was.
         SimulationError
             As for :meth:`set_param`.
         """
@@ -1128,12 +1128,12 @@ class RuleMonkeySession:
     def _call_failed(self, what: str, e: RuntimeError) -> SimulationError:
         """The error for a segment, a step or an edit of the molecules that the
         core raised in. RuleMonkey ends its session when it refuses a rate (a
-        NaN, infinite or negative one) partway through an advance (issues #1788
-        and #1789) or an edit, since what it stopped in is half applied. The
-        session is then uninitialized here too, and the error says so, where
-        every later call would have failed with RuleMonkey's bare "No active
-        session". An edit refused for its arguments (an unknown type, too few
-        copies) changes nothing, and the session goes on."""
+        NaN, infinite or negative one) partway through an advance or an edit,
+        since what it stopped in is half applied. The session is then
+        uninitialized here too, and the error says so, where every later call
+        would have failed with RuleMonkey's bare "No active session". An edit
+        refused for its arguments (an unknown type, too few copies) changes
+        nothing, and the session goes on."""
         if self._core.has_session():
             return SimulationError(f"RuleMonkey {what} failed: {e}")
         self._initialized = False

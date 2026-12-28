@@ -277,8 +277,9 @@ which `run_network` and NFsim read as `-(2^k)`. BNGsim refuses such a power in a
 `.net`, and in an XML with `method="nf"` or `NfsimSession`, and names the parameter
 or function that has it. Write the file again with BNG2.pl 2.9.5 or later. If
 something else wrote the `.net`, put in the brackets you mean: `write_net` in an
-earlier BNGsim wrote `-(2^k)` as `-2^k`. RuleMonkey reads the XML as BNG2.pl means
-it, so `method="rm"` and `RuleMonkeySession` run it. An odd
+earlier BNGsim wrote `-(2^k)` as `-2^k`. For `method="rm"` and `RuleMonkeySession`,
+BNGsim puts the brackets back, and refuses the power only in an expression BNG2.pl
+could not have written, such as one with a `%`. An odd
 whole number as the exponent is fine, since `(-2)^3` and `-(2^3)` are the same
 number, and so is `-2**k`, which only BNG2.pl writes and is always `(-2)^k`. So is
 a negative number straight after a `^`: BNG2.pl always writes brackets there, so
@@ -308,18 +309,30 @@ session:
 - `RuleMonkeySession` refuses the change with a `ParameterError` that names the
   parameter and both numbers, and sets nothing. With `c 5`, BNG2.pl 2.9.5 writes 5
   for `(a>1) && c`, and RuleMonkey gets 1, so it cannot tell what setting `c` to 4
-  makes of the parameter. A `method="rm"` run after `model.set_param("c", 4)` is
-  refused in the same way, with a `SimulationError`. To say what the parameter is,
-  set it as well: `set_params({"c": 4, "p": 4})`.
+  makes of the parameter. To say what the parameter is, set it as well:
+  `set_params({"c": 4, "p": 4})`.
+- A `method="rm"` run after `model.set_param("c", 4)` is refused in the same way,
+  with a `SimulationError`, where the change leaves the model's own value of the
+  parameter as it was. Where it moves that value, the run gets the model's value,
+  which is the one `method="ode"` and `"ssa"` use.
 
 To avoid both, write `if(a>1, c, 0)`, which every version reads the same way.
 
-RuleMonkey also refuses such a change where the eight digits in the XML alter the
-answer: `third*3 == 1` is true of 1/3 and false of 0.33333333. And it refuses one in
-an XML whose `value=` you edited without the numbers that depend on it. It compares
-the two at the loaded values only, so a difference that does not show there gives no
-error: with `x 0.0` and `z 0`, `if(x && z, c, 7)` is 7 for both, and after `z` is set
-to 1 it is the value of `c` for BNG2.pl and still 7 for RuleMonkey.
+RuleMonkey also refuses such a change in three cases where the two read the
+expression alike:
+
+- **Rounding decides the answer.** `third*3 == 1` is true of 1/3 and false of the
+  0.33333333 in the XML.
+- **Rounding is most of the value,** as in a small difference between larger numbers.
+  With `third 1/3`, `1-3*third` is 0 in BNG2.pl and 1e-8 from the XML's numbers.
+- **You edited a `value=` in the XML** and not the numbers that depend on it.
+
+The change itself may be fine there. To make it, set the parameter the error names as
+well.
+
+RuleMonkey compares the two at the loaded values only, so a difference that does not
+show there gives no error. With `x 0.0` and `z 0`, `if(x && z, c, 7)` is 7 for both.
+After `z` is set to 1 it is the value of `c` for BNG2.pl, and still 7 for RuleMonkey.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML

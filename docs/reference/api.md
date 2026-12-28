@@ -250,7 +250,8 @@ Parameters and counts:
   where `d = sqrt(b - a)` and a moves before b (issue #1788). Refused, with
   nothing set, if a name is unknown, or the values make a parameter NaN or
   reach one RuleMonkey cannot evaluate or work out. A parameter set in the same
-  call is what you set it to, and is not refused
+  call is what you set it to, and is not refused, though one worked out from it can
+  be: set that one as well
 - **`clear_param_overrides()`** — Clear parameter overrides, before or after
   initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides

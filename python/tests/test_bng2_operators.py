@@ -673,9 +673,9 @@ def test_nfsim_refuses_a_lost_bracket_in_the_xml(tmp_path, data, written, edited
     ],
 )
 def test_rulemonkey_reads_a_lost_bracket_in_the_xml(tmp_path, data, written, lost):
-    """As ``(-2)^k``, as BNG2.pl means it, whichever of us reads it: bngsim in a
-    text with one of the four operators, and RuleMonkey in any other. The run is
-    that of the text with its brackets, firing for firing."""
+    """As ``(-2)^k``, as BNG2.pl means it, with and without one of the four
+    operators beside it. The run is that of the text with its brackets, firing for
+    firing."""
     kept = lost.replace("-2^k", "(-2)^k")
     ends = []
     for text in (lost, kept):

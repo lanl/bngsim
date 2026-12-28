@@ -74,7 +74,7 @@ enum class NegativeBase {
     kRefuse, // a file's text, which may have lost its brackets
     kTyped,  // text a caller typed: as `-a^b` is
     kBng2,   // `(-2)^k`. In a text with none of the four it is left as it is, for
-             // RuleMonkey, which reads one in a file so
+             // RuleMonkey, which reads one in a parameter's expr= so
 };
 
 // `text` with the four operators as the engine writes them, and brackets where
@@ -92,12 +92,12 @@ enum class XmlReader { kNfsim, kRuleMonkey };
 // respelled wherever `reader` reads an expression: a function's <Expression>, an
 // energy pattern's expression= and, for RuleMonkey, a parameter's expr= (its
 // set_param reads it; NFsim drops it, and XmlParamTable respells the one it
-// reads). RuleMonkey reads `-2^k` in all three as BNG2.pl does, so there it gets
-// its brackets beside one of the four and is left to RuleMonkey without one.
-// NFsim reads it as `-(2^k)`, so for NFsim it is refused with or without one.
-// Both read `-a^b` and `a^b^c` as ExprTk does, so those are refused beside one of
-// the four. The caller removes the copy. nullopt when there is nothing to
-// rewrite, or no file to read, which the engine reports.
+// reads). NFsim reads `-2^k` as `-(2^k)`, so for NFsim it is refused. For
+// RuleMonkey, which reads most of them as BNG2.pl does, it gets its brackets, and
+// is refused in a function or an energy pattern where BNG2.pl's grammar does not
+// read the text around it. Both read `-a^b` and `a^b^c` as ExprTk does, so those
+// are refused beside one of the four. The caller removes the copy. nullopt when
+// there is nothing to rewrite, or no file to read, which the engine reports.
 //
 // Throws std::runtime_error where the copy cannot be written, and OperatorError,
 // naming the function, energy pattern or parameter, where an expression has two
