@@ -37,6 +37,13 @@ generator's order is a rule rather than an accident: classes, then functions,
 each by name; inside a class, attributes, then methods, then properties, each
 by name. Checking the rule catches a hand placement just as cheaply, and it does
 not move with the tool version the way signatures do.
+
+The third failure starts in the bindings. pybind11 writes a signature when it
+binds a member, and a class it has not registered yet goes in under its C++ name.
+The generator cannot read ``bngsim::LoadedLibrary`` and writes ``...`` for it, so
+the type is lost and every rebuild takes a hand-written one back out. That
+happened to ``SteadyStateOptions.codegen_library``. The signatures are read off
+the extension under test, so this check needs no generator either.
 """
 
 import os
@@ -140,6 +147,57 @@ def test_the_scan_actually_finds_the_bindings():
     # Spot-check one binding of each kind that must be found by name.
     for expected in ("run", "set_crossing_stops", "rtol", "n_discontinuity_triggers"):
         assert expected in names, f"{expected!r} not seen by the binding scan"
+
+
+# A signature in a pybind11 docstring: ``name(args) -> result``, numbered when the
+# function is overloaded, with no name when it is a property's getter or setter.
+_SIGNATURE = re.compile(r"^(?:\d+\. )?\w*\(.*\) -> .+$", re.M)
+
+
+def _live_signatures() -> list[tuple[str, str]]:
+    """Every (member, signature) pybind11 wrote in the extension under test."""
+    from bngsim import _bngsim_core
+
+    members = []
+    for name, obj in vars(_bngsim_core).items():
+        if not isinstance(obj, type):
+            members.append((name, obj))
+            continue
+        for attr, value in vars(obj).items():
+            if isinstance(value, property):
+                parts = [value.fget, value.fset]
+            else:  # a staticmethod's own docstring is not the function's
+                parts = [getattr(value, "__func__", value)]
+            members += [(f"{name}.{attr}", part) for part in parts]
+    return [
+        (name, signature)
+        for name, member in members
+        if callable(member)
+        for signature in _SIGNATURE.findall(member.__doc__ or "")
+    ]
+
+
+def test_no_signature_names_a_class_before_it_is_registered():
+    """A C++ name in a signature is a type the stub cannot state.
+
+    Fix by registering the class the signature names (its ``py::class_`` in
+    ``src/_bngsim_core.cpp``) above the member that uses it.
+    """
+    signatures = _live_signatures()
+    seen = {name for name, _ in signatures}
+    # Guard the guard: a method, a static method, a property and a module function
+    # must be read.
+    for expected in (
+        "NetworkModel.clone",
+        "NetworkModel.from_net",
+        "SteadyStateOptions.codegen_library",
+        "find_steady_state",
+    ):
+        assert expected in seen, f"{expected!r} not seen among {len(seen)} members"
+    unknown = [f"{name}: {signature}" for name, signature in signatures if "::" in signature]
+    assert not unknown, "signatures that name a C++ type pybind11 did not know:\n" + "\n".join(
+        unknown
+    )
 
 
 def _stub_order_problems(stub: str) -> list[str]:

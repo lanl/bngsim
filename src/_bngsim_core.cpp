@@ -4312,6 +4312,25 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("timers", &bngsim::HeldPlan::timers)
         .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers);
 
+    // --- LoadedLibrary (internal) ---
+    // Registered before SteadyStateOptions, whose codegen_library is one: pybind11
+    // writes a signature when it binds a member, and a class it does not know yet
+    // goes in under its C++ name, which the stub generator cannot read.
+    py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
+        m, "_LoadedLibrary",
+        "A compiled model library loaded from a path and kept loaded while this object lives, "
+        "for SteadyStateOptions.codegen_library (issue #2225). Internal.")
+        .def(py::init<const std::string &>(), py::arg("path"),
+             py::call_guard<py::gil_scoped_release>(),
+             "Load the library at path. Raises RuntimeError when it does not load.")
+        .def_readonly("path", &bngsim::LoadedLibrary::path)
+        .def_static(
+            "loads", []() { return bngsim::LoadedLibrary::loads.load(); },
+            "How many libraries this process has loaded this way, for the tests.")
+        .def_static(
+            "releases", []() { return bngsim::LoadedLibrary::releases.load(); },
+            "How many of those it has let go of, for the tests.");
+
     // --- SteadyStateOptions ---
     py::class_<bngsim::SteadyStateOptions>(m, "SteadyStateOptions")
         .def(py::init<>())
@@ -5363,20 +5382,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
         py::arg("seconds"),
         "Read a number in the \"C\" locale over and over for `seconds`, without Python's lock, and "
         "return how many times: a thread for a test to fork beside (issue #2319). Internal.");
-    py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
-        m, "_LoadedLibrary",
-        "A compiled model library loaded from a path and kept loaded while this object lives, "
-        "for SteadyStateOptions.codegen_library (issue #2225). Internal.")
-        .def(py::init<const std::string &>(), py::arg("path"),
-             py::call_guard<py::gil_scoped_release>(),
-             "Load the library at path. Raises RuntimeError when it does not load.")
-        .def_readonly("path", &bngsim::LoadedLibrary::path)
-        .def_static(
-            "loads", []() { return bngsim::LoadedLibrary::loads.load(); },
-            "How many libraries this process has loaded this way, for the tests.")
-        .def_static(
-            "releases", []() { return bngsim::LoadedLibrary::releases.load(); },
-            "How many of those it has let go of, for the tests.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")
