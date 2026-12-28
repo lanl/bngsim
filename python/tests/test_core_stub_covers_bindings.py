@@ -164,7 +164,10 @@ def _live_signatures() -> list[tuple[str, str]]:
             members.append((name, obj))
             continue
         for attr, value in vars(obj).items():
-            parts = (value.fget, value.fset) if isinstance(value, property) else (value,)
+            if isinstance(value, property):
+                parts = [value.fget, value.fset]
+            else:  # a staticmethod's own docstring is not the function's
+                parts = [getattr(value, "__func__", value)]
             members += [(f"{name}.{attr}", part) for part in parts]
     return [
         (name, signature)
@@ -182,9 +185,11 @@ def test_no_signature_names_a_class_before_it_is_registered():
     """
     signatures = _live_signatures()
     seen = {name for name, _ in signatures}
-    # Guard the guard: a method, a property and a module function must be read.
+    # Guard the guard: a method, a static method, a property and a module function
+    # must be read.
     for expected in (
         "NetworkModel.clone",
+        "NetworkModel.from_net",
         "SteadyStateOptions.codegen_library",
         "find_steady_state",
     ):
