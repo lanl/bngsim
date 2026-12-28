@@ -2,7 +2,7 @@
 
 ``Simulator(model, switches="held")`` makes a held copy of the model, its crossing schedule, its
 Jacobian and its compiled code. A fit clones one prepared model for every simulation, and made
-all of these again each time: 1.6 s for each on BIOMD0000000628, many times what the run takes.
+all of these again each time: 1.5 s for each on BIOMD0000000628, many times what the run takes.
 They are kept on the model now, and a clone has them too. What must not follow from the first
 model is where it stood and what was set on it, so each run here is compared, to the last bit,
 with that of a model loaded afresh, and with a closed form where there is one.

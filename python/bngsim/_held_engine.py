@@ -1157,7 +1157,7 @@ class HeldEngine:
         ``sim.run``. A sensitivity run names its parameter columns in
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
-        if self.source._core.state_reads_clock:
+        if opts.steady_state and self.source._core.state_reads_clock:
             # No row of such a run shows a rest, as in CvodeSimulator::run. The held copy reads
             # the clock through its slots, and does not say so.
             opts.steady_state = False
