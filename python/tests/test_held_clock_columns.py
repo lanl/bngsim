@@ -393,6 +393,65 @@ def test_the_rows_at_a_pulses_edges_are_todays(tmp_path, clock, shape, a):
     assert held[edges].max() <= 2.0 * live[edges].max() + 1e-8
 
 
+#: A pulse opening as ``s^(a-1)``, whose onset's column runs in a frame, and beside it ``Z``,
+#: which starts from 0 at the same onset at ``k0 + k2*sqrt(Z)``. The derivative of that by ``Z``
+#: is infinite where ``Z`` is 0, so there the column of Z's initial value grows without bound.
+EDGE_IC_NET = """begin parameters
+    1 k1    2.0
+    2 a     1.1
+    3 on    3.0
+    4 D     4.0
+    5 k0    0.7
+    6 k2    0.9
+    7 _rateLaw1 1
+end parameters
+begin functions
+    1 s() ({clock}-on)/D
+    2 prod() if({clock}>=on,if({clock}<=(on+D),k1*(s()^(a-1))*(1-s()),0),0)
+    3 grow() if({clock}>=on,k0+k2*(Zo^0.5),0)
+end functions
+begin species
+    1 X() 0
+    2 Tc() 0
+    3 Z() 0
+end species
+begin reactions
+    1 0 1 prod
+    2 0 2 _rateLaw1
+    3 0 3 grow
+end reactions
+begin groups
+    1 t 2
+    2 Zo 3
+end groups
+"""
+
+
+@pytest.mark.parametrize("clock", ["time()", "t"])
+def test_an_initial_values_column_infinite_where_a_frame_opens(tmp_path, clock):
+    """Only a parameter's column enters a frame. An initial value's that is infinite at the
+    same instant is left to be told as such (#2502). Today's engine refuses the run, so against
+    the exact columns of ``Z' = g(Z)``: ``g(Z)/g(0)`` by Z's initial value, ``-g(Z)`` by the
+    onset."""
+    path = tmp_path / "edge_ic.net"
+    path.write_text(EDGE_IC_NET.format(clock=clock))
+    sim = _sim(
+        bngsim.Model.from_net(str(path)),
+        "held",
+        sensitivity_params=["on", "D", "k1"],
+        sensitivity_ic=["Z()"],
+    )
+    times = np.array([0.0, 1.0, 3.0, 3.001, 3.1, 4.0, 6.5, 7.0, 8.0])
+    r = sim.run(sample_times=times, rtol=1e-8, atol=1e-10, max_steps=10**6)
+    z = np.asarray(r.species)[:, 2]
+    after = times >= 3.0  # a row on the onset has the columns just after it (contract D1)
+    rate = 0.7 + 0.9 * np.sqrt(z)
+    by_ic = np.asarray(r.sensitivities_ic)[:, 2, 0]
+    by_onset = np.asarray(r.sensitivities)[:, 2, 0]
+    np.testing.assert_allclose(by_ic, np.where(after, rate / 0.7, 1.0), rtol=1e-5)
+    np.testing.assert_allclose(by_onset, np.where(after, -rate, 0.0), rtol=1e-5)
+
+
 #: A window closing as ``(1 - s)^0.2``, the power written as a number. Where it
 #: is a parameter, ``(1 - s)^(a-1)``, the plan cannot tell that the law goes to
 #: 0 at the edge, and takes the close for a jump.

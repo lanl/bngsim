@@ -561,7 +561,8 @@ std::vector<char> CvodeSimulator::Impl::HeldColumns::in_frames(double t) const {
     const std::vector<HeldFrames::Entry> entries = frames_.entries_at(t);
     if (!HeldFrames::enters(entries))
         return {};
-    std::vector<char> in(entries.size());
+    // Only a parameter's column enters a frame. The initial values' columns follow them.
+    std::vector<char> in(static_cast<std::size_t>(nc_), 0);
     std::transform(entries.begin(), entries.end(), in.begin(),
                    [](const HeldFrames::Entry &e) { return static_cast<char>(e.case_idx >= 0); });
     return in;
