@@ -206,7 +206,16 @@ class NetworkModel {
     // Set a single species concentration by name.
     // Mirrors the BNG setConcentration() action. Over an SSA run's state it
     // is stored as that run stores it (see ssa_counts_stored).
-    void set_concentration(const std::string &name, double value);
+    // `rule_value` is for the write a run makes itself: the value an
+    // assignment rule gives a species it defines, copied into the species'
+    // slot after the run. Without it such a species refuses a new value
+    // (RuleDefinedSpeciesWriteError): the run would put the rule's over it.
+    void set_concentration(const std::string &name, double value, bool rule_value = false);
+
+    // Whether some reaction's rate is taken times the species' slot: it lists
+    // the species among its reactants and multiplies its rate by them (not a
+    // reaction read from SBML). Throws for a name that is not a species.
+    bool species_is_reactant(const std::string &name) const;
 
     // Issue #1510: mark a loaded species slot a continuous quantity, not a
     // molecule count (Species::continuous), so SSA/PSA do not round it to a

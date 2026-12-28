@@ -1014,9 +1014,9 @@ class NetworkModel:
         """
         Snapshot current concentrations as new initial state
         """
-    def set_concentration(self, name: str, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    def set_concentration(self, name: str, value: typing.SupportsFloat | typing.SupportsIndex, rule_value: bool = False) -> None:
         """
-        Set a single species concentration by name
+        Set a single species concentration by name. Raises ValueError for a value-changing write to a species an assignment rule defines, unless `rule_value=True`: the write a run makes of the rule's own value.
         """
     def set_event_carry(self, carry: typing.Any) -> None:
         """
@@ -1057,6 +1057,10 @@ class NetworkModel:
     def set_state(self, state: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> None:
         """
         Bulk-assign all species concentrations from a 1-D float64 ndarray, ordered like species_names(). O(n_species), one Python call (GH #102).
+        """
+    def species_is_reactant(self, name: str) -> bool:
+        """
+        Whether some reaction's rate is taken times the species' slot: it lists the species among its reactants and multiplies its rate by them.
         """
     def ssa_start_amounts(self, t: typing.SupportsFloat | typing.SupportsIndex) -> list[float]:
         """

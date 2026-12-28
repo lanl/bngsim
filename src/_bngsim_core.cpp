@@ -2732,14 +2732,35 @@ PYBIND11_MODULE(_bngsim_core, m) {
 
         .def(
             "set_concentration",
-            [](bngsim::NetworkModel &self, const std::string &name, double value) {
+            [](bngsim::NetworkModel &self, const std::string &name, double value,
+               bool rule_value) {
                 try {
-                    self.set_concentration(name, value);
+                    self.set_concentration(name, value, rule_value);
+                } catch (const bngsim::RuleDefinedSpeciesWriteError &e) {
+                    // A refusal, not a lookup failure: the catch below reports
+                    // every throw as "Species not found".
+                    throw py::value_error(e.what());
                 } catch (const std::exception &e) {
                     throw py::key_error(std::string("Species not found: ") + name);
                 }
             },
-            py::arg("name"), py::arg("value"), "Set a single species concentration by name")
+            py::arg("name"), py::arg("value"), py::arg("rule_value") = false,
+            "Set a single species concentration by name. Raises ValueError for a "
+            "value-changing write to a species an assignment rule defines, unless "
+            "`rule_value=True`: the write a run makes of the rule's own value.")
+
+        .def(
+            "species_is_reactant",
+            [](const bngsim::NetworkModel &self, const std::string &name) {
+                try {
+                    return self.species_is_reactant(name);
+                } catch (const std::exception &e) {
+                    throw py::key_error(std::string("Species not found: ") + name);
+                }
+            },
+            py::arg("name"),
+            "Whether some reaction's rate is taken times the species' slot: it lists the "
+            "species among its reactants and multiplies its rate by them.")
 
         .def("set_species_continuous", &bngsim::NetworkModel::set_species_continuous,
              py::arg("species_idx0"),

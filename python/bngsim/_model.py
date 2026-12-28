@@ -2794,7 +2794,17 @@ class Model:
         Raises
         ------
         ModelError
-            If the species name is not found.
+            If the species name is not found, or if an assignment rule defines
+            the species (``code`` ``species.rule_defined``) and *value* is not
+            the value it holds: the rule gives the species its value wherever a
+            rate reads it and at every output row, so the run would discard the
+            write, as :meth:`set_param` refuses the write to a parameter a rule
+            defines. Set what the rule reads instead; :meth:`set_state` puts a
+            whole state back and leaves such a species to its rule.
+            Not raised where a reaction's rate is taken times the species'
+            slot (a reactant in a hand-written network that shares its name
+            with a function or a group): that write moves the run, for the
+            one run, which ends with the rule's value in the slot.
 
         Notes
         -----
@@ -2847,8 +2857,46 @@ class Model:
         #2194). Even a write of the value the species holds does: ``L := L0``
         where both are 0 has ``∂L/∂L0 = 1``, whatever row the last run left.
         """
+        self._write_concentration(name, value)
+
+    def _write_concentration(self, name: str, value: float, *, rule_value: bool = False) -> None:
+        """:meth:`set_concentration`. With *rule_value*, a species an assignment
+        rule defines takes the value too: the write is of the rule's own value,
+        which :meth:`Simulator.restore` puts back from a snapshot."""
         value = float(value)
-        name = self._species_call(name, lambda n: self._core.set_concentration(n, value), value)[0]
+
+        def write(n: str) -> None:
+            # A species an assignment rule defines: the core refuses the one
+            # whose rule is a function, and has no record of the one whose rule
+            # is read as an observable (one linear in species) or that the BNGL
+            # writer renamed, so the map the reports read decides here. Not
+            # refused: one whose slot a reaction's rate is taken times (a
+            # reactant of a reaction that is not SBML's), so the write does
+            # move the run. Only a hand-written network has it.
+            if not rule_value and n in self._ar_report_map:
+                held = self._core.get_concentration(n)
+                if not (
+                    value == held or (math.isnan(value) and math.isnan(held))
+                ) and not self._core.species_is_reactant(n):
+                    kind, rule = self._ar_report_map[n][:2]
+                    if kind == "expression" and rule == n:
+                        # The core's own refusal, of the fixed species named
+                        # for a function: it names the rule, which it finds
+                        # without listing them all. Not asked of any other
+                        # species, whose write it would make.
+                        try:
+                            self._core.set_concentration(n, value)
+                        except ValueError as refused:
+                            raise _RuleDefined(n, str(refused)) from None
+                    raise _RuleDefined(n, _RULE_DEFINED.format(name=n))
+            self._core.set_concentration(n, value, rule_value)
+
+        try:
+            name = self._species_call(name, write, value)[0]
+        except _RuleDefined as refused:
+            raise ModelError(
+                str(refused), code="species.rule_defined", details={"species": refused.species}
+            ) from None
         # A fresh assignment supersedes whatever this species' initial condition
         # was declared to depend on; declare again after the write (issue #111).
         self._declared_ic_sens.pop(name, None)
@@ -2875,7 +2923,9 @@ class Model:
         Raises
         ------
         ModelError
-            If the species name is not found.
+            If the species name is not found, or if an assignment rule defines
+            the species and *amount* is not 0 (``code``
+            ``species.rule_defined``), as for :meth:`set_concentration`.
 
         Notes
         -----
@@ -5393,6 +5443,27 @@ def _unit_conversion_folds(conversions, core: Any) -> dict[str, str]:
 # .net names it: `@comp::__ar_<rule>()`, `$` where written fixed (issue #1400;
 # bngsim.convert._bngl_writer.AR_MOLECULE_PREFIX).
 _AR_MARKED = re.compile(r"^(?:@[A-Za-z_]\w*::)?\$?__ar_([A-Za-z_]\w*)\(\)$")
+
+
+# The refusal of a write to a species an assignment rule defines, where the
+# core has none of its own to give: the words of NetworkModel::set_concentration's,
+# without the rule.
+_RULE_DEFINED = (
+    "Cannot set species '{name}': an assignment rule defines it. bngsim computes it from "
+    "the rule wherever a rate reads it and at every output row, so a value written here "
+    "is discarded when the run starts and the trajectory does not move. Set what the rule "
+    "reads instead (its parameters, with set_param, or its species), or take the rule out "
+    "of the model if the species is to be set by hand. To put a whole state back, a row of "
+    "a result or a saved one, use set_state, which leaves the species to its rule."
+)
+
+
+class _RuleDefined(ValueError):
+    """A write refused for species *species*, which an assignment rule defines."""
+
+    def __init__(self, species: str, message: str) -> None:
+        super().__init__(message)
+        self.species = species
 
 
 def _ar_report_map_from_net(

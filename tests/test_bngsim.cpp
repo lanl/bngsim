@@ -3788,6 +3788,73 @@ int test_state_switch_guard_compiled_once_per_model() {
     return 0;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Issue #2461: a species an assignment rule defines takes no new value by hand.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+int test_set_concentration_refuses_a_rule_defined_species() {
+    // The fixed species named for a function is the species an assignment rule
+    // defines: every run copies the function's value over it. A write of a new
+    // value was accepted and then gone. The species that is fixed with no
+    // function of its name, and the one that is not fixed, stay writable.
+    bngsim::ModelBuilder b;
+    b.add_parameter("k", 3.0);
+    int a = b.add_species("A", 100.0);
+    b.add_species("S", 3.0, true);
+    b.add_species("F", 2.0, true);
+    b.add_function("S", "k");
+    // Not fixed, with a function of its name: no run copies a rule over it.
+    b.add_species("G", 1.0);
+    b.add_function("G", "2*k");
+    b.add_reaction({a}, {}, bngsim::RateLawType::Elementary, "k");
+    // Fixed, with a function of its name, and a reactant: the reaction's rate
+    // is taken times the slot, so a write does move the run and is taken.
+    int r = b.add_species("R", 1.0, true);
+    b.add_function("R", "k");
+    b.add_reaction({a, r}, {r}, bngsim::RateLawType::Elementary, "k");
+    auto model = b.build();
+    CHECK(model.species_is_reactant("R") && !model.species_is_reactant("S"),
+          "R is a reactant, S is not");
+    model.set_concentration("R", 0.0);
+    CHECK(model.get_concentration("R") == 0.0,
+          "a rule-named species a reaction lists as a reactant is written");
+    model.set_concentration("G", 9.0);
+    CHECK(model.get_concentration("G") == 9.0,
+          "a species that is not fixed is written, whatever function has its name");
+
+    bool refused = false;
+    std::string what;
+    try {
+        model.set_concentration("S", 0.0);
+    } catch (const bngsim::RuleDefinedSpeciesWriteError &e) {
+        refused = true;
+        what = e.what();
+    }
+    CHECK(refused, "a new value for a rule-defined species must be refused");
+    CHECK(what.find("'S'") != std::string::npos && what.find("S := k") != std::string::npos,
+          "the refusal names the species and its rule: " + what);
+    CHECK(model.get_concentration("S") == 3.0, "a refused write leaves the species as it was");
+
+    model.set_concentration("S", 3.0);       // the value it holds: nothing to discard
+    model.set_concentration("S", 4.0, true); // the rule's own value, as a run writes it
+    CHECK(model.get_concentration("S") == 4.0, "a run's write of the rule's value is taken");
+    model.set_concentration("S", 3.0, true);
+    model.set_concentration("F", 7.0); // fixed, no rule
+    model.set_concentration("A", 5.0); // not fixed
+    CHECK(model.get_concentration("F") == 7.0 && model.get_concentration("A") == 5.0,
+          "species no rule defines stay writable");
+
+    bool not_found = false;
+    try {
+        model.set_concentration("nope", 1.0);
+    } catch (const bngsim::RuleDefinedSpeciesWriteError &) {
+    } catch (const std::runtime_error &) {
+        not_found = true;
+    }
+    CHECK(not_found, "an unknown species is still a lookup failure, not a refusal");
+    return 0;
+}
+
 int main() {
     std::cout << "bngsim Phase A tests" << std::endl;
     std::cout << "====================" << std::endl;
@@ -3897,6 +3964,9 @@ int main() {
 
     // Issue #1147: a run's state-switch guards are compiled once per model.
     RUN_TEST(test_state_switch_guard_compiled_once_per_model);
+
+    // Issue #2461: a rule-defined species is not written by hand.
+    RUN_TEST(test_set_concentration_refuses_a_rule_defined_species);
 
     std::cout << std::endl;
     std::cout << tests_passed << "/" << tests_run << " tests passed." << std::endl;
