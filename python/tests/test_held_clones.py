@@ -2,10 +2,10 @@
 
 ``Simulator(model, switches="held")`` makes a held copy of the model, its crossing schedule, its
 Jacobian and its compiled code. A fit clones one prepared model for every simulation, and made
-all of these again each time: 1.6 s for each on BIOMD0000000628, where the run takes 15 ms. They
-are kept on the model now, and a clone has them too. What must not follow from the first model is
-where it stood and what was set on it, so each run here is compared, to the last bit, with that of
-a model loaded afresh, and with a closed form where there is one.
+all of these again each time: 1.6 s for each on BIOMD0000000628, many times what the run takes.
+They are kept on the model now, and a clone has them too. What must not follow from the first
+model is where it stood and what was set on it, so each run here is compared, to the last bit,
+with that of a model loaded afresh, and with a closed form where there is one.
 """
 
 from __future__ import annotations
@@ -64,13 +64,17 @@ DELAYED = EVENTS.replace("thr = 0.5;", "thr = 0.5; lag = 0.4;").replace(
 # No switch, event or table.
 PLAIN = NET.replace("if(time()<c,k1,0)", "k1*exp(-c*time())").replace("if(Xobs>0.5,kd,k2)", "kd")
 
+# An event, and no switch: its trigger is true throughout.
+ALWAYS = EVENTS.replace("(time > c)", "(true), t0=false").replace("  at (X < thr): X = 2;\n", "")
+
 KINDS = ["net", "plain", "events", "delayed"]
 kinds = pytest.mark.parametrize("kind", KINDS)
 
 
 def _model(kind: str, tmp_path: Path) -> bngsim.Model:
-    if kind in ("events", "delayed"):
-        return bngsim.Model.from_antimony_string(EVENTS if kind == "events" else DELAYED)
+    texts = {"events": EVENTS, "delayed": DELAYED, "always": ALWAYS}
+    if kind in texts:
+        return bngsim.Model.from_antimony_string(texts[kind])
     path = tmp_path / "m.net"
     path.write_text(NET if kind == "net" else PLAIN)
     return bngsim.Model.from_net(str(path))
@@ -282,7 +286,7 @@ def test_the_columns_of_a_pinned_clone(tmp_path):
     np.testing.assert_allclose(np.asarray(r.sensitivities)[:, 0, 0], dx, atol=1e-6)
 
 
-@kinds
+@pytest.mark.parametrize("kind", [*KINDS, "always"])
 def test_a_clones_switches_are_asked_about_on_a_copy_of_its_own(kind, tmp_path):
     """The run is on the one copy, and its switches are asked about on another. A model with none
     has no use for the second, and each copy takes as long to make as a clone does."""
@@ -382,6 +386,16 @@ def test_no_simulator_runs_on_what_is_kept(kind, tmp_path):
     cores = [c for s in sims for c in (s._held.model._core, s._held.held._live)]
     kept = first._held_kept
     assert not any(c is k for c in cores for k in (kept.model._core, kept.held._live))
+
+
+def test_a_clones_plans_are_its_own(tmp_path):
+    """Each run writes the plan it works out, and two can run at once."""
+    first = _model("net", tmp_path)
+    sim = _sim(first)
+    sim.run(**SPAN)
+    engine = _sim(first.clone())._held
+    assert sim._held._plans
+    assert not engine._plans and not first._held_kept._plans
 
 
 def test_what_is_kept_holds_no_model_given(tmp_path):

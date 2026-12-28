@@ -1325,7 +1325,10 @@ on, and the next Simulator of either model takes a copy of it (`HeldEngine.of`),
 cost of two clones, or of one for a model with no switch, event or table. No run uses
 the one kept. It is not used for a model whose tables were given new data since, which
 the held copy has written into its laws, and it is replaced when a later Simulator has
-made something it lacks, such as the code of the sensitivities.
+made something it lacks, such as the code of the sensitivities. As on today's engine, a
+clone also has the first model's answer to whether the analytical Jacobian can be used.
+It was asked at the state that model stood at, so a model loaded afresh at another state
+can take the other Jacobian, and differ within the tolerances.
 
 ## Where a run ends early (#2489)
 
