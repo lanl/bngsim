@@ -440,7 +440,7 @@ RATES = {
     "a rule": ("species A = 1; A' = -k*A;", "rateOf(A) < -0.3*k"),
     "a function": ("species A = 1; v := k*A; A -> ; v;", "rateOf(A) < -0.3*k"),
     "a fixed species beside it": (
-        "species A = 1, $F = 3; F + A -> F; k*A*F/3;",
+        "species A = 1, $F = 3; F + A -> ; k*A*F/3;",
         "rateOf(A) + rateOf(F) < -0.3*k",
     ),
     "the rate of a rate": (

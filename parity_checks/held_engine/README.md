@@ -224,9 +224,16 @@ uv run --no-sync python parity_checks/discontinuity/discontinuity_draws.py recor
 
 The second part takes `--draws 0:480` and a file with the other keys. Without
 `--sim-option` the same commands record the default engine. The docstring of
-`d10_judgement.py` has the steps from the records to the report. `timing.jsonl` holds
-what the timing described in the report measured, and the other data files were written
-by hand from the checks that the report describes.
+`d10_judgement.py` has the steps from the records to the report. The other data files
+were written by hand from the checks that the report describes, but for `timing.jsonl`,
+the times of repeated runs, which `repeated_runs.py` writes:
+
+```bash
+uv run --no-sync python parity_checks/held_engine/repeated_runs.py ~/.cache/bngsim/networks benchmarks/suites/biomodels/data/sbml_downloads --models parity_checks/held_engine/d10-judgement/timing.jsonl --out runs/timing.jsonl
+```
+
+It takes the models that the record had before, one at a time. Run it with nothing else
+going on.
 
 ## Did a change move a run?
 
