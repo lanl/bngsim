@@ -210,6 +210,16 @@ _CODES = (
         "against many species of the same parts.",
         "Give the species as ``Model.species_names`` writes it, which is found without a search.",
     ),
+    ErrorCode(
+        "species.rule_defined",
+        "ModelError",
+        "``Model.set_concentration`` or ``add_concentration`` was given a new value for a "
+        "species an assignment rule defines. The rule gives the species its value wherever a "
+        "rate reads it and at every output row, so the write would be discarded when the run "
+        "starts. ``details['species']`` names it.",
+        "Set what the rule reads instead: its parameters with ``Model.set_param``, or its "
+        "species. To set the species by hand, take the rule out of the model.",
+    ),
     # ─── Choosing and setting up a run ───────────────────────────────────────
     ErrorCode(
         "output.not_found",

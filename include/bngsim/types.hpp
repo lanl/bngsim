@@ -321,6 +321,17 @@ class CompartmentSizeWriteError : public std::runtime_error {
     explicit CompartmentSizeWriteError(const std::string &what) : std::runtime_error(what) {}
 };
 
+// Thrown by `NetworkModel::set_concentration` for a value-changing write to a
+// species an assignment rule defines: the fixed species named for the rule's
+// function, which every run copies the function's value into
+// (build_assignment_rule_copyback). The write was accepted and read back, and
+// the run then put the rule's value over it. A distinct type so the Python
+// binding does not fold it into "Species not found".
+class RuleDefinedSpeciesWriteError : public std::runtime_error {
+  public:
+    explicit RuleDefinedSpeciesWriteError(const std::string &what) : std::runtime_error(what) {}
+};
+
 // ─── Observable Group ────────────────────────────────────────────────────────
 //
 // Groups define observables as weighted sums of species:

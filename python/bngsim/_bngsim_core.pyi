@@ -1016,7 +1016,7 @@ class NetworkModel:
         """
     def set_concentration(self, name: str, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Set a single species concentration by name
+        Set a single species concentration by name. Raises ValueError for a value-changing write to a species an assignment rule defines.
         """
     def set_event_carry(self, carry: typing.Any) -> None:
         """

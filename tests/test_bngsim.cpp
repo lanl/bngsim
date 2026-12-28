@@ -3760,6 +3760,50 @@ int test_compute_propensities_ssa_convention() {
 // model grew without bound. Once per model and text, the second run adds none.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+int test_set_concentration_refuses_a_rule_defined_species() {
+    // The fixed species named for a function is the species an assignment rule
+    // defines: every run copies the function's value over it. A write of a new
+    // value was accepted and then gone. The species that is fixed with no
+    // function of its name, and the one that is not fixed, stay writable.
+    bngsim::ModelBuilder b;
+    b.add_parameter("k", 3.0);
+    int a = b.add_species("A", 100.0);
+    b.add_species("S", 3.0, true);
+    b.add_species("F", 2.0, true);
+    b.add_function("S", "k");
+    b.add_reaction({a}, {}, bngsim::RateLawType::Elementary, "k");
+    auto model = b.build();
+
+    bool refused = false;
+    std::string what;
+    try {
+        model.set_concentration("S", 0.0);
+    } catch (const bngsim::RuleDefinedSpeciesWriteError &e) {
+        refused = true;
+        what = e.what();
+    }
+    CHECK(refused, "a new value for a rule-defined species must be refused");
+    CHECK(what.find("'S'") != std::string::npos && what.find("S := k") != std::string::npos,
+          "the refusal names the species and its rule: " + what);
+    CHECK(model.get_concentration("S") == 3.0, "a refused write leaves the species as it was");
+
+    model.set_concentration("S", 3.0); // the value it holds: nothing to discard
+    model.set_concentration("F", 7.0); // fixed, no rule
+    model.set_concentration("A", 5.0); // not fixed
+    CHECK(model.get_concentration("F") == 7.0 && model.get_concentration("A") == 5.0,
+          "species no rule defines stay writable");
+
+    bool not_found = false;
+    try {
+        model.set_concentration("nope", 1.0);
+    } catch (const bngsim::RuleDefinedSpeciesWriteError &) {
+    } catch (const std::runtime_error &) {
+        not_found = true;
+    }
+    CHECK(not_found, "an unknown species is still a lookup failure, not a refusal");
+    return 0;
+}
+
 int test_state_switch_guard_compiled_once_per_model() {
     auto model = bngsim::NetworkModel::from_net(data_path("guarded_bend_root.net"));
     bngsim::CvodeSimulator sim(model);
@@ -3897,6 +3941,7 @@ int main() {
 
     // Issue #1147: a run's state-switch guards are compiled once per model.
     RUN_TEST(test_state_switch_guard_compiled_once_per_model);
+    RUN_TEST(test_set_concentration_refuses_a_rule_defined_species);
 
     std::cout << std::endl;
     std::cout << tests_passed << "/" << tests_run << " tests passed." << std::endl;

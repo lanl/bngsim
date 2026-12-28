@@ -2794,7 +2794,12 @@ class Model:
         Raises
         ------
         ModelError
-            If the species name is not found.
+            If the species name is not found, or if an assignment rule defines
+            the species (``code`` ``species.rule_defined``) and *value* is not
+            the value it holds: the rule gives the species its value wherever a
+            rate reads it and at every output row, so the run would discard the
+            write, as :meth:`set_param` refuses the write to a parameter a rule
+            defines. Set what the rule reads instead.
 
         Notes
         -----
@@ -2848,7 +2853,24 @@ class Model:
         where both are 0 has ``∂L/∂L0 = 1``, whatever row the last run left.
         """
         value = float(value)
-        name = self._species_call(name, lambda n: self._core.set_concentration(n, value), value)[0]
+
+        def write(n: str) -> None:
+            # A species an assignment rule defines: the core refuses the one
+            # whose rule is a function, and has no record of the one whose rule
+            # is read as an observable (one linear in species) or that the BNGL
+            # writer renamed, so the map the reports read decides here.
+            if n in self._ar_report_map:
+                held = self._core.get_concentration(n)
+                if not (value == held or (math.isnan(value) and math.isnan(held))):
+                    raise ValueError(self._rule_defined_refusal(n))
+            self._core.set_concentration(n, value)
+
+        try:
+            name = self._species_call(name, write, value)[0]
+        except ValueError as refused:
+            raise ModelError(
+                str(refused), code="species.rule_defined", details={"species": name}
+            ) from None
         # A fresh assignment supersedes whatever this species' initial condition
         # was declared to depend on; declare again after the write (issue #111).
         self._declared_ic_sens.pop(name, None)
@@ -3069,6 +3091,26 @@ class Model:
         raise ModelError(
             self._species_not_found(name, value), **self._not_found(name, "species")
         ) from missed
+
+    def _rule_defined_refusal(self, name: str) -> str:
+        """The message for a write to species *name*, which an assignment rule
+        defines, with the rule where it is a function's expression."""
+        rule = ""
+        entry = self._ar_report_map.get(name)
+        if entry is not None and entry[0] == "expression":
+            written = dict(
+                zip(self._core.function_names, self._core.function_expressions, strict=True)
+            )
+            if entry[1] in written:
+                rule = f" ({name} := {written[entry[1]]})"
+        return (
+            f"Cannot set species '{name}': an assignment rule defines it{rule}. bngsim "
+            f"computes it from the rule wherever a rate reads it and at every output row, "
+            f"so a value written here is discarded when the run starts and the trajectory "
+            f"does not move. Set what the rule reads instead (its parameters, with "
+            f"set_param, or its species), or take the rule out of the model if the species "
+            f"is to be set by hand."
+        )
 
     def get_state(self) -> np.ndarray:
         """Bulk-copy the full live species-concentration vector (GH #102).

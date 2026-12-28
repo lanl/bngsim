@@ -1225,6 +1225,29 @@ void NetworkModel::set_concentration(const std::string &name, double value) {
     // #113 keeps the IC for. A write of the value the species holds changes
     // nothing, and leaves the mark as it is.
     const bool changed = !same_value(value, sp.concentration);
+    // A species an assignment rule defines is the fixed species named for the
+    // rule's function (build_assignment_rule_copyback): the rate laws read the
+    // function, and every run copies its value over the species at each row.
+    // A write was accepted, read back by get_concentration, and then gone:
+    // `S := k` set to 0 still decayed A at rate k. set_param refuses the same
+    // write to a parameter a rule defines. An unchanged write stays legal, so
+    // a state read off the model can be written back one species at a time.
+    if (changed && sp.fixed) {
+        const auto fit = impl_->shared->function_name_to_idx.find(sp.name);
+        if (fit != impl_->shared->function_name_to_idx.end()) {
+            const auto fi = static_cast<std::size_t>(fit->second);
+            const std::string rule =
+                fi < impl_->functions.size() ? impl_->functions[fi].expression : std::string();
+            throw RuleDefinedSpeciesWriteError(
+                "Cannot set species '" + sp.name + "': an assignment rule defines it" +
+                (rule.empty() ? std::string() : " (" + sp.name + " := " + rule + ")") +
+                ". bngsim computes it from the rule wherever a rate reads it and at every "
+                "output row, so a value written here is discarded when the run starts and "
+                "the trajectory does not move. Set what the rule reads instead (its "
+                "parameters, with set_param, or its species), or take the rule out of the "
+                "model if the species is to be set by hand.");
+        }
+    }
     if (changed)
         sp.ic_superseded = !same_value(value, sp.initial_conc);
     sp.concentration = value;
