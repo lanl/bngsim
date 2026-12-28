@@ -42,7 +42,6 @@ import math
 import re
 import struct
 import time
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -274,17 +273,13 @@ class HeldEngine:
 
         _require_ode(method, jacobian)
         core = model._core
-        with warnings.catch_warnings():
-            # The table's own notes (an unread name, say) are today's engine's
-            # to give, and the run gives them.
-            warnings.simplefilter("ignore")
-            try:
-                held = held_model(model)
-            except HeldCopyError as e:
-                raise _refuse(
-                    "held.not_supported",
-                    f"switches='held' cannot make the held copy of this model: {e}",
-                ) from e
+        try:
+            held = held_model(model)
+        except HeldCopyError as e:
+            raise _refuse(
+                "held.not_supported",
+                f"switches='held' cannot make the held copy of this model: {e}",
+            ) from e
         table = held.table
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"

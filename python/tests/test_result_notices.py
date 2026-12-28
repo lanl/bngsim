@@ -928,3 +928,18 @@ def test_a_calls_warning_names_the_callers_line(tmp_path: Path, switches: str) -
     with pytest.warns(UserWarning, match="skipping 1 derived") as shown:
         sim.compute_all_sensitivities(t_span=(0, 1), n_points=2)
     assert [w.filename for w in shown] == [__file__]
+
+
+@pytest.mark.parametrize("switches", ["live", "held"])
+def test_a_program_is_still_shown_its_own_warning_once(tmp_path: Path, switches: str) -> None:
+    """Python forgets which warnings it has shown whenever its filters are set and put back. A
+    Simulator that did so while it was built would show a warning in a loop at every pass, and
+    two built at once on two threads could leave the filters of the first in place for good."""
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("default")
+        for _ in range(3):
+            sim = Simulator(_net(tmp_path, "ab.net", AB), switches=switches)
+            sim.run_batch(t_span=(0, 1), n_points=2, params=[{"kf": 0.1}, {"kf": 0.2}])
+            sim.run(t_span=(0, 1), n_points=2)
+            warnings.warn("the program's own", UserWarning, stacklevel=1)
+    assert [str(w.message) for w in shown] == ["the program's own"]
