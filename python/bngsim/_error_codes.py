@@ -218,7 +218,8 @@ _CODES = (
         "rate reads it and at every output row, so the write would be discarded when the run "
         "starts. ``details['species']`` names it.",
         "Set what the rule reads instead: its parameters with ``Model.set_param``, or its "
-        "species. To set the species by hand, take the rule out of the model.",
+        "species. To set the species by hand, take the rule out of the model. To put a whole "
+        "state back, use ``Model.set_state``, which leaves the species to its rule.",
     ),
     # ─── Choosing and setting up a run ───────────────────────────────────────
     ErrorCode(

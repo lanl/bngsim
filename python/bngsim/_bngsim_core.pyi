@@ -1014,9 +1014,9 @@ class NetworkModel:
         """
         Snapshot current concentrations as new initial state
         """
-    def set_concentration(self, name: str, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    def set_concentration(self, name: str, value: typing.SupportsFloat | typing.SupportsIndex, rule_value: bool = False) -> None:
         """
-        Set a single species concentration by name. Raises ValueError for a value-changing write to a species an assignment rule defines.
+        Set a single species concentration by name. Raises ValueError for a value-changing write to a species an assignment rule defines, unless `rule_value=True`: the write a run makes of the rule's own value.
         """
     def set_event_carry(self, carry: typing.Any) -> None:
         """

@@ -3771,8 +3771,14 @@ int test_set_concentration_refuses_a_rule_defined_species() {
     b.add_species("S", 3.0, true);
     b.add_species("F", 2.0, true);
     b.add_function("S", "k");
+    // Not fixed, with a function of its name: no run copies a rule over it.
+    b.add_species("G", 1.0);
+    b.add_function("G", "2*k");
     b.add_reaction({a}, {}, bngsim::RateLawType::Elementary, "k");
     auto model = b.build();
+    model.set_concentration("G", 9.0);
+    CHECK(model.get_concentration("G") == 9.0,
+          "a species that is not fixed is written, whatever function has its name");
 
     bool refused = false;
     std::string what;
@@ -3787,7 +3793,10 @@ int test_set_concentration_refuses_a_rule_defined_species() {
           "the refusal names the species and its rule: " + what);
     CHECK(model.get_concentration("S") == 3.0, "a refused write leaves the species as it was");
 
-    model.set_concentration("S", 3.0); // the value it holds: nothing to discard
+    model.set_concentration("S", 3.0);       // the value it holds: nothing to discard
+    model.set_concentration("S", 4.0, true); // the rule's own value, as a run writes it
+    CHECK(model.get_concentration("S") == 4.0, "a run's write of the rule's value is taken");
+    model.set_concentration("S", 3.0, true);
     model.set_concentration("F", 7.0); // fixed, no rule
     model.set_concentration("A", 5.0); // not fixed
     CHECK(model.get_concentration("F") == 7.0 && model.get_concentration("A") == 5.0,

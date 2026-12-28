@@ -142,7 +142,9 @@ def test_set_state_is_not_refused(rule):
     it. Left as it was."""
     model = _model(rule)
     r = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=3)
-    model.set_state(np.asarray(r.species[1], dtype=float))
+    row = np.asarray(r.species[1], dtype=float)
+    model.set_state(row)
+    assert np.array_equal(model.get_state(), row)
 
 
 @pytest.mark.parametrize("rule", ["S := k*A/(1 + A)", "S := 2*A"])
@@ -177,3 +179,133 @@ def test_the_core_refuses_the_function_kind_itself():
     core.set_concentration("S", 1.0)
     with pytest.raises(KeyError):
         core.set_concentration("nope", 0.0)
+
+
+# --- the run's own write of the rule's value ---------------------------------
+#
+# A run leaves each rule species at the value its last row reports, through the
+# core's setter (Simulator._write_ar_targets_back). That write is of the rule's
+# own value and is not refused: refused, every run below raised when it ended.
+
+_FUNCTION_RULES = ["S := 1 + time", "S := k*A/(1 + A)"]
+
+
+def _run_ssa(model):
+    return bngsim.Simulator(model, method="ssa").run(t_span=(0, 1), n_points=3, seed=3)
+
+
+@pytest.mark.parametrize("rule", [*_FUNCTION_RULES, "S := 2*A"])
+@pytest.mark.parametrize("method", ["ssa", "psa"])
+def test_a_stochastic_run_ends_with_the_species_at_its_rule(rule, method):
+    model = _model(rule)
+    kw = {"poplevel": 100} if method == "psa" else {}
+    r = bngsim.Simulator(model, method=method, **kw).run(t_span=(0, 1), n_points=3, seed=3)
+    last = r.species[-1][list(r.species_names).index("S")]
+    assert model.get_concentration("S") == last
+    if rule == "S := 1 + time":
+        assert last == 2.0
+    _refused(model, lambda: model.set_concentration("S", last + 1.0))
+
+
+@pytest.mark.parametrize("rule", _FUNCTION_RULES)
+def test_the_other_ways_to_run_end_as_a_run_does(rule):
+    model = _model(rule)
+    sim = bngsim.Simulator(model, method="ssa")
+    sim.run_until(0.5, seed=1)
+    sim.run_replicates(t_span=(0, 1), n_points=3, n_replicates=2, seed=1)
+    bngsim.Simulator(_model(rule), method="ode").parameter_scan(
+        "k", [1.0, 2.0], t_span=(0, 1), n_points=3
+    )
+
+
+def test_a_parameter_the_rule_reads_moves_the_species_through_a_run():
+    """S := k, k set to 2: the run writes 2 over the 1 the species held."""
+    model = _model("S := k")
+    model.set_param("k", 2.0)
+    _run_ssa(model)
+    assert model.get_concentration("S") == 2.0
+
+
+@pytest.mark.parametrize("rule", ["S := k", *_FUNCTION_RULES])
+def test_an_amount_species_in_a_compartment_of_size_two_runs(rule):
+    """The reported value is the rule's over the size, which is not what the
+    slot holds, so the write after the run is of a new value."""
+    model = bngsim.Model.from_antimony_string(
+        f"compartment c = 2\nspecies A in c = 100\nsubstanceOnly species $S in c\n"
+        f"{rule}\nk = 1\nA -> ; S*A\n"
+    )
+    r = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=3)
+    assert model.get_concentration("S") == r.species[-1][list(r.species_names).index("S")]
+    _refused(model, lambda: model.set_concentration("S", 77.0))
+
+
+@pytest.mark.parametrize("rule", _FUNCTION_RULES)
+def test_a_run_whose_rows_end_before_it_does_runs(rule):
+    model = _model(rule)
+    r = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), sample_times=[0.2, 0.4])
+    assert r.species.shape[0] == 2
+
+
+@pytest.mark.parametrize("rule", _FUNCTION_RULES)
+def test_a_network_read_back_runs_under_ssa(rule, tmp_path):
+    path = tmp_path / "rule.net"
+    write_net(_model(rule), str(path))
+    model = bngsim.Model.from_net(str(path))
+    _run_ssa(model)
+    _refused(model, lambda: model.set_concentration("S", 77.0))
+
+
+@pytest.mark.parametrize("rule", ["S := 1 + time", "S := k*A/(1 + A)", "S := 2*A"])
+def test_restore_puts_a_rule_species_back(rule):
+    """Simulator.restore writes the snapshot's species one by one, and swallows
+    what a write raises: refused, the rule species kept the later run's value."""
+    model = _model(rule)
+    sim = bngsim.Simulator(model, method="ode")
+    sim.run_until(0.5)
+    snap = sim.snapshot()
+    at_snapshot = model.get_state().copy()
+    sim.run_until(1.0)
+    assert not np.array_equal(model.get_state(), at_snapshot)
+    sim.restore(snap)
+    assert np.array_equal(model.get_state(), at_snapshot)
+
+
+# --- what the refusal says ----------------------------------------------------
+
+
+def test_the_details_name_the_species_as_the_model_does():
+    model = _model("S := 2*A")
+    assert _refused(model, lambda: model.set_concentration("$S", 5.0)).details == {"species": "S"}
+    model = _model("S := k")
+    assert _refused(model, lambda: model.set_concentration("$S", 5.0)).details == {"species": "S"}
+
+
+@pytest.mark.parametrize("rule", ["S := k", "S := 2*A"])
+def test_the_message_says_how_to_put_a_whole_state_back(rule):
+    model = _model(rule)
+    assert "set_state" in str(_refused(model, lambda: model.set_concentration("S", 5.0)))
+
+
+def test_the_two_kinds_are_refused_in_the_same_words_but_for_the_rule():
+    function = _model("S := k")
+    linear = _model("S := 2*A")
+    a = str(_refused(function, lambda: function.set_concentration("S", 5.0)))
+    b = str(_refused(linear, lambda: linear.set_concentration("S", 5.0)))
+    assert a.replace(" (S := k)", "") == b
+
+
+def test_the_core_takes_the_rules_own_value_when_told_it_is_one():
+    core = _model()._core
+    core.set_concentration("S", 4.0, rule_value=True)
+    assert core.get_concentration("S") == 4.0
+
+
+def test_a_species_that_holds_nan_may_be_written_nan():
+    """S := 0/z with z = 0: a run leaves NaN, and NaN is the value it holds."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 100, $S\nS := 0/z\nz = 0\nk = 1\nA -> ; k*A\n"
+    )
+    bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=3)
+    assert math.isnan(model.get_concentration("S"))
+    model.set_concentration("S", float("nan"))
+    _refused(model, lambda: model.set_concentration("S", 1.0))

@@ -2732,9 +2732,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
 
         .def(
             "set_concentration",
-            [](bngsim::NetworkModel &self, const std::string &name, double value) {
+            [](bngsim::NetworkModel &self, const std::string &name, double value,
+               bool rule_value) {
                 try {
-                    self.set_concentration(name, value);
+                    self.set_concentration(name, value, rule_value);
                 } catch (const bngsim::RuleDefinedSpeciesWriteError &e) {
                     // A refusal, not a lookup failure: the catch below reports
                     // every throw as "Species not found".
@@ -2743,9 +2744,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
                     throw py::key_error(std::string("Species not found: ") + name);
                 }
             },
-            py::arg("name"), py::arg("value"),
+            py::arg("name"), py::arg("value"), py::arg("rule_value") = false,
             "Set a single species concentration by name. Raises ValueError for a "
-            "value-changing write to a species an assignment rule defines.")
+            "value-changing write to a species an assignment rule defines, unless "
+            "`rule_value=True`: the write a run makes of the rule's own value.")
 
         .def("set_species_continuous", &bngsim::NetworkModel::set_species_continuous,
              py::arg("species_idx0"),

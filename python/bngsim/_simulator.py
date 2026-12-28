@@ -5455,7 +5455,9 @@ class Simulator:
         snapshot = self._capture_carryover_state(core)
         try:
             for name, value in writes:
-                core.set_concentration(name, value)
+                # The rule's own value: not the write of a new one that
+                # set_concentration refuses for these species.
+                core.set_concentration(name, value, rule_value=True)
         finally:
             self._restore_carryover_state(snapshot, core)
 
@@ -14540,7 +14542,9 @@ class Simulator:
         self._model._core.ssa_counts_stored = False
         for name, value in snapshot["species"].items():
             with contextlib.suppress(Exception):
-                self._model.set_concentration(name, value)
+                # The snapshot's value of a species an assignment rule defines
+                # is the rule's at the snapshot, not a new one to refuse.
+                self._model._write_concentration(name, value, rule_value=True)
         # Written through set_concentration, but a snapshot's state, which an
         # earlier run may have computed: no start the caller set (issue #2014).
         self._model._conc_set = None
