@@ -79,7 +79,9 @@ SEED = 1
 # 168 of 229 with the ten fixtures a second review of those refusals added:
 # three run, and seven are refused. 172 of 233 with the fixture for a bond moved
 # to a rule's first reactant and the three added with RuleMonkey 3.15.0, which run.
-FIXTURES_THAT_RUN = 172
+# 174 of 236 with the three added with RuleMonkey 3.15.1: rm_negative_base is
+# refused on NFsim, which reads its -2^k as -(2^k).
+FIXTURES_THAT_RUN = 174
 
 
 def _observables(result) -> np.ndarray:

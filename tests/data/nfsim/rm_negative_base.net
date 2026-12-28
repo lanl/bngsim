@@ -1,0 +1,34 @@
+# Created by BioNetGen 2.9.7
+begin parameters
+    1 k                     2  # Constant
+    2 _Aphi_1               0.5  # Constant
+    3 _AEact0_1             0  # Constant
+    4 __R1_local1           exp((-(_AEact0_1+(_Aphi_1*(4+((-1.5)^k))))))  # ConstantExpression
+    5 __R3_local1           (3+((((-2)^k)*0)/2))/50  # ConstantExpression
+    6 __R3_local2           (3+((((-2)^k)*1)/2))/50  # ConstantExpression
+    7 __reverse__R1_local1  exp((-(_AEact0_1+((1-_Aphi_1)*(-(4+((-1.5)^k)))))))  # ConstantExpression
+end parameters
+begin functions
+    1 makes() 20+((-2)^k)
+end functions
+begin species
+    1 A(b) 300
+    2 B(a) 300
+    3 C(s~0) 300
+    4 C(s~1) 300
+    5 A(b!1).B(a!1) 0
+    6 D() 0
+end species
+begin reactions
+    1 1,2 5 __R1_local1 #_R1
+    2 0 6 makes #_R2
+    3 3 0 __R3_local1 #_R3
+    4 4 0 __R3_local2 #_R3
+    5 5 1,2 __reverse__R1_local1 #_reverse__R1
+end reactions
+begin groups
+    1 AB                   5
+    2 C0                   3
+    3 C1                   4
+    4 Dtot                 6
+end groups

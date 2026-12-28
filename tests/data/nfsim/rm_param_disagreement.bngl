@@ -1,0 +1,43 @@
+# Parameters whose expression gives RuleMonkey another number than BNG2.pl
+# writes beside it in the XML.
+#
+#   p     BNG2.pl, a Perl program, counts a zero written `0.0` as true: it is 5,
+#         where RuleMonkey, and BNGsim in the .net, read 7.
+#   edge  third*3 is 1 in BNG2.pl, and 0.99999999 from the eight digits of
+#         `third` in the XML: 5, where RuleMonkey reads 7.
+#
+# RuleMonkey 3.15.0 and earlier left them at the number they were loaded with
+# when `c` or `e` changed. BNG2.pl gives p = c and edge = e.
+#
+# Regenerate (BioNetGen 2.9.7): BNG2.pl rm_param_disagreement.bngl
+begin model
+begin parameters
+  x 0.0
+  c 5
+  e 5
+  u 3
+  p if(x,c,7)
+  chain 2*p
+  third 1/3
+  edge if(third*3==1,e,7)
+  w 2*u
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 10
+  B() 5*w
+end seed species
+begin observables
+  Molecules Atot A()
+  Molecules Btot B()
+end observables
+begin reaction rules
+  0 -> A() chain
+  B() -> 0 0.1*w
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

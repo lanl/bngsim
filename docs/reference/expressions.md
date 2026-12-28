@@ -273,18 +273,20 @@ operators. In an expression with one of the four, they are refused with an error
 that shows both readings. Write the brackets you mean.
 
 BNG2.pl 2.9.3 writes `(-2)^k`, a negative number raised to a power, as `-2^k`,
-which BNGsim and `run_network` read as `-(2^k)`. BNGsim refuses such a power in a
-`.net` or an XML, and names the parameter or function that has it. Write the file
-again with BNG2.pl 2.9.5 or later. If something else wrote the file, put in the
-brackets you mean: `write_net` in an earlier BNGsim wrote `-(2^k)` as `-2^k`. An odd
+which `run_network` and NFsim read as `-(2^k)`. BNGsim refuses such a power in a
+`.net`, and in an XML with `method="nf"` or `NfsimSession`, and names the parameter
+or function that has it. Write the file again with BNG2.pl 2.9.5 or later. If
+something else wrote the `.net`, put in the brackets you mean: `write_net` in an
+earlier BNGsim wrote `-(2^k)` as `-2^k`. RuleMonkey reads the XML as BNG2.pl means
+it, so `method="rm"` and `RuleMonkeySession` run it. An odd
 whole number as the exponent is fine, since `(-2)^3` and `-(2^3)` are the same
 number, and so is `-2**k`, which only BNG2.pl writes and is always `(-2)^k`. So is
 a negative number straight after a `^`: BNG2.pl always writes brackets there, so
 `a^-2^k` is a chain like `a^b^c` and is read as `a^(-(2^k))`.
 
-A parameter in an XML starts at BNG2.pl's own number, so there the refusal waits
-until you change something the parameter reads. `NfsimSession.set_param` then refuses
-the change. `RuleMonkeySession.set_param` takes it, and reads `-2^k` as BNG2.pl does.
+A parameter in an XML starts at BNG2.pl's own number, so there NFsim's refusal waits
+until you change something the parameter reads: `NfsimSession.set_param` then refuses
+the change.
 
 A `.net` model that has a parameter, function or observable named `not`, and
 uses `!` or `~`, is refused by name. Rename the symbol.
@@ -303,12 +305,21 @@ session:
 
 - `NfsimSession` keeps the number until you set a parameter that the expression
   reads, directly or through others. Then it has BNGsim's.
-- `RuleMonkeySession` keeps the number for as long as BNGsim's value of the
-  expression stays the same. With `c 5`, BNG2.pl 2.9.5 writes 5 for
-  `(a>1) && c`. BNGsim's value is 1 whatever `c` is, so setting `c` to 4 leaves
-  the parameter at 5.
+- `RuleMonkeySession` refuses the change with a `ParameterError` that names the
+  parameter and both numbers, and sets nothing. With `c 5`, BNG2.pl 2.9.5 writes 5
+  for `(a>1) && c`, and RuleMonkey gets 1, so it cannot tell what setting `c` to 4
+  makes of the parameter. A `method="rm"` run after `model.set_param("c", 4)` is
+  refused in the same way, with a `SimulationError`. To say what the parameter is,
+  set it as well: `set_params({"c": 4, "p": 4})`.
 
 To avoid both, write `if(a>1, c, 0)`, which every version reads the same way.
+
+RuleMonkey also refuses such a change where the eight digits in the XML alter the
+answer: `third*3 == 1` is true of 1/3 and false of 0.33333333. And it refuses one in
+an XML whose `value=` you edited without the numbers that depend on it. It compares
+the two at the loaded values only, so a difference that does not show there gives no
+error: with `x 0.0` and `z 0`, `if(x && z, c, 7)` is 7 for both, and after `z` is set
+to 1 it is the value of `c` for BNG2.pl and still 7 for RuleMonkey.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML

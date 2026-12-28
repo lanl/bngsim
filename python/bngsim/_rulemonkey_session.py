@@ -132,20 +132,23 @@ _RULEMONKEY_PARAMETER_ERROR = re.compile(
 )
 
 
-#: The start of the message the core raises for a rate law with no usable value
-#: at the counts it is given, which names the rule first (refuse_rate and
-#: set_rule_propensity in third_party/rulemonkey/cpp/rulemonkey/engine.cpp).
-#: None of its refusals of an edit's arguments starts so.
-_RULEMONKEY_RATE_REFUSAL = "rule '"
+#: RuleMonkey's refusal, at load, of a function it cannot work out
+#: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp): one with a number such
+#: as ``1D3`` beside a negative number raised to a power, or with more than one
+#: ``tfun()``, since BNG2.pl writes only the first one's table into the XML.
+_RULEMONKEY_FUNCTION_ERROR = re.compile(
+    r"function '[^']*' (?:\(.*\) cannot be evaluated: |has \d+ tfun\(\) calls in one expression)",
+    re.DOTALL,
+)
 
 
 def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
     """``core_cls(xml_path)``, with RuleMonkey's refusal of a model it cannot
     run, such as a ``MatchOnce`` reactant a complex may hold twice, a
-    component with two bonds or a parameter it cannot evaluate, raised as the
-    :class:`ModelError` bngsim's own refusals are: a traceback-free error with
-    code ``model.error`` from the command line. Any other failure is raised as
-    it was."""
+    component with two bonds or a parameter or function it cannot evaluate,
+    raised as the :class:`ModelError` bngsim's own refusals are: a
+    traceback-free error with code ``model.error`` from the command line. Any
+    other failure is raised as it was."""
     try:
         return core_cls(xml_path)
     except RuntimeError as e:
@@ -158,7 +161,7 @@ def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
             raise ModelError(
                 f"RuleMonkey cannot read this BNG XML: {message.removeprefix('XML: ')}"
             ) from e
-        if _RULEMONKEY_PARAMETER_ERROR.match(message):
+        if _RULEMONKEY_PARAMETER_ERROR.match(message) or _RULEMONKEY_FUNCTION_ERROR.match(message):
             raise ModelError(f"RuleMonkey cannot read this BNG XML: {message}") from e
         raise
 
@@ -349,8 +352,10 @@ class RuleMonkeySession:
         ParameterError
             If the model has no parameter *name*, if *value* is NaN, or if it
             makes a parameter evaluate to NaN or reaches one RuleMonkey cannot
-            evaluate. The parameters are left as they were, and a live session
-            as it was.
+            evaluate, or one whose ``expr=`` does not give RuleMonkey the XML's
+            ``value=`` (BNG2.pl counts a zero written ``0.0`` as true, for
+            one). The parameters are left as they were, and a live session as
+            it was.
         SimulationError
             If the live session's state cannot be saved, which leaves the
             session as it was, or loaded back, which leaves it uninitialized
@@ -391,8 +396,10 @@ class RuleMonkeySession:
         ParameterError
             If the model has no parameter by one of the names, if a value is
             NaN, or if the values together make a parameter evaluate to NaN or
-            reach one RuleMonkey cannot evaluate. None is set, and a live
-            session is left as it was.
+            reach one RuleMonkey cannot evaluate, or cannot work out (see
+            :meth:`set_param`). A parameter set in the same call is what it is
+            set to, and is not refused. None is set, and a live session is left
+            as it was.
         SimulationError
             As for :meth:`set_param`.
         """
@@ -592,7 +599,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise self._advance_failed("simulation", e) from e
+            raise self._call_failed("simulation", e) from e
         drop_added_rows(core_result, len(explicit_times), lead, trail)
         result = Result(core_result)
         result._seed = self._seed
@@ -622,7 +629,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise self._advance_failed("step_to", e) from e
+            raise self._call_failed("step_to", e) from e
 
     def get_molecule_count(self, mol_type: str) -> int:
         """Get the current count of a molecule type."""
@@ -646,9 +653,9 @@ class RuleMonkeySession:
         try:
             self._core.add_molecules(mol_type, count)
         except RuntimeError as e:
-            raise self._edit_failed("add_molecules", e) from e
+            raise self._call_failed("add_molecules", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment and _edit_failed).
+        # (see _place_segment).
         self._start_unset = False
         if mol_type in self._fixed_types:
             self._hold_fixed_species()
@@ -721,9 +728,9 @@ class RuleMonkeySession:
         try:
             self._core.add_species(pattern, count)
         except RuntimeError as e:
-            raise self._edit_failed("add_species", e) from e
+            raise self._call_failed("add_species", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment and _edit_failed).
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -753,9 +760,9 @@ class RuleMonkeySession:
         try:
             self._core.remove_species(pattern, count)
         except RuntimeError as e:
-            raise self._edit_failed("remove_species", e) from e
+            raise self._call_failed("remove_species", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment and _edit_failed).
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -781,9 +788,9 @@ class RuleMonkeySession:
         try:
             self._core.set_species_count(pattern, count)
         except RuntimeError as e:
-            raise self._edit_failed("set_species_count", e) from e
+            raise self._call_failed("set_species_count", e) from e
         # After the call: one RuleMonkey refuses leaves an unset start as it was
-        # (see _place_segment and _edit_failed).
+        # (see _place_segment).
         self._start_unset = False
         if self._edits_a_fixed_type(pattern):
             self._hold_fixed_species()
@@ -1118,13 +1125,15 @@ class RuleMonkeySession:
         if hold:
             self._carry_across(lambda: None, hold)
 
-    def _advance_failed(self, what: str, e: RuntimeError) -> SimulationError:
-        """The error for a segment or step that the core raised in. RuleMonkey
-        ends its session when it refuses a rate partway through an advance (a
-        NaN, infinite or negative rate, issues #1788 and #1789), since the event
-        it stopped in is half applied. The session is then uninitialized here
-        too, and the error says so, where every later call would have failed
-        with RuleMonkey's bare "No active session"."""
+    def _call_failed(self, what: str, e: RuntimeError) -> SimulationError:
+        """The error for a segment, a step or an edit of the molecules that the
+        core raised in. RuleMonkey ends its session when it refuses a rate (a
+        NaN, infinite or negative one) partway through an advance (issues #1788
+        and #1789) or an edit, since what it stopped in is half applied. The
+        session is then uninitialized here too, and the error says so, where
+        every later call would have failed with RuleMonkey's bare "No active
+        session". An edit refused for its arguments (an unknown type, too few
+        copies) changes nothing, and the session goes on."""
         if self._core.has_session():
             return SimulationError(f"RuleMonkey {what} failed: {e}")
         self._initialized = False
@@ -1132,19 +1141,6 @@ class RuleMonkeySession:
             f"RuleMonkey {what} failed: {e}. The session is no longer initialized: "
             "call initialize() to start it again."
         )
-
-    def _edit_failed(self, what: str, e: RuntimeError) -> SimulationError:
-        """The error for an edit of the molecules that the core raised in. One it
-        refuses for its arguments (an unknown type, too few copies) changes
-        nothing, and the session goes on. One it refuses for a rate the edited
-        counts make negative or not finite is refused after the molecules have
-        moved, with some of the rates still the old ones, and the core keeps its
-        session: a caller who mended the parameter and called again would add the
-        molecules twice. So the session ends there, as it does where an advance
-        meets such a rate (:meth:`_advance_failed`)."""
-        if str(e).startswith(_RULEMONKEY_RATE_REFUSAL):
-            self._core.destroy_session()
-        return self._advance_failed(what, e)
 
     def _seed_afresh(self) -> None:
         """Release the seed amounts a change on the live session pinned (see

@@ -1027,8 +1027,8 @@ struct NfsimSimulator::Impl {
         // BNG2.pl's `**`, `!`, `~` and `~=`, which ExprTk does not have, in the
         // functions and the energy patterns.
         std::optional<TempXmlGuard> operators_guard;
-        if (auto respelled = bngsim::bng2::write_respelled_xml(xml_to_load.string(),
-                                                               /*reads_parameters=*/false)) {
+        if (auto respelled =
+                bngsim::bng2::write_respelled_xml(xml_to_load.string(), bng2::XmlReader::kNfsim)) {
             operators_guard.emplace(*respelled);
             xml_to_load = operators_guard->path();
         }

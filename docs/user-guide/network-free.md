@@ -103,6 +103,8 @@ the generated network with `method="ode"` or `method="ssa"`.
 | Compartments | runs, except the shapes listed below, which are refused when the simulator or session is built; a parameter write and a session species edit are refused | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
+| Two `tfun()` calls in one function | runs both on the first table, with no error: give each a function of its own | refused when the XML is read |
+| `-2^k` for `(-2)^k` in a function or an energy pattern, as BioNetGen 2.9.3 writes it | refused | runs, as BioNetGen means it |
 | `Arrhenius` (energy) rate law | runs, with limits (below) | runs, with limits (below) |
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
@@ -211,6 +213,13 @@ BNGL operators `**`, `!`, `~` and `~=`, which RuleMonkey reads as BNG2.pl does.
 A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
 `1D3*k`, is refused, naming that parameter, and nothing is set. Write `1e3*k`, or
 `1*k` to keep BNG2.pl's number: BNG2.pl reads `1D3` as 1.
+
+So is a change that reaches a derived parameter whose expression gives RuleMonkey
+another number than BNG2.pl wrote in the XML, since RuleMonkey cannot tell what the
+change makes of it. With `x 0.0` and `c 5`, BNG2.pl writes 5 for `if(x,c,7)`, because
+it counts `0.0` as true, and RuleMonkey gets 7. The error names the parameter and
+both numbers. Write the zero as `0`, or set that parameter in the same `set_params`
+call. See [where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state

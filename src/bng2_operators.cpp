@@ -602,9 +602,11 @@ std::string respell(const std::string &text, NotAs not_as, NegativeBase negative
 }
 
 std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
-                                                         bool reads_parameters) {
+                                                         XmlReader reader) {
     namespace fs = std::filesystem;
     namespace xml = bngsim::tfunpath::detail;
+    const NegativeBase negative_base =
+        reader == XmlReader::kRuleMonkey ? NegativeBase::kBng2 : NegativeBase::kRefuse;
     std::ifstream in(src_xml_path, std::ios::binary);
     if (!in) {
         return std::nullopt; // the engine says so
@@ -614,8 +616,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
     std::string out;
     std::size_t copied = 0;
     // Respells text[begin, end), the expression of `what`.
-    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what,
-                                NegativeBase negative_base) {
+    const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what) {
         const auto written = xml::xml_unescape(text.substr(begin, end - begin));
         if (!written) {
             return;
@@ -671,7 +672,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             const std::size_t end = text.find('<', i);
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
-                respell_at(i, end, "function '" + function + "'", NegativeBase::kRefuse);
+                respell_at(i, end, "function '" + function + "'");
             }
             continue;
         }
@@ -688,15 +689,14 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             function = id;
             continue;
         }
-        if (named == "Parameter" && !reads_parameters) {
+        if (named == "Parameter" && reader == XmlReader::kNfsim) {
             continue;
         }
         for (const auto &a : attrs) {
             if (a.name == wanted && a.quote != 0) {
-                const bool pattern = named == "EnergyPattern";
                 respell_at(a.begin, a.end,
-                           (pattern ? "energy pattern '" : "parameter '") + id + "'",
-                           pattern ? NegativeBase::kRefuse : NegativeBase::kBng2);
+                           (named == "EnergyPattern" ? "energy pattern '" : "parameter '") + id +
+                               "'");
             }
         }
     }
