@@ -4302,23 +4302,17 @@ struct Engine::Impl {
     for (auto& [name, slot] : eval_layout_index)
       expr_eval_.define_variable(name, &eval_vars_flat[slot]);
 
-    // Compile every global-function / rate-law expression.  A pure-TFUN
-    // function carries no wrapper expression → id -1, evaluated straight
-    // off the table.  A non-TFUN function whose expression fails to
-    // compile is a hard model error and propagates out of construction.
+    // Compile every global-function / rate-law expression.  A TFUN function
+    // with no expression has id -1 and is evaluated straight off the table.
+    // An expression that fails to compile is a hard model error and
+    // propagates out of construction, a TFUN function's included: up to
+    // 3.15.0 that one ran as the bare table value, without the rest of its
+    // expression and without an error (issue #263).
     gf_expr_id_.assign(model.functions.size(), -1);
     for (int i = 0; i < static_cast<int>(model.functions.size()); ++i) {
       auto& gf = model.functions[i];
-      if (gf.expression_text.empty())
-        continue;
-      std::string const src = strip_layout_call_args(gf.expression_text);
-      try {
-        gf_expr_id_[i] = expr_eval_.compile(src);
-      } catch (const std::exception&) {
-        if (!gf.is_tfun)
-          throw;
-        gf_expr_id_[i] = -1; // pure-TFUN: fall back to the raw table value
-      }
+      if (!gf.expression_text.empty())
+        gf_expr_id_[i] = expr_eval_.compile(strip_layout_call_args(gf.expression_text));
     }
 
     // Settle order (eval_settle_order_): a depth-first walk in declaration
@@ -4529,6 +4523,20 @@ struct Engine::Impl {
 
   // Set by a refusal below: the event it interrupts is half applied.
   bool refused = false;
+
+  // Makes `edit`, a change of the pool from outside the event loop together
+  // with the rescans that bring the rates up to date.  Anything thrown part-way
+  // leaves the molecules changed and some rules at their old rates, so the
+  // engine must not run again (issue #256).  An edit checks its arguments
+  // before it gets here: one refused for them has changed nothing.
+  template <typename F> void edit_pool(F edit) {
+    try {
+      edit();
+    } catch (...) {
+      refused = true;
+      throw;
+    }
+  }
 
   [[noreturn]] void refuse_rate(const Rule& rule, const std::string& what, double v) {
     refused = true;
@@ -14559,57 +14567,59 @@ void Engine::add_molecules(const std::string& type_name, int count) {
   int const ti = impl_->model.mol_type_index(type_name);
   if (ti < 0)
     throw std::runtime_error("Unknown molecule type '" + type_name + "'");
-  for (int i = 0; i < count; ++i)
-    impl_->pool.add_molecule(ti);
+  impl_->edit_pool([&] {
+    for (int i = 0; i < count; ++i)
+      impl_->pool.add_molecule(ti);
 
-  // Refresh the observables first, so the rules rescanned below see the
-  // post-add state.  Global rates read obs_values.  Local rates read the
-  // tracker's per-molecule table, where a molecule in a reused slot still has
-  // the deleted molecule's entry (issue #238), and the per-event updates
-  // apply their deltas to the same tables, so those need the new molecules
-  // too.
-  impl_->init_incremental_observables();
-  impl_->compute_observables(/*skip_tracked=*/impl_->use_incremental_obs);
+    // Refresh the observables first, so the rules rescanned below see the
+    // post-add state.  Global rates read obs_values.  Local rates read the
+    // tracker's per-molecule table, where a molecule in a reused slot still has
+    // the deleted molecule's entry (issue #238), and the per-event updates
+    // apply their deltas to the same tables, so those need the new molecules
+    // too.
+    impl_->init_incremental_observables();
+    impl_->compute_observables(/*skip_tracked=*/impl_->use_incremental_obs);
 
-  // Targeted rescan: only rules whose propensities can actually change.
-  //   1. type_to_rules[ti]:        rules whose seed reactant pattern walks
-  //                                a molecule of the just-added type.
-  //   2. dynamic_rate_rules:       rules with Function-type rates whose
-  //                                eval_vars (parameters / observables)
-  //                                may have shifted.
-  //   3. dynamic_synthesis_rules:  zero-reactant rules with dynamic rates;
-  //                                same rationale.
-  //   4. global_dep_local_rules:   rules with a local rate that also reads
-  //                                a global, which moves every instance's
-  //                                rate (issue #239).
-  // Other rules' a_total is unaffected by adding free, unbound molecules
-  // of type ti — their reactant patterns either don't reference ti, or
-  // reference it only as a non-seed bonded position (which a free ti
-  // molecule cannot satisfy without first being bonded by some other rule).
-  const auto& impl = *impl_;
-  std::vector<char> needed(impl.model.rules.size(), 0);
-  if (ti >= 0 && ti < static_cast<int>(impl.type_to_rules.size())) {
-    for (int const ri : impl.type_to_rules[ti])
+    // Targeted rescan: only rules whose propensities can actually change.
+    //   1. type_to_rules[ti]:        rules whose seed reactant pattern walks
+    //                                a molecule of the just-added type.
+    //   2. dynamic_rate_rules:       rules with Function-type rates whose
+    //                                eval_vars (parameters / observables)
+    //                                may have shifted.
+    //   3. dynamic_synthesis_rules:  zero-reactant rules with dynamic rates;
+    //                                same rationale.
+    //   4. global_dep_local_rules:   rules with a local rate that also reads
+    //                                a global, which moves every instance's
+    //                                rate (issue #239).
+    // Other rules' a_total is unaffected by adding free, unbound molecules
+    // of type ti — their reactant patterns either don't reference ti, or
+    // reference it only as a non-seed bonded position (which a free ti
+    // molecule cannot satisfy without first being bonded by some other rule).
+    const auto& impl = *impl_;
+    std::vector<char> needed(impl.model.rules.size(), 0);
+    if (ti >= 0 && ti < static_cast<int>(impl.type_to_rules.size())) {
+      for (int const ri : impl.type_to_rules[ti])
+        needed[ri] = 1;
+    }
+    for (int const ri : impl.dynamic_rate_rules)
       needed[ri] = 1;
-  }
-  for (int const ri : impl.dynamic_rate_rules)
-    needed[ri] = 1;
-  for (int const ri : impl.dynamic_synthesis_rules)
-    needed[ri] = 1;
-  for (auto& w : impl_->global_dep_local_rules) {
-    needed[w.rule_index] = 1;
-    w.primed = false;
-  }
-  for (int ri = 0; ri < static_cast<int>(impl.model.rules.size()); ++ri) {
-    if (needed[ri])
-      impl_->rescan_all_molecules_for_rule(ri);
-  }
+    for (int const ri : impl.dynamic_synthesis_rules)
+      needed[ri] = 1;
+    for (auto& w : impl_->global_dep_local_rules) {
+      needed[w.rule_index] = 1;
+      w.primed = false;
+    }
+    for (int ri = 0; ri < static_cast<int>(impl.model.rules.size()); ++ri) {
+      if (needed[ri])
+        impl_->rescan_all_molecules_for_rule(ri);
+    }
 
-  // Re-baseline total_propensity after the partial rescan so the running
-  // sum reflects the new per-rule propensities exactly (set_rule_propensity
-  // credited deltas already, but a fresh sum is cheap and avoids drift on
-  // long sequences of add_molecules calls).
-  impl_->recompute_total_propensity();
+    // Re-baseline total_propensity after the partial rescan so the running
+    // sum reflects the new per-rule propensities exactly (set_rule_propensity
+    // credited deltas already, but a fresh sum is cheap and avoids drift on
+    // long sequences of add_molecules calls).
+    impl_->recompute_total_propensity();
+  });
 }
 
 void Engine::save_state(const std::string& path) const { impl_->save_state_to(path); }
@@ -14761,9 +14771,11 @@ long Engine::get_species_count(const Pattern& pat) const {
 void Engine::add_species(const Pattern& pat, int count) {
   if (count <= 0)
     throw std::runtime_error("add_species: count must be positive");
-  for (int i = 0; i < count; ++i)
-    impl_->instantiate_pattern_complex(pat);
-  impl_->resync_all_after_structural_change();
+  impl_->edit_pool([&] {
+    for (int i = 0; i < count; ++i)
+      impl_->instantiate_pattern_complex(pat);
+    impl_->resync_all_after_structural_change();
+  });
 }
 
 void Engine::remove_species(const Pattern& pat, int count) {
@@ -14788,12 +14800,14 @@ void Engine::remove_species(const Pattern& pat, int count) {
   // Delete the first `count` matches.  molecules_in_complex returns a
   // reference into the live complex map, which delete_molecule mutates,
   // so snapshot the member list before deleting from it.
-  for (int i = 0; i < count; ++i) {
-    const std::vector<int> members = impl_->pool.molecules_in_complex(matching[i]);
-    for (int const mid : members)
-      impl_->pool.delete_molecule(mid);
-  }
-  impl_->resync_all_after_structural_change();
+  impl_->edit_pool([&] {
+    for (int i = 0; i < count; ++i) {
+      const std::vector<int> members = impl_->pool.molecules_in_complex(matching[i]);
+      for (int const mid : members)
+        impl_->pool.delete_molecule(mid);
+    }
+    impl_->resync_all_after_structural_change();
+  });
 }
 
 void Engine::set_species_count(const Pattern& pat, int count) {

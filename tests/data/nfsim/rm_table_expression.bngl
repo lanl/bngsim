@@ -1,0 +1,53 @@
+# Table functions with more than the table in their expression.
+#
+# A stays at 100, so each function is a constant, and B, C and D are made at a
+# constant rate:
+#
+#   one     5
+#   scaled  2*5+1 = 11             a table inside an expression
+#   g, h    5 and 0.1
+#   pair    100*(g()+h()) = 510    two tables, each in a function of its own
+#
+# BNG2.pl writes `pair` with both calls in one expression,
+#
+#   pair() = 100*(tfun([0,200],[2,8],A_n)+tfun([0,200],[0,0.2],A_n))
+#
+# as 100*(__TFUN_VAL__+__TFUN_VAL__), with the first table's data alone.
+# RuleMonkey 3.15.0 and earlier ran that, and any other expression around a table
+# that they could not compile, as the bare table value.
+#
+# Regenerate (BioNetGen 2.9.7): BNG2.pl rm_table_expression.bngl
+begin model
+begin parameters
+  k 2
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+  D()
+end molecule types
+begin seed species
+  A() 100
+end seed species
+begin observables
+  Molecules A_n A()
+  Molecules B_n B()
+  Molecules C_n C()
+  Molecules D_n D()
+end observables
+begin functions
+  one() = tfun([0,200],[2,8],A_n)
+  scaled() = k*tfun([0,200],[2,8],A_n)+1
+  g() = tfun([0,200],[2,8],A_n)
+  h() = tfun([0,200],[0,0.2],A_n)
+  pair() = 100*(g()+h())
+end functions
+begin reaction rules
+  0 -> B() one()
+  0 -> C() scaled()
+  0 -> D() pair()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

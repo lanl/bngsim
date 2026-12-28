@@ -422,11 +422,35 @@ std::runtime_error clock_read_error(const std::string& subject, const std::strin
   return std::runtime_error(msg);
 }
 
+// `text`, which the XML gives `subject`, with a negative number that it raises
+// to a power in parentheses.  BNG2 2.9.3 writes (-2)^k as `-2^k`, which the
+// evaluator reads as -(2^k) (issue #261).  Only a function's body and an energy
+// pattern's energy reach RuleMonkey as such a text: BNG2 makes parameters of
+// rate constants and seed amounts, whose `value` is a number.
+std::string with_negative_bases(const std::string& subject, const std::string& text) {
+  try {
+    return expr::respell_negative_bases(text);
+  } catch (const std::runtime_error& e) {
+    std::string msg = subject;
+    msg += " (";
+    msg += text;
+    msg += ") cannot be evaluated: ";
+    msg += e.what();
+    throw std::runtime_error(msg);
+  }
+}
+
 // Whether a parameter resolution pass left a value where it was.  NaN never
 // equals itself, so with `!=` a parameter that resolves to NaN (`sqrt(k)` at
 // k < 0) counted as moved on every pass: the fixed-point loops ran to their
 // cap and reported a dependency cycle that wasn't there (issue #146).
 bool same_parameter_value(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+
+// Whether `a` is within `tolerance` of `b`, relative to `b`.  Nothing is near
+// an infinity but itself, and nothing is near NaN.
+bool near_parameter_value(double a, double b, double tolerance) {
+  return a == b || (std::isfinite(b) && std::abs(a - b) <= tolerance * std::abs(b));
+}
 
 // The value of a `<Parameter value=>` that spells NaN or an infinity, or
 // nullopt.  BNG2.pl writes a parameter that evaluates to one as Perl prints
@@ -3044,9 +3068,8 @@ Model load_model(const std::string& xml_path,
         }
 
         // Capture the wrapper expression (may contain __TFUN__VAL__).
-        // Actual compilation happens at engine init (ExprTk); a pure-TFUN
-        // function whose expression won't compile falls back to the raw
-        // table value there.
+        // Actual compilation happens at engine init (ExprTk), which refuses
+        // an expression that won't compile, as for any function.
         auto* expr_node = find_child(fn, "Expression");
         if (expr_node && !expr_node->text.empty()) {
           gf.expression_text = trim(expr_node->text);
@@ -3056,18 +3079,29 @@ Model load_model(const std::string& xml_path,
           //   - BNG2 2.9.3 (uppercase TFUN()):   "__TFUN__VAL__" (13 chars)
           //   - BNG2 2.9.5, and the dev branch fix-tfun-has-tfuns-reset it
           //     came from (lowercase tfun()):    "__TFUN_VAL__"  (12 chars)
-          // Try the longer form first so we don't half-substitute it.
+          // Neither form contains the other.
+          std::string const slot = "__tfun_" + gf.name + "__";
+          int n_lookups = 0;
           for (const auto& [sentinel, slen] :
                std::initializer_list<std::pair<const char*, std::size_t>>{
                    {"__TFUN__VAL__", 13},
                    {"__TFUN_VAL__", 12},
                }) {
-            auto pos = et.find(sentinel);
-            if (pos != std::string::npos) {
-              et.replace(pos, slen, "__tfun_" + gf.name + "__");
-              break;
+            for (auto pos = et.find(sentinel); pos != std::string::npos;
+                 pos = et.find(sentinel, pos + slot.size())) {
+              et.replace(pos, slen, slot);
+              ++n_lookups;
             }
           }
+          // BNG2 writes the first table alone into the XML of a function
+          // that reads several, so two lookups may be of one table or of
+          // two, and the text is the same (issue #263).
+          if (n_lookups > 1)
+            throw std::runtime_error(
+                "function '" + gf.name + "' has " + std::to_string(n_lookups) +
+                " tfun() calls in one expression.  BNG2 writes only the first one's table into the "
+                "XML, so what the others read is not known.  Give each tfun() a function of its "
+                "own, and use those functions here");
         }
       } else {
         // Regular function — capture the expression source; the engine
@@ -3076,6 +3110,7 @@ Model load_model(const std::string& xml_path,
         if (expr_node && !expr_node->text.empty())
           gf.expression_text = trim(expr_node->text);
       }
+      gf.expression_text = with_negative_bases("function '" + gf.name + "'", gf.expression_text);
 
       // `reactant_N()` placeholder (see GlobalFunction::reactant_count_index).
       // Recognized by shape alone, since that is all BNG2 emits: the name
@@ -3129,10 +3164,11 @@ Model load_model(const std::string& xml_path,
         continue;
       auto ep_id = opt_attr(epn, "id");
       auto ep_expr = opt_attr(epn, "expression");
+      std::string const ep_energy =
+          "XML: " + xml_owner("energy pattern", ep_id, opt_attr(epn, "pattern")) + ": energy";
       if (reads_load_clock(ep_expr, model))
-        throw clock_read_error(
-            "XML: " + xml_owner("energy pattern", ep_id, opt_attr(epn, "pattern")) + ": energy",
-            ep_expr);
+        throw clock_read_error(ep_energy, ep_expr);
+      ep_expr = with_negative_bases(ep_energy, ep_expr);
       double const energy = resolve_cached(ep_expr, load_eval, load_eval_ids);
       // The graph lives under a <Pattern> child (BNG 2.9.3 and 2.9.5) or, in
       // older emit conventions, directly as <ListOfMolecules>/<ListOfBonds>.
@@ -5308,9 +5344,30 @@ struct RuleMonkeySimulator::Impl {
   std::unordered_map<std::string, double> symbolic_base_;
   bool symbolic_base_ready_ = false;
 
-  // Populate `symbolic_base_`.  MUST be called with model.parameters
-  // holding the un-overridden base values, which is exactly the state
-  // sync_parameters is in right after its reset-to-base loop.
+  // The parameters whose `<Parameter expr=>` does not give their own
+  // `value=` with no overrides in force, and what it gives instead.  The
+  // cascade cannot tell what an override makes of one, so it refuses an
+  // override that reaches one (issue #258).  Filled with `symbolic_base_`,
+  // by find_disagreements.
+  std::unordered_map<std::string, double> disagreements_;
+
+  // Set every parameter to its loaded value.  IN PLACE: `param_eval_` binds
+  // its variables by address into `model.parameters`, so the map's nodes must
+  // not be relocated, and a whole-map `model.parameters = base_parameters`
+  // could do exactly that.  The two maps carry the identical key set
+  // (parameters are never added or removed after load).
+  void reset_to_loaded_values() {
+    for (auto& [name, val] : model.parameters) {
+      auto bit = base_parameters.find(name);
+      if (bit != base_parameters.end())
+        val = bit->second;
+    }
+  }
+
+  // Populate `symbolic_base_` and `disagreements_`.  MUST be called with
+  // model.parameters holding the un-overridden base values, which is exactly
+  // the state sync_parameters is in right after it resets them, and leaves
+  // them so.
   void build_symbolic_baseline() {
     if (symbolic_base_ready_)
       return;
@@ -5324,6 +5381,60 @@ struct RuleMonkeySimulator::Impl {
         // then and refuses the override if it still has no value.
       }
     }
+    find_disagreements();
+  }
+
+  // Fill `disagreements_`.  An expression can miss its `value=` in two ways.
+  //
+  // BNG2.pl read it differently: 2.9.6 counts a zero written `0.0` as true,
+  // and 2.9.5 gives `x && y` the value of y.  BNG2 worked each value out from
+  // the full values of the others and wrote eight digits of it (%.8g).  Done
+  // the same way here, an expression read alike gives those eight digits: all
+  // 39,580 parameters in the 1,589 BNG2 models this was measured on do, to the
+  // 5e-8 that %.8g rounds by.  A parameter that does not counts as its loaded
+  // value for those that read it, so that they are not blamed too.
+  //
+  // Or it is read alike, and what the rounding did to the values it reads
+  // changes it: `third*3 == 1` is true of 1/3 and false of the 0.33333333 in
+  // the XML, which is what the cascade works from.  A difference between near
+  // numbers magnifies the rounding in the same way and is no fault: the most
+  // in those models is 2e-5.
+  //
+  // Both are judged at the loaded values.  A text the two read differently
+  // that agrees there by chance is not found.
+  void find_disagreements() {
+    constexpr double kWrittenDigits = 1e-7;
+    constexpr double kRoundedInputs = 1e-4;
+    // Each pass settles the parameters whose inputs the last one settled.
+    std::size_t const max_passes = model.parameter_names_ordered.size() + 1;
+    bool changed = true;
+    for (std::size_t pass = 0; changed && pass < max_passes; ++pass) {
+      changed = false;
+      for (const auto& name : model.parameter_names_ordered) {
+        if (symbolic_base_.count(name) == 0)
+          continue;
+        double const loaded = base_parameters.at(name);
+        double value = std::numeric_limits<double>::quiet_NaN();
+        try {
+          value = resolve_param_expr(model.parameter_expr_attrs.at(name));
+        } catch (const std::exception&) { // NOLINT(bugprone-empty-catch)
+          // No value, which is not the loaded one.
+        }
+        if (near_parameter_value(value, loaded, kWrittenDigits)) {
+          disagreements_.erase(name);
+        } else {
+          disagreements_[name] = value;
+          value = loaded;
+        }
+        double& current = model.parameters.at(name);
+        changed = changed || value != current;
+        current = value;
+      }
+    }
+    reset_to_loaded_values();
+    for (const auto& [name, value] : symbolic_base_)
+      if (!near_parameter_value(value, base_parameters.at(name), kRoundedInputs))
+        disagreements_.emplace(name, value);
   }
 
   // Rebuild model.parameters from base_parameters + param_overrides,
@@ -5335,17 +5446,7 @@ struct RuleMonkeySimulator::Impl {
   // get_parameter() returns a coherent view between runs without
   // requiring a full apply_overrides() rate-law / species walk.
   void sync_parameters() {
-    // Reset to base values IN PLACE.  `param_eval_` binds its variables
-    // by address into `model.parameters`, so the map's nodes must not be
-    // relocated — a whole-map `model.parameters = base_parameters` could
-    // do exactly that.  model.parameters and base_parameters carry the
-    // identical key set (parameters are never added/removed after load),
-    // so an in-place value overwrite is sufficient.
-    for (auto& [name, val] : model.parameters) {
-      auto bit = base_parameters.find(name);
-      if (bit != base_parameters.end())
-        val = bit->second;
-    }
+    reset_to_loaded_values();
     if (!param_overrides.empty()) {
       // Snapshot the expr-resolved baseline while the map still holds base
       // values (see build_symbolic_baseline).
@@ -5382,7 +5483,8 @@ struct RuleMonkeySimulator::Impl {
   // Throws where an override reaches a parameter whose expression has no
   // value: it does not compile, or a function it calls refuses its
   // arguments (mratio).  Such a parameter used to keep the value it was
-  // loaded with, without a word.
+  // loaded with, without a word.  So did one whose expression did not give
+  // its own `value` at load (`disagreements_`), and that is refused too.
   //
   // Iterate to fixed point so a chain `C = 2*B; B = 2*A; A = ...`
   // declared in NON-dependency order still settles after a
@@ -5401,7 +5503,7 @@ struct RuleMonkeySimulator::Impl {
     for (int pass = 0; pass < max_passes; ++pass) {
       bool changed = false;
       for (auto& name : model.parameter_names_ordered) {
-        if (param_overrides.count(name))
+        if (param_overrides.count(name) != 0 || disagreements_.count(name) != 0)
           continue;
         try {
           double resolved = 0.0;
@@ -5443,18 +5545,21 @@ struct RuleMonkeySimulator::Impl {
                    "Stale parameter values may be used.\n",
                    max_passes, model.parameter_names_ordered.size());
     }
-    refuse_unresolved_parameter(failures);
+    refuse_underivable_parameter(failures);
   }
 
-  // Refuse the overrides if one of them reaches a parameter in `failures`,
-  // naming the first in declaration order.  One that reads nothing that has
-  // moved keeps its loaded value, which is right: BNG2's `value="Inf"`,
-  // which ExprTk does not read, is one.
+  // Refuse the overrides if one of them reaches a parameter in `failures` or
+  // `disagreements_`, naming the first in declaration order.  One that reads
+  // nothing that has moved keeps its loaded value, which is right: BNG2's
+  // `value="Inf"`, which ExprTk does not read, is one.
   void
-  refuse_unresolved_parameter(const std::unordered_map<std::string, std::string>& failures) const {
+  refuse_underivable_parameter(const std::unordered_map<std::string, std::string>& failures) const {
     for (const auto& name : model.parameter_names_ordered) {
+      if (param_overrides.count(name) != 0)
+        continue;
       auto const fit = failures.find(name);
-      if (fit == failures.end())
+      auto const dit = disagreements_.find(name);
+      if (fit == failures.end() && dit == disagreements_.end())
         continue;
       auto const eit = model.parameter_expr_attrs.find(name);
       const std::string& source = eit != model.parameter_expr_attrs.end()
@@ -5466,8 +5571,19 @@ struct RuleMonkeySimulator::Impl {
       msg += name;
       msg += "' (";
       msg += source;
-      msg += ") depends on an overridden parameter and cannot be evaluated: ";
-      msg += fit->second;
+      msg += ") depends on an overridden parameter and cannot be ";
+      if (dit != disagreements_.end()) {
+        std::array<char, 32> given{};
+        std::snprintf(given.data(), given.size(), "%.8g", dit->second);
+        msg += "worked out: at the loaded parameters its expression gives ";
+        msg += given.data();
+        msg += " in RuleMonkey, and the XML has value=\"";
+        msg += model.parameter_value_attrs.at(name);
+        msg += "\" (override it as well to say what it is)";
+      } else {
+        msg += "evaluated: ";
+        msg += fit->second;
+      }
       throw std::runtime_error(msg);
     }
   }
@@ -5516,18 +5632,26 @@ struct RuleMonkeySimulator::Impl {
                              "name=> BNGL pattern or a <Species id=>)");
   }
 
-  // One segment of the session.  A run refused mid-event (a rate that
-  // evaluates negative or NaN, issue #147) leaves the engine's state half
-  // updated, so the session ends with it: the caller must initialize again.
-  // Any other exception (a cancellation, a refused TimeSpec) leaves it live.
-  Result run_session(const TimeSpec& ts, const CancelCallback& should_continue) {
+  // `call` on the active session, which ends if the engine stopped part-way
+  // through an event or an edit of the molecules (issues #147, #256): what is
+  // left is half applied.  Every call that changes the session comes through
+  // here.
+  template <typename F> auto on_session(F call) {
     try {
-      return session->run(ts, should_continue);
+      return call(*session);
     } catch (...) {
       if (session->refused())
         session.reset();
       throw;
     }
+  }
+
+  // One segment of the session.  A run refused mid-event (a rate that
+  // evaluates negative or NaN, issue #147) leaves the engine's state half
+  // updated, so the session ends with it: the caller must initialize again.
+  // Any other exception (a cancellation, a refused TimeSpec) leaves it live.
+  Result run_session(const TimeSpec& ts, const CancelCallback& should_continue) {
+    return on_session([&](Engine& engine) { return engine.run(ts, should_continue); });
   }
 
   // Full override application: parameter cascade + re-resolve every
@@ -6239,7 +6363,7 @@ int RuleMonkeySimulator::get_molecule_count(const std::string& type_name) const 
 void RuleMonkeySimulator::add_molecules(const std::string& type_name, int count) {
   if (!impl_->session)
     throw std::runtime_error("No active session");
-  impl_->session->add_molecules(type_name, count);
+  impl_->on_session([&](Engine& engine) { engine.add_molecules(type_name, count); });
 }
 
 std::vector<SpeciesRow> RuleMonkeySimulator::enumerate_species() const {
@@ -6292,7 +6416,7 @@ void RuleMonkeySimulator::add_species(const std::string& pattern, int count) {
     grown = admit_match_once_bonds(impl_->model, impl_->match_once_bonds,
                                    pattern_bond_edges(impl_->model, pat),
                                    "add_species('" + pattern + "')");
-  impl_->session->add_species(pat, count);
+  impl_->on_session([&](Engine& engine) { engine.add_species(pat, count); });
   if (grown)
     impl_->match_once_bonds = std::move(*grown);
 }
@@ -6301,7 +6425,7 @@ void RuleMonkeySimulator::remove_species(const std::string& pattern, int count) 
   if (!impl_->session)
     throw std::runtime_error("No active session");
   const Pattern pat = parse_species_pattern(pattern, impl_->model);
-  impl_->session->remove_species(pat, count);
+  impl_->on_session([&](Engine& engine) { engine.remove_species(pat, count); });
 }
 
 void RuleMonkeySimulator::set_species_count(const std::string& pattern, int count) {
@@ -6313,7 +6437,7 @@ void RuleMonkeySimulator::set_species_count(const std::string& pattern, int coun
     grown = admit_match_once_bonds(impl_->model, impl_->match_once_bonds,
                                    pattern_bond_edges(impl_->model, pat),
                                    "set_species_count('" + pattern + "')");
-  impl_->session->set_species_count(pat, count);
+  impl_->on_session([&](Engine& engine) { engine.set_species_count(pat, count); });
   if (grown)
     impl_->match_once_bonds = std::move(*grown);
 }

@@ -1,0 +1,55 @@
+# A negative number raised to a power where RuleMonkey reads the text and not
+# BNG2.pl's number for it: a function's body, global and local, and an energy
+# pattern's energy.
+#
+# BNG2.pl 2.9.3 writes (-2)^k as `-2^k` in the XML and the .net. 2.9.5 and later
+# keep the brackets. So the .xml here is 2.9.3's, whose text RuleMonkey 3.15.0
+# and earlier read as -(2^k), and the .net is 2.9.7's, which has one reading.
+# Every rate is positive on either reading, so nothing else refuses the wrong
+# one.
+#
+#   k                              2      4
+#   makes()   20+(-2)^k           24     36     (16 and 4 on the other reading)
+#   leaves(x) C(s~1)             .10    .34     (.02, and -.22)
+#   the energy of A.B           6.25 9.0625     (1.75 and -1.0625)
+#
+# Regenerate, each with BNGPATH set to its own version:
+#   BNG2.pl 2.9.3 rm_negative_base.bngl, for the .xml
+#   BNG2.pl 2.9.7 rm_negative_base.bngl, for the .net
+begin model
+begin parameters
+  k 2
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+  C(s~0~1)
+  D()
+end molecule types
+begin seed species
+  A(b) 300
+  B(a) 300
+  C(s~0) 300
+  C(s~1) 300
+end seed species
+begin observables
+  Molecules AB   A(b!1).B(a!1)
+  Molecules C0   C(s~0)
+  Molecules C1   C(s~1)
+  Molecules Dtot D()
+end observables
+begin functions
+  makes() 20+(-2)^k
+  leaves(x) (3+(-2)^k*C1(x)/2)/50
+end functions
+begin energy patterns
+  A(b!1).B(a!1) 4+(-1.5)^k
+end energy patterns
+begin reaction rules
+  A(b) + B(a) <-> A(b!1).B(a!1) Arrhenius(0.5,0)
+  0 -> D() makes()
+  %x:C() -> 0 leaves(x) DeleteMolecules
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

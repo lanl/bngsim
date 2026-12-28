@@ -180,9 +180,13 @@ constexpr const char *kLostBrackets =
 // text runs the thread's out.
 class Respeller {
   public:
-    Respeller(const std::string &text, NotAs not_as, NegativeBase negative_base)
-        : s_(text), not_as_(not_as), negative_base_(negative_base), opens_(text.size() + 1),
-          closes_(text.size() + 1) {}
+    // With `lost_only`, for a text with none of the four operators, a negative
+    // number raised to a power gets its brackets and every other part that has
+    // two readings is left to the engine, as in any such text.
+    Respeller(const std::string &text, NotAs not_as, NegativeBase negative_base,
+              bool lost_only = false)
+        : s_(text), not_as_(not_as), negative_base_(negative_base), lost_only_(lost_only),
+          opens_(text.size() + 1), closes_(text.size() + 1) {}
 
     std::string run() {
         frames_.emplace_back(/*call=*/false);
@@ -455,7 +459,7 @@ class Respeller {
             replacements_.push_back({at, i_, "!="});
         } else if (op == "||" || op == "or") {
             f.after_or = true;
-        } else if (f.after_or && (op == "&&" || op == "and")) {
+        } else if (f.after_or && !lost_only_ && (op == "&&" || op == "and")) {
             two_readings(s_.substr(f.begin, i_ - f.begin) + "...", "the '||' comes first",
                          "the '&&' does");
         }
@@ -518,6 +522,9 @@ class Respeller {
             group_from_the_left(chain, /*sign=*/true);
             return;
         }
+        if (lost_only_) {
+            return;
+        }
         // '(-a)^b' and '-(a^b)'; '(a^b)^c' and 'a^(b^c)'.
         const auto text = [&](std::size_t k) {
             return s_.substr(operands[k].first, operands[k].second - operands[k].first);
@@ -573,6 +580,7 @@ class Respeller {
     const std::string &s_;
     const NotAs not_as_;
     const NegativeBase negative_base_;
+    const bool lost_only_;
     std::size_t i_ = 0;
     std::vector<Frame> frames_;
     // What to write before the character at each index: what closes there comes
@@ -581,6 +589,37 @@ class Respeller {
     std::vector<std::string> closes_;
     std::vector<Replacement> replacements_;
 };
+
+// Refuses `text`, which has none of the four operators and raises the negative
+// `number` to a power with no brackets.
+[[noreturn]] void refuse_lone_negative_base(const std::string &text, const std::string &number) {
+    throw OperatorError(OperatorError::Kind::kTwoReadings,
+                        "'" + shown_as_utf8(text) + "' has two readings: to BNG2.pl its '-" +
+                            number + "^...' is (-" + number + ")^..., and to BNGsim -(" + number +
+                            "^...). " + kLostBrackets);
+}
+
+// `text`, which has none of the four operators, with the brackets BNG2.pl 2.9.3
+// leaves out of `(-2)^k`. RuleMonkey puts them in too, but not everywhere: it
+// passes over a sign apart from its number, and any text outside BNG2.pl's
+// grammar, and then runs `-(2^k)` with no error. So they are written here, and a
+// text they cannot be written in is refused.
+std::string with_lost_brackets(const std::string &text) {
+    const std::string number = lone_negative_base(text);
+    if (number.empty()) {
+        return text;
+    }
+    try {
+        std::string out = Respeller(text, NotAs::kEqualsZero, NegativeBase::kBng2,
+                                    /*lost_only=*/true)
+                              .run();
+        if (lone_negative_base(out).empty()) {
+            return out;
+        }
+    } catch (const OperatorError &) { // not in BNG2.pl's grammar
+    }
+    refuse_lone_negative_base(text, number);
+}
 
 } // namespace
 
@@ -593,18 +632,17 @@ std::string respell(const std::string &text, NotAs not_as, NegativeBase negative
     const std::string number =
         negative_base == NegativeBase::kRefuse ? lone_negative_base(text) : "";
     if (!number.empty()) {
-        throw OperatorError(OperatorError::Kind::kTwoReadings,
-                            "'" + shown_as_utf8(text) + "' has two readings: to BNG2.pl its '-" +
-                                number + "^...' is (-" + number + ")^..., and to BNGsim -(" +
-                                number + "^...). " + kLostBrackets);
+        refuse_lone_negative_base(text, number);
     }
     return text;
 }
 
 std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_xml_path,
-                                                         bool reads_parameters) {
+                                                         XmlReader reader) {
     namespace fs = std::filesystem;
     namespace xml = bngsim::tfunpath::detail;
+    const NegativeBase negative_base =
+        reader == XmlReader::kRuleMonkey ? NegativeBase::kBng2 : NegativeBase::kRefuse;
     std::ifstream in(src_xml_path, std::ios::binary);
     if (!in) {
         return std::nullopt; // the engine says so
@@ -615,14 +653,18 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
     std::size_t copied = 0;
     // Respells text[begin, end), the expression of `what`.
     const auto respell_at = [&](std::size_t begin, std::size_t end, const std::string &what,
-                                NegativeBase negative_base) {
+                                bool parameter = false) {
         const auto written = xml::xml_unescape(text.substr(begin, end - begin));
         if (!written) {
             return;
         }
         std::string spelled;
         try {
-            spelled = respell(*written, NotAs::kEqualsZero, negative_base);
+            // A parameter starts at BNG2.pl's own number, so one RuleMonkey cannot
+            // read stops nothing until a change reaches it.
+            spelled = reader == XmlReader::kRuleMonkey && !parameter && !has_operator(*written)
+                          ? with_lost_brackets(*written)
+                          : respell(*written, NotAs::kEqualsZero, negative_base);
         } catch (const OperatorError &e) {
             if (e.kind() == OperatorError::Kind::kNotRead) {
                 return; // the engine refuses it
@@ -671,7 +713,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             const std::size_t end = text.find('<', i);
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
-                respell_at(i, end, "function '" + function + "'", NegativeBase::kRefuse);
+                respell_at(i, end, "function '" + function + "'");
             }
             continue;
         }
@@ -688,15 +730,15 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             function = id;
             continue;
         }
-        if (named == "Parameter" && !reads_parameters) {
+        if (named == "Parameter" && reader == XmlReader::kNfsim) {
             continue;
         }
         for (const auto &a : attrs) {
             if (a.name == wanted && a.quote != 0) {
-                const bool pattern = named == "EnergyPattern";
                 respell_at(a.begin, a.end,
-                           (pattern ? "energy pattern '" : "parameter '") + id + "'",
-                           pattern ? NegativeBase::kRefuse : NegativeBase::kBng2);
+                           (named == "EnergyPattern" ? "energy pattern '" : "parameter '") + id +
+                               "'",
+                           /*parameter=*/named == "Parameter");
             }
         }
     }

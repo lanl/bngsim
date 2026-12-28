@@ -44,8 +44,10 @@ public:
 
   double current_time() const;
   // Whether a run stopped on a refused rate (one that evaluated negative,
-  // NaN or infinite; issue #147).  The event it stopped in is half applied,
-  // so the engine must not run again.
+  // NaN or infinite; issue #147), or an edit of the molecules (add_molecules
+  // and the pattern-keyed calls below) stopped after it had begun to change
+  // them (issue #256).  The event or the edit is half applied, so the engine
+  // must not run again.
   bool refused() const;
   std::vector<double> get_observable_values();
 

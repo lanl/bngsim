@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.1] — 2026-12-27
+
+### Fixed
+
+- **A negative number raised to a power is now read correctly in the
+  functions and energy patterns of XML from BNG2 2.9.3 (issue #261).** BNG2
+  2.9.3 leaves out the brackets and writes `(-2)^k` as `-2^k`, which
+  RuleMonkey's evaluator reads as `-(2^k)`. A function `10+(-2)^k` was 6 at
+  `k` = 2, for 14, and so was any rate that used it, with no error or
+  warning. An energy of `4+(-1.5)^k` was 1.75 for 6.25, which put 927 of
+  1000 molecules in a complex for 494. Both are now read as BNG2 means them,
+  as `set_param` has read the expression of a derived parameter since 3.15.0.
+  Rate constants and seed amounts were right, because BNG2 writes their
+  numbers. XML from BNG2 2.9.5 and later keeps the brackets and is not
+  affected. BNG2 2.9.3's own simulators make the same mistake, so a
+  comparison with them did not show it.
+
+- **`set_param` now refuses an override that reaches a parameter BNG2.pl and
+  RuleMonkey read differently (issue #258).** Such a parameter kept its
+  loaded value, with no error or warning. BNG2 2.9.6 counts a zero written
+  `0.0` as true, so with `x 0.0`, `c 5` and `p if(x,c,7)` it writes `p` as 5,
+  where RuleMonkey's evaluator gives 7. After `set_param("c", 4)` `p` was
+  still 5, for BNG2's 4. BNG2 2.9.5 and earlier do the same with
+  `(a>1)&&c`, which they give the value of `c`. The rounding of the numbers
+  in the XML can do it too: `third*3 == 1` holds for 1/3 and not for
+  0.33333333. `set_param`, `set_params`, `parameter_scan` and `bifurcate` now
+  throw if an override reaches a parameter whose expression did not give its
+  own `value=` at load. The error names the parameter and both numbers, and
+  the overrides stay as they were. Setting that parameter in the same
+  `set_params` call says what it is. No model in the test suite is refused
+  an override it took before, and every override still taken gives the same
+  parameters, bit for bit. A difference that does not show at the loaded
+  values is not found (`docs/model_semantics.md`, "Parameter overrides").
+
+- **A change to a paused session that makes a rate negative now ends the
+  session (issue #256).** `add_molecules`, `add_species`, `remove_species`
+  and `set_species_count` change the molecules and then work out the rates.
+  A rate that came out negative, NaN or infinite was refused, but the
+  molecules stayed changed, some rules kept their old rates, and the session
+  stayed open. A caller who caught the error and made another change that
+  mended the rate ran on with no warning. With 1000 `A(s~0)` added to 1000,
+  `A(s~0)` decaying at 1 was 1362 at t = 1 for 736; with 1000 taken from
+  2000 it was 187 for 368. Repeating the refused call made the change
+  twice. The session now ends at the refusal, as it does in `simulate` and
+  `step_to`: `has_session()` is false, and `initialize()` starts a new one.
+  To make two changes of which one alone gives such a rate, make the other
+  first. A call refused for its arguments still changes nothing.
+  `rm_driver` does not make these calls and was not affected.
+
+- **A table function whose expression cannot be read is now refused (issue
+  #263).** RuleMonkey dropped the whole expression and used the bare table
+  value, with no error or warning. Two `tfun()` calls in one function did
+  this, and so did an operator that only BNG2 has (`**`, `!`, `~`, `~=`)
+  beside a `tfun()`: with a table value of 0.1, `100*(tfun(…)+tfun(…))` was
+  0.1, for 20. Such an expression now stops the run with the error it gives
+  in any other function. A function with two `tfun()` calls is refused at
+  load, by name, because BNG2 writes only the first one's table into the XML.
+  Give each `tfun()` a function of its own and combine those. A function
+  with one `tfun()` call and an expression that RuleMonkey can read gives the
+  same results as before.
+
 ## [3.15.0] — 2026-12-26
 
 ### Added
@@ -5106,7 +5167,8 @@ The legacy implementation, RuleMonkey 2.0.25, was introduced in:
 > RG. *RuleMonkey: software for stochastic simulation of rule-based
 > models.* BMC Bioinformatics 11:404 (2010). PMID: 20673321.
 
-[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.15.0...HEAD
+[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.15.1...HEAD
+[3.15.1]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.15.1
 [3.15.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.15.0
 [3.14.3]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.3
 [3.14.2]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.2

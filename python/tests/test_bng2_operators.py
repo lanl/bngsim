@@ -521,7 +521,7 @@ def test_a_symbol_named_not_shadows_nothing(tmp_path, data, method):
     text = (data / "engine.xml").read_text()
     for written, edited in (
         ('<Parameter id="phi"', '<Parameter id="not" type="Constant" value="5" expr="5"/>\n'),
-        ('expr="10**k"', 'expr="100*!(k~=3)"'),
+        ('value="100" expr="10**k"', 'value="0" expr="100*!(k~=3)"'),
     ):
         assert written in text
         text = text.replace(written, edited + written if "<" in edited else edited)
@@ -559,8 +559,9 @@ def test_a_comparison_in_a_parameter_follows_set_param(tmp_path, data, method):
 def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
     """BNG2.pl 2.9.5 gives ``x && y`` the value of ``y``, 5 here, and bngsim
     gives it 1. A run starts from BNG2.pl's number, and setting a parameter that
-    ``p`` does not read keeps it, before and after ``initialize``. Setting ``c``
-    does not change bngsim's value of ``p``, and RuleMonkey goes by that."""
+    ``p`` does not read keeps it, before and after ``initialize``. A change that
+    does reach ``p`` gives it bngsim's value in an ``NfsimSession``, and is
+    refused by a ``RuleMonkeySession``, which leaves everything as it was."""
     text = (data / "engine.xml").read_text()
     more = (
         '<Parameter id="c" type="Constant" value="5" expr="5"/>\n'
@@ -570,16 +571,22 @@ def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
     first = '<Parameter id="_InitialConc1"'
     (tmp_path / "m.xml").write_text(text.replace(first, f"{more}\n      {first}"))
     shutil.copy(data / "ramp.tfun", tmp_path)
-    # `phi` is read by neither, `k` by `p` itself, and `c` by both through it.
-    after_c = {"nf": (1, 2), "rm": (5, 10)}[method]
-    for name, value, p, q in (("phi", 0.25, 5, 10), ("k", 0.5, 0, 0), ("c", 4.0, *after_c)):
+    # `phi` is read by neither, `k` and `c` by `p` itself, and by `q` through it.
+    for name, value, p, q in (("phi", 0.25, 5, 10), ("k", 0.5, 0, 0), ("c", 4.0, 1, 2)):
         for before in (True, False):
             with getattr(bngsim, SESSIONS[method])(tmp_path / "m.xml") as session:
-                if before:
-                    session.set_param(name, value)
-                session.initialize(seed=1)
                 if not before:
+                    session.initialize(seed=1)
+                if method == "rm" and name != "phi":
+                    loaded = session.get_parameter(name)
+                    with pytest.raises(bngsim.ParameterError, match="parameter 'p' .* worked out"):
+                        session.set_param(name, value)
+                    assert session.get_parameter(name) == loaded
+                    p, q = 5, 10
+                else:
                     session.set_param(name, value)
+                if before:
+                    session.initialize(seed=1)
                 assert (session.get_parameter("p"), session.get_parameter("q")) == (p, q)
 
 
@@ -630,7 +637,7 @@ def _edited_xml(data, tmp_path, written, edited):
     return tmp_path / "m.xml"
 
 
-@pytest.mark.parametrize("method", NETWORK_FREE)
+@NF
 @pytest.mark.parametrize(
     ("written", "edited", "named"),
     [
@@ -639,19 +646,50 @@ def _edited_xml(data, tmp_path, written, edited):
         ('expression="((-k)**2)/4"', 'expression="-2^k"', "energy pattern 'EP1'"),
     ],
 )
-def test_a_lost_bracket_in_the_xml_is_refused(tmp_path, data, method, written, edited, named):
-    """Both engines read it as ``-(2^k)``, and ran with no message."""
+def test_nfsim_refuses_a_lost_bracket_in_the_xml(tmp_path, data, written, edited, named):
+    """NFsim reads it as ``-(2^k)``, and ran with no message."""
     path = _edited_xml(data, tmp_path, written, edited)
     with (
         pytest.raises(bngsim.BngsimError, match="BNG2.pl 2.9.5 or later") as e,
-        getattr(bngsim, SESSIONS[method])(path) as session,
+        bngsim.NfsimSession(path) as session,
     ):
         session.initialize(seed=1)
     assert named in str(e.value)
     model = bngsim.Model.from_net(data / "engine.net")
     with pytest.raises(bngsim.BngsimError, match="BNG2.pl 2.9.5 or later") as e:
-        bngsim.Simulator(model, method=method, xml_path=path).run((0, 0.01), 2, seed=1)
+        bngsim.Simulator(model, method="nf", xml_path=path).run((0, 0.01), 2, seed=1)
     assert named in str(e.value)
+
+
+@RM
+@pytest.mark.parametrize(
+    ("written", "lost"),
+    [
+        ("0.5*(!(Free&gt;70))", "0.5*(-2^k)"),
+        ("0.5*(!(Free&gt;70))", "(-2^k)*(Free~=0)"),
+        ("0.5*(!(Free&gt;70))", "(-2^k)*(k**2)"),
+        ('expression="((-k)**2)/4"', 'expression="-2^k"'),
+        ('expression="((-k)**2)/4"', 'expression="(-2^k)*!(k~=2)"'),
+    ],
+)
+def test_rulemonkey_reads_a_lost_bracket_in_the_xml(tmp_path, data, written, lost):
+    """As ``(-2)^k``, as BNG2.pl means it, with and without one of the four
+    operators beside it. The run is that of the text with its brackets, firing for
+    firing."""
+    kept = lost.replace("-2^k", "(-2)^k")
+    ends = []
+    for text in (lost, kept):
+        path = _edited_xml(data, tmp_path, written, text)
+        with bngsim.RuleMonkeySession(path) as session:
+            session.initialize(seed=3)
+            ends.append(session.simulate(0, 5, 11))
+    for name in ("Free", "Bound", "On"):
+        np.testing.assert_array_equal(ends[0].observables[name], ends[1].observables[name])
+    np.testing.assert_array_equal(ends[0].expressions["off"], ends[1].expressions["off"])
+    if "expression=" not in lost:
+        # At k = 2, where the other reading is negative.
+        value = {"0.5*(-2^k)": 2, "(-2^k)*(Free~=0)": 4, "(-2^k)*(k**2)": 16}[lost]
+        np.testing.assert_array_equal(ends[0].expressions["off"], value)
 
 
 @pytest.mark.parametrize("method", NETWORK_FREE)

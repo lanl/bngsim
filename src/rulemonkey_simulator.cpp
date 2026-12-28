@@ -216,7 +216,7 @@ class RespelledXml {
     explicit RespelledXml(const std::string &xml_path) : to_load_(xml_path) {
         std::optional<std::filesystem::path> copy;
         try {
-            copy = bng2::write_respelled_xml(xml_path, /*reads_parameters=*/true);
+            copy = bng2::write_respelled_xml(xml_path, bng2::XmlReader::kRuleMonkey);
         } catch (const bng2::OperatorError &e) {
             // As RuleMonkey starts what it says of an XML it cannot read.
             throw std::runtime_error(std::string("XML: ") + e.what());

@@ -677,6 +677,21 @@ bool has_bng2_operator(const std::string& expr) {
   return false;
 }
 
+// Whether `expr` holds a `-`, a number right after it and a `^`: `-2^k`, or
+// the `k-2^n` that respell_bng2_operators tells from it.
+bool may_raise_negative_number(const std::string& expr) {
+  for (size_t i = expr.find('-'); i != std::string::npos; i = expr.find('-', i + 1)) {
+    if (i + 1 == expr.size() || !starts_number(expr, i + 1))
+      continue;
+    size_t end = skip_number(expr, i + 1);
+    while (end < expr.size() && is_space(expr[end]))
+      ++end;
+    if (end < expr.size() && expr[end] == '^')
+      return true;
+  }
+  return false;
+}
+
 } // namespace
 
 std::string respell_bng2_operators(const std::string& expr) {
@@ -691,6 +706,12 @@ std::string respell_bng2_operators(const std::string& expr) {
       throw;
     return expr;
   }
+}
+
+std::string respell_negative_bases(const std::string& expr) {
+  if (!may_raise_negative_number(expr) || has_bng2_operator(expr))
+    return expr;
+  return respell_bng2_operators(expr);
 }
 
 } // namespace rulemonkey::expr

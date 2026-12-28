@@ -121,6 +121,13 @@ BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such netwo
   the network, where only one name can index a table. Define a function for the
   expression, `shifted() = time + 1`, and index the table by it.
 
+BioNetGen 2.9.5 to 2.9.7 also write only the first table of an expression into the
+BNG XML that a network-free run reads. A function with two `tfun()` calls,
+`f() = 100*(tfun("a.tfun", time) + tfun("b.tfun", time))`, then holds nothing of
+`b.tfun`. `method="rm"` refuses it by name. NFsim reads `a.tfun` for both calls,
+with no error. So for a network-free run, give each table a function of its own and
+combine the functions, as above.
+
 ## Giving a table new data
 
 `add_table_function`, under the name of one of the model's tables, replaces that

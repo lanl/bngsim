@@ -241,14 +241,17 @@ Parameters and counts:
   seed amounts are kept too, until the next `initialize()`: a
   fixed (`$`) species stays at the count it has (issue #2193).
   Refused, with nothing set, if the value is NaN, makes a parameter NaN, or
-  reaches a derived parameter RuleMonkey cannot evaluate
+  reaches a derived parameter RuleMonkey cannot evaluate, or whose expression
+  does not give it the XML's own number
 - **`set_params(values)`** — Set several parameters from a mapping of names to
   values as one change, before or after initialization, in the same way. The
   parameters derived from them are checked once, on the result, so a valid
   point is not refused on the way there, as one `set_param` at a time can be
   where `d = sqrt(b - a)` and a moves before b (issue #1788). Refused, with
   nothing set, if a name is unknown, or the values make a parameter NaN or
-  reach one RuleMonkey cannot evaluate
+  reach one RuleMonkey cannot evaluate or work out. A parameter set in the same
+  call is what you set it to, and is not refused, though one worked out from it can
+  be: set that one as well
 - **`clear_param_overrides()`** — Clear parameter overrides, before or after
   initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides

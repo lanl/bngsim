@@ -1,0 +1,26 @@
+# Created by BioNetGen 2.9.7
+begin parameters
+    1 x              0.0  # Constant
+    2 c              5  # Constant
+    3 e              5  # Constant
+    4 u              3  # Constant
+    5 p              if(x,c,7)  # ConstantExpression
+    6 chain          2*p  # ConstantExpression
+    7 third          1/3  # Constant
+    8 edge           if(((third*3)==1),e,7)  # ConstantExpression
+    9 w              2*u  # ConstantExpression
+   10 _InitialConc1  5*w  # ConstantExpression
+   11 _rateLaw1      0.1*w  # ConstantExpression
+end parameters
+begin species
+    1 A() 10
+    2 B() _InitialConc1
+end species
+begin reactions
+    1 0 1 chain #_R1
+    2 2 0 _rateLaw1 #_R2
+end reactions
+begin groups
+    1 Atot                 1
+    2 Btot                 2
+end groups
