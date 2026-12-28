@@ -1143,7 +1143,12 @@ class HeldModel:
         the model's texts is shared."""
         new = copy.copy(self)
         new.model = self.model.clone()
-        new._live = self._live.clone()
+        live = self._live
+        if len(self.table) or live.n_events or live.n_table_functions:
+            new._live = live.clone()
+        else:
+            # The two hold one text, and no run asks about a switch.
+            new._live = new.model._core
         return new
 
     # ── b ──

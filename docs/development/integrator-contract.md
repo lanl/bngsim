@@ -10,9 +10,9 @@ against this record, and phase 3's children are filed once it merges. Its
 decisions were taken by the maintainer, each as proposed: D1 to D13 on
 2026-11-29, D8 after a count of the corpora, D15 and D16 on 2026-11-30, as
 #2046 built the cases for the last gaps, D14 on 2026-12-04, as #2071 built
-its cases, and D17 on 2026-12-21, as #2428 cleaned up the held engine. They are
-listed at the end with the options not taken. A guarantee that rests on one
-names it.
+its cases, D17 on 2026-12-21, as #2428 cleaned up the held engine, and D18 on
+2026-12-27, before #2489 gave it stop conditions. They are listed at the end
+with the options not taken. A guarantee that rests on one names it.
 
 This page states what the integrator owes. It does not describe what the engine
 does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
@@ -572,6 +572,8 @@ that far away too (#2428).
    being its sliding field `f_s` (G8).
 7. **Schedule again** every stop the batch moved (G2), and restart once, at this
    instant, each slide in its sliding mode.
+8. **Ask the stop conditions** of the state the batch leaves (D18). Where one
+   holds, the run ends at this instant, on a row that reports that state.
 
 Where the result depends on the order of two crossings at one instant, a column
 that moves one of them has no derivative there, and the run owes its refusal
@@ -1554,6 +1556,73 @@ instants (D2), and the engine checks whether a column can part them
 has a derivative there (D12).
 
 `test_held_event_trigger_instants.py` holds (a), on both engines.
+
+**D18. Where a run ends on a stop condition** (G3, G6, G7). A stop condition is
+an expression over the observables, the species and the time, as `X >= 10`. A
+callable, and a condition on a species whose column is set after the run (an
+assignment rule's target), are asked of the finished result; nothing here is
+about those.
+
+A condition is asked:
+- of a row at that instant, so of the state after everything the instant applies
+  (D1 (a));
+- at the run's first row, and at every row after it;
+- where a comparison (`<`, `<=`, `>`, `>=`), or a number, starts to hold between
+  two rows. The run finds the first instant at which it holds on the solver's own
+  steps, looking at each step's ends and middle. One that starts and stops
+  holding within a step, between those, can be missed.
+
+The run ends at the first instant at which a condition holds when asked, and its
+last row is at that instant. Where several hold there, the one added first names
+the stop. Asking changes nothing else: every row before the stop is, to the bit,
+the row of the same run with no stop condition, and a condition that is never met
+changes no row at all. The columns on the last row are those at that time, held
+fixed, as on any row: how the stop itself would move with a parameter is not in
+them.
+
+At the same instant as an event, a dose or a switch, the whole batch of G7 is
+applied first, cascades included, and the condition is asked once, of the state
+it leaves (G7, step 8). So:
+- an event that resets X when it reaches 10 leaves `X >= 10` false, and the run
+  goes on;
+- where one event lifts X over the threshold and another at the same instant sets
+  it back, the run goes on;
+- a switch does not move the state, so a condition that starts to hold at a
+  switch's instant ends the run there;
+- a condition that starts to hold within the root finder's tolerance of a batch's
+  instant starts to hold at that same instant (G7, step 1);
+- `t > 5` first holds at the next double after 5, as a trigger does (D17), so the
+  run ends at 5.000000000000001, after an event at 5. `t >= 5` ends it at 5;
+- where the batch is refused, the refusal is raised: there is no state to ask of.
+
+A batch can itself make a condition hold between two rows, as a dose at 2.5 lifts
+X over the threshold with rows at 2 and 3. Options:
+- (a) the run ends at the batch's instant, 2.5, on a row that holds the state
+  after it;
+- (b) the condition is asked again at the next row, as today's engine does. The
+  run ends at 3 where the condition still holds there, and does not end where it
+  no longer does.
+
+*Decided: (a).* The run then ends at the first instant the condition holds,
+whatever made it hold. Under (b) the stop moves with the rows asked for, and a
+dose that clears before the next row is never seen.
+
+The two engines then differ, with a row at every whole time:
+
+| the run | today's engine | the held engine |
+|---|---|---|
+| a dose at 2.5 lifts X over the threshold, and X stays there | ends at 3 | ends at 2.5 |
+| the same dose, cleared before 3 | does not end | ends at 2.5 |
+| `t >= 4.5`, with a switch on the time at 4.5 | ends at 5 | ends at 4.5 |
+| `X >= 4.5`, with a rate that switches at X = 4.5 | ends at 5 | ends where X is 4.5 |
+| `t > 5` | ends at 5.00000000000012 | ends at 5.000000000000001 |
+| an event resets X at 10, and the condition is `X >= 10` | does not end | does not end |
+
+On today's engine a `.net` model whose rate switches on its state runs to its
+end, and its result is cut afterwards. On the held engine it ends where the
+condition holds, like any other.
+
+`test_held_stop_conditions.py` holds (a), and this table on both engines.
 
 ## What no case checks yet
 

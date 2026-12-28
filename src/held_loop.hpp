@@ -36,9 +36,10 @@ struct Changes {
 
 class Loop {
   public:
-    Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out);
+    Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
+         Ends *ends = nullptr);
 
-    void run();
+    RunEnd run();
 
     // The same run one step at a time and with no rows, for an integrator that takes single steps:
     // begin() once, and then step(), which goes to the integrator's next step or to the next place
@@ -84,12 +85,16 @@ class Loop {
 
     // ── From one row to the next (src/held_engine.cpp) ──────────────────────
 
-    // To the row at `tout`: by scheduled stops alone, and by crossings, events and stops.
+    // To the row at `tout`: by scheduled stops alone, and by crossings, events and stops. Or to
+    // where the run ends on the way there (ended_at).
     void go_by_stops(double tout);
     void go_by_crossings(double tout);
     // Goes to the next place something may change, at most to `tout`, and applies what does.
-    // Whether the run is then done with everything up to the row at `tout`.
+    // Whether the run is then done with everything up to the row at `tout`, or has ended.
     bool go_on(double tout);
+    // Whether the run ends at `t`, before the row at `tout`: everything there is done. A row there
+    // is asked itself.
+    bool ends_at(double t, double tout);
     // Takes at the row at `tout`, where the run is, the crossing of an event's timer that the plan
     // has a little later, where the two are apart by the timer's rounding alone. In exact numbers
     // the timer is on its threshold there, and the row shows the event, as today's engine has it.
@@ -160,6 +165,8 @@ class Loop {
     const int nc;
     const bool has_roots;
     const bool has_events;
+    Ends *const ends;
+    std::optional<double> ended_at; // where the run ended short of a row
     StopSchedule sched;
     bool may_place_timers = false; // HeldRescheduleResult::may_place_timers of the last replan
     std::set<int> placed_since;    // the events place_timers() has served since

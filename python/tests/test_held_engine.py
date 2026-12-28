@@ -603,30 +603,6 @@ def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
     with pytest.raises(NotSupportedError) as e:
         bngsim.Simulator(model, switches="held", **kwargs)
     assert e.value.code == "held.not_supported"
-    with pytest.raises(NotSupportedError, match="steady_state=True"):
-        _held(model).run(t_span=(0, 1), n_points=2, steady_state=True)
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda s: s.add_stop_condition("t > 1"),
-        lambda s: s.run(t_span=(0, 1), n_points=2, steady_state=True),
-        lambda s: s.run_batch(params=[{"k1": 1.0}], t_span=(0, 1), steady_state=True),
-        lambda s: s.parameter_scan("k1", [1.0, 2.0], t_span=(0, 1), steady_state=True),
-    ],
-    ids=[
-        "add_stop_condition",
-        "run_to_steady_state",
-        "run_batch_to_steady_state",
-        "scan_to_steady_state",
-    ],
-)
-def test_a_call_the_engine_does_not_take_is_refused(tmp_path, call):
-    sim = _held(_load(tmp_path, _net("if(time()>c,k1,0)")))
-    with pytest.raises(NotSupportedError) as e:
-        call(sim)
-    assert e.value.code == "held.not_supported"
 
 
 def test_a_value_set_on_a_derived_parameter_reaches_the_held_run(tmp_path):

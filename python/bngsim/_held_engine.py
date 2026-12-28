@@ -42,7 +42,6 @@ import math
 import re
 import struct
 import time
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -50,13 +49,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from . import _bngsim_core as _core
-from . import _held_replan, _held_timers
+from . import _held_replan, _held_timers, _notices
 from ._exceptions import (
     BngsimError,
     NotSupportedError,
     SensitivityUnsupportedError,
     SimulationError,
     SimulationTimeout,
+    StopConditionMet,
 )
 from ._held_plan import (
     OF_A_MARCH,
@@ -128,6 +128,15 @@ _CARRIED_SHARED = (
     "_edits",
     "_sbml_record",
     "_ssa_issues",
+)
+#: What a Simulator makes of the held copy when it is built, and a clone of the copy has too.
+_MADE_ONCE = (
+    "_jac_attempted",
+    "_pole_guards_set",
+    "_codegen_so_path",
+    "_codegen_c_source",
+    "_codegen_attachment",
+    "_codegen_for_sens",
 )
 
 
@@ -204,15 +213,6 @@ def _require_ode(method: str, jacobian: str) -> None:
         )
 
 
-def _require_no_steady_state(opts) -> None:
-    """Refuse ``run(steady_state=True)``."""
-    if opts.steady_state:
-        raise _refuse(
-            "held.not_supported",
-            "switches='held' does not take steady_state=True yet. Leave switches out.",
-        )
-
-
 class RulesAlone:
     """In place of a :class:`HeldEngine` for a model with no species. Nothing is
     integrated: each output row is the model's rules read at the row's time, so
@@ -228,7 +228,7 @@ class RulesAlone:
     def sync_in(self) -> None:
         """The model given is the one that runs, so there is nothing to carry."""
 
-    sync_out = leave_the_functions = sync_in
+    sync_out = leave_the_functions = keep = sync_in
 
     def another(self) -> RulesAlone:
         """One for another thread to :meth:`bind`."""
@@ -249,7 +249,6 @@ class RulesAlone:
         """And none to put back."""
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
-        _require_no_steady_state(opts)
         return sim.run(times, opts)
 
     def steady_state_core(self, sim, opts):
@@ -274,17 +273,13 @@ class HeldEngine:
 
         _require_ode(method, jacobian)
         core = model._core
-        with warnings.catch_warnings():
-            # The table's own notes (an unread name, say) are today's engine's
-            # to give, and the run gives them.
-            warnings.simplefilter("ignore")
-            try:
-                held = held_model(model)
-            except HeldCopyError as e:
-                raise _refuse(
-                    "held.not_supported",
-                    f"switches='held' cannot make the held copy of this model: {e}",
-                ) from e
+        try:
+            held = held_model(model)
+        except HeldCopyError as e:
+            raise _refuse(
+                "held.not_supported",
+                f"switches='held' cannot make the held copy of this model: {e}",
+            ) from e
         table = held.table
         for s in table:
             self_desc = f"switch {s.id} ({s.construct} in {s.where} {s.owner!r})"
@@ -367,6 +362,35 @@ class HeldEngine:
         self._no_rows: list[np.ndarray] = []
         #: By where each leg ended, the last to end last.
         self._leg_ends: dict[tuple[float, bytes], _LegEnd] = {}
+
+    @classmethod
+    def of(cls, model: Model, method: str, *, jacobian: str = "auto") -> HeldEngine:
+        """The engine of a new Simulator of ``model``: from the one kept on the model, which its
+        clones have too (:meth:`keep`), or else made here."""
+        kept = model._held_kept
+        if kept is None or kept._table_data != model._tables_given:
+            return cls(model, method, jacobian=jacobian)
+        _require_ode(method, jacobian)
+        new = kept.another()
+        new.bind(model)
+        # Which derived parameters a set_param has pinned decides whether the kept code will do.
+        new.sync_in()
+        return new
+
+    def keep(self) -> None:
+        """Keep an engine as this one is now, with the Jacobian and the compiled code that its
+        Simulator has put on the held copy, for the Simulators to come of the model given and of
+        its clones (:meth:`of`). No run uses the one kept, which holds no model given."""
+        kept = self.source._held_kept
+        if (
+            kept is not None
+            and kept._table_data == self._table_data
+            and all(getattr(kept.model, n) == getattr(self.model, n) for n in _MADE_ONCE)
+        ):
+            return
+        kept = self.another()
+        kept.source = kept.held.source = None  # type: ignore[assignment]
+        self.source._held_kept = kept
 
     def another(self) -> HeldEngine:
         """An engine of the same model with a held copy of its own, for another thread to
@@ -1133,7 +1157,10 @@ class HeldEngine:
         ``sim.run``. A sensitivity run names its parameter columns in
         ``columns`` and the species of its initial-value columns in ``ic``,
         in the run's order."""
-        _require_no_steady_state(opts)
+        if opts.steady_state and self.source._core.state_reads_clock:
+            # No row of such a run shows a rest, as in CvodeSimulator::run. The held copy reads
+            # the clock through its slots, and does not say so.
+            opts.steady_state = False
         columns, ic = list(columns), list(ic)
         if (columns or ic) and self.held.table.atan2_cut is not None:
             raise SensitivityUnsupportedError(
@@ -1162,8 +1189,9 @@ class HeldEngine:
 
         state = self.model._core.get_state()
         # The plan, and a replan in the run, work out what a row on a crossing
-        # reads only at the run's rows.
-        self._rows = _Rows(times)
+        # reads only at the run's rows. Its last row is wherever a stop
+        # condition ends it, so with one that is every crossing.
+        self._rows = None if opts.has_stop_check else _Rows(times)
         try:
             plan = self.plan(
                 float(times.t_start),
@@ -1620,6 +1648,7 @@ def of_the_copy(method: Any, *, carry: bool = True) -> Any:
         with on_the_copy(self, carry=carry):
             return method(self, *args, **kwargs)
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)  # type: ignore[attr-defined]
     return wrapper
 
 
@@ -1633,11 +1662,18 @@ def synced(run):
         with on_the_copy(self):
             try:
                 result = run(self, *args, **kwargs)
-            finally:
+            except StopConditionMet:
                 self._held.sync_out()
+                self._held.leave_the_functions()
+                raise
+            except BaseException:
+                self._held.sync_out()
+                raise
+            self._held.sync_out()
             self._held.leave_the_functions()
         return result
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)
     return wrapper
 
 
@@ -1650,4 +1686,5 @@ def on_runners(call):
         up_to_date(self)
         return call(self, *args, **kwargs)
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)
     return wrapper

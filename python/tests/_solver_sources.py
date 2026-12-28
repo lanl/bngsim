@@ -28,6 +28,8 @@ SOLVER_SOURCES: tuple[str, ...] = (
     "src/held_columns_host.hpp",
     "src/held_host.hpp",
     "src/held_roots.cpp",
+    "src/held_ends.hpp",
+    "src/held_ends.cpp",
     "src/held_run_parts.hpp",
     "src/held_run.cpp",
     "src/held_march.hpp",

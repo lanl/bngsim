@@ -1300,14 +1300,11 @@ class Simulator:
         rates) and on the state, and events, in plain runs and with
         forward-sensitivity columns, which jump at each instant by how its
         time moves with each parameter and with the state the run starts
-        from. Every other call of the Simulator runs on it too, but a stop
-        condition (:meth:`add_stop_condition`) and ``steady_state=True`` in
-        :meth:`run`, :meth:`run_batch` and :meth:`parameter_scan`: those, and
-        a model it does not take yet, are refused by name, a
-        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and never
-        run on today's engine instead. The Simulator runs a held copy of
-        ``model``: what is set on ``model`` is carried into the copy at each
-        :meth:`run`, and ``model`` is left where the run ended.
+        from. Every other call of the Simulator runs on it too. A model it does
+        not take is refused by name, a :class:`bngsim.NotSupportedError` with a
+        ``held.*`` code, and never run on today's engine instead. The Simulator
+        runs a held copy of ``model``: what is set on ``model`` is carried into
+        the copy at each :meth:`run`, and ``model`` is left where the run ended.
         ``docs/development/held-engine.md`` says what it owes.
 
     Examples
@@ -1931,7 +1928,7 @@ class Simulator:
                 "Simulator(net_path=...) is deprecated and ignored: every backend, "
                 "jacobian='jax' included, reads the model it is given.",
                 DeprecationWarning,
-                stacklevel=3,
+                stacklevel=_stacklevel_outside_bngsim(),
             )
 
         # ── Lazy analytical Functional Jacobian + large-model auto-codegen ────
@@ -13848,6 +13845,14 @@ class Simulator:
         model is left there, and the result is cut at the first sample a
         condition holds at.
 
+        With ``switches="held"`` an expression condition is also asked at the
+        time of each event, dose and switch between two samples, once
+        everything there has happened: a dose at 2.5 that makes it hold ends
+        the run at 2.5, where the default engine ends it at the next sample,
+        and only if it holds there. A model whose rate law switches on its
+        state, and one that starts far from zero, ends where the condition
+        holds, like any other (issue #2489).
+
         A result that meets a condition is cut at the first sample any
         condition holds at; where several hold there, the one added first
         names it, so a condition added later that holds earlier ends the
@@ -15100,10 +15105,11 @@ class HeldSimulator(Simulator):
         _, dispatch = normalize_method(method)
         # A model with no species has nothing to integrate, and so nothing to hold.
         rules_alone = model._core.n_species == 0
-        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine
+        engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine.of
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         self._built_with = kwargs
         super().__init__(self._held.model, method, switches=switches, **kwargs)
+        self._held.keep()
         # Between runs, the model given: what sets, reads or saves where the
         # simulation stands acts on it, and each run carries it into the copy.
         self._model = model
@@ -15271,23 +15277,8 @@ class HeldSimulator(Simulator):
         return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
 
-def _not_on_the_held_engine(name: str):
-    def refuse(self, *args: Any, **kwargs: Any) -> NoReturn:
-        raise NotSupportedError(
-            f"Simulator.{name}() does not run on the held engine yet (switches='held'). "
-            f"Call run(), or build the Simulator without switches='held'.",
-            code="held.not_supported",
-            details={"call": name},
-        )
-
-    refuse.__name__ = refuse.__qualname__ = name
-    refuse.__doc__ = f"Refused on the held engine: see :meth:`Simulator.{name}`."
-    return refuse
-
-
 # A caller builds a Simulator, so an error about one says 'Simulator'.
 HeldSimulator.__name__ = "Simulator"
-HeldSimulator.add_stop_condition = _not_on_the_held_engine("add_stop_condition")  # type: ignore[method-assign]
 # What these report was read or made on the held copy: its compiled code, its Jacobian.
 for _name in (
     "jacobian_strategy",

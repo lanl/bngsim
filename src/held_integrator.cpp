@@ -25,7 +25,8 @@ CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldS
     : impl_(impl), solver_(solver), budget_(budget), n_(impl.model.n_species()), t_end_(t_end),
       roots_(roots), branches_(branches), columns_(std::move(columns)),
       start_(restart_limit_, solver.data, n_, columns_ ? columns_->count() : 0), t_now_(t0),
-      t_restart_(t0), t_scanned_(t0), t_internal_(t0), x_internal_(state(), state() + n_) {
+      t_restart_(t0), t_scanned_(t0), t_internal_(t0), x_internal_(state(), state() + n_),
+      t_watched_(t0), t_returned_(t0) {
     if (roots_ != nullptr && roots_->n_cvode_roots > 0) {
         screen_.emplace(impl_, solver_, *roots_, columns_ ? &columns_->sens() : nullptr, t0, t_end);
         screen_->start_at(t0, state());
@@ -170,6 +171,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::begin_at(double t) {
     std::copy(state(), state() + n_, x_internal_.begin());
     t_internal_ = t;
     t_scanned_ = t;
+    t_watched_ = t;
+    t_returned_ = t;
     mid_step_ = false;
     if (columns_)
         columns_->unread();
@@ -222,15 +225,37 @@ double CvodeSimulator::Impl::CvodesIntegrator::columns_stop() const {
 }
 
 void CvodeSimulator::Impl::CvodesIntegrator::finish() {
-    if (!columns_ || !columns_->frames().any())
+    if (!columns_)
         return;
     sensitivities();
     columns_->leave_frames();
 }
 
+bool CvodeSimulator::Impl::CvodesIntegrator::columns_at_rest(double tol) {
+    if (!columns_)
+        return true;
+    if (!stepped_)
+        return false;
+    const int nc = columns_->count();
+    const NVectorArrayGuard rates(N_VCloneVectorArray(nc, solver_.y), nc);
+    if (!rates || CVodeGetSensDky(solver_.mem, t_now_, 1, rates.arr) != CV_SUCCESS)
+        return false;
+    for (int c = 0; c < nc; ++c) {
+        const double *rate = N_VGetArrayPointer(rates.arr[c]);
+        double sum_sq = 0.0;
+        for (int i = 0; i < n_; ++i)
+            sum_sq += rate[i] * rate[i];
+        if (!(std::sqrt(sum_sq) / static_cast<double>(n_) < tol))
+            return false;
+    }
+    return true;
+}
+
 // ─── Advancing ──────────────────────────────────────────────────────────────
 
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, double stop) {
+    next_row_ = tout;
+    next_instant_ = stop;
     if (single_steps_)
         return step_toward(tout, std::min(tout, stop));
     return columns_ ? advance_with_columns(tout, stop) : step_toward(tout, stop);
@@ -244,7 +269,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance_with_columns(doubl
     while (columns_stop() > t_now_ && columns_stop() <= target) {
         const double at = columns_stop();
         AdvanceResult result = step_toward(at, at);
-        if (result.outcome == AdvanceOutcome::Root)
+        if (result.outcome != AdvanceOutcome::Reached)
             return result;
         take_columns_stop(at);
     }
@@ -260,7 +285,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance_with_columns(doubl
             // could not be set on a later call.
             const double at = columns_stop();
             AdvanceResult result = step_toward(tout, at > t_now_ && at < stop ? at : stop);
-            if (result.outcome == AdvanceOutcome::Root)
+            if (result.outcome != AdvanceOutcome::Reached)
                 return result;
         }
     }
@@ -383,6 +408,131 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, doubl
     return AdvanceResult{};
 }
 
+// ─── With a watch ───────────────────────────────────────────────────────────
+
+void CvodeSimulator::Impl::CvodesIntegrator::watch(
+    std::function<bool(double, const double *)> starts) {
+    watch_ = std::move(starts);
+    watched_state_ = NVectorGuard(N_VClone(solver_.y));
+    if (!watched_state_)
+        throw std::runtime_error("Failed to allocate the state a stop condition is asked at");
+}
+
+const double *CvodeSimulator::Impl::CvodesIntegrator::state_on_step(double t) {
+    if (!(t < t_internal_) ||
+        CVodeGetDky(solver_.mem, static_cast<sunrealtype>(t), 0, watched_state_) != CV_SUCCESS)
+        return x_internal_.data();
+    return N_VGetArrayPointer(watched_state_);
+}
+
+bool CvodeSimulator::Impl::CvodesIntegrator::stops_by(double to, double instant) {
+    if (!watch_ || !(to > t_watched_))
+        return false;
+    double before = std::exchange(t_watched_, to);
+    sunrealtype tn = 0.0;
+    sunrealtype h = 0.0;
+    CVodeGetCurrentTime(solver_.mem, &tn);
+    CVodeGetLastStep(solver_.mem, &h);
+    const auto holds = [&](double t) { return watch_(t, state_on_step(t)); };
+    const double middle = static_cast<double>(tn) - 0.5 * static_cast<double>(h);
+    double t = to;
+    if (middle > before && middle < to) {
+        if (holds(middle))
+            t = middle;
+        else
+            before = middle;
+    }
+    if (t == to && !holds(to))
+        return false;
+    for (double half = before + 0.5 * (t - before); half > before && half < t;
+         half = before + 0.5 * (t - before))
+        (holds(half) ? t : before) = half;
+    // One this close before an instant is at that instant, which goes first (contract D18), and
+    // a row is asked itself.
+    const double tol = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+                       (std::fabs(static_cast<double>(tn)) + std::fabs(static_cast<double>(h)));
+    if (t >= next_row_ || t >= instant - tol)
+        return false;
+    const double *x = state_on_step(t);
+    std::copy(x, x + n_, state());
+    t_now_ = t;
+    if (columns_)
+        columns_->unread();
+    return true;
+}
+
+void CvodeSimulator::Impl::CvodesIntegrator::count_a_step(bool moved, double end,
+                                                          int &standing_still) {
+    if (moved) {
+        standing_still = 0;
+        return;
+    }
+    start_.refuse_if_unresolved();
+    if (++standing_still >= solver_.max_steps)
+        throw SolverFailure("CVODE stalled at t = " + std::to_string(end) +
+                                ": step size collapsed below double precision (t + h == t) for " +
+                                std::to_string(standing_still) + " consecutive steps.",
+                            "stalled");
+}
+
+void CvodeSimulator::Impl::CvodesIntegrator::take_watched_step(double target, int &standing_still) {
+    void *mem = solver_.mem;
+    refuse_a_restart_too_far(mem, impl_.model, solver_.y, target, solver_.rtol, solver_.atol,
+                             solver_.atol_v);
+    sunrealtype t_ret = 0.0;
+    const int flag = CVode(mem, target, solver_.y, &t_ret, CV_ONE_STEP);
+    if (flag >= 0)
+        refuse_a_clock_past_the_doubles(mem); // issue #1838
+    if (flag < 0)
+        fail(flag, target);
+    const double end = static_cast<double>(t_ret);
+    count_a_step(end > t_internal_, end, standing_still);
+    stepped_ = true;
+    t_internal_ = end;
+    std::copy(state(), state() + n_, x_internal_.begin());
+}
+
+// CV_NORMAL steps until it has passed the target it is given, and CV_ONE_STEP, given the same
+// target, takes the same steps. A run with columns climbs the rungs of their error floor's ladder
+// at the steps that step_to() climbs them at, those it takes one at a time.
+AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_watched(double tout, double stop) {
+    const double target = std::min(tout, stop);
+    if (t_now_ >= target)
+        return AdvanceResult{};
+    set_stop(stop);
+    bool climbing = columns_ && columns_->ladder_open(t_now_);
+    double at = t_now_;
+    int standing_still = 0;
+    while (true) {
+        check_budget();
+        if (columns_)
+            columns_->skip_rungs_to(at);
+        climbing = climbing && columns_->rung_before(target);
+        if (!(at < t_internal_) || (climbing && t_returned_ == t_internal_)) {
+            if (stops_by(t_internal_))
+                return stopped();
+            take_watched_step(target, standing_still);
+        }
+        if (climbing) {
+            std::copy(x_internal_.begin(), x_internal_.end(), state());
+            columns_->took_single_step(at, t_internal_);
+        }
+        if (t_internal_ >= target)
+            break;
+        at = t_internal_;
+    }
+    sunrealtype h = 0.0;
+    CVodeGetLastStep(solver_.mem, &h);
+    const double roundoff = 100.0 * std::numeric_limits<double>::epsilon() *
+                            (std::fabs(t_internal_) + std::fabs(static_cast<double>(h)));
+    t_returned_ = climbing || t_internal_ - target <= roundoff ? t_internal_ : target;
+    if (columns_ && target < t_internal_)
+        refuse_an_output_outside_the_step(target);
+    // CVODES takes a time this close before the stop it stands on for the stop, and gives the
+    // state there.
+    return row_at(target, t_internal_ == stop && stop - target <= roundoff ? stop : target);
+}
+
 // ─── With roots ─────────────────────────────────────────────────────────────
 
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout, double stop) {
@@ -426,6 +576,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
     // CVODES is given the next stop, or the end of the run, as its target, never an output
     // row on the way: the first step it picks must not depend on the rows (contract G6).
     const double horizon = std::max(target, std::isfinite(stop) ? stop : t_end_);
+    if (stops_by(t_internal_))
+        return stopped();
     if (mid_step_) {
         if (reached_where_it_stands(target, horizon))
             return AdvanceResult{};
@@ -445,12 +597,16 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
             screened_to_the_end();
             if (step.end >= target)
                 return row_at(target);
+            if (stops_by(step.end))
+                return stopped();
             if (reached_where_it_stands(target, horizon))
                 return AdvanceResult{};
             go_on_from_the_end_of_the_step();
             set_stop(stop);
         } else if (step.end >= target || step.at_stop) {
             return row_at(target);
+        } else if (stops_by(step.end)) {
+            return stopped();
         } else if (single_steps_) {
             t_now_ = step.end;
             return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
@@ -490,18 +646,10 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon,
     step.t_root = static_cast<double>(t_ret);
     step.at_stop = flag == CV_TSTOP_RETURN;
 
-    if (step.at_root || step.at_stop || step.end > t_internal_) {
-        standing_still = 0;
+    const bool moved = step.at_root || step.at_stop || step.end > t_internal_;
+    if (moved)
         start_.stepped(state());
-    } else {
-        start_.refuse_if_unresolved();
-        if (++standing_still >= solver_.max_steps)
-            throw SolverFailure("CVODE stalled at t = " + std::to_string(step.end) +
-                                    ": step size collapsed below double precision (t + h == t) "
-                                    "for " +
-                                    std::to_string(standing_still) + " consecutive steps.",
-                                "stalled");
-    }
+    count_a_step(moved, step.end, standing_still);
 
     t_internal_ = step.end;
     mid_step_ = step.at_root;
@@ -592,6 +740,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::deliver(Root root, double 
 }
 
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::stand_on(Root root) {
+    if (stops_by(root.t, root.t))
+        return stopped();
     std::copy(root.x.begin(), root.x.end(), state());
     if (columns_)
         columns_->take(root.t, std::move(root.s));
@@ -603,8 +753,14 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::stand_on(Root root) {
 
 // The run stands at `target`, at the end of CVODES' last step or before it.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::row_at(double target) {
-    if (!(target < t_internal_) ||
-        CVodeGetDky(solver_.mem, static_cast<sunrealtype>(target), 0, solver_.y) != CV_SUCCESS)
+    return row_at(target, target);
+}
+
+AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::row_at(double target, double read_at) {
+    if (stops_by(target))
+        return stopped();
+    if (!(read_at < t_internal_) ||
+        CVodeGetDky(solver_.mem, static_cast<sunrealtype>(read_at), 0, solver_.y) != CV_SUCCESS)
         std::copy(x_internal_.begin(), x_internal_.end(), state());
     t_now_ = target;
     if (columns_)

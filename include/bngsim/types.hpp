@@ -2006,9 +2006,13 @@ struct StopRootOp {
 // returns the root where it already holds; and it never sees a g parked at 0,
 // which it refuses to go on from ("root found at and very near t") where a
 // conserved total is compared with its own value. 0 reads 0 as 0.
+//
+// holds is the sign g has where the condition holds: +1 for `>`, `>=` and a
+// number, -1 for `<` and `<=`. The held engine looks for where one starts to hold.
 struct StopRoot {
     std::vector<StopRootOp> program;
     double at_zero = 0.0;
+    double holds = 1.0;
 };
 
 // One instruction of a PoleGuard's program (issue #1339): a stack machine over

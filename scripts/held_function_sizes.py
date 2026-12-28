@@ -68,6 +68,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_comparisons.hpp",
     "src/held_crossing_sides.cpp",
     "src/held_crossing_sides.hpp",
+    "src/held_ends.cpp",
+    "src/held_ends.hpp",
     "src/held_engine.cpp",
     "src/held_engine.hpp",
     "src/held_event_columns.cpp",
@@ -160,6 +162,7 @@ ONLY_CALL_IT: tuple[str, ...] = (
     "src/cvode_simulator.cpp",
     "src/model.cpp",
     "python/bngsim/_diffrax_solver.py",
+    "python/bngsim/_model.py",
     "python/bngsim/_simulator.py",
 )
 
