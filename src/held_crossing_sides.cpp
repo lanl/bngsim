@@ -245,11 +245,14 @@ void CrossingSides::settle(int ei, bool holds, EventResiduals &at) {
         return;
     const auto root = static_cast<std::size_t>(k);
     // One that reads the time alone is found to the double, and is off its threshold there.
-    const bool is_kept = !roots_->reads_time_alone(roots_->event_roots[root].cvode_slot) &&
-                         take(ei, holds, at, false);
+    const bool may_keep = !roots_->reads_time_alone(roots_->event_roots[root].cvode_slot);
+    const bool is_kept = may_keep && take(ei, holds, at, false);
     const double t = m_.model.current_time();
     for (Side &one : sides_[root]) {
-        one.is_kept = is_kept;
+        // Where the flow takes the state off the side kept until now, at another crossing than the
+        // trigger's own, the trigger turns once the state is off its threshold on the other side.
+        // Read off the state, which may be past it already, it would never be seen to turn.
+        one.is_kept = is_kept || (may_keep && one.is_kept && is_within(root, one, one.band));
         one.hit_at = one.hit_at == t ? std::nextafter(t, -never) : never;
     }
     let_go(root, [&](const Side &one) { return !one.is_kept && one.hit_at == never; });

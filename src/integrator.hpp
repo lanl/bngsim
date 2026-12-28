@@ -100,6 +100,22 @@ class Integrator {
     // G4). `x` may be state().
     virtual void restart(double t, const double *x, const double *s) = 0;
 
+    // Contract G3: a crossing that changes the flows by next to nothing needs no restart. The
+    // integrator can stand at time() inside the last step it took, whose end is ahead.
+    // flows_ahead() gives the right-hand side on what is left of that step, on the branches the
+    // model holds now, and false where there is none or the integrator has to restart anyway.
+    // goes_on_over() is asked at the same time(), with the branches changed and `before` as
+    // flows_ahead() gave it: where the difference is too small to tell, the integrator keeps the
+    // step and goes on past time() with no restart, and it returns true.
+    virtual bool flows_ahead(std::vector<double> &f) {
+        (void)f;
+        return false;
+    }
+    virtual bool goes_on_over(const std::vector<double> &before) {
+        (void)before;
+        return false;
+    }
+
     // Whether `t` is too close to where the integrator last restarted for it
     // to take a step there: no step taken since, and t within the solver's
     // roundoff of that time. A row or an instant that close is reached where

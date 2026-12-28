@@ -3,6 +3,7 @@
 #include "held_integrator.hpp"
 
 #include "held_engine.hpp"
+#include "held_guard.hpp"
 #include "held_slides.hpp"
 
 #include <algorithm>
@@ -174,6 +175,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::begin_at(double t) {
     t_watched_ = t;
     t_returned_ = t;
     mid_step_ = false;
+    forget_the_step();
     if (columns_)
         columns_->unread();
     if (screen_)
@@ -195,6 +197,160 @@ void CvodeSimulator::Impl::CvodesIntegrator::restart(double t, const double *x, 
     t_now_ = t;
     if (columns_)
         columns_->frames().plan_stop(t);
+}
+
+// ─── A crossing that needs no restart ───────────────────────────────────────
+
+void CvodeSimulator::Impl::CvodesIntegrator::count_a_crossing(const RootHit &hit, double t) {
+    const std::size_t surfaces = roots_->plan->roots.size();
+    const std::size_t events = impl_.model.events().size();
+    crossings_.resize(surfaces + events + 1, Crossings(impl_.run_t_start));
+    Crossings &c =
+        crossings_[hit.surface >= 0     ? static_cast<std::size_t>(hit.surface)
+                   : hit.event_idx >= 0 ? surfaces + static_cast<std::size_t>(hit.event_idx)
+                                        : surfaces + events];
+    if (t > c.last) {
+        const double gap = t - c.last;
+        c.gap_before = c.gap;
+        c.gap = came_back(c, hit, t, gap) ? std::numeric_limits<double>::infinity() : gap;
+        c.last = t;
+    }
+    most_crossed_ = std::max(most_crossed_, ++c.on_step);
+}
+
+// Whether the run, which stands on the root `hit` at `t`, came back over it where it had crossed it
+// a `gap` before, and stayed within its error of it in between. (Of a comparison that goes round,
+// as sin(x) > 0, the next root is another part of the surface, and its partials point the other
+// way: it is crossed again however large the error of x is.)
+bool CvodeSimulator::Impl::CvodesIntegrator::came_back(Crossings &c, const RootHit &hit, double t,
+                                                       double gap) {
+    const double *x = state();
+    HeldNormal g;
+    if (hit.surface >= 0) {
+        if (!roots_->plan->roots[static_cast<std::size_t>(hit.surface)].reads_state)
+            return false;
+        held_eval_root_grad(impl_.model, roots_, hit.surface, t, x, g.species, g.gx, g.gt);
+    } else {
+        const auto &those = roots_->event_roots;
+        const auto root = std::find_if(those.begin(), those.end(), [&](const auto &one) {
+            return one.event_idx == hit.event_idx && one.has_residual && one.residual_id >= 0;
+        });
+        if (hit.event_idx < 0 || root == those.end())
+            return false;
+        roots_->refresh(impl_.model, t, x);
+        const auto k = static_cast<std::size_t>(root - those.begin());
+        g = held_read_normal(impl_.model, root->residual_id, root->gt_id,
+                             roots_->plan->event_roots[k].gx, root->gx_ids);
+    }
+    const auto dense = [&](const HeldNormal &of) {
+        std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+        for (std::size_t k = 0; k < of.species.size(); ++k)
+            v[static_cast<std::size_t>(of.species[k])] = of.gx[k];
+        return v;
+    };
+    const bool same_way = c.normal.species.empty() || g.along(dense(c.normal).data()) > 0.0;
+    c.normal = g;
+    if (g.species.empty() || !same_way)
+        return false;
+    std::vector<double> f(static_cast<std::size_t>(n_));
+    Integrator::flows(t, x, f.data());
+    return held::stayed_within(
+        held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x, g.species, g.gx),
+        g.gt + g.along(f.data()), gap);
+}
+
+// A root that has not been crossed for some time is not taken to be crossed sooner than after
+// that time again.
+double CvodeSimulator::Impl::CvodesIntegrator::crossings_in(double length) const {
+    double most = 0.0;
+    for (const Crossings &c : crossings_)
+        most =
+            std::max(most, length / std::max(std::min(c.gap, c.gap_before), t_internal_ - c.last));
+    return most;
+}
+
+void CvodeSimulator::Impl::CvodesIntegrator::forget_the_step() {
+    for (Crossings &c : crossings_)
+        c.on_step = 0;
+    most_crossed_ = 0;
+}
+
+bool CvodeSimulator::Impl::CvodesIntegrator::ends_past(double t) const {
+    sunrealtype taken = 0.0;
+    sunrealtype next = 0.0;
+    CVodeGetLastStep(solver_.mem, &taken);
+    CVodeGetCurrentStep(solver_.mem, &next);
+    const double h = std::max(std::fabs(taken), std::fabs(next));
+    return t_internal_ - t > 2.0 * held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+                                 (std::fabs(t_internal_) + h);
+}
+
+// At the middle of what is left of the step, and at its end. The two can differ: a state that
+// turns back to the surface by the end of the step is farthest from it on the way.
+bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f) {
+    if (!screen_ || columns_ || !stepped_ || roots_->sliding() || crossed_too_often() ||
+        !ends_past(t_now_))
+        return false;
+    const double middle = t_now_ + 0.5 * (t_internal_ - t_now_);
+    const double *x = screen_->state_at(middle);
+    if (x == nullptr)
+        return false;
+    const auto n = static_cast<std::size_t>(n_);
+    f.resize(2 * n);
+    Integrator::flows(middle, x, f.data());
+    Integrator::flows(t_internal_, x_internal_.data(), f.data() + n);
+    screen_->read_at(t_internal_, x_internal_.data(), g_ahead_);
+    return true;
+}
+
+bool CvodeSimulator::Impl::CvodesIntegrator::goes_on_over(const std::vector<double> &before) {
+    const std::vector<double> g_before = g_ahead_;
+    std::vector<double> now;
+    if (!flows_ahead(now))
+        return false;
+    sunrealtype h = 0.0;
+    CVodeGetLastStep(solver_.mem, &h);
+    const auto n = static_cast<std::size_t>(n_);
+    for (std::size_t k = 0; k < now.size(); ++k) {
+        const std::size_t i = k % n;
+        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
+        const double tolerance = solver_.rtol * std::fabs(x_internal_[i]) + atol;
+        if (!(std::fabs((now[k] - before[k]) * h) <= held::kHeldNoRestart * tolerance))
+            return false;
+    }
+    // CVODES looks for a change of sign from what it read at the end of its step. At a root of its
+    // own it is given what the functions are there now (pass_the_root).
+    const auto same_sign = [](double a, double b) {
+        return (a > 0.0) == (b > 0.0) && (a < 0.0) == (b < 0.0);
+    };
+    if (!mid_step_ && !std::equal(g_before.begin(), g_before.end(), g_ahead_.begin(), same_sign))
+        return false;
+    solver_.data.nonfinite_witness = {};
+    screen_->start_at(t_now_, state());
+    return true;
+}
+
+// Asked to go on from a root, CVODES reads its functions at that root and at the end of the step.
+// It refuses to go on where one is zero just past the root still. Given the values at the end in
+// both places it finds nothing between the two, and stands at the end with its history.
+bool CvodeSimulator::Impl::CvodesIntegrator::pass_the_root() {
+    if (columns_ || roots_->sliding() || crossed_too_often())
+        return false;
+    screen_->read_at(t_internal_, x_internal_.data(), g_ahead_);
+    if (!std::all_of(g_ahead_.begin(), g_ahead_.end(),
+                     [](double g) { return std::isfinite(g) && g != 0.0; }))
+        return false;
+    sunrealtype t_ret = 0.0;
+    solver_.data.held_roots_as = &g_ahead_;
+    const int flag = CVode(solver_.mem, t_end_, solver_.y, &t_ret, CV_ONE_STEP);
+    solver_.data.held_roots_as = nullptr;
+    // It takes a new step instead where the root is the end of the last one to within rounding.
+    if (flag != CV_SUCCESS || t_ret != t_internal_)
+        return false;
+    std::copy(x_internal_.begin(), x_internal_.end(), state());
+    screen_->start_at(t_internal_, state());
+    mid_step_ = false;
+    return true;
 }
 
 // The frames' stop at `at`, reached: every frame left, and the columns
@@ -578,7 +734,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
     const double horizon = std::max(target, std::isfinite(stop) ? stop : t_end_);
     if (stops_by(t_internal_))
         return stopped();
-    if (mid_step_) {
+    if (mid_step_ || crossed_too_often()) {
         if (reached_where_it_stands(target, horizon))
             return AdvanceResult{};
         go_on_from_the_end_of_the_step();
@@ -592,6 +748,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted(double tout
             return deliver(std::move(*root), target);
         if (mid_step_) {
             // CVODES stopped at a root that leaves no branch.
+            count_a_crossing(RootHit{}, step.t_root);
             if (std::optional<Root> root = root_on_the_rest(step.root_tol))
                 return deliver(std::move(*root), target);
             screened_to_the_end();
@@ -651,6 +808,10 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(double target, double horizon,
         start_.stepped(state());
     count_a_step(moved, step.end, standing_still);
 
+    if (screen_) {
+        screen_->expect(crossings_in(step.length));
+        forget_the_step();
+    }
     t_internal_ = step.end;
     mid_step_ = step.at_root;
     const double *x_end = step.at_root ? screen_->state_at(step.end) : nullptr;
@@ -745,6 +906,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::stand_on(Root root) {
     std::copy(root.x.begin(), root.x.end(), state());
     if (columns_)
         columns_->take(root.t, std::move(root.s));
+    for (const RootHit &hit : root.hits)
+        count_a_crossing(hit, root.t);
     t_now_ = root.t;
     t_scanned_ = root.t;
     screen_->start_at(root.t, state());
@@ -768,11 +931,13 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::row_at(double target, doub
     return AdvanceResult{};
 }
 
-// CVODES stopped at a root inside its last step, and the run goes on past it with no
-// restart of the loop's: CVODES is restarted at the end of that step, the columns in the
-// frames they are in. Going on from the root itself, it would refuse the roots beside it
-// (see step_to_rooted).
+// CVODES stopped at a root inside its last step, and the run goes on past it with no restart of
+// the loop's. CVODES would not go on from the root itself where another function is zero beside it
+// (see step_to_rooted): it is taken to the end of that step first. Where that cannot be, it is
+// restarted there, the columns in the frames they are in.
 void CvodeSimulator::Impl::CvodesIntegrator::go_on_from_the_end_of_the_step() {
+    if (pass_the_root())
+        return;
     std::copy(x_internal_.begin(), x_internal_.end(), state());
     if (columns_)
         columns_->hold(t_internal_);

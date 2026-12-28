@@ -416,13 +416,22 @@ class NetworkModel {
         // The parameters they read that no function writes, ascending: what is
         // read moves with the time, the species and these.
         std::vector<int> parameters;
+        // Asked for `with_rates` (issue #2060), a species' rateOf does not make
+        // the plan `full` where its derivative reads no rateOf itself: these
+        // species, ascending, the reactions that change them, in the order of
+        // the right-hand side, and the function groups those reactions' rates
+        // read, which come before `groups`. A rate reads any species.
+        std::vector<int> rates;
+        std::vector<int> reactions;
+        std::vector<int> rate_groups;
     };
-    ReadPlan read_plan(const std::vector<int> &expr_ids) const;
+    ReadPlan read_plan(const std::vector<int> &expr_ids, bool with_rates = false) const;
 
     // read_plan() of each set of expression ids in `sets`, in one pass over the
     // model's slots: a plan per reaction cost a walk over every species,
     // observable and parameter each (issue #2349).
-    std::vector<ReadPlan> read_plans(const std::vector<std::vector<int>> &sets) const;
+    std::vector<ReadPlan> read_plans(const std::vector<std::vector<int>> &sets,
+                                     bool with_rates = false) const;
 
     // read_plan() over every event's trigger, found once and kept on the model
     // until a function body or a table function changes what it reads. A
@@ -435,7 +444,7 @@ class NetworkModel {
     // a run's state-switch residuals, found on every run, was a third of a
     // short run). The reference holds until the plans are dropped, so a
     // caller that holds it across a change to a function body takes a copy.
-    const ReadPlan &kept_read_plan(const std::vector<int> &expr_ids) const;
+    const ReadPlan &kept_read_plan(const std::vector<int> &expr_ids, bool with_rates = false) const;
 
     // At time `t`, with the species as the caller wrote them (`conc`): the
     // observables and function groups of `plan`, as update_observables(conc)
@@ -1452,6 +1461,9 @@ class NetworkModel {
     // species its reaction does not change takes nothing of the rate
     // (compute_derivs_core).
     void refresh_rateof_derivs_once_(double t, const double *conc);
+    // The rateOf buffer's entries of `plan.rates` alone, to the bit as
+    // refresh_rateof_derivs() leaves them, with `plan.rate_groups` evaluated.
+    void refresh_planned_rates_(const double *conc, const ReadPlan &plan);
     // Fills, once and under a mutex, what rateof_nesting() and
     // rateof_flow_nesting() answer from.
     void ensure_rateof_reads_() const;

@@ -2872,12 +2872,22 @@ void NetworkModel::expression_support(int expr_idx, std::vector<int> *species_ou
         expr_idx, Impl::ExpressionSupport{std::move(sp_out), std::move(pa_out), steps});
 }
 
-NetworkModel::ReadPlan NetworkModel::read_plan(const std::vector<int> &expr_ids) const {
-    return std::move(read_plans({expr_ids}).front());
+// Whether `rxn` changes the amount of any species of `sorted`.
+static bool changes_any(const Reaction &rxn, const std::vector<int> &sorted) {
+    for (const auto *changed : {&rxn.net_loss, &rxn.net_gain})
+        for (const auto &[si, m] : *changed)
+            if (m != 0.0 && std::binary_search(sorted.begin(), sorted.end(), si))
+                return true;
+    return false;
+}
+
+NetworkModel::ReadPlan NetworkModel::read_plan(const std::vector<int> &expr_ids,
+                                               bool with_rates) const {
+    return std::move(read_plans({expr_ids}, with_rates).front());
 }
 
 std::vector<NetworkModel::ReadPlan>
-NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
+NetworkModel::read_plans(const std::vector<std::vector<int>> &sets, bool with_rates) const {
     std::vector<ReadPlan> plans(sets.size());
     if (!impl_->table_functions.empty()) {
         for (ReadPlan &plan : plans)
@@ -2895,6 +2905,16 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
     std::unordered_map<const double *, int> param_of;
     for (int i = 0; i < static_cast<int>(impl_->parameters.size()); ++i) {
         param_of.emplace(&impl_->parameters[static_cast<size_t>(i)].value, i);
+    }
+    std::unordered_map<const double *, int> rate_of;
+    if (with_rates && uses_rateof()) {
+        ensure_rateof_reads_();
+        if (impl_->derivative_rateof_reads_state == 1) {
+            for (std::size_t i = 0; i < impl_->current_derivs.size(); ++i) {
+                if (impl_->derivative_rateof_reads[i].empty())
+                    rate_of.emplace(&impl_->current_derivs[i], static_cast<int>(i));
+            }
+        }
     }
     // param index -> the function group that writes it.
     const auto &bindings = impl_->shared->var_param_bindings;
@@ -2919,49 +2939,87 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
         std::set<int> groups;
         std::set<int> species;
         std::set<int> parameters;
+        std::set<int> rates;
         std::unordered_set<int> visited;
         std::vector<int> todo(sets[k].begin(), sets[k].end());
-        while (!todo.empty() && !plan.full) {
-            const int eid = todo.back();
-            todo.pop_back();
-            if (eid < 0 || !visited.insert(eid).second) {
-                continue;
+        const auto read_parameter = [&](int pidx) {
+            auto fg = group_of_param.find(pidx);
+            if (fg == group_of_param.end()) {
+                // A plain or derived parameter: evaluate_functions() does not
+                // write it, so it reads the same either way.
+                parameters.insert(pidx);
+                return;
             }
-            auto memo = reads_of.find(eid);
-            if (memo == reads_of.end())
-                memo = reads_of.emplace(eid, impl_->evaluator->referenced_variable_addresses(eid))
-                           .first;
-            // (The clock is time(), a function, so it is no address here.)
-            for (const double *addr : memo->second) {
-                if (auto sp = species_of.find(addr); sp != species_of.end()) {
-                    species.insert(sp->second);
+            const int g = fg->second;
+            if (groups.insert(g).second) {
+                for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
+                     bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
+                    todo.push_back(
+                        impl_->functions[static_cast<size_t>(bindings[bi].first)].evaluator_id);
+                }
+            }
+        };
+        const auto walk = [&] {
+            while (!todo.empty() && !plan.full) {
+                const int eid = todo.back();
+                todo.pop_back();
+                if (eid < 0 || !visited.insert(eid).second) {
                     continue;
                 }
-                if (auto ob = obs_of.find(addr); ob != obs_of.end()) {
-                    observables.insert(ob->second);
-                    continue;
-                }
-                auto pa = param_of.find(addr);
-                if (pa == param_of.end()) {
-                    plan.full = true; // a rateOf accessor, or something unmodelled
-                    break;
-                }
-                auto fg = group_of_param.find(pa->second);
-                if (fg == group_of_param.end()) {
-                    // A plain or derived parameter: evaluate_functions() does not
-                    // write it, so it reads the same either way.
-                    parameters.insert(pa->second);
-                    continue;
-                }
-                const int g = fg->second;
-                if (groups.insert(g).second) {
-                    for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
-                         bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
-                        todo.push_back(
-                            impl_->functions[static_cast<size_t>(bindings[bi].first)].evaluator_id);
+                auto memo = reads_of.find(eid);
+                if (memo == reads_of.end())
+                    memo =
+                        reads_of.emplace(eid, impl_->evaluator->referenced_variable_addresses(eid))
+                            .first;
+                // (The clock is time(), a function, so it is no address here.)
+                for (const double *addr : memo->second) {
+                    if (auto sp = species_of.find(addr); sp != species_of.end()) {
+                        species.insert(sp->second);
+                    } else if (auto ob = obs_of.find(addr); ob != obs_of.end()) {
+                        observables.insert(ob->second);
+                    } else if (auto pa = param_of.find(addr); pa != param_of.end()) {
+                        read_parameter(pa->second);
+                    } else if (auto ro = rate_of.find(addr); ro != rate_of.end()) {
+                        rates.insert(ro->second);
+                    } else {
+                        plan.full = true; // a rateOf accessor, or something unmodelled
+                        break;
                     }
                 }
             }
+        };
+        walk();
+        std::set<int> rate_groups;
+        if (!plan.full && !rates.empty()) {
+            plan.rates.assign(rates.begin(), rates.end());
+            // What the rates read, by itself: it reads no rateOf.
+            std::set<int> after;
+            after.swap(groups);
+            visited.clear();
+            rates.clear();
+            const auto &reactions = impl_->shared->reactions;
+            for (int r = 0; r < static_cast<int>(reactions.size()); ++r) {
+                const Reaction &rxn = reactions[static_cast<size_t>(r)];
+                if (!changes_any(rxn, plan.rates))
+                    continue;
+                plan.reactions.push_back(r);
+                if (rxn.rate_param_idx0 >= 0)
+                    read_parameter(rxn.rate_param_idx0);
+                for (const int one_based : rxn.rate_law_param_indices)
+                    if (one_based >= 1)
+                        read_parameter(one_based - 1);
+            }
+            walk();
+            if (!rates.empty())
+                plan.full = true;
+            rate_groups.swap(groups);
+            for (const int g : after)
+                if (rate_groups.count(g) == 0)
+                    groups.insert(g);
+        }
+        if (plan.full) {
+            plan = ReadPlan{};
+            plan.full = true;
         }
         if (plan.full)
             continue;
@@ -2969,8 +3027,10 @@ NetworkModel::read_plans(const std::vector<std::vector<int>> &sets) const {
         plan.groups.assign(groups.begin(), groups.end());
         plan.species.assign(species.begin(), species.end());
         plan.parameters.assign(parameters.begin(), parameters.end());
+        plan.rate_groups.assign(rate_groups.begin(), rate_groups.end());
         std::set<int> functions;
-        for (int g : plan.groups) {
+        rate_groups.insert(groups.begin(), groups.end());
+        for (int g : rate_groups) {
             for (size_t bi = static_cast<size_t>(starts[static_cast<size_t>(g)]);
                  bi < static_cast<size_t>(starts[static_cast<size_t>(g) + 1]); ++bi) {
                 functions.insert(bindings[bi].first);
@@ -2996,10 +3056,12 @@ const NetworkModel::ReadPlan &NetworkModel::trigger_read_plan() const {
     return *impl_->trigger_read_plan_memo;
 }
 
-const NetworkModel::ReadPlan &NetworkModel::kept_read_plan(const std::vector<int> &expr_ids) const {
-    auto it = impl_->kept_read_plans.find(expr_ids);
+const NetworkModel::ReadPlan &NetworkModel::kept_read_plan(const std::vector<int> &expr_ids,
+                                                           bool with_rates) const {
+    const auto key = std::make_pair(expr_ids, with_rates);
+    auto it = impl_->kept_read_plans.find(key);
     if (it == impl_->kept_read_plans.end()) {
-        it = impl_->kept_read_plans.emplace(expr_ids, read_plan(expr_ids)).first;
+        it = impl_->kept_read_plans.emplace(key, read_plan(expr_ids, with_rates)).first;
     }
     return it->second;
 }
@@ -3010,13 +3072,19 @@ void NetworkModel::evaluate_read_plan(double t, const double *conc, const ReadPl
     for (int oi : plan.observables) {
         update_observable_(static_cast<size_t>(oi), conc);
     }
-    if (plan.groups.empty()) {
+    if (plan.groups.empty() && plan.rates.empty()) {
         return;
     }
     // As evaluate_functions(t) evaluates each group, in the same order.
     auto &cache = impl_->function_value_cache;
     if (cache.size() != impl_->functions.size()) {
         cache.assign(impl_->functions.size(), 0.0);
+    }
+    for (int g : plan.rate_groups) {
+        evaluate_function_group_(static_cast<size_t>(g), with_deferred);
+    }
+    if (!plan.rates.empty()) {
+        refresh_planned_rates_(conc, plan);
     }
     for (int g : plan.groups) {
         evaluate_function_group_(static_cast<size_t>(g), with_deferred);
@@ -5929,6 +5997,107 @@ void NetworkModel::refresh_rateof_derivs_once_(double t, const double *conc) {
     impl_->current_derivs = impl_->rateof_scratch;
 }
 
+// One reaction's part of the right-hand side, added to `derivs`. `probe` as
+// compute_derivs_core takes it.
+static inline void add_reaction(const Reaction &rxn, const std::vector<Parameter> &params,
+                                const double *conc, int ns,
+                                const std::vector<Species> &species_list, double *derivs,
+                                bool probe) {
+    double rate = compute_rxn_rate(rxn, params, conc, ns, species_list, false);
+
+    if (rate == 0.0)
+        return;
+
+    // Cross-compartment unified emission: divide by each species's
+    // volume_factor at accumulation time. The kinetic-law function
+    // already evaluates to amount/time, but storage is `amount/V_c`,
+    // so dStorage[s]/dt = (c-b) * kinetic_law / V_c(s) — and V_c(s)
+    // can differ across species, so it cannot be folded into a single
+    // scalar rate. Default false preserves the .net and uniform-V_s
+    // SBML behavior (single rate, no per-species divide).
+    if (rxn.per_species_volume_scaling) {
+        // GH #144 (case 4): for an hOSU=false species in a variable-volume
+        // compartment, storage tracks live concentration `amount/V_live`, so
+        // the per-species divide must use V_live (= conc[ode_live_volume_idx0],
+        // the promoted compartment species) rather than the static
+        // volume_factor. idx0 < 0 (the default, and every static-compartment /
+        // hOSU=true / .net species) ⇒ volume_factor, byte-identical to pre-#144.
+        auto species_divisor = [&](int si) -> double {
+            int lv = species_list[si].ode_live_volume_idx0;
+            if (lv >= 0 && lv < ns) {
+                double v_live = conc[lv];
+                if (v_live > 0.0)
+                    return v_live;
+            }
+            return species_list[si].volume_factor;
+        };
+        // One update per species, `net * term` (issue #801), by the net
+        // change of each and not one side after the other (see
+        // Reaction::net_loss; a net of zero is `0 * term`, nothing unless
+        // the rate is not finite). For a species on one side alone it is
+        // the statement it was, bit for bit.
+        for (const auto &[si, m] : rxn.net_loss) {
+            if (si < ns && (m != 0.0 || !probe)) {
+                const double term = rate / species_divisor(si);
+                derivs[si] -= m == 1.0 ? term : m * term;
+            }
+        }
+        for (const auto &[si, m] : rxn.net_gain) {
+            if (si < ns) {
+                const double term = rate / species_divisor(si);
+                derivs[si] += m == 1.0 ? term : m * term;
+            }
+        }
+        return;
+    }
+
+    // Each species' net change times the rate: one update per species, not
+    // one per unit of stoichiometry (issue #801: an SBML coefficient of 1e6
+    // was a million updates per evaluation, and their rounding drift), and
+    // not one per side. A species on both sides of the reaction in equal
+    // numbers gets `0 * rate`: `(x - rate) + rate` left the rounding of the
+    // rate in a catalyst's derivative, 0 for a synthesis of 0.01 beside a
+    // rate of 1e15. Zero times a finite rate is nothing; times a rate that
+    // is not finite it is NaN, which fails the run as it did. For a species
+    // on one side alone this is the statement it was, bit for bit.
+    // (On a probe a net of zero is left alone: the rate law reads rateOfs
+    // the probes have not filled yet, and may be infinite for that alone.)
+    for (const auto &[si, m] : rxn.net_loss) {
+        if (si < ns) {
+            if (m == 1.0) {
+                derivs[si] -= rate;
+            } else if (m != 0.0 || !probe) {
+                derivs[si] -= m * rate;
+            }
+        }
+    }
+    for (const auto &[si, m] : rxn.net_gain) {
+        if (si < ns) {
+            derivs[si] += m == 1.0 ? rate : m * rate;
+        }
+    }
+}
+
+void NetworkModel::refresh_planned_rates_(const double *conc, const ReadPlan &plan) {
+    // The entries of any other species these reactions change are left as they
+    // come: refresh_rateof_derivs() fills the scratch anew.
+    double *derivs = impl_->rateof_scratch.data();
+    for (const int i : plan.rates)
+        derivs[i] = 0.0;
+    const int ns = n_species();
+    for (const int r : plan.reactions)
+        add_reaction(impl_->shared->reactions[static_cast<size_t>(r)], impl_->parameters, conc, ns,
+                     impl_->species, derivs, /*probe=*/true);
+    for (const int i : plan.rates) {
+        const Species &sp = impl_->species[static_cast<size_t>(i)];
+        if (sp.fixed)
+            derivs[i] = 0.0;
+        else if (sp.report_rateof_amount)
+            derivs[i] *= sp.volume_factor;
+        impl_->current_derivs[static_cast<size_t>(i)] = derivs[i];
+    }
+}
+
 void NetworkModel::compute_derivs_core(double t, const double *conc, double *derivs, bool probe) {
     const int ns = n_species();
     const int nr = n_reactions();
@@ -5966,80 +6135,8 @@ void NetworkModel::compute_derivs_core(double t, const double *conc, double *der
     // 3. Compute reaction rates and accumulate derivatives
     const auto &species_list = impl_->species;
     for (int r = 0; r < nr; ++r) {
-        const auto &rxn = impl_->shared->reactions[r];
-        double rate = compute_rxn_rate(rxn, impl_->parameters, conc, ns, species_list, false);
-
-        if (rate == 0.0)
-            continue;
-
-        // Cross-compartment unified emission: divide by each species's
-        // volume_factor at accumulation time. The kinetic-law function
-        // already evaluates to amount/time, but storage is `amount/V_c`,
-        // so dStorage[s]/dt = (c-b) * kinetic_law / V_c(s) — and V_c(s)
-        // can differ across species, so it cannot be folded into a single
-        // scalar rate. Default false preserves the .net and uniform-V_s
-        // SBML behavior (single rate, no per-species divide).
-        if (rxn.per_species_volume_scaling) {
-            // GH #144 (case 4): for an hOSU=false species in a variable-volume
-            // compartment, storage tracks live concentration `amount/V_live`, so
-            // the per-species divide must use V_live (= conc[ode_live_volume_idx0],
-            // the promoted compartment species) rather than the static
-            // volume_factor. idx0 < 0 (the default, and every static-compartment /
-            // hOSU=true / .net species) ⇒ volume_factor, byte-identical to pre-#144.
-            auto species_divisor = [&](int si) -> double {
-                int lv = species_list[si].ode_live_volume_idx0;
-                if (lv >= 0 && lv < ns) {
-                    double v_live = conc[lv];
-                    if (v_live > 0.0)
-                        return v_live;
-                }
-                return species_list[si].volume_factor;
-            };
-            // One update per species, `net * term` (issue #801), by the net
-            // change of each and not one side after the other (see
-            // Reaction::net_loss; a net of zero is `0 * term`, nothing unless
-            // the rate is not finite). For a species on one side alone it is
-            // the statement it was, bit for bit.
-            for (const auto &[si, m] : rxn.net_loss) {
-                if (si < ns && (m != 0.0 || !probe)) {
-                    const double term = rate / species_divisor(si);
-                    derivs[si] -= m == 1.0 ? term : m * term;
-                }
-            }
-            for (const auto &[si, m] : rxn.net_gain) {
-                if (si < ns) {
-                    const double term = rate / species_divisor(si);
-                    derivs[si] += m == 1.0 ? term : m * term;
-                }
-            }
-            continue;
-        }
-
-        // Each species' net change times the rate: one update per species, not
-        // one per unit of stoichiometry (issue #801: an SBML coefficient of 1e6
-        // was a million updates per evaluation, and their rounding drift), and
-        // not one per side. A species on both sides of the reaction in equal
-        // numbers gets `0 * rate`: `(x - rate) + rate` left the rounding of the
-        // rate in a catalyst's derivative, 0 for a synthesis of 0.01 beside a
-        // rate of 1e15. Zero times a finite rate is nothing; times a rate that
-        // is not finite it is NaN, which fails the run as it did. For a species
-        // on one side alone this is the statement it was, bit for bit.
-        // (On a probe a net of zero is left alone: the rate law reads rateOfs
-        // the probes have not filled yet, and may be infinite for that alone.)
-        for (const auto &[si, m] : rxn.net_loss) {
-            if (si < ns) {
-                if (m == 1.0) {
-                    derivs[si] -= rate;
-                } else if (m != 0.0 || !probe) {
-                    derivs[si] -= m * rate;
-                }
-            }
-        }
-        for (const auto &[si, m] : rxn.net_gain) {
-            if (si < ns) {
-                derivs[si] += m == 1.0 ? rate : m * rate;
-            }
-        }
+        add_reaction(impl_->shared->reactions[r], impl_->parameters, conc, ns, species_list, derivs,
+                     probe);
     }
 
     // 4. Zero derivatives for fixed (boundary condition) species

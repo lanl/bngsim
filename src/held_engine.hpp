@@ -50,6 +50,21 @@ inline constexpr int kHeldScreenGolden = 24;
 // matching CVODES's own cv_ttol = 100 * uround * (|t| + |h|) in cvodes.c.
 inline constexpr double kHeldRootTolUlps = 100.0;
 
+// G3: the most a crossing may change the flows by, over the whole step it is inside of, for the run
+// to go on past it with no restart, as a part of each species' tolerance.
+inline constexpr double kHeldNoRestart = 0.01;
+
+// D14: a root crossed again and again is read more often than at kHeldScreenPoints points on a step
+// that is long beside the time between its crossings: at kHeldPointsPerCrossing for each one to be
+// expected, and at kHeldMostScreenPoints at the most.
+inline constexpr int kHeldPointsPerCrossing = 3;
+inline constexpr int kHeldMostScreenPoints = 1000;
+
+// G3, D14: a root crossed more often than this on one step restarts the run at the next crossing,
+// whatever that changes, or the steps would go on growing past any number of crossings. (The
+// polynomial of a step is of order 5 at the most: a root linear in the state has no more.)
+inline constexpr int kHeldCrossingsPassed = 5;
+
 // G9 (#1548): number of tolerance bands within which a state at rest on both
 // sides of a jumping surface is refused as come to rest, matching today's
 // kStateSwitchResolveMargin's 4·√N bands.

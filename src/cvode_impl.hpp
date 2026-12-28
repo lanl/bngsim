@@ -972,6 +972,9 @@ struct CvodeUserData {
     // a rooted held run.
     const HeldRestartLimit *held_restart_limit = nullptr;
     const HeldRootRuntime *held_roots = nullptr;
+    // What cvode_held_root_fn gives in place of its functions, while CVODES is taken past a root it
+    // stopped at (CvodesIntegrator::pass_the_root). Null everywhere else.
+    const std::vector<double> *held_roots_as = nullptr;
     // Issue #2057: the surfaces a held run slides along. Null outside a plain rooted held run.
     HeldSlides *held_slides = nullptr;
     // The Jacobian CVODES was given (setup_linsol_and_jac): null for none, and where it is a

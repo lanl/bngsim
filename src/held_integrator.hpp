@@ -5,6 +5,8 @@
 
 #include "cvode_impl.hpp"
 #include "held_columns.hpp"
+#include "held_engine.hpp"
+#include "held_normal.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
 #include "integrator.hpp"
@@ -59,6 +61,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // Before the run begins, and not with single steps.
     void watch(std::function<bool(double, const double *)> starts);
     void restart(double t, const double *x, const double *s) override;
+    bool flows_ahead(std::vector<double> &f) override;
+    bool goes_on_over(const std::vector<double> &before) override;
 
     // The band the warm path takes a row inside before its first step
     // (near_output; issue #1501), after any restart.
@@ -172,6 +176,23 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // The same with the state at `read_at`, where a time within rounding of `target` stands for it.
     AdvanceResult row_at(double target, double read_at);
     void go_on_from_the_end_of_the_step();
+    // Whether the end of CVODES' last step is far enough past `t` for CVODES to tell the two apart.
+    bool ends_past(double t) const;
+    // A root of the last step was stood on or passed at `t`: that of `hit`, or one that leaves no
+    // branch.
+    void count_a_crossing(const RootHit &hit, double t);
+    struct Crossings;
+    bool came_back(Crossings &c, const RootHit &hit, double t, double gap);
+    // How many times one root may be crossed in a stretch of `length` from t_internal_, by the time
+    // between its last crossings.
+    double crossings_in(double length) const;
+    void forget_the_step();
+    // Whether one root has been crossed too often on the last step for the run to go on with no
+    // restart (kHeldCrossingsPassed).
+    bool crossed_too_often() const { return most_crossed_ > held::kHeldCrossingsPassed; }
+    // Takes CVODES, which stopped at a root inside its last step, to the end of that step with its
+    // history. False where it has to restart there.
+    bool pass_the_root();
 
     void set_stop(double stop);
     void check_budget() {
@@ -207,6 +228,24 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // CVODES stopped at a root inside its last step, and has not been restarted.
     bool mid_step_ = false;
     std::optional<Root> pending_;
+    // The crossings of each root: the switch surfaces, the events, and last the roots that leave no
+    // branch. When the last one was, the two times between the last three, the partials at the
+    // last, and how many there were on the last step. The start of the run stands for the one
+    // before the first, and a time after which the run only came back (came_back) is not one of the
+    // two.
+    struct Crossings {
+        explicit Crossings(double start) : last(start) {}
+        double last;
+        double gap = std::numeric_limits<double>::infinity();
+        double gap_before = std::numeric_limits<double>::infinity();
+        HeldNormal normal;
+        int on_step = 0;
+    };
+    std::vector<Crossings> crossings_;
+    int most_crossed_ = 0;
+    // The root functions at the end of the last step when flows_ahead() was asked, and as CVODES is
+    // to take them there.
+    std::vector<double> g_ahead_;
     bool single_steps_ = false;
 
     // The watch, how far the run has been asked, and the row and the next stop that advance()

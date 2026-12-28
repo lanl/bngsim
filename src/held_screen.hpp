@@ -58,6 +58,14 @@ class CvodeSimulator::Impl::HeldStepScreen {
         eval(t, x, g_start_);
     }
     void end_at(double t, const double *x);
+    // The functions at (t, x), on the branches held now.
+    void read_at(double t, const double *x, std::vector<double> &out) {
+        out.resize(static_cast<std::size_t>(m_));
+        eval(t, x, out);
+    }
+    // How many points the stretches of a step are read at: kHeldScreenPoints, or more where one
+    // root may be crossed some `crossings` times on it.
+    void expect(double crossings);
     // Whether the stretch carried a switch surface further across, to the side the branch
     // held does not have.
     bool went_further_across() {
@@ -164,6 +172,7 @@ class CvodeSimulator::Impl::HeldStepScreen {
     double t_b_ = 0.0;
     bool on_polynomials_ = false; // whether take_polynomials() read the step
     double root_tol_ = 0.0;
+    int points_ = held::kHeldScreenPoints;
     int last_ = 0;
     std::vector<double> t_pts_;
     std::vector<double> g_pts_;

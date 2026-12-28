@@ -27,6 +27,9 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     std::vector<double> u_arrived;
     // Whether `f` holds the flows as they are now.
     bool f_read = flips && flip_plain(*stop, u_arrived, now);
+    // The flows on the rest of the step the run is inside of, as they are before the crossing.
+    std::vector<double> ahead;
+    bool may_go_on = false;
     if (has_roots) {
         std::vector<RootHit> crossed;
         std::copy_if(hits.begin(), hits.end(), std::back_inserter(crossed),
@@ -35,6 +38,7 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
             host.check_departing_refusals(t, integ.state(), crossed);
             if (stop == nullptr)
                 host.check_rest(t, t_prev_row, t_last, integ.state(), true);
+            may_go_on = stop == nullptr && t < t_last && integ.flows_ahead(ahead);
         }
         // Not only the slots the right-hand side reads: a flip of one the outputs read moves the
         // switches that read it (`X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`).
@@ -51,8 +55,10 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         fired = as_written.fire(
             t, in != nullptr ? in->event_stops : none, triggers, {}, root_tol,
             /*on_crossing=*/true, [&](int ei) { after_fire(t, ei, now); }, events, nullptr);
-        if (replan_after(t, now.moved_events, nullptr))
+        if (replan_after(t, now.moved_events, nullptr)) {
             now.rhs = true;
+            may_go_on = false;
+        }
         host.go_on_from(t, integ.state());
     }
     // Where no branch changed the right-hand side did not, and the integrator goes on past `t`
@@ -63,6 +69,8 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     else if (changed)
         check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
     if (!changed && !(stop != nullptr && stop->pulse))
+        return;
+    if (may_go_on && !fired && !now.has_lim && integ.goes_on_over(ahead))
         return;
     integ.restart(t, integ.state(), nullptr);
     if (now.has_lim)
