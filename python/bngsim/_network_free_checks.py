@@ -92,6 +92,14 @@ splits one into a factor for each place a tag sits and runs it at the
 network's rate, and refuses at load one it cannot split; 3.14.0 ran these at
 about half the network's rate, and bngsim refused them then.
 
+A function with more than one ``tfun()`` call is refused on NFsim
+(:func:`repeated_table_lookups`). BNG2.pl 2.9.5 to 2.9.7 write the first
+call's table alone into the XML and the same placeholder for every call, so
+NFsim read the first table for each: ``2*(tfun(a) + tfun(b))`` with values 5
+and 50 ran at 20 for 110, with no message. The XML of two calls on one table
+is the same text, so that is refused too. RuleMonkey 3.15.1 refuses both when
+it reads the XML.
+
 A ``traversal_limit`` (NFsim's ``-utl``) below the limit NFsim's command line
 sets for the model is refused on NFsim and ``NfsimSession``
 (:func:`set_nfsim_traversal_limit`), and so is any limit where it sets none.
@@ -1403,6 +1411,58 @@ def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
         "each bond (A(b1,b2) or A(b,b)), write a component a rule binds free on its "
         "reactant (A(b)) to bind only a free one, or simulate the network BNG2.pl "
         "generates with method='ode' or method='ssa'."
+    )
+
+
+# NFsim's two spellings of the placeholder for a table's value, the current one
+# first: it reads the first that the expression holds, and refuses both at once.
+_TFUN_PLACEHOLDERS = tuple(
+    re.compile(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])")
+    for name in ("__TFUN_VAL__", "__TFUN__VAL__")
+)
+
+
+def repeated_table_lookups(xml_path: str | Path) -> list[tuple[str, int]]:
+    """The table functions in *xml_path* whose expression reads the table's
+    value more than once, each with how many times. Empty when the file cannot
+    be parsed.
+
+    Read as NFsim reads one: a ``<Function type="TFUN">``, its first
+    ``<Expression>``, and the placeholder that expression holds
+    (``__TFUN_VAL__``, or ``__TFUN__VAL__`` where the first is absent). NFsim
+    binds the placeholder to the one table the element's attributes describe,
+    so every occurrence reads that table.
+    """
+    found: list[tuple[str, int]] = []
+    for func in _functions(xml_path) or ():
+        if func.get("type") != "TFUN":
+            continue
+        expression = next((el for el in func if el.tag.endswith("Expression")), None)
+        text = (expression.text or "") if expression is not None else ""
+        for placeholder in _TFUN_PLACEHOLDERS:
+            count = len(placeholder.findall(text))
+            if count:
+                if count > 1:
+                    found.append((func.get("id", "?"), count))
+                break
+    return found
+
+
+def refuse_nfsim_repeated_table_lookups(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a function
+    :func:`repeated_table_lookups` reports. NFsim only."""
+    found = repeated_table_lookups(xml_path)
+    if not found:
+        return
+    label, _ = _BACKENDS["nfsim"]
+    raise ModelError(
+        f"{label} cannot run a function with more than one tfun() call: "
+        + ", ".join(f"'{name}' ({count} calls)" for name, count in found)
+        + ". BNG2.pl writes only the first call's table into the XML, so NFsim would "
+        "read that table for every call, with no error. Give each tfun() a function of "
+        "its own and combine those (fa() = tfun(...), fb() = tfun(...), "
+        "f() = fa() + fb()), which NFsim runs; or simulate the network BNG2.pl "
+        "generates with method='ode' or method='ssa', which holds every table."
     )
 
 

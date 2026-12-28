@@ -103,7 +103,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | Compartments | runs, except the shapes listed below, which are refused when the simulator or session is built; a parameter write and a session species edit are refused | refused |
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument, which NFsim refuses when the run starts | runs |
-| Two `tfun()` calls in one function | runs both on the first table, with no error: give each a function of its own | refused when the XML is read |
+| Two `tfun()` calls in one function | refused when the simulator or session is built: give each a function of its own | refused when the XML is read |
 | `-2^k` for `(-2)^k` in a function or an energy pattern, as BioNetGen 2.9.3 writes it | refused | runs, as BioNetGen means it |
 | `Arrhenius` (energy) rate law | runs, with limits (below) | runs, with limits (below) |
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |

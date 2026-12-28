@@ -199,6 +199,7 @@ class NfsimSession:
             refuse_context_tags,
             refuse_nfsim_compartment_models,
             refuse_nfsim_rate_laws,
+            refuse_nfsim_repeated_table_lookups,
             refuse_nfsim_two_bonds,
             refuse_time_dependent_rate_laws,
             set_nfsim_traversal_limit,
@@ -208,6 +209,7 @@ class NfsimSession:
         refuse_nfsim_rate_laws(self._xml_path)
         refuse_context_tags(self._xml_path, "nfsim")
         refuse_nfsim_two_bonds(self._xml_path)
+        refuse_nfsim_repeated_table_lookups(self._xml_path)
         refuse_nfsim_compartment_models(self._xml_path)
         # A compartment model runs; a parameter write on one is refused
         # (set_param), and so is an edit by species pattern (_refuse_species_edit).

@@ -124,8 +124,10 @@ BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such netwo
 BioNetGen 2.9.5 to 2.9.7 also write only the first table of an expression into the
 BNG XML that a network-free run reads. A function with two `tfun()` calls,
 `f() = 100*(tfun("a.tfun", time) + tfun("b.tfun", time))`, then holds nothing of
-`b.tfun`. `method="rm"` refuses it by name. NFsim reads `a.tfun` for both calls,
-with no error. So for a network-free run, give each table a function of its own and
+`b.tfun`. `method="rm"` and `method="nf"` both refuse it by name, when the
+simulator or the session is built: the second table is not in the file to read.
+Two calls on the same table are refused as well, because the XML is the same
+text. So for a network-free run, give each table a function of its own and
 combine the functions, as above.
 
 ## Giving a table new data

@@ -1768,6 +1768,7 @@ class Simulator:
                 refuse_context_tags,
                 refuse_nfsim_compartment_models,
                 refuse_nfsim_rate_laws,
+                refuse_nfsim_repeated_table_lookups,
                 refuse_nfsim_two_bonds,
                 refuse_time_dependent_rate_laws,
                 set_nfsim_traversal_limit,
@@ -1778,6 +1779,7 @@ class Simulator:
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
             refuse_nfsim_two_bonds(xml_path)
+            refuse_nfsim_repeated_table_lookups(xml_path)
             refuse_nfsim_compartment_models(xml_path)
             # A compartment model runs; a run with a changed parameter is refused.
             self._xml_compartments = declared_compartments(xml_path)
