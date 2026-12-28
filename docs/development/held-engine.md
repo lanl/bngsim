@@ -881,13 +881,14 @@ steps grow, and so does one whose switch only the outputs read. So
 its last three crossings (`count_a_crossing`), the start of the run counting as one.
 The shorter of the two is when the next is expected. It is made longer in proportion
 once the root has not been crossed for longer than the longer of the two. So a
-window that is short beside the wait for the next one stays in mind over that wait. A
-step is searched at `kHeldPointsPerCrossing` (8) times for each crossing expected on it (`HeldStepScreen::expect`): `kHeldScreenPoints` at the
-least and `kHeldMostScreenPoints` (1,000) at the most. A crossing that only brings
-the state back over the same part of the surface, and within its tolerance of it all
-the while, is the run's own error and is left out (`came_back`). Searched for as
-often as those come, a state that rests on its threshold was followed through a
-thousand of them.
+window that is short beside the wait for the next one stays in mind over that wait.
+A step is searched at `kHeldPointsPerCrossing` (8) times for each crossing expected
+on it (`HeldStepScreen::expect`): `kHeldScreenPoints` at the least and
+`kHeldMostScreenPoints` (1,000) at the most. A crossing that only brings the state
+back over the same part of the surface, and within its tolerance of it all the
+while, is the run's own error and is left out (`came_back`). Searched for as often
+as those come, a state that rests on its threshold was followed through a thousand
+of them.
 
 **A known limit.** A window is found only where a look falls into it. Nothing is known
 of a root before its first crossing, so the 15 looks of a long step can miss the first
@@ -935,7 +936,9 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    (contract D19): `flows_ahead` reads them at the middle and at the end of what is
    left of the step, before the branches change, and `goes_on_over` reads them again
    after and compares. The run goes on where the difference over the length of the
-   step is within `kHeldNoRestart` (0.01) of every species' tolerance. It restarts
+   step is within `kHeldNoRestart` (1e-7) of every species' tolerance. The bar is that
+   low because CVODES keeps the bend in its history, and enlarges it where its steps
+   grow in the few steps after. It restarts
    anyway where an event fired, where there is a scheduled stop, a slide or a
    one-sided limit, in a run with columns, and where one root was crossed more than
    `kHeldCrossingsPassed` (5) times on the last step.
@@ -1411,7 +1414,7 @@ The held engine's constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
 `kHeldPointsPerCrossing` (8), `kHeldMostScreenPoints` (1000), `kHeldScreenGolden` (24),
-`kHeldNoRestart` (0.01), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
+`kHeldNoRestart` (1e-7), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
 `kHeldRestBand` (4.0), `kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many

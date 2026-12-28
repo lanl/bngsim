@@ -344,7 +344,7 @@ other. A window narrower than the readings' spacing, or one that passes its
 surface by less than the bar a reading must clear, may be missed.
 
 **One crossing needs no restart (D19).** Where the new branch changes every flow by
-less than a hundredth of the species' tolerance over the whole of the step the
+less than 1e-7 of the species' tolerance over the whole of the step the
 crossing is in, the run goes on past `t*` on that branch, with its step history.
 
 **Today.** A plain run restarts on the located root, unmoved, but only where a
@@ -1472,10 +1472,11 @@ crossings does not: its steps grow until one of them has many. So a root is look
 for as often as it is crossed: 8 readings for each crossing to be expected on the
 step, by the shorter of the two times between the root's last three, 15 at the least
 and 1,000 at the most. Once the root has not been crossed for longer than the longer
-of the two, fewer are expected, in proportion. The start of the run counts as a crossing. One that only takes the state back
-over the same place, with the state within its tolerance of the surface in between,
-does not count: it is the run's error, and not the model's. The option (a) then
-concedes a window that is much shorter than the ones just before it.
+of the two, fewer are expected, in proportion. The start of the run counts as a
+crossing. One that only takes the state back over the same place, with the state
+within its tolerance of the surface in between, does not count: it is the run's
+error, and not the model's. The option (a) then concedes a window that is much
+shorter than the ones just before it.
 
 D14 also covers D11 (a)'s roots on t, so that option misses only a pair D14
 concedes. Its cases are `band_window`, `band_window_sbml` and
@@ -1651,10 +1652,19 @@ Options:
 
 *Decided: (a).* The flows are read at the middle and at the end of what is left of
 the step, on the branches before the crossing and on those after it. The run goes on
-where no flow differs, at either place, by more than a hundredth of its species'
-tolerance over the length of the step. So a crossing gone over adds a hundredth of a
-tolerance to the answer at the most. The middle is read because a state that turns
-back to the surface by the end of the step has no difference there.
+where no flow differs, at either place, by more than 1e-7 of its species' tolerance
+over the length of the step. The middle is read because a state that turns back to
+the surface by the end of the step has no difference there.
+
+The bar is far below the tolerance because the solver's history keeps the bend. Where
+the steps grow in the few steps after it, as they do once a state has passed 0 and its
+tolerance opens up again, they enlarge what the bend put in, until the solver's own
+error test stops them. In 500 random models, each with a string of such crossings, the
+answer was off by up to 23,000 times what the crossings had changed the flows by, and
+by 30 times in the median. So at this bar going on costs about 0.002 of a tolerance at
+the most. At a bar of a hundredth it cost up to five tolerances, and an amount that only
+grows came out below 0. BIOMD0000000696 needs no more: what its crossings change is a
+rounding error, and it takes the same steps at any bar from 0.01 down to 1e-10.
 
 The run restarts all the same:
 - where an event fires, a scheduled stop falls on the crossing, a slide begins or

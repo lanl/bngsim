@@ -51,8 +51,10 @@ inline constexpr int kHeldScreenGolden = 24;
 inline constexpr double kHeldRootTolUlps = 100.0;
 
 // G3: the most a crossing may change the flows by, over the whole step it is inside of, for the run
-// to go on past it with no restart, as a part of each species' tolerance.
-inline constexpr double kHeldNoRestart = 0.01;
+// to go on past it with no restart, as a part of each species' tolerance. The solver's history
+// keeps the bend, and steps that grow soon after it make it larger: up to 23,000 times in 500
+// random models.
+inline constexpr double kHeldNoRestart = 1e-7;
 
 // D14: a root crossed again and again is read more often than at kHeldScreenPoints points on a step
 // that is long beside the time between its crossings: at kHeldPointsPerCrossing for each one to be

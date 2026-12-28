@@ -75,32 +75,46 @@ def _wave_exact(size: float, t_end: float) -> float:
 
 
 def test_a_run_goes_on_over_crossings_that_change_next_to_nothing(tmp_path):
-    """The corners of a wave 1e-14 high change the flows by 1e-4 of the tolerance. Each of the
-    27 restarted the solver, which took 596 steps where C alone takes some 60."""
-    got = _run(_wave(tmp_path, 1e-14), 40.0)
+    """The corners of a wave 1e-18 high change the flows by some 1e-8 of the tolerance. Each of
+    the 27 restarted the solver, which took 596 steps where C alone takes some 60."""
+    got = _run(_wave(tmp_path, 1e-18), 40.0)
     assert got.solver_stats["n_steps"] <= 150
-    assert abs(_final(got, "P") - _wave_exact(1e-14, 40.0)) <= 0.02 * ATOL
 
 
 @pytest.mark.parametrize(
     ("size", "most"),
-    [
-        (1e-16, 0.27),
-        (1e-13, 0.27),
-        (1e-12, 0.27),
-        (1e-11, 0.27),
-        (1e-10, 1),
-        (1e-8, 10),
-        (1.0, 500),
-    ],
+    [(1e-17, 1e-5), (1e-16, 1e-5), (1e-14, 1e-4), (1e-12, 0.01), (1e-10, 1), (1e-8, 10), (1, 500)],
 )
 def test_the_answer_is_as_good_whether_or_not_the_run_restarts(tmp_path, size, most):
-    """The same wave from far below the tolerance to far above it. A crossing gone over adds a
-    hundredth of a tolerance at the most, so the 27 add 0.27. (Where the wave is large the bound is
+    """The same wave from far below the tolerance to far above it. (Where it is large the bound is
     the solver's own error, which every crossing's restart adds to on the same side.)"""
     got = _run(_wave(tmp_path, size), 40.0)
     exact = _wave_exact(size, 40.0)
     assert abs(_final(got, "P") - exact) <= most * (RTOL * exact + ATOL)
+
+
+@pytest.mark.parametrize(("rtol", "atol"), [(1e-4, 1e-8), (1e-6, 1e-10)])
+@pytest.mark.parametrize("part", [1e-5, 1e-4, 1e-3, 0.01, 0.1, 0.3])
+def test_a_crossing_gone_over_stays_small_as_the_steps_grow(tmp_path, rtol, atol, part):
+    """P takes a little while X = sin(t) + 0.3·sin(2.3·t) is above 0. X's tolerance is least where
+    it passes 0, so the steps are short there and grow at once, and the solver's own history spans
+    the bend. Where a crossing that changed the flows by a hundredth of the tolerance was gone
+    over, P was 2.5 tolerances off after one of them, and below 0."""
+    size = part * atol
+    model = _net(
+        tmp_path,
+        parameters=[f"e {size!r}"],
+        functions=["dx() cos(time())+0.69*cos(2.3*time())", "p() if(Xo>0,e,0)"],
+        species=["X() 0", "P() 0"],
+        reactions=["0 1 dx", "0 2 p"],
+        groups=["Xo 1"],
+    )
+    got = _run(model, 60.0, 601, rtol=rtol, atol=atol)
+    fine = np.linspace(0.0, 60.0, 600_001)
+    above = np.sin(fine) + 0.3 * np.sin(2.3 * fine) > 0
+    exact = size * np.concatenate([[0.0], np.cumsum(above[1:]) * 1e-4])[::1000]
+    off = np.abs(np.asarray(got.species)[:, 1] - exact)
+    assert np.max(off / (rtol * exact + atol)) <= 0.01
 
 
 def test_a_sensitivity_run_restarts_at_every_crossing(tmp_path):
@@ -126,20 +140,18 @@ def _jump(tmp_path, eps: float) -> bngsim.Model:
     )
 
 
-@pytest.mark.parametrize("eps", [1e-15, 1e-13, 1e-12, 1e-11, 4e-11, 8e-11, 1e-9, 1e-6, 1e-3])
+@pytest.mark.parametrize("eps", [1e-15, 1e-13, 1e-12, 5e-12, 1e-11, 2e-11, 1e-9, 1e-6, 1e-3])
 def test_pin_kHeldNoRestart(tmp_path, eps):
-    """Pins ``kHeldNoRestart`` (= 0.01 in src/held_engine.hpp): the part of the tolerance that a
-    crossing gone over with no restart may put into the answer. The step over 0.4321 is some 0.6
-    long and the tolerance there is 4e-9, so the largest jump gone over is near 6e-11."""
-    got = _run(_jump(tmp_path, eps), 0.9)
+    """Pins ``kHeldNoRestart`` (= 1e-7 in src/held_engine.hpp): the most that a crossing
+    gone over with no restart may change the flows by, as a part of the tolerance over the step.
+    The step over 0.4321 is some 0.6 long and the tolerance there is 4.4e-5, so the largest jump
+    gone over is near 7e-12."""
+    rtol, atol = 1e-4, 1e-6
+    got = _run(_jump(tmp_path, eps), 0.9, rtol=rtol, atol=atol)
     exact = 0.4321 - (1 - eps) * (0.9 - (1 - 0.4321))
-    part = abs(_final(got, "X") - exact) / (RTOL * exact + ATOL)
-    if eps < 6e-11:
-        assert got.solver_stats["n_steps"] <= 4
-        assert part <= 0.015
-    else:
-        assert got.solver_stats["n_steps"] >= 5
-        assert part <= 1e-5
+    assert abs(_final(got, "X") - exact) <= 1e-6 * (rtol * exact + atol)
+    n_steps = got.solver_stats["n_steps"]
+    assert n_steps <= 4 if eps < 7e-12 else n_steps >= 5
 
 
 @pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
