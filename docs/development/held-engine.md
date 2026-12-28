@@ -1359,6 +1359,14 @@ in one call of CVODES (`CV_NORMAL`). With one it takes the steps one at a time
 (`step_to_watched`), given the same targets, which are then the same steps to the
 bit. The rows before the stop are the rows of the same run without the condition.
 
+A condition can start to hold on the threshold of one of the model's own switches
+(`X <= 0.5` beside a rate law that reads `X > 0.5`). The switch is an instant, so it
+goes first, and the last row has its jump in the columns. A run that then goes on with
+`carry_sensitivities=True` can start with `X` at 0.5 to the last digit. It cannot tell
+that the switch is behind it, and refuses the columns that move `X` there, by name
+(`SensitivityRefusedForParametersError`). Whether `X` is 0.5 or a rounding below it
+differs between machines. A run without columns goes on either way.
+
 What a row on a crossing reads is worked out by the plan for the run's rows alone
 (`HeldEngine._rows`). A run with a stop condition can have its last row at any
 crossing, so there the plan works it out for each.

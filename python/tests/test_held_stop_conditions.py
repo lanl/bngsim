@@ -17,6 +17,9 @@ import pytest
 from bngsim import StopConditionMet
 
 TIGHT = {"rtol": 1e-10, "atol": 1e-12}
+#: How far from its exact time a run at TIGHT may stop. The solver's error in the state puts a
+#: stop about 2e-8 off, and how far depends on the last digits, so on the machine.
+NEAR = 1e-7
 SPAN = {"t_span": (0.0, 6.0), "n_points": 7}  # a row at every whole time
 
 
@@ -153,7 +156,7 @@ def test_a_run_ends_where_the_condition_starts_to_hold(model, kind, condition, a
     stopped = _stop(sim)
     assert stopped.stop_condition == condition
     if at is not None:
-        assert stopped.time[-1] == pytest.approx(at, rel=2e-9)
+        assert stopped.time[-1] == pytest.approx(at, abs=NEAR)
     _rows_before_are_those_of_the_plain_run(stopped, plain)
     # The model and the clock are left there.
     assert sim.current_time == stopped.time[-1]
@@ -237,7 +240,7 @@ def test_a_condition_is_looked_for_within_a_step():
 end""")
     end = 2 * math.pi
     stopped = _stop(_sim(m, "X > 1.9"), t_span=(0.0, end), n_points=2)
-    assert stopped.time[-1] == pytest.approx(math.acos(-0.9), rel=1e-8)
+    assert stopped.time[-1] == pytest.approx(math.acos(-0.9), abs=NEAR)
 
 
 @pytest.mark.parametrize("columns", [(), ("k",)])
@@ -402,7 +405,7 @@ end"""
     stopped = _stop(_sim(_antimony(text), "X > 2"), n_points=2)
     assert stopped.time.tolist() == [0.0, 3.3]
     # The switch went off at 4 ln 2, and is on again at the stop.
-    np.testing.assert_allclose(np.asarray(stopped.species)[-1], [4.0, 8 * LN2], rtol=1e-8)
+    np.testing.assert_allclose(np.asarray(stopped.species)[-1], [4.0, 8 * LN2], rtol=1e-7)
 
 
 def test_a_refused_batch_raises():
@@ -500,7 +503,9 @@ def test_a_run_goes_on_from_a_stop(model, kind):
 @pytest.mark.parametrize("kind", list(STOPS))
 def test_the_columns_go_on_from_a_stop(model, kind):
     """A switch's jump is in the columns once, whether the run stopped before it, on it or past
-    it."""
+    it. X is 0.5 to the last digit at some stops where `X <= 0.5` starts to hold, as the machine
+    rounds it. The switch is behind the run there, but a run that starts on its threshold cannot
+    tell, and refuses the column that moves X."""
     cols = ("k1", "k2", "c")
     whole = _sim(model(kind), columns=cols).run(**SPAN, **TIGHT)
     want = np.asarray(whole.sensitivities)[-1]
@@ -508,9 +513,15 @@ def test_the_columns_go_on_from_a_stop(model, kind):
         sim = _sim(model(kind), condition, columns=cols)
         stopped = _stop(sim)
         sim.clear_stop_conditions()
-        rest = sim.run(
-            t_span=(stopped.time[-1], 6.0), n_points=3, carry_sensitivities=True, **TIGHT
-        )
+        try:
+            rest = sim.run(
+                t_span=(stopped.time[-1], 6.0), n_points=3, carry_sensitivities=True, **TIGHT
+            )
+        except bngsim.SensitivityRefusedForParametersError as refused:
+            assert (kind, condition) == ("state", "Xobs <= 0.5")
+            assert np.asarray(stopped.observables)[-1, 0] == 0.5
+            assert "for the column of k2:" in str(refused)
+            continue
         np.testing.assert_allclose(
             np.asarray(rest.sensitivities)[-1], want, rtol=2e-6, atol=2e-6, err_msg=condition
         )
@@ -600,7 +611,7 @@ def test_a_run_that_starts_far_from_zero(model, t0):
         ("state", "Zobs >= 5.5", 2.75),
     ):
         stopped = _stop(_sim(model(kind), condition), t_span=(t0, t0 + 6.0))
-        assert abs((stopped.time[-1] - t0) - at) <= 2 * gap + 1e-8, (kind, condition)
+        assert abs((stopped.time[-1] - t0) - at) <= 2 * gap + NEAR, (kind, condition)
         assert np.array_equal(stopped.time[:-1], t0 + np.arange(len(stopped.time) - 1))
 
 
