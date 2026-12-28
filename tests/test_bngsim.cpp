@@ -3760,6 +3760,38 @@ int test_compute_propensities_ssa_convention() {
 // model grew without bound. Once per model and text, the second run adds none.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+int test_state_switch_guard_compiled_once_per_model() {
+    auto model = bngsim::NetworkModel::from_net(data_path("guarded_bend_root.net"));
+    bngsim::CvodeSimulator sim(model);
+    bngsim::TimeSpec times{0.0, 30.0, 31};
+    bngsim::SolverOptions opts;
+    opts.sensitivity.state_switch_conditions = {"(Sobs)<(0.001)"};
+    opts.sensitivity.state_switch_guards = {"((F>0.5)!=0)"};
+
+    const auto *eval = dynamic_cast<const bngsim::ExprTkEvaluator *>(&model.evaluator());
+    CHECK(eval != nullptr, "the model's evaluator is ExprTk's");
+
+    auto first = sim.run(times, opts);
+    const int after_first = eval->n_expressions();
+    for (int i = 0; i < 5; ++i) {
+        model.reset();
+        auto again = sim.run(times, opts);
+        CHECK_CLOSE(again.species_data().back(), first.species_data().back(), 0.0,
+                    "a repeated run is the same run");
+    }
+    CHECK(eval->n_expressions() == after_first,
+          "a repeated run compiles no guard again (" << eval->n_expressions()
+                                                     << " expressions, " << after_first
+                                                     << " after the first run)");
+    CHECK(model.compiled_expression("((F>0.5)!=0)") == model.compiled_expression("((F>0.5)!=0)"),
+          "one text, one expression id");
+    return 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Issue #2461: a species an assignment rule defines takes no new value by hand.
+// ═══════════════════════════════════════════════════════════════════════════════
+
 int test_set_concentration_refuses_a_rule_defined_species() {
     // The fixed species named for a function is the species an assignment rule
     // defines: every run copies the function's value over it. A write of a new
@@ -3775,7 +3807,17 @@ int test_set_concentration_refuses_a_rule_defined_species() {
     b.add_species("G", 1.0);
     b.add_function("G", "2*k");
     b.add_reaction({a}, {}, bngsim::RateLawType::Elementary, "k");
+    // Fixed, with a function of its name, and a reactant: the reaction's rate
+    // is taken times the slot, so a write does move the run and is taken.
+    int r = b.add_species("R", 1.0, true);
+    b.add_function("R", "k");
+    b.add_reaction({a, r}, {r}, bngsim::RateLawType::Elementary, "k");
     auto model = b.build();
+    CHECK(model.species_is_reactant("R") && !model.species_is_reactant("S"),
+          "R is a reactant, S is not");
+    model.set_concentration("R", 0.0);
+    CHECK(model.get_concentration("R") == 0.0,
+          "a rule-named species a reaction lists as a reactant is written");
     model.set_concentration("G", 9.0);
     CHECK(model.get_concentration("G") == 9.0,
           "a species that is not fixed is written, whatever function has its name");
@@ -3810,34 +3852,6 @@ int test_set_concentration_refuses_a_rule_defined_species() {
         not_found = true;
     }
     CHECK(not_found, "an unknown species is still a lookup failure, not a refusal");
-    return 0;
-}
-
-int test_state_switch_guard_compiled_once_per_model() {
-    auto model = bngsim::NetworkModel::from_net(data_path("guarded_bend_root.net"));
-    bngsim::CvodeSimulator sim(model);
-    bngsim::TimeSpec times{0.0, 30.0, 31};
-    bngsim::SolverOptions opts;
-    opts.sensitivity.state_switch_conditions = {"(Sobs)<(0.001)"};
-    opts.sensitivity.state_switch_guards = {"((F>0.5)!=0)"};
-
-    const auto *eval = dynamic_cast<const bngsim::ExprTkEvaluator *>(&model.evaluator());
-    CHECK(eval != nullptr, "the model's evaluator is ExprTk's");
-
-    auto first = sim.run(times, opts);
-    const int after_first = eval->n_expressions();
-    for (int i = 0; i < 5; ++i) {
-        model.reset();
-        auto again = sim.run(times, opts);
-        CHECK_CLOSE(again.species_data().back(), first.species_data().back(), 0.0,
-                    "a repeated run is the same run");
-    }
-    CHECK(eval->n_expressions() == after_first,
-          "a repeated run compiles no guard again (" << eval->n_expressions()
-                                                     << " expressions, " << after_first
-                                                     << " after the first run)");
-    CHECK(model.compiled_expression("((F>0.5)!=0)") == model.compiled_expression("((F>0.5)!=0)"),
-          "one text, one expression id");
     return 0;
 }
 
@@ -3950,6 +3964,8 @@ int main() {
 
     // Issue #1147: a run's state-switch guards are compiled once per model.
     RUN_TEST(test_state_switch_guard_compiled_once_per_model);
+
+    // Issue #2461: a rule-defined species is not written by hand.
     RUN_TEST(test_set_concentration_refuses_a_rule_defined_species);
 
     std::cout << std::endl;

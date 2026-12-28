@@ -1058,6 +1058,10 @@ class NetworkModel:
         """
         Bulk-assign all species concentrations from a 1-D float64 ndarray, ordered like species_names(). O(n_species), one Python call (GH #102).
         """
+    def species_is_reactant(self, name: str) -> bool:
+        """
+        Whether some reaction's rate is taken times the species' slot: it lists the species among its reactants and multiplies its rate by them.
+        """
     def ssa_start_amounts(self, t: typing.SupportsFloat | typing.SupportsIndex) -> list[float]:
         """
         The amount of each species an SSA run starting at t counts, before it rounds them, ordered like species_names(): the stored value times volume_factor, but for a concentration species in a compartment whose size moves, the stored value times the size at t unless the state is an SSA run's counts already (issue #1754). Leaves the model as it was.

@@ -2801,6 +2801,10 @@ class Model:
             write, as :meth:`set_param` refuses the write to a parameter a rule
             defines. Set what the rule reads instead; :meth:`set_state` puts a
             whole state back and leaves such a species to its rule.
+            Not raised where a reaction's rate is taken times the species'
+            slot (a reactant in a hand-written network that shares its name
+            with a function or a group): that write moves the run, for the
+            one run, which ends with the rule's value in the slot.
 
         Notes
         -----
@@ -2865,10 +2869,15 @@ class Model:
             # A species an assignment rule defines: the core refuses the one
             # whose rule is a function, and has no record of the one whose rule
             # is read as an observable (one linear in species) or that the BNGL
-            # writer renamed, so the map the reports read decides here.
+            # writer renamed, so the map the reports read decides here. Not
+            # refused: one whose slot a reaction's rate is taken times (a
+            # reactant of a reaction that is not SBML's), so the write does
+            # move the run. Only a hand-written network has it.
             if not rule_value and n in self._ar_report_map:
                 held = self._core.get_concentration(n)
-                if not (value == held or (math.isnan(value) and math.isnan(held))):
+                if not (
+                    value == held or (math.isnan(value) and math.isnan(held))
+                ) and not self._core.species_is_reactant(n):
                     kind, rule = self._ar_report_map[n][:2]
                     if kind == "expression" and rule == n:
                         # The core's own refusal, of the fixed species named

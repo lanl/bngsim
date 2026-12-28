@@ -212,6 +212,11 @@ class NetworkModel {
     // (RuleDefinedSpeciesWriteError): the run would put the rule's over it.
     void set_concentration(const std::string &name, double value, bool rule_value = false);
 
+    // Whether some reaction's rate is taken times the species' slot: it lists
+    // the species among its reactants and multiplies its rate by them (not a
+    // reaction read from SBML). Throws for a name that is not a species.
+    bool species_is_reactant(const std::string &name) const;
+
     // Issue #1510: mark a loaded species slot a continuous quantity, not a
     // molecule count (Species::continuous), so SSA/PSA do not round it to a
     // whole number. ModelBuilder::set_species_continuous marks a model as it is

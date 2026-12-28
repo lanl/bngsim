@@ -1204,6 +1204,32 @@ std::vector<double> NetworkModel::ssa_rule_values(double t, const double *state,
 // (issue #2120).
 static bool same_value(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
 
+// Whether some reaction's rate is taken times the species' slot (1-based
+// index): it lists the species among its reactants and multiplies its rate by
+// them (Reaction::apply_species_factor). A reaction read from SBML does not:
+// its rate is its kinetic law alone, and the reactant list is stoichiometry.
+static bool listed_as_reactant(const std::vector<Reaction> &reactions, int index1) {
+    for (const auto &rxn : reactions) {
+        if (!rxn.apply_species_factor) {
+            continue;
+        }
+        for (const int r : rxn.reactant_indices) {
+            if (r == index1) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool NetworkModel::species_is_reactant(const std::string &name) const {
+    auto it = impl_->shared->species_name_to_idx.find(name);
+    if (it == impl_->shared->species_name_to_idx.end()) {
+        throw std::runtime_error("Species not found: " + name);
+    }
+    return listed_as_reactant(impl_->shared->reactions, impl_->species[it->second].index);
+}
+
 void NetworkModel::set_concentration(const std::string &name, double value, bool rule_value) {
     auto it = impl_->shared->species_name_to_idx.find(name);
     if (it == impl_->shared->species_name_to_idx.end()) {
@@ -1234,9 +1260,16 @@ void NetworkModel::set_concentration(const std::string &name, double value, bool
     // a state read off the model can be written back one species at a time,
     // and so does the write of the rule's own value that a run makes when it
     // ends (`rule_value`: Simulator._write_ar_targets_back, Simulator.restore).
+    //
+    // Not refused: such a species that a reaction lists as a reactant. That
+    // reaction's rate is taken times the slot itself, so the write does move
+    // the run (`A + S -> S` at kf with S set to 0 stops), and the refusal's
+    // words would be false. Only a hand-written network has that shape: a
+    // reaction read from SBML is its kinetic law alone, whatever it lists.
     if (changed && sp.fixed && !rule_value) {
         const auto fit = impl_->shared->function_name_to_idx.find(sp.name);
-        if (fit != impl_->shared->function_name_to_idx.end()) {
+        if (fit != impl_->shared->function_name_to_idx.end() &&
+            !listed_as_reactant(impl_->shared->reactions, sp.index)) {
             const auto fi = static_cast<std::size_t>(fit->second);
             const std::string rule =
                 fi < impl_->functions.size() ? impl_->functions[fi].expression : std::string();
