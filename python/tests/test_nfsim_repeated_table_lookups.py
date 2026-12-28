@@ -1,4 +1,5 @@
-"""NFsim refuses a function with more than one ``tfun()`` call.
+"""NFsim and RuleMonkey refuse a table function BNG2.pl wrote with a table
+missing or misplaced.
 
 BNG2.pl 2.9.5 to 2.9.7 write ``f() = 2*(tfun(a) + tfun(b))`` into the XML as
 ``2*(__TFUN_VAL__+__TFUN_VAL__)`` with the first table's data alone. NFsim bound
@@ -7,8 +8,17 @@ the model says 2*(5 + 50) = 110, with no message. The second table is not in
 the file, so the function is refused by name when the simulator or the session
 is built. One function per table, combined in a third, runs at 110.
 
-``tests/data/nfsim/tfun_two_calls.*`` and ``tfun_split_calls.*`` are BNG2.pl
-2.9.6's output for the two models. RuleMonkey's own refusal is checked in
+Two more shapes lose a table the same way, and ran wrong on both engines:
+
+- ``if(c, tfun(a), tfun(b))`` is written ``if(c,__TFUN_VAL__,0.0)``: the second
+  call stays the ``0.0`` BNG2.pl reads a call as. A ``0.0`` of the model's own
+  looks the same, and may have traded places with the table.
+- ``0 -> B() 2*tfun(a)``, a call as a rule's rate with no function around it,
+  is written as a parameter of value 0 and no table: the rule never fired.
+
+``tests/data/nfsim/tfun_two_calls.*``, ``tfun_split_calls.*``,
+``tfun_if_branches.*`` and ``tfun_as_rate.*`` are BNG2.pl 2.9.6's output.
+RuleMonkey's own refusal of two calls is checked in
 test_rulemonkey_table_expression.py.
 """
 
@@ -19,13 +29,21 @@ from pathlib import Path
 import bngsim
 import pytest
 from bngsim import ModelError
-from bngsim._network_free_checks import repeated_table_lookups
+from bngsim._network_free_checks import (
+    refuse_lost_tables,
+    repeated_table_lookups,
+    table_rate_parameters,
+    tables_beside_zero_point_zero,
+)
 
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
 TWO = DATA / "tfun_two_calls"
 SPLIT = DATA / "tfun_split_calls"
 # What BNG2.pl writes for f() = 2*(tfun([0,200],[0,10],A_n) + tfun([0,200],[0,100],A_n)).
 WRITTEN = "<Expression> 2*(__TFUN_VAL__+__TFUN_VAL__) </Expression>"
+
+IF_BRANCHES = DATA / "tfun_if_branches.xml"
+AS_RATE = DATA / "tfun_as_rate.xml"
 
 needs_nfsim = pytest.mark.skipif(
     not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
@@ -129,7 +147,7 @@ def test_a_file_that_cannot_be_parsed_is_left_to_the_engine(tmp_path):
 
 # --- the refusal ----------------------------------------------------------------
 
-_MESSAGE = r"more than one tfun\(\) call: 'f' \(2 calls\).*function of\s+its own.*method='ode'"
+_MESSAGE = r"more than one tfun\(\) call: 'f' \(2 calls\).*function of\s+its own"
 
 
 @needs_nfsim
@@ -153,11 +171,140 @@ def test_the_legacy_spelling_is_refused_too(tmp_path):
         bngsim.NfsimSession(str(xml))
 
 
-def test_the_network_holds_both_tables():
-    """ODE and SSA read the .net, which has every table: 110 per unit of time."""
+def test_this_network_is_right_because_a_sum_commutes():
+    """The .net holds both tables, and BNG2.pl may write them in each other's
+    places; a sum reads the same either way: 110 per unit of time."""
     model = bngsim.Model.from_net(str(TWO.with_suffix(".net")))
     ode = bngsim.Simulator(model, method="ode").run(t_span=(0, 100), n_points=2)
     assert float(ode.species[-1][1]) == pytest.approx(11000.0, rel=1e-6)
+
+
+def test_the_message_does_not_send_the_reader_to_the_network():
+    """BNG2.pl's network may hold the two tables in each other's places."""
+    with pytest.raises(ModelError) as raised:
+        refuse_lost_tables(TWO.with_suffix(".xml"), "nfsim")
+    assert "method='ode'" not in str(raised.value)
+    assert "function of its own" in " ".join(str(raised.value).split())
+
+
+# --- a second call written 0.0, and a call written as a rate --------------------
+
+
+def test_the_other_fixtures_are_what_bng2_writes():
+    assert (
+        "<Expression> if((B_n&gt;500),__TFUN_VAL__,0.0) </Expression>" in IF_BRANCHES.read_text()
+    )
+    assert 'value="0" expr="2*__TFUN_VAL__"' in AS_RATE.read_text()
+
+
+def test_the_scans_name_the_function_and_the_parameter():
+    assert tables_beside_zero_point_zero(IF_BRANCHES) == ["f"]
+    assert table_rate_parameters(AS_RATE) == ["_rateLaw1"]
+    for clean in (TWO, SPLIT):
+        assert tables_beside_zero_point_zero(clean.with_suffix(".xml")) == []
+        assert table_rate_parameters(clean.with_suffix(".xml")) == []
+    assert repeated_table_lookups(IF_BRANCHES) == []
+    assert repeated_table_lookups(AS_RATE) == []
+
+
+@pytest.mark.parametrize(
+    ("expression", "found"),
+    [
+        ("if((A_n&gt;500),__TFUN_VAL__,0.0)", ["f"]),
+        ("2*(__TFUN_VAL__+0.0)", ["f"]),
+        ("max(__TFUN__VAL__,(0.0-15))", ["f"]),
+        # 0 is written as given, and is not a call.
+        ("2*(__TFUN_VAL__+0)", []),
+        # Other numbers that hold the digits.
+        ("__TFUN_VAL__+10.0", []),
+        ("__TFUN_VAL__+0.05", []),
+        ("__TFUN_VAL__+0.00", []),
+        ("__TFUN_VAL__+0.0e3", []),
+        ("__TFUN_VAL__*k0.0", []),
+        # No table read at all: NFsim refuses the function itself.
+        ("0.0", []),
+    ],
+)
+def test_a_zero_point_zero_is_read_as_bng2_writes_one(tmp_path, expression, found):
+    assert tables_beside_zero_point_zero(_expression(tmp_path, expression)) == found
+
+
+def test_rulemonkey_reads_the_type_in_any_case(tmp_path):
+    lower = _edited(
+        tmp_path,
+        (' type="TFUN"', ' type="tfun"'),
+        (WRITTEN, "<Expression> __TFUN_VAL__+0.0 </Expression>"),
+    )
+    assert tables_beside_zero_point_zero(lower, "nfsim") == []
+    assert tables_beside_zero_point_zero(lower, "rulemonkey") == ["f"]
+
+
+def test_the_older_syntax_beside_a_zero_point_zero_is_reported_too(tmp_path):
+    """BNG2.pl 2.9.6 writes ``if(A_n>500, TFUN(A_n,"a.tfun"), tfun(b))`` as a
+    ``file=`` element with no ``method=`` and ``if((A_n>500),__TFUN_VAL__,0.0)``:
+    the tfun()'s table is lost, and both engines ran it at 0 for 5000. With a
+    0.0 of the model's own in the tfun()'s place the file is the same."""
+    mixed = _edited(
+        tmp_path,
+        (' mode="inline"', ' file="a.tfun"'),
+        (' xData="0,200" yData="0,10" method="linear"', ""),
+        (WRITTEN, "<Expression> if((A_n&gt;500),__TFUN_VAL__,0.0) </Expression>"),
+    )
+    assert "method=" not in mixed.read_text().split('<Function id="f"')[1].split(">")[0]
+    assert tables_beside_zero_point_zero(mixed) == ["f"]
+    assert tables_beside_zero_point_zero(mixed, "rulemonkey") == ["f"]
+    for backend in ("nfsim", "rulemonkey"):
+        with pytest.raises(ModelError, match=r"0\.0 beside\s+the table: 'f'"):
+            refuse_lost_tables(mixed, backend)
+
+
+def test_a_seed_amount_written_as_a_table_is_named_as_one(tmp_path):
+    """``A() 20*tfun(...)`` is written as ``_InitialConc1`` of value 0."""
+    path = tmp_path / "m.xml"
+    path.write_text(AS_RATE.read_text().replace('id="_rateLaw1"', 'id="_InitialConc1"'))
+    assert table_rate_parameters(path) == ["_InitialConc1"]
+    with pytest.raises(
+        ModelError, match=r"rule's\s+rate or a seed species' amount.*'_InitialConc1'"
+    ):
+        refuse_lost_tables(path, "nfsim")
+
+
+def test_a_file_that_cannot_be_parsed_is_not_refused(tmp_path):
+    path = tmp_path / "m.xml"
+    path.write_text("<sbml><model>")
+    refuse_lost_tables(path, "nfsim")
+    refuse_lost_tables(path, "rulemonkey")
+
+
+def test_an_expression_under_another_name_is_not_the_expression(tmp_path):
+    """NFsim reads the child named Expression, not one whose name ends so."""
+    path = _edited(tmp_path, (WRITTEN, "<OldExpression> __TFUN_VAL__ </OldExpression>" + WRITTEN))
+    assert repeated_table_lookups(path) == [("f", 2)]
+
+
+def test_a_parameter_with_no_placeholder_is_not_reported(tmp_path):
+    text = AS_RATE.read_text().replace('expr="2*__TFUN_VAL__"', 'expr="2*k"')
+    path = tmp_path / "m.xml"
+    path.write_text(text)
+    assert table_rate_parameters(path) == []
+    path.write_text(AS_RATE.read_text().replace("__TFUN_VAL__", "__TFUN__VAL__"))
+    assert table_rate_parameters(path) == ["_rateLaw1"]
+
+
+_BESIDE = r"holds a 0\.0 beside\s+the table: 'f'.*write 0 for a 0\.0"
+_RATE = r"tfun\(\) outside a function.*'_rateLaw1'.*in a function"
+
+
+@needs_nfsim
+@pytest.mark.parametrize(
+    ("xml", "message"), [(IF_BRANCHES, _BESIDE), (AS_RATE, _RATE)], ids=["if", "rate"]
+)
+def test_nfsim_refuses_the_other_two_shapes(xml, message):
+    with pytest.raises(ModelError, match=message):
+        bngsim.NfsimSession(str(xml))
+    model = bngsim.Model.from_net(str(TWO.with_suffix(".net")))
+    with pytest.raises(ModelError, match=message):
+        bngsim.Simulator(model, method="nf", xml_path=str(xml))
 
 
 # --- what still runs ------------------------------------------------------------

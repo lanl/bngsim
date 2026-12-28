@@ -127,7 +127,27 @@ BNG XML that a network-free run reads. A function with two `tfun()` calls,
 `b.tfun`. `method="rm"` and `method="nf"` both refuse it by name, when the
 simulator or the session is built: the second table is not in the file to read.
 Two calls on the same table are refused as well, because the XML is the same
-text. So for a network-free run, give each table a function of its own and
+text. Two more shapes lose a table and are refused on both engines:
+
+- A second call that does not sit beside the first,
+  `if(c, tfun(a), tfun(b))`, is written as `0.0`. A `0.0` of the model's own
+  beside a `tfun()` reads the same in the XML and may have traded places with
+  the table, so it is refused too: write `0` for it.
+- A `tfun()` written as a rule's rate or a seed species' amount with no
+  function around it, `0 -> B() 2*tfun(...)`, is written as a
+  parameter of value 0, and the rule would never fire. Put the expression in a
+  function.
+
+One loss cannot be seen in the XML: a `tfun()` in the `parameters` block is
+written as a plain `0.0`, so a network-free run given that XML reads the
+parameter as 0. `Model.from_bngl` refuses such a model; declare the table in
+the `functions` block.
+
+On NFsim a function that calls another cannot also read an observable, so
+`f() = if(A_n>500, fa(), fb())` needs the condition in a function too:
+`fc() = A_n` and `f() = if(fc()>500, fa(), fb())`.
+
+So for a network-free run, give each table a function of its own and
 combine the functions, as above.
 
 ## Giving a table new data

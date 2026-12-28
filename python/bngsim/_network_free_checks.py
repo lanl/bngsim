@@ -92,13 +92,19 @@ splits one into a factor for each place a tag sits and runs it at the
 network's rate, and refuses at load one it cannot split; 3.14.0 ran these at
 about half the network's rate, and bngsim refused them then.
 
-A function with more than one ``tfun()`` call is refused on NFsim
-(:func:`repeated_table_lookups`). BNG2.pl 2.9.5 to 2.9.7 write the first
-call's table alone into the XML and the same placeholder for every call, so
-NFsim read the first table for each: ``2*(tfun(a) + tfun(b))`` with values 5
-and 50 ran at 20 for 110, with no message. The XML of two calls on one table
-is the same text, so that is refused too. RuleMonkey 3.15.1 refuses both when
-it reads the XML.
+A table function that BNG2.pl wrote with a table missing or misplaced is
+refused (:func:`refuse_lost_tables`). BNG2.pl 2.9.5 to 2.9.7 write the first
+``tfun()`` call's table alone into the XML and the same placeholder for every
+call, so NFsim read the first table for each: ``2*(tfun(a) + tfun(b))`` with
+values 5 and 50 ran at 20 for 110, with no message
+(:func:`repeated_table_lookups`). The XML of two calls on one table is the same
+text, so that is refused too. RuleMonkey 3.15.1 refuses both when it reads the
+XML. A second call that does not sit beside the first is written ``0.0``, and
+so is a ``0.0`` of the model's own, which may have traded places with the table
+(:func:`tables_beside_zero_point_zero`); and a ``tfun()`` written as a rule's
+rate with no function around it becomes a parameter of value 0
+(:func:`table_rate_parameters`). Both engines ran those on the wrong values
+with no message, and both refuse them.
 
 A ``traversal_limit`` (NFsim's ``-utl``) below the limit NFsim's command line
 sets for the model is refused on NFsim and ``NfsimSession``
@@ -1414,12 +1420,45 @@ def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
     )
 
 
-# NFsim's two spellings of the placeholder for a table's value, the current one
-# first: it reads the first that the expression holds, and refuses both at once.
+# The two spellings of the placeholder for a table's value, the current one
+# first. NFsim reads the first that the expression holds and refuses both at
+# once; RuleMonkey reads both.
 _TFUN_PLACEHOLDERS = tuple(
     re.compile(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])")
     for name in ("__TFUN_VAL__", "__TFUN__VAL__")
 )
+# A 0.0 as BNG2.pl writes one: its stand-in for a tfun() while it reads the
+# expression, and what a 0.0 of the model's own looks like (_bngl_loader.py).
+_ZERO_POINT_ZERO = re.compile(r"(?<!\w)0\.0(?!\w)")
+
+
+def _table_functions(root: ET.Element | None, backend: str) -> list[tuple[ET.Element, str]]:
+    """Each table function under *root* with its expression, as *backend*
+    reads one: a ``<Function>`` of type ``TFUN`` (NFsim takes that spelling
+    alone, RuleMonkey any case) and its first ``<Expression>`` child."""
+    out: list[tuple[ET.Element, str]] = []
+    for func in _function_elements(root) if root is not None else ():
+        kind = func.get("type") or ""
+        if kind != "TFUN" and not (backend == "rulemonkey" and kind.lower() == "tfun"):
+            continue
+        expression = next((el for el in func if _local(el.tag) == "Expression"), None)
+        out.append((func, (expression.text or "") if expression is not None else ""))
+    return out
+
+
+def _lookups(text: str) -> int:
+    """How many times *text* reads its table's value: the occurrences of the
+    first placeholder spelling it holds."""
+    for placeholder in _TFUN_PLACEHOLDERS:
+        count = len(placeholder.findall(text))
+        if count:
+            return count
+    return 0
+
+
+def _repeated_table_lookups(root: ET.Element | None) -> list[tuple[str, int]]:
+    counted = ((f.get("id", "?"), _lookups(text)) for f, text in _table_functions(root, "nfsim"))
+    return [(name, count) for name, count in counted if count > 1]
 
 
 def repeated_table_lookups(xml_path: str | Path) -> list[tuple[str, int]]:
@@ -1427,43 +1466,116 @@ def repeated_table_lookups(xml_path: str | Path) -> list[tuple[str, int]]:
     value more than once, each with how many times. Empty when the file cannot
     be parsed.
 
-    Read as NFsim reads one: a ``<Function type="TFUN">``, its first
-    ``<Expression>``, and the placeholder that expression holds
-    (``__TFUN_VAL__``, or ``__TFUN__VAL__`` where the first is absent). NFsim
-    binds the placeholder to the one table the element's attributes describe,
-    so every occurrence reads that table.
+    Read as NFsim reads one. It binds the placeholder to the one table the
+    element's attributes describe, so every occurrence reads that table.
     """
-    found: list[tuple[str, int]] = []
-    for func in _functions(xml_path) or ():
-        if func.get("type") != "TFUN":
-            continue
-        expression = next((el for el in func if el.tag.endswith("Expression")), None)
-        text = (expression.text or "") if expression is not None else ""
-        for placeholder in _TFUN_PLACEHOLDERS:
-            count = len(placeholder.findall(text))
-            if count:
-                if count > 1:
-                    found.append((func.get("id", "?"), count))
-                break
-    return found
+    return _repeated_table_lookups(_parse(xml_path))
 
 
-def refuse_nfsim_repeated_table_lookups(xml_path: str | Path) -> None:
-    """Raise :class:`ModelError` if *xml_path* has a function
-    :func:`repeated_table_lookups` reports. NFsim only."""
-    found = repeated_table_lookups(xml_path)
-    if not found:
+def _tables_beside_zero_point_zero(root: ET.Element | None, backend: str) -> list[str]:
+    return [
+        func.get("id", "?")
+        for func, text in _table_functions(root, backend)
+        if _lookups(text) and _ZERO_POINT_ZERO.search(text)
+    ]
+
+
+def tables_beside_zero_point_zero(xml_path: str | Path, backend: str = "nfsim") -> list[str]:
+    """The table functions in *xml_path* whose expression holds a ``0.0``
+    beside the table's value. Empty when the file cannot be parsed.
+
+    BNG2.pl 2.9.5 to 2.9.7 read each ``tfun()`` as ``0.0`` and write the
+    placeholder back over the first ``0.0`` of the expression. A second
+    ``tfun()`` that the first does not sit beside stays ``0.0``:
+    ``if(c, tfun(a), tfun(b))`` is written ``if(c,__TFUN_VAL__,0.0)``. A
+    ``0.0`` of the model's own that comes first takes the table's place:
+    ``max(0.0, tfun(a) - 15)`` is written ``max(__TFUN_VAL__,(0.0-15))``. The
+    file does not say which ``0.0`` is which.
+
+    The older ``TFUN(counter, "file")`` is written where it stands, but a
+    ``0.0`` beside one is reported all the same: a ``tfun()`` in the same
+    function is lost as above, and BNG2.pl writes the element as the older
+    syntax's, so ``if(c, TFUN(x, "a.tfun"), tfun(b))`` and
+    ``if(c, TFUN(x, "a.tfun"), 0.0)`` are one text.
+    """
+    return _tables_beside_zero_point_zero(_parse(xml_path), backend)
+
+
+def _table_parameters(root: ET.Element | None) -> list[str]:
+    if root is None:
+        return []
+    return [
+        el.get("id", "?")
+        for el in root.iter()
+        if _local(el.tag) == "Parameter"
+        and any(p.search(el.get("expr") or "") for p in _TFUN_PLACEHOLDERS)
+    ]
+
+
+def table_rate_parameters(xml_path: str | Path) -> list[str]:
+    """The parameters in *xml_path* whose expression reads a table's value.
+    Empty when the file cannot be parsed.
+
+    A ``tfun()`` written as a rule's rate or as a seed species' amount, with no
+    function around it, is written by BNG2.pl 2.9.5 to 2.9.7 as a parameter of
+    value 0 whose ``expr`` holds the placeholder (``<Parameter id="_rateLaw1"
+    value="0" expr="2*__TFUN_VAL__"/>``, ``_InitialConc1`` for an amount). No
+    table is in the file, and both engines read the 0.
+    """
+    return _table_parameters(_parse(xml_path))
+
+
+_ONE_TABLE_EACH = (
+    "Give each tfun() a function of its own and combine those "
+    "(fa() = tfun(...), fb() = tfun(...), f() = fa() + fb())"
+)
+
+
+def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
+    """Raise :class:`ModelError` if *xml_path* holds a table function BNG2.pl
+    wrote with a table missing or misplaced, which *backend* (``"nfsim"`` or
+    ``"rulemonkey"``) would run on wrong values with no error.
+
+    :func:`repeated_table_lookups` on NFsim alone, since RuleMonkey refuses
+    those itself; :func:`tables_beside_zero_point_zero` and
+    :func:`table_rate_parameters` on both. The file is read once.
+    """
+    root = _parse(xml_path)
+    if root is None:
         return
-    label, _ = _BACKENDS["nfsim"]
-    raise ModelError(
-        f"{label} cannot run a function with more than one tfun() call: "
-        + ", ".join(f"'{name}' ({count} calls)" for name, count in found)
-        + ". BNG2.pl writes only the first call's table into the XML, so NFsim would "
-        "read that table for every call, with no error. Give each tfun() a function of "
-        "its own and combine those (fa() = tfun(...), fb() = tfun(...), "
-        "f() = fa() + fb()), which NFsim runs; or simulate the network BNG2.pl "
-        "generates with method='ode' or method='ssa', which holds every table."
-    )
+    label = _BACKENDS["nfsim"][0] if backend == "nfsim" else _TAG_ENGINES["rulemonkey"][0]
+    repeated = _repeated_table_lookups(root) if backend == "nfsim" else []
+    if repeated:
+        raise ModelError(
+            f"{label} cannot run a function with more than one tfun() call: "
+            + ", ".join(f"'{name}' ({count} calls)" for name, count in repeated)
+            + ". BNG2.pl writes only the first call's table into the XML, so NFsim would "
+            f"read that table for every call, with no error. {_ONE_TABLE_EACH}, which "
+            "NFsim runs."
+        )
+    beside = _tables_beside_zero_point_zero(root, backend)
+    if beside:
+        raise ModelError(
+            f"{label} cannot run a table function whose expression holds a 0.0 beside "
+            "the table: "
+            + ", ".join(f"'{name}'" for name in beside)
+            + ". BNG2.pl writes a tfun() as 0.0 while it reads an expression and puts "
+            "the table back over the first 0.0, so this 0.0 may be a second tfun() "
+            "whose table is not in the XML (if(c, tfun(a), tfun(b)) is written "
+            "if(c,__TFUN_VAL__,0.0)), or a 0.0 of the model's that has traded places "
+            f"with the table. {_ONE_TABLE_EACH}, and write 0 for a 0.0 of the model's "
+            "own; BNG2.pl writes 0 as given."
+        )
+    outside = _table_parameters(root)
+    if outside:
+        raise ModelError(
+            f"{label} cannot run a model with a tfun() outside a function, as a rule's "
+            "rate or a seed species' amount: BNG2.pl wrote it as a parameter of value 0 ("
+            + ", ".join(f"'{name}'" for name in outside)
+            + ") and no table, so the rule would never fire, or the species start at 0, "
+            "with no error. Put the expression in a function, f() = 2*tfun(...), and "
+            "give the rule f() as its rate."
+        )
 
 
 # The engines take a molecule limit and a traversal limit as a C++ int.
