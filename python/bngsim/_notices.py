@@ -355,7 +355,8 @@ _collector: contextvars.ContextVar[list[Notice] | None] = contextvars.ContextVar
     "bngsim_notices", default=None
 )
 
-#: The code of :func:`collected`'s wrapper, which every wrapped call shares. A
+#: The code of :func:`collected`'s wrapper, which every wrapped call shares, and
+#: of the held engine's (``_held_engine.of_the_copy`` and the two after it). A
 #: ``stacklevel`` given to :func:`warn` counts no frame of it, so a warning
 #: names the line it named before the call it is raised in was wrapped.
 WRAPPER_CODES: set[types.CodeType] = set()

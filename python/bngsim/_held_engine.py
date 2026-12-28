@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from . import _bngsim_core as _core
-from . import _held_replan, _held_timers
+from . import _held_replan, _held_timers, _notices
 from ._exceptions import (
     BngsimError,
     NotSupportedError,
@@ -1653,6 +1653,7 @@ def of_the_copy(method: Any, *, carry: bool = True) -> Any:
         with on_the_copy(self, carry=carry):
             return method(self, *args, **kwargs)
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)  # type: ignore[attr-defined]
     return wrapper
 
 
@@ -1677,6 +1678,7 @@ def synced(run):
             self._held.leave_the_functions()
         return result
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)
     return wrapper
 
 
@@ -1689,4 +1691,5 @@ def on_runners(call):
         up_to_date(self)
         return call(self, *args, **kwargs)
 
+    _notices.WRAPPER_CODES.add(wrapper.__code__)
     return wrapper

@@ -1928,7 +1928,7 @@ class Simulator:
                 "Simulator(net_path=...) is deprecated and ignored: every backend, "
                 "jacobian='jax' included, reads the model it is given.",
                 DeprecationWarning,
-                stacklevel=3,
+                stacklevel=_stacklevel_outside_bngsim(),
             )
 
         # ── Lazy analytical Functional Jacobian + large-model auto-codegen ────
